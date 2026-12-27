@@ -2376,10 +2376,7 @@ fn asked_about_names(
     .filter(|row| row.status == dohc_engine_domain::ConflictStatus::Open) else {
         return Ok(AskedAboutNames::default());
     };
-    let asked = row.incoming.snapshot.as_ref().map_or(
-        row.incoming.binary_latest_moment_id.as_deref(),
-        |snapshot| Some(snapshot.latest_moment_id.as_str()),
-    );
+    let [_, _, asked, _] = crate::conflict_review::version_of(&row.incoming);
     // The other machine may have reviewed a version it never sent.
     let current = payload.exported_before.as_ref().unwrap_or(&payload.current);
     // The same bytes may be a newer version nobody has reviewed.
@@ -2772,19 +2769,7 @@ fn imported_live_head(
         &payload.paths[path_ref],
     )
     .map_err(map_local_domain_error)?;
-    let updated = state
-        .binary_object_id
-        .as_deref()
-        .map(|object_id| {
-            snapshot_updated_at_ms(
-                tx,
-                &payload.workspace_id,
-                &payload.target_version_id,
-                object_id,
-            )
-        })
-        .transpose()?;
-    head_from_conflict_side(&state, path_ref, updated)
+    head_from_conflict_side(&state, path_ref)
 }
 
 fn preflight_imported_lineage(
@@ -3827,13 +3812,7 @@ fn show_the_kept_side(
         return Ok(answered);
     };
     let one_file = |side: &ConflictFileState| {
-        let object = side
-            .snapshot
-            .as_ref()
-            .map_or(side.binary_object_id.as_deref(), |snapshot| {
-                Some(snapshot.object_id.as_str())
-            });
-        object == Some(result.object_id.as_str())
+        crate::conflict_review::object_of(side) == Some(result.object_id.as_str())
     };
     let Some(row) =
         dohc_engine_domain::load_text_conflict_in_tx(tx, &payload.workspace_id, conflict_id)
@@ -4331,10 +4310,7 @@ fn answer_covers(
     if !asks_about_the_file(row, payload) {
         return Ok(false);
     }
-    let asked = row.incoming.snapshot.as_ref().map_or(
-        row.incoming.binary_latest_moment_id.as_deref(),
-        |snapshot| Some(snapshot.latest_moment_id.as_str()),
-    );
+    let [_, _, asked, _] = crate::conflict_review::version_of(&row.incoming);
     // The other machine may have reviewed a version it never sent.
     let current = payload.exported_before.as_ref().unwrap_or(&payload.current);
     let reviewed = [current, &payload.incoming]
@@ -4560,13 +4536,8 @@ pub fn prepare_local_conflict_resolve_v1_in_tx(
 ) -> Result<PreparedLocalConflictResolveV1, SyncError> {
     let successor = reviewed_successor(tx, input, conflict, reviewed)?;
     let conflict = &*conflict;
-    let [current_object, incoming_object] = [&conflict.current, &conflict.incoming].map(|side| {
-        side.snapshot
-            .as_ref()
-            .map_or(side.binary_object_id.as_deref(), |snapshot| {
-                Some(snapshot.object_id.as_str())
-            })
-    });
+    let [current_object, incoming_object] =
+        [&conflict.current, &conflict.incoming].map(crate::conflict_review::object_of);
     let two_names =
         current_object == incoming_object && conflict.current.path != conflict.incoming.path;
     if let Some(object_id) = current_object.filter(|_| two_names || reviewed) {
@@ -4584,23 +4555,10 @@ pub fn prepare_local_conflict_resolve_v1_in_tx(
             crate::file_search::search_policy_for_connection(tx).as_ref(),
         )?;
     }
-    let (current_binary_updated_at_ms, incoming_binary_updated_at_ms) = tx
-        .query_row(
-            "SELECT current_updated_at_ms,incoming_updated_at_ms FROM conflicts \
-             WHERE workspace_id=?1 AND conflict_id=?2",
-            params![input.workspace_id, input.conflict_id],
-            |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?)),
-        )
-        .map_err(SyncError::corrupt)?;
-
     let mut paths = vec![conflict.current.path.clone()];
     let incoming_path_ref = intern_path(&mut paths, &conflict.incoming.path);
-    let current = head_from_conflict_side(&conflict.current, 0, current_binary_updated_at_ms)?;
-    let incoming = head_from_conflict_side(
-        &conflict.incoming,
-        incoming_path_ref,
-        incoming_binary_updated_at_ms,
-    )?;
+    let current = head_from_conflict_side(&conflict.current, 0)?;
+    let incoming = head_from_conflict_side(&conflict.incoming, incoming_path_ref)?;
     let (result_path, result, result_text) = planned_result(input, conflict, &current)?;
     let result_path_ref = intern_path(&mut paths, &result_path);
     let result = with_path_ref(result, result_path_ref);
@@ -4610,24 +4568,16 @@ pub fn prepare_local_conflict_resolve_v1_in_tx(
         .present()
         .map(|head| object_created_at_ms(tx, &input.workspace_id, &head.object_id))
         .transpose()?;
-    let result_object_created_at_ms = result
-        .present()
-        .map(|head| {
-            if current
-                .present()
-                .is_some_and(|current| current.object_id == head.object_id)
-            {
-                current_object_created_at_ms.ok_or_else(|| {
-                    SyncError::Storage(StorageError::corrupt_public(std::io::Error::other(
-                        "conflict.resolve current object has no creation time",
-                    )))
-                })
-            } else {
-                optional_object_created_at_ms(tx, &input.workspace_id, &head.object_id)
-                    .map(|created| created.unwrap_or(input.now_ms))
-            }
-        })
-        .transpose()?;
+    let result_object_created_at_ms = match (current.present(), result.present()) {
+        (_, None) => None,
+        (Some(current), Some(result)) if current.object_id == result.object_id => {
+            current_object_created_at_ms
+        }
+        (_, Some(result)) => Some(
+            optional_object_created_at_ms(tx, &input.workspace_id, &result.object_id)?
+                .unwrap_or(input.now_ms),
+        ),
+    };
 
     let pre_effect_moment_order = tx
         .query_row(
@@ -4879,11 +4829,7 @@ fn with_path_ref(head: HeadV1, path_ref: usize) -> HeadV1 {
     }
 }
 
-fn head_from_conflict_side(
-    side: &ConflictFileState,
-    path_ref: usize,
-    binary_updated_at_ms: Option<i64>,
-) -> Result<HeadV1, SyncError> {
+fn head_from_conflict_side(side: &ConflictFileState, path_ref: usize) -> Result<HeadV1, SyncError> {
     if let Some(snapshot) = side.snapshot.as_ref() {
         if side.content_kind != ConflictContentKind::Text || side.binary_sha256.is_some() {
             return Err(corrupt_local(
@@ -4896,13 +4842,7 @@ fn head_from_conflict_side(
             latest_moment_id: snapshot.latest_moment_id.clone(),
             content_kind: HeadContentKindV1::Text,
             blob_sha256: snapshot.blob_sha256.clone(),
-            byte_length: i64::try_from(snapshot.text.len()).map_err(|_| {
-                SyncError::InputTooLarge {
-                    constraint: "MAX_WIRE_INTEGER",
-                    limit_bytes: usize::try_from(MAX_WIRE_INTEGER).unwrap_or(usize::MAX),
-                    observed_bytes: snapshot.text.len(),
-                }
-            })?,
+            byte_length: snapshot.text.len() as i64,
             updated_at_ms: snapshot.updated_at_ms,
         }));
     }
@@ -4925,7 +4865,8 @@ fn head_from_conflict_side(
             byte_length: side
                 .binary_byte_length
                 .ok_or_else(|| corrupt_local("binary conflict side is missing its byte length"))?,
-            updated_at_ms: binary_updated_at_ms
+            updated_at_ms: side
+                .binary_updated_at_ms
                 .ok_or_else(|| corrupt_local("binary conflict side is missing its update time"))?,
         }));
     }
@@ -4979,14 +4920,7 @@ fn planned_result(
                         latest_moment_id: input.write_moment_id.clone(),
                         content_kind: HeadContentKindV1::Text,
                         blob_sha256: snapshot.blob_sha256.clone(),
-                        byte_length: i64::try_from(text.len()).map_err(|_| {
-                            SyncError::InputTooLarge {
-                                constraint: "MAX_WIRE_INTEGER",
-                                limit_bytes: usize::try_from(MAX_WIRE_INTEGER)
-                                    .unwrap_or(usize::MAX),
-                                observed_bytes: text.len(),
-                            }
-                        })?,
+                        byte_length: text.len() as i64,
                         updated_at_ms: input.now_ms,
                     }),
                     Some(text),
@@ -5023,13 +4957,7 @@ fn planned_result(
                     latest_moment_id: input.write_moment_id.clone(),
                     content_kind: HeadContentKindV1::Text,
                     blob_sha256: dohc_engine_storage::hex_sha256(text.as_bytes()),
-                    byte_length: i64::try_from(text.len()).map_err(|_| {
-                        SyncError::InputTooLarge {
-                            constraint: "MAX_WIRE_INTEGER",
-                            limit_bytes: usize::try_from(MAX_WIRE_INTEGER).unwrap_or(usize::MAX),
-                            observed_bytes: text.len(),
-                        }
-                    })?,
+                    byte_length: text.len() as i64,
                     updated_at_ms: input.now_ms,
                 }),
                 Some(text.clone()),
@@ -5674,19 +5602,7 @@ fn verify_local_result_in_tx(
         result_path,
     )
     .map_err(map_local_domain_error)?;
-    let binary_updated_at_ms = live
-        .binary_object_id
-        .as_ref()
-        .map(|object_id| {
-            snapshot_updated_at_ms(
-                tx,
-                &expected.workspace_id,
-                &expected.target_version_id,
-                object_id,
-            )
-        })
-        .transpose()?;
-    let actual = head_from_conflict_side(&live, expected.result.path_ref(), binary_updated_at_ms)?;
+    let actual = head_from_conflict_side(&live, expected.result.path_ref())?;
     if actual != expected.result {
         return Err(corrupt_local(
             "conflict.resolve resulting head does not match its preflight",
@@ -5752,21 +5668,6 @@ fn optional_object_created_at_ms(
         |row| row.get(0),
     )
     .optional()
-    .map_err(SyncError::corrupt)
-}
-
-fn snapshot_updated_at_ms(
-    tx: &Transaction<'_>,
-    workspace_id: &str,
-    version_id: &str,
-    object_id: &str,
-) -> Result<i64, SyncError> {
-    tx.query_row(
-        "SELECT updated_at_ms FROM snapshots \
-         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-        params![workspace_id, version_id, object_id],
-        |row| row.get(0),
-    )
     .map_err(SyncError::corrupt)
 }
 

@@ -24,14 +24,9 @@ import {
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("./ownerDatasetCopy", () => ({ createOwnerDatasetCopy: mocks.open }));
 const files = vi.hoisted(() => ({
-  removed: [] as string[],
   busy: new Set<string>(),
   unreadable: new Set<string>(),
   unlistable: new Set<string>(),
-  // Holds the next read of a file whose name ends so, until the test lets it go.
-  hold: null as { name: string; reached(): void; until: Promise<void> } | null,
-  // Holds the next folder made inside this one, until the test lets it go.
-  holdFolderIn: null as { parent: string; reached(): void; until: Promise<void> } | null,
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -40,24 +35,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     readFile: (async (...args: Parameters<typeof actual.readFile>) => {
       if (files.unreadable.has(String(args[0])))
         throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
-      const text = await actual.readFile(...args);
-      const hold = files.hold;
-      if (hold && String(args[0]).endsWith(hold.name)) {
-        files.hold = null;
-        hold.reached();
-        await hold.until;
-      }
-      return text;
+      return actual.readFile(...args);
     }) as typeof actual.readFile,
-    mkdir: (async (...args: Parameters<typeof actual.mkdir>) => {
-      const hold = files.holdFolderIn;
-      if (hold && basename(dirname(String(args[0]))) === hold.parent) {
-        files.holdFolderIn = null;
-        hold.reached();
-        await hold.until;
-      }
-      return actual.mkdir(...args);
-    }) as typeof actual.mkdir,
     readdir: (async (...args: Parameters<typeof actual.readdir>) => {
       if (files.unlistable.has(String(args[0])))
         throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
@@ -70,8 +49,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
           { code: "EBUSY" },
         );
       }
-      await actual.rm(...args);
-      files.removed.push(String(args[0]));
+      return actual.rm(...args);
     },
   };
 });
@@ -83,27 +61,24 @@ afterEach(async () => {
   for (const close of cleanups.splice(0).reverse()) await close();
   vi.clearAllMocks();
 });
-function restart(record: string, workspaces: string[] = [], onLeftover = vi.fn()) {
+function restart(record: string, workspaces: string[] = []) {
   const registry = createOwnerDatasetCopyRegistry({
     record,
     workspaces: () => workspaces,
-    onLeftover,
   });
   cleanups.push(() => registry.closeAll());
   return registry;
 }
-async function fixture({ opened = true, workspaces = (rootPath: string) => [rootPath] } = {}) {
+async function fixture({ workspaces = (rootPath: string) => [rootPath] } = {}) {
   const rootPath = await mkdtemp(join(tmpdir(), "dohc-copy-registry-")),
     lifetime = new AbortController();
-  if (opened) await openedLocalState({ workspaceId: "w", rootPath });
+  await openedLocalState({ workspaceId: "w", rootPath });
   const state = await mkdtemp(join(tmpdir(), "dohc-copy-registry-state-")),
-    record = join(state, "dataset-copy-removals.json"),
-    onLeftover = vi.fn();
+    record = join(state, "dataset-copy-removals.json");
   const ownerKey = datasetCopyOwnerKey({ serverUrl: "https://account", userId: "owner" });
   const registry = createOwnerDatasetCopyRegistry({
     record,
     workspaces: () => workspaces(rootPath),
-    onLeftover,
   });
   cleanups.push(async () => {
     await registry.closeAll();
@@ -113,11 +88,7 @@ async function fixture({ opened = true, workspaces = (rootPath: string) => [root
   await registry.credentialsChanged(ownerKey, "https://relay");
   mocks.open.mockImplementation(async (options) => {
     await writeFile(join(options.directory, "owned.sqlite"), "copy");
-    return {
-      close: vi.fn(async () => {}),
-      assertOwner: options.assertOwner,
-      data: vi.fn((_remote, _source, signal) => ({ signal })),
-    };
+    return { close: vi.fn(async () => {}) };
   });
   const input = {
     rootPath,
@@ -128,7 +99,7 @@ async function fixture({ opened = true, workspaces = (rootPath: string) => [root
     ownerKey,
     assertOwner() {},
   };
-  return { registry, input, lifetime, record, onLeftover };
+  return { registry, input, lifetime, record };
 }
 const other = datasetCopyOwnerKey({ serverUrl: "https://account", userId: "other" });
 it("finds only a queued list bound to this home, server and current or signed-out owner", async () => {
