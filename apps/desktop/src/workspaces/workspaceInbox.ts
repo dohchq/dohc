@@ -66,10 +66,10 @@ import { desktopRecordEditContext, type LocalPersonAuthor } from "./desktopRecor
 import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import {
   AuthoredTextChangedError,
-  MAX_ENGINE_CAPTURE_BINARY_BYTES,
   requirePublishedWrite,
   type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
+import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 import {
   openDroppedFile,
   screenDroppedPaths,

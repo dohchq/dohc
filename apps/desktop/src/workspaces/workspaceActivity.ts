@@ -1355,21 +1355,6 @@ export function createWorkspaceActivity(
     return run ? { ...run } : null;
   }
 
-  // Registers engine-originated disk writes (restore flows, future engine
-  // API/MCP writes) so the watcher's engine capture does not re-record them.
-  // Returns null when the workspace has no active engine capture — callers
-  // then need no suppression because nothing engine-side is recording.
-  function registerExpectedEngineEvents(
-    workspace: ActivityWorkspace,
-    state: WorkspaceActivityState,
-    events: Parameters<WorkspaceEngineCapture["registerExpectedEngineEvents"]>[0],
-  ): (() => void) | null {
-    const { workspaceId } = workspace;
-    const entry = state.entry;
-    if (!entry) throw new Error(`Workspace is not open: ${workspaceId}`);
-    return entry.capture?.registerExpectedEngineEvents(events) ?? null;
-  }
-
   // The per-workspace engine capture instance (null when the workspace has
   // no capture or is not open). Version-operation IPC handlers gate on this: no
   // capture, no versions surface.
@@ -1448,7 +1433,6 @@ export function createWorkspaceActivity(
     agentRun,
     engineCaptureFor,
     workspaceRootPath,
-    registerExpectedEngineEvents,
     stop,
   };
 }
