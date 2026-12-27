@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { access, chmod, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -12,9 +12,9 @@ import {
   WorkspaceSecretWriteInput,
   type WorkspaceSecretSummary,
 } from "@dohc/workspace-contracts/workspace-secrets";
-import { atomicReplaceFile } from "../atomicReplaceFile";
 import type { TokenCipher } from "./cloudCredentialStore";
-import { openJson, SealedJson, sealJson } from "./localSealedJson";
+import { openJson, SealedJson, sealJson, SealedKeyUnavailableError } from "./localSealedJson";
+import { writePrivateJson } from "./writePrivateJson";
 
 const VAULT_AAD_TAG = "dohc-local-workspace-secrets-v2";
 
@@ -144,16 +144,23 @@ export interface LocalWorkspaceSecretStore {
   hasSaved(workspaceId: string): Promise<boolean>;
 }
 
+function summarizeEntry(
+  name: string,
+  entry: z.output<typeof StoredSecretEntry>,
+): WorkspaceSecretSummary {
+  return {
+    name,
+    usage: entry.usage,
+    allowedHosts: [...entry.allowedHosts],
+    generation: entry.generation,
+    createdAtMs: entry.createdAtMs,
+    updatedAtMs: entry.updatedAtMs,
+  };
+}
+
 function summarizeEntries(entries: StoredFile["entries"]): WorkspaceSecretSummary[] {
   return Object.entries(entries)
-    .map(([name, entry]) => ({
-      name,
-      usage: entry.usage,
-      allowedHosts: [...entry.allowedHosts],
-      generation: entry.generation,
-      createdAtMs: entry.createdAtMs,
-      updatedAtMs: entry.updatedAtMs,
-    }))
+    .map(([name, entry]) => summarizeEntry(name, entry))
     .sort((left, right) => left.name.localeCompare(right.name));
 }
 
@@ -184,7 +191,7 @@ export function createLocalWorkspaceSecretStore(options: {
       if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
         return { entries: {} };
       }
-      throw new WorkspaceSecretVaultCorruptError();
+      throw new Error("dohc couldn't read this workspace's saved secrets. Try again.");
     }
     await chmod(file, 0o600).catch(() => undefined);
     let raw: unknown;
@@ -203,7 +210,8 @@ export function createLocalWorkspaceSecretStore(options: {
         openJson(options.cipher!, [VAULT_AAD_TAG, workspaceId], parsed.sealed),
       );
       return { entries };
-    } catch {
+    } catch (error) {
+      if (error instanceof SealedKeyUnavailableError) throw error;
       throw new WorkspaceSecretVaultCorruptError();
     }
   };
@@ -211,9 +219,7 @@ export function createLocalWorkspaceSecretStore(options: {
   const writeFileAtomic = async (workspaceId: string, data: StoredFile): Promise<void> => {
     const file = fileFor(workspaceId);
     if (Object.keys(data.entries).length === 0) {
-      await unlink(file).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-      });
+      await rm(file, { force: true });
       return;
     }
     const stored: z.input<typeof StoredWorkspaceSecretFile> = {
@@ -222,9 +228,7 @@ export function createLocalWorkspaceSecretStore(options: {
       sealed: sealJson(options.cipher!, [VAULT_AAD_TAG, workspaceId], data.entries),
     };
     await mkdir(rootDir, { recursive: true, mode: 0o700 });
-    await atomicReplaceFile(file, (tmp) =>
-      writeFile(tmp, `${JSON.stringify(stored, null, 2)}\n`, { mode: 0o600 }),
-    );
+    await writePrivateJson(file, stored);
   };
 
   return {
@@ -313,24 +317,9 @@ export function createLocalWorkspaceSecretStore(options: {
         }
         const entry = Object.hasOwn(data.entries, name) ? data.entries[name] : undefined;
         if (!entry) return null;
-        return {
-          summary: {
-            name,
-            usage: entry.usage,
-            allowedHosts: [...entry.allowedHosts],
-            generation: entry.generation,
-            createdAtMs: entry.createdAtMs,
-            updatedAtMs: entry.updatedAtMs,
-          },
-          value: entry.value,
-        };
+        return { summary: summarizeEntry(name, entry), value: entry.value };
       }),
-    clearWorkspace: (workspaceId) =>
-      inOrder(async () => {
-        await unlink(fileFor(workspaceId)).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        });
-      }),
+    clearWorkspace: (workspaceId) => inOrder(() => rm(fileFor(workspaceId), { force: true })),
     hasSaved: (workspaceId) =>
       inOrder(() =>
         access(fileFor(workspaceId)).then(

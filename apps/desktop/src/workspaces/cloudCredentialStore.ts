@@ -1,6 +1,6 @@
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm } from "node:fs/promises";
 import { isRecord } from "@dohc/workspace-core/records";
-import { atomicReplaceFile } from "../atomicReplaceFile";
+import { writePrivateJson } from "./writePrivateJson";
 import { join } from "node:path";
 import { MAX_CLOUD_ORIGIN_LENGTH } from "./cloudConfiguration";
 
@@ -216,12 +216,7 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
       // Windows, so this stays cross-platform safe.
       await mkdir(dir, { recursive: true, mode: 0o700 });
       await chmod(dir, 0o700);
-      // Atomic: write a temp file then rename over the target so a crash or
-      // concurrent reader never sees a half-written credential file. The 0600
-      // mode is set on the temp file so the rename preserves it.
-      await atomicReplaceFile(file, (tmp) =>
-        writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 }),
-      );
+      await writePrivateJson(file, payload);
     },
 
     async clear(): Promise<void> {
@@ -252,9 +247,7 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
     async saveInvalidMarker(marker: { serverUrl: string; userId: string; tokenHash: string }) {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const payload = { version: 1, ...marker };
-      await atomicReplaceFile(invalidFile, (tmp) =>
-        writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 }),
-      );
+      await writePrivateJson(invalidFile, payload);
     },
 
     async clearInvalidMarker() {
@@ -283,9 +276,7 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
         version: 1,
         accounts: accounts.map(({ serverUrl, userId }) => ({ serverUrl, userId })),
       };
-      await atomicReplaceFile(deletedFile, (tmp) =>
-        writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 }),
-      );
+      await writePrivateJson(deletedFile, payload);
     },
   };
 }
