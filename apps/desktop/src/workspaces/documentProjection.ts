@@ -164,18 +164,7 @@ export function transferList(value: unknown): ArrayBuffer[] {
 }
 
 type WorkerMessage =
-  | {
-      id: number;
-      ok: true;
-      result:
-        | string
-        | Uint8Array
-        | boolean
-        | RecoveredDocument
-        | NoteFile
-        | SeedProjectionError
-        | null;
-    }
+  | { id: number; ok: true; result: ReturnType<typeof runDocumentProjection> }
   | { id: number; ok: false; message: string };
 
 export function runDocumentProjection(
@@ -254,18 +243,13 @@ const DOCUMENT_PROJECTION_DEADLINE_MS = 12_000;
  * A worker that fails or passes the deadline is stopped, and the next request
  * starts a new one.
  */
-export function createDocumentProjectionWorker(
-  options: { workerUrl?: URL; deadlineMs?: number; registerDefaultSeed?: boolean } = {},
-): DocumentProjection {
-  const workerUrl =
-    options.workerUrl ??
-    new URL(
-      import.meta.url.endsWith(".ts")
-        ? "documentProjectionThread.ts"
-        : "document-projection-worker.js",
-      import.meta.url,
-    );
-  const deadlineMs = options.deadlineMs ?? DOCUMENT_PROJECTION_DEADLINE_MS;
+export function createDocumentProjectionWorker(): DocumentProjection {
+  const workerUrl = new URL(
+    import.meta.url.endsWith(".ts")
+      ? "documentProjectionThread.ts"
+      : "document-projection-worker.js",
+    import.meta.url,
+  );
   let worker: Worker | null = null;
   let nextId = 1;
   let queue: Promise<unknown> = Promise.resolve();
@@ -284,17 +268,16 @@ export function createDocumentProjectionWorker(
   }
 
   function timeoutMessage(request: DocumentProjectionRequest): string {
+    const seconds = DOCUMENT_PROJECTION_DEADLINE_MS / 1000;
     return request.kind === "seed"
-      ? `dohc stopped preparing the note after ${deadlineMs / 1000} s. Try again.`
-      : `dohc stopped preparing the document after ${deadlineMs / 1000} s, and nothing changed. Try a smaller edit, or try again.`;
+      ? `dohc stopped preparing the note after ${seconds} s. Try again.`
+      : `dohc stopped preparing the document after ${seconds} s, and nothing changed. Try a smaller edit, or try again.`;
   }
 
   function send(
     request: DocumentProjectionRequest,
-    remainingMs: number,
-  ): Promise<
-    string | Uint8Array | boolean | RecoveredDocument | NoteFile | SeedProjectionError | null
-  > {
+    remainingMs = DOCUMENT_PROJECTION_DEADLINE_MS,
+  ): Promise<ReturnType<typeof runDocumentProjection>> {
     if (remainingMs <= 0) {
       return Promise.reject(new Error(timeoutMessage(request)));
     }
@@ -338,59 +321,37 @@ export function createDocumentProjectionWorker(
   const projection: DocumentProjection = {
     run(request) {
       if (request.kind !== "seed") {
-        const result = queue.then(() => send(request, deadlineMs));
+        const result = queue.then(() => send(request));
         queue = result.catch(() => undefined);
         return result as Promise<DocumentProjectionResult<typeof request>>;
       }
 
-      const queuedAt = performance.now();
+      // A seed's deadline includes time in the queue. Once it expires, skip
+      // its turn without disturbing the request already running.
+      const deadline = performance.now() + DOCUMENT_PROJECTION_DEADLINE_MS;
       let expired = false;
-      let startedInWorker = false;
-      let rejectQueued!: (error: Error) => void;
-      const queueTimeout = new Promise<never>((_, reject) => {
-        rejectQueued = reject;
-      });
-      const enqueueTimer = setTimeout(
-        () => {
-          if (startedInWorker) return;
-          expired = true;
-          rejectQueued(new Error(timeoutMessage(request)));
-        },
-        Math.max(0, deadlineMs),
-      );
+      const timeout = Promise.withResolvers<never>();
+      const enqueueTimer = setTimeout(() => {
+        expired = true;
+        timeout.reject(new Error(timeoutMessage(request)));
+      }, DOCUMENT_PROJECTION_DEADLINE_MS);
 
       const scheduled = queue.then(() => {
         clearTimeout(enqueueTimer);
         if (expired) return undefined;
-        const remainingMs = deadlineMs - (performance.now() - queuedAt);
-        if (remainingMs <= 0) {
-          expired = true;
-          throw new Error(timeoutMessage(request));
-        }
-        startedInWorker = true;
-        return send(request, remainingMs);
+        return send(request, deadline - performance.now());
       });
       queue = scheduled.catch(() => undefined);
-      void scheduled.catch(() => undefined);
-
-      const raced = Promise.race([scheduled, queueTimeout]).finally(() => {
-        clearTimeout(enqueueTimer);
-      });
-      return raced as Promise<DocumentProjectionResult<typeof request>>;
+      return Promise.race([scheduled, timeout.promise]) as Promise<
+        DocumentProjectionResult<typeof request>
+      >;
     },
   };
 
-  // Register only for default production worker creation (no custom workerUrl/deadlineMs),
-  // or when explicitly opted in, so isolated test workers never pollute global state.
-  const shouldRegisterDefaultSeed =
-    options.registerDefaultSeed ??
-    (options.workerUrl === undefined && options.deadlineMs === undefined);
-  if (shouldRegisterDefaultSeed) {
-    const slot = globalThis as GlobalSeedSlot;
-    if (slot[DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL] === undefined) {
-      slot[DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL] = (markdown, clients) =>
-        projection.run({ kind: "seed", markdown, clients });
-    }
+  const slot = globalThis as GlobalSeedSlot;
+  if (slot[DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL] === undefined) {
+    slot[DEFAULT_RICHDOC_SEED_BUILDER_SYMBOL] = (markdown, clients) =>
+      projection.run({ kind: "seed", markdown, clients });
   }
 
   return projection;
