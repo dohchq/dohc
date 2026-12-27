@@ -11,7 +11,7 @@ import {
   sameChatDay,
 } from "../time";
 import { AgentName, ChatAvatar, isAgentAuthor, LinkHolderMark } from "./ChatAvatar";
-import { AgentColorAvatar, AgentColorName, AgentColorScope } from "./AgentColorPicker";
+import { AgentColorName, AgentColorScope } from "./AgentColorPicker";
 import { ComposerSendButton } from "./ComposerSendButton";
 import { Ref } from "../ui/Ref";
 import { WorkRef } from "./workReferences";
@@ -1078,6 +1078,15 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
       const reactions = reactionsByMessage.get(message.id) ?? [];
       const open = props.openMessageId === message.id;
       const sizes = DENSITY[density];
+      const avatar = !continues && (
+        <ChatAvatar
+          presentation={message.presentation}
+          name={chatAuthorLabel(message)}
+          kind={message.authorKind}
+          linkAgent={message.linkAgent === true}
+          size={sizes.avatar}
+        />
+      );
       return (
         <li
           key={message.id}
@@ -1156,33 +1165,16 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
                     </time>
                     <span className="sr-only">{formatClock(message.createdAtMs)}</span>
                   </>
+                ) : isAgent ? (
+                  <AgentBadge
+                    testIdPrefix={props.testIdPrefix}
+                    author={message}
+                    presentation={message.presentation}
+                  >
+                    {avatar}
+                  </AgentBadge>
                 ) : (
-                  <AgentColorAvatar>
-                    {isAgent ? (
-                      // The face marks an agent; hovering it says whose agent.
-                      <AgentBadge
-                        testIdPrefix={props.testIdPrefix}
-                        author={message}
-                        presentation={message.presentation}
-                      >
-                        <ChatAvatar
-                          presentation={message.presentation}
-                          name={chatAuthorLabel(message)}
-                          kind={message.authorKind}
-                          linkAgent={message.linkAgent === true}
-                          size={sizes.avatar}
-                        />
-                      </AgentBadge>
-                    ) : (
-                      <ChatAvatar
-                        presentation={message.presentation}
-                        name={chatAuthorLabel(message)}
-                        kind={message.authorKind}
-                        linkAgent={message.linkAgent === true}
-                        size={sizes.avatar}
-                      />
-                    )}
-                  </AgentColorAvatar>
+                  avatar
                 )}
               </span>
               <div className={`min-w-0 ${sizes.text}`}>

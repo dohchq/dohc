@@ -30,7 +30,7 @@ import { LazyCollectionPage } from "../shell/lazyViews";
 import { reportTextSave } from "../shell/useDocumentSaveNotices";
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { topModalPanel } from "../modalFocus";
-import { AgentColorAvatar, AgentColorScope } from "../workbench/AgentColorPicker";
+import { ChatMessageList } from "../workbench/chatMessages";
 import { requestFileComment } from "../workbench/fileComments";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { resetMarkdownChangeMarksCacheForTests } from "../editor/useMarkdownChangeMarks";
@@ -507,17 +507,40 @@ describe("CanvasRuntimeHost", () => {
     setupBridge({ setAgentColor });
     renderHost(undefined, {
       desk: (
-        <AgentColorScope
-          name="Nova"
-          kind="agent"
-          presentation={{ group: "agent:17", hue: null, self: false }}
-        >
-          <AgentColorAvatar>Nova</AgentColorAvatar>
-        </AgentColorScope>
+        <ChatMessageList
+          testIdPrefix="room"
+          emptyLabel={undefined}
+          loading={false}
+          messages={[
+            {
+              id: "m1",
+              threadId: "room",
+              authorKind: "agent",
+              authorDisplayName: "Nova",
+              authorOwnerDisplayName: "Rei",
+              body: "Done",
+              createdAtMs: 1,
+              presentation: { group: "agent:17", hue: null, self: false },
+            },
+          ]}
+        />
       ),
     });
-    fireEvent.click(screen.getByRole("button", { name: "Color for Nova" }));
-    fireEvent.click(screen.getByRole("radio", { name: "Teal" }));
+    const trigger = screen.getByRole("button", { name: "Color for Nova" });
+    const badge = within(trigger).getByTestId("room-agent-badge");
+    fireEvent.mouseOver(badge);
+    expect(screen.getByRole("tooltip", { hidden: true }).textContent).toContain("Rei");
+    fireEvent.click(badge);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    // jsdom still considers manual popovers hidden after showPopover.
+    const picker = screen.getByTestId("agent-color-popover");
+    fireEvent.click(within(picker).getByRole("radio", { name: "Teal", hidden: true }));
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.getAttribute("aria-describedby")).toBe(
+      screen.getByRole("tooltip", { hidden: true }).id,
+    );
+    expect(trigger.querySelector("[tabindex]")).toBeNull();
     expect(setAgentColor).toHaveBeenCalledWith({
       workspaceId: WORKSPACE.workspaceId,
       group: "agent:17",
