@@ -130,6 +130,24 @@ it("brings a removed widget back, and leaves an added one alone while it is open
   expect(xs()).toEqual({ a: 0, b: 400, c: 800 });
 });
 
+it("undoes and redoes removing browsers and newer cards that share references", async () => {
+  const { does, back, forward, elsewhere, layout } = setup([]);
+  const page = { reference: "browser", browser: { url: "https://example.com/" } };
+  const newer = { reference: "future", payload: { keep: true } };
+  const cards = [page, newer, page, newer].map((source, i) => ({
+    ...card(crypto.randomUUID(), i * 400),
+    ...source,
+  }));
+  elsewhere((l) => ({ ...l, cards }));
+  does((l) => ({ ...l, cards: [] }));
+  back();
+  await settled();
+  expect(layout().cards).toEqual(cards);
+  forward();
+  await settled();
+  expect(layout().cards).toEqual([]);
+});
+
 it("points a widget back at what it showed without moving it", async () => {
   const { does, back, elsewhere, layout } = setup(["a"]);
   does((l) => ({ ...l, cards: l.cards.map((c) => ({ ...c, reference: "doc:new" })) }) as Layout);
