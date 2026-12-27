@@ -18,7 +18,6 @@ describe("chat bookmark projection ownership", () => {
       return {
         path: "Bookmarks/Chats/post.md",
         objectId: input.expectedObjectId ?? "object-recovered-projection",
-        changed: true,
       };
     });
 
