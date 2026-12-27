@@ -929,6 +929,14 @@ impl Ydoc {
         (crate::hex_sha256(source.as_bytes()) == reference.source_sha256).then_some(source)
     }
 
+    fn fresh_markdown_source(&self, canonical_projection: &str) -> Option<String> {
+        let reference = self.markdown_source_reference()?;
+        if reference.projection_sha256 != crate::hex_sha256(canonical_projection.as_bytes()) {
+            return None;
+        }
+        self.markdown_source(&reference)
+    }
+
     /// Resolve exact Markdown source only when it is equivalent to
     /// `canonical_projection`: the projection witness must be fresh, the
     /// source digest must match, and differences beyond an omitted final
@@ -950,11 +958,7 @@ impl Ydoc {
     /// relay, the live baseline and export. A settle writes
     /// [`Ydoc::settled_markdown`], which can also keep a source this refuses.
     pub fn preserved_markdown_source(&self, canonical_projection: &str) -> Option<String> {
-        let reference = self.markdown_source_reference()?;
-        if reference.projection_sha256 != crate::hex_sha256(canonical_projection.as_bytes()) {
-            return None;
-        }
-        let source = self.markdown_source(&reference)?;
+        let source = self.fresh_markdown_source(canonical_projection)?;
         if source == canonical_projection
             || without_final_markdown_newline(canonical_projection) == Some(source.as_str())
         {
@@ -980,38 +984,21 @@ impl Ydoc {
         if self.body_sequence_roots().is_some() {
             return Ok(self.reprojected_markdown_source(canonical_projection));
         }
-        let Some(reference) = self.markdown_source_reference() else {
-            return Ok(None);
-        };
-        if reference.projection_sha256 != crate::hex_sha256(canonical_projection.as_bytes()) {
-            return Ok(None);
-        }
-        let Some(source) = self.markdown_source(&reference) else {
+        let Some(source) = self.fresh_markdown_source(canonical_projection) else {
             return Ok(None);
         };
         let Some(snapshot) = snapshot_text()? else {
             return Ok(None);
         };
-        let body = |markdown: &'_ str| {
-            dohc_engine_domain::collections::markdown_frontmatter_json_with_body(markdown)
-                .map_or(markdown.len(), |(_, body)| body.len())
-        };
-        let (source_body, snapshot_body) = (body(&source), body(&snapshot));
-        Ok(
-            (source[source.len() - source_body..] == snapshot[snapshot.len() - snapshot_body..]
-                && self.source_reproduces(&source, canonical_projection, false))
-            .then_some(source),
-        )
+        Ok((markdown_body(&source) == markdown_body(&snapshot)
+            && self.source_reproduces(&source, canonical_projection, false))
+        .then_some(source))
     }
 
     /// The current witness source, if it rebuilds this canonical projection
     /// under the settled rule's reading, without a file's body comparison.
     pub(crate) fn reprojected_markdown_source(&self, canonical_projection: &str) -> Option<String> {
-        let reference = self.markdown_source_reference()?;
-        if reference.projection_sha256 != crate::hex_sha256(canonical_projection.as_bytes()) {
-            return None;
-        }
-        let source = self.markdown_source(&reference)?;
+        let source = self.fresh_markdown_source(canonical_projection)?;
         self.source_reproduces(&source, canonical_projection, false)
             .then_some(source)
     }
@@ -1849,14 +1836,12 @@ impl Ydoc {
         markdown: &str,
         settled: Option<&str>,
     ) -> Result<Vec<u8>, CollabError> {
-        fn body(markdown: &str) -> &str {
-            dohc_engine_domain::collections::markdown_frontmatter_json_with_body(markdown)
-                .map_or(markdown, |(_, body)| body)
-        }
         let update = match self.rewrite_content_to_markdown_for_fold(content_kind, markdown) {
             Err(CollabError::MarkdownNotRepresentable)
                 if content_kind == ContentKind::Richdoc
-                    && settled.is_some_and(|settled| body(settled) == body(markdown)) =>
+                    && settled.is_some_and(|settled| {
+                        markdown_body(settled) == markdown_body(markdown)
+                    }) =>
             {
                 return self.replace_frontmatter_for_fold(markdown);
             }
@@ -3618,6 +3603,11 @@ fn thematic_break_body(line: &str) -> bool {
     count >= 3
 }
 
+fn markdown_body(markdown: &str) -> &str {
+    dohc_engine_domain::collections::markdown_frontmatter_json_with_body(markdown)
+        .map_or(markdown, |(_, body)| body)
+}
+
 /// Split a leading `---` YAML frontmatter block, with the blank lines after
 /// it, off the chosen markdown. The prefix is `None` when the document has no
 /// readable block. Values use the collection indexer's YAML parser so a
@@ -3625,40 +3615,26 @@ fn thematic_break_body(line: &str) -> bool {
 fn split_markdown_frontmatter(
     markdown: &str,
 ) -> (serde_json::Map<String, Value>, Option<&str>, &str) {
-    match dohc_engine_domain::collections::markdown_frontmatter_block(markdown) {
-        Some(block) => {
-            let mut body = block.body;
-            while let Some(rest) = body
-                .strip_prefix("\r\n")
-                .or_else(|| body.strip_prefix('\n'))
-            {
-                body = rest;
+    let (values, mut body) =
+        match dohc_engine_domain::collections::markdown_frontmatter_block(markdown) {
+            Some(block) => (block.value, block.body),
+            None => {
+                // A block neither loader reads stays as written, with no values.
+                let Some(prefix) =
+                    dohc_engine_domain::collections::unreadable_frontmatter_prefix(markdown)
+                else {
+                    return (serde_json::Map::new(), None, markdown);
+                };
+                (serde_json::Map::new(), &markdown[prefix.len()..])
             }
-            (
-                block.value,
-                Some(&markdown[..markdown.len() - body.len()]),
-                body,
-            )
-        }
-        None => match dohc_engine_domain::collections::unreadable_frontmatter_prefix(markdown) {
-            // A block neither loader reads stays as written, with no values.
-            Some(prefix) => {
-                let mut body = &markdown[prefix.len()..];
-                while let Some(rest) = body
-                    .strip_prefix("\r\n")
-                    .or_else(|| body.strip_prefix('\n'))
-                {
-                    body = rest;
-                }
-                (
-                    serde_json::Map::new(),
-                    Some(&markdown[..markdown.len() - body.len()]),
-                    body,
-                )
-            }
-            None => (serde_json::Map::new(), None, markdown),
-        },
+        };
+    while let Some(rest) = body
+        .strip_prefix("\r\n")
+        .or_else(|| body.strip_prefix('\n'))
+    {
+        body = rest;
     }
+    (values, Some(&markdown[..markdown.len() - body.len()]), body)
 }
 
 /// A note's Markdown as the block reader takes it: the frontmatter, and the
