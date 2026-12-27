@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index a615cb7cd5d320ac05db42ae3b0a516e08c72e91..360b6edd2bb9bdee6379e7d85f13bbb5b38e2139 100644
+index a615cb7cd5d320ac05db42ae3b0a516e08c72e91..c46eca7e508b2f476269a88749086f21fa0f2cb2 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -1857,6 +1857,7 @@ var ViewTreeUpdater = function () {
@@ -26,8 +26,43 @@ index a615cb7cd5d320ac05db42ae3b0a516e08c72e91..360b6edd2bb9bdee6379e7d85f13bbb5
        var start = offset + 1,
          end = start + node.content.size;
        for (var _i9 = 0; _i9 < this.local.length; _i9++) {
+@@ -4202,11 +4205,13 @@ function mapAndGatherRemainingDecorations(children, oldChildren, decorations, ma
+   for (var i = 0; i < children.length; i += 3) if (children[i + 1] == -1) gather(children[i + 2], oldChildren[i] + oldOffset + 1);
+   return decorations;
+ }
+-function takeSpansForNode(spans, node, offset) {
++function takeSpansForNode(spans, node, offset, start, limit) {
+   if (node.isLeaf) return null;
++  if (start === undefined) start = 0;
++  if (limit === undefined) limit = spans.length;
+   var end = offset + node.nodeSize,
+     found = null;
+-  for (var i = 0, span; i < spans.length; i++) {
++  for (var i = start, span; i < limit; i++) {
+     if ((span = spans[i]) && span.from > offset && span.to < end) {
+       (found || (found = [])).push(span);
+       spans[i] = null;
+@@ -4222,8 +4227,17 @@ function withoutNulls(array) {
+ function buildTree(spans, node, offset, options) {
+   var children = [],
+     hasNulls = false;
++  var ordered = !node.inlineContent && node.childCount > 1 && spans.every(
++    function (span, i) { return span.from <= span.to && (i == 0 || spans[i - 1].from <= span.from); }
++  );
++  var next = 0;
+   node.forEach(function (childNode, localStart) {
+-    var found = takeSpansForNode(spans, childNode, localStart + offset);
++    var start = localStart + offset, first = next;
++    if (ordered) {
++      var end = start + childNode.nodeSize;
++      while (next < spans.length && spans[next].from < end) next++;
++    }
++    var found = takeSpansForNode(spans, childNode, start, first, ordered ? next : spans.length);
+     if (found) {
+       hasNulls = true;
+       var subtree = buildTree(found, childNode, offset + localStart + 1, options);
 diff --git a/dist/index.js b/dist/index.js
-index 61118eedda91103ffe9801239855f505c42b0751..977a08e28a7176f31d843786165952d6b14e0e47 100644
+index 61118eedda91103ffe9801239855f505c42b0751..52a375e05427500a3b1bc75aa412835ee2db5217 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -1875,6 +1875,7 @@ class ViewTreeUpdater {
@@ -54,8 +89,41 @@ index 61118eedda91103ffe9801239855f505c42b0751..977a08e28a7176f31d843786165952d6
          let start = offset + 1, end = start + node.content.size;
          for (let i = 0; i < this.local.length; i++) {
              let dec = this.local[i];
+@@ -4517,11 +4520,11 @@ function mapAndGatherRemainingDecorations(children, oldChildren, decorations, ma
+             gather(children[i + 2], oldChildren[i] + oldOffset + 1);
+     return decorations;
+ }
+-function takeSpansForNode(spans, node, offset) {
++function takeSpansForNode(spans, node, offset, start = 0, limit = spans.length) {
+     if (node.isLeaf)
+         return null;
+     let end = offset + node.nodeSize, found = null;
+-    for (let i = 0, span; i < spans.length; i++) {
++    for (let i = start, span; i < limit; i++) {
+         if ((span = spans[i]) && span.from > offset && span.to < end) {
+             (found || (found = [])).push(span);
+             spans[i] = null;
+@@ -4542,8 +4545,17 @@ function withoutNulls(array) {
+ // for recursive calls).
+ function buildTree(spans, node, offset, options) {
+     let children = [], hasNulls = false;
++    let ordered = !node.inlineContent && node.childCount > 1 && spans.every(
++        (span, i) => span.from <= span.to && (i == 0 || spans[i - 1].from <= span.from)
++    );
++    let next = 0;
+     node.forEach((childNode, localStart) => {
+-        let found = takeSpansForNode(spans, childNode, localStart + offset);
++        let start = localStart + offset, first = next;
++        if (ordered) {
++            let end = start + childNode.nodeSize;
++            while (next < spans.length && spans[next].from < end) next++;
++        }
++        let found = takeSpansForNode(spans, childNode, start, first, ordered ? next : spans.length);
+         if (found) {
+             hasNulls = true;
+             let subtree = buildTree(found, childNode, offset + localStart + 1, options);
 diff --git a/src/decoration.ts b/src/decoration.ts
-index 31ee3700a3da54a83f37c61a5a2e1c874d5e1ece..0b85b04628a0cae05b5a6d791d696a1008b1dd5c 100644
+index 31ee3700a3da54a83f37c61a5a2e1c874d5e1ece..9ce69735c49e2fd14ec880e4ab05ce8c72a16da4 100644
 --- a/src/decoration.ts
 +++ b/src/decoration.ts
 @@ -284,6 +284,8 @@ export interface DecorationSource {
@@ -83,6 +151,37 @@ index 31ee3700a3da54a83f37c61a5a2e1c874d5e1ece..0b85b04628a0cae05b5a6d791d696a10
      let start = offset + 1, end = start + node.content.size
      for (let i = 0; i < this.local.length; i++) {
        let dec = this.local[i]
+@@ -690,7 +694,7 @@ function mapAndGatherRemainingDecorations(
+-function takeSpansForNode(spans: (Decoration | null)[], node: Node, offset: number): Decoration[] | null {
++function takeSpansForNode(spans: (Decoration | null)[], node: Node, offset: number, start = 0, limit = spans.length): Decoration[] | null {
+   if (node.isLeaf) return null
+   let end = offset + node.nodeSize, found = null
+-  for (let i = 0, span; i < spans.length; i++) {
++  for (let i = start, span; i < limit; i++) {
+     if ((span = spans[i]) && span.from > offset && span.to < end) {
+       ;(found || (found = [])).push(span)
+       spans[i] = null
+@@ -717,8 +721,19 @@ function buildTree(
+   options: {onRemove?: (decorationSpec: any) => void}
+ ) {
+   let children: (DecorationSet | number)[] = [], hasNulls = false
++  // With ordered starts, a span starting before this child's end can never
++  // belong to a later sibling. Leave crossing and boundary spans local.
++  let ordered = !node.inlineContent && node.childCount > 1 && spans.every(
++    (span, i) => span.from <= span.to && (i == 0 || spans[i - 1].from <= span.from)
++  )
++  let next = 0
+   node.forEach((childNode, localStart) => {
+-    let found = takeSpansForNode(spans, childNode, localStart + offset)
++    let start = localStart + offset, first = next
++    if (ordered) {
++      let end = start + childNode.nodeSize
++      while (next < spans.length && spans[next].from < end) next++
++    }
++    let found = takeSpansForNode(spans, childNode, start, first, ordered ? next : spans.length)
+     if (found) {
+       hasNulls = true
+       let subtree = buildTree(found, childNode, offset + localStart + 1, options)
 diff --git a/src/viewdesc.ts b/src/viewdesc.ts
 index 007ee1c97a51681ed7c76686bd0a8d7db8de05b8..973238dfc4a6ec54b1205ad8e313c249bc226ec8 100644
 --- a/src/viewdesc.ts
