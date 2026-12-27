@@ -541,16 +541,6 @@ export function createSyncedVisitorPreview(options: {
             attached.push(stored.file);
           }
         }
-        if (attached.length > APP_BACKEND_OPERATION_FILES) {
-          throw new AppBackendLimitError(
-            appBackendLimit(
-              "Action attachments",
-              APP_BACKEND_OPERATION_FILES,
-              attached.length,
-              "files",
-            ),
-          );
-        }
         const result = await evaluate(
           session,
           state,
@@ -638,7 +628,6 @@ export function createSyncedVisitorPreview(options: {
     subscribeDatasetChanges(
       publicationId: string,
       authorityRevision: number,
-      _capabilities: readonly AppDatasetCapability[],
       visitor: AppPreviewVisitor,
       onWake: () => void,
     ): () => void {

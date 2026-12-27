@@ -950,13 +950,7 @@ export function createServerDatasetApps(options: {
     ) => {
       const { capabilities } = current(publicationId, expected);
       if (visitor)
-        return visitorPreview.subscribeDatasetChanges(
-          publicationId,
-          expected,
-          capabilities,
-          visitor,
-          onWake,
-        );
+        return visitorPreview.subscribeDatasetChanges(publicationId, expected, visitor, onWake);
       return (
         options.subscribeDatasets?.(
           capabilities.map((cap) => cap.datasetId),

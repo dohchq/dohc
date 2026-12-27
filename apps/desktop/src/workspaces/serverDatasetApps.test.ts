@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { openedLocalState } from "../testing/preparedLocalState";
+import { openAppSession } from "../testing/openAppSession";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { unguardedCollections } from "../testing/collectionsHolder";
@@ -242,14 +243,7 @@ it("opens a table the app's operations use in the server's approved rules, and n
       beginOpenCollection: () => show,
     });
     try {
-      const url = new URL(session.url);
-      const post = (path: string, body: unknown, extra?: Record<string, string>) =>
-        fetch(url.origin + path, {
-          method: "POST",
-          headers: { origin: url.origin, "content-type": "application/json", ...extra },
-          body: JSON.stringify(body),
-        });
-      const { proof } = await (await post("/session", { handoff: url.hash.slice(1) })).json();
+      const { post, proof } = await openAppSession(session.url);
       const response = await post(
         "/host",
         { op: "host.openCollection", table, history: false },
@@ -536,7 +530,7 @@ it("sends a synced workspace's outside call through its server, which adds the s
   const app = await preparePublication(files, "stats");
   const published = await host.apps.activate(app, new AbortController().signal, { window: true });
   const call = (approved = published) =>
-    host.apps.external!(
+    host.apps.external(
       approved.publicationId,
       { authorityRevision: approved.authorityRevision, operation: "events", input: {} },
       new AbortController().signal,
@@ -947,7 +941,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
   // Once the copy is warm, preview runs entirely locally in memory.
   seedAvailable = true;
   let wakes = 0;
-  const unsub = host.apps.subscribeDatasetChanges?.(
+  const unsub = host.apps.subscribeDatasetChanges(
     published.publicationId,
     published.authorityRevision,
     () => {
@@ -955,7 +949,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
     },
     visitorA,
   );
-  const initialRev = host.apps.datasetRevisions?.(
+  const initialRev = host.apps.datasetRevisions(
     published.publicationId,
     published.authorityRevision,
     visitorA,
@@ -993,7 +987,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
   );
   expect(wakes).toBe(1);
   expect(
-    host.apps.datasetRevisions?.(published.publicationId, published.authorityRevision, visitorA),
+    host.apps.datasetRevisions(published.publicationId, published.authorityRevision, visitorA),
   ).toEqual({ orders: 2 });
 
   // Visitor A sees their new preview row; Visitor B on the same session does not.
@@ -1016,7 +1010,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
 
   // External HTTP calls fail closed in synced visitor preview without contacting the server.
   await expect(
-    host.apps.external!(
+    host.apps.external(
       published.publicationId,
       {
         authorityRevision: published.authorityRevision,
@@ -1139,7 +1133,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
 
   // Zero network trips reached the relay during the entire visitor preview session.
   expect(f.trips).toEqual([]);
-  unsub?.();
+  unsub();
 
   // Releasing the preview session discards in-memory mutations.
   host.apps.releaseVisitorPreview("sess-1");

@@ -17,6 +17,7 @@ import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifac
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { fixture, limits } from "../../../../services/sync-relay/src/datasetTestFixture";
 import { createSyncRelayHandler } from "../../../../services/sync-relay/src/server";
+import { openAppSession } from "../testing/openAppSession";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { withUnreadablePath } from "../testing/withUnreadablePath";
 import { createOwnerAppPublicationHandler } from "../ipc/ownerAppPublicationIpc";
@@ -702,20 +703,11 @@ it("lets a member compile, approve, and launch a Personal app that runs a grante
   });
   const launched = await m.invoke({ action: "launchLocal", publicationId });
   if (launched.kind !== "localLaunched") throw new Error("Not launched");
-  const url = new URL(launched.url);
-  const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-    fetch(url.origin + path, {
-      method: "POST",
-      headers: { origin: url.origin, "content-type": "application/json", ...headers },
-      body: JSON.stringify(body),
-    });
-  const session = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
-    proof: string;
-  };
+  const { post, proof } = await openAppSession(launched.url);
   const read = await post(
     "/backend",
     { id: "one", op: "backend.invoke", operation: "read", idempotencyKey: "read-1", input: {} },
-    { "x-dohc-app-proof": session.proof },
+    { "x-dohc-app-proof": proof },
   );
   expect(read.status).toBe(200);
   expect(await read.json()).toMatchObject({
@@ -960,16 +952,7 @@ it("checks a Personal app at View access in a copy left from a membership", asyn
   m.runBrowser.mockImplementationOnce(async (input) => {
     const started = await input.startSession();
     try {
-      const url = new URL(started.url);
-      const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-        fetch(url.origin + path, {
-          method: "POST",
-          headers: { origin: url.origin, "content-type": "application/json", ...headers },
-          body: JSON.stringify(body),
-        });
-      const { proof } = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
-        proof: string;
-      };
+      const { post, proof } = await openAppSession(started.url);
       caller = await (
         await post(
           "/backend",
