@@ -311,29 +311,18 @@ mod tests {
         );
     }
 
-    fn format_two(file: &str) -> Ydoc {
-        let doc = Ydoc::wire();
-        let meta = doc.doc.get_or_insert_map(ROOT_META);
-        meta.insert(&mut doc.doc.transact_mut(), "schemaVersion", 2.0);
-        doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file)
-            .unwrap();
-        doc
-    }
-
     fn reading(doc: &Ydoc) -> String {
         doc.project(ContentKind::Richdoc).unwrap().content
     }
 
     #[test]
     fn restoring_a_blank_point_leaves_a_peers_concurrent_paragraph_alone() {
-        let note = format_two("# Title\n");
+        let note = format_two_note_for_test("# Title\n");
         let peer = Ydoc::wire();
         peer.apply(&note.encode_full_state()).unwrap();
         peer.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, "# Title\n\nPeer\n")
             .unwrap();
-        let point = Ydoc::wire();
-        let meta = point.doc.get_or_insert_map(ROOT_META);
-        meta.insert(&mut point.doc.transact_mut(), "schemaVersion", 2.0);
+        let point = empty_format_two_note_for_test();
         note.restore_held_content(ContentKind::Richdoc, &point)
             .unwrap();
         for (first, second) in [(&note, &peer), (&peer, &note)] {

@@ -1,3 +1,4 @@
+use super::body_sequence_fold_tests::writers;
 use super::*;
 
 fn note(blocks: usize, edit: &str) -> String {
@@ -119,14 +120,7 @@ fn folding_over_another_note_reads_as_a_fresh_fold() {
     }
 }
 
-fn writers(update: &[u8]) -> Vec<u64> {
-    let update = Update::decode_v1(update).expect("an update");
-    let mut clients: Vec<u64> = update.state_vector().iter().map(|(c, _)| c.get()).collect();
-    clients.sort_unstable();
-    clients
-}
-
-fn elsewhere(doc: &Ydoc) -> Ydoc {
+pub(super) fn elsewhere(doc: &Ydoc) -> Ydoc {
     let copy = Ydoc::wire();
     copy.apply(&doc.encode_full_state()).expect("the copy");
     copy
@@ -137,25 +131,19 @@ fn fold(doc: &Ydoc, kind: ContentKind, file: &str) -> Vec<u8> {
 }
 
 fn in_format(two: bool, markdown: &str) -> Ydoc {
-    let doc = Ydoc::wire();
-    if two {
-        let meta = doc.doc.get_or_insert_map(ROOT_META);
-        meta.insert(&mut doc.doc.transact_mut(), "schemaVersion", 2.0);
-    }
-    doc.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
-        .expect(markdown);
+    let doc = if two {
+        format_two_note_for_test(markdown)
+    } else {
+        folded(markdown)
+    };
     assert_eq!(doc.note_schema_version(), if two { 2 } else { 1 });
     doc
 }
 
-fn taken_in_twice(base: &Ydoc, kind: ContentKind, saved: &str, settled: Option<&str>) -> Vec<u8> {
+fn taken_in_twice(base: &Ydoc, kind: ContentKind, saved: &str) {
     let (here, there) = (elsewhere(base), elsewhere(base));
-    let mine = here
-        .fold_outside_save_derived(kind, saved, settled)
-        .expect(saved);
-    let theirs = there
-        .fold_outside_save_derived(kind, saved, settled)
-        .expect(saved);
+    let mine = fold(&here, kind, saved);
+    let theirs = fold(&there, kind, saved);
     assert_eq!(mine, theirs, "{saved:?}");
     assert_eq!(writers(&mine).len(), 1, "{saved:?}");
     here.apply(&theirs).expect("their fold");
@@ -163,14 +151,13 @@ fn taken_in_twice(base: &Ydoc, kind: ContentKind, saved: &str, settled: Option<&
     assert_eq!(here.encode_full_state(), there.encode_full_state());
     let read = here.project(kind).unwrap().content;
     let read = if kind == ContentKind::Richdoc {
-        here.settled_markdown_source(&read, || Ok::<_, ()>(settled.map(str::to_owned)))
+        here.settled_markdown_source(&read, || Ok::<_, ()>(None))
             .unwrap()
             .unwrap_or(read)
     } else {
         read
     };
     assert_eq!(read, saved);
-    mine
 }
 
 #[test]
@@ -184,12 +171,12 @@ fn two_computers_that_take_in_the_same_outside_save_write_it_once() {
                     "{blocks} blocks"
                 );
             }
-            taken_in_twice(&base, ContentKind::Richdoc, &note(blocks, " Edited."), None);
+            taken_in_twice(&base, ContentKind::Richdoc, &note(blocks, " Edited."));
         }
     }
     let base = Ydoc::wire();
     fold(&base, ContentKind::Plaintext, "one\ntwo\n");
-    taken_in_twice(&base, ContentKind::Plaintext, "one\nthree\n", None);
+    taken_in_twice(&base, ContentKind::Plaintext, "one\nthree\n");
 }
 
 #[test]
