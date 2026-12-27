@@ -28,12 +28,11 @@ import { dirnameOf } from "../path";
 import { FolderLabel } from "../ui/PathLine";
 import { NameLine } from "../ui/NameLine";
 import {
-  DiffCounts,
-  UnifiedDiffLines,
   buildUnifiedDiffLines,
   computeTextDiff,
   type UnifiedDiffLine,
-} from "./unifiedDiff";
+} from "@dohc/workspace-contracts/text-diff";
+import { DiffCounts, UnifiedDiffLines } from "./unifiedDiff";
 import {
   MomentAuthor,
   MomentName,

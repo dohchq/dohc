@@ -33,7 +33,8 @@ import { formatClock } from "../time";
 import { CopyButton } from "../ui/CopyButton";
 import { DangerButton, PrimaryButton, SecondaryButton } from "../ui/controls";
 import { PendingState } from "../ui/PendingState";
-import { UnifiedDiffLines, buildUnifiedDiffLines, computeTextDiff } from "./unifiedDiff";
+import { buildUnifiedDiffLines, computeTextDiff } from "@dohc/workspace-contracts/text-diff";
+import { UnifiedDiffLines } from "./unifiedDiff";
 
 export const CHANGE_ICONS: Record<CollectionChangeIcon, { icon: LucideIcon; tone: string }> = {
   add: { icon: Plus, tone: "text-success" },

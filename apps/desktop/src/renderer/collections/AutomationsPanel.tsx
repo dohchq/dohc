@@ -34,7 +34,7 @@ import { isWorkspaceUpdatingError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { KeptWork } from "../keptWork";
 import { listAccount, ListAccountContext } from "../listAccount";
-import { relativeTime } from "../relativeTime";
+import { relativeTime } from "@dohc/interface-words/notices";
 import { computerInSentence, shownScheduleHost } from "../scheduleHost";
 import { SwitchControl } from "../settings/SettingRow";
 import { EmptyState, IconButton, SecondaryButton } from "../ui/controls";

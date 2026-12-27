@@ -292,4 +292,3 @@ export function createAgentWatch(deps: {
     },
   };
 }
-export type AgentWatch = ReturnType<typeof createAgentWatch>;

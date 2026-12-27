@@ -50,12 +50,8 @@ import { useCommitOnRelease } from "./workbench/useCommitOnRelease";
 import { useRequestSequence } from "./useRequestSequence";
 import { revealInFileManagerLabel } from "../workspaces/explorerMenu";
 
-// The workspace manager. It is the first-run screen and the "manage
-// workspaces" screen in one: with nothing registered it is only the routes
-// on the right; with workspaces, the list on the left is the switcher, each
-// row showing the name and the path the dropdown cannot fit. Nothing new to
-// learn between the two states.
-
+// With no registered workspaces the manager only offers ways to open one.
+// Otherwise the switcher on the left shows each workspace's name and path.
 function RouteButton(props: {
   icon: LucideIcon;
   label: string;

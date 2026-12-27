@@ -1,7 +1,8 @@
 import type { UnifiedDiffLine } from "@dohc/workspace-contracts/text-diff";
 import type { ReactNode } from "react";
 
-export * from "@dohc/workspace-contracts/text-diff";
+// Keep the imports used by the legacy WorkspaceVersions and StatesPage views.
+export { buildUnifiedDiffLines, computeTextDiff } from "@dohc/workspace-contracts/text-diff";
 
 // A changed line's text, with its changed words inside <ins> or <del>, which
 // screen readers announce as an insertion or a deletion. A deleted word keeps
@@ -26,10 +27,9 @@ function LineText({ line }: { line: UnifiedDiffLine }) {
   return parts;
 }
 
-// The shared diff-lines block (history diff page, versions compare page,
-// proposal review): old/new gutters, a quiet +/− mark, then the text. A
-// changed line is tinted with a bar at its edge; the mark says which way it
-// changed without color. Screen readers hear the line's prefix instead.
+// Old and new line numbers precede the +/− mark and text. Changed lines
+// have a background tint. Screen readers hear “Added” or “Removed” in
+// place of the mark.
 export function UnifiedDiffLines(props: { lines: UnifiedDiffLine[]; testId?: string }) {
   return (
     <div

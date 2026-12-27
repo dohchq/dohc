@@ -83,10 +83,7 @@ import { useWindowNotices } from "./useWindowNotices";
 
 type Shell = ReturnType<typeof useShellError>;
 
-/**
- * What a surface inside an owned home reaches through WorkspaceNotices: the
- * same reporters, clears and steps the workspace shell gives its own views.
- */
+/** Views in an owned home use this handle to report and clear notices and offer recovery actions. */
 export interface WorkspaceNoticesHandle {
   workspaceId: string;
   reportFailure: ReportShellFailure;
@@ -190,10 +187,9 @@ interface WorkspaceNotices {
 const NO_SHARE_MOUNTS: NonNullable<WorkspaceSummary["shareMounts"]> = [];
 const NO_SUMMARIES: readonly string[] = [];
 /**
- * Notices for an owned home on the canvas: one owner scoped to the
- * workspace, with the data-safety notices the workspace shell files, and the
- * Notices center docked bottom-right. Set-aside edits for this workspace
- * always show it, so recoverable text never sits where nobody can reach it.
+ * One notice owner per workspace in an owned home. The bell sits in the
+ * toolbar when provided, otherwise at the top right. Set-aside edits always
+ * make it visible so the person can reach their recoverable text.
  * Call it inside the home's WorkspaceSessionProvider.
  */
 export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNotices {

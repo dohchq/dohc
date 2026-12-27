@@ -3,11 +3,7 @@ import {
   jsonStringEncodedLength,
 } from "@dohc/workspace-engine-client/limits";
 import { describe, expect, it } from "vitest";
-import {
-  CONFLICT_COMBINED_EDIT_MAX_BYTES,
-  CONFLICT_HEALTHY_DOCUMENT_MAX_BYTES,
-  applyCombinedChange,
-} from "./conflictPane";
+import { CONFLICT_COMBINED_EDIT_MAX_BYTES, applyCombinedChange } from "./conflictPane";
 
 /// What the rest of a `conflicts.resolve` request can spend, generously.
 ///
@@ -31,13 +27,11 @@ describe("the bound on what a combined copy can be edited to", () => {
   });
 
   it("measures a multi-byte document in bytes, not characters", () => {
-    // The case that made the unit matter: a CJK document well under the
-    // corpus's character maximum, and over the bound in bytes. If the enforced
-    // limit ever went back to counting characters, this document would be
-    // accepted and then refused by the engine.
+    // This text fits if we count code units. Each character takes three
+    // bytes in UTF-8, so the encoded body exceeds the edit limit.
     const han = String.fromCodePoint(0x65e5);
     const cjk = han.repeat(400_000);
-    expect(cjk.length).toBeLessThan(CONFLICT_HEALTHY_DOCUMENT_MAX_BYTES);
+    expect(cjk.length).toBeLessThan(CONFLICT_COMBINED_EDIT_MAX_BYTES);
     expect(applyCombinedChange(cjk).accepted).toBe(false);
 
     // And the honest capacity of the bound for that script: three bytes per

@@ -405,7 +405,7 @@ export const chatWords = {
     "dohc could not send this message. It would start too many agents on your computers. Mention fewer agents.",
 } as const;
 
-// A notice's time, as the desktop's Notices show it (apps/desktop/src/renderer/relativeTime.ts, which can move here).
+// Coarse time for notices, automation runs and other activity lists.
 export function relativeTime(thenMs: number, nowMs: number = Date.now()): string {
   const minutes = Math.floor(Math.max(0, nowMs - thenMs) / 60_000);
   if (minutes < 1) return "just now";

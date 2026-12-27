@@ -12,7 +12,7 @@ import type {
   UndoCollectionAutomationRunResult,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
-import { relativeTime } from "../relativeTime";
+import { relativeTime } from "@dohc/interface-words/notices";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";

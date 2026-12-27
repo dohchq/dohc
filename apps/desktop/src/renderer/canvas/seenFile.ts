@@ -41,12 +41,6 @@ export function useSeenFile(workspaceId: string, path: string | null, revision: 
   }, [seen, workspaceId, path, revision]);
 }
 
-/** The same, for a widget whose content is drawn by something that is also used off the canvas. */
-export function SeenFile(props: { workspaceId: string; path: string; revision: unknown }): null {
-  useSeenFile(props.workspaceId, props.path, props.revision);
-  return null;
-}
-
 /**
  * Compares a Collection of files by its rules and each of its records. An edit made in the widget
  * names the file it changed with `seenRecord`.
