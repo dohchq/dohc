@@ -51,6 +51,9 @@ const summary = (claimId: string, createdAtMs: number) =>
 
 function fakeLedger(pending: AutomationClaim[]) {
   const calls: Array<[string, unknown]> = [];
+  const unexpected = async () => {
+    throw new Error("Unexpected live claim ledger operation");
+  };
   const ledger: LiveClaimLedger = {
     incarnation: "host-1",
     engine: {
@@ -63,7 +66,14 @@ function fakeLedger(pending: AutomationClaim[]) {
         calls.push(["release", input]);
         return summary(input.claimId, 1);
       },
-    } as LiveClaimLedger["engine"],
+      subscribeAutomation: unexpected,
+      unsubscribeAutomation: unexpected,
+      retryAutomationClaim: unexpected,
+      listAutomationClaims: unexpected,
+      listAutomationFailures: unexpected,
+      getAutomationClaim: unexpected,
+      pruneAutomationHistory: unexpected,
+    },
   };
   return { ledger, calls };
 }
