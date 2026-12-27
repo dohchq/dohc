@@ -125,10 +125,6 @@ export function sweepExpiredPushDevices(storage: StorageContext, nowMs: number):
  */
 export function bindPushDevice(storage: StorageContext, input: BindPushDeviceInput): PushDeviceRow {
   const named = (row: PushDeviceRow): PushDeviceRow => {
-    storage.db
-      .prepare(`INSERT INTO sync_relay_push_device_names (generation, account_name) VALUES (?, ?)
-        ON CONFLICT(generation) DO UPDATE SET account_name = excluded.account_name`)
-      .run(row.generation, (input.accountName ?? "").slice(0, 1024));
     // Mentions match the account's name, as a browser's subscription keeps it.
     saveAccountName(storage, input.userId, input.accountName ?? null, input.nowMs);
     return row;
