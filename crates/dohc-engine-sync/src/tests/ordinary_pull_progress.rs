@@ -142,11 +142,7 @@ fn prepared_pull_restart_replays_before_apply_during_apply_and_before_cursor_com
         let expected = match boundary {
             "before apply" => 0,
             "partial apply" => {
-                let fault = CrashAt {
-                    point: FaultPoint::SyncBeforeApplyCommit,
-                    nth: 1,
-                    seen: AtomicUsize::new(0),
-                };
+                let fault = CrashAt::nth(FaultPoint::SyncBeforeApplyCommit, 1);
                 assert!(
                     client
                         .apply_pull(
@@ -368,12 +364,25 @@ fn abandoning_the_pull_keeps_what_it_applied_and_where_it_stopped() {
     assert_eq!(applied(&engine), before);
 }
 
-/// Crashes the `nth` time a pass reaches `point`, before its transaction
-/// commits.
+/// Crash on the zero-based occurrence of the selected fault point.
 pub(super) struct CrashAt {
-    pub(super) point: FaultPoint,
-    pub(super) nth: usize,
-    pub(super) seen: AtomicUsize,
+    point: FaultPoint,
+    nth: usize,
+    seen: AtomicUsize,
+}
+
+impl CrashAt {
+    pub(super) fn nth(point: FaultPoint, nth: usize) -> Self {
+        Self {
+            point,
+            nth,
+            seen: AtomicUsize::new(0),
+        }
+    }
+
+    pub(super) fn reached(&self) -> bool {
+        self.seen.load(Ordering::SeqCst) > self.nth
+    }
 }
 
 impl dohc_engine_storage::FaultInjector for CrashAt {
