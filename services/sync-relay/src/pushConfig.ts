@@ -6,7 +6,6 @@ import {
   type KeyObject,
 } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { isIP } from "node:net";
 import {
   isApnsEnvironment,
   isPushP256Point,
@@ -92,11 +91,7 @@ export function readPushConfig(env: Record<string, string | undefined>): PushCon
         .map((host) => host.trim().toLowerCase()),
     );
     if (
-      !hosts.size ||
-      [...hosts].some(
-        (host) =>
-          !/^\.?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/u.test(host) || isIP(host) !== 0,
-      )
+      [...hosts].some((host) => !/^\.?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/u.test(host))
     )
       throw Error();
     return {

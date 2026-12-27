@@ -55,10 +55,7 @@ export function saveAccountName(
   if (accountIsFenced(storage, userId)) return;
   const normalized = normalizeShareDiscussionDisplayName(name);
   if (!normalized.ok) return;
-  const current = storage.db
-    .prepare("SELECT display_name FROM sync_relay_account_names WHERE user_id = ?")
-    .get(userId);
-  if (current?.display_name === normalized.value) return;
+  if (accountName(storage, userId) === normalized.value) return;
   storage.db
     .prepare(`INSERT INTO sync_relay_account_names (user_id, display_name, handle, updated_at_ms)
     VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET display_name = excluded.display_name,
@@ -146,17 +143,7 @@ export function recordAccountName(
   nowMs = Date.now(),
   generation?: number,
 ): void {
-  if (accountIsFenced(storage, userId) || isStaleGeneration(storage.db, userId, generation)) return;
-  const normalized = normalizeShareDiscussionDisplayName(name);
-  const desired = normalized.ok ? normalized.value : null;
-  if (accountName(storage, userId) === desired) {
-    if (generation !== undefined) noteAppliedGeneration(storage.db, userId, generation);
-    return;
-  }
-  storage.tx(
-    () => applyAccountNameInTransaction(storage, userId, name, nowMs, generation),
-    NO_LIVE_AUTHORITY,
-  );
+  recordAccountNames(storage, [[userId, name]], nowMs, generation);
 }
 
 /** Keeps changed account names in one transaction, clearing rows whose authoritative lookup returned an unusable name. */
