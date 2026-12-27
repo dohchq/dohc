@@ -22,9 +22,10 @@ export class BrowserControlError extends Error {
 export function abortable<A>(work: Promise<A>, signal: AbortSignal): Promise<A> {
   return new Promise<A>((resolve, reject) => {
     const stop = () => reject(signal.reason);
+    // The work may still fail after the caller has stopped waiting, even on entry.
+    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
     if (signal.aborted) return stop();
     signal.addEventListener("abort", stop, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
   });
 }
 
