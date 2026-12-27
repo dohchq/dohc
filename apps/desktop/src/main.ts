@@ -84,6 +84,7 @@ import {
   ownerShareLabels,
   refreshOwnerShareLabels,
   createOwnerShareLabelRefresh,
+  createRoomCanvasNameLookup,
 } from "./workspaces/ownerShareLabels";
 import { listCanvasLayouts, readCanvasLayout } from "./workspaces/roomLayout";
 import { describeAutomationDataset } from "./workspaces/automationDatasetDescription";
@@ -2459,7 +2460,11 @@ async function labelsForOwnerShare(
   workspace: EngineWorkspace,
   credentials: CloudSessionCredentials,
   selector: { paths?: unknown; channelWireId?: unknown },
-  options: { refresh?: boolean; groupNames?: () => Promise<Map<string, string>> } = {},
+  options: {
+    refresh?: boolean;
+    groupNames?: () => Promise<Map<string, string>>;
+    roomCanvasName?: (wireId: string) => Promise<string | null>;
+  } = {},
 ) {
   const generation = credentialCacheGeneration;
   const lease = requireWorkspaceAuthority(workspace.workspaceId);
@@ -2483,6 +2488,9 @@ async function labelsForOwnerShare(
         return null;
       }
     };
+    const roomCanvasName =
+      options.roomCanvasName ??
+      createRoomCanvasNameLookup(() => listCanvasLayouts(workspace.rootPath));
     const labels = await ownerShareLabels({
       rootPath: workspace.rootPath,
       selector,
@@ -2504,10 +2512,7 @@ async function labelsForOwnerShare(
             }),
           )
         )?.layout.title ?? null,
-      roomCanvasName: async (wireId) =>
-        (await lookup(() => listCanvasLayouts(workspace.rootPath)))?.canvases.find(
-          ({ layout }) => layout.roomId === wireId,
-        )?.layout.title ?? null,
+      roomCanvasName: (wireId) => lookup(() => roomCanvasName(wireId)),
       groupName: async (wireId) =>
         (await lookup(options.groupNames ?? (() => ownerGroupNames(workspace))))?.get(wireId) ??
         null,
@@ -3698,6 +3703,9 @@ function engineForWorkspace(
   const refreshShareLabels = () =>
     scheduleShareLabelRefresh(workspace.workspaceId, () => {
       let groups: Promise<Map<string, string>> | undefined;
+      const roomCanvasName = createRoomCanvasNameLookup(() =>
+        listCanvasLayouts(workspace.rootPath),
+      );
       return refreshOwnerShareLabels({
         workspaceId: workspace.workspaceId,
         list: async () => {
@@ -3736,6 +3744,7 @@ function engineForWorkspace(
         labels: (selector) =>
           labelsForOwnerShare(workspace, credentials, selector, {
             refresh: true,
+            roomCanvasName,
             groupNames: () => (groups ??= ownerGroupNames(workspace)),
           }),
         update: (shareId, labels) =>
