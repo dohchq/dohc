@@ -55,17 +55,16 @@ function deployment(name: string): string {
   return configPath;
 }
 
-async function run(args: string[], umask?: number, platform?: "darwin", preload?: string) {
+async function run(args: string[], platform?: "darwin") {
   try {
     const invocation =
-      umask === undefined && platform === undefined
+      platform === undefined
         ? [command, ...args]
         : [
             "--input-type=module",
             "--eval",
-            `if (${umask !== undefined}) process.umask(${umask}); if (${platform !== undefined}) Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} }); process.argv = [process.execPath, ${JSON.stringify(command)}, ...${JSON.stringify(args)}]; await import(${JSON.stringify(pathToFileURL(command).href)});`,
+            `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} }); process.argv = [process.execPath, ${JSON.stringify(command)}, ...${JSON.stringify(args)}]; await import(${JSON.stringify(pathToFileURL(command).href)});`,
           ];
-    if (preload) invocation.unshift("--import", pathToFileURL(preload).href);
     const result = await exec(process.execPath, invocation, {
       windowsHide: true,
       timeout: runTimeout(),
@@ -152,7 +151,7 @@ it.skipIf(process.platform === "darwin")(
       credential.instanceId,
     ];
     expect((await run(revoke)).code).toBe(1);
-    const revoked = await run([...revoke, "--confirm-revoke"], undefined, "darwin");
+    const revoked = await run([...revoke, "--confirm-revoke"], "darwin");
     expect(revoked).toMatchObject({
       code: 0,
       stdout: `Device host credential revoked.\nDeployment config: ${JSON.stringify(config)}\nHost admission: closed\n`,
