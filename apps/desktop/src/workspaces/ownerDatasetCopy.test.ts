@@ -2,54 +2,66 @@ import { chmod, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect, it, vi } from "vitest";
-import { fixture, limits } from "../../../../services/sync-relay/src/datasetTestFixture";
+import { fixture, id, limits } from "../../../../services/sync-relay/src/datasetTestFixture";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { parseDatasetDescription, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-compiler";
 import type { DatasetReplicaSource } from "@dohc/app-backend-runtime/replica";
+import { deferred } from "../testing/deferred";
 import { NothingSent } from "../ipc/changeAccount";
 import type { OwnerDatasetData } from "./remoteDataset";
 import { createOwnerDatasetCopy } from "./ownerDatasetCopy";
 import { DatasetCopyOfflineError, DatasetCopyRefusedError } from "./remoteDatasetReplica";
 
-// Set to make this computer's copy fail to write what the server sent, as a full disk does.
-const disk = vi.hoisted(() => ({ full: false }));
-vi.mock("@dohc/app-backend-runtime/replica", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@dohc/app-backend-runtime/replica")>();
-  return {
-    ...actual,
-    createDatasetReplica: async (...args: Parameters<typeof actual.createDatasetReplica>) => {
-      const replica = await actual.createDatasetReplica(...args);
-      return Object.assign(Object.create(replica) as typeof replica, {
-        catchUp: (...catchUp: Parameters<typeof replica.catchUp>) =>
-          disk.full
-            ? Promise.reject(
-                Object.assign(new Error("ENOSPC: no space left on device, write"), {
-                  code: "ENOSPC",
-                }),
-              )
-            : replica.catchUp(...catchUp),
-      });
-    },
-  };
-});
-
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-
-it("persists real owner reads across restart, catches up, refuses offline writes, and keeps the copy when the server refuses it", async () => {
-  const f = fixture(),
-    directory = await mkdtemp(join(tmpdir(), "desktop-owner-copy-"));
+async function openHost(prefix: string, { subdirectory = "host", compile = true } = {}) {
+  const f = fixture();
+  const directory = await mkdtemp(join(tmpdir(), prefix));
+  const hostDirectory = join(directory, subdirectory);
   const host = await f.storage.createDatasetHost({
     publicEditRelease: undefined,
-    directory: join(directory, "host"),
-    blobDirectory: join(directory, "host", "blobs"),
+    directory: hostDirectory,
+    blobDirectory: join(hostDirectory, "blobs"),
     limits,
-    compileOperations: compileDatasetOperations,
+    ...(compile && { compileOperations: compileDatasetOperations }),
     onShutdownError(error) {
       throw error;
     },
   });
+  return { directory, host };
+}
+
+function entriesTables(): DatasetDefinition["tables"] {
+  return [
+    {
+      tableId: id(2),
+      name: "Entries",
+      sqlName: "entries",
+      primaryKey: "id",
+      fields: [
+        {
+          fieldId: id(3),
+          name: "ID",
+          sqlColumn: "id",
+          type: "number",
+          required: true,
+          unique: true,
+        },
+        {
+          fieldId: id(4),
+          name: "Name",
+          sqlColumn: "name",
+          type: "text",
+          required: true,
+          unique: false,
+        },
+      ],
+    },
+  ];
+}
+
+it("persists real owner reads across restart, catches up, refuses offline writes, and keeps the copy when the server refuses it", async () => {
+  const { directory, host } = await openHost("desktop-owner-copy-");
   const actor = { kind: "named" as const, workspaceId: "w", userId: "owner" },
     scope = { workspaceId: "w", datasetId: id(1) };
   const definition: DatasetDefinition = {
@@ -58,32 +70,7 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     name: "Entries",
     schemaPath: "schema.sql",
     operationsPath: "actions.js",
-    tables: [
-      {
-        tableId: id(2),
-        name: "Entries",
-        sqlName: "entries",
-        primaryKey: "id",
-        fields: [
-          {
-            fieldId: id(3),
-            name: "ID",
-            sqlColumn: "id",
-            type: "number",
-            required: true,
-            unique: true,
-          },
-          {
-            fieldId: id(4),
-            name: "Name",
-            sqlColumn: "name",
-            type: "text",
-            required: true,
-            unique: false,
-          },
-        ],
-      },
-    ],
+    tables: entriesTables(),
     operations: [
       {
         operationId: id(5),
@@ -530,17 +517,7 @@ it("persists real owner reads across restart, catches up, refuses offline writes
 it.each(["status", "closing"])(
   "erases a cached Collection after confirmed %s and cannot reopen it offline",
   async (mode) => {
-    const f = fixture(),
-      directory = await mkdtemp(join(tmpdir(), "desktop-deleted-copy-"));
-    const host = await f.storage.createDatasetHost({
-      publicEditRelease: undefined,
-      directory: join(directory, "host"),
-      blobDirectory: join(directory, "host", "blobs"),
-      limits,
-      onShutdownError(error) {
-        throw error;
-      },
-    });
+    const { directory, host } = await openHost("desktop-deleted-copy-", { compile: false });
     const actor = { kind: "named" as const, workspaceId: "w", userId: "owner" },
       scope = { workspaceId: "w", datasetId: id(1) };
     const definition: DatasetDefinition = {
@@ -611,20 +588,10 @@ it.each(["status", "closing"])(
       offline = false,
       holdMutation = false;
     let updateSignal: AbortSignal | undefined;
-    let mutationStarted!: () => void, releaseMutation!: () => void;
-    const started = new Promise<void>((resolve) => {
-        mutationStarted = resolve;
-      }),
-      release = new Promise<void>((resolve) => {
-        releaseMutation = resolve;
-      });
-    let deletionStarted!: () => void, releaseDeletion!: () => void;
-    const deleting = new Promise<void>((resolve) => {
-        deletionStarted = resolve;
-      }),
-      releaseDelete = new Promise<void>((resolve) => {
-        releaseDeletion = resolve;
-      });
+    const mutationStarted = deferred();
+    const releaseMutation = deferred();
+    const deletionStarted = deferred();
+    const releaseDeletion = deferred();
     const source: DatasetReplicaSource = {
       async capture(signal) {
         updateSignal = signal;
@@ -648,16 +615,16 @@ it.each(["status", "closing"])(
       },
       async invoke(input: Parameters<OwnerDatasetData["invoke"]>[0]) {
         if (holdMutation) {
-          mutationStarted();
-          await release;
+          mutationStarted.resolve();
+          await releaseMutation.promise;
           return { result: null, revision: 2, replayed: false };
         }
         return host.invoke(actor, { ...input, workspaceId: "w", access: { kind: "data" } });
       },
       async deleteDataset(input: Parameters<NonNullable<OwnerDatasetData["deleteDataset"]>>[0]) {
         if (mode === "closing") {
-          deletionStarted();
-          await releaseDelete;
+          deletionStarted.resolve();
+          await releaseDeletion.promise;
         }
         return host.deleteDataset(actor, { ...input, workspaceId: "w" });
       },
@@ -686,7 +653,7 @@ it.each(["status", "closing"])(
           (value) => ({ value }),
           (error) => ({ error }),
         );
-      await started;
+      await mutationStarted.promise;
       await copy.saveOfflineWrites("items", {
         remove: [],
         put: [
@@ -713,9 +680,9 @@ it.each(["status", "closing"])(
         };
       if (mode === "closing") {
         const deletionRequest = copy.data(remote, source, signal).deleteDataset!(deletion);
-        await deleting;
+        await deletionStarted.promise;
         const closeRequest = copy.close();
-        releaseDeletion();
+        releaseDeletion.resolve();
         await Promise.all([deletionRequest, closeRequest]);
       } else {
         await remote.deleteDataset!(deletion);
@@ -725,7 +692,7 @@ it.each(["status", "closing"])(
       }
       // An update still downloading stops, so it leaves none of the deleted Collection behind.
       expect(updateSignal?.aborted).toBe(true);
-      releaseMutation();
+      releaseMutation.resolve();
       expect(await pendingMutation).toMatchObject({
         error: expect.objectContaining({ message: expect.stringContaining("unavailable") }),
       });
@@ -756,18 +723,7 @@ it.each(["status", "closing"])(
 );
 
 it("runs read-only SQL, EXPLAIN, and records traces on the synced owner copy", async () => {
-  const f = fixture(),
-    directory = await mkdtemp(join(tmpdir(), "desktop-copy-inspector-"));
-  const host = await f.storage.createDatasetHost({
-    publicEditRelease: undefined,
-    directory: join(directory, "host"),
-    blobDirectory: join(directory, "host", "blobs"),
-    limits,
-    compileOperations: compileDatasetOperations,
-    onShutdownError(error) {
-      throw error;
-    },
-  });
+  const { directory, host } = await openHost("desktop-copy-inspector-");
   const actor = { kind: "named" as const, workspaceId: "w", userId: "owner" },
     scope = { workspaceId: "w", datasetId: id(1) };
   const definition: DatasetDefinition = {
@@ -776,32 +732,7 @@ it("runs read-only SQL, EXPLAIN, and records traces on the synced owner copy", a
     name: "Entries",
     schemaPath: "schema.sql",
     operationsPath: "actions.js",
-    tables: [
-      {
-        tableId: id(2),
-        name: "Entries",
-        sqlName: "entries",
-        primaryKey: "id",
-        fields: [
-          {
-            fieldId: id(3),
-            name: "ID",
-            sqlColumn: "id",
-            type: "number",
-            required: true,
-            unique: true,
-          },
-          {
-            fieldId: id(4),
-            name: "Name",
-            sqlColumn: "name",
-            type: "text",
-            required: true,
-            unique: false,
-          },
-        ],
-      },
-    ],
+    tables: entriesTables(),
     operations: [
       {
         operationId: id(5),
@@ -961,18 +892,7 @@ it("runs read-only SQL, EXPLAIN, and records traces on the synced owner copy", a
 });
 
 it("serves warm app reads locally via readIfReady, survives short-lived IPC aborts, fences writes with minRevision, and stops on remote archive", async () => {
-  const f = fixture(),
-    directory = await mkdtemp(join(tmpdir(), "dohc-owner-copy-fast-"));
-  const host = await f.storage.createDatasetHost({
-    publicEditRelease: undefined,
-    directory: join(directory, "server"),
-    blobDirectory: join(directory, "server", "blobs"),
-    limits,
-    compileOperations: compileDatasetOperations,
-    onShutdownError(error) {
-      throw error;
-    },
-  });
+  const { directory, host } = await openHost("dohc-owner-copy-fast-", { subdirectory: "server" });
   const actor = { kind: "named" as const, workspaceId: "w", userId: "owner" },
     scope = { workspaceId: "w", datasetId: id(1) };
   const definition: DatasetDefinition = {
@@ -981,32 +901,7 @@ it("serves warm app reads locally via readIfReady, survives short-lived IPC abor
     name: "Ledger",
     schemaPath: "data/schema.sql",
     operationsPath: "data/operations.js",
-    tables: [
-      {
-        tableId: id(2),
-        name: "Entries",
-        sqlName: "entries",
-        primaryKey: "id",
-        fields: [
-          {
-            fieldId: id(3),
-            name: "ID",
-            sqlColumn: "id",
-            type: "number",
-            required: true,
-            unique: true,
-          },
-          {
-            fieldId: id(4),
-            name: "Name",
-            sqlColumn: "name",
-            type: "text",
-            required: true,
-            unique: false,
-          },
-        ],
-      },
-    ],
+    tables: entriesTables(),
     operations: [
       {
         operationId: id(5),
