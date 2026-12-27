@@ -1,3 +1,4 @@
+use crate::background_task::BackgroundTask;
 use crate::rpc::automations::{
     AUTOMATION_CLAIM_MAX_ATTEMPTS, AUTOMATION_CLAIM_REAP_IDLE_MS, automation_claimed_event_json,
 };
@@ -12,47 +13,22 @@ use std::time::Duration;
 const RECOVERY_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Finishes startup recovery as interrupted claims age past the live-handler guard.
-pub(crate) struct AutomationRecovery {
-    cancel: CancellationToken,
-    task: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl AutomationRecovery {
-    pub(crate) fn spawn(
-        actor: ActorHandle,
-        workspace_id: String,
-        attempts: Vec<AutomationClaimAttempt>,
-        events: EngineEvents,
-    ) -> Self {
-        let cancel = CancellationToken::new();
-        let task = tokio::spawn(recover_interrupted_claims(
+pub(crate) fn spawn(
+    actor: ActorHandle,
+    workspace_id: String,
+    attempts: Vec<AutomationClaimAttempt>,
+    events: EngineEvents,
+) -> BackgroundTask {
+    BackgroundTask::spawn(|cancel| {
+        recover_interrupted_claims(
             actor,
             workspace_id,
             attempts,
             events,
-            cancel.clone(),
-            crate::rpc::request::now_ms,
-        ));
-        Self {
             cancel,
-            task: Some(task),
-        }
-    }
-
-    pub(crate) fn request_shutdown(&self) {
-        self.cancel.cancel();
-    }
-
-    pub(crate) fn begin_shutdown(mut self) -> Option<tokio::task::JoinHandle<()>> {
-        self.cancel.cancel();
-        self.task.take()
-    }
-}
-
-impl Drop for AutomationRecovery {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-    }
+            crate::rpc::request::now_ms,
+        )
+    })
 }
 
 async fn recover_interrupted_claims(
@@ -328,7 +304,7 @@ mod tests {
             .automation_running_attempts(WORKSPACE.to_owned())
             .await
             .expect("shutdown snapshot");
-        let recovery = AutomationRecovery::spawn(
+        let recovery = spawn(
             actor,
             WORKSPACE.to_owned(),
             attempts,

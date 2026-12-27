@@ -7,6 +7,7 @@ mod replica_mode;
 pub mod replica_sandbox;
 
 mod automation_recovery;
+mod background_task;
 pub(crate) mod capture_driver;
 mod capture_file_ids;
 mod capture_folders;

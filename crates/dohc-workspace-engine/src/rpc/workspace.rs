@@ -1,6 +1,7 @@
 use crate::EngineService;
 use crate::SelfWriteSuppression;
 use crate::automation_recovery;
+use crate::background_task::BackgroundTask;
 use crate::capture_driver;
 use crate::lock;
 use crate::root_binding;
@@ -76,9 +77,9 @@ pub(crate) struct OpenWorkspace {
     projects_collections: bool,
     collection_projection:
         Arc<Mutex<Option<crate::collection_projection::CollectionProjectionWorker>>>,
-    automation_recovery: Arc<Mutex<Option<automation_recovery::AutomationRecovery>>>,
+    automation_recovery: Arc<Mutex<Option<BackgroundTask>>>,
     undo_recovery: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
-    markdown_recovery: Arc<Mutex<Option<super::markdown_recovery::MarkdownRecovery>>>,
+    markdown_recovery: Arc<Mutex<Option<BackgroundTask>>>,
     /// Held by every capture reconcile+apply and by versions.setActive across
     /// its forced full scan plus switch transaction. This drains an in-flight
     /// apply and prevents a new one from resolving the destination version
@@ -219,7 +220,7 @@ impl OpenWorkspace {
         }
         self.observation.request_shutdown();
         if let Some(projection) = lock(&self.collection_projection).as_ref() {
-            projection.request_shutdown();
+            projection.task.request_shutdown();
         }
         if let Some(recovery) = lock(&self.automation_recovery).as_ref() {
             recovery.request_shutdown();
@@ -236,20 +237,20 @@ impl OpenWorkspace {
         self.observation.request_shutdown();
         let projection = lock(&self.collection_projection)
             .take()
-            .and_then(crate::collection_projection::CollectionProjectionWorker::begin_shutdown);
+            .and_then(|projection| projection.task.begin_shutdown());
         let capture = lock(&self.capture)
             .take()
             .and_then(capture_driver::CaptureDriver::begin_shutdown);
         let recovery = lock(&self.automation_recovery)
             .take()
-            .and_then(automation_recovery::AutomationRecovery::begin_shutdown);
+            .and_then(BackgroundTask::begin_shutdown);
         let undo = lock(&self.undo_recovery)
             .take()
             .inspect(|task| task.abort());
         [
             lock(&self.markdown_recovery)
                 .take()
-                .and_then(super::markdown_recovery::MarkdownRecovery::begin_shutdown),
+                .and_then(BackgroundTask::begin_shutdown),
             undo,
             capture,
             recovery,
@@ -1354,7 +1355,7 @@ impl EngineService {
                 )
                 .await?;
                 (!attempts.is_empty()).then(|| {
-                    automation_recovery::AutomationRecovery::spawn(
+                    automation_recovery::spawn(
                         actor.clone(),
                         params.workspace_id.clone(),
                         attempts,
@@ -1413,15 +1414,14 @@ impl EngineService {
         );
         if requested_mode == WorkspaceOpenMode::Full {
             let open = self.open(Some(&handle))?;
-            *lock(&open.markdown_recovery) =
-                Some(super::markdown_recovery::MarkdownRecovery::spawn(
-                    &open,
-                    handle.clone(),
-                    self.sessions.clone(),
-                    self.leases.scoped(&open.root),
-                    self.self_writes.scoped(&open.root),
-                    self.events.clone(),
-                ));
+            *lock(&open.markdown_recovery) = Some(super::markdown_recovery::spawn(
+                &open,
+                handle.clone(),
+                self.sessions.clone(),
+                self.leases.scoped(&open.root),
+                self.self_writes.scoped(&open.root),
+                self.events.clone(),
+            ));
             let recovery = open.clone();
             let fence = self.version_fence();
             let recovery_handle = handle.clone();
