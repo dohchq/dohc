@@ -254,6 +254,7 @@ import {
 import {
   collectionsServer,
   createServerHomeData,
+  discardStagedServerMigration,
   signedOutServer,
   type SavedCollectionsList,
 } from "./workspaces/collectionsHome";
@@ -12219,7 +12220,10 @@ function registerIpcHandlers(): AgentDoors {
     dataForWorkspace: async (
       workspace: DesktopRendererWorkspaceOperation["workspace"],
       signal: AbortSignal,
-      read: typeof finishedTransfer = finishedTransfer,
+      {
+        read = finishedTransfer,
+        staging,
+      }: { read?: typeof finishedTransfer; staging?: boolean } = {},
     ): Promise<OwnerDatasetData> => {
       const kept = await signedOutHome(workspace, signal);
       if (kept) return kept;
@@ -12228,7 +12232,15 @@ function registerIpcHandlers(): AgentDoors {
       if (authority.kind === "server") {
         const { server } = authority,
           assertCurrent = () => signal.throwIfAborted();
-        return server.home(signal, assertCurrent);
+        const home = server.home(signal, assertCurrent);
+        if (!staging) return home;
+        return {
+          ...home,
+          discardMigrationCandidate: (candidate) =>
+            withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) =>
+              discardStagedServerMigration(server, workspace.attachmentId, operation, candidate),
+            ),
+        };
       }
       const { local } = authority;
       return createDatasetAuthorityRouter(local, {
@@ -12744,7 +12756,7 @@ function registerIpcHandlers(): AgentDoors {
     dataForWorkspace: (
       workspace: DesktopRendererWorkspaceOperation["workspace"],
       signal: AbortSignal,
-    ) => datasetDependencies.dataForWorkspace(workspace, signal, movedTransfer),
+    ) => datasetDependencies.dataForWorkspace(workspace, signal, { read: movedTransfer }),
   };
   const agentDescribeDataset: AgentDoors["describeDataset"] = (workspaceId, datasetId) =>
     withPhysicalWorkspaceOperation(workspaceId, (operation) =>
@@ -12821,7 +12833,7 @@ function registerIpcHandlers(): AgentDoors {
       (await datasetDependencies.dataForWorkspace(workspace, signal)).approvedArtifacts(datasetId),
     listRules: listRulesOf,
     migrationAuthority: async (workspace, signal) => {
-      const data = await datasetDependencies.dataForWorkspace(workspace, signal);
+      const data = await datasetDependencies.dataForWorkspace(workspace, signal, { staging: true });
       return {
         approvedArtifacts: (datasetId) => Promise.resolve(data.approvedArtifacts(datasetId)),
         prepareMigrationCandidate: (input) => {
