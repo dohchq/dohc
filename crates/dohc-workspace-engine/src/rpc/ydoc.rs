@@ -859,9 +859,10 @@ impl EngineService {
             .mutation_session_guard(&open, &cancellation, "ydoc.ownerOutbox.append (queued)")
             .await?;
         let open = self.open(Some(&handle))?;
-        let result = open
-            .actor
-            .owner_ydoc_outbox_append(
+        let result = Self::read_under_ctx(
+            &cancellation,
+            "ydoc.ownerOutbox.append",
+            open.actor.owner_ydoc_outbox_append(
                 open.workspace_id.clone(),
                 dohc_engine_collab::OwnerOutboxAppendInput {
                     binding: params.binding,
@@ -872,13 +873,10 @@ impl EngineService {
                     created_at_ms: now_ms()?,
                 },
                 cancellation.token(),
-            )
-            .await
-            .map_err(|error| match error {
-                RuntimeError::Cancelled => cancellation.interruption("ydoc.ownerOutbox.append"),
-                error => map_runtime(error),
-            })?
-            .map_err(map_owner_outbox)?;
+            ),
+        )
+        .await?
+        .map_err(map_owner_outbox)?;
         Ok(json!({
             "outboxId": result.outbox_id,
             "sequence": result.sequence,
@@ -1094,22 +1092,18 @@ impl EngineService {
             )
             .await?;
         let open = self.open(Some(&handle))?;
-        let result = open
-            .actor
-            .owner_ydoc_outbox_acknowledge(
+        let result = Self::read_under_ctx(
+            &cancellation,
+            "ydoc.ownerOutbox.acknowledge",
+            open.actor.owner_ydoc_outbox_acknowledge(
                 open.workspace_id.clone(),
                 params.outbox_id,
                 params.receipts,
                 cancellation.token(),
-            )
-            .await
-            .map_err(|error| match error {
-                RuntimeError::Cancelled => {
-                    cancellation.interruption("ydoc.ownerOutbox.acknowledge")
-                }
-                error => map_runtime(error),
-            })?
-            .map_err(map_owner_outbox)?;
+            ),
+        )
+        .await?
+        .map_err(map_owner_outbox)?;
         Ok(json!({
             "acknowledged": result.acknowledged,
             "pendingBytes": result.pending_bytes,
@@ -1142,22 +1136,18 @@ impl EngineService {
             )
             .await?;
         let open = self.open(Some(&handle))?;
-        let result = open
-            .actor
-            .owner_ydoc_outbox_acknowledge_taken(
+        let result = Self::read_under_ctx(
+            &cancellation,
+            "ydoc.ownerOutbox.acknowledgeTaken",
+            open.actor.owner_ydoc_outbox_acknowledge_taken(
                 open.workspace_id.clone(),
                 params.outbox_id,
                 params.receipt,
                 cancellation.token(),
-            )
-            .await
-            .map_err(|error| match error {
-                RuntimeError::Cancelled => {
-                    cancellation.interruption("ydoc.ownerOutbox.acknowledgeTaken")
-                }
-                error => map_runtime(error),
-            })?
-            .map_err(map_owner_outbox)?;
+            ),
+        )
+        .await?
+        .map_err(map_owner_outbox)?;
         Ok(json!({
             "acknowledged": result.acknowledged,
             "pendingBytes": result.pending_bytes,
@@ -1212,10 +1202,7 @@ impl EngineService {
             }
         };
         outcome
-            .map_err(|error| match error {
-                RuntimeError::Cancelled => cancellation.interruption("ydoc.ownerOutbox.quarantine"),
-                error => map_runtime(error),
-            })?
+            .map_err(|error| cancellation.runtime_error("ydoc.ownerOutbox.quarantine", error))?
             .map_err(map_owner_outbox)?;
         Ok(json!({ "quarantined": true }))
     }
@@ -1237,22 +1224,20 @@ impl EngineService {
             .mutation_session_guard(&open, &cancellation, "ydoc.ownerOutbox.retry (queued)")
             .await?;
         let open = self.open(Some(&handle))?;
-        let delivery_id = open
-            .actor
-            .owner_ydoc_outbox_retry(
+        let delivery_id = Self::read_under_ctx(
+            &cancellation,
+            "ydoc.ownerOutbox.retry",
+            open.actor.owner_ydoc_outbox_retry(
                 open.workspace_id.clone(),
                 dohc_engine_collab::OwnerOutboxRetryInput {
                     outbox_id: params.outbox_id,
                     binding: params.binding,
                 },
                 cancellation.token(),
-            )
-            .await
-            .map_err(|error| match error {
-                RuntimeError::Cancelled => cancellation.interruption("ydoc.ownerOutbox.retry"),
-                error => map_runtime(error),
-            })?
-            .map_err(map_owner_outbox)?;
+            ),
+        )
+        .await?
+        .map_err(map_owner_outbox)?;
         Ok(json!({ "retryDeliveryId": delivery_id }))
     }
 

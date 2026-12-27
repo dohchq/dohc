@@ -73,6 +73,13 @@ impl OperationCancellation {
         }
     }
 
+    pub(super) fn runtime_error(&self, what: &str, error: RuntimeError) -> WireError {
+        match error {
+            RuntimeError::Cancelled => self.interruption(what),
+            error => map_runtime(error),
+        }
+    }
+
     /// If both are ready, honor cancellation before taking the gate.
     pub(super) async fn lock_gate(
         &self,
@@ -336,10 +343,8 @@ impl EngineService {
         what: &str,
         read: impl std::future::Future<Output = Result<T, RuntimeError>>,
     ) -> Result<T, WireError> {
-        read.await.map_err(|error| match error {
-            RuntimeError::Cancelled => cancellation.interruption(what),
-            error => map_runtime(error),
-        })
+        read.await
+            .map_err(|error| cancellation.runtime_error(what, error))
     }
 }
 
