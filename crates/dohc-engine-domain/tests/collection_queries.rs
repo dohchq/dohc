@@ -575,6 +575,54 @@ fn deeply_nested_properties_remain_readable_and_editable_after_reindexing() {
 }
 
 #[test]
+fn record_pages_and_details_agree_on_open_conflicts() {
+    let (_scratch, mut store) = seeded_store();
+    let tasks = |store: &EngineStore| {
+        store
+            .read_with(|conn| {
+                query_collection_records(conn, WORKSPACE_ID, "tasks", &CollectionQuery::default())
+            })
+            .unwrap()
+            .unwrap()
+            .records
+    };
+    let mut expected = tasks(&store);
+    assert_eq!(expected.len(), 2);
+    expected[0].conflicted = true;
+    for (path, current, incoming) in [
+        ("renamed.md", Some("object-6"), None),
+        ("incoming.md", None, Some("object-6")),
+        ("tasks/alpha.md", None, None),
+        ("tasks/alpha.md", Some("object-6"), Some("object-6")),
+    ] {
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO conflicts (workspace_id,conflict_id,path,target_version_id, \
+                       source_version_id,created_at_ms,updated_at_ms,status,chosen_from, \
+                       metadata_origin,base_exists,base_path,current_exists,current_path, \
+                       incoming_exists,incoming_path,current_object_id,incoming_object_id) \
+                     VALUES (?1,'conflict',?3,?2,'source',15,15,'open','current','sync',0,?3, \
+                             ?4 IS NOT NULL,?3,?5 IS NOT NULL,?3,?4,?5)",
+                    params![WORKSPACE_ID, VERSION_ID, path, current, incoming],
+                )
+                .map_err(dohc_engine_storage::StorageError::persist_public)
+            })
+            .unwrap();
+        assert_eq!(tasks(&store), expected);
+        for record in &expected {
+            let details = store
+                .read_with(|conn| {
+                    get_collection_record(conn, WORKSPACE_ID, "tasks", &record.id, 10, None)
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(&details.record, record);
+        }
+    }
+}
+
+#[test]
 fn deleted_record_id_stays_reserved_and_keeps_its_history() {
     const DELETED_OBJECT_ID: &str = "object-6";
     const SURVIVING_OBJECT_ID: &str = "object-7";
