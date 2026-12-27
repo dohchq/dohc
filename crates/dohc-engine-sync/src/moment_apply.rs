@@ -465,7 +465,6 @@ pub(crate) fn apply_moment_envelope_in_batch(
             )?;
             payload.authors = None;
         }
-        validate_payload_bounds(&payload)?;
         validate_payload(&payload)?;
         if payload.authors.iter().flatten().any(|author| {
             matches!(
@@ -2569,7 +2568,6 @@ fn parse_tagged_shadow(
         Deserialize::deserialize(value).map_err(|_| SyncError::InvalidInput {
             reason: malformed_reason,
         })?;
-    validate_payload_bounds(&payload)?;
     validate_payload(&payload)?;
     let owner = conflict_effect_owner(&payload)?.ok_or(SyncError::InvalidInput {
         reason: missing_owner_reason,
@@ -2625,6 +2623,28 @@ pub(crate) fn is_active_version(
 }
 
 impl MomentAppendPayload {
+    fn blobs(&self) -> impl Iterator<Item = (&'static str, &str, ContentKind)> {
+        [
+            (
+                "payload-before",
+                self.payload_before_blob_sha256.as_deref(),
+                self.payload_before_content_kind.as_deref(),
+            ),
+            (
+                "payload-after",
+                Some(self.payload_after_blob_sha256.as_str()),
+                self.payload_after_content_kind.as_deref(),
+            ),
+            (
+                "before",
+                self.before_blob_sha256.as_deref(),
+                self.before_content_kind.as_deref(),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(role, digest, kind)| Some((role, digest?, ContentKind::from_wire(kind))))
+    }
+
     fn doc_key(
         &self,
         envelope: &ReplicationEnvelope,
@@ -2634,6 +2654,14 @@ impl MomentAppendPayload {
 }
 
 fn validate_payload(payload: &MomentAppendPayload) -> Result<(), SyncError> {
+    crate::model::bounded(
+        &payload.moment_id,
+        "moment.append moment id must be non-empty and bounded",
+    )?;
+    crate::model::bounded(
+        &payload.object_id,
+        "moment.append object id must be non-empty and bounded",
+    )?;
     if !matches!(payload.operation.as_str(), "write" | "rename" | "delete")
         || !matches!(
             payload.before_present.as_str(),
@@ -3043,18 +3071,6 @@ fn folder_holds_any_file(
     .map_err(SyncError::corrupt)
 }
 
-fn validate_payload_bounds(payload: &MomentAppendPayload) -> Result<(), SyncError> {
-    crate::model::bounded(
-        &payload.moment_id,
-        "moment.append moment id must be non-empty and bounded",
-    )?;
-    crate::model::bounded(
-        &payload.object_id,
-        "moment.append object id must be non-empty and bounded",
-    )?;
-    Ok(())
-}
-
 pub(crate) fn valid_replicated_origin(origin: &str) -> bool {
     matches!(
         origin,
@@ -3261,25 +3277,8 @@ pub(crate) fn retain_refused_moment_blobs(
     envelope: &ReplicationEnvelope,
 ) -> Result<(), SyncError> {
     let (payload, _) = applied_payload(tx, envelope)?;
-    for (role, digest, kind) in [
-        (
-            "payload-before",
-            payload.payload_before_blob_sha256.as_deref(),
-            payload.payload_before_content_kind.as_deref(),
-        ),
-        (
-            "payload-after",
-            Some(payload.payload_after_blob_sha256.as_str()),
-            payload.payload_after_content_kind.as_deref(),
-        ),
-        (
-            "before",
-            payload.before_blob_sha256.as_deref(),
-            payload.before_content_kind.as_deref(),
-        ),
-    ] {
-        let Some(digest) = digest else { continue };
-        let (text_sha256, binary_sha256) = match ContentKind::from_wire(kind) {
+    for (role, digest, kind) in payload.blobs() {
+        let (text_sha256, binary_sha256) = match kind {
             ContentKind::Text => {
                 require_blob_text(tx, digest)?;
                 (Some(digest), None)
