@@ -72,13 +72,6 @@ impl SyncedStore {
     }
 }
 
-fn stored(engine: &mut EngineStore, path: &str) -> Option<String> {
-    VersionedTextStore::new(engine)
-        .read_text("ws", "main", path)
-        .unwrap()
-        .map(|snapshot| snapshot.text)
-}
-
 fn moment(seq: i64, path: &str, text: Option<&str>) -> ShareReplicationEnvelope {
     let mut payload = json!({"versionId": "main", "operation": "delete", "path": path});
     if let Some(text) = text {
@@ -160,7 +153,7 @@ fn pull_to_files(
 ) -> crate::ShareCursor {
     let page = pull(client, engine).unwrap();
     for change in &page.changed_paths {
-        match stored(engine, &change.path) {
+        match read_at(engine, &change.path) {
             Some(text) => files.insert(change.path.clone(), text),
             None => files.remove(&change.path),
         };
@@ -186,7 +179,7 @@ fn capture_and_send(
     files: &BTreeMap<String, String>,
 ) -> Vec<String> {
     for (index, (path, text)) in files.iter().enumerate() {
-        let before = stored(engine, path);
+        let before = read_at(engine, path);
         if before.as_ref() == Some(text) {
             continue;
         }
@@ -272,7 +265,7 @@ fn a_power_cut_after_a_share_update_leaves_no_edit_to_send() {
     let sent = capture_and_send(&client, &mut engine, &files);
     assert_eq!(sent, Vec::<String>::new(), "the owner's changes went back");
     assert_eq!(
-        stored(&mut engine, REMOVED),
+        read_at(&mut engine, REMOVED),
         None,
         "the removed file came back"
     );
@@ -307,7 +300,7 @@ fn a_share_pull_that_comes_again_syncs_what_the_first_one_applied() {
         applied_nothing_new += usize::from(again.applied == 0);
         let mut engine = synced.cut_power(engine);
         for (path, text) in [(NOTE, "new\n"), (ADDED, "added\n")] {
-            assert_eq!(stored(&mut engine, path).as_deref(), Some(text), "{nth}");
+            assert_eq!(read_at(&mut engine, path).as_deref(), Some(text), "{nth}");
         }
     }
     assert!(applied_nothing_new > 0, "one stop came after the last file");
@@ -352,7 +345,7 @@ fn a_home_pull_that_comes_again_syncs_what_the_first_one_applied() {
             ("prepared-0.txt", "remote 0\n"),
             ("prepared-1.txt", "remote 1\n"),
         ] {
-            assert_eq!(stored(&mut engine, path).as_deref(), Some(text), "{nth}");
+            assert_eq!(read_at(&mut engine, path).as_deref(), Some(text), "{nth}");
         }
     }
     assert!(stops > 1, "the last stop is the synced commit itself");
@@ -368,12 +361,12 @@ fn a_power_cut_after_a_home_update_keeps_it() {
     let client = RelaySyncClient::new(prepared_file_relay());
     let synced = SyncedStore::watch(&db);
     pass(&client, &mut engine);
-    let files = ["prepared-0.txt", "prepared-1.txt"].map(|path| (path, stored(&mut engine, path)));
+    let files = ["prepared-0.txt", "prepared-1.txt"].map(|path| (path, read_at(&mut engine, path)));
     assert!(files.iter().all(|(_, text)| text.is_some()));
     assert_eq!(synced.commits.get(), 1, "a page is synced once");
     let mut engine = synced.cut_power(engine);
     for (path, text) in files {
-        assert_eq!(stored(&mut engine, path), text, "{path}");
+        assert_eq!(read_at(&mut engine, path), text, "{path}");
     }
 }
 

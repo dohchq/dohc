@@ -32,16 +32,7 @@ fn base_of(texts: &[&str]) -> Vec<u8> {
 }
 
 fn write(store: &mut EngineStore, text: &str, moment_id: &str, now_ms: i64) {
-    write_at(store, DOC, text, moment_id, now_ms);
-}
-
-fn write_at(
-    store: &mut EngineStore,
-    (object_id, path): (&str, &str),
-    text: &str,
-    moment_id: &str,
-    now_ms: i64,
-) {
+    let (object_id, path) = DOC;
     VersionedTextStore::new(store)
         .write_text(
             &WriteText {
@@ -64,21 +55,11 @@ fn write_at(
 }
 
 fn seed_note(store: &mut EngineStore, text: &str, moment_id: &str, base: Option<&[u8]>) -> DocKey {
-    seed_at(store, DOC, text, moment_id, base)
-}
-
-fn seed_at(
-    store: &mut EngineStore,
-    note: (&str, &str),
-    text: &str,
-    moment_id: &str,
-    base: Option<&[u8]>,
-) -> DocKey {
     VersionedTextStore::new(store)
         .ensure_main_version("ws", "main", 1_000, &NoFaults)
         .unwrap();
-    write_at(store, note, text, moment_id, 10);
-    let key = DocKey::new("ws", "main", note.0).unwrap();
+    write(store, text, moment_id, 10);
+    let key = DocKey::new("ws", "main", DOC.0).unwrap();
     if let Some(base) = base {
         dohc_engine_collab::claim_base(store, &key, ContentKind::Richdoc, base, &NoFaults, 11)
             .unwrap();
@@ -93,26 +74,13 @@ fn owner(base: &[u8]) -> (ScratchDir, EngineStore, DocKey) {
 }
 
 fn edit(store: &mut EngineStore, key: &DocKey, text: &str, moment_id: &str) {
-    edit_keeping_source(store, key, text, moment_id, false);
-}
-
-fn edit_keeping_source(
-    store: &mut EngineStore,
-    key: &DocKey,
-    text: &str,
-    moment_id: &str,
-    keep_source: bool,
-) {
     let doc = dohc_engine_collab::load_persisted(store, key)
         .unwrap()
         .unwrap()
         .doc;
-    let delta = if keep_source {
-        doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, text)
-    } else {
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, text)
-    }
-    .unwrap();
+    let delta = doc
+        .rewrite_content_to_markdown(ContentKind::Richdoc, text)
+        .unwrap();
     dohc_engine_collab::record_local_update(
         store,
         &mut WriterDocCache::new(),
@@ -155,16 +123,8 @@ fn carriers(store: &EngineStore) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn prebuilt(store: &mut EngineStore, schema_version: u8, named: Option<&str>) -> serde_json::Value {
-    prebuilt_at(store, DOC, schema_version, named)
-}
-
-fn prebuilt_at(
-    store: &mut EngineStore,
-    (object_id, path): (&str, &str),
-    schema_version: u8,
-    named: Option<&str>,
-) -> serde_json::Value {
+fn prebuilt(store: &mut EngineStore) -> serde_json::Value {
+    let (object_id, path) = DOC;
     let key = DocKey::new("ws", "main", object_id).unwrap();
     let built = store
         .write_with(&NoFaults, |tx| {
@@ -184,10 +144,7 @@ fn prebuilt_at(
                 deletes,
                 snapshot.blob_sha256
             ]);
-            let conflict_id = named.map_or_else(
-                || format!("note-format-two-{}", hex_sha256(cut.to_string().as_bytes())),
-                str::to_owned,
-            );
+            let conflict_id = format!("note-format-two-{}", hex_sha256(cut.to_string().as_bytes()));
             let identity = SuccessorIdentity::derive_with_schema_version(
                 SuccessorIdentityInput {
                     key: &key,
@@ -199,7 +156,7 @@ fn prebuilt_at(
                     content_kind: ContentKind::Richdoc,
                     result_sha256: &snapshot.blob_sha256,
                 },
-                schema_version,
+                2,
             );
             let successor = fresh_successor_base(&identity, &snapshot.text).unwrap();
             let update = dohc_engine_storage::put_binary_blob(tx, &successor.update)
@@ -268,7 +225,7 @@ fn prebuilt_at(
 
 fn prebuilt_owner(base: &[u8]) -> (ScratchDir, EngineStore, serde_json::Value) {
     let (scratch, mut store, _key) = owner(base);
-    let carrier = prebuilt(&mut store, 2, None);
+    let carrier = prebuilt(&mut store);
     (scratch, store, carrier)
 }
 
@@ -330,11 +287,7 @@ fn note(store: &EngineStore, key: &DocKey) -> (u8, String) {
 }
 
 fn text(store: &mut EngineStore) -> String {
-    VersionedTextStore::new(store)
-        .read_text("ws", "main", "doc.md")
-        .unwrap()
-        .unwrap()
-        .text
+    read_at(store, DOC.1).unwrap()
 }
 
 fn open_reviews(store: &EngineStore) -> i64 {
@@ -347,13 +300,6 @@ fn open_reviews(store: &EngineStore) -> i64 {
             )
         })
         .unwrap()
-}
-
-fn read_at(store: &mut EngineStore, path: &str) -> Option<String> {
-    VersionedTextStore::new(store)
-        .read_text("ws", "main", path)
-        .unwrap()
-        .map(|snapshot| snapshot.text)
 }
 
 fn relay(ops: Vec<ReplicationEnvelope>) -> RelaySyncClient<FakeRelay> {
@@ -424,7 +370,7 @@ fn peer_without_ydoc(
 fn a_converted_note_projects_the_same_bytes_in_format_two() {
     let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
     assert_eq!(note(&store, &key), (1, NOTE.to_owned()));
-    let expected = prebuilt(&mut store, 2, None);
+    let expected = prebuilt(&mut store);
     assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
     assert_eq!(note(&store, &key), (2, NOTE.to_owned()));
     assert_eq!(text(&mut store), NOTE);
@@ -580,16 +526,9 @@ fn exec(store: &mut EngineStore, sql: &str) {
 const STALE: &str = "Typed on the old note.\n";
 
 fn converted_peer(base: &[u8]) -> (ScratchDir, EngineStore, DocKey, serde_json::Value) {
-    converted_at(base, "moment-current")
-}
-
-fn converted_at(
-    base: &[u8],
-    moment_id: &str,
-) -> (ScratchDir, EngineStore, DocKey, serde_json::Value) {
     let (scratch, _path, mut store) = open_store();
     seed_identity(&mut store);
-    let key = seed_note(&mut store, NOTE, moment_id, Some(base));
+    let key = seed_note(&mut store, NOTE, "moment-current", Some(base));
     assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
     let carrier = carriers(&store).pop().unwrap();
     (scratch, store, key, carrier)
@@ -601,20 +540,10 @@ fn typed_on_replaced(
     carrier: &serde_json::Value,
     origin: &str,
 ) -> ReplicationEnvelope {
-    typed_on_replaced_as(store, base, carrier, origin, STALE)
-}
-
-fn typed_on_replaced_as(
-    store: &EngineStore,
-    base: &[u8],
-    carrier: &serde_json::Value,
-    origin: &str,
-    text: &str,
-) -> ReplicationEnvelope {
     let typed = {
         let doc = dohc_engine_collab::Ydoc::wire();
         doc.apply(base).unwrap();
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, text)
+        doc.rewrite_content_to_markdown(ContentKind::Richdoc, STALE)
             .unwrap()
     };
     envelope(
@@ -805,10 +734,6 @@ fn a_save_typed_on_the_replaced_claim_is_history_and_the_owner_pulls_on() {
 
 const KEPT_HERE: &str = "Kept on the reviewing desktop.\n";
 
-fn settled(digit: char) -> String {
-    format!("moment-ydoc-{}", digit.to_string().repeat(64))
-}
-
 fn deliver(store: &mut EngineStore, op: &ReplicationEnvelope) {
     let applied = {
         crate::apply_replication_envelope(
@@ -833,7 +758,12 @@ fn a_diverging_save_on_a_claim_nothing_replaced_still_opens_a_review() {
         let (_scratch, _path, mut store) = open_store();
         seed_identity(&mut store);
         let key = seed_note(&mut store, NOTE, "moment-current", Some(&base));
-        let mut save = saved_as(&mut store, "other", &settled('d'), OTHER_NOTE);
+        let mut save = saved_as(
+            &mut store,
+            "other",
+            &format!("moment-ydoc-{}", "d".repeat(64)),
+            OTHER_NOTE,
+        );
         edit(&mut store, &key, KEPT_HERE, "moment-kept-here");
         save.origin_seq = i64::from(lineage.is_some());
         if let Some(lineage) = lineage {

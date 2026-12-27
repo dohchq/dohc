@@ -2144,14 +2144,7 @@ fn moment_append_live_lease_blocks_all_mutations_until_it_closes() {
             assert_eq!(snapshot(&store, &object_id).unwrap().3, moment_id);
             assert!(conflict_ids(&store).is_empty());
             assert_eq!(
-                store
-                    .read_with(|conn| conn.query_row(
-                        "SELECT COUNT(*) FROM ydoc_docs WHERE workspace_id='ws' \
-                         AND version_id='main' AND object_id=?1",
-                        [&object_id],
-                        |row| row.get::<_, i64>(0),
-                    ))
-                    .expect("lineage after write"),
+                store.table_row_count("ydoc_docs").unwrap(),
                 0,
                 "the lineage retires"
             );
@@ -2489,27 +2482,11 @@ fn moment_append_refuses_non_tracked_or_noncanonical_paths_without_rows_and_acks
     );
     secret_before_snapshot["beforePath"] = json!("app/.env");
 
-    for (case, payload, object_id) in [
-        (
-            "secret payloadAfterPath",
-            secret_after,
-            "secret-after-object",
-        ),
-        (
-            "noncanonical path",
-            noncanonical_path,
-            "noncanonical-path-object",
-        ),
-        (
-            "secret payloadBeforePath",
-            secret_before,
-            "secret-before-object",
-        ),
-        (
-            "secret beforePath",
-            secret_before_snapshot,
-            "secret-before-snapshot-object",
-        ),
+    for (case, payload) in [
+        ("secret payloadAfterPath", secret_after),
+        ("noncanonical path", noncanonical_path),
+        ("secret payloadBeforePath", secret_before),
+        ("secret beforePath", secret_before_snapshot),
     ] {
         let (_scratch, mut store) = test_store();
         hydrate_texts(&mut store, &["content"]);
@@ -2528,28 +2505,12 @@ fn moment_append_refuses_non_tracked_or_noncanonical_paths_without_rows_and_acks
             ),
             "{case} must be refused"
         );
-        let persisted: (i64, i64, i64) = store
-            .read_with(|conn| {
-                Ok::<_, rusqlite::Error>((
-                    conn.query_row(
-                        "SELECT COUNT(*) FROM moments WHERE workspace_id='ws' AND object_id=?1",
-                        [object_id],
-                        |row| row.get(0),
-                    )?,
-                    conn.query_row(
-                        "SELECT COUNT(*) FROM snapshots WHERE workspace_id='ws' AND object_id=?1",
-                        [object_id],
-                        |row| row.get(0),
-                    )?,
-                    conn.query_row(
-                        "SELECT COUNT(*) FROM path_aliases WHERE workspace_id='ws' AND object_id=?1",
-                        [object_id],
-                        |row| row.get(0),
-                    )?,
-                ))
-            })
-            .expect("rejected path leaves no rows");
-        assert_eq!(persisted, (0, 0, 0), "{case} persisted poisoned rows");
+        assert_eq!(
+            ["moments", "snapshots", "path_aliases"]
+                .map(|table| store.table_row_count(table).unwrap()),
+            [0, 0, 0],
+            "{case} persisted poisoned rows"
+        );
         assert_eq!(
             read_replication_acked_seq(&store, "ws", "peer").expect("ack"),
             0,
