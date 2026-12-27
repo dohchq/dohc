@@ -215,7 +215,6 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
           files: {},
           scrollToContent: scene.elements.length > 0,
         } as unknown as ExcalidrawInitialDataState,
-        raw: null as LocalSceneRaw | null,
         revision: null as LocalSceneRevision | null,
         serialized: "" as string | null,
       };
@@ -236,11 +235,6 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
         ...restored,
         scrollToContent: true,
       },
-      raw: {
-        elements: restored.elements,
-        appState,
-        files,
-      } as LocalSceneRaw | null,
       revision: captureLocalSceneRevision(restored.elements, appState, files),
       // In eager onChange mode, serialize once before Excalidraw can mutate
       // restored.elements in place; in lazy mode, revision snapshots detect edits.
@@ -251,7 +245,7 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   }, [props.document, sceneBinding, eagerBaseline]);
   const lastSerialized = useRef<string | null>(initial.serialized);
   const lastLocalRevision = useRef<LocalSceneRevision | null>(initial.revision);
-  const latestLocalScene = useRef<LocalSceneRaw | null>(initial.raw);
+  const latestLocalScene = useRef<LocalSceneRaw | null>(null);
   const serializeLatestLocalScene = useCallback(() => {
     const latest = latestLocalScene.current;
     if (!latest) return lastSerialized.current ?? "";

@@ -169,12 +169,7 @@ export function DrawingView({
   // already owns that scene. Parse again only when a disk read replaces the
   // draft; this avoids restoring the whole scene on every pointer update.
   const document = useMemo(() => {
-    if (truncated) {
-      return {
-        value: null,
-        error: "dohc cannot open a partial sketch file.",
-      };
-    }
+    if (truncated) return { value: null, error: null };
     try {
       return {
         value: parseExcalidrawDocument(blankFile ? EMPTY_EXCALIDRAW_DOCUMENT : editor.getDraft()),

@@ -9,7 +9,6 @@ function sharedRelay() {
   const entries = new Map<string, PresencePeer>();
   let version = 0;
   const waiters = new Set<(snapshot: PresenceSnapshot) => void>();
-  let publishes = 0;
   const snapshot = (): PresenceSnapshot => ({
     version,
     peers: [...entries.values()].map((peer) => ({ ...peer })),
@@ -22,7 +21,6 @@ function sharedRelay() {
   };
   const make = (): PresenceTransport => ({
     async publish({ clientId, state }) {
-      publishes += 1;
       entries.set(clientId, {
         faceToken: `user-${clientId}`,
         sessionToken: clientId,
@@ -54,7 +52,7 @@ function sharedRelay() {
       });
     },
   });
-  return { make, publishes: () => publishes };
+  return { make };
 }
 
 function fakeApi() {

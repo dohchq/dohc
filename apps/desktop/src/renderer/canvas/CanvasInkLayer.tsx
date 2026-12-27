@@ -1,6 +1,5 @@
 import { Check, MessageCircle, X } from "lucide-react";
 import {
-  useCallback,
   useContext,
   useEffect,
   useEffectEvent,
@@ -628,9 +627,9 @@ export function CanvasInk(props: Props) {
     else if (engine.retryReplacement) engine.retryReplacement();
     else retry((k) => k + 1);
   }
-  const pictureFailed = useCallback((error: unknown) => {
+  function pictureFailed(error: unknown) {
     console.error("The canvas drawing could not be shown", error);
-  }, []);
+  }
   const editorError = (error: unknown) => {
     refuseDrawing();
     ctx.report("Couldn’t change the drawing.", error);

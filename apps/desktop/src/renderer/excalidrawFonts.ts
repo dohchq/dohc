@@ -10,12 +10,8 @@ declare global {
 // electron.vite.config.ts does both.
 export const EXCALIDRAW_ASSET_FOLDER = "excalidraw/";
 
-export function excalidrawAssetPath(documentUrl: string): string {
-  return new URL(EXCALIDRAW_ASSET_FOLDER, documentUrl).href;
-}
-
 // Call before the drawing code loads. Excalidraw reads the path when it
 // first registers its fonts.
 export function pointExcalidrawAtAppFonts(): void {
-  window.EXCALIDRAW_ASSET_PATH = excalidrawAssetPath(window.location.href);
+  window.EXCALIDRAW_ASSET_PATH = new URL(EXCALIDRAW_ASSET_FOLDER, window.location.href).href;
 }
