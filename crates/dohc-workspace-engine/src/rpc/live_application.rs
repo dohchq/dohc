@@ -1670,6 +1670,7 @@ mod tests {
         LiveApplicationIngress,
         tests::{config, fixture, request},
     };
+    use crate::rpc::configured_live_host::fixtures::{host_context, imported_owner_source};
     use dohc_engine_collab::Ydoc;
     use dohc_engine_protocol::transport::EngineService as _;
     use dohc_engine_protocol::wire::BlobStart;
@@ -1702,10 +1703,8 @@ mod tests {
         else {
             panic!("unexpected refusal")
         };
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
         let applied = service
-            .call_with_input(ctx, apply_request, Some(input))
+            .call_with_input(host_context(&owner), apply_request, Some(input))
             .await
             .unwrap();
         let workspace = WorkspaceHandle(workspace);
@@ -1724,37 +1723,29 @@ mod tests {
                 .await
                 .is_err()
         );
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
-        let result = service.call(ctx, request()).await.unwrap();
+        let result = service.call(host_context(&owner), request()).await.unwrap();
         assert_eq!(result.response.result, json!({"status":"missing"}));
         assert!(result.output_guard.as_ref().unwrap().is_current());
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
         let mut exact = request();
         exact.params["deliveryId"] = json!("delivery");
         exact.params["updateDigest"] = json!(hex_sha256(&bytes));
-        let found = service.call(ctx, exact).await.unwrap();
+        let found = service.call(host_context(&owner), exact).await.unwrap();
         let mut expected = applied.response.result["ack"].clone();
         expected["applicationReplayed"] = json!(true);
         assert_eq!(
             found.response.result,
             json!({"status":"applied","ack":expected})
         );
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
         let mut malformed = request();
         malformed.params["extra"] = json!(true);
-        assert!(service.call(ctx, malformed).await.is_err());
+        assert!(service.call(host_context(&owner), malformed).await.is_err());
         lock(&service.live_applications)
             .hosts
             .get(&workspace)
             .unwrap()
             .retire();
         assert!(!result.output_guard.as_ref().unwrap().is_current());
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
-        assert!(service.call(ctx, request()).await.is_err());
+        assert!(service.call(host_context(&owner), request()).await.is_err());
     }
 
     fn unload_binding(object_id: &str) -> LiveObjectBinding {
@@ -1762,7 +1753,7 @@ mod tests {
             workspace_id: "workspace".into(),
             main_version_id: "main".into(),
             object_id: object_id.into(),
-            lineage_claim_id: hex_sha256(&Ydoc::wire().encode_full_state()),
+            lineage_claim_id: lineage(),
             current_path: format!("{object_id}.md"),
             selector_paths: vec![format!("{object_id}.md")],
             restore_fence_generation: 0,
@@ -1774,32 +1765,9 @@ mod tests {
         object_id: &str,
         activation_id: &str,
     ) -> dohc_engine_collab::live_update_application::ImportedOwnerActivation {
-        let lineage = hex_sha256(&Ydoc::wire().encode_full_state());
         dohc_engine_collab::live_update_application::ImportedOwnerActivation {
             activation_id: activation_id.into(),
-            source: dohc_engine_collab::live_update_application::ImportedOwnerSource {
-                version: 1,
-                reader_source: false,
-                relay_database_namespace: "unload-test".into(),
-                workspace_id: "workspace".into(),
-                main_version_id: "main".into(),
-                object_id: object_id.into(),
-                lineage_claim_id: lineage.clone(),
-                current_path: format!("{object_id}.md"),
-                replication_epoch: "epoch".into(),
-                stream_identity: "stream".into(),
-                committed_cursor: 0,
-                base_origin_id: "origin".into(),
-                base_origin_seq: 0,
-                base_relay_seq: Some(0),
-                source_moment_id: "moment".into(),
-                source_digest: lineage.clone(),
-                source_byte_length: 0,
-                native_head_sequence: 0,
-                full_state_digest: lineage,
-                full_state_byte_length: 0,
-                predecessor_activation_id: None,
-            },
+            source: imported_owner_source("unload-test", object_id, &lineage()),
             baseline_bytes: Vec::new(),
             full_state: Vec::new(),
             restore_generation: None,
@@ -1863,8 +1831,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
+        let ctx = host_context(&owner);
         let mut registrations = Vec::new();
         for object_id in ["document", "sibling"] {
             let registered = service
@@ -1917,11 +1884,6 @@ mod tests {
     #[tokio::test]
     async fn unload_refuses_incomplete_delivery_and_releases_nothing() {
         let (_scratch, service, owner, workspace, document, _) = unload_fixture().await;
-        let context = || {
-            let mut ctx = RequestContext::unbounded();
-            ctx.connection = Some(owner.handle());
-            ctx
-        };
         let open = service.open(Some(&workspace)).unwrap();
         let mut store =
             dohc_engine_storage::EngineStore::open(open.actor.database_path(), 0).unwrap();
@@ -1940,7 +1902,7 @@ mod tests {
             &mut store,
         );
         let refused = service
-            .call(context(), unload_request(&workspace, "document"))
+            .call(host_context(&owner), unload_request(&workspace, "document"))
             .await
             .unwrap();
         assert_eq!(
@@ -1964,17 +1926,11 @@ mod tests {
         );
         drop(store);
         let unloaded = service
-            .call(context(), unload_request(&workspace, "document"))
+            .call(host_context(&owner), unload_request(&workspace, "document"))
             .await
             .unwrap();
         assert_eq!(unloaded.response.result, json!({"status":"unloaded"}));
         service.workspace_close(Some(workspace)).await.unwrap();
-    }
-
-    fn host_context(owner: &dohc_engine_protocol::transport::ConnectionOwner) -> RequestContext {
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
-        ctx
     }
 
     /// Shape rows no engine path writes yet, as foreign keys allow none.

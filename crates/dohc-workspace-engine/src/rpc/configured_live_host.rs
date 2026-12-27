@@ -1309,6 +1309,43 @@ fn validate_discovery(result: &Value, id: u64, max_frame_bytes: u32) -> Result<(
 #[cfg(test)]
 pub(super) mod fixtures {
     use super::*;
+    use dohc_engine_collab::live_update_application::ImportedOwnerSource;
+
+    pub fn host_context(owner: &ConnectionOwner) -> RequestContext {
+        let mut ctx = RequestContext::unbounded();
+        ctx.connection = Some(owner.handle());
+        ctx
+    }
+
+    pub fn imported_owner_source(
+        namespace: &str,
+        object_id: &str,
+        lineage: &str,
+    ) -> ImportedOwnerSource {
+        ImportedOwnerSource {
+            version: 1,
+            reader_source: false,
+            relay_database_namespace: namespace.into(),
+            workspace_id: "workspace".into(),
+            main_version_id: "main".into(),
+            object_id: object_id.into(),
+            lineage_claim_id: lineage.into(),
+            current_path: format!("{object_id}.md"),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            committed_cursor: 0,
+            base_origin_id: "origin".into(),
+            base_origin_seq: 0,
+            base_relay_seq: Some(0),
+            source_moment_id: "moment".into(),
+            source_digest: lineage.into(),
+            source_byte_length: 0,
+            native_head_sequence: 0,
+            full_state_digest: lineage.into(),
+            full_state_byte_length: 0,
+            predecessor_activation_id: None,
+        }
+    }
 
     pub fn config(roots: &[(&Path, &str)]) -> ConfiguredLiveHostConfig {
         serde_json::from_value(json!({
@@ -1336,7 +1373,7 @@ pub(super) mod fixtures {
 
 #[cfg(test)]
 mod tests {
-    use super::fixtures::config;
+    use super::fixtures::{config, host_context};
     use super::*;
 
     async fn close(service: &EngineService) {
@@ -1415,8 +1452,7 @@ mod tests {
         let config = adoption_config(attached.path(), private.path());
         let (service, owner, mut ingress) =
             EngineService::configured_live_host(config).await.unwrap();
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
+        let ctx = host_context(&owner);
         let detached = handle(&service, 0);
         service
             .configured_detach_workspace(
@@ -1494,8 +1530,7 @@ mod tests {
         let (service, owner, _ingress) = EngineService::configured_live_host(config(&[]))
             .await
             .unwrap();
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
+        let ctx = host_context(&owner);
         let attach = |root: &Path, id: &str| {
             host_request(
                 "liveApplication.attachWorkspace",
@@ -1683,8 +1718,7 @@ mod tests {
             EngineService::configured_live_host(recovering(copies.path()))
                 .await
                 .unwrap();
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
+        let ctx = host_context(&owner);
         detached_store(&service, &ctx, store.path()).await;
         host_identity(store.path(), "epoch");
         // With no versioned state, only its identity says whose store it is.
@@ -1824,8 +1858,7 @@ mod tests {
         let (service, owner, _ingress) = EngineService::configured_live_host(config(&[]))
             .await
             .unwrap();
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
+        let ctx = host_context(&owner);
         let attached: WorkspaceHandle = serde_json::from_value(
             service
                 .configured_attach_workspace(
@@ -1896,11 +1929,7 @@ mod tests {
             EngineService::configured_live_host(recovering(copies.path()))
                 .await
                 .unwrap();
-        let ctx = || {
-            let mut ctx = RequestContext::unbounded();
-            ctx.connection = Some(owner.handle());
-            ctx
-        };
+        let ctx = || host_context(&owner);
         let daemon = service
             .configured_live_host
             .get()
@@ -1991,8 +2020,7 @@ mod tests {
             EngineService::configured_live_host(recovering(copies.path()))
                 .await
                 .unwrap();
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
+        let ctx = host_context(&owner);
         detached_store(&service, &ctx, reference.path()).await;
         host_identity(reference.path(), "epoch");
         older_copy_of(reference.path(), store.path(), |db| {
