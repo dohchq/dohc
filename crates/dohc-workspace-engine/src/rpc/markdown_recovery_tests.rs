@@ -1,8 +1,9 @@
 use super::*;
 use crate::EngineService;
+use crate::rpc::test_fixtures::seed_text;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dohc_engine_collab::{ContentKind, DocKey, Ydoc, reader_resolver};
-use dohc_engine_domain::{VersionedTextStore, WriteText};
+use dohc_engine_domain::VersionedTextStore;
 use dohc_engine_protocol::transport::RequestContext;
 use dohc_engine_storage::{EngineStore, StorageError, hex_sha256};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -105,25 +106,7 @@ async fn preparation_exhaustion_without_session(queued: bool) {
         .unwrap();
     wire.get_or_insert_map("meta")
         .remove(&mut wire.transact_mut(), "dohcLineageEpoch");
-    VersionedTextStore::new(&mut store)
-        .write_text(
-            &WriteText {
-                workspace_id: "w".into(),
-                version_id: "main".into(),
-                object_id: "note".into(),
-                path: "note.md".into(),
-                text: source.clone(),
-                moment_id: "source".into(),
-                metadata_origin: "test".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 2,
-                request_id: None,
-            },
-            &NoFaults,
-        )
-        .unwrap();
+    seed_text(&mut store, &key, "note.md", &source, "source", 2);
     dohc_engine_collab::claim_base(
         &mut store,
         &key,
@@ -381,25 +364,14 @@ impl SetAsideNotes {
             let key = DocKey::new("w", "main", format!("set-aside-{index}")).unwrap();
             let path = format!("{}.md", key.object_id);
             let (doc, source) = edited_note(index);
-            VersionedTextStore::new(&mut store)
-                .write_text(
-                    &WriteText {
-                        workspace_id: "w".into(),
-                        version_id: "main".into(),
-                        object_id: key.object_id.clone(),
-                        path: path.clone(),
-                        text: source.clone(),
-                        moment_id: format!("source-{index}"),
-                        metadata_origin: "test".into(),
-                        metadata_summary: None,
-                        metadata_correlation_id: None,
-                        author_json: None,
-                        now_ms: 2,
-                        request_id: None,
-                    },
-                    &NoFaults,
-                )
-                .unwrap();
+            seed_text(
+                &mut store,
+                &key,
+                &path,
+                &source,
+                format!("source-{index}"),
+                2,
+            );
             std::fs::write(scratch.path().join(&path), &source).unwrap();
             dohc_engine_collab::claim_base(
                 &mut store,

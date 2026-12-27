@@ -1,6 +1,7 @@
 use super::*;
 use crate::rpc::test_common::request;
-use dohc_engine_collab::{Ydoc, owner_outbox::draft::*};
+use crate::rpc::test_fixtures::{OwnerEditor, open_owner_editor};
+use dohc_engine_collab::Ydoc;
 use dohc_engine_storage::{EngineStore, hex_sha256};
 
 #[tokio::test]
@@ -33,121 +34,21 @@ enum EditorCase {
 
 async fn accepted_frame_editor_case(case: EditorCase) {
     let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
-    let config = serde_json::from_value(json!({
-        "ingress":{"aggregateBytes":1_000_000_000,"applicationWorkingReserveBytes":1_000_000,"maxUploads":2,"uploadDeadlineMs":30_000},
-        "maxRegistrations":2,"maxAdoptionBytes":1_000_000,"maxAdoptionEvents":100,
-        "maxApplicationsPerSettlement":100,
-        "ownerOutbox":{"maxPendingBytes":1_000_000,"maxPendingAgeMs":100_000},
-        "sync":{"policy":{"maxClientVectorBytes":100_000,"maxHostVectorBytes":100_000,"maxOutputBytes":1_000_000,"maxReadBytes":4_000_000},"workingReserveBytes":4_000_000}
-    })).unwrap();
-    let (service, connection, _ingress) = EngineService::ordinary_live_host(config).unwrap();
-    let params = json!({"rootDir":scratch.path().to_string_lossy(),"workspaceId":"workspace","captureMode":"none"});
-    let opened = service
-        .workspace_open(&RequestContext::unbounded(), params.clone())
-        .await
-        .unwrap();
-    let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
-    service.workspace_close(Some(handle)).await.unwrap();
-    let db = scratch.path().join(".dohc/engine/engine.db");
-    let source: Value = serde_json::from_str(include_str!(
-        "../../../dohc-engine-collab/tests/owner-source/owner-source-seed.json"
-    ))
-    .unwrap();
-    let bytes: Vec<u8> = serde_json::from_value(source["formatTwoBytes"].clone()).unwrap();
-    let text = source["markdown"].as_str().unwrap();
-    let key = DocKey::new("workspace", "main", "object").unwrap();
-    let mut binding = dohc_engine_collab::LiveObjectBinding {
-        workspace_id: "workspace".into(),
-        main_version_id: "main".into(),
-        object_id: "object".into(),
-        lineage_claim_id: hex_sha256(&bytes),
-        current_path: "owner.md".into(),
-        selector_paths: vec!["owner.md".into()],
-        restore_fence_generation: 0,
-    };
-    let before;
-    {
-        let mut store = EngineStore::open(&db, 0).unwrap();
-        let mut versions = dohc_engine_domain::VersionedTextStore::new(&mut store);
-        versions
-            .ensure_main_version("workspace", "main", 0, &NoFaults)
-            .unwrap();
-        versions
-            .write_text(
-                &dohc_engine_domain::WriteText {
-                    workspace_id: "workspace".into(),
-                    version_id: "main".into(),
-                    object_id: "object".into(),
-                    path: "owner.md".into(),
-                    text: text.into(),
-                    moment_id: "original".into(),
-                    metadata_origin: "test".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 1,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
-        dohc_engine_collab::claim_base(
-            &mut store,
-            &key,
-            ContentKind::Richdoc,
-            &bytes,
-            &NoFaults,
-            2,
-        )
-        .unwrap();
-        let doc = Ydoc::wire();
-        doc.apply(&bytes).unwrap();
-        let checkpoint = doc.encode_full_state();
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute("UPDATE ydoc_docs SET path='owner.md'", [])
-                    .unwrap();
-                install_observed_binding_in_tx(
-                    tx,
-                    "workspace",
-                    &ObservedOwnerBinding {
-                        binding: binding.clone(),
-                        relay_database_namespace: "relay".into(),
-                        revision: 1,
-                        accepted_cursor: 0,
-                        native_head_sequence: 0,
-                        checkpoint_digest: hex_sha256(&checkpoint),
-                        limits: dohc_engine_collab::OwnerOutboxLimits {
-                            max_pending_bytes: 1_000_000,
-                            max_pending_age_ms: 100_000,
-                        },
-                    },
-                    &checkpoint,
-                )
-            })
-            .unwrap();
-        before = store.table_row_count("moments").unwrap();
-    }
-    std::fs::write(scratch.path().join("owner.md"), text).unwrap();
-    let opened = service
-        .workspace_open(&RequestContext::unbounded(), params)
-        .await
-        .unwrap();
-    let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
-    let open_params = json!({"versionId":"main","path":"owner.md","contentKind":"richdoc"});
-    let (opened, blob) = service
-        .ydoc_open(
-            &RequestContext::unbounded(),
-            Some(handle.clone()),
-            open_params.clone(),
-            1,
-        )
-        .await
-        .unwrap();
-    assert_eq!(opened["ownerDraft"]["pendingBytes"], 0);
-    let doc = Ydoc::wire();
-    doc.apply(&blob.bytes).unwrap();
-    drop(blob);
+    let OwnerEditor {
+        service,
+        connection,
+        ingress: _ingress,
+        handle,
+        bytes,
+        mut binding,
+        doc,
+        opened,
+        db,
+        key,
+        text,
+        initial_moments: before,
+        open_params,
+    } = open_owner_editor(&scratch).await;
     let update = doc.richdoc_append_paragraph("durable pending edit");
     let sid = opened["sessionId"].as_str().unwrap();
     let claim = opened["lineageClaimId"].as_str().unwrap();

@@ -1,5 +1,6 @@
 use super::super::live_session::{LiveSessions, YdocSession};
 use super::*;
+use crate::rpc::test_fixtures::seed_text;
 use dohc_engine_collab::live_update_application::{ImportedOwnerActivation, ImportedOwnerSource};
 use dohc_engine_collab::markdown_write_safety::MarkdownConversionConsent;
 
@@ -124,7 +125,7 @@ async fn adopted_rpc_fixture() -> (
     String,
 ) {
     use dohc_engine_collab::ContentKind;
-    use dohc_engine_domain::{VersionedTextStore, WriteText};
+    use dohc_engine_domain::VersionedTextStore;
     use dohc_engine_storage::{EngineStore, StorageError, hex_sha256};
     use dohc_engine_testkit::{ScratchDir, engine_db_path};
     let scratch = ScratchDir::new().unwrap();
@@ -146,25 +147,7 @@ async fn adopted_rpc_fixture() -> (
     VersionedTextStore::new(&mut store)
         .ensure_main_version("w", "main", 1, &NoFaults)
         .unwrap();
-    VersionedTextStore::new(&mut store)
-        .write_text(
-            &WriteText {
-                workspace_id: "w".into(),
-                version_id: "main".into(),
-                object_id: "note".into(),
-                path: "note.md".into(),
-                text: source.clone(),
-                moment_id: "source".into(),
-                metadata_origin: "test".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 2,
-                request_id: None,
-            },
-            &NoFaults,
-        )
-        .unwrap();
+    seed_text(&mut store, &key, "note.md", &source, "source", 2);
     dohc_engine_collab::claim_base(
         &mut store,
         &key,
@@ -511,12 +494,13 @@ async fn markdown_owner_consent_rpc_releases_the_adopted_hold_but_never_uses_a_c
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn markdown_owner_consent_opens_a_note_renamed_after_its_session_closed() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use dohc_engine_domain::{VersionedTextStore, WriteText};
+    use dohc_engine_domain::VersionedTextStore;
     use dohc_engine_storage::{EngineStore, hex_sha256};
     use dohc_engine_testkit::{ScratchDir, engine_db_path};
     let scratch = ScratchDir::new().unwrap();
     let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let source = "- parent\n  - child\n";
+    let key = DocKey::new("w", "main", "note").unwrap();
     {
         crate::root_binding::write_root_binding(scratch.path(), token).unwrap();
         let mut store = EngineStore::open(&engine_db_path(&scratch).unwrap(), 1).unwrap();
@@ -524,25 +508,7 @@ async fn markdown_owner_consent_opens_a_note_renamed_after_its_session_closed() 
         VersionedTextStore::new(&mut store)
             .ensure_main_version("w", "main", 1, &NoFaults)
             .unwrap();
-        VersionedTextStore::new(&mut store)
-            .write_text(
-                &WriteText {
-                    workspace_id: "w".into(),
-                    version_id: "main".into(),
-                    object_id: "note".into(),
-                    path: "note.md".into(),
-                    text: source.into(),
-                    moment_id: "source".into(),
-                    metadata_origin: "test".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 2,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
+        seed_text(&mut store, &key, "note.md", source, "source", 2);
     }
     std::fs::write(scratch.path().join("note.md"), source).unwrap();
     let service = EngineService::new();
@@ -586,10 +552,9 @@ async fn markdown_owner_consent_opens_a_note_renamed_after_its_session_closed() 
         .await
         .unwrap();
     let reader = EngineStore::open_read_only(&engine_db_path(&scratch).unwrap()).unwrap();
-    let marker =
-        dohc_engine_collab::read_marker(&reader, &DocKey::new("w", "main", "note").unwrap())
-            .unwrap()
-            .expect("the closed session leaves its marker");
+    let marker = dohc_engine_collab::read_marker(&reader, &key)
+        .unwrap()
+        .expect("the closed session leaves its marker");
     assert_eq!(
         (marker.head_update_seq, marker.head_snapshot_seq),
         (0, 0),
