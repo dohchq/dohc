@@ -28,14 +28,10 @@ fn rename(f: &mut Fixture, to: &str, moment: &str) {
     f.binding.selector_paths = vec![to.into()];
 }
 
-fn carried_across_two_renames() -> (Fixture, Vec<(String, i64, Disposition)>) {
-    carried_across_renames_to("second.md")
-}
-
-fn carried_across_renames_to(second: &str) -> (Fixture, Vec<(String, i64, Disposition)>) {
+fn carried_across_two_renames() -> Fixture {
     let (mut f, covered, c1, _) = covered_and_carried();
     host_document(&mut f, true, true);
-    retirement_settle(&mut f, 10, Some(covered.clone())).unwrap();
+    retirement_settle(&mut f, 10, Some(covered)).unwrap();
     release_parked(&mut f);
     let c1 = carried_delivery(&f, &c1);
     write(&mut f, "DELETE FROM ydoc_deferred_updates");
@@ -53,43 +49,11 @@ fn carried_across_renames_to(second: &str) -> (Fixture, Vec<(String, i64, Dispos
     acknowledge_entry(&mut f, &c2);
     let c2 = carried_delivery(&f, &c2);
     release_parked(&mut f);
-    assert_eq!(
-        manifest(&f, &first),
-        vec![c1.clone(), seed.clone(), c2.clone()]
-    );
+    assert_eq!(manifest(&f, &first), vec![c1, seed, c2]);
     returned(&mut f);
     file_matches_local(&mut f, "first-released");
-    let earlier = outbox_at(&f, "first.md");
-    rename(&mut f, second, "second-renamed");
+    assert_ne!(original, outbox_at(&f, "first.md"));
+    rename(&mut f, "second.md", "second-renamed");
     successor(&mut f);
-    let mut coverage = vec![
-        (
-            original.clone(),
-            1,
-            Disposition::Receipt { receipt: covered },
-        ),
-        (
-            original,
-            2,
-            Disposition::Receipt {
-                receipt: c1.receipt,
-            },
-        ),
-        (
-            earlier.clone(),
-            1,
-            Disposition::Receipt {
-                receipt: seed.receipt,
-            },
-        ),
-        (
-            earlier,
-            2,
-            Disposition::Receipt {
-                receipt: c2.receipt,
-            },
-        ),
-    ];
-    coverage.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
-    (f, coverage)
+    f
 }

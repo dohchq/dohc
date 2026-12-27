@@ -15,15 +15,6 @@ fn base_at_b(f: &Fixture) -> Ydoc {
 }
 
 fn disk_capture(f: &Fixture, text: &str, head: &Ydoc) -> Result<ReleasedCapture, ApplicationError> {
-    disk_capture_within(f, text, head, RELEASED_CAPTURE_PROOF_BYTES)
-}
-
-fn disk_capture_within(
-    f: &Fixture,
-    text: &str,
-    head: &Ydoc,
-    max_bytes: usize,
-) -> Result<ReleasedCapture, ApplicationError> {
     f.store.read_with(|conn| {
         released_capture(
             conn,
@@ -32,26 +23,16 @@ fn disk_capture_within(
             "owner.md",
             text,
             head,
-            max_bytes,
+            RELEASED_CAPTURE_PROOF_BYTES,
         )
     })
 }
 
 fn edited_on_disk(f: &Fixture) -> String {
-    edited_from(f, "retired")
-}
-
-fn edited_from(f: &Fixture, moment: &str) -> String {
-    format!("{}\nA disk edit.\n", moment_text(f, moment))
+    format!("{}\nA disk edit.\n", moment_text(f, "retired"))
 }
 
 fn released_without_carried() -> Fixture {
-    released_without_carried_after(|f, covered| {
-        retire_settled(f, Some(covered), "retired").unwrap();
-    })
-}
-
-fn released_without_carried_after(settle: impl FnOnce(&mut Fixture, LiveUpdateReceipt)) -> Fixture {
     let mut f = Fixture::new();
     f.adopt().unwrap();
     let covered = native_tail_edit(&mut f, "# Covered\n", 11);
@@ -64,7 +45,7 @@ fn released_without_carried_after(settle: impl FnOnce(&mut Fixture, LiveUpdateRe
     let covered = receipt_of(&covered.delivery_id, &covered.update_digest, 3);
     acknowledge_entry(&mut f, &covered);
     host_document(&mut f, true, true);
-    settle(&mut f, covered);
+    retire_settled(&mut f, Some(covered), "retired").unwrap();
     release_parked(&mut f);
     assert!(manifest(&f, "adoption").is_empty());
     importable(&mut f);

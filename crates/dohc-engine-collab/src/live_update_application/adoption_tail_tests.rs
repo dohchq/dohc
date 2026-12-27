@@ -7,35 +7,24 @@ fn settle_accepted_prefix(f: &mut Fixture) {
 }
 
 fn native_tail_edit(f: &mut Fixture, source: &str, now: i64) -> owner_outbox::OwnerOutboxEntry {
-    native_tail_edit_for(f, source, now, Some("owner"))
-}
-
-fn native_tail_edit_for(
-    f: &mut Fixture,
-    source: &str,
-    now: i64,
-    local_person: Option<&str>,
-) -> owner_outbox::OwnerOutboxEntry {
     let update = f
         .doc
         .rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, source)
         .unwrap();
-    native_tail_record_at_depth(f, update, now, local_person, 1)
+    native_tail_record(f, update, now)
 }
 
-fn native_tail_record_at_depth(
+fn native_tail_record(
     f: &mut Fixture,
     update: Vec<u8>,
     now: i64,
-    local_person: Option<&str>,
-    depth: u32,
 ) -> owner_outbox::OwnerOutboxEntry {
     let key = f.key.clone();
     let path = f.binding.current_path.clone();
     let attribution = dohc_engine_domain::ChangeAttribution {
         actor_kind: dohc_engine_domain::ChangeActorKind::Agent,
-        on_behalf_of: local_person.map(str::to_owned),
-        depth,
+        on_behalf_of: Some("owner".to_owned()),
+        depth: 1,
         run: None,
         agent_run_id: None,
     };
@@ -146,16 +135,7 @@ fn native_tail_apply(
     cursor: i64,
 ) -> LiveUpdateHostApplicationAck {
     let event = native_tail_event(f, bytes.clone(), delivery, cursor);
-    let ApplicationResult::Applied(ack, _) = apply_committed(
-        &mut f.store,
-        &mut WriterDocCache::new(),
-        &f.handle,
-        event,
-        &NoFaults,
-        100_000_000,
-        |_, _, _, _| Ok(()),
-    )
-    .unwrap() else {
+    let ApplicationResult::Applied(ack, _) = apply_event(f, event).unwrap() else {
         panic!("application refused")
     };
     f.doc.apply(&bytes).unwrap();
@@ -276,43 +256,8 @@ fn apply_recipient_edit(
     cursor: i64,
     text: &str,
 ) -> ApplicationResult {
-    apply_recipient_update(f, other, cursor, text, false)
-}
-
-fn apply_recipient_update(
-    f: &mut Fixture,
-    other: &Ydoc,
-    cursor: i64,
-    text: &str,
-    full_state: bool,
-) -> ApplicationResult {
-    let event = recipient_update(f, other, cursor, text, full_state);
-    apply_committed(
-        &mut f.store,
-        &mut WriterDocCache::new(),
-        &f.handle,
-        event,
-        &NoFaults,
-        100_000_000,
-        |_, _, _, _| Ok(()),
-    )
-    .unwrap()
-}
-
-fn recipient_update(
-    f: &Fixture,
-    other: &Ydoc,
-    cursor: i64,
-    text: &str,
-    full_state: bool,
-) -> AdmittedLiveUpdate {
     let before = other.state_vector();
-    let edit = other.richdoc_append_paragraph(text);
-    let bytes = if full_state {
-        other.encode_full_state()
-    } else {
-        edit
-    };
+    let bytes = other.richdoc_append_paragraph(text);
     let mut first_seen: Vec<_> = other
         .state_vector()
         .iter()
@@ -326,7 +271,7 @@ fn recipient_update(
         })
         .collect();
     first_seen.sort_by_key(|range| range.client_id);
-    AdmittedLiveUpdate {
+    let event = AdmittedLiveUpdate {
         metadata: AdmittedLiveUpdateMetadata {
             accepted: RelayAcceptedLiveUpdate {
                 receipt: LiveUpdateReceipt {
@@ -357,7 +302,8 @@ fn recipient_update(
             checkpoint_coverage: None,
         },
         update_bytes: bytes,
-    }
+    };
+    apply_event(f, event).unwrap()
 }
 
 fn seed_outbox(f: &Fixture) -> String {
