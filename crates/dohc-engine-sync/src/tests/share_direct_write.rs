@@ -65,33 +65,51 @@ fn edit_moment(
     before: &str,
     after: &str,
 ) -> serde_json::Value {
-    local_moment_payload(moment, object, "write", Some((path, before)), path, after)
+    local_moment_payload(moment, object, Some((path, before)), path, after)
 }
 
 fn create_moment(moment: &str, object: &str, path: &str, text: &str) -> serde_json::Value {
-    local_moment_payload(moment, object, "write", None, path, text)
+    local_moment_payload(moment, object, None, path, text)
 }
 
-fn hold_schema(engine: &mut EngineStore, folder: &str) {
+fn seed_synced_schema(
+    engine: &mut EngineStore,
+    object: &str,
+    path: &str,
+    text: &str,
+    moment: &str,
+    now_ms: i64,
+) {
     VersionedTextStore::new(engine)
         .write_text(
             &dohc_engine_domain::WriteText {
-                workspace_id: "ws".to_owned(),
-                version_id: "main".to_owned(),
-                object_id: format!("pulled-{folder}"),
-                path: format!("{folder}/collection.yaml"),
-                text: "fields: {}\n".to_owned(),
-                moment_id: format!("pulled-moment-{folder}"),
-                metadata_origin: "sync".to_owned(),
+                workspace_id: "ws".into(),
+                version_id: "main".into(),
+                object_id: object.into(),
+                path: path.into(),
+                text: text.into(),
+                moment_id: moment.into(),
+                metadata_origin: "sync".into(),
                 metadata_summary: None,
                 metadata_correlation_id: None,
                 author_json: None,
-                now_ms: 1_500,
+                now_ms,
                 request_id: None,
             },
             &NoFaults,
         )
         .expect("pulled schema");
+}
+
+fn hold_schema(engine: &mut EngineStore, folder: &str) {
+    seed_synced_schema(
+        engine,
+        &format!("pulled-{folder}"),
+        &format!("{folder}/collection.yaml"),
+        "fields: {}\n",
+        &format!("pulled-moment-{folder}"),
+        1_500,
+    );
 }
 
 #[test]
@@ -240,25 +258,14 @@ fn record_creation_is_durable_offline_and_retries_the_same_submission_after_rest
 fn direct_push_takes_dataset_automations_but_leaves_dataset_schema_rules_and_records_on_proposals()
 {
     let (_scratch, _db, mut engine) = proposal_fixture(&["old", "new", "rules"]);
-    VersionedTextStore::new(&mut engine)
-        .write_text(
-            &dohc_engine_domain::WriteText {
-                workspace_id: "ws".to_owned(),
-                version_id: "main".to_owned(),
-                object_id: "dataset".to_owned(),
-                path: "shared/docs/data/dataset.json".to_owned(),
-                text: "old".to_owned(),
-                moment_id: "dataset-seed".to_owned(),
-                metadata_origin: "sync".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 1_000,
-                request_id: None,
-            },
-            &NoFaults,
-        )
-        .expect("dataset manifest");
+    seed_synced_schema(
+        &mut engine,
+        "dataset",
+        "shared/docs/data/dataset.json",
+        "old",
+        "dataset-seed",
+        1_000,
+    );
     journal_local_moment(
         &mut engine,
         &create_moment(
