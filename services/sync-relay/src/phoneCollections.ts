@@ -24,6 +24,7 @@ import { hiddenFile } from "./accountFeed";
 import { createAppBackendAdmission } from "./appBackendAdmission";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { RelayDatasetHost } from "./datasetHost";
+import { firstTableRead as readOperation } from "./recordReads";
 import { badRequest, notFound, RelayError, relayError, RELAY_ERROR_MESSAGES } from "./errors";
 import type { SyncRelayStorage } from "./storage";
 import { accountIsFenced } from "./storage/accountDeletion";
@@ -194,7 +195,13 @@ export function createPhoneCollections(options: {
   host:
     | Pick<
         RelayDatasetHost,
-        "list" | "describe" | "hostEpoch" | "invoke" | "dataUpload" | "dataReadFile"
+        | "list"
+        | "describe"
+        | "hostEpoch"
+        | "invoke"
+        | "dataUpload"
+        | "dataReadFile"
+        | "ownerRecordReads"
       >
     | undefined;
 }) {
@@ -239,15 +246,6 @@ export function createPhoneCollections(options: {
     if (description.archived) throw notFound();
     return description;
   }
-  // The desktop's choice: the table's first operation that only reads.
-  const readOperation = (description: DatasetDescription, tableId: string) =>
-    description.operations.find(
-      (operation) =>
-        operation.tableId === tableId &&
-        operation.kind === "read" &&
-        operation.readOnly &&
-        operation.profile !== "bulk",
-    );
   function relationTarget(
     host: NonNullable<typeof options.host>,
     auth: AppBackendAuth,
@@ -547,6 +545,10 @@ export function createPhoneCollections(options: {
     if (operation === "collection") {
       const datasetId = id(args(input.args, ["datasetId"]).datasetId);
       const description = allowedDescription(datasetId);
+      const recordReads =
+        !input.grant && !input.canvas
+          ? host.ownerRecordReads(auth, { workspaceId, datasetId }, description.revisionSha256)
+          : undefined;
       const targetCache = new Map<string, RelationTarget | null>();
       return {
         datasetId,
@@ -605,6 +607,12 @@ export function createPhoneCollections(options: {
             fields,
             createFields: creation?.fields ?? [],
             canRead: !!read,
+            ...(read &&
+            table.primaryKeyFieldId &&
+            read.fieldIds.includes(table.primaryKeyFieldId) &&
+            recordReads?.has(read.operationId)
+              ? { canPlaceRecords: true }
+              : {}),
             canCreate: creation !== undefined,
             canDelete: writeOperation(description, table.tableId, "delete") !== undefined,
           };

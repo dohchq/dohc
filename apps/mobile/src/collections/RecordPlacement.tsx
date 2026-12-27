@@ -37,7 +37,15 @@ function readable(collections: WorkspaceCollections, view: CollectionView) {
   if (!opened || !description || view.problem || view.refused || view.queryUnsupported) return;
   const { tableId, record } = opened;
   const table = description.tables.find((t) => t.tableId === tableId);
-  if (!table?.canRead || !WorkRecordId.safeParse(record.id).success) return;
+  if (
+    !table?.canRead ||
+    table.canPlaceRecords !== true ||
+    !description.history ||
+    record.version === null ||
+    !WorkRecordId.safeParse(record.id).success ||
+    (table.primaryFieldId !== null && record.values[table.primaryFieldId] !== record.id)
+  )
+    return;
   const key = recordKey(datasetId, tableId, record.id);
   const last = collections.changes().get(key);
   if (collections.actions().has(key) || (last && last.state.kind !== "saved")) return;

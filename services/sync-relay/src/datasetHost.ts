@@ -6,6 +6,7 @@ import {
 import { createDatasetAutomations, createDatasetAutomationAuthority } from "./datasetAutomations";
 import { createDatasetWebhooks } from "./datasetWebhooks";
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 import { statfsSync } from "node:fs";
 import { mkdir, realpath } from "node:fs/promises";
@@ -44,6 +45,12 @@ import {
   hasGeneratedDatasetRevision,
 } from "@dohc/security-contract/dataset-authorization";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
+import {
+  dohcDatasetOperations,
+  generateDatasetOperations,
+  ownDatasetOperations,
+} from "@dohc/security-contract/dataset-operations";
+import { exactRecord, firstTableRead } from "./recordReads";
 import {
   parseAppPublicationCandidate,
   type AppPublicationCandidate,
@@ -1390,6 +1397,44 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           WHERE workspace_id IN (SELECT workspace_id FROM dohc_dataset_workspace_defaults);
           DROP TABLE dohc_dataset_workspace_defaults;`);
     });
+    // This is an eligibility hint only. Code alongside a completed read can affect its answer,
+    // so a mixed revision also needs an independent check of the exact approved projection.
+    const recordReads = new Map<string, ReadonlySet<string>>();
+    function ownerRecordReads(
+      auth: AppBackendAuth,
+      key: { workspaceId: string; datasetId: string },
+      revisionSha256: string,
+    ): ReadonlySet<string> | undefined {
+      if (
+        auth.kind !== "named" ||
+        auth.grantId !== undefined ||
+        auth.agent ||
+        !storage.workspaces.isOwnedBy(key.workspaceId, auth.userId)
+      )
+        return;
+      const { revision, operationSource, schemaSql, active } = host.approvedArtifacts(auth, key);
+      if (!active || revision.revisionSha256 !== revisionSha256) return;
+      const cached = recordReads.get(revisionSha256);
+      if (cached) return cached;
+      const { definition } = revision;
+      const generated = generatedRevision(revision);
+      const completed =
+        !generated &&
+        definition.operations.some((op) => op.kind === "action") &&
+        hash(operationSource) === revision.operationsSha256 &&
+        hash(schemaSql) === revision.schemaSha256 &&
+        ownDatasetOperations(operationSource) !== operationSource
+          ? dohcDatasetOperations({ definition, operationSource, schemaSql })
+          : undefined;
+      const reads = new Set(
+        definition.operations
+          .filter((op) => op.kind === "read" && (generated || completed?.has(op.name)))
+          .map((op) => op.operationId),
+      );
+      if (recordReads.size >= 64) recordReads.delete(recordReads.keys().next().value!);
+      recordReads.set(revisionSha256, reads);
+      return reads;
+    }
     storage.workReferenceDatasetAccess = async (input) => {
       try {
         current();
@@ -1405,17 +1450,25 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         if (auth.kind === "named") {
           const description = host.describe(auth, key);
           const table = description.tables.find((table) => table.tableId === input.target.tableId);
-          const operation = description.operations.find(
-            (operation) =>
-              operation.tableId === input.target.tableId &&
-              operation.kind === "read" &&
-              operation.readOnly &&
-              (input.target.kind === "transactionalCollection" ||
-                (!!table?.primaryKeyFieldId &&
-                  operation.fieldIds.includes(table.primaryKeyFieldId))),
-          );
+          const operation =
+            input.target.kind === "transactionalRecord" && auth.grantId === undefined
+              ? firstTableRead(description, input.target.tableId)
+              : description.operations.find(
+                  (operation) =>
+                    operation.tableId === input.target.tableId &&
+                    operation.kind === "read" &&
+                    operation.readOnly &&
+                    (input.target.kind === "transactionalCollection" ||
+                      (!!table?.primaryKeyFieldId &&
+                        operation.fieldIds.includes(table.primaryKeyFieldId))),
+                );
           if (!table || !operation) return null;
           primaryKeyFieldId = table.primaryKeyFieldId;
+          if (
+            input.target.kind === "transactionalRecord" &&
+            (!primaryKeyFieldId || !operation.fieldIds.includes(primaryKeyFieldId))
+          )
+            return null;
           request = {
             ...key,
             revision: description.revision,
@@ -1474,50 +1527,82 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         if (!request) return null;
         const readRequest = request;
         const authorization = host.authorize(auth, readRequest);
+        const { revision, operation, authority } = authorization;
+        const recordId =
+          input.target.kind === "transactionalRecord" ? input.target.recordId : undefined;
+        const mixed = recordId !== undefined && !generatedRevision(revision);
         if (
-          input.target.kind === "transactionalRecord" &&
-          !generatedRevision(authorization.revision)
+          mixed &&
+          (auth.kind !== "named" ||
+            input.grantId !== undefined ||
+            authority.caller.kind !== "owner" ||
+            !ownerRecordReads(auth, key, revision.revisionSha256)?.has(operation.operationId))
         )
           return () => false;
         const admitted = JSON.stringify(authorization);
-        const recordId =
-          input.target.kind === "transactionalRecord" ? input.target.recordId : undefined;
-        return await host.readOperation(
+        const epoch = host.hostEpoch(key);
+        const query: AppBackendJson =
+          recordId === undefined
+            ? { limit: 1 }
+            : { limit: 1, filters: [{ fieldId: primaryKeyFieldId!, value: recordId }] };
+        const { result, dataRevision } = await host.readOperation(
           auth,
           {
             ...readRequest,
             idempotencyKey: randomUUID(),
             signal: storage.unavailable,
-            input:
-              recordId === undefined
-                ? { limit: 1 }
-                : { limit: 1, filters: [{ fieldId: primaryKeyFieldId!, value: recordId }] },
+            input: query,
           },
-          (result, revision) => {
-            const found =
-              recordId === undefined ||
-              datasetReferenceReadContainsRecord(result, primaryKeyFieldId!, recordId);
-            return () => {
-              try {
-                current();
-                if (JSON.stringify(host.authorize(auth, readRequest)) !== admitted) return false;
-                const head = storage.db
-                  .prepare(
-                    "SELECT revision,active,approved_revision_hash FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
-                  )
-                  .get(key.workspaceId, key.datasetId);
-                return (
-                  found &&
-                  head?.active === 1 &&
-                  head.revision === revision &&
-                  head.approved_revision_hash === authorization.revision.revisionSha256
-                );
-              } catch {
-                return false;
-              }
-            };
-          },
+          (result, dataRevision) => ({ result, dataRevision }),
         );
+        if (recordId !== undefined && !exactRecord(result, primaryKeyFieldId!, recordId))
+          return () => false;
+        const valid = () => {
+          try {
+            current();
+            if (JSON.stringify(host.authorize(auth, readRequest)) !== admitted) return false;
+            const head = storage.db
+              .prepare(
+                "SELECT revision,active,approved_revision_hash,host_epoch FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
+              )
+              .get(key.workspaceId, key.datasetId);
+            return (
+              head?.active === 1 &&
+              head.host_epoch === epoch &&
+              head.revision === dataRevision &&
+              head.approved_revision_hash === revision.revisionSha256
+            );
+          } catch {
+            return false;
+          }
+        };
+        if (mixed) {
+          // Run only this same read, without the Collection's other code. Its result never
+          // leaves the host and can only veto a row the owner's approved read already returned.
+          const table = revision.definition.tables.find((t) => t.tableId === operation.tableId)!;
+          const verified = await supervisor.invoke({
+            scope: key,
+            tables: [table.sqlName],
+            restrictTables: true,
+            source: generateDatasetOperations({ ...revision.definition, operations: [operation] }),
+            operation: operation.name,
+            caller: authority.caller,
+            callerKey: authority.principalKey,
+            input: query,
+            idempotencyKey: randomUUID(),
+            payloadSha256: hash(
+              JSON.stringify([revision.revisionSha256, operation.operationId, query]),
+            ),
+            readOnly: true,
+            signal: storage.unavailable,
+            authorize() {
+              if (!valid()) throw notFound();
+            },
+          });
+          if (verified.revision !== dataRevision || !isDeepStrictEqual(verified.result, result))
+            return () => false;
+        }
+        return valid;
       } catch {
         return null;
       }
@@ -1753,6 +1838,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         });
       },
       describe: host.describe,
+      ownerRecordReads,
       hostEpoch: host.hostEpoch,
       list: host.list,
       approvedArtifacts: host.approvedArtifacts,

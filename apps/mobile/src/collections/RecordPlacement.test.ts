@@ -88,12 +88,20 @@ function fixture(recordId: string | number) {
     tableId: "decisions",
     name: "Design decisions",
     canRead: true,
+    canPlaceRecords: true,
     canCreate: false,
     canDelete: false,
     createFields: [],
-    primaryFieldId: "title",
+    primaryFieldId: "key" as string | null,
     fields: [
       { fieldId: "title", name: "Decision", type: "text", editable: true, reversible: true },
+      {
+        fieldId: "key",
+        name: "Round",
+        type: typeof recordId === "number" ? "number" : "text",
+        editable: false,
+        reversible: false,
+      },
     ],
   };
   const description = {
@@ -104,7 +112,7 @@ function fixture(recordId: string | number) {
     history: "1".repeat(64),
     tables: [table],
   };
-  const row = { id: recordId, version: 1, values: { title } };
+  const row = { id: recordId, version: 1, values: { title, key: recordId } };
   const rows = [row];
   server.on("POST", prefix + "collection", () => ok(description));
   server.on("POST", prefix + "collectionRecords", () =>
@@ -235,13 +243,42 @@ it.each([0, 1, "1"])(
   },
 );
 
-it.each(["new version", "deleted", "hidden", "restored"])(
+it.each([undefined, false, "true"])(
+  "hides Add without confirmed record support (%j)",
+  async (value) => {
+    await open();
+    Object.assign(phone.table, { canPlaceRecords: value });
+    await act(async () => {
+      expect(await phone.account.collections.reloadRecord()).toBe(true);
+    });
+    expect(screen.textContent).not.toContain(canvasWords.addToCanvas);
+    expect(phone.account.collections.view()?.opened?.record.id).toBe(0);
+  },
+);
+
+it("keeps generated keys hidden but requires an exposed key to match the typed row ID", async () => {
+  await open(1);
+  phone.rows[0]!.values.key = "1";
+  await act(async () => {
+    await phone.account.collections.reloadRecord();
+  });
+  expect(screen.textContent).not.toContain(canvasWords.addToCanvas);
+  phone.table.primaryFieldId = null;
+  phone.table.fields.pop();
+  await act(async () => {
+    await phone.account.collections.reloadRecord();
+  });
+  expect(screen.textContent).toContain(canvasWords.addToCanvas);
+});
+
+it.each(["new version", "deleted", "hidden", "restored", "unsupported"])(
   "never adds a stale decision (%s)",
   async (change) => {
     await open();
     if (change === "new version") phone.rows[0]!.version++;
     if (change === "deleted") phone.rows.pop();
     if (change === "hidden") phone.table.canRead = false;
+    if (change === "unsupported") phone.table.canPlaceRecords = false;
     if (change === "restored") phone.description.history = "2".repeat(64);
     await press();
     expect(phone.edits).toHaveLength(0);

@@ -2,17 +2,21 @@ import { canvasReferences } from "./phoneWorkReferences";
 import { createHash } from "node:crypto";
 import { createDatasetJournal } from "@dohc/app-backend-runtime/journal";
 import { encodeRecoveryManifest } from "@dohc/app-backend-runtime/recovery";
-import { readdir } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { ArrangeCanvas, arrangeCanvas, newCanvas, print } from "@dohc/workspace-contracts/canvas";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import {
+  describeDatasetRevision,
+  operationSourceToApprove,
+} from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
 import { DatasetReopenWaitError } from "@dohc/app-backend-runtime/supervisor";
 import {
   DATASET_STORAGE_FULL,
+  parseDatasetDefinition,
   type DatasetDefinition,
   type DatasetDescription,
 } from "@dohc/security-contract/dataset";
@@ -351,8 +355,15 @@ async function phone(keys = KEYS.slice(0, 2), { empty = false } = {}) {
   let history = (real: string) => real;
   const reading: Pick<
     RelayDatasetHost,
-    "list" | "describe" | "hostEpoch" | "invoke" | "dataUpload" | "dataReadFile"
+    | "list"
+    | "describe"
+    | "hostEpoch"
+    | "invoke"
+    | "dataUpload"
+    | "dataReadFile"
+    | "ownerRecordReads"
   > = {
+    ownerRecordReads: host.ownerRecordReads,
     hostEpoch: (input) => history(host.hostEpoch(input)),
     list: host.list,
     describe: (auth, input) => describing(host.describe(auth, input)),
@@ -506,6 +517,7 @@ it("lists, describes, and reads a Collection's records a page at a time", async 
             { fieldId: RECEIPT, name: "Receipt", type: "attachment", required: false },
           ],
           canRead: true,
+          canPlaceRecords: true,
           canCreate: true,
           canDelete: true,
         },
@@ -552,6 +564,7 @@ it("lists, describes, and reads a Collection's records a page at a time", async 
             },
           ],
           canRead: true,
+          canPlaceRecords: true,
           canCreate: true,
           canDelete: true,
         },
@@ -1173,7 +1186,7 @@ it("opens a record whose generated key is hidden from the phone's field list", a
   });
 });
 
-async function designDecisions(custom = false) {
+async function designDecisions(custom: "generated" | "lookalike" | "actions") {
   const f = await phone([], { empty: true });
   const decisions: DatasetDefinition = {
     ...definition,
@@ -1212,8 +1225,28 @@ async function designDecisions(custom = false) {
   };
   const schemaSql =
     'CREATE TABLE decisions(id INTEGER PRIMARY KEY NOT NULL, decision TEXT NOT NULL, "_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;';
+  if (custom === "actions")
+    decisions.operations.push({
+      operationId: id(88),
+      tableId: PEOPLE,
+      kind: "action",
+      name: "review",
+      label: "Review",
+      access: "owner",
+      readOnly: true,
+      fieldIds: [],
+    });
   const operationSource =
-    generateDatasetOperations(decisions) + (custom ? "\n// custom reader" : "");
+    custom === "actions"
+      ? operationSourceToApprove(
+          {
+            definition: decisions,
+            schemaSql,
+            operationSource: "globalThis.operations = { review() { return null; } };",
+          },
+          null,
+        )
+      : generateDatasetOperations(decisions) + (custom === "lookalike" ? "\n// custom reader" : "");
   const approved = describeDatasetRevision({
     definition: decisions,
     revision: 1,
@@ -1240,7 +1273,7 @@ async function designDecisions(custom = false) {
 }
 
 it("requires the host's record proof even when the phone can read a custom table", async () => {
-  const { f } = await designDecisions(true);
+  const { f } = await designDecisions("lookalike");
   const address = { kind: "table" as const, datasetId: DATASET, tableId: PEOPLE };
   const pin = (recordId?: number) =>
     canvasReferences(f, "owner", "w", [
@@ -1252,10 +1285,215 @@ it("requires the host's record proof even when the phone can read a custom table
     ]);
   expect((await pin())?.current()).toBe(true);
   expect(await pin(0)).toBeNull();
+  const description = (await f.op("collection", { datasetId: DATASET })).body.result;
+  expect(description).toMatchObject({ tables: [{ canRead: true }] });
+  expect(description).not.toHaveProperty("tables.0.canPlaceRecords", true);
 });
 
-it("edits decision zero beside a screenshot through the same list and history", async () => {
-  const { f, stamp } = await designDecisions();
+async function shortlist(change?: "authored" | "missing key") {
+  const f = await phone([], { empty: true });
+  const read = (file: string) =>
+    readFile(new URL("../../../examples/shortlist/list/" + file, import.meta.url), "utf8");
+  const descriptorPath = "shortlist/list/dataset.json";
+  const text = await read("dataset.json");
+  const definition = parseDatasetDefinition(JSON.parse(text), { descriptorPath });
+  const { datasetId } = definition;
+  const table = definition.tables.find((t) => t.sqlName === "plans")!;
+  const { tableId } = table;
+  const field = (column: string) =>
+    table.fields.find((f) => f.type !== "button" && f.sqlColumn === column)!.fieldId;
+  const first = definition.operations.find((op) => op.name === "decisions")!;
+  if (change === "missing key") {
+    definition.operations.push({ ...first, name: "alsoRead", operationId: id(90) });
+    first.fieldIds = first.fieldIds.filter((key) => key !== field("id"));
+  }
+  const schemaSql = await read("schema.sql");
+  let source = await read("operations.js");
+  if (change === "authored")
+    source += `\nglobalThis.operations.decisions = () => ({rows:[{id:9,version:1,values:{"${field("id")}":9}}],nextCursor:null});`;
+  const operationSource = operationSourceToApprove(
+    { definition, schemaSql, operationSource: source },
+    null,
+  );
+  const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
+  await f.host.activate(owner, {
+    workspaceId: "w",
+    revision,
+    schemaSql,
+    operationSource,
+    capacityBytes: 1024 * 1024,
+  });
+  pushFile(f.storage, "shortlist", null, { path: descriptorPath, text });
+  const address = { datasetId, tableId, recordId: 1 };
+  const pin = (recordId: number | string) =>
+    canvasReferences(f, "owner", "w", [
+      {
+        id: "plan",
+        bounds: { x: 0, y: 0, width: 360, height: 280 },
+        source: { kind: "table", ...address, recordId },
+      },
+    ]);
+  const description = (await f.op("collection", { datasetId })).body.result;
+  return { f, address, pin, description, field, revision };
+}
+
+it("pins and reopens Shortlist's Kyoto decision in the owner's home through its declared read", async () => {
+  const { f, address, pin, description, field, revision } = await shortlist();
+  const placed = await pin(1);
+  expect(placed?.current()).toBe(true);
+  expect(description).toHaveProperty("tables.0.canPlaceRecords", true);
+  expect(description).not.toHaveProperty("tables.1.canPlaceRecords", true);
+  expect(await pin("1")).toBeNull();
+  expect(await pin(2)).toBeNull();
+  const reference = placed!.references.get("plan")!;
+  const open = async () =>
+    (await f.op("workReferences", { references: [reference], canvas: true })).body.result;
+  expect(await open()).toEqual({
+    ok: true,
+    references: { [reference]: { kind: "record", ...address, name: "Decisions" } },
+  });
+  const read = async () => (await f.op("collectionRecords", address)).body.result;
+  const row = await read();
+  expect(row).toMatchObject({
+    rows: [
+      {
+        id: 1,
+        version: 1,
+        values: {
+          [field("title")]: "A rainy day in Kyoto",
+          [field("id")]: 1,
+        },
+      },
+    ],
+  });
+  expect(
+    await edit(f, {
+      ...address,
+      fieldId: field("follow_up"),
+      revisionSha256: revision.revisionSha256,
+      history: (row as { history: string }).history,
+      value: "Take the bus",
+    }),
+  ).toMatchObject(ok({ saved: { version: 2 } }));
+  expect(placed?.current()).toBe(false);
+  expect((await pin(1))?.references.get("plan")).toBe(reference);
+  expect(await read()).toMatchObject({
+    rows: [{ version: 2, values: { [field("follow_up")]: "Take the bus" } }],
+  });
+  expect(
+    await f.storage.resolveWorkReference({
+      reference,
+      reader: { kind: "user", userId: "owner", grantId: "g" },
+    }),
+  ).toEqual({ status: "unavailable" });
+  const fresh = await pin(1);
+  expect(fresh?.current()).toBe(true);
+  f.storage.db
+    .prepare("UPDATE sync_relay_workspaces SET owner_user_id='other' WHERE workspace_id='w'")
+    .run();
+  expect(fresh?.current()).toBe(false);
+  expect(await pin(1)).toBeNull();
+});
+
+it.each(["authored", "missing key"] as const)(
+  "rejects a Shortlist lookalike (%s) even with another readable row or operation",
+  async (change) => {
+    const { f, address, pin, description } = await shortlist(change);
+    expect(description).toHaveProperty("tables.0.canRead", true);
+    expect(description).not.toHaveProperty("tables.0.canPlaceRecords", true);
+    const target = {
+      kind: "transactionalRecord" as const,
+      ...address,
+      recordId: change === "authored" ? 9 : 1,
+    };
+    expect(await pin(target.recordId)).toBeNull();
+    const proof = await f.storage.workReferenceDatasetAccess!({
+      workspaceId: "w",
+      userId: "owner",
+      target,
+    });
+    expect(proof?.() ?? false).toBe(false);
+  },
+);
+
+it("invalidates a Shortlist placement on a new history even at the same data revision", async () => {
+  const { f, pin, address } = await shortlist();
+  const held = await pin(1);
+  expect(held?.current()).toBe(true);
+  f.storage.db
+    .prepare(
+      "UPDATE dohc_dataset_journals SET host_epoch=? WHERE workspace_id='w' AND dataset_id=?",
+    )
+    .run(id(91), address.datasetId);
+  expect(held?.current()).toBe(false);
+});
+
+it("keeps a mixed Collection's records private even when a named editor can read the table", async () => {
+  const { f, stamp } = await designDecisions("actions");
+  const grantId = id(403);
+  seedNamedShare(f.storage, {
+    shareId: id(404),
+    workspaceId: "w",
+    granterUserId: "owner",
+    selectorJson: JSON.stringify({ paths: ["registrations"], versionId: null }),
+    createdAtMs: 1,
+    grantId,
+    principalUserId: "ben",
+    access: "edit",
+  });
+  f.host.setDataGrant(owner, {
+    ...scope,
+    grantId,
+    grant: {
+      operationIds: [READ],
+      discover: true,
+      revision: 1,
+      revisionSha256: stamp.revisionSha256,
+    },
+  });
+  const reader = { kind: "user" as const, userId: "ben", grantId };
+  const named = { kind: "named" as const, workspaceId: "w", userId: "ben", grantId };
+  expect(
+    (
+      await f.host.invoke(named, {
+        ...stamp,
+        operationId: READ,
+        input: { limit: 1 },
+        idempotencyKey: id(405),
+      })
+    ).result,
+  ).toMatchObject({ rows: [{ id: 0 }] });
+  const target = {
+    kind: "transactionalRecord" as const,
+    datasetId: DATASET,
+    tableId: PEOPLE,
+    recordId: 0,
+  };
+  const { reference } = await f.storage.makeWorkReference({
+    workspaceId: "w",
+    reader: { kind: "user", userId: "owner" },
+    target,
+    createdAtMs: 1,
+  });
+  const identityKey = "k".repeat(32);
+  expect(await f.storage.resolveWorkReference({ reference, reader, identityKey })).toEqual({
+    status: "unavailable",
+  });
+  expect(
+    (await f.storage.listWorkReferences({ workspaceId: "w", reader, identityKey })).references,
+  ).toEqual([]);
+  await expect(
+    f.storage.makeWorkReference({ workspaceId: "w", reader, target, createdAtMs: 2 }),
+  ).rejects.toMatchObject({ code: "not_found" });
+});
+
+it.each(["generated", "actions"] as const)(
+  "edits decision zero beside a screenshot through the same list and history (%s)",
+  editPinnedDecision,
+);
+
+async function editPinnedDecision(custom: "generated" | "actions") {
+  const { f, stamp } = await designDecisions(custom);
   const { revisionSha256 } = stamp;
   const path = "mockup.png";
   pushFile(f.storage, "mockup", null, { path, text: "screenshot" });
@@ -1344,7 +1582,7 @@ it("edits decision zero beside a screenshot through the same list and history", 
   expect(await open()).toBeNull();
   expect(await pin(0)).toBeNull();
   expect((await read()).body.result).toMatchObject({ rows: [] });
-});
+}
 
 it("keeps an owner's pinned record private when a named editor receives the canvas folder", async () => {
   const f = await phone(["1"]);

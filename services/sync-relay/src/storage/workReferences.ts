@@ -81,7 +81,10 @@ async function prepareDatasetAccess(
   const proofs = new Map<string, () => boolean>();
   if (!storage.workReferenceDatasetAccess || (reader.kind === "link" && !reader.datasetAuth))
     return proofs;
-  const owner = reader.kind === "user" && storage.workspaces.isOwnedBy(workspaceId, reader.userId);
+  const owner =
+    reader.kind === "user" &&
+    reader.grantId === undefined &&
+    storage.workspaces.isOwnedBy(workspaceId, reader.userId);
   const candidates = owner
     ? [undefined]
     : authorizations(storage, workspaceId, reader).map((grant) => grant.grant.grantId);
@@ -778,6 +781,7 @@ export async function listWorkReferences(
 ): Promise<{ references: WorkReferenceMapping[]; nextAfter: string; hasMore: boolean }> {
   const owner =
     input.reader.kind === "user" &&
+    input.reader.grantId === undefined &&
     storage.workspaces.isOwnedBy(input.workspaceId, input.reader.userId);
   const identity = JSON.stringify([
     input.workspaceId,
