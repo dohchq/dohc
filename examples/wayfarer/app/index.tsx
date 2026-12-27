@@ -247,6 +247,8 @@ function Journey({
   data,
   switchTrip,
   reload,
+  refreshError,
+  loading,
   selected,
   select,
   pause,
@@ -259,6 +261,8 @@ function Journey({
   data: RecordSet;
   switchTrip: (id: string) => void;
   reload: () => void;
+  refreshError: string;
+  loading: boolean;
   selected?: number;
   select: (index: number) => void;
 }) {
@@ -276,8 +280,18 @@ function Journey({
     kept?.replan ? repair({ ...day, rain, start: day.start + delay }) : undefined,
   );
   const saved = kept && kept.rain === rain && kept.delay === delay && kept.replan === !!option;
-  const [saving, busy] = useState(false);
-  const [error, warn] = useState("");
+  const [saving, busy] = useState<"saving" | "saved">();
+  const [error, warn] = useState<{ message: string; mustReload: boolean }>();
+  const [reloading, setReloading] = useState<RecordSet>();
+  // A successful reload returns a fresh result even when the trip version is unchanged.
+  // A failed read keeps the previous object and the reason the save was refused.
+  useEffect(() => {
+    if (reloading && reloading !== data) {
+      warn(undefined);
+      setReloading(undefined);
+    }
+  }, [data, reloading]);
+  const blocked = !!saving || loading || !!refreshError || !!error?.mustReload;
   const scenario = { ...day, start: day.start + delay, rain };
   const changed = delay > 0 || day.rain !== rain;
   const draft = changed || option !== undefined || !!kept;
@@ -300,9 +314,9 @@ function Journey({
     days: trip.days.map((d, i) => (i === current ? next : d)),
   });
   async function save(next?: Trip, index = current, create = false, hold?: Draft | null) {
-    if (saving) return;
-    busy(true);
-    warn("");
+    if (blocked) return;
+    busy("saving");
+    warn(undefined);
     try {
       const target = create ? crypto.randomUUID() : id;
       await app.invoke(
@@ -314,24 +328,47 @@ function Journey({
         },
         mutationKey("journey"),
       );
+      busy("saved");
       select(index);
       switchTrip(target);
       reload();
     } catch (err) {
-      busy(false);
-      warn(
-        isAppBackendError(err)
+      busy(undefined);
+      const known = isAppBackendError(err) && !err.uncertain;
+      warn({
+        message: known
           ? (err.refusal?.message ?? err.message)
           : "Save unconfirmed. Reload before retrying.",
-      );
+        mustReload: !known || err.refusal?.code === "stale_trip",
+      });
     }
   }
-  const failure = error && (
+  const failure = (error || refreshError || reloading) && (
     <div role="alert" className="error">
-      {error}
-      <button onClick={reload}>Reload</button>
+      <div>
+        {error && <strong>{error.message}</strong>}
+        {refreshError && <div>{refreshError}</div>}
+        {panel && <p>Copy any edits you need before loading a newer version.</p>}
+      </div>
+      <button
+        disabled={loading}
+        onClick={() => {
+          setReloading(data);
+          reload();
+        }}
+      >
+        {loading ? "Refreshing…" : refreshError ? "Retry" : "Reload"}
+      </button>
     </div>
   );
+  if (saving === "saved")
+    return refreshError ? (
+      <div className="error" role="alert">
+        Saved. {refreshError} <button onClick={reload}>Retry</button>
+      </div>
+    ) : (
+      <div role="status">Saved. Refreshing the itinerary…</div>
+    );
   function discard() {
     if (kept) {
       void save(undefined, current, false, null);
@@ -361,7 +398,7 @@ function Journey({
     route.stops.every((s, i) => s.id === day.stops[i].id);
   const bookings = route.stops.filter((s) => s.fixed).length;
   return (
-    <main className={map ? "map-view" : "list-view"} inert={saving}>
+    <main className={map ? "map-view" : "list-view"} inert={!!saving}>
       <header>
         <div className="brand">
           <Mark />
@@ -393,7 +430,11 @@ function Journey({
             <span>New trip</span>
           </button>
         </div>
-        <button onClick={() => void save()} disabled={!canUndo || draft} className="undo">
+        <button
+          onClick={() => void save()}
+          disabled={blocked || !canUndo || draft}
+          className="undo"
+        >
           <Undo2 />
           Undo
         </button>
@@ -510,6 +551,7 @@ function Journey({
             {option && <button onClick={() => preview(undefined)}>Before</button>}
             {!saved && !unchanged && (
               <button
+                disabled={blocked}
                 onClick={() =>
                   void save(undefined, current, false, {
                     index: current,
@@ -522,11 +564,19 @@ function Journey({
                 Save draft
               </button>
             )}
-            <button onClick={discard} aria-label={kept ? "Discard saved draft" : "Discard preview"}>
+            <button
+              disabled={!!kept && blocked}
+              onClick={discard}
+              aria-label={kept ? "Discard saved draft" : "Discard preview"}
+            >
               {kept ? "Discard" : <X />}
             </button>
             {!unchanged && (!!option || (!conflicts.length && changed)) && (
-              <button className="primary" onClick={() => void save(replace(route))}>
+              <button
+                className="primary"
+                disabled={blocked}
+                onClick={() => void save(replace(route))}
+              >
                 <Check />
                 Apply plan
               </button>
@@ -628,7 +678,7 @@ function Journey({
         <Sheet
           close={() => {
             show(undefined);
-            warn("");
+            warn(undefined);
           }}
           title={
             typeof panel === "object"
@@ -704,12 +754,14 @@ function Journey({
           )}
           {(panel === "new" || panel === "trip") && (
             <TripForm
+              blocked={blocked}
               trip={panel === "trip" ? trip : undefined}
               save={(t) => void save(t, panel === "new" ? 0 : current, panel === "new")}
             />
           )}
           {(panel === "day" || panel === "extend") && (
             <DayForm
+              blocked={blocked}
               existing={panel === "day"}
               day={day}
               save={(d) =>
@@ -737,6 +789,7 @@ function Journey({
           )}
           {typeof panel === "object" && !("visit" in panel) && (
             <StopForm
+              blocked={blocked}
               trip={trip}
               current={current}
               stop={panel.stop}
@@ -746,8 +799,8 @@ function Journey({
                 void save(
                   replace({
                     ...day,
-                    stops: day.stops.filter((s) => s !== panel.stop),
-                    ideas: day.ideas.filter((s) => s !== panel.stop),
+                    stops: day.stops.filter((s) => s.id !== panel.stop?.id),
+                    ideas: day.ideas.filter((s) => s.id !== panel.stop?.id),
                   }),
                 )
               }
@@ -764,15 +817,16 @@ function App() {
   const [index, select] = useState<number>();
   const [paused, pause] = useState(false);
   const [map, viewMap] = useState(false);
-  const { data, error, reload } = useDatasetQuery<RecordSet>(
+  const { data, error, reload, loading } = useDatasetQuery<RecordSet>(
     "readTrips",
     { id },
     { live: !paused },
   );
-  if (error)
+  if (!data && error)
     return (
       <div className="error" role="alert">
-        Couldn’t load this itinerary. <button onClick={reload}>Retry</button>
+        {error.refusal?.message ?? "Couldn’t load this itinerary."}{" "}
+        <button onClick={reload}>Retry</button>
       </div>
     );
   if (!data) return <div role="status">Opening the itinerary…</div>;
@@ -786,6 +840,8 @@ function App() {
       }
       data={data}
       reload={reload}
+      loading={loading}
+      refreshError={error ? (error.refusal?.message ?? "Couldn’t refresh this itinerary.") : ""}
       switchTrip={(target) => {
         choose(target);
         if (target !== data.id) select(undefined);

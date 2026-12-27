@@ -83,8 +83,32 @@ it.runIf(process.env.SHORTLIST_RENDER === "1")(
       await a.page.setViewportSize({ width: 930, height: 730 });
       const b = await open(invite.publicationId, 390, 844);
       await b.see("No open ballot yet");
+      const other = await open(owner.publicationId, 390, 780);
+      const recovery = other.frame.getByLabel("Unsaved edits");
+      await other.frame.getByLabel("Plan title").fill("Afternoon plans");
+      await other.frame.getByLabel("Details 2").fill("Bring an umbrella");
+      await other.frame.getByLabel("Include option 2").uncheck();
+      await other.frame.getByLabel("Private follow-up").fill("Call Aya privately");
       await a.click("Open ballot");
       await a.see("Voting open");
+      await other.click("Refresh");
+      expect(await recovery.inputValue()).toContain("Afternoon plans");
+      expect(await recovery.inputValue()).toContain("Bring an umbrella");
+      expect(await recovery.inputValue()).toContain("Private · Nishiki Market");
+      expect(await recovery.inputValue()).toContain("Call Aya privately");
+      expect(await recovery.isEditable()).toBe(false);
+      expect(await other.frame.getByText("Open ballot").count()).toBe(0);
+      await other.shot("recover-draft");
+      await other.click("Select all");
+      expect(
+        await recovery.evaluate((el: HTMLTextAreaElement) =>
+          el.value.slice(el.selectionStart, el.selectionEnd),
+        ),
+      ).toBe(await recovery.inputValue());
+      await other.click("Discard edits");
+      await other.see("Voting open");
+      await other.click("Add my vote");
+      await other.frame.getByLabel("Vote on Nishiki Market").selectOption("love");
       await b.click("Refresh");
       await b.see("Rate each idea");
       await b.shot("phone");
@@ -95,6 +119,12 @@ it.runIf(process.env.SHORTLIST_RENDER === "1")(
       for (const [i, v] of ["love", "yes", "yes"].entries()) await hostVotes.nth(i).selectOption(v);
       await a.click("Save my vote");
       await a.see("One vote so far");
+      await other.click("Refresh");
+      expect(await recovery.inputValue()).toContain("Nishiki Market");
+      expect(await recovery.inputValue()).toContain("Love it");
+      await other.click("Discard edits");
+      await other.click("Change my vote");
+      await other.frame.getByLabel("Vote on Nishiki Market").selectOption("no");
       const vote = (index: number, name: string) =>
         b.frame.getByRole("group").nth(index).getByRole("button", { name }).click();
       await vote(0, "Can’t");
@@ -113,15 +143,27 @@ it.runIf(process.env.SHORTLIST_RENDER === "1")(
       await b.see("Thanks, Mika!");
       await a.click("Refresh");
       await a.see("2 tied for best fit");
+      await other.click("Refresh");
+      await other.see("2 tied for best fit");
+      expect(await other.frame.getByLabel("Vote on Nishiki Market").inputValue()).toBe("no");
       await a.shot("agreement");
       await a.click("Close ballot");
       await a.see("Voting closed");
+      await other.click("Refresh");
+      expect(await recovery.inputValue()).toContain("Can’t");
+      await other.click("Discard edits");
+      await other.frame.getByLabel("Final choice").selectOption("Nishiki Market");
+      await other.frame.getByLabel("Message for friends").fill("Meet at the west gate");
       await b.click("Refresh");
       await b.see("Voting’s closed");
       await a.frame.getByLabel("Final choice").selectOption("Nishiki Market");
       await a.frame.getByLabel("Message for friends").fill("East entrance at 2 pm. Bring cash!");
       await a.click("Show decision to guests");
       await a.see("Ready to go");
+      await other.click("Refresh");
+      expect(await recovery.inputValue()).toContain("Meet at the west gate");
+      expect(await recovery.inputValue()).toContain("Nishiki Market");
+      await other.shot("recover-decision");
       await a.shot("host-decision");
       await b.page.setViewportSize({ width: 390, height: 844 });
       await b.click("Refresh");
@@ -142,6 +184,12 @@ it.runIf(process.env.SHORTLIST_RENDER === "1")(
       await a.see("Check the bus home");
       await a.click("Start blank");
       await a.see("Private draft");
+      await other.click("Refresh");
+      await other.see("A new round has started.");
+      expect(await recovery.inputValue()).toContain("Meet at the west gate");
+      await other.click("Discard edits");
+      await other.see("Private draft");
+      expect(await other.frame.getByLabel("Plan title").inputValue()).toBe("");
       await a.frame.getByLabel("Plan title").fill("Dinner?");
       await a.frame.getByLabel("Option 1", { exact: true }).fill("Pizza");
       await a.frame.getByLabel("Option 2", { exact: true }).fill("Tacos");

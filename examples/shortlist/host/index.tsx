@@ -1,11 +1,16 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AppProvider, isAppBackendError, mutationKey, useApp, useDatasetQuery } from "dohc/app";
 import { compare, type Plan, type Draft, type Option, type Rating } from "./results";
 import "./plan.css";
 
 type Act = (op: string, values?: object) => Promise<boolean>;
-type Props = { plan: Plan; act: Act };
+type Edits = { base: Plan } & (
+  | { draft: Draft }
+  | { ratings: Array<Rating | null> }
+  | { choice: string; message: string }
+);
+type Props = { plan: Plan; act: Act; edits?: Edits; setEdits: (value?: Edits) => void };
 const empty = () => ({ title: "", detail: "", included: true });
 const line = (text: string) => text.replace(/[\r\n]+/g, " ");
 
@@ -22,23 +27,19 @@ function Hills() {
   );
 }
 
-function Editor({ plan, act }: Props) {
-  const [draft, set] = useState<Draft>();
-  const [base, start] = useState(plan.version);
+function Editor({ plan, act, edits, setEdits }: Props) {
+  const draft = edits && "draft" in edits ? edits.draft : undefined;
   const { title, intro, options, followUp } =
     draft ?? (plan.options.length || plan.title ? plan : { ...plan, options: [empty(), empty()] });
-  const stale = !!draft && base !== plan.version;
   const included = options.filter((o) => o.included).length;
   function edit(values: Partial<Draft>) {
-    if (!draft) start(plan.version);
-    set({ title, intro, options, followUp, ...values });
+    setEdits({ base: plan, draft: { title, intro, options, followUp, ...values } });
   }
   function option(i: number, patch: Partial<Option>) {
     edit({ options: options.map((o, index) => (index === i ? { ...o, ...patch } : o)) });
   }
-  async function save(op: string) {
-    if (await act(op, { title, intro, options, followUp, version: draft ? base : plan.version }))
-      set(undefined);
+  function save(op: string) {
+    return act(op, { title, intro, options, followUp });
   }
   return (
     <>
@@ -62,7 +63,7 @@ function Editor({ plan, act }: Props) {
           <div className="row">
             <h2>Your ideas</h2>
             {draft ? (
-              <button className="link" onClick={() => set(undefined)}>
+              <button className="link" onClick={() => setEdits()}>
                 Discard edits
               </button>
             ) : (
@@ -153,20 +154,11 @@ function Editor({ plan, act }: Props) {
               and checked ideas. Opening locks them. No link is created.
             </p>
           </div>
-          {stale && (
-            <p role="alert">
-              The draft changed elsewhere. Copy any edits you need before discarding.
-            </p>
-          )}
           <div className="actions">
-            <button disabled={!draft || stale} onClick={() => save("saveDraft")}>
+            <button disabled={!draft} onClick={() => save("saveDraft")}>
               Save draft
             </button>
-            <button
-              className="primary"
-              disabled={stale || included < 2}
-              onClick={() => save("openBallot")}
-            >
+            <button className="primary" disabled={included < 2} onClick={() => save("openBallot")}>
               Open ballot
             </button>
           </div>
@@ -176,15 +168,17 @@ function Editor({ plan, act }: Props) {
   );
 }
 
-function Vote({ plan, act }: Props) {
+function Vote({ plan, act, edits, setEdits }: Props) {
   const options = plan.options.filter((o) => o.included);
-  const [ratings, edit] = useState<Array<Rating | null>>();
-  if (!ratings)
+  const [voting, show] = useState(false);
+  if (!voting)
     return (
-      <button className="link" onClick={() => edit(plan.myVote ?? options.map(() => null))}>
+      <button className="link" onClick={() => show(true)}>
         {plan.myVote ? "Change my vote" : "Add my vote"}
       </button>
     );
+  const ratings =
+    edits && "ratings" in edits ? edits.ratings : (plan.myVote ?? options.map(() => null));
   return (
     <div className="vote">
       {options.map((o, i) => (
@@ -194,7 +188,10 @@ function Vote({ plan, act }: Props) {
             aria-label={"Vote on " + o.title}
             value={ratings[i] ?? ""}
             onChange={(e) =>
-              edit(ratings.map((r, n) => (i === n ? (e.target.value as Rating) : r)))
+              setEdits({
+                base: plan,
+                ratings: ratings.map((r, n) => (i === n ? (e.target.value as Rating) : r)),
+              })
             }
           >
             <option value="" disabled>
@@ -207,12 +204,19 @@ function Vote({ plan, act }: Props) {
         </label>
       ))}
       <div className="actions">
-        <button onClick={() => edit(undefined)}>Cancel</button>
+        <button
+          onClick={() => {
+            setEdits();
+            show(false);
+          }}
+        >
+          Cancel
+        </button>
         <button
           className="primary"
           disabled={!ratings.every(Boolean)}
           onClick={async () => {
-            if (await act("myVote", { ratings })) edit(undefined);
+            if (await act("myVote", { ratings })) show(false);
           }}
         >
           Save my vote
@@ -222,9 +226,12 @@ function Vote({ plan, act }: Props) {
   );
 }
 
-function Results({ plan, act }: Props) {
-  const [choice, pick] = useState("");
-  const [message, write] = useState("");
+function Results(props: Props) {
+  const { plan, act, edits, setEdits } = props;
+  const { choice, message } = edits && "choice" in edits ? edits : { choice: "", message: "" };
+  function decide(choice: string, message: string) {
+    setEdits(choice || message ? { base: plan, choice, message } : undefined);
+  }
   const { stage, myVote, replies } = plan;
   const people = myVote ? [{ name: "You", ratings: myVote, note: "" }, ...replies] : replies;
   const { ranked, possible, favorites } = compare(plan.options, people);
@@ -327,10 +334,10 @@ function Results({ plan, act }: Props) {
                 Open <strong>Pick together</strong> to try the ballot. For a live link, publish only{" "}
                 <strong>shortlist/guest</strong>. Keep this canvas private.
               </p>
-              <Vote plan={plan} act={act} />
+              <Vote {...props} />
               <div className="dashed">
                 <p>Close to stop changes and choose from the remaining ideas.</p>
-                <button className="primary" onClick={() => act("closeBallot")}>
+                <button className="primary" disabled={!!edits} onClick={() => act("closeBallot")}>
                   Close ballot
                 </button>
               </div>
@@ -341,7 +348,7 @@ function Results({ plan, act }: Props) {
                 <>
                   <label>
                     Final choice
-                    <select value={choice} onChange={(e) => pick(e.target.value)}>
+                    <select value={choice} onChange={(e) => decide(e.target.value, message)}>
                       <option value="">Choose an idea</option>
                       {possible.map((o) => (
                         <option key={o.title}>{o.title}</option>
@@ -355,7 +362,7 @@ function Results({ plan, act }: Props) {
                       rows={3}
                       value={message}
                       placeholder="Where to meet, what to bring…"
-                      onChange={(e) => write(line(e.target.value))}
+                      onChange={(e) => decide(choice, line(e.target.value))}
                     />
                   </label>
                   <button
@@ -365,6 +372,11 @@ function Results({ plan, act }: Props) {
                   >
                     Show decision to guests
                   </button>
+                  {edits && (
+                    <button className="link" onClick={() => setEdits()}>
+                      Discard edits
+                    </button>
+                  )}
                 </>
               )}
               {selected && (
@@ -380,8 +392,12 @@ function Results({ plan, act }: Props) {
                   app. Your record stays in Decisions.
                 </p>
                 <div className="actions">
-                  <button onClick={() => act("newDraft", { copy: true })}>Revise ideas</button>
-                  <button onClick={() => act("newDraft", { copy: false })}>Start blank</button>
+                  <button disabled={!!edits} onClick={() => act("newDraft", { copy: true })}>
+                    Revise ideas
+                  </button>
+                  <button disabled={!!edits} onClick={() => act("newDraft", { copy: false })}>
+                    Start blank
+                  </button>
                 </div>
               </div>
             </>
@@ -400,17 +416,96 @@ function Results({ plan, act }: Props) {
   );
 }
 
+function conflict(edits: Edits, latest: Plan) {
+  const { base } = edits;
+  if (base.id !== latest.id) return "A new round has started.";
+  if (base.stage !== latest.stage) {
+    return {
+      Draft: "A new draft has started.",
+      Open: "Voting has opened.",
+      Closed: "Voting has closed.",
+      Decided: "A decision was shared.",
+    }[latest.stage];
+  }
+  if ("draft" in edits && base.version !== latest.version) return "The draft changed elsewhere.";
+  // Replies can arrive while the host rates the locked options.
+  if ("ratings" in edits && JSON.stringify(base.myVote) !== JSON.stringify(latest.myVote))
+    return "Your vote changed elsewhere.";
+}
+
+function summary(edits: Edits) {
+  if ("draft" in edits) {
+    const { title, intro, options, followUp } = edits.draft;
+    return [
+      title,
+      intro,
+      ...options.map(
+        (o) => (o.included ? "✓ " : "Private · ") + o.title + (o.detail ? "\n" + o.detail : ""),
+      ),
+      followUp && "Private follow-up\n" + followUp,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  if ("ratings" in edits) {
+    const labels = { love: "Love it", yes: "Works", no: "Can’t" };
+    return edits.base.options
+      .filter((o) => o.included)
+      .map((o, i) => {
+        const rating = edits.ratings[i];
+        return o.title + " · " + (rating ? labels[rating] : "Unrated");
+      })
+      .join("\n");
+  }
+  return [edits.choice, edits.message].filter(Boolean).join("\n\n");
+}
+
+function Recovery({
+  edits,
+  reason,
+  discard,
+}: {
+  edits: Edits;
+  reason: string;
+  discard: () => void;
+}) {
+  const text = useRef<HTMLTextAreaElement>(null);
+  return (
+    <section className="recovery">
+      <div className="heading">
+        <div>
+          <span className="tag">Unsaved edits</span>
+          <h1>{edits.base.title || "Untitled plan"}</h1>
+        </div>
+        <Hills />
+      </div>
+      <div role="status">
+        <h2>{reason}</h2>
+        <p>Copy anything you want to keep. Discard these edits to see the latest plan.</p>
+      </div>
+      <textarea aria-label="Unsaved edits" ref={text} readOnly value={summary(edits)} />
+      <div className="actions">
+        <button onClick={() => text.current?.select()}>Select all</button>
+        <button onClick={discard}>Discard edits</button>
+      </div>
+    </section>
+  );
+}
+
 function Shortlist() {
   const app = useApp();
   const { data, loading, error, reload } = useDatasetQuery<Plan>("plan");
   const [busy, setBusy] = useState(false);
   const [notice, say] = useState("");
+  const [edits, setEdits] = useState<Edits>();
+  const stale = edits && data && conflict(edits, data);
   const act: Act = async (op, values = {}) => {
-    if (!data || busy) return false;
+    if (!data || busy || stale || error) return false;
     setBusy(true);
     say("");
     try {
       await app.invoke(op, { id: data.id, version: data.version, ...values }, mutationKey(op));
+      setEdits(undefined);
       if (op === "saveDraft") say("Saved privately.");
       return true;
     } catch (e) {
@@ -425,6 +520,7 @@ function Shortlist() {
       reload();
     }
   };
+  const View = data?.stage === "Draft" ? Editor : Results;
   return (
     <main>
       <header>
@@ -437,14 +533,21 @@ function Shortlist() {
       </header>
       {error && <p role="alert">Couldn’t load this plan. Try Refresh.</p>}
       {!data && loading && <p role="status">Opening your shortlist…</p>}
-      {data && (
-        <fieldset key={data.id + data.stage} disabled={busy || !!error}>
-          {data.stage === "Draft" ? (
-            <Editor plan={data} act={act} />
-          ) : (
-            <Results plan={data} act={act} />
-          )}
-        </fieldset>
+      {edits && stale && !busy ? (
+        <Recovery
+          edits={edits}
+          reason={stale}
+          discard={() => {
+            setEdits(undefined);
+            say("");
+          }}
+        />
+      ) : (
+        data && (
+          <fieldset key={data.id + data.stage} disabled={busy || !!error}>
+            <View plan={data} act={act} edits={edits} setEdits={setEdits} />
+          </fieldset>
+        )
       )}
       {notice && (
         <div className="notice" role="status">

@@ -74,7 +74,15 @@ function Location({ point, set }: { point?: Point; set: (p: Point) => void }) {
   );
 }
 
-export function TripForm({ trip, save }: { trip?: Trip; save: (trip: Trip) => void }) {
+export function TripForm({
+  trip,
+  save,
+  blocked,
+}: {
+  trip?: Trip;
+  save: (trip: Trip) => void;
+  blocked: boolean;
+}) {
   return (
     <form
       onSubmit={(e) => {
@@ -147,16 +155,20 @@ export function TripForm({ trip, save }: { trip?: Trip; save: (trip: Trip) => vo
         </>
       )}
       {trip && <p>Changing the date shifts every day. Check your bookings independently.</p>}
-      <button className="primary">{trip ? "Save trip" : "Create trip"}</button>
+      <button className="primary" disabled={blocked}>
+        {trip ? "Save trip" : "Create trip"}
+      </button>
     </form>
   );
 }
 
 export function DayForm({
+  blocked,
   day,
   save,
   existing,
 }: {
+  blocked: boolean;
   day: Day;
   save: (day: Day) => void;
   existing: boolean;
@@ -210,7 +222,9 @@ export function DayForm({
           <Location point={origin} set={() => {}} />
         </>
       )}
-      <button className="primary">{existing ? "Save day" : "Add day"}</button>
+      <button className="primary" disabled={blocked}>
+        {existing ? "Save day" : "Add day"}
+      </button>
     </form>
   );
 }
@@ -231,6 +245,7 @@ export function revise(trip: Trip, change: Change) {
 }
 
 export function StopForm({
+  blocked,
   trip,
   current,
   stop,
@@ -238,6 +253,7 @@ export function StopForm({
   save,
   remove,
 }: {
+  blocked: boolean;
   trip: Trip;
   current: number;
   stop?: Stop;
@@ -249,7 +265,7 @@ export function StopForm({
   const [point, setPoint] = useState<Point | undefined>(stop);
   const [pin, showPin] = useState(!stop);
   const [dest, move] = useState(current);
-  const initial = stop ? day.stops.indexOf(stop) : day.stops.length;
+  const initial = stop ? day.stops.findIndex((s) => s.id === stop.id) : day.stops.length;
   const origin = initial === 0;
   const [index, place] = useState(initial);
   const others = trip.days[dest].stops.filter((s) => s.id !== stop?.id);
@@ -315,7 +331,8 @@ export function StopForm({
               onChange={(e) => {
                 const target = +e.target.value;
                 move(target);
-                place(target === current ? initial : trip.days[target].stops.length);
+                const restore = target === current && !(fixed && initial === -1);
+                place(restore ? initial : trip.days[target].stops.length);
               }}
             >
               {trip.days.map((d, i) => (
@@ -427,12 +444,18 @@ export function StopForm({
       {error && <p role="alert">{error}</p>}
       <div className="form-actions">
         {stop && !origin && (
-          <button className="remove" type="button" onClick={remove}>
+          <button className="remove" type="button" disabled={blocked} onClick={remove}>
             Remove stop
           </button>
         )}
-        <button className="primary">{stop ? "Save stop" : "Add stop"}</button>
-        {!stop && !fixed && index !== -1 && <button name="idea">Save to ideas</button>}
+        <button className="primary" disabled={blocked}>
+          {stop ? "Save stop" : "Add stop"}
+        </button>
+        {!stop && !fixed && index !== -1 && (
+          <button name="idea" disabled={blocked}>
+            Save to ideas
+          </button>
+        )}
       </div>
     </form>
   );

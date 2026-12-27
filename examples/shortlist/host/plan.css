@@ -304,6 +304,17 @@ section > .dashed {
 .decision h2 {
   margin-top: 6px;
 }
+.recovery {
+  max-width: 660px;
+  margin: auto;
+}
+.recovery textarea {
+  margin: 16px 0;
+  padding: 14px;
+  line-height: 1.5;
+  min-height: 96px;
+  max-height: 48dvh;
+}
 .notice,
 [role="alert"] {
   position: sticky;

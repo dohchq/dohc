@@ -152,7 +152,8 @@ form p{font-size:13px;margin-bottom:5px}
 .remove,[role=alert]{color:var(--seal);margin-right:auto}
 .form-actions [name=idea]{order:-1}
 dialog .error{position:sticky;top:63px;z-index:1}
-.error{background:#fde3c9;padding:12px;overflow-wrap:anywhere}
+.error[role=alert]{display:flex;align-items:center;gap:10px;margin:0;color:#843219;background:#fde3c9;padding:12px 18px;overflow-wrap:anywhere}
+.error button{margin-left:auto;border:1px solid currentColor;flex-shrink:0}
 .pin-box .atlas{height:220px}
 @media(max-width:900px) {
   .map-head{padding:12px 15px;flex-wrap:wrap}
