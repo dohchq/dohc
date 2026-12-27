@@ -52,6 +52,7 @@ export const unsafeFunctions: ReadonlySet<string> = new Set([
 ]);
 const tableFunctions = ["json_each", "json_tree"];
 const persistentRowidTables = new WeakMap<DatabaseSync, ReadonlySet<string>>();
+const persistentPageIndexes = new WeakMap<DatabaseSync, ReadonlySet<string>>();
 const denials = new WeakMap<DatabaseSync, string>();
 const notAllowed = "App operations can't run this kind of SQL statement.";
 const implicitRowid =
@@ -59,8 +60,31 @@ const implicitRowid =
 
 // Approved Collection operations are hashed verbatim. At prepare time SQLite can seek
 // to the (sort, id) pair instead of scanning earlier pages for the generated OR.
-function collectionPageSql(sql: string, params: readonly unknown[]): string {
-  if (params.length < 4 || !sql.endsWith(" LIMIT ?")) return sql;
+function collectionPageSql(
+  sql: string,
+  params: readonly unknown[],
+  indexes?: ReadonlySet<string>,
+): string {
+  if (!sql.endsWith(" LIMIT ?")) return sql;
+  if (params.length === 2 && indexes?.size) {
+    const [after, limit] = params;
+    if (typeof after === "string" ? !after : !Number.isSafeInteger(after)) return sql;
+    if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 2) return sql;
+    const page = /^SELECT ("\w+"),"_record_version",("\w+")(?:,"\w+")* FROM ("\w+") WHERE /.exec(
+      sql,
+    );
+    if (!page) return sql;
+    const [prefix, id, column, table] = page;
+    if (!indexes.has(`${table} (${column},${id})`)) return sql;
+    const direction = sql.endsWith(" asc LIMIT ?") ? "asc" : "desc";
+    const remaining = `${column} IS NULL AND ${id}${direction === "asc" ? ">" : "<"}?`;
+    const present = `${column} IS NOT NULL`;
+    const order = ` ORDER BY ${column} ${direction} NULLS FIRST,${id} ${direction} LIMIT ?`;
+    if (sql !== `${prefix}(${present} OR (${remaining}))${order}`) return sql;
+    // SQLite can seek both disjoint ranges and merge them under one page limit.
+    return `${prefix}${remaining} UNION ALL ${prefix}${present}${order}`;
+  }
+  if (params.length < 4) return sql;
   const page =
     /^SELECT ("\w+"),"_record_version"(?:,"\w+")* FROM "\w+" WHERE ("\w+" = \? AND )?(?=\(("\w+")([<>]))/.exec(
       sql,
@@ -637,13 +661,30 @@ export async function evaluate(
   if (options.persistentConnection && !persistentRowidTables.has(db)) {
     db.setAuthorizer(null);
     const tables = new Set<string>();
+    const primaryKeys = new Map<string, string>();
     for (const table of options.schemaTables ?? request.tables) {
       const primary = db
         .prepare(`PRAGMA table_info("${table}")`)
         .all()
         .filter((column) => Number(column.pk) > 0);
       if (isRowidAlias(db, table, primary)) tables.add(table.toLowerCase());
+      if (primary.length === 1) primaryKeys.set(table, String(primary[0].name));
     }
+    // Migrations open a new connection. Match the whole CREATE INDEX from generateDatasetSchema
+    // so a partial or differently ordered index never triggers two scans.
+    const indexes = new Set<string>();
+    const rows = db
+      .prepare("SELECT sql FROM main.sqlite_schema WHERE type='index' AND name GLOB 'idx_*'")
+      .all();
+    for (const { sql } of rows) {
+      const index = /^CREATE INDEX "idx_[0-9a-f]{32}" ON "(\w+)" \("(\w+)","(\w+)"\)$/.exec(
+        String(sql),
+      );
+      if (!index) continue;
+      const [, table, column, id] = index;
+      if (primaryKeys.get(table) === id) indexes.add(`"${table}" ("${column}","${id}")`);
+    }
+    persistentPageIndexes.set(db, indexes);
     persistentRowidTables.set(db, tables);
   }
   const authState = authorize(db, request, options),
@@ -667,6 +708,7 @@ function run(
   const { runtime, vm, limitError, room, memoryLimit, hooks, state } = instance,
     [initContext, runOperation, describe] = hooks,
     persistent = Boolean(options.persistentConnection),
+    pageIndexes = persistent ? persistentPageIndexes.get(db) : undefined,
     knownSource = persistent && knows(instance, request),
     sourceSnap = knownSource ? instance.sourceSnap!.snap : undefined;
   const snap = sourceSnap ?? instance.bootSnap,
@@ -801,7 +843,7 @@ function run(
             code: "invalid_input",
             message: `SQL parameter ${invalid + 1} must be text, a finite number, or null.`,
           });
-        if (!write) sql = collectionPageSql(sql, params);
+        if (!write) sql = collectionPageSql(sql, params, pageIndexes);
         const reuse = last?.sql === sql ? last : undefined;
         authState.writable = write && request.readOnly === false;
         authState.sessionIntrospection = false;
