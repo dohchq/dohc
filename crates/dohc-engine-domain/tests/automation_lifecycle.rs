@@ -14,19 +14,33 @@ const ALPHA: &str = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const BETA: &str = "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 fn subscribe(store: &mut EngineStore, automation_id: &str, now_ms: i64) {
+    set_kinds(
+        store,
+        automation_id,
+        &[AutomationChangeKind::Added, AutomationChangeKind::Removed],
+        now_ms,
+    );
+}
+
+fn set_kinds(
+    store: &mut EngineStore,
+    automation_id: &str,
+    kinds: &[AutomationChangeKind],
+    now_ms: i64,
+) -> bool {
     subscribe_automation(
         store,
         WS,
         &AutomationSubscription {
             automation_id: automation_id.to_owned(),
             prefix: "tasks".to_owned(),
-            kinds: vec![AutomationChangeKind::Added, AutomationChangeKind::Removed],
+            kinds: kinds.to_vec(),
             fields: None,
         },
         now_ms,
         &NoFaults,
     )
-    .expect("subscribe");
+    .expect("subscribe")
 }
 
 fn write(store: &mut EngineStore, path: &str, text: &str, moment_id: &str, now_ms: i64) {
@@ -87,6 +101,119 @@ fn seed_collection(store: &mut EngineStore) {
         "schema",
         10,
     );
+}
+
+#[test]
+fn enabling_added_then_correcting_the_clock_claims_only_new_files() {
+    use AutomationChangeKind::{Added, Changed};
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
+    seed_collection(&mut store);
+    set_kinds(&mut store, LIFECYCLE, &[Changed], 15);
+    write(
+        &mut store,
+        "tasks/alpha.md",
+        &record(ALPHA, "open"),
+        "alpha",
+        900,
+    );
+    assert!(reconcile(&mut store, 901).is_empty());
+    set_kinds(&mut store, LIFECYCLE, &[Added], 1000);
+    write(
+        &mut store,
+        "tasks/alpha.md",
+        "---\nid: [\n---\n",
+        "broken",
+        1001,
+    );
+    assert!(reconcile(&mut store, 1002).is_empty());
+
+    // The time correction must neither revive the older entry on repair
+    // nor hide a new one written before the executor resubscribes.
+    write(
+        &mut store,
+        "tasks/beta.md",
+        &record(BETA, "open"),
+        "beta",
+        99,
+    );
+    assert!(set_kinds(&mut store, LIFECYCLE, &[Added], 100));
+    assert!(!set_kinds(&mut store, LIFECYCLE, &[Added], 101));
+    write(
+        &mut store,
+        "tasks/alpha.md",
+        &record(ALPHA, "open"),
+        "healed",
+        102,
+    );
+    let claims = reconcile(&mut store, 103);
+    assert_eq!(claims.len(), 1, "{claims:?}");
+    assert_eq!(claims[0].record_id.as_deref(), Some(BETA));
+}
+
+#[test]
+fn only_the_continuously_enabled_kind_claims_pending_changes_after_reopen() {
+    use AutomationChangeKind::{Added, Removed};
+    let (_scratch, path, mut store) = open_main_store(WS, 1);
+    seed_collection(&mut store);
+    write(
+        &mut store,
+        "tasks/alpha.md",
+        &record(ALPHA, "open"),
+        "alpha",
+        11,
+    );
+    assert!(reconcile(&mut store, 12).is_empty());
+    let keep_added = "collection:tasks#keep-added";
+    let keep_removed = "collection:tasks#keep-removed";
+    for (id, kind) in [(keep_added, Added), (keep_removed, Removed)] {
+        subscribe(&mut store, id, 13);
+        assert!(set_kinds(&mut store, id, &[kind], 14));
+    }
+    write(
+        &mut store,
+        "tasks/beta.md",
+        &record(BETA, "open"),
+        "beta",
+        20,
+    );
+    delete_record(&mut store, "tasks/alpha.md", 20);
+    // Even in the same millisecond, re-enabling comes after both writes.
+    for id in [keep_added, keep_removed] {
+        subscribe(&mut store, id, 20);
+    }
+    drop(store);
+    let mut store = EngineStore::open(&path, 21).expect("reopen");
+    for id in [keep_added, keep_removed] {
+        assert!(!set_kinds(&mut store, id, &[Added, Removed], 22));
+    }
+    let claims = reconcile(&mut store, 23);
+    assert_eq!(
+        claims
+            .iter()
+            .map(|claim| (claim.automation_id.as_str(), claim.change.kind))
+            .collect::<Vec<_>>(),
+        [(keep_added, Added), (keep_removed, Removed)]
+    );
+}
+
+fn delete_record(store: &mut EngineStore, path: &str, now_ms: i64) {
+    VersionedTextStore::new(store)
+        .delete_text_file(
+            &DeleteTextFile {
+                workspace_id: WS.to_owned(),
+                version_id: MAIN.to_owned(),
+                path: path.to_owned(),
+                moment_id: "gone-deleted".to_owned(),
+                request_id: None,
+                metadata_origin: "test".to_owned(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms,
+            },
+            &NoFaults,
+        )
+        .expect("delete a record");
 }
 
 #[test]
@@ -238,23 +365,7 @@ fn a_record_added_with_its_write_is_the_one_a_reconcile_would_add() {
                 12,
             );
             reconcile(&mut store, 13);
-            VersionedTextStore::new(&mut store)
-                .delete_text_file(
-                    &DeleteTextFile {
-                        workspace_id: WS.to_owned(),
-                        version_id: MAIN.to_owned(),
-                        path: "tasks/gone.md".to_owned(),
-                        moment_id: "gone-deleted".to_owned(),
-                        request_id: None,
-                        metadata_origin: "test".to_owned(),
-                        metadata_summary: None,
-                        metadata_correlation_id: None,
-                        author_json: None,
-                        now_ms: 14,
-                    },
-                    &NoFaults,
-                )
-                .expect("delete a record");
+            delete_record(&mut store, "tasks/gone.md", 14);
             reconcile(&mut store, 15);
             store
                 .write_with(&NoFaults, |tx| {

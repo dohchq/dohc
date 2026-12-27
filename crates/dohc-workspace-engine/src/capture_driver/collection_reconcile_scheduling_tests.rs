@@ -250,6 +250,22 @@ async fn lease_blocked_collection_candidate_does_not_starve_other_adoptions() {
     let db = dohc_engine_testkit::engine_db_path(&scratch).expect("engine database path");
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, 1).expect("open actor").actor;
+    // The subscription must cover the file's entry, before adoption binds it.
+    actor
+        .automation_subscribe(
+            WORKSPACE_ID.to_owned(),
+            dohc_engine_domain::AutomationSubscription {
+                automation_id: "collection:tasks#watch".to_owned(),
+                prefix: "tasks".to_owned(),
+                kinds: vec![dohc_engine_domain::AutomationChangeKind::Added],
+                fields: None,
+            },
+            1,
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("watch record additions before capture");
     seed_collection_capture(
         &actor,
         scratch.path(),
@@ -278,22 +294,6 @@ async fn lease_blocked_collection_candidate_does_not_starve_other_adoptions() {
         bindings, 0,
         "the sibling must bind and claim in this reconciliation"
     );
-    {
-        let mut store = dohc_engine_storage::EngineStore::open(&db, 3).unwrap();
-        dohc_engine_domain::subscribe_automation(
-            &mut store,
-            WORKSPACE_ID,
-            &dohc_engine_domain::AutomationSubscription {
-                automation_id: "collection:tasks#watch".to_owned(),
-                prefix: "tasks".to_owned(),
-                kinds: vec![dohc_engine_domain::AutomationChangeKind::Added],
-                fields: None,
-            },
-            1,
-            &NoFaults,
-        )
-        .unwrap();
-    }
     let events = EngineEvents::default();
     let mut notices = events.subscribe();
     let files = FilesActor::spawn_async(scratch.path().to_path_buf(), ScanBounds::default())
