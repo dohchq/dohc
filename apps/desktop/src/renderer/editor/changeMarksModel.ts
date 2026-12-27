@@ -36,6 +36,7 @@ export interface BlockChangeMark {
 export interface ResolvedBlockChangeMark {
   mark: BlockChangeMark;
   pos: number;
+  node: ProseMirrorNode;
 }
 
 const BLOCK_LCS_CELL_LIMIT = 250_000;
@@ -311,48 +312,53 @@ export function resolveLiveBlockPositions(
   marks: readonly BlockChangeMark[],
 ): ResolvedBlockChangeMark[] {
   if (marks.length === 0 || doc.childCount === 0) return [];
-  const live: Array<{ pos: number; type: string; anchor: string }> = [];
+  const live: Array<{ pos: number; node: ProseMirrorNode; anchor: string }> = [];
   for (let i = 0, offset = 0; i < doc.childCount; i += 1) {
     const child = doc.child(i);
     live.push({
       pos: offset,
-      type: child.type.name,
+      node: child,
       anchor: normalizeBlockAnchor(child.textContent),
     });
     offset += child.nodeSize;
   }
   const claimed = new Set<number>();
+  let unclaimedByAnchor: Map<string, Set<number>> | undefined;
   const resolved: ResolvedBlockChangeMark[] = [];
   for (const mark of marks) {
     if (live.length === mark.afterBlockCount) {
       const candidate = live[mark.afterIndex]!;
       if (
         !claimed.has(mark.afterIndex) &&
-        candidate.type === mark.nodeType &&
+        candidate.node.type.name === mark.nodeType &&
         candidate.anchor === mark.textAnchor
       ) {
         claimed.add(mark.afterIndex);
-        resolved.push({ mark, pos: candidate.pos });
+        unclaimedByAnchor?.get(`${mark.nodeType}\0${mark.textAnchor}`)?.delete(mark.afterIndex);
+        resolved.push({ mark, pos: candidate.pos, node: candidate.node });
         continue;
       }
     }
     if (!mark.textAnchor) continue;
-    let match = -1;
-    let ambiguous = false;
-    for (let i = 0; i < live.length; i += 1) {
-      if (claimed.has(i)) continue;
-      if (live[i]!.type === mark.nodeType && live[i]!.anchor === mark.textAnchor) {
-        if (match >= 0) {
-          ambiguous = true;
-          break;
-        }
-        match = i;
+    // Index only on fallback. A later direct claim can make a duplicate unique.
+    if (!unclaimedByAnchor) {
+      unclaimedByAnchor = new Map();
+      for (let i = 0; i < live.length; i += 1) {
+        const { node, anchor } = live[i]!;
+        if (!anchor || claimed.has(i)) continue;
+        const key = `${node.type.name}\0${anchor}`;
+        const matches = unclaimedByAnchor.get(key);
+        if (matches) matches.add(i);
+        else unclaimedByAnchor.set(key, new Set([i]));
       }
     }
-    if (!ambiguous && match >= 0) {
-      claimed.add(match);
-      resolved.push({ mark, pos: live[match]!.pos });
-    }
+    const matches = unclaimedByAnchor.get(`${mark.nodeType}\0${mark.textAnchor}`);
+    if (matches?.size !== 1) continue;
+    const [match] = matches;
+    matches.delete(match);
+    claimed.add(match);
+    const { pos, node } = live[match]!;
+    resolved.push({ mark, pos, node });
   }
   return resolved;
 }
