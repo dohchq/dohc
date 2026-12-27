@@ -808,10 +808,7 @@ import {
   workspaceWriteRefusal,
 } from "./workspaces/shareWriteGate";
 import { storedShareViewReach } from "./workspaces/shareViewReach";
-import {
-  workspaceSummariesFrom,
-  workspaceSummaryFor,
-} from "./workspaces/workspaceSummaryProjection";
+import { workspaceSummaryFor } from "./workspaces/workspaceSummaryProjection";
 import {
   RELAY_FETCH_TIMEOUT_MS,
   joinedSharedChannelForWireId,
@@ -1685,7 +1682,7 @@ function cloudSessionChange(sessionKey?: () => string | null): {
 }
 
 function workspaceSummaries(): WorkspaceSummary[] {
-  return workspaceSummariesFrom(listWorkspaces());
+  return listWorkspaces().map(workspaceSummaryFor);
 }
 
 // Every window's preload gets whether this packaged build is an alpha.

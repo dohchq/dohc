@@ -5,6 +5,7 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import {
   DOHC_SYNC_HISTORY_GUARD,
+  asRecord,
   notAFileRefusal,
   notARealFolderRefusal,
   type DohcPathGuard,
@@ -175,15 +176,11 @@ async function marked(marks: string, name: Mark): Promise<boolean | null> {
 }
 
 export function parseObject(text: string): Record<string, unknown> | null {
-  let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    return asRecord(JSON.parse(text));
   } catch {
     return null;
   }
-  return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-    ? (parsed as Record<string, unknown>)
-    : null;
 }
 
 export function computerOf(value: unknown): Computer | null {

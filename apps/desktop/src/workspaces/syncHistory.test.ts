@@ -46,15 +46,16 @@ beforeEach(async () => {
 describe("a workspace proved never shared", () => {
   it("is never one whose record is missing or unreadable", async () => {
     expect(await provedNeverShared(entry, none), "no record").toBe(false);
-    const path = join(root, ".dohc", "sync-history.json");
     for (const text of [
       "{",
       "[]",
+      "null",
+      "false",
       '{"version": 2, "synced": false}',
       '{"version": 1}',
       '{"version": 1, "synced": false, "receivedShare": "no"}',
     ]) {
-      await writeFile(path, text);
+      await writeFile(recordPath(), text);
       expect(await provedNeverShared(entry, none), text).toBe(false);
     }
   });
