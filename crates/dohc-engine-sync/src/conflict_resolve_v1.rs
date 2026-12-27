@@ -2996,12 +2996,7 @@ fn preflight_imported_lineage(
             reason: "ydoc-lineage-predecessor-mismatch",
         });
     }
-    let deferred: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-        params![key.workspace_id, key.version_id, key.object_id],
-        |row| row.get(0),
-    ).map_err(SyncError::corrupt)?;
-    if deferred {
+    if crate::ydoc_apply::note_queued_in(tx, key)? {
         return Err(SyncError::RetryableState {
             reason: "ydoc-deferred-updates-pending",
         });
@@ -3315,10 +3310,7 @@ fn reviewed_local_predecessor(
             .filter(|note| note.import_wins)
             .map(|note| (note.claim, note.state_vector_sha256)));
     }
-    let deferred: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-        params![key.workspace_id, key.version_id, key.object_id], |row| row.get(0),
-    ).map_err(SyncError::corrupt)?;
+    let deferred = crate::ydoc_apply::note_queued_in(tx, key)?;
     let doc = dohc_engine_collab::load_doc_in(tx, key).map_err(map_local_collab_error)?;
     let base: Option<(String, String)> = tx
         .query_row(
@@ -4979,14 +4971,7 @@ pub fn commit_local_conflict_resolve_v1_in_tx(
         }
         LocalLineagePlan::RetiredIncoming { key, path, text } => {
             let now_ms = result.conflict.updated_at_ms;
-            let typed_since: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates \
-                       WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-                    params![key.workspace_id, key.version_id, key.object_id],
-                    |row| row.get(0),
-                )
-                .map_err(SyncError::corrupt)?;
+            let typed_since = crate::ydoc_apply::note_queued_in(tx, key)?;
             crate::ydoc_apply::retired_lineage_in_tx(tx, key, None)?
                 .reinstall_in_tx(tx, key, now_ms)?;
             match crate::reconcile_imported_resulting_head_in_tx(
@@ -5285,15 +5270,7 @@ fn prepare_local_lineage_in_tx(
     else {
         return Ok(LocalLineagePlan::None);
     };
-    let deferred: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-            params![key.workspace_id, key.version_id, key.object_id],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    if deferred {
+    if crate::ydoc_apply::note_queued_in(tx, &key)? {
         return Err(SyncError::RetryableState {
             reason: "ydoc-deferred-updates-pending",
         });
