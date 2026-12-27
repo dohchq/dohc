@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import {
   parseAutomationsFile,
@@ -29,6 +28,7 @@ import {
   LINK_KEY,
   putBlob,
   request,
+  sha256,
   storagePath,
   testHandler,
   testStorage,
@@ -40,9 +40,7 @@ import { MAX_LISTED_CANVAS_LIST_FOLDERS } from "./incomingWebhookRoutes";
 import { CANVAS_LIST_FOLDER_INSERT_SQL } from "./storage/canvasListFolders";
 import type { StorageContext } from "./storage/context";
 
-afterEach(async () => {
-  await closeTestStorages();
-});
+afterEach(closeTestStorages);
 
 const OWNER = "owner";
 const WORKSPACE = "ws-hook-1";
@@ -157,10 +155,11 @@ function secretBindingsIn(storage: Pick<SyncRelayStorage, "listWorkspaceSecrets"
 
 function approvalFor(
   yamlText: string,
-  helperText: string,
-  stepOrdinal = 1,
-  collectionId = "obj-schema",
-  storage?: Pick<SyncRelayStorage, "listWorkspaceSecrets">,
+  stepOrdinal: number,
+  {
+    collectionPath = COLLECTION,
+    secretBindings = new Map(),
+  }: { collectionPath?: string; secretBindings?: ReadonlyMap<string, string> | null } = {},
 ): string {
   const parsed = parseAutomationsFile(yamlText);
   if (parsed.status !== "read" || parsed.entries[0]?.status !== "valid") {
@@ -169,11 +168,11 @@ function approvalFor(
   const automation = parsed.entries[0].automation;
   const httpStep = automation.do[stepOrdinal] as AutomationHttpStep;
   return computeHttpStepApprovalDigest({
-    collectionId,
-    collectionPath: COLLECTION,
+    collectionId: "obj-schema",
+    collectionPath,
     automationId: automation.id,
     step: httpStep,
-    secretBindings: storage ? secretBindingsIn(storage) : new Map(),
+    secretBindings,
   })!;
 }
 
@@ -182,21 +181,27 @@ async function approveStep(
   approvalDigest: string,
   automationId: string,
   stepOrdinal: number,
-): Promise<void> {
+  collectionPath = COLLECTION,
+) {
+  const approval = {
+    approvalDigest,
+    collectionId: "obj-schema",
+    collectionPath,
+    automationId,
+    stepOrdinal,
+  };
   const response = await handler(
-    request(
-      OWNER,
-      `/sync/${WORKSPACE}/webhooks/http-approvals`,
-      jsonBody({
-        approvalDigest,
-        collectionId: "obj-schema",
-        collectionPath: COLLECTION,
-        automationId,
-        stepOrdinal,
-      }),
-    ),
+    request(OWNER, `/sync/${WORKSPACE}/webhooks/http-approvals`, jsonBody(approval)),
   );
   expect(response.status, await response.clone().text()).toBe(200);
+  return approval;
+}
+
+async function putSecret(handler: SyncRelayHandler, name: string, body: Record<string, unknown>) {
+  const response = await handler(
+    request(OWNER, `/sync/${WORKSPACE}/secrets/${name}`, { ...jsonBody(body), method: "PUT" }),
+  );
+  expect(response.status).toBe(200);
 }
 
 async function setup(overrides: HandlerOverrides = {}) {
@@ -239,8 +244,8 @@ describe("outbound webhook relay routes (Model E1)", () => {
     });
     expect((await handler(cookieReq)).status).toBe(404);
 
-    const digest = approvalFor(SAMPLE_YAML, HELPER_JS);
-    const deliveryId = createHash("sha256").update("delivery-1").digest("hex");
+    const digest = approvalFor(SAMPLE_YAML, 1);
+    const deliveryId = sha256("delivery-1");
     const dispatchPayload = {
       collectionId: "obj-schema",
       collectionPath: COLLECTION,
@@ -284,20 +289,7 @@ describe("outbound webhook relay routes (Model E1)", () => {
     });
     expect(sent).toHaveLength(0);
 
-    const approveRes = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/http-approvals`,
-        jsonBody({
-          approvalDigest: digest,
-          collectionId: "obj-schema",
-          collectionPath: COLLECTION,
-          automationId: "notify-hook",
-          stepOrdinal: 1,
-        }),
-      ),
-    );
-    expect(approveRes.status).toBe(200);
+    await approveStep(handler, digest, "notify-hook", 1);
     expect(
       await (await handler(request(OWNER, `/sync/${WORKSPACE}/webhooks/http-approvals`))).json(),
     ).toEqual({
@@ -314,7 +306,7 @@ describe("outbound webhook relay routes (Model E1)", () => {
         jsonBody({
           ...dispatchPayload,
           approvalDigest: "0".repeat(64),
-          deliveryId: createHash("sha256").update("delivery-mismatch").digest("hex"),
+          deliveryId: sha256("delivery-mismatch"),
         }),
       ),
     );
@@ -327,18 +319,12 @@ describe("outbound webhook relay routes (Model E1)", () => {
     expect(sent).toHaveLength(0);
 
     // Put a secret pinned to a DIFFERENT host first -> must fail with secret_host_denied and beforeSend: true.
-    const wrongHostSecret = await handler(
-      request(OWNER, `/sync/${WORKSPACE}/secrets/RESEND_API_KEY`, {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-header",
-          value: "re_live_top_secret_token",
-          allowedHosts: ["other.example.com"],
-        }),
-        method: "PUT",
-      }),
-    );
-    expect(wrongHostSecret.status).toBe(200);
+    await putSecret(handler, "RESEND_API_KEY", {
+      mode: "create",
+      usage: "http-header",
+      value: "re_live_top_secret_token",
+      allowedHosts: ["other.example.com"],
+    });
 
     const approvedBeforeSecret = await handler(
       request(
@@ -346,7 +332,7 @@ describe("outbound webhook relay routes (Model E1)", () => {
         `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
         jsonBody({
           ...dispatchPayload,
-          deliveryId: createHash("sha256").update("delivery-before-secret").digest("hex"),
+          deliveryId: sha256("delivery-before-secret"),
         }),
       ),
     );
@@ -356,10 +342,12 @@ describe("outbound webhook relay routes (Model E1)", () => {
       error: "definition_not_synced",
       reason: expect.stringContaining("A secret this step uses changed"),
     });
-    dispatchPayload.approvalDigest = approvalFor(SAMPLE_YAML, HELPER_JS, 1, "obj-schema", storage);
+    dispatchPayload.approvalDigest = approvalFor(SAMPLE_YAML, 1, {
+      secretBindings: secretBindingsIn(storage),
+    });
     await approveStep(handler, dispatchPayload.approvalDigest, "notify-hook", 1);
 
-    const wrongHostDelivery = createHash("sha256").update("delivery-wrong-host").digest("hex");
+    const wrongHostDelivery = sha256("delivery-wrong-host");
     const hostDenied = await handler(
       request(
         OWNER,
@@ -383,19 +371,15 @@ describe("outbound webhook relay routes (Model E1)", () => {
     expect(sent).toHaveLength(0);
 
     // Replace secret with api.resend.com pinned.
-    const fixedSecret = await handler(
-      request(OWNER, `/sync/${WORKSPACE}/secrets/RESEND_API_KEY`, {
-        ...jsonBody({
-          mode: "replace",
-          usage: "http-header",
-          value: "re_live_top_secret_token",
-          allowedHosts: ["api.resend.com"],
-        }),
-        method: "PUT",
-      }),
-    );
-    expect(fixedSecret.status).toBe(200);
-    dispatchPayload.approvalDigest = approvalFor(SAMPLE_YAML, HELPER_JS, 1, "obj-schema", storage);
+    await putSecret(handler, "RESEND_API_KEY", {
+      mode: "replace",
+      usage: "http-header",
+      value: "re_live_top_secret_token",
+      allowedHosts: ["api.resend.com"],
+    });
+    dispatchPayload.approvalDigest = approvalFor(SAMPLE_YAML, 1, {
+      secretBindings: secretBindingsIn(storage),
+    });
     await approveStep(handler, dispatchPayload.approvalDigest, "notify-hook", 1);
 
     // Retrying the same wrongHostDelivery ID after fixing the secret now succeeds because the prior failure was beforeSend.
@@ -447,25 +431,19 @@ describe("outbound webhook relay routes (Model E1)", () => {
     expect(await duplicate.json()).toEqual({ ok: true, status: 200, deduplicated: true });
     expect(sent).toHaveLength(1);
 
-    const rotated = await handler(
-      request(OWNER, `/sync/${WORKSPACE}/secrets/RESEND_API_KEY`, {
-        ...jsonBody({
-          mode: "replace",
-          usage: "http-header",
-          value: "re_live_rotated_token",
-          allowedHosts: ["api.resend.com"],
-        }),
-        method: "PUT",
-      }),
-    );
-    expect(rotated.status).toBe(200);
+    await putSecret(handler, "RESEND_API_KEY", {
+      mode: "replace",
+      usage: "http-header",
+      value: "re_live_rotated_token",
+      allowedHosts: ["api.resend.com"],
+    });
     const afterRotation = await handler(
       request(
         OWNER,
         `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
         jsonBody({
           ...dispatchPayload,
-          deliveryId: createHash("sha256").update("delivery-after-rotation").digest("hex"),
+          deliveryId: sha256("delivery-after-rotation"),
         }),
       ),
     );
@@ -485,7 +463,7 @@ describe("outbound webhook relay routes (Model E1)", () => {
         `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
         jsonBody({
           ...dispatchPayload,
-          deliveryId: createHash("sha256").update("delivery-after-share").digest("hex"),
+          deliveryId: sha256("delivery-after-share"),
         }),
       ),
     );
@@ -531,7 +509,7 @@ describe("outbound webhook relay routes (Model E1)", () => {
           credentialId: "c-edit-link",
           grantId: "g-edit-link",
           generation: 1,
-          secretHash: createHash("sha256").update("edit-link-secret").digest("hex"),
+          secretHash: sha256("edit-link-secret"),
           secretSealed: null,
           mintedAtMs: 1,
           retiredAtMs: null,
@@ -609,29 +587,8 @@ automations:
       { objectId: "obj-schema", path: `${COLLECTION}/collection.yaml`, text: COLLECTION_SCHEMA },
       { objectId: "obj-auto", path: `${COLLECTION}/automations.yaml`, text: simpleYaml },
     ]);
-    const parsed = parseAutomationsFile(simpleYaml);
-    if (parsed.status !== "read" || parsed.entries[0]?.status !== "valid") throw new Error("bad");
-    const automation = parsed.entries[0].automation;
-    const digest = computeHttpStepApprovalDigest({
-      collectionId: "obj-schema",
-      collectionPath: COLLECTION,
-      automationId: automation.id,
-      step: automation.do[0] as AutomationHttpStep,
-      secretBindings: null,
-    })!;
-    await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/http-approvals`,
-        jsonBody({
-          approvalDigest: digest,
-          collectionId: "obj-schema",
-          collectionPath: COLLECTION,
-          automationId: "ping",
-          stepOrdinal: 0,
-        }),
-      ),
-    );
+    const digest = approvalFor(simpleYaml, 0, { secretBindings: null });
+    await approveStep(handler, digest, "ping", 0);
 
     const makeReq = (id: string, chainDepth = 0, evaluatedBody: string | null = null) =>
       request(
@@ -643,7 +600,7 @@ automations:
           automationId: "ping",
           stepOrdinal: 0,
           approvalDigest: digest,
-          deliveryId: createHash("sha256").update(id).digest("hex"),
+          deliveryId: sha256(id),
           chainDepth,
           evaluatedSafeHeaders: [],
           evaluatedBody,
@@ -707,60 +664,44 @@ automations:
       { objectId: "obj-schema", path: `${COLLECTION}/collection.yaml`, text: COLLECTION_SCHEMA },
       { objectId: "obj-auto", path: `${COLLECTION}/automations.yaml`, text: secretUrlYaml },
     ]);
-    const parsed = parseAutomationsFile(secretUrlYaml);
-    if (parsed.status !== "read" || parsed.entries[0]?.status !== "valid") throw new Error("bad");
-    const automation = parsed.entries[0].automation;
     const secretHookDigest = (store: Pick<SyncRelayStorage, "listWorkspaceSecrets">) =>
-      computeHttpStepApprovalDigest({
-        collectionId: "obj-schema",
-        collectionPath: COLLECTION,
-        automationId: automation.id,
-        step: automation.do[0] as AutomationHttpStep,
-        secretBindings: secretBindingsIn(store),
-      })!;
-    await handler(
-      request(OWNER, `/sync/${WORKSPACE}/secrets/PRIVATE_HOOK_URL`, {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-url",
-          value: "https://secret-internal-host.example.com/hook/tok",
-        }),
-        method: "PUT",
-      }),
-    );
-    await handler(
-      request(OWNER, `/sync/${WORKSPACE}/secrets/HEADER_KEY`, {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-header",
-          value: "hdr_secret_val",
-          allowedHosts: ["other-allowed.example.com"],
-        }),
-        method: "PUT",
-      }),
-    );
+      approvalFor(secretUrlYaml, 0, { secretBindings: secretBindingsIn(store) });
+    await putSecret(handler, "PRIVATE_HOOK_URL", {
+      mode: "create",
+      usage: "http-url",
+      value: "https://secret-internal-host.example.com/hook/tok",
+    });
+    await putSecret(handler, "HEADER_KEY", {
+      mode: "create",
+      usage: "http-header",
+      value: "hdr_secret_val",
+      allowedHosts: ["other-allowed.example.com"],
+    });
     let digest = secretHookDigest(storage);
     await approveStep(handler, digest, "secret-hook", 0);
 
+    const dispatchHook = (target: SyncRelayHandler, id: string, evaluatedBody: string) =>
+      target(
+        request(
+          OWNER,
+          `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
+          jsonBody({
+            collectionId: "obj-schema",
+            collectionPath: COLLECTION,
+            automationId: "secret-hook",
+            stepOrdinal: 0,
+            approvalDigest: digest,
+            deliveryId: sha256(id),
+            chainDepth: 0,
+            evaluatedSafeHeaders: [],
+            evaluatedBody,
+            defaultContentType: "text/plain; charset=utf-8",
+          }),
+        ),
+      );
+
     // Host-pin denial on a secret URL must NOT reveal secret-internal-host.example.com.
-    const pinDenied = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
-        jsonBody({
-          collectionId: "obj-schema",
-          collectionPath: COLLECTION,
-          automationId: "secret-hook",
-          stepOrdinal: 0,
-          approvalDigest: digest,
-          deliveryId: createHash("sha256").update("pin-denied-secret-url").digest("hex"),
-          chainDepth: 0,
-          evaluatedSafeHeaders: [],
-          evaluatedBody: "hello",
-          defaultContentType: "text/plain; charset=utf-8",
-        }),
-      ),
-    );
+    const pinDenied = await dispatchHook(handler, "pin-denied-secret-url", "hello");
     expect(pinDenied.status).toBe(200);
     const pinDeniedText = await pinDenied.text();
     expect(pinDeniedText).toContain("secret_host_denied");
@@ -768,74 +709,29 @@ automations:
     expect(sent).toHaveLength(0);
 
     // Fix HEADER_KEY allowedHosts and test a 64 KiB body of alternating letters and newlines (~98 KiB JSON envelope).
-    await handler(
-      request(OWNER, `/sync/${WORKSPACE}/secrets/HEADER_KEY`, {
-        ...jsonBody({
-          mode: "replace",
-          usage: "http-header",
-          value: "hdr_secret_val",
-          allowedHosts: ["secret-internal-host.example.com"],
-        }),
-        method: "PUT",
-      }),
-    );
+    await putSecret(handler, "HEADER_KEY", {
+      mode: "replace",
+      usage: "http-header",
+      value: "hdr_secret_val",
+      allowedHosts: ["secret-internal-host.example.com"],
+    });
     digest = secretHookDigest(storage);
     await approveStep(handler, digest, "secret-hook", 0);
     const expanded64kBody = "a\n".repeat(32 * 1024);
     expect(Buffer.byteLength(expanded64kBody, "utf8")).toBe(64 * 1024);
-    const largeRes = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
-        jsonBody({
-          collectionId: "obj-schema",
-          collectionPath: COLLECTION,
-          automationId: "secret-hook",
-          stepOrdinal: 0,
-          approvalDigest: digest,
-          deliveryId: createHash("sha256").update("expanded-64k").digest("hex"),
-          chainDepth: 0,
-          evaluatedSafeHeaders: [],
-          evaluatedBody: expanded64kBody,
-          defaultContentType: "text/plain; charset=utf-8",
-        }),
-      ),
-    );
+    const largeRes = await dispatchHook(handler, "expanded-64k", expanded64kBody);
     expect(largeRes.status).toBe(200);
     expect(await largeRes.json()).toEqual({ ok: true, status: 200 });
     expect(sent).toHaveLength(1);
 
     duringDns = async () => {
-      const replaced = await handler(
-        request(OWNER, `/sync/${WORKSPACE}/secrets/PRIVATE_HOOK_URL`, {
-          ...jsonBody({
-            mode: "replace",
-            usage: "http-url",
-            value: "https://secret-internal-host.example.com/hook/new",
-          }),
-          method: "PUT",
-        }),
-      );
-      expect(replaced.status).toBe(200);
+      await putSecret(handler, "PRIVATE_HOOK_URL", {
+        mode: "replace",
+        usage: "http-url",
+        value: "https://secret-internal-host.example.com/hook/new",
+      });
     };
-    const replacedDuringDns = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
-        jsonBody({
-          collectionId: "obj-schema",
-          collectionPath: COLLECTION,
-          automationId: "secret-hook",
-          stepOrdinal: 0,
-          approvalDigest: digest,
-          deliveryId: createHash("sha256").update("replaced-during-dns").digest("hex"),
-          chainDepth: 0,
-          evaluatedSafeHeaders: [],
-          evaluatedBody: "hello",
-          defaultContentType: "text/plain; charset=utf-8",
-        }),
-      ),
-    );
+    const replacedDuringDns = await dispatchHook(handler, "replaced-during-dns", "hello");
     expect(replacedDuringDns.status).toBe(409);
     expect(await replacedDuringDns.json()).toMatchObject({
       ok: false,
@@ -844,24 +740,7 @@ automations:
     });
     expect(sent).toHaveLength(1);
     // Retrying after a clean URL rotation succeeds without re-approval, while deleting and recreating requires re-approval.
-    const rotatedLink = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
-        jsonBody({
-          collectionId: "obj-schema",
-          collectionPath: COLLECTION,
-          automationId: "secret-hook",
-          stepOrdinal: 0,
-          approvalDigest: digest,
-          deliveryId: createHash("sha256").update("rotated-link").digest("hex"),
-          chainDepth: 0,
-          evaluatedSafeHeaders: [],
-          evaluatedBody: "hello",
-          defaultContentType: "text/plain; charset=utf-8",
-        }),
-      ),
-    );
+    const rotatedLink = await dispatchHook(handler, "rotated-link", "hello");
     expect(rotatedLink.status).toBe(200);
     expect(sent).toHaveLength(2);
     expect(
@@ -873,38 +752,12 @@ automations:
     ).toBe(200);
     // Advance clock so the recreated secret gets a distinct createdAtMs.
     clock += 1_000;
-    expect(
-      (
-        await handler(
-          request(OWNER, `/sync/${WORKSPACE}/secrets/PRIVATE_HOOK_URL`, {
-            ...jsonBody({
-              mode: "create",
-              usage: "http-url",
-              value: "https://secret-internal-host.example.com/hook-recreated",
-            }),
-            method: "PUT",
-          }),
-        )
-      ).status,
-    ).toBe(200);
-    const recreatedLink = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
-        jsonBody({
-          collectionId: "obj-schema",
-          collectionPath: COLLECTION,
-          automationId: "secret-hook",
-          stepOrdinal: 0,
-          approvalDigest: digest,
-          deliveryId: createHash("sha256").update("stale-link").digest("hex"),
-          chainDepth: 0,
-          evaluatedSafeHeaders: [],
-          evaluatedBody: "hello",
-          defaultContentType: "text/plain; charset=utf-8",
-        }),
-      ),
-    );
+    await putSecret(handler, "PRIVATE_HOOK_URL", {
+      mode: "create",
+      usage: "http-url",
+      value: "https://secret-internal-host.example.com/hook-recreated",
+    });
+    const recreatedLink = await dispatchHook(handler, "stale-link", "hello");
     expect(recreatedLink.status).toBe(409);
     expect(await recreatedLink.json()).toMatchObject({ error: "definition_not_synced" });
     digest = secretHookDigest(storage);
@@ -920,24 +773,7 @@ automations:
         { objectId: "obj-auto", path: `${COLLECTION}/automations.yaml`, text: disabledYaml },
       ]);
     };
-    const disabledDuringDns = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
-        jsonBody({
-          collectionId: "obj-schema",
-          collectionPath: COLLECTION,
-          automationId: "secret-hook",
-          stepOrdinal: 0,
-          approvalDigest: digest,
-          deliveryId: createHash("sha256").update("race-disable-during-dns").digest("hex"),
-          chainDepth: 0,
-          evaluatedSafeHeaders: [],
-          evaluatedBody: "hello",
-          defaultContentType: "text/plain; charset=utf-8",
-        }),
-      ),
-    );
+    const disabledDuringDns = await dispatchHook(handler, "race-disable-during-dns", "hello");
     expect(disabledDuringDns.status).toBe(409);
     expect(await disabledDuringDns.json()).toMatchObject({
       ok: false,
@@ -957,24 +793,7 @@ automations:
         access: "edit",
       });
     };
-    const raceShareRes = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
-        jsonBody({
-          collectionId: "obj-schema",
-          collectionPath: COLLECTION,
-          automationId: "secret-hook",
-          stepOrdinal: 0,
-          approvalDigest: digest,
-          deliveryId: createHash("sha256").update("race-share-during-dns").digest("hex"),
-          chainDepth: 0,
-          evaluatedSafeHeaders: [],
-          evaluatedBody: "hello",
-          defaultContentType: "text/plain; charset=utf-8",
-        }),
-      ),
-    );
+    const raceShareRes = await dispatchHook(handler, "race-share-during-dns", "hello");
     expect(raceShareRes.status).toBe(403);
     expect(await raceShareRes.json()).toMatchObject({
       ok: false,
@@ -999,47 +818,20 @@ automations:
       { objectId: "obj-schema", path: `${COLLECTION}/collection.yaml`, text: COLLECTION_SCHEMA },
       { objectId: "obj-auto", path: `${COLLECTION}/automations.yaml`, text: secretUrlYaml },
     ]);
-    await fenceHandler(
-      request(OWNER, `/sync/${WORKSPACE}/secrets/PRIVATE_HOOK_URL`, {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-url",
-          value: "https://secret-internal-host.example.com/hook/tok",
-        }),
-        method: "PUT",
-      }),
-    );
-    await fenceHandler(
-      request(OWNER, `/sync/${WORKSPACE}/secrets/HEADER_KEY`, {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-header",
-          value: "hdr_secret_val",
-          allowedHosts: ["secret-internal-host.example.com"],
-        }),
-        method: "PUT",
-      }),
-    );
+    await putSecret(fenceHandler, "PRIVATE_HOOK_URL", {
+      mode: "create",
+      usage: "http-url",
+      value: "https://secret-internal-host.example.com/hook/tok",
+    });
+    await putSecret(fenceHandler, "HEADER_KEY", {
+      mode: "create",
+      usage: "http-header",
+      value: "hdr_secret_val",
+      allowedHosts: ["secret-internal-host.example.com"],
+    });
     digest = secretHookDigest(fenceStorage);
     await approveStep(fenceHandler, digest, "secret-hook", 0);
-    const fencedDuringDns = await fenceHandler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
-        jsonBody({
-          collectionId: "obj-schema",
-          collectionPath: COLLECTION,
-          automationId: "secret-hook",
-          stepOrdinal: 0,
-          approvalDigest: digest,
-          deliveryId: createHash("sha256").update("race-fence-during-dns").digest("hex"),
-          chainDepth: 0,
-          evaluatedSafeHeaders: [],
-          evaluatedBody: "hello",
-          defaultContentType: "text/plain; charset=utf-8",
-        }),
-      ),
-    );
+    const fencedDuringDns = await dispatchHook(fenceHandler, "race-fence-during-dns", "hello");
     expect(fencedDuringDns.status).toBe(404);
     expect(fenceSent).toHaveLength(0);
   });
@@ -1148,9 +940,6 @@ automations:
       - add-record:
           Count: '=stats.count'
 `;
-    const parsed = parseAutomationsFile(fetchYaml);
-    if (parsed.status !== "read" || parsed.entries[0]?.status !== "valid") throw Error("bad yaml");
-    const automation = parsed.entries[0].automation;
     const reads: SafeOutboundRequest[] = [];
     let answer: () => SafeOutboundResponse = () => ({
       status: 200,
@@ -1170,39 +959,14 @@ automations:
       { objectId: "obj-schema", path: `${COLLECTION}/collection.yaml`, text: COLLECTION_SCHEMA },
       { objectId: "obj-auto", path: `${COLLECTION}/automations.yaml`, text: fetchYaml },
     ]);
-    const secret = await handler(
-      request(OWNER, `/sync/${WORKSPACE}/secrets/STATS_KEY`, {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-header",
-          value: "phx_live_relay_secret",
-          allowedHosts: ["api.example.com"],
-        }),
-        method: "PUT",
-      }),
-    );
-    expect(secret.status).toBe(200);
-    const digest = computeHttpStepApprovalDigest({
-      collectionId: "obj-schema",
-      collectionPath: COLLECTION,
-      automationId: automation.id,
-      step: automation.do[0] as AutomationHttpStep,
-      secretBindings: secretBindingsIn(storage),
-    })!;
-    const approved = await handler(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/webhooks/http-approvals`,
-        jsonBody({
-          approvalDigest: digest,
-          collectionId: "obj-schema",
-          collectionPath: COLLECTION,
-          automationId: "pull-stats",
-          stepOrdinal: 0,
-        }),
-      ),
-    );
-    expect(approved.status).toBe(200);
+    await putSecret(handler, "STATS_KEY", {
+      mode: "create",
+      usage: "http-header",
+      value: "phx_live_relay_secret",
+      allowedHosts: ["api.example.com"],
+    });
+    const digest = approvalFor(fetchYaml, 0, { secretBindings: secretBindingsIn(storage) });
+    await approveStep(handler, digest, "pull-stats", 0);
     const dispatch = () =>
       handler(
         request(
@@ -1214,7 +978,7 @@ automations:
             automationId: "pull-stats",
             stepOrdinal: 0,
             approvalDigest: digest,
-            deliveryId: createHash("sha256").update("fetch-1").digest("hex"),
+            deliveryId: sha256("fetch-1"),
             chainDepth: 0,
             evaluatedSafeHeaders: [],
             evaluatedBody: null,
@@ -1294,27 +1058,8 @@ automations:
       },
       { objectId: "obj-auto", path: `${LIST}/automations.yaml`, text: PING_YAML },
     ]);
-    const parsed = parseAutomationsFile(PING_YAML);
-    if (parsed.status !== "read" || parsed.entries[0]?.status !== "valid") {
-      throw new Error("Invalid test YAML");
-    }
-    const approval = {
-      approvalDigest: computeHttpStepApprovalDigest({
-        collectionId: "obj-schema",
-        collectionPath: LIST,
-        automationId: "ping-hook",
-        step: parsed.entries[0].automation.do[0] as AutomationHttpStep,
-        secretBindings: new Map(),
-      })!,
-      collectionId: "obj-schema",
-      collectionPath: LIST,
-      automationId: "ping-hook",
-      stepOrdinal: 0,
-    };
-    const approved = await handler(
-      request(OWNER, `/sync/${WORKSPACE}/webhooks/http-approvals`, jsonBody(approval)),
-    );
-    expect(approved.status, await approved.clone().text()).toBe(200);
+    const digest = approvalFor(PING_YAML, 0, { collectionPath: LIST });
+    const approval = await approveStep(handler, digest, "ping-hook", 0, LIST);
     let deliveries = 0;
     const dispatch = async () => {
       const response = await handler(
@@ -1323,7 +1068,7 @@ automations:
           `/sync/${WORKSPACE}/webhooks/outbound-dispatch`,
           jsonBody({
             ...approval,
-            deliveryId: createHash("sha256").update(`delivery-${deliveries++}`).digest("hex"),
+            deliveryId: sha256(`delivery-${deliveries++}`),
             chainDepth: 0,
             evaluatedSafeHeaders: [],
             evaluatedBody: JSON.stringify({ title: "Hello" }),
