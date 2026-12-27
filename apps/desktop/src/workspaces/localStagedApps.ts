@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
-import { isSharedWithMePath } from "@dohc/workspace-core";
+import { sameCursor } from "../datasetCursor";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import {
   parseAppPublicationCandidate,
@@ -37,7 +37,7 @@ import { atomicReplaceFile } from "../atomicReplaceFile";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
 import { collectionChangeRows, describeCollectionChangeRow } from "./collectionChange";
 import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
-import { assertSourcePathsNotDeferred } from "./datasetSourceCapture";
+import { assertSourcePathsNotDeferred, decodeDatasetSource } from "./datasetSourceCapture";
 import type { LocalAppPrepared } from "./localAppStore";
 import {
   APP_PUBLICATION_LIMITS,
@@ -85,20 +85,6 @@ const normalizeStageId = (stageId: string): string => {
   if (!UUID_RE.test(stageId)) throw new Error("Invalid staged app id.");
   return stageId.toLowerCase();
 };
-
-const decodeUtf8 = (value: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(value);
-const allowedWorkspacePath = (path: string) =>
-  isShareablePath(path) &&
-  !isSharedWithMePath(path) &&
-  !path.toLowerCase().split("/").includes(".dohc");
-
-const sameCursor = (a: DatasetCursor, b: DatasetCursor) =>
-  a.workspaceId === b.workspaceId &&
-  a.datasetId === b.datasetId &&
-  a.hostEpoch === b.hostEpoch &&
-  a.approvedRevisionHash === b.approvedRevisionHash &&
-  a.revision === b.revision &&
-  a.digest === b.digest;
 
 export interface StagedDatasetApproved {
   revision: DatasetRevision;
@@ -494,10 +480,10 @@ async function readStagedRules(dir: string, proposal: StoredStageProposal) {
     let definition: DatasetDefinition;
     let checked: DatasetRevision;
     try {
-      storedRevision = parseDatasetRevision(JSON.parse(decodeUtf8(revisionBytes)));
-      schemaSql = decodeUtf8(schemaBytes);
-      operationSource = decodeUtf8(operationsBytes);
-      definition = parseDatasetDefinition(JSON.parse(decodeUtf8(definitionBytes)), {
+      storedRevision = parseDatasetRevision(JSON.parse(decodeDatasetSource(revisionBytes)));
+      schemaSql = decodeDatasetSource(schemaBytes);
+      operationSource = decodeDatasetSource(operationsBytes);
+      definition = parseDatasetDefinition(JSON.parse(decodeDatasetSource(definitionBytes)), {
         descriptorPath: step.datasetPath,
       });
       checked = parseDatasetRevision(
@@ -523,7 +509,7 @@ async function readStagedRules(dir: string, proposal: StoredStageProposal) {
       const migrationMessage = `Staged migration for Collection "${step.name}" failed integrity check. Stage the app again.`;
       const migrationBytes = await readStagedFile(join(colDir, "migration.sql"), migrationMessage);
       try {
-        migrationSql = decodeUtf8(migrationBytes);
+        migrationSql = decodeDatasetSource(migrationBytes);
       } catch {
         throw new Error(migrationMessage);
       }
@@ -709,7 +695,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
     }): Promise<StagedAppSummary> {
       deps.assertCurrent();
       input.signal.throwIfAborted();
-      if (!allowedWorkspacePath(input.appRoot))
+      if (!isShareablePath(input.appRoot))
         throw new Error("Choose an app folder in this workspace.");
       const activeApproval = activeStageApprovals.get(lockKey);
       if (
@@ -790,16 +776,19 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         const descriptorPath = reference.datasetPath;
         if (descriptorPath === undefined) throw new Error(namedByDatasetId(input.appRoot));
         if (
-          !allowedWorkspacePath(descriptorPath) ||
+          !isShareablePath(descriptorPath) ||
           (descriptorPath !== "dataset.json" && !descriptorPath.endsWith("/dataset.json"))
         )
           throw new Error(`Choose a valid dataset.json path (${descriptorPath}).`);
         assertSourcePathsNotDeferred(input.deferredWrites, [descriptorPath]);
 
         const [firstDescriptor] = await captureFiles([descriptorPath]);
-        const definition = parseDatasetDefinition(JSON.parse(decodeUtf8(firstDescriptor!.bytes)), {
-          descriptorPath,
-        });
+        const definition = parseDatasetDefinition(
+          JSON.parse(decodeDatasetSource(firstDescriptor!.bytes)),
+          {
+            descriptorPath,
+          },
+        );
         if (seenDatasetIds.has(definition.datasetId))
           throw new Error(
             `${input.appRoot}/app.publish.json binds the same Collection more than once.`,
@@ -814,7 +803,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           migrationPath = suppliedMigrations[descriptorPath]!;
           usedMigrationKeys.add(descriptorPath);
         }
-        if (migrationPath !== null && !allowedWorkspacePath(migrationPath))
+        if (migrationPath !== null && !isShareablePath(migrationPath))
           throw new Error(`Choose a workspace migration file (${migrationPath}).`);
 
         const sourcePaths =
@@ -823,7 +812,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             : [descriptorPath, definition.schemaPath, definition.operationsPath, migrationPath];
         if (
           new Set(sourcePaths).size !== sourcePaths.length ||
-          sourcePaths.some((path) => !allowedWorkspacePath(path))
+          sourcePaths.some((path) => !isShareablePath(path))
         )
           throw new Error("Choose separate Collection source files in this workspace.");
         assertSourcePathsNotDeferred(input.deferredWrites, sourcePaths);
@@ -835,7 +824,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           throw new Error("A Collection definition changed while staging. Stage again.");
 
         const readCaptured = (path: string) =>
-          decodeUtf8(captured.find((file) => file.path === path)!.bytes);
+          decodeDatasetSource(captured.find((file) => file.path === path)!.bytes);
         const schemaSql = readCaptured(definition.schemaPath);
 
         const source = {

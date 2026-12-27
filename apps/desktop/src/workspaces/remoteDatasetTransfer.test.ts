@@ -82,7 +82,6 @@ function fixture() {
     relay,
     input,
     transfer,
-    controller,
     closed: () => closed,
     switchCredentials() {
       generation++;
@@ -130,10 +129,13 @@ it("refuses a wrong server, another dataset receipt, and credentials changed in 
   await expect(f.target.importRecovery(f.transfer)).rejects.toThrow(/session changed/);
 });
 
-it("does not resume an installed receipt for different archive bytes", async () => {
+it.each([
+  { field: "archive bytes", change: { manifestSha256: "e".repeat(64) } },
+  { field: "source cursor", change: { sourceCursor: { ...sourceCursor, digest: "e".repeat(64) } } },
+])("does not resume an installed receipt when the $field changed", async ({ change }) => {
   const f = fixture();
   const { targetCursor: _target, ...installed } = receipt;
-  f.relay.mockResolvedValueOnce({ ...installed, manifestSha256: "e".repeat(64) });
+  f.relay.mockResolvedValueOnce({ ...installed, ...change });
   await expect(f.target.importRecovery(f.transfer)).rejects.toThrow(/another transfer/);
   expect(f.relay.mock.calls.map((call) => call[2].method)).toEqual(["GET"]);
 });

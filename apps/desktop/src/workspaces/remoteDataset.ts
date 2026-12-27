@@ -39,6 +39,7 @@ import type { RecoveryImportReceipt } from "@dohc/app-backend-runtime/recovery-i
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import type { LocalDatasetBatch, LocalDatasetInvocation } from "./localDatasetHost";
 import type { CloudCredentials } from "./cloudCredentialStore";
+import { sameCursor } from "../datasetCursor";
 import { credentialScopedOperation } from "./credentialScopedOperation";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 import { RelaySessionError } from "../mainChatIpcHandlers";
@@ -698,11 +699,7 @@ export function createRemoteDatasetData(input: {
       if (
         result.approvedRevisionHash !== value.revision.revisionSha256 ||
         Boolean(result.restore) !== Boolean(value.restore) ||
-        Object.keys(value.expected).some(
-          (key) =>
-            result.expected[key as keyof typeof result.expected] !==
-            value.expected[key as keyof typeof value.expected],
-        )
+        !sameCursor(result.expected, value.expected)
       ) {
         throw new Error(
           "The server returned a different Collection review. Prepare the change again.",
@@ -954,8 +951,7 @@ export function createRemoteDatasetTransferTarget(input: {
         if (!result) return null;
         if (
           result.manifestSha256 !== value.manifestSha256 ||
-          JSON.stringify(result.sourceCursor) !==
-            JSON.stringify(CursorSchema.parse(value.sourceCursor))
+          !sameCursor(result.sourceCursor, CursorSchema.parse(value.sourceCursor))
         ) {
           throw new Error("The sharing server returned another transfer receipt.");
         }

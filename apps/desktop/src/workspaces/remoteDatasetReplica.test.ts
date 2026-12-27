@@ -49,7 +49,6 @@ function fixture() {
       userId: "owner",
       email: "owner@example.test",
     };
-  let generation = 1;
   const relayResponse = vi.fn(
     async (_credentials: typeof credentials, path: string, _init: RequestInit) =>
       path.endsWith("/blob")
@@ -68,7 +67,7 @@ function fixture() {
     relayResponse,
     signal: controller.signal,
     credentialGeneration: 1,
-    currentCredentialGeneration: () => generation,
+    currentCredentialGeneration: () => 1,
     assertCurrent() {},
   };
   return {
@@ -77,10 +76,6 @@ function fixture() {
     options,
     source: createRemoteDatasetReplicaSource(options),
     relayResponse,
-    controller,
-    switchOwner: () => {
-      generation++;
-    },
   };
 }
 it("reports a refusal only for the relay's own answer, not on a session to renew or a front's answer", async () => {

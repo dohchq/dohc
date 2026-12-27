@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { openRemoteDatasetRecoveryExport } from "./remoteDatasetRecoveryExport";
 
 const credentials = {
@@ -31,7 +31,6 @@ const options = () => {
         ),
     );
   return {
-    controller,
     relayResponse,
     options: {
       workspaceId: "w",
@@ -47,7 +46,6 @@ const options = () => {
     },
   };
 };
-afterEach(() => vi.restoreAllMocks());
 it("pins credentials and bounds a valid stream", async () => {
   const f = options(),
     opened = await openRemoteDatasetRecoveryExport(f.options),

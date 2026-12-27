@@ -9,13 +9,13 @@ import {
   initializeDatasetAttempts,
 } from "@dohc/app-backend-runtime/dataset-attempts";
 import {
-  encodeRecoveryManifest,
   recoveryManifestSha256,
   writeDatasetRecovery,
   type DatasetRecoveryManifest,
   type RecoveryEntry,
   type RecoveryLimits,
 } from "@dohc/app-backend-runtime/recovery";
+import { sameCursor } from "../datasetCursor";
 
 export interface DatasetTransferReceipt {
   transferId: string;
@@ -53,13 +53,6 @@ type PreparedExport = {
   assertUnchanged(): void;
   dispose(): Promise<void>;
 };
-const sameCursor = (a: DatasetCursor, b: DatasetCursor) =>
-  a.workspaceId === b.workspaceId &&
-  a.datasetId === b.datasetId &&
-  a.hostEpoch === b.hostEpoch &&
-  a.approvedRevisionHash === b.approvedRevisionHash &&
-  a.revision === b.revision &&
-  a.digest === b.digest;
 function canonicalOrigin(value: string): string {
   const url = new URL(value);
   if (
@@ -219,7 +212,6 @@ export function createLocalDatasetTransfers(options: {
         const archive = { directory: prepared.directory, manifest: prepared.manifest };
         await checkedArchive(archive);
         const manifestSha256 = recoveryManifestSha256(prepared.manifest, options.limits);
-        encodeRecoveryManifest(prepared.manifest, options.limits);
         marker = transaction(() => {
           authorize(input.signal);
           const head = journal.head(
@@ -270,7 +262,6 @@ export function createLocalDatasetTransfers(options: {
       archiveDirectory = await checkedArchive(archive);
     if (recoveryManifestSha256(archive.manifest, options.limits) !== marker.manifestSha256)
       throw Error("The transfer archive changed. Restore it before retrying.");
-    encodeRecoveryManifest(archive.manifest, options.limits);
     const receipt = checkReceipt(
       await input.target.importRecovery({
         transferId: marker.transferId,
