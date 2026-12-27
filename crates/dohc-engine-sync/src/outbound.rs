@@ -804,7 +804,7 @@ pub(crate) fn journal_late_fork_row_in_tx(
     as_sent: impl FnOnce(&mut serde_json::Value),
 ) -> Result<(), SyncError> {
     let record = dohc_engine_domain::store::get_version(tx, &file.workspace_id, &file.version_id)
-        .map_err(crate::conflict_resolve_v1::map_local_domain_error)?
+        .map_err(crate::ydoc_apply::map_domain_hard_error)?
         .ok_or(SyncError::CoordinateDiverged)?;
     let mut row = fork_rows_in_tx(tx, &file.workspace_id, &file.version_id)?
         .into_iter()
@@ -1099,7 +1099,7 @@ fn decode_stored_ciphertext(encoded: &str) -> Result<Vec<u8>, SyncError> {
     })
 }
 
-fn replicated_moment_origin(origin: &str) -> &str {
+pub(crate) fn replicated_moment_origin(origin: &str) -> &str {
     match origin {
         "capture" | "ydoc" => "local-file",
         other => other,

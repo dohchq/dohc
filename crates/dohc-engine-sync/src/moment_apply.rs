@@ -3125,7 +3125,7 @@ fn validate_payload_bounds(payload: &MomentAppendPayload) -> Result<(), SyncErro
     Ok(())
 }
 
-fn valid_replicated_origin(origin: &str) -> bool {
+pub(crate) fn valid_replicated_origin(origin: &str) -> bool {
     matches!(
         origin,
         "api" | "local-file" | "restore" | "sync" | "unknown"
