@@ -99,6 +99,7 @@ describe("a page's earlier versions", () => {
       record,
       record,
       { ...record, afterBlobSha256: "hidden", path: "private/plan.md" },
+      { ...record, afterBlobSha256: "hidden", beforePath: "private/plan.md" },
       { ...record, afterBlobSha256: "big", afterByteLength: LIVE_MARKDOWN_MAX_BYTES + 1 },
       { ...record, afterBlobSha256: "capture", metadataOrigin: "capture-recovery" },
       { ...record, operation: "delete" as const, afterBlobSha256: null },
@@ -109,8 +110,8 @@ describe("a page's earlier versions", () => {
     ];
     expect(await listed("c", changes)).toEqual([
       ["m1", "typed", 9_999],
-      ["m7", "b", 9_991],
-      ["m9", "a", 9_990],
+      ["m8", "b", 9_990],
+      ["m10", "a", 9_989],
     ]);
   });
 
@@ -125,6 +126,7 @@ describe("a page's earlier versions", () => {
       { ...record, afterBlobSha256: "offline" },
       { ...record, beforeBlobSha256: "offline" },
       { ...record, path: "notes/other.md" },
+      { ...record, beforePath: "notes/other.md" },
       { ...record, operation: "delete" as const },
       { ...record, syncRecordOnly: false },
     ])
@@ -154,6 +156,15 @@ describe("a page's earlier versions", () => {
     );
     expect(versions).toHaveLength(MAX_PAGE_VERSIONS);
     expect(versions?.at(-1)?.[0]).toBe(`m${MAX_PAGE_VERSIONS - 1}`);
+  });
+
+  it("reports when repeated saves exhaust the scan even if no earlier text was found", async () => {
+    const repeats = Array.from({ length: 1000 }, () => ({ beforeBlobSha256: "now" }));
+    expect(await history("now", repeats)).toMatchObject({ scanLimited: false, versions: [] });
+    expect(await history("now", [...repeats, { beforeBlobSha256: "older" }])).toMatchObject({
+      scanLimited: true,
+      versions: [],
+    });
   });
 
   it("answers nothing for another object or a page too large to open", async () => {

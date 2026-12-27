@@ -1179,7 +1179,9 @@ export class VersionedLoopbackEngine implements EngineTransport {
         historySource.wire.versionId !== versionId ||
         historySource.wire.path !== path ||
         historySource.wire.operation === "rename" ||
-        (historySource.wire.syncRecordOnly && historySource.wire.operation !== "write") ||
+        (historySource.wire.syncRecordOnly &&
+          (historySource.wire.operation !== "write" ||
+            (historySource.wire.beforePath != null && historySource.wire.beforePath !== path))) ||
         kept?.contentKind !== "text" ||
         kept.text !== text)
     ) {

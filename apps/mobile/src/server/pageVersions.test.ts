@@ -7,8 +7,12 @@ it("reads a page's versions, and refuses a list it can't trust", () => {
   const versions = [{ momentId: "b", savedAtMs: 2 }];
   expect(readPageVersions(answer({ ok: true, headMomentId: "c", versions }))).toEqual({
     headMomentId: "c",
+    scanLimited: false,
     versions,
   });
+  expect(
+    readPageVersions(answer({ ok: true, headMomentId: "c", versions: [], scanLimited: true })),
+  ).toMatchObject({ scanLimited: true });
   expect(readPageVersions(answer({ ok: true, versions }))).toBeNull();
   expect(
     readPageVersions(answer({ ok: true, headMomentId: "c", versions: [{ momentId: "b" }] })),

@@ -17,6 +17,7 @@ export interface PageVersion {
 }
 
 export interface PageHistory {
+  readonly scanLimited: boolean;
   readonly blobSha256: string;
   /** The newest thing recorded about the page, whatever it is. */
   readonly head: { readonly momentId: string; readonly momentOrder: number };
@@ -61,8 +62,8 @@ export async function readPageHistory(
   let beforeMomentOrder: number | undefined;
   const unchangedSince = new Set<string>();
   let unchanged = true;
-  const history = () =>
-    head ? { blobSha256: file.blobSha256, head, unchangedSince, versions } : null;
+  const history = (scanLimited = false) =>
+    head ? { blobSha256: file.blobSha256, head, unchangedSince, versions, scanLimited } : null;
   for (let read = 0; read < MAX_MOMENTS_READ; read += HISTORY_PAGE) {
     signal.throwIfAborted();
     const page = await files.listMoments({
@@ -75,12 +76,14 @@ export async function readPageHistory(
     });
     for (const moment of page.moments) {
       head ??= { momentId: moment.momentId, momentOrder: moment.momentOrder };
+      const samePath =
+        moment.path === path && (moment.beforePath == null || moment.beforePath === path);
       if (unchanged) unchangedSince.add(moment.momentId);
       // Opening a page live records the text it already has. An edit that lost a conflict records other text.
       unchanged &&=
         moment.syncRecordOnly === true &&
         moment.operation === "write" &&
-        moment.path === path &&
+        samePath &&
         moment.beforeBlobSha256 === file.blobSha256 &&
         moment.afterBlobSha256 === file.blobSha256;
       if (isCaptureRecoveryOrigin(moment.metadataOrigin)) continue;
@@ -90,7 +93,7 @@ export async function readPageHistory(
         const { afterBlobSha256: sha256, afterByteLength: bytes } = moment;
         if (
           moment.operation === "write" &&
-          moment.path === path &&
+          samePath &&
           moment.afterContentKind === "text" &&
           sha256 !== null &&
           sha256 !== newer &&
@@ -114,13 +117,7 @@ export async function readPageHistory(
         found = undefined;
         if (versions.length === MAX_PAGE_VERSIONS) return history();
       }
-      if (
-        moment.operation !== "write" ||
-        !moment.beforePresent ||
-        moment.path !== path ||
-        (moment.beforePath != null && moment.beforePath !== path)
-      )
-        return history();
+      if (moment.operation !== "write" || !moment.beforePresent || !samePath) return history();
       const { beforeBlobSha256: sha256, beforeByteLength: bytes } = moment;
       if (
         moment.beforeContentKind === "text" &&
@@ -133,8 +130,8 @@ export async function readPageHistory(
         found = { momentId: moment.momentId, blobSha256: sha256 };
       newer = sha256;
     }
-    if (page.nextBeforeMomentOrder === null) break;
+    if (page.nextBeforeMomentOrder === null) return history();
     beforeMomentOrder = page.nextBeforeMomentOrder;
   }
-  return history();
+  return history(true);
 }

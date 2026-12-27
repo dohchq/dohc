@@ -2139,6 +2139,10 @@ pub fn write_published_history_text_in_tx(
     let sha256 = text_blob_sha256(&input.text);
     let stored = if source.sync_record_only {
         source.operation == MomentOp::Write
+            && source
+                .before_path
+                .as_deref()
+                .is_none_or(|path| path == normalized.path)
             && source.after_content_kind == "text"
             && source.after_blob_sha256.as_deref() == Some(sha256.as_str())
     } else {

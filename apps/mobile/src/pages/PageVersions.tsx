@@ -114,13 +114,21 @@ function VersionList(props: {
           return (
             <SettingsGroup
               footer={
-                versions.length >= PAGE_VERSIONS_LISTED
-                  ? documentWords.latestVersionsOnly(versions.length)
-                  : undefined
+                found.scanLimited && versions.length > 0
+                  ? documentWords.versionsScanLimited
+                  : versions.length >= PAGE_VERSIONS_LISTED
+                    ? documentWords.latestVersionsOnly(versions.length)
+                    : undefined
               }
             >
               {versions.length === 0 ? (
-                <EmptyLine text={documentWords.noEarlierVersions} />
+                <EmptyLine
+                  text={
+                    found.scanLimited
+                      ? documentWords.noRecentVersions
+                      : documentWords.noEarlierVersions
+                  }
+                />
               ) : (
                 versionSittings(versions).flatMap((sitting) => {
                   const [newest] = sitting;

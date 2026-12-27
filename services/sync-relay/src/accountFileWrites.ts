@@ -21,7 +21,10 @@ import {
   workspaceNameError,
 } from "@dohc/workspace-contracts/workspace-paths";
 import { meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
-import { LIVE_MARKDOWN_SEED_MAX_BYTES } from "@dohc/live-session-contract/limits";
+import {
+  LIVE_MARKDOWN_MAX_BYTES,
+  LIVE_MARKDOWN_SEED_MAX_BYTES,
+} from "@dohc/live-session-contract/limits";
 import {
   DaemonRefusalError,
   openEngineYdocProviderSession,
@@ -91,6 +94,7 @@ export type AccountFileWriteRefusal =
   | "live-unsettled"
   | "live-shared"
   | "conflicted"
+  | "live-mismatch"
   | "restore-unavailable";
 
 export type AccountFileWriteResult =
@@ -1090,6 +1094,12 @@ export async function runAccountFileWrite(
             const history = await readPageHistory(files, { workspaceId, path, objectId, signal });
             if (!history) return refuse("not-found", "This page is no longer here.");
             if (!history.unchangedSince.has(parsed.expectedHeadMomentId)) return changed();
+            // Even matching live and saved text cannot settle an outstanding choice.
+            if (await hasOpenTextConflict(files, workspaceId, "main", path))
+              return refuse(
+                "conflicted",
+                "This page has a sync conflict. Resolve it on desktop, then try again.",
+              );
             const version = history.versions.find((one) => one.momentId === parsed.momentId);
             const text =
               version && (await files.readTextBlob({ workspaceId, sha256: version.blobSha256 }));
@@ -1117,11 +1127,15 @@ export async function runAccountFileWrite(
                 case "live-document-binding-active":
                   return refuse("live-active", ACTIVE_MSG);
                 case "write-precondition-failed":
-                  // The page's live text waits on the choice, so no version can replace it yet.
-                  if (await hasOpenTextConflict(files, workspaceId, "main", path))
+                  // The file can already show the chosen text while the live document
+                  // still differs. Listing the very same versions again won't fix that.
+                  if (
+                    (await files.readTextFile({ ...main, maxBytes: LIVE_MARKDOWN_MAX_BYTES }))
+                      ?.blobSha256 === history.blobSha256
+                  )
                     return refuse(
-                      "conflicted",
-                      "This page has a sync conflict. Resolve it on desktop, then try again.",
+                      "live-mismatch",
+                      "The live and saved copies could not be verified. Nothing was restored.",
                     );
                   return changed();
                 case "restore-head-changed":

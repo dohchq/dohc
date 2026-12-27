@@ -7,12 +7,13 @@ export const PAGE_VERSIONS_LISTED = 200;
 const SITTING_GAP_MS = 5 * 60_000;
 
 export interface PageVersion {
-  /** The change that replaced this text. */
+  /** The change that replaced this text or recorded it separately during sync. */
   readonly momentId: string;
   readonly savedAtMs: number;
 }
 
 export interface PageVersions {
+  readonly scanLimited: boolean;
   /** The page's newest change when it was read. A restore is refused once there is a newer one. */
   readonly headMomentId: string;
   readonly versions: readonly PageVersion[];
@@ -42,7 +43,7 @@ export const readPageVersions = (body: unknown): PageVersions | Unavailable | nu
   resultOf(body, (result) => {
     const versions = each(result.versions, version);
     return versions && text(result.headMomentId, 256)
-      ? { headMomentId: result.headMomentId, versions }
+      ? { headMomentId: result.headMomentId, versions, scanLimited: result.scanLimited === true }
       : null;
   });
 

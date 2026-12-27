@@ -23,6 +23,7 @@ export type PageVersionsResult =
       readonly ok: true;
       /** Pass to `restorePageVersion`, which refuses once the page has changed since. */
       readonly headMomentId: string;
+      readonly scanLimited: boolean;
       readonly versions: readonly PageVersion[];
     }
   | { readonly ok: true; readonly text: string }
@@ -85,6 +86,7 @@ export async function runPageVersions(
         return {
           ok: true,
           headMomentId: history.head.momentId,
+          scanLimited: history.scanLimited,
           versions: history.versions.map(({ momentId, savedAtMs }) => ({ momentId, savedAtMs })),
         };
       const version = history.versions.find((one) => one.momentId === momentId);

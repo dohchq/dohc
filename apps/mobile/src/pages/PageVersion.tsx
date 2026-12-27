@@ -8,6 +8,7 @@ import { StyleSheet, View } from "react-native";
 import { PortalHost } from "react-native-teleport";
 import { PageScrollTop } from "../../modules/page-scroll-top";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
+import { copyText, useCopiedMark } from "../copy";
 import { pageTitle } from "../home/homeModel";
 import { ActionPill } from "../notices/ActionPill";
 import { shownProblem } from "../server/client";
@@ -119,6 +120,7 @@ function VersionScreen({
   }, []);
   const [requestId] = useState(newFileRequestId);
   const [restoring, setRestoring] = useState(false);
+  const [copied, markCopied] = useCopiedMark();
   const [refused, setRefused] = useState<string | null>(null);
   const restore = async () => {
     if (restoring) return;
@@ -159,6 +161,13 @@ function VersionScreen({
         <>
           {refused ? <Strip theme={theme} icon="failed" text={refused} /> : null}
           <View style={[styles.bar, { borderColor: theme.line }]}>
+            <ActionPill
+              label={copied ? documentWords.copied : documentWords.copyAsMarkdown}
+              onPress={() => {
+                copyText(shown.markdown);
+                markCopied();
+              }}
+            />
             <ActionPill
               label={confirmWords.restore}
               busy={restoring}
@@ -285,7 +294,10 @@ function ReadOnlyPage({
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   bar: {
-    alignItems: "flex-end",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: 16,
     borderBottomWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 16,
     paddingVertical: 8,

@@ -169,6 +169,20 @@ fn typing_kept_only_as_a_record_is_put_back_as_recorded() {
         write_history_text_in_tx(tx, &write("page", "refused", "start"), "typed")
     });
     assert!(matches!(preimage, Err(DomainError::InvalidInput { .. })));
+    let moved = store.write_with(&NoFaults, |tx| {
+        tx.execute(
+            "UPDATE moments SET payload_before_path='other.md' WHERE moment_id='typed'",
+            [],
+        )
+        .map_err(|_| DomainError::InvalidInput { reason: "seed" })?;
+        write_history_text_in_tx(tx, &write("page", "moved", "typed"), "typed")
+    });
+    assert!(matches!(
+        moved,
+        Err(DomainError::InvalidInput {
+            reason: "history restore does not match its preimage"
+        })
+    ));
     store
         .write_with(&NoFaults, |tx| {
             write_history_text_in_tx(tx, &write("page", "restored", "typed"), "typed")
@@ -178,5 +192,8 @@ fn typing_kept_only_as_a_record_is_put_back_as_recorded() {
         .read_text("ws", "main", "response.md")
         .unwrap()
         .unwrap();
-    assert_eq!((page.object_id.as_str(), page.text.as_str()), ("page", "typed"));
+    assert_eq!(
+        (page.object_id.as_str(), page.text.as_str()),
+        ("page", "typed")
+    );
 }

@@ -77,11 +77,15 @@ export const documentWords = {
     "No earlier versions yet. This list starts again when a page is renamed, or restored after a delete.",
   versionCount: (count: number) => `${count} versions`,
   latestVersionsOnly: (count: number) => `Only the latest ${count} versions are shown here.`,
+  versionsScanLimited: "Only versions from the latest 1,000 changes are shown here.",
+  noRecentVersions: "No earlier versions found in the latest 1,000 changes.",
   versionUnavailable: "This version is no longer available.",
   versionsChanged: "This page changed, so nothing was restored. Here are its latest versions.",
   refusedLiveShared:
     "Other people can edit this page live, so an earlier version can't be restored. Open the version you want and copy its text into the page.",
   refusedConflicted: "This page has a sync conflict. Resolve it on desktop, then try again.",
+  refusedLiveMismatch:
+    "dohc could not verify that the live and saved copies match. Nothing was restored. You can copy the text you need from Earlier versions.",
   restoredVersion: (when: string) => `Restored the version from ${when}`,
   couldntUndoRestore: "dohc could not undo this restore.",
   undoRestoreChanged:

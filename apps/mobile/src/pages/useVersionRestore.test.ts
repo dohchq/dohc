@@ -134,7 +134,13 @@ it("tries an Undo again with the same request while the page is open elsewhere",
 });
 
 it("says why a version can't come back, and offers nothing to undo", async () => {
-  world.answers = [refused("stale-object"), refused("live-shared"), refused("restore-unavailable")];
+  world.answers = [
+    refused("stale-object"),
+    refused("live-shared"),
+    refused("restore-unavailable"),
+    refused("live-mismatch"),
+    refused("conflicted"),
+  ];
   expect(await restore(data, version)).toEqual({ kind: "changed" });
   expect(await restore(data, version)).toEqual({
     kind: "failed",
@@ -142,6 +148,8 @@ it("says why a version can't come back, and offers nothing to undo", async () =>
     retry: false,
   });
   expect(await restore(data, version)).toMatchObject({ text: documentWords.versionUnavailable });
+  for (const text of [documentWords.refusedLiveMismatch, documentWords.refusedConflicted])
+    expect(await restore(data, version)).toEqual({ kind: "failed", text, retry: false });
   expect(world.toasts).toEqual([]);
 });
 

@@ -15,14 +15,11 @@ export const pageScript = (page: {
 }) =>
   `window.__dohcPage = ${JSON.stringify({
     title: page.title,
-    properties: [],
     propertyFields: page.propertyFields ?? [],
     propertiesEditable: page.propertiesEditable ?? false,
     relationLabels: page.relationLabels ?? {},
     emptyPropertyLabel: collectionWords.emptyProperty,
     markdown: page.markdown,
-    large: false,
-    editable: false,
     live: page.live ?? false,
     heading: page.heading,
     images: true,
