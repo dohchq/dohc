@@ -739,6 +739,7 @@ async fn unsent_chat_is_saved_with_its_replies_decisions_and_attachments() {
                 "chats.threads.start",
                 json!({
                     "channelId": "channel", "threadId": "thread", "messageId": "question",
+                    "title": "Plan | Q3",
                     "authorKind": "human", "authorDisplayName": "Ada", "authorUserId": "ada",
                     "body": "Which venue?", "needsDecision": true, "nowMs": 20,
                 }),
@@ -773,6 +774,7 @@ async fn unsent_chat_is_saved_with_its_replies_decisions_and_attachments() {
         .unwrap_or_else(|| panic!("no chat file in {names:?}"));
     let text = std::fs::read_to_string(recovery.join(chat)).expect("chat");
     for line in [
+        "# Plan | Q3\n",
         "## Ada, 1970-01-01 00:00 UTC\n\nWhich venue?\n",
         "Decision: open",
         "The hall, see the plan",
@@ -783,7 +785,9 @@ async fn unsent_chat_is_saved_with_its_replies_decisions_and_attachments() {
     }
     let contents = std::fs::read_to_string(recovery.join("contents.md")).expect("contents");
     assert!(
-        contents.contains("Chat messages that weren't sent."),
+        contents.contains(&format!(
+            "| {chat} | chat: Plan \\| Q3 | Chat messages that weren't sent. |"
+        )),
         "{contents}"
     );
     finish(&copy).await;
