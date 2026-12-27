@@ -1,4 +1,4 @@
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { atomicReplaceFile } from "../atomicReplaceFile";
@@ -85,9 +85,7 @@ export function createT3CodeSignInStore(options: {
       );
     },
     async clear() {
-      await unlink(file).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-      });
+      await rm(file, { force: true });
     },
   };
 }

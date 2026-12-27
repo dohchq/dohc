@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import * as recovery from "./localDatasetRecovery";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { DatabaseSync } from "node:sqlite";
 import { writeFileSync } from "node:fs";
@@ -16,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import {
   createLocalDatasetHost,
@@ -113,53 +114,7 @@ function sources(described = definition, descriptorPath = "items/dataset.json") 
     [described.schemaPath, schemaSql],
     [described.operationsPath, source],
   ]);
-  const blobs = new Map<string, Uint8Array>();
-  const adapter = new VersionedLiveAdapter(
-    {
-      close() {},
-      async sendRequest(request) {
-        const params = request.params as Record<string, unknown>;
-        if (request.method === "versionedText.captureSources") {
-          const selected = [...(params.paths as string[])].sort().map((path) => {
-            const bytes = Buffer.from(files.get(path)!),
-              sha256 = digest(bytes);
-            blobs.set(sha256, bytes);
-            return {
-              path,
-              objectId: path,
-              contentKind: "text",
-              sha256,
-              byteLength: bytes.byteLength,
-              latestMomentId: "m",
-            };
-          });
-          return {
-            id: request.id,
-            result: {
-              workspaceId: "w",
-              versionId: "main",
-              files: selected,
-              totalBytes: selected.reduce((sum, file) => sum + file.byteLength, 0),
-              sourceDigest: digest(
-                JSON.stringify(["dohc-source-capture-v1", "w", "main", selected]),
-              ),
-            },
-          };
-        }
-        const bytes = blobs.get(String(params.sha256))!;
-        return {
-          id: request.id,
-          result: {
-            bytesBase64: Buffer.from(bytes).toString("base64"),
-            byteLength: bytes.byteLength,
-          },
-        };
-      },
-    },
-    "owner",
-    { workspaceId: "w" },
-  );
-  return { adapter, files };
+  return { adapter: sourceCaptureAdapter(files), files };
 }
 const roots: string[] = [],
   hosts: LocalDatasetHost[] = [];
@@ -181,6 +136,24 @@ async function open(extra: Partial<LocalDatasetHostOptions> = {}) {
   hosts.push(host);
   return { host, workspaceRoot };
 }
+async function saveRecovery({ host, workspaceRoot }: Awaited<ReturnType<typeof open>>) {
+  const archive = await host.prepareExport(id(1));
+  const path = join(workspaceRoot, "backup.dohc-recovery");
+  try {
+    await writeDatasetRecoveryExport({
+      workspaceRoots: [],
+      path,
+      stream: archive.stream(),
+      signal: new AbortController().signal,
+      maxBytes: archive.maxBytes,
+      authorize() {},
+    });
+    return path;
+  } finally {
+    await archive.dispose();
+  }
+}
+
 async function activate(
   host: LocalDatasetHost,
   fixture = sources(),
@@ -268,17 +241,7 @@ it("finishes a restore that dohc quit partway through", async () => {
   const sourceHost = await open(),
     approved = await activate(sourceHost.host);
   await sourceHost.host.invoke(call(approved, id(6), "saved", { name: "Preserved" }));
-  const archive = await sourceHost.host.prepareExport(id(1));
-  const sourcePath = join(sourceHost.workspaceRoot, "quit.dohc-recovery");
-  await writeDatasetRecoveryExport({
-    workspaceRoots: [],
-    path: sourcePath,
-    stream: archive.stream(),
-    signal: new AbortController().signal,
-    maxBytes: archive.maxBytes,
-    authorize() {},
-  });
-  await archive.dispose();
+  const sourcePath = await saveRecovery(sourceHost);
   await sourceHost.host.close();
   let observer: DatabaseSync | undefined;
   const target = await open({
@@ -320,7 +283,60 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 
+it("closes the Collection database when recovery cleanup fails", async () => {
+  const busy = Object.assign(new Error("Recovery folder busy"), { code: "EBUSY" });
+  const createRecovery = recovery.createLocalDatasetRecovery;
+  vi.spyOn(recovery, "createLocalDatasetRecovery").mockImplementationOnce((options) => {
+    const store = createRecovery(options);
+    return {
+      ...store,
+      async close() {
+        await store.close();
+        throw busy;
+      },
+    };
+  });
+  let db!: DatabaseSync;
+  const { host } = await open({
+    resources(storage) {
+      db = storage.db as DatabaseSync;
+      return {};
+    },
+  });
+  // afterEach would rethrow the same cached failure.
+  hosts.splice(hosts.indexOf(host), 1);
+  try {
+    await expect(host.close()).rejects.toBe(busy);
+    expect(db.isOpen).toBe(false);
+  } finally {
+    if (db.isOpen) db.close();
+  }
+});
+
 describe("local Collection storage", () => {
+  it("cancels an exclusive wait without cancelling the upload already in progress", async () => {
+    const { host } = await open();
+    const { revision } = await activate(host);
+    const upload = host.upload({
+      datasetId: id(1),
+      revision: revision.revision,
+      revisionSha256: revision.revisionSha256,
+      idempotencyKey: "upload-before-update",
+      name: "receipt.pdf",
+      contentType: "application/pdf",
+      bytes: Buffer.from("%PDF-receipt"),
+    });
+    const controller = new AbortController();
+    const update = vi.fn(async () => {});
+    const waiting = host.withExclusiveDatasets([id(1)], controller.signal, update);
+    controller.abort(new Error("Cancelled update"));
+    await expect(waiting).rejects.toBe(controller.signal.reason);
+    expect(update).not.toHaveBeenCalled();
+    await host.withExclusiveDatasets([id(1)], undefined, update);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect((await upload).file.name).toBe("receipt.pdf");
+  });
+
   const createList = async (host: LocalDatasetHost, n: number) => {
     const path = `list-${n}/dataset.json`;
     return activate(host, sources(listDefinition(n), path), path);
@@ -361,17 +377,7 @@ describe("local dataset owner adapter", () => {
     await first.host.action(
       call(approved, id(6), "delete-write", { name: "Saved", fileId: uploaded.file.fileId }),
     );
-    const archive = await first.host.prepareExport(id(1)),
-      backupPath = join(first.workspaceRoot, "saved.dohc-recovery");
-    await writeDatasetRecoveryExport({
-      workspaceRoots: [],
-      path: backupPath,
-      stream: archive.stream(),
-      signal: new AbortController().signal,
-      maxBytes: archive.maxBytes,
-      authorize() {},
-    });
-    await archive.dispose();
+    const backupPath = await saveRecovery(first);
     first.host.archive({ datasetId: id(1) });
     const preview = first.host.deletePreview({ datasetId: id(1) });
     await first.host.deleteDataset({
@@ -408,17 +414,7 @@ describe("local dataset owner adapter", () => {
   it("discards preparation, rejects damaged or foreign backups, and leaves the target absent", async () => {
     const sourceHost = await open();
     await activate(sourceHost.host);
-    const archive = await sourceHost.host.prepareExport(id(1));
-    const sourcePath = join(sourceHost.workspaceRoot, "backup.dohc-recovery");
-    await writeDatasetRecoveryExport({
-      workspaceRoots: [],
-      path: sourcePath,
-      stream: archive.stream(),
-      signal: new AbortController().signal,
-      maxBytes: archive.maxBytes,
-      authorize() {},
-    });
-    await archive.dispose();
+    const sourcePath = await saveRecovery(sourceHost);
     const target = await open(),
       prepared = await target.host.prepareRecovery({ sourcePath });
     await target.host.discardRecovery(prepared.transferId);
@@ -730,22 +726,6 @@ describe("the computer that keeps a workspace's Collections", () => {
   const here = { installId: "install-here", label: "Studio" };
   const guarded = { here: () => here, required: () => true };
   const recordFile = (root: string) => join(root, ".dohc", "collections.json");
-  async function storeWithoutRecord() {
-    const first = await open();
-    const approved = await activate(first.host);
-    await first.host.action(call(approved, id(6), "add", { name: "Camera" }));
-    await first.host.close();
-    hosts.splice(hosts.indexOf(first.host), 1);
-    return { root: first.workspaceRoot, approved };
-  }
-  async function refusedOpen(root: string, extra: Partial<LocalDatasetHostOptions> = {}) {
-    const error = await open({ workspaceRoot: root, holder: guarded, ...extra }).then(
-      () => null,
-      (caught: unknown) => caught,
-    );
-    expect(error).toBeInstanceOf(CollectionsRefusalError);
-    return error as CollectionsRefusalError;
-  }
 
   it("an import that loses this computer's right to save while a chunk is saved saves none of the chunk, and resuming saves each row once", async () => {
     const root = await mkdtemp(join(tmpdir(), "dohc-local-dataset-test-"));
@@ -831,7 +811,6 @@ describe("the computer that keeps a workspace's Collections", () => {
     armed = false;
     await writeFile(recordFile(root), kept);
     await first.host.close();
-    hosts.splice(hosts.indexOf(first.host), 1);
     const { host } = await open(options);
     for (const report of [stopped, plan])
       expect((await importInto(host, report)).rows.map((row) => row.outcome)).toEqual(
@@ -883,7 +862,6 @@ describe("the computer that keeps a workspace's Collections", () => {
           join(oldFolder(root), file),
         );
       await first.host.close();
-      hosts.splice(hosts.indexOf(first.host), 1);
       await rm(localStore(root));
       const alone = join(await mkdtemp(join(tmpdir(), "dohc-local-dataset-test-")), "state.sqlite");
       roots.push(join(alone, ".."));
@@ -917,7 +895,6 @@ describe("the computer that keeps a workspace's Collections", () => {
       });
       await moved.host.action(call(approved, id(6), "after-move", { name: "Lens" }));
       await moved.host.close();
-      hosts.splice(hosts.indexOf(moved.host), 1);
       for (const file of await readdir(saved))
         await copyFile(join(saved, file), join(oldFolder(root), file));
       const { host } = await open({
@@ -932,8 +909,9 @@ describe("the computer that keeps a workspace's Collections", () => {
 
     it("refuses, touching nothing, when the store in .dohc/local has another id", async () => {
       const { root } = await storeInOldPlace();
-      const other = await storeWithoutRecord();
-      await copyFile(localStore(other.root), localStore(root));
+      const other = await open();
+      await other.host.close();
+      await copyFile(localStore(other.workspaceRoot), localStore(root));
       const read = async () =>
         Promise.all(
           [
@@ -943,9 +921,10 @@ describe("the computer that keeps a workspace's Collections", () => {
         );
       const before = await read();
       const trash = systemTrash();
-      expect((await refusedOpen(root, { trashItem: trash.trashItem })).refusal).toEqual({
-        kind: "replaced",
-        path: ".dohc/local/datasets/state.sqlite",
+      const refused = open({ workspaceRoot: root, holder: guarded, trashItem: trash.trashItem });
+      await expect(refused).rejects.toBeInstanceOf(CollectionsRefusalError);
+      await expect(refused).rejects.toMatchObject({
+        refusal: { kind: "replaced", path: ".dohc/local/datasets/state.sqlite" },
       });
       expect(await read()).toEqual(before);
       expect(await oldFiles(root)).toEqual(["state.sqlite", "state.sqlite-wal"]);

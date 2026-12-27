@@ -1,4 +1,6 @@
 import { sha256Hex } from "@dohc/workspace-core/hash";
+import type { LocalDatasetHistoryInput } from "./localDatasetHistory";
+import { abortable } from "../window/browserSessionControl";
 import { createLocalDatasetHistoryReader } from "./localDatasetHistoryReader";
 import { randomUUID } from "node:crypto";
 import {
@@ -120,7 +122,7 @@ import {
   readOwnedLocalState,
   type LocalStateWorkspace,
 } from "./workspaceLocalState";
-import { renameWithRetry } from "../atomicReplaceFile";
+import { renameWithRetry, syncAndClose } from "../atomicReplaceFile";
 import {
   admitCollectionsStore,
   CollectionsRefusalError,
@@ -598,6 +600,23 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       ),
   };
   let supervisor: Awaited<ReturnType<typeof createDatasetSupervisor>> | undefined;
+  async function closeStore(...before: Array<() => Promise<unknown>>) {
+    // Keep closing in order even if a staged recovery file is busy.
+    let failure: { error: unknown } | undefined;
+    for (const close of [
+      ...before,
+      () => historyReader.close(),
+      () => supervisor?.close(),
+      () => db.close(),
+    ]) {
+      try {
+        await close();
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+    if (failure) throw failure.error;
+  }
   try {
     db.exec(
       "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=0;",
@@ -639,13 +658,12 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         );
     });
     // Collection file bytes, beside the store that names them.
-    const fileRefs = `SELECT 1 FROM local_dataset_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=?
-      UNION ALL SELECT 1 FROM local_dataset_recovery_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=? LIMIT 1`;
-    let fileRefsStmt: ReturnType<DatabaseSync["prepare"]> | undefined;
+    const fileRefsStmt =
+      db.prepare(`SELECT 1 FROM local_dataset_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=?
+      UNION ALL SELECT 1 FROM local_dataset_recovery_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=? LIMIT 1`);
     const blobs = createDatasetBlobStore({
       root: await localDatasetFolder(localState, "blobs"),
-      referenced: (id, sha256) =>
-        (fileRefsStmt ??= db.prepare(fileRefs)).get(id, sha256, id, sha256) !== undefined,
+      referenced: (id, sha256) => fileRefsStmt.get(id, sha256, id, sha256) !== undefined,
       workspaces: () => [workspaceId],
       busy: () => db.isTransaction,
     });
@@ -656,7 +674,6 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       db.exec(`CREATE INDEX IF NOT EXISTS local_dataset_files_sha256 ON local_dataset_files(workspace_id,json_extract(metadata,'$.sha256'));
       CREATE INDEX IF NOT EXISTS local_dataset_recovery_files_sha256 ON local_dataset_recovery_files(workspace_id,json_extract(metadata,'$.sha256'));`);
     });
-    fileRefsStmt = db.prepare(fileRefs);
     const hasDatasetFilesStmt = db.prepare(
       "SELECT 1 FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? LIMIT 1",
     );
@@ -1204,7 +1221,6 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       },
     });
     function readFileBytes(input: LocalDatasetFileRequest, attachedOnly: boolean) {
-      assertCurrent();
       signal(input.signal).throwIfAborted();
       if (typeof input.fileId !== "string" || !DATASET_FILE_ID.test(input.fileId))
         throw new Error("Invalid Collection file.");
@@ -1238,7 +1254,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       };
     }
     const exclusiveDatasets = new Map<string, symbol>();
-    const activeDatasetOperations = new Map<string, Set<Promise<void>>>();
+    const activeDatasetOperations = new Map<string, Set<Promise<unknown>>>();
     const assertDatasetWritable = (datasetId: string, token?: symbol) => {
       const holder = exclusiveDatasets.get(datasetId);
       if (holder !== undefined && holder !== token)
@@ -1256,18 +1272,12 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         set = new Set();
         activeDatasetOperations.set(datasetId, set);
       }
-      let release!: () => void;
-      const done = new Promise<void>((resolve) => {
-        release = resolve;
+      const task = Promise.resolve().then(work);
+      set.add(task);
+      return task.finally(() => {
+        set.delete(task);
+        if (set.size === 0) activeDatasetOperations.delete(datasetId);
       });
-      set.add(done);
-      return Promise.resolve()
-        .then(work)
-        .finally(() => {
-          set.delete(done);
-          if (set.size === 0) activeDatasetOperations.delete(datasetId);
-          release();
-        });
     };
     const transfers = createLocalDatasetTransfers({
       db,
@@ -1723,13 +1733,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         assertCurrent();
         return host.historyRevision(owner, { workspaceId, ...input });
       },
-      historyHeads(
-        input: {
-          positions?: Array<{ datasetId: string; beforeRevision: number }>;
-          limit?: number;
-          sourceIds?: string[];
-        } = {},
-      ) {
+      historyHeads(input: LocalDatasetHistoryInput = {}) {
         return tracked(async () => {
           const result = await historyReader.read(input);
           assertCurrent();
@@ -1893,24 +1897,12 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           }
           try {
             const activeSignal = signal(callerSignal);
-            while (true) {
-              activeSignal.throwIfAborted();
-              const pendingOps = unique.flatMap((datasetId) => [
-                ...(activeDatasetOperations.get(datasetId) ?? []),
-              ]);
-              if (pendingOps.length === 0) break;
-              let stopWait: (() => void) | undefined;
-              const aborted = new Promise<void>((resolve) => {
-                const onAbort = () => resolve();
-                stopWait = onAbort;
-                activeSignal.addEventListener("abort", onAbort, { once: true });
-              });
-              try {
-                await Promise.race([Promise.allSettled(pendingOps), aborted]);
-              } finally {
-                if (stopWait) activeSignal.removeEventListener("abort", stopWait);
-              }
-            }
+            activeSignal.throwIfAborted();
+            // The exclusive token prevents new operations joining while these settle.
+            const pendingOps = unique.flatMap((datasetId) => [
+              ...(activeDatasetOperations.get(datasetId) ?? []),
+            ]);
+            if (pendingOps.length) await abortable(Promise.allSettled(pendingOps), activeSignal);
             assertCurrent();
             activeSignal.throwIfAborted();
             return await work({
@@ -2430,21 +2422,14 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           changeListeners.clear();
           pending.clear();
           lifetime.abort();
-          // Admitted Collection responses settle within their own deadline and still record their outcomes.
-          await localApps.close();
-          // A withdrawal not sent by now is not sent, so it cannot undo an approval made after reopening.
-          await onServer.close();
-          await Promise.allSettled([...active]);
-          await recovery.close();
-          try {
-            await historyReader.close();
-          } finally {
-            try {
-              await supervisor!.close();
-            } finally {
-              db.close();
-            }
-          }
+          await closeStore(
+            // Admitted Collection responses settle within their own deadline and still record their outcomes.
+            () => localApps.close(),
+            // A withdrawal not sent by now is not sent, so it cannot undo an approval made after reopening.
+            () => onServer.close(),
+            () => Promise.allSettled([...active]),
+            () => recovery.close(),
+          );
         })());
       },
     };
@@ -2640,15 +2625,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
   } catch (error) {
     closed = true;
     lifetime.abort();
-    try {
-      await historyReader.close();
-    } finally {
-      try {
-        await supervisor?.close();
-      } finally {
-        db.close();
-      }
-    }
+    await closeStore().catch(() => undefined);
     throw error;
   }
 }
@@ -2773,12 +2750,7 @@ const tableCount = (db: DatabaseSync) =>
 // Writes a file's bytes, or a folder's entries, to disk. Windows opens no folder.
 async function flush(path: string, folder = false): Promise<void> {
   if (folder && process.platform === "win32") return;
-  const handle = await openFile(path, folder ? "r" : "r+");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
+  await syncAndClose(await openFile(path, folder ? "r" : "r+"));
 }
 
 /**
