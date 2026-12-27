@@ -2248,9 +2248,11 @@ struct WireLogPage {
     has_more: bool,
     // A membership's pages list the reach the relay selected them under. The
     // desktop reads its levels; the engine needs only the signatures.
+    #[serde(default)]
     reach: Option<WireListedReach>,
     // The relay log's newest seq as the page's own read saw it, beside a
     // listed reach.
+    #[serde(default)]
     log_head: Option<i64>,
 }
 
@@ -2292,6 +2294,7 @@ struct WireLogRow {
     recorded_at_ms: i64,
     // A member's page marks an owner's move across the edge of their reach,
     // which it serves as a delete or a write.
+    #[serde(default)]
     reach_move: Option<String>,
     // The bytes of a small typed update, in base64, on the owner's pages only.
     #[serde(default)]
@@ -2388,6 +2391,38 @@ mod tests {
     struct RelayErrorFixture {
         code: String,
         status: u16,
+    }
+
+    fn read_log<T: DeserializeOwned>(json: &str) -> Result<T, RelayError> {
+        let mut body = Body::builder().data(json.as_bytes().to_vec());
+        read_json_limited(&mut body, MAX_JSON_RESPONSE_BYTES)
+    }
+
+    #[test]
+    fn positional_log_page_can_end_after_has_more() {
+        let page: WireLogPage = read_log("[[],null,false,null,[],0,false]").unwrap();
+        assert!(page.reach.is_none());
+        assert_eq!(page.log_head, None);
+        assert!(read_log::<WireLogPage>("[[],null,false,null,[],0]").is_err());
+    }
+
+    #[test]
+    fn positional_log_page_can_end_after_reach() {
+        let page: WireLogPage =
+            read_log(r#"[[],null,false,null,[],7,true,["scope","visible"]]"#).unwrap();
+        assert_eq!(page.reach.unwrap().signature, "scope");
+        assert_eq!(page.log_head, None);
+    }
+
+    #[test]
+    fn positional_log_row_can_end_after_recorded_at_ms() {
+        let row: WireLogRow =
+            read_log(r#"[null,null,7,"ws","peer",1,"probe.local",{},123]"#).unwrap();
+        assert_eq!(row.relay_seq, Some(7));
+        assert_eq!(row.recorded_at_ms, 123);
+        assert_eq!(row.reach_move, None);
+        assert_eq!(row.update, None);
+        assert!(read_log::<WireLogRow>(r#"[null,null,7,"ws","peer",1,"probe.local",{}]"#).is_err());
     }
 
     #[test]
