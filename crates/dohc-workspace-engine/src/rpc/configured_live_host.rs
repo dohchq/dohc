@@ -10,7 +10,7 @@ use dohc_engine_protocol::transport::{
     ConnectionHandle, ConnectionOwner, ProgressSink, RequestContext,
 };
 use dohc_engine_protocol::wire::{Envelope, Request, Response, WorkspaceHandle, encode_control};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::Read;
@@ -111,36 +111,31 @@ fn invalid(message: &str) -> WireError {
     WireError::new(ErrorCode::InvalidParams, message)
 }
 
+pub(super) fn read_config<T: DeserializeOwned>(path: &Path) -> Result<T, WireError> {
+    if !path.is_absolute() {
+        return Err(invalid("live host configuration path must be absolute"));
+    }
+    let invalid_file = |error: &dyn std::fmt::Display| {
+        invalid(&format!(
+            "live host configuration {}: {error}",
+            path.display()
+        ))
+    };
+    let file = std::fs::File::open(path).map_err(|error| invalid_file(&error))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| invalid_file(&error))?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(invalid("live host configuration too large"));
+    }
+    serde_json::from_slice(&bytes).map_err(|error| invalid_file(&error))
+}
+
 impl ConfiguredLiveHostConfig {
     /// Read the complete operator configuration before starting any workspace.
     pub fn read(path: &Path) -> Result<Self, WireError> {
-        if !path.is_absolute() {
-            return Err(invalid("live host configuration path must be absolute"));
-        }
-        let file = std::fs::File::open(path).map_err(|error| {
-            invalid(&format!(
-                "live host configuration {}: {error}",
-                path.display()
-            ))
-        })?;
-        let mut bytes = Vec::new();
-        file.take(MAX_CONFIG_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| {
-                invalid(&format!(
-                    "live host configuration {}: {error}",
-                    path.display()
-                ))
-            })?;
-        if bytes.len() as u64 > MAX_CONFIG_BYTES {
-            return Err(invalid("live host configuration too large"));
-        }
-        serde_json::from_slice(&bytes).map_err(|error| {
-            invalid(&format!(
-                "live host configuration {}: {error}",
-                path.display()
-            ))
-        })
+        read_config(path)
     }
 
     fn canonicalize_and_validate(&mut self) -> Result<LiveApplicationIngressConfig, WireError> {
