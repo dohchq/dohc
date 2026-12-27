@@ -93,9 +93,8 @@ export function parseInlineAtoms(text: string): InlineAtom[] {
     }
 
     if (closed === -1) {
-      // no closing brace — `{` is literal text
-      i += 1;
-      continue;
+      // We scanned to the end. No later opener can find an unescaped `}` either.
+      break;
     }
     if (sawBrace) {
       // a brace in the body ⇒ structure, not an atom; skip the span
