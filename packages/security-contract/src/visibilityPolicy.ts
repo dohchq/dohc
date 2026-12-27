@@ -1,3 +1,5 @@
+import { foldPathSegment } from "@dohc/workspace-contracts/path-floor";
+
 export interface VisibilityPolicyRule {
   path: string;
   visibility?: "visible" | "hidden";
@@ -135,13 +137,36 @@ function evaluateVisibilityPolicy(
   return { visibility, export: exportPolicy };
 }
 
-/** Prepare matchers once when evaluating the same rules over a complete listing. */
-export function prepareVisibilityPolicy(rules: readonly VisibilityPolicyRule[]) {
+/** A path or a validated policy glob with every name folded. */
+export function foldPolicyPath(path: string): string {
+  // Folding joins an accent to the letter before it, never to a `*`.
+  return path
+    .split("/")
+    .map((segment) => segment.split("*").map(foldPathSegment).join("*"))
+    .join("/");
+}
+
+function prepareRules(rules: readonly VisibilityPolicyRule[]) {
   const matchers = new Map(rules.map((rule) => [rule.path, preparePolicyGlob(rule.path)]));
   return (path: string) =>
     evaluateVisibilityPolicy(path, rules, (pattern, candidate) =>
       matchers.get(pattern)!(candidate),
     );
+}
+
+/** Prepare both spellings once per listing. Only visibility takes the stricter verdict. */
+export function prepareVisibilityPolicy(
+  rules: readonly VisibilityPolicyRule[],
+  ignoresCase = false,
+) {
+  const exact = prepareRules(rules);
+  if (!ignoresCase || !rules.length) return exact;
+  const folded = prepareRules(rules.map((rule) => ({ ...rule, path: foldPolicyPath(rule.path) })));
+  return (path: string): VisibilityPolicyResult => {
+    const result = exact(path);
+    if (result.visibility === "hidden") return result;
+    return { ...result, visibility: folded(foldPolicyPath(path)).visibility };
+  };
 }
 
 export function sameVisibilityPolicy(

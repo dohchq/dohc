@@ -248,10 +248,15 @@ async function ignoresCase(rootPath: string): Promise<boolean> {
 /** Read the same visibility policy as search without applying files.toml admission. */
 export async function readWorkspaceVisibilityPolicy(
   rootPath: string,
-): Promise<PolicyReadResult<VisibilityPolicyRule>> {
+): Promise<PolicyReadResult<VisibilityPolicyRule> & { ignoresCase?: boolean }> {
   try {
     const dir = await resolveWorkspaceMetadataDir(rootPath, { create: false });
-    if (dir !== null) return readPolicyFile(dir, "visibility.toml", parseVisibilityPolicy);
+    if (dir !== null) {
+      const policy = await readPolicyFile(dir, "visibility.toml", parseVisibilityPolicy);
+      return policy.rules?.length
+        ? { ...policy, ignoresCase: await ignoresCase(rootPath) }
+        : policy;
+    }
     // The resolver answers null for a missing root too. Verify absence before widening names.
     await realpath(rootPath);
     try {

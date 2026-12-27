@@ -1,4 +1,5 @@
 import {
+  foldPolicyPath,
   policyGlobMatches,
   validatePolicyGlob,
   resolveVisibilityPolicy,
@@ -12,7 +13,6 @@ export {
 import { isRecord } from "@dohc/workspace-core/records";
 import { parse as parseToml } from "smol-toml";
 import { classifyEngineFilePath } from "./enginePathFloor";
-import { foldPathSegment } from "@dohc/workspace-contracts/path-floor";
 import { fileVersionError } from "@dohc/workspace-contracts/file-version";
 
 // Where a workspace keeps the rules for which files History tracks and who
@@ -200,15 +200,6 @@ export function parseVisibilityPolicy(tomlText: string): PolicyParseResult<Visib
     }
   }
   return errors.length > 0 ? { ok: false, errors } : { ok: true, rules };
-}
-
-/** A path or a validated policy glob with every name folded. */
-function foldPolicyPath(path: string): string {
-  // Folding joins an accent to the letter before it, never to a `*`.
-  return path
-    .split("/")
-    .map((segment) => segment.split("*").map(foldPathSegment).join("*"))
-    .join("/");
 }
 
 function resolveFoldedPolicy(input: EffectivePolicyInput): EffectivePolicyResult {

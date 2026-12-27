@@ -3,8 +3,7 @@ import type { RegistryEntry } from "./registryStore";
 import { readWorkspaceVisibilityPolicy } from "./workspaceEnginePolicyFile";
 import { shareViewIsPresent } from "./shareViewMarker";
 
-// Go to applies visibility.toml only. A broken files.toml blocks search, but
-// does not block Go to: capture and search admission never govern its names.
+// Listings apply visibility.toml independently of capture and search admission.
 export async function readWorkspaceListingVisibility(
   workspace: Pick<RegistryEntry, "rootPath" | "shareView">,
 ): Promise<WorkspaceListingVisibility> {
@@ -14,7 +13,11 @@ export async function readWorkspaceListingVisibility(
     const policy = await readWorkspaceVisibilityPolicy(workspace.rootPath);
     return policy.errors.length
       ? { status: "degraded", rules: [] }
-      : { status: "ready", rules: policy.rules ?? [] };
+      : {
+          status: "ready",
+          rules: policy.rules ?? [],
+          ...(policy.ignoresCase !== undefined && { ignoresCase: policy.ignoresCase }),
+        };
   } catch {
     return { status: "unavailable", rules: [] };
   }
