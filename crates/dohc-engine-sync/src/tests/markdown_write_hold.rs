@@ -5,41 +5,13 @@ use yrs::{Map, ReadTxn, Transact};
 const PATH: &str = "notes/held.md";
 const ORIGIN: &str = "held-peer";
 
-fn unsafe_witness_reader(scratch: &ScratchDir) -> dohc_engine_reader::Config {
-    witness_reader(scratch, "witness-unsafe")
-}
-
 pub(super) fn witness_reader(scratch: &ScratchDir, mode: &str) -> dohc_engine_reader::Config {
-    use dohc_engine_storage::hex_sha256;
-    let node = std::env::var_os("DOHC_READER_TEST_NODE").unwrap_or_else(|| "node".into());
-    let output = std::process::Command::new(node).args(["-p", "JSON.stringify({path:process.execPath,version:process.versions.node,platform:process.platform,arch:process.arch,unicode:process.versions.unicode,icu:process.versions.icu})"]).output().unwrap();
-    assert!(output.status.success());
-    let mut runtime: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let node = std::path::PathBuf::from(
-        runtime
-            .as_object_mut()
-            .unwrap()
-            .remove("path")
-            .unwrap()
-            .as_str()
-            .unwrap(),
-    );
-    runtime["sha256"] = hex_sha256(&std::fs::read(&node).unwrap()).into();
-    let mut manifest = json!({"version":1,"runtime":runtime,"buildSha256":"test","parentCwd":std::env::current_dir().unwrap()});
-    let script = include_str!("../../../dohc-engine-reader/src/fake.cjs")
-        .replace("MANIFEST", &manifest.to_string())
-        .replace("MODE", &serde_json::to_string(mode).unwrap());
-    let bundle = scratch.path().join("unsafe-witness-reader.cjs");
-    std::fs::write(&bundle, &script).unwrap();
-    manifest["bundleSha256"] = hex_sha256(script.as_bytes()).into();
-    manifest["sources"] = json!([]);
-    let manifest_path = scratch.path().join("reader-manifest.json");
-    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
-    dohc_engine_reader::Config {
-        node,
-        bundle,
-        manifest: manifest_path,
-    }
+    dohc_engine_reader::test_support::write_fake_reader(
+        scratch.path().join("unsafe-witness-reader.cjs"),
+        scratch.path().join("reader-manifest.json"),
+        mode,
+        None,
+    )
 }
 
 #[tokio::test]
@@ -141,11 +113,12 @@ async fn markdown_hold_winning_lineage_keeps_the_losing_source_and_recovers_loca
         incoming.richdoc_append_paragraph("Winning lineage text");
         let bytes = incoming.encode_full_state();
         f.claim = f.store.put_binary_blob(&bytes).unwrap();
-        let resolver = std::sync::Arc::new(
-            dohc_engine_collab::reader_resolver::ReaderResolver::new(std::sync::Arc::new(
-                dohc_engine_reader::Reader::new(checked.then(|| unsafe_witness_reader(&f.scratch))),
-            )),
-        );
+        let resolver =
+            std::sync::Arc::new(dohc_engine_collab::reader_resolver::ReaderResolver::new(
+                std::sync::Arc::new(dohc_engine_reader::Reader::new(
+                    checked.then(|| witness_reader(&f.scratch, "witness-unsafe")),
+                )),
+            ));
         f.cache.reader_resolver = Some(resolver.clone());
         f.cache.pass_check_failed = Some(false.into());
         let mut op = f.op(0, &bytes, true);

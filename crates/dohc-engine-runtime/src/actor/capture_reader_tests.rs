@@ -361,43 +361,6 @@ async fn outside_reader_fold_unavailable_and_cap_preserve_strict_hold() {
     );
 }
 
-fn scripted_reader(
-    scratch: &ScratchDir,
-    edit: impl FnOnce(String) -> String,
-) -> dohc_engine_reader::Config {
-    let node = std::env::var_os("DOHC_READER_TEST_NODE").unwrap_or_else(|| "node".into());
-    let output = std::process::Command::new(node).args(["-p", "JSON.stringify({path:process.execPath,version:process.versions.node,platform:process.platform,arch:process.arch,unicode:process.versions.unicode,icu:process.versions.icu})"]).output().unwrap();
-    assert!(output.status.success());
-    let mut runtime: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let node = PathBuf::from(
-        runtime
-            .as_object_mut()
-            .unwrap()
-            .remove("path")
-            .unwrap()
-            .as_str()
-            .unwrap(),
-    );
-    runtime["sha256"] = dohc_engine_storage::hex_sha256(&std::fs::read(&node).unwrap()).into();
-    let mut manifest = serde_json::json!({"version":1,"runtime":runtime,"buildSha256":"test","parentCwd":std::env::current_dir().unwrap()});
-    let script = edit(
-        include_str!("../../../dohc-engine-reader/src/fake.cjs")
-            .replace("MANIFEST", &manifest.to_string())
-            .replace("MODE", "\"normal\""),
-    );
-    let bundle = scratch.path().join("failing-reader.cjs");
-    std::fs::write(&bundle, &script).unwrap();
-    manifest["bundleSha256"] = dohc_engine_storage::hex_sha256(script.as_bytes()).into();
-    manifest["sources"] = serde_json::json!([]);
-    let path = scratch.path().join("failing-manifest.json");
-    std::fs::write(&path, manifest.to_string()).unwrap();
-    dohc_engine_reader::Config {
-        node,
-        bundle,
-        manifest: path,
-    }
-}
-
 #[tokio::test]
 #[ignore = "the Rust gate's reader phase runs it with DOHC_ENGINE_READER_CONFIG"]
 async fn outside_reader_fold_native_admissions_match_the_editor_tree() {
@@ -640,12 +603,12 @@ async fn outside_reader_fold_requires_engine_serialization_to_match_the_file() {
         let delta = fold(&store, &key, canonical).await.delta;
         let source = format!("{}{ending}", canonical.trim_end());
         std::fs::write(scratch.path().join("note.md"), &source).unwrap();
-        let config = scripted_reader(&scratch, |script| {
-            script
-            .replace("r.method === 'construct'", "r.method !== 'prove'")
-            .replace("const delta = fault === 'declaration' ? Buffer.alloc(20 * 1024 * 1024 + 1) : Buffer.from([0, 0]);",
-                &format!("const delta = Buffer.from({});", serde_json::to_string(&delta).unwrap()))
-        });
+        let config = dohc_engine_reader::test_support::write_fake_reader(
+            scratch.path().join("failing-reader.cjs"),
+            scratch.path().join("failing-manifest.json"),
+            "normal",
+            Some(&delta),
+        );
         let resolver = reader_resolver::ReaderResolver::new(Arc::new(Reader::new(Some(config))));
         let prepared = store
             .read_with(|conn| reader_resolver::prepare_fold(conn, &key, "note.md", &source))

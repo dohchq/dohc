@@ -3,6 +3,8 @@
 mod platform;
 mod process;
 mod session;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod wire;
 use serde::{Deserialize, Serialize};
 use std::{
