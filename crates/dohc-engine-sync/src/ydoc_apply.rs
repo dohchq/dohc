@@ -8159,12 +8159,6 @@ fn map_projection_error(
     }
 }
 
-/// Oracle parity for applied `ydoc.update` ops (`projectYDocUpdate` →
-/// `writeTextFileInDb` → CRDT rows): every NON-DEFERRED apply materializes
-/// its projection — moment, snapshot, and durable materialization job — in
-/// the same admission transaction, so `versionedText.read`, search, and the
-/// disk pipeline advance with the relay cursor instead of trailing it until
-/// someone manually opens and settles the doc.
 fn require_resolved_local_settlement(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,

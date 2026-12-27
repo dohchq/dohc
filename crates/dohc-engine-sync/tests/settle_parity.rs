@@ -46,22 +46,19 @@ fn every_retained_vector_matches_current_owner_settlement_without_a_snapshot() {
     for file in ["yjs.json", "yrs.json"] {
         let vectors: Vec<Vector> =
             serde_json::from_slice(&std::fs::read(fixture(file)).unwrap()).unwrap();
+        let source_cases = ["source-forged-active", "source-forged-stale"];
+        if file == "yjs.json" {
+            for name in source_cases {
+                assert!(vectors.iter().any(|v| v.name == name), "missing {name}");
+            }
+        }
         for vector in &vectors {
             let current = assert_owner_parity(&decode(vector), &format!("{file}: {}", vector.name));
             assert_eq!(current, vector.markdown, "{} {}", file, vector.name);
+            if file == "yjs.json" && source_cases.contains(&vector.name.as_str()) {
+                assert!(!current.contains("Foreign"), "{}", vector.name);
+            }
         }
-    }
-}
-#[test]
-fn forged_source_is_never_projected() {
-    let vectors: Vec<Vector> =
-        serde_json::from_slice(&std::fs::read(fixture("yjs.json")).unwrap()).unwrap();
-    for vector in vectors
-        .iter()
-        .filter(|v| v.name == "source-forged-active" || v.name == "source-forged-stale")
-    {
-        let content = assert_owner_parity(&decode(vector), &vector.name);
-        assert!(!content.contains("Foreign"));
     }
 }
 #[test]
