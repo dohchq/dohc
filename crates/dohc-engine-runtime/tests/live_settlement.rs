@@ -99,16 +99,7 @@ impl Fixture {
         let doc = Ydoc::wire();
         doc.apply(&bytes).unwrap();
         let markdown = if doc.has_reader_source() {
-            let config =
-                serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap();
-            actor
-                .configure_reader_resolver(Arc::new(
-                    dohc_engine_collab::reader_resolver::ReaderResolver::new(Arc::new(
-                        dohc_engine_reader::Reader::new(Some(config)),
-                    )),
-                ))
-                .await
-                .unwrap();
+            support::configure_real_reader(&actor, support::real_reader_config()).await;
             doc.markdown_source(&doc.markdown_source_reference().unwrap())
                 .unwrap()
         } else {
