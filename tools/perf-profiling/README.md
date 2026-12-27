@@ -24,6 +24,10 @@ and view budget. Check the test result before interpreting the measurements.
 - `initial` counts resolved placements, mounted webviews (cross-checked against live Electron guests)
   and explicit **App paused** cards. `interactive` counts guests that advanced their own counter after
   a trusted pointer click. These sequential probes test the resident set without rotating it.
+- A first click without an acknowledged change in two seconds leaves `after` and its timing null.
+  The harness warns, recomputes the hit point and records a separate `delayed` click. Two misses
+  fail the case. Delayed actions never contribute to first-click counts or latency statistics.
+  Check for misses even on passing runs. Timing distributions include successes only.
 - `inputFramesMs` spans the guest click event timestamp to its second animation frame after changing
   the count, before and after switching. `zoomFrames` covers renderer frame intervals during two
   zoom-out and two zoom-in commands. Frame callbacks approximate presentation.
