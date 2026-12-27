@@ -128,11 +128,13 @@ export const settings = (view: CanvasView | undefined) => JSON.stringify(tableVi
  * Each browser is its own Widget, even at the same address.
  */
 export function restoreCard(layout: Layout, card: Card): Layout {
+  const work = isWorkCard(card);
   const back = layout.cards.some(
     (c) =>
       c.id === card.id ||
-      (isWorkCard(c) &&
-        isWorkCard(card) &&
+      (work &&
+        c.reference === card.reference &&
+        isWorkCard(c) &&
         sameWidget(c, card) &&
         settings(c.view) === settings(card.view)),
   );

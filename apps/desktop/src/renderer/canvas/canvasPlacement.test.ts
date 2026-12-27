@@ -118,6 +118,26 @@ it("brings back a removed table that another table of the same list doesn't repl
   expect(restoreCard(restored, a)).toBe(restored);
 });
 
+it("skips reused ids and equivalent widgets but restores distinct views", () => {
+  const table = {
+    id: crypto.randomUUID(),
+    reference: stock,
+    bounds: { x: 0, y: 0, width: 400, height: 300 },
+    z: 1,
+  };
+  const room = { ...table, id: crypto.randomUUID(), reference: "room" };
+  const layout = Layout.parse({ ...newCanvas("Shop"), cards: [table, room] });
+  const id = crypto.randomUUID();
+  expect(restoreCard(layout, { ...table, reference: "x".repeat(43) })).toBe(layout);
+  expect(restoreCard(layout, { ...room, id })).toBe(layout);
+  expect(restoreCard(layout, { ...table, id, view: { kind: "table" } })).toBe(layout);
+  const board = { ...table, id, view: { kind: "board" as const, field } };
+  const placed = restoreCard(layout, board);
+  expect(placed.cards).toEqual([table, room, board]);
+  const other = { ...table, id: crypto.randomUUID(), view: { ...board.view, field: sizeField } };
+  expect(restoreCard(placed, other).cards).toEqual([...placed.cards, other]);
+});
+
 it("converts a saved view to the table's view and back", () => {
   const saved = {
     kind: "table" as const,
