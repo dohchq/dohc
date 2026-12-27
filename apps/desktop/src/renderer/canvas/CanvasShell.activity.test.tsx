@@ -1082,6 +1082,122 @@ it("saves several widgets moved or removed together into the open version", asyn
   expect(home.writes.every(({ expectedVersionId }) => expectedVersionId === "v1")).toBe(true);
 });
 
+function allowCreation(home: Awaited<ReturnType<typeof openHome>>) {
+  const folder = vi.fn().mockResolvedValue({});
+  home.named.createWorkspaceFolder = folder;
+  home.named.createWorkspaceFile = async ({
+    relativePath,
+    initialText,
+  }: {
+    relativePath: string;
+    initialText: string;
+  }) => home.texts.set(relativePath, initialText);
+  home.named.createChatChannel = async () => ({ channel: { id: "new-room" } });
+  return folder;
+}
+
+it("starts a private canvas with only the selected originals and saved address, without launching", async () => {
+  const note = { ...card, sticky: true as const, z: 12 };
+  const app = {
+    ...card,
+    id: crypto.randomUUID(),
+    reference: "b".repeat(43),
+    bounds: { ...card.bounds, x: -480 },
+  };
+  const page = {
+    ...card,
+    id: crypto.randomUUID(),
+    reference: "browser",
+    browser: {
+      url: "https://hotel.example/book?day=2&token=secret#private",
+      title: "Private title",
+      profile: "incognito",
+    },
+    bounds: { ...card.bounds, y: 400 },
+  };
+  const room = {
+    ...card,
+    id: crypto.randomUUID(),
+    reference: "room",
+    bounds: { ...card.bounds, x: 480 },
+  };
+  const other = { ...card, id: crypto.randomUUID(), reference: "c".repeat(43) };
+  const home = await openHome([note, app, page, room, other]);
+  const folder = allowCreation(home);
+  const browser = vi.fn();
+  home.named.browserView = browser;
+  home.known.set(note.reference, "Decision.md").set(other.reference, "Draft.md");
+  home.apps.set(app.reference, "garden");
+  await home.after(() => home.sync({ files: false }));
+  await waitFor(() => expect(home.appOpens).toEqual(["main"]));
+  const source = document.querySelector<HTMLElement>("[data-current-canvas]")!;
+  const original = canvasFolder(source.dataset.currentCanvas!) + "/canvas.dohc.json";
+  const before = home.texts.get(original);
+  for (const { id } of [note, app, page, room])
+    fireEvent.keyDown(source.querySelector(`[data-cv-id="${id}"] .cv-grip`)!, {
+      key: "Enter",
+      shiftKey: true,
+    });
+  fireEvent.click(screen.getByRole("button", { name: "New private canvas" }));
+  await home.settle();
+  expect(folder).toHaveBeenCalledOnce();
+  expect(shownCanvas()).toBe("Canvas");
+  expect(home.texts.get(original)).toBe(before);
+  expect(home.writes).toHaveLength(1);
+  const made = JSON.parse(home.writes[0]!.text) as Layout;
+  expect(made.roomId).toBe("new-room");
+  expect(
+    made.cards.map(({ id, ...rest }) => {
+      expect([note, app, page, room].map((c) => c.id)).not.toContain(id);
+      return rest;
+    }),
+  ).toEqual(
+    [
+      note,
+      app,
+      { ...page, browser: { url: "https://hotel.example/book?day=2", profile: "incognito" } },
+      room,
+    ].map(({ id: _id, ...rest }) => rest),
+  );
+  expect(home.appOpens).toEqual(["main"]);
+  expect(browser).not.toHaveBeenCalled();
+  expect(screen.getByText("App paused")).toBeTruthy();
+  expect(screen.getByRole("article", { name: "Decision" })).toBeTruthy();
+});
+
+it("resumes the selected work after interruption and leaves the user's next canvas in front", async () => {
+  const home = await openHome([card]);
+  const folder = allowCreation(home);
+  folder.mockRejectedValueOnce(new Error("interrupted"));
+  home.known.set(reference, "Decision.md");
+  await home.after(() => home.sync({ files: false }));
+  const stage = screen.getByRole("region", { name: "Canvas" });
+  fireEvent.keyDown(stage, { key: "a", ctrlKey: true });
+  fireEvent.keyDown(stage, { key: "Enter", ctrlKey: true });
+  await home.settle();
+  expect(stage.querySelector("[data-cv-selected]")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "New private canvas" })).toBeNull();
+  const pending = JSON.parse(localStorage.getItem("dohc:canvas:home:pending")!) as Layout;
+  expect(pending.cards).toMatchObject([{ reference }]);
+  const held = Promise.withResolvers<void>();
+  home.held.write = held.promise;
+  fireEvent.click(screen.getAllByRole("button", { name: "Resume creating Canvas" })[0]!);
+  await home.settle();
+  const next = document.querySelector<HTMLElement>("[data-cv-tab]:not([aria-current])")!;
+  fireEvent.pointerDown(next, { button: 0 });
+  fireEvent.click(next);
+  const title = shownCanvas();
+  expect(title).toBe(next.textContent);
+  held.resolve();
+  await home.settle();
+  expect(JSON.parse(home.writes.at(-1)!.text)).toMatchObject({
+    id: pending.id,
+    cards: pending.cards,
+  });
+  expect(shownCanvas()).toBe(title);
+  expect(localStorage.getItem("dohc:canvas:home:pending")).toBeNull();
+});
+
 it.each(["before creating the folder", "after saving the Room"])(
   "resumes a duplicate with its background and style after a restart when interrupted %s",
   async (when) => {
@@ -1099,19 +1215,10 @@ it.each(["before creating the folder", "after saving the Room"])(
     await menu("Canvas style");
     fireEvent.click(await screen.findByRole("button", { name: "Dusk", hidden: true }));
     const saved = when === "after saving the Room";
-    const createFolder = vi.fn().mockResolvedValue({});
+    const createFolder = allowCreation(home);
     if (!saved) createFolder.mockRejectedValueOnce(new Error("interrupted"));
-    home.named.createWorkspaceFolder = createFolder;
     const copy = vi.fn().mockResolvedValue({});
     home.named.writeWorkspaceAsset = copy;
-    home.named.createWorkspaceFile = async ({
-      relativePath,
-      initialText,
-    }: {
-      relativePath: string;
-      initialText: string;
-    }) => home.texts.set(relativePath, initialText);
-    home.named.createChatChannel = async () => ({ channel: { id: "new-room" } });
     home.held.loseRoomReply = saved;
     await menu("Duplicate layout");
     const resume = { name: "Resume creating Fair copy" };
