@@ -187,8 +187,7 @@ function listen() {
     listeners.add(listener);
     return () => listeners.delete(listener);
   });
-  return (workspaceId = "ws-trip") =>
-    act(() => listeners.forEach((listener) => listener({ workspaceId })));
+  return (workspaceId = "ws-trip") => listeners.forEach((listener) => listener({ workspaceId }));
 }
 const actions = (action: OwnerAppPublicationRequest["action"]) =>
   api.publishOwnerApp.mock.calls.map(([input]) => input).filter((input) => input.action === action);
@@ -1033,7 +1032,7 @@ describe("owner app publication", () => {
         await openLocal();
         await waitFor(() => expect(access().textContent).toContain("Adds records"));
         rows = [approvedFor(narrow[0]!)];
-        appsChanged();
+        act(() => appsChanged());
         expect(access().textContent).toContain("Reads records");
         await waitFor(() => expect(access().textContent).not.toContain("Adds records"));
       });
@@ -1063,7 +1062,7 @@ describe("owner app publication", () => {
           await ready();
           expect(await stateText()).toContain("It asks for nothing new.");
           now = after;
-          moved();
+          act(() => moved());
           expect(approveButton().disabled).toBe(true);
           await act(async () => hold.resolve());
           expect((await screen.findByTestId("app-access-pending")).textContent).toContain(
@@ -1093,7 +1092,7 @@ describe("owner app publication", () => {
           await openLocal();
           await waitFor(() => expect(actions("prepareLocal")).toHaveLength(1));
           now = after;
-          moved();
+          act(() => moved());
           await waitFor(() => expect(actions("checkLocal")).toHaveLength(2));
           await act(async () => slow.resolve());
           expect((await screen.findByTestId("app-access-pending")).textContent).toContain(
@@ -1180,7 +1179,7 @@ describe("owner app publication", () => {
           await openLocal();
           const approve = (await screen.findByTestId("staged-app-approve")) as HTMLButtonElement;
           await waitFor(() => expect(approve.disabled).toBe(false));
-          moved();
+          act(() => moved());
           expect(approve.disabled).toBe(true);
           await act(async () => hold.resolve());
           await waitFor(() => expect(approve.disabled).toBe(false));
@@ -1254,7 +1253,7 @@ describe("owner app publication", () => {
           expect(within(access()).queryByTestId("app-access-change")).toBeNull();
           expect(screen.queryByTestId("app-access-uncompared")).toBeNull();
           now = after;
-          moved();
+          act(() => moved());
           expect(approveButton().disabled).toBe(true);
           await waitFor(() =>
             expect(screen.queryByRole("heading", { name: "Restore earlier version" })).toBeNull(),
@@ -1441,9 +1440,9 @@ describe("owner app publication", () => {
       await waitFor(() => expect(status()).toBe("changed"));
 
       revision = checkedSource.sourceRevision;
-      await appsChanged("ws-other");
+      await act(async () => appsChanged("ws-other"));
       expect(actions("checkLocal")).toHaveLength(2);
-      await appsChanged("ws-trip");
+      await act(async () => appsChanged("ws-trip"));
       await waitFor(() => expect(status()).toBe("approved"));
 
       sourceFails = true;
@@ -2018,7 +2017,7 @@ describe("appLinkUrl and Copy app link", () => {
         },
       ],
     });
-    await appsChanged();
+    await act(async () => appsChanged());
     await waitFor(() => expect(select.value).toBe(""));
   });
 
@@ -2088,7 +2087,7 @@ describe("appLinkUrl and Copy app link", () => {
         },
       ],
     });
-    await appsChanged();
+    await act(async () => appsChanged());
     expect(await screen.findByText(/access changed to edit/i)).toBeTruthy();
     expect((screen.getByTestId("app-publication-approve") as HTMLButtonElement).disabled).toBe(
       true,
