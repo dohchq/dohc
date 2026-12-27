@@ -1447,7 +1447,7 @@ pub fn maybe_compact(
     if below_threshold(pending, threshold) {
         return Ok(TxnOutcome::Committed(CompactOutcome::Skipped { pending }));
     }
-    if persisted.doc.has_missing_updates() {
+    if persisted.doc.has_pending_dependencies() {
         return Ok(TxnOutcome::Committed(CompactOutcome::Skipped { pending }));
     }
     // Keep the seed witness across closes so an unedited reopen can prove
@@ -1498,7 +1498,7 @@ pub(crate) fn snapshot_reads_back(doc: &Ydoc, snapshot: &[u8]) -> bool {
         let reread = Ydoc::wire();
         reread.apply(snapshot)?;
         Ok::<_, CollabError>(
-            !reread.has_missing_updates()
+            !reread.has_pending_dependencies()
                 && reread.state_vector() == doc.state_vector()
                 && reread.delete_set() == doc.delete_set()
                 && crate::replay_parity::IntegratedFrontier::from_full_state_bytes(snapshot)?
@@ -2559,13 +2559,7 @@ fn load_exact_active_lineage(
             observed: marker.lineage_claim_id,
         });
     }
-    let deferred: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-            rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-            |row| row.get(0),
-        )
+    let deferred = has_deferred_updates(tx, &key.workspace_id, &key.version_id, &key.object_id)
         .map_err(map_sql)?;
     if deferred {
         return Err(CollabError::LineageIncomplete {
@@ -2752,8 +2746,8 @@ impl<'tx, 'conn> TransactionDocCache<'tx, 'conn> {
 
     fn read_missing_updates(&self, key: &DocKey) -> Result<bool, CollabError> {
         Ok(match self.docs.doc_for_consumer(self.tx, key)? {
-            Some(doc) => doc.has_missing_updates(),
-            None => load_doc_in(self.tx, key)?.has_missing_updates(),
+            Some(doc) => doc.has_pending_dependencies(),
+            None => load_doc_in(self.tx, key)?.has_pending_dependencies(),
         })
     }
 }
@@ -3245,7 +3239,7 @@ pub fn add_missing_schema_version_in_tx(
         return Ok(true);
     }
     let doc = load_doc_in(tx, key)?;
-    if doc.has_missing_updates() {
+    if doc.has_pending_dependencies() {
         return Ok(true);
     }
     let Some(update) = doc.missing_schema_version_update(key)? else {
@@ -3288,7 +3282,7 @@ pub fn encode_origination_base_in_tx(
         return Ok(None);
     }
     let doc = load_doc_in(tx, key)?;
-    if doc.has_missing_updates() {
+    if doc.has_pending_dependencies() {
         return Ok(None);
     }
     // A rolled-back first append must propose the same E lineage on retry.
@@ -3302,7 +3296,7 @@ pub fn encode_origination_base_in_tx(
             let bytes = binary_blob_for_gate(tx, &seed)?;
             let original = Ydoc::wire();
             original.apply(&bytes)?;
-            if !original.has_missing_updates()
+            if !original.has_pending_dependencies()
                 && crate::replay_parity::structurally_equal_v2(&doc, &original)?
             {
                 return Ok(Some(OriginationBase { base: bytes }));
@@ -4146,6 +4140,19 @@ fn updates_after(
         out.push(row.map_err(map_sql)?);
     }
     Ok(out)
+}
+
+pub(crate) fn has_deferred_updates(
+    conn: &Connection,
+    workspace: &str,
+    version: &str,
+    object: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
+        [workspace, version, object],
+        |row| row.get(0),
+    )
 }
 
 pub(crate) fn map_sql(e: rusqlite::Error) -> CollabError {

@@ -1122,10 +1122,6 @@ impl Ydoc {
         self.doc.transact().encode_diff_v1(&StateVector::default())
     }
 
-    pub(crate) fn has_missing_updates(&self) -> bool {
-        self.doc.transact().has_missing_updates()
-    }
-
     pub(crate) fn validate_public_baseline(&self, bytes: &[u8]) -> Result<(), CollabError> {
         self.validate_lineage_baseline(bytes, false, None)
     }
@@ -1259,7 +1255,7 @@ impl Ydoc {
     /// cross-origin missing dependency durably parked in the log). A
     /// projection taken in this state omits pending remote content.
     pub fn has_pending_dependencies(&self) -> bool {
-        self.has_missing_updates()
+        self.doc.transact().has_missing_updates()
     }
 
     pub(crate) fn pending_update_v1(&self) -> Option<Vec<u8>> {

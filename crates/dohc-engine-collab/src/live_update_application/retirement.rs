@@ -2331,9 +2331,9 @@ fn drop_kept_edits(
         proof.apply(&get_binary_blob(tx, digest)?.ok_or(ApplicationError::Corrupt)?)?;
     }
     let local = durable::load_doc_in(tx, doc)?;
-    if state.has_missing_updates()
-        || proof.has_missing_updates()
-        || local.has_missing_updates()
+    if state.has_pending_dependencies()
+        || proof.has_pending_dependencies()
+        || local.has_pending_dependencies()
         || !crate::replay_parity::structurally_equal_v2(&proof, &local)?
     {
         return Ok(());

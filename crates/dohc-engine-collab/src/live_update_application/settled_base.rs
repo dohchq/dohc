@@ -292,7 +292,7 @@ pub fn released_capture(
             None,
         ) {
             Ok((base, _)) => {
-                if base.has_missing_updates() || head.has_missing_updates() {
+                if base.has_pending_dependencies() || head.has_pending_dependencies() {
                     return Err(ApplicationError::Conflict);
                 }
                 if !crate::replay_parity::structurally_equal_v2(&base, head)? {

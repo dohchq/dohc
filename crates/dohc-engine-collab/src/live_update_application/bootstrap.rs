@@ -172,7 +172,7 @@ where
             ).map_err(read_sql).map_err(E::from)?;
             if other_occupant { return Err(E::from(ApplicationError::Conflict)); }
         }
-        if doc.has_missing_updates() {
+        if doc.has_pending_dependencies() {
             return Ok(BootstrapResult::Pending(ApplicationPending::DependenciesUnresolved));
         }
         let reader_source = if doc.has_reader_source() {

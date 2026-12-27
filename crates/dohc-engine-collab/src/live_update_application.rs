@@ -2167,7 +2167,7 @@ pub fn apply_committed_with_settlement_limit(
             compaction_due = append.seq.max(marker.head_update_seq) - marker.head_snapshot_seq
                 >= i64::from(DEFAULT_COMPACTION_THRESHOLD);
             // Content dedupe bypasses the append's parity gate. Always reconstruct.
-            if durable::load_doc_in(tx, &key)?.has_missing_updates() {
+            if durable::load_doc_in(tx, &key)?.has_pending_dependencies() {
                 return Err(TransactionError::DependenciesUnresolved);
             }
             integer(append.seq, 1, SAFE)?;
