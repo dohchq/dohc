@@ -365,16 +365,10 @@ fn replay_pending_chat_operation(
                 .map_err(|_| DomainError::StateCorrupt {
                     reason: "pending chat follow payload is corrupt",
                 })?;
-            let target_kind = match payload.target_kind.as_str() {
-                "person" => FollowTargetKind::Person,
-                "agent" => FollowTargetKind::Agent,
-                "channel" => FollowTargetKind::Channel,
-                "thread" => FollowTargetKind::Thread,
-                _ => {
-                    return Ok(PendingReplayOutcome::Refused(
-                        "chat follow payload is invalid",
-                    ));
-                }
+            let Some(target_kind) = FollowTargetKind::parse(&payload.target_kind) else {
+                return Ok(PendingReplayOutcome::Refused(
+                    "chat follow payload is invalid",
+                ));
             };
             match resolve_follow_target(tx, workspace_id, target_kind, &payload.target_id)? {
                 FollowTargetResolution::Missing => {
