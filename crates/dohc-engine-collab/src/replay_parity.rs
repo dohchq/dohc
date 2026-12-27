@@ -2665,14 +2665,14 @@ mod tests {
                 );
             }
         }
-        assert_eq!(frontier.unsafe_boundaries, fresh.unsafe_boundaries);
-        assert_eq!(frontier.deletion_boundaries(), fresh.deletion_boundaries);
         assert_eq!(
             frontier.identities.approx_bytes(),
             frontier.identities.recompute_approx_bytes()
         );
         assert_eq!(frontier.approx_bytes(), frontier.recompute_approx_bytes());
-        assert!(frontier.matches_doc(doc).expect("FR1 fresh-scan oracle"));
+        frontier
+            .assert_matches_doc(doc)
+            .expect("FR1 fresh-scan oracle");
     }
 
     #[test]
