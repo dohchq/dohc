@@ -58,11 +58,15 @@ export function HtmlPreviewView(
     focusAfterShortcut.current = false;
     const root = view.current;
     if (!root || covered(root)) return;
-    // Switching removes the focused frame or hides the editor. Keep the
-    // next shortcut in this file even if the editor is still loading.
-    const editor = mode === "source" && root.querySelector<HTMLElement>(".cm-content");
-    const control = root.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]');
-    (editor || control)?.focus({ preventScroll: true });
+    // In a widget the mode controls live in a menu, and a read-only or
+    // loading editor may not take focus. Keep the shortcut in this file.
+    if (mode === "source") {
+      const editor = root.querySelector<HTMLElement>('.cm-content[contenteditable="true"]');
+      editor?.focus({ preventScroll: true });
+      if (editor && focusedElementIn(root) === editor) return;
+    }
+    const selected = root.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]');
+    (selected ?? root).focus({ preventScroll: true });
   }, [mode]);
   // The preview runs in another process. Its shortcut arrives as a menu
   // command for the whole window, so only the focused frame should respond.
@@ -89,7 +93,10 @@ export function HtmlPreviewView(
   return (
     <div
       ref={view}
-      className="contents"
+      tabIndex={-1}
+      role="group"
+      aria-label={fileDisplayName(text.path)}
+      className="flex min-h-0 flex-1 flex-col"
       onKeyDownCapture={(event) => {
         if (
           event.repeat ||
