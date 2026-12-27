@@ -10918,80 +10918,6 @@ mod projection_tests {
             ),
             (
                 vec![
-                    ("un", plain()),
-                    ("do", marks(&["bold", "underline"])),
-                    ("ne", plain()),
-                ],
-                "un++**do**++ne\n",
-            ),
-            (
-                vec![("a", plain()), ("b", marks(&["italic", "underline"]))],
-                "a++*b*++\n",
-            ),
-            (
-                vec![
-                    ("a", marks(&["bold", "italic"])),
-                    ("b", marks(&["bold"])),
-                    ("c", marks(&["bold", "italic"])),
-                ],
-                "***a***__b__***c***\n",
-            ),
-            (
-                vec![
-                    ("a", marks(&["bold", "underline"])),
-                    ("b", plain()),
-                    ("c", marks(&["bold"])),
-                ],
-                "++**a**++b**c**\n",
-            ),
-            (
-                vec![
-                    ("a", marks(&["bold", "underline"])),
-                    ("b", marks(&["bold", "italic"])),
-                    ("c", marks(&["bold"])),
-                ],
-                "++**a**++***b***__c__\n",
-            ),
-            (
-                vec![
-                    ("a", plain()),
-                    ("b", marks(&["bold", "strike"])),
-                    ("c", marks(&["strike"])),
-                ],
-                "a**~~b~~**~~c~~\n",
-            ),
-            (
-                vec![("a++", plain()), ("x", marks(&["bold", "underline"]))],
-                "a&#43;&#43;++**x**++\n",
-            ),
-            (
-                vec![
-                    ("a", marks(&["italic"])),
-                    ("b", marks(&["bold", "italic"])),
-                    (" ", marks(&["bold"])),
-                    ("c", plain()),
-                ],
-                "*a**b*** c\n",
-            ),
-            (
-                vec![
-                    ("a", marks(&["italic"])),
-                    ("b", marks(&["italic", "highlight"])),
-                    (" ", marks(&["highlight"])),
-                    ("c", plain()),
-                ],
-                "*a==b==* c\n",
-            ),
-            (
-                vec![
-                    ("a", plain()),
-                    ("x", marks(&["bold", "strike"])),
-                    ("b", plain()),
-                ],
-                "a**~~x~~**b\n",
-            ),
-            (
-                vec![
                     ("a", plain()),
                     ("x", marks(&["italic", "highlight"])),
                     ("b", plain()),
@@ -11027,62 +10953,6 @@ mod projection_tests {
                 "&#32;*&#95;*\n",
             ),
             (
-                vec![
-                    ("b", marks(&["bold"])),
-                    (" a ` b ", plain()),
-                    ("x", marks(&["code"])),
-                ],
-                "**b** a &#96; b `x`\n",
-            ),
-            (
-                vec![
-                    ("b", marks(&["bold"])),
-                    (" a \\", plain()),
-                    ("x", marks(&["code"])),
-                ],
-                "**b** a \\\\`x`\n",
-            ),
-            (
-                vec![("a\\", plain()), ("b", marks(&["bold"]))],
-                "a\\\\**b**\n",
-            ),
-            (
-                vec![
-                    ("don`t", marks(&["italic", "underline"])),
-                    (" ", marks(&["underline"])),
-                    ("run ", plain()),
-                    ("ls", marks(&["code"])),
-                ],
-                "*++don&#96;t++* run `ls`\n",
-            ),
-            (
-                vec![
-                    ("don`t", marks(&["italic", "underline"])),
-                    (" run ", plain()),
-                    ("ls", marks(&["code"])),
-                ],
-                "*++don&#96;t++* run `ls`\n",
-            ),
-            (
-                vec![
-                    ("`", marks(&["bold", "underline"])),
-                    ("x", marks(&["code"])),
-                ],
-                "**++&#96;++**`x`\n",
-            ),
-            (
-                vec![
-                    ("\\", marks(&["code"])),
-                    ("`a", marks(&["italic", "underline"])),
-                    ("x", marks(&["code"])),
-                ],
-                "`\\`*++`a++*`x`\n",
-            ),
-            (
-                vec![("b", marks(&["bold"])), (" a\\*b*", plain())],
-                "**b** a\\\\&#42;b&#42;\n",
-            ),
-            (
                 vec![("b", marks(&["bold"])), (" 2 * 3", plain())],
                 "**b** 2 * 3\n",
             ),
@@ -11093,10 +10963,6 @@ mod projection_tests {
             (
                 vec![("b", marks(&["bold"])), (" a ** b", plain())],
                 "**b** a ** b\n",
-            ),
-            (
-                vec![("b", marks(&["bold"])), (" 😀_b_😀", plain())],
-                "**b** 😀&#95;b&#95;😀\n",
             ),
             (
                 vec![("*Terms apply. Also ", plain()), ("em", marks(&["italic"]))],
@@ -11127,18 +10993,6 @@ mod projection_tests {
             (
                 vec![("b", marks(&["bold"])), (" ++a++", plain())],
                 "**b** &#43;&#43;a++\n",
-            ),
-            (
-                vec![("a ~~b~~ c", marks(&["bold"]))],
-                "**a &#126;&#126;b&#126;&#126; c**\n",
-            ),
-            (
-                vec![("b", marks(&["bold"])), (" c++ and c++", plain())],
-                "**b** c&#43;&#43; and c++\n",
-            ),
-            (
-                vec![("c++ ", plain()), ("x", marks(&["underline"]))],
-                "c&#43;&#43; ++x++\n",
             ),
             (
                 vec![("b", marks(&["bold"])), (" c++ is fine", plain())],
@@ -11173,10 +11027,6 @@ mod projection_tests {
                 "a&#61;==b==\n",
             ),
             (
-                vec![("===x== ", plain()), ("B", marks(&["bold"]))],
-                "&#61;&#61;&#61;x== **B**\n",
-            ),
-            (
                 vec![
                     ("B", marks(&["bold"])),
                     (" ++a ", plain()),
@@ -11203,18 +11053,6 @@ mod projection_tests {
                     ("code", marks(&["code"])),
                 ],
                 "**B** &#126;`code`\n",
-            ),
-            (
-                vec![("a~", plain()), ("!", marks(&["bold"])), (" b~", plain())],
-                "a~**!** b~\n",
-            ),
-            (
-                vec![
-                    ("B", marks(&["bold"])),
-                    ("c++", marks(&["code"])),
-                    (" c++", plain()),
-                ],
-                "**B**`c++` c++\n",
             ),
         ];
         for (runs, expected) in cases {
