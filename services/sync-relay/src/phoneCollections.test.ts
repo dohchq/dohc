@@ -18,7 +18,7 @@ import {
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import type { RelayDatasetHost } from "./datasetHost";
 import { owner, pushFile } from "./datasetTestFixture";
-import { datasetHostFixture } from "./testing/datasetHost";
+import { datasetHostFixture } from "./testing/datasetHostFixture";
 import { errorResponse } from "./errors";
 import { createPhoneCollections, PHONE_COLLECTION_PAGE } from "./phoneCollections";
 import type { SyncRelayStorage } from "./storage";

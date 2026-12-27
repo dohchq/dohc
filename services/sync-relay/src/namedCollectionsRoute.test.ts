@@ -18,7 +18,7 @@ import { generateDatasetOperations } from "@dohc/security-contract/dataset-opera
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { owner, pushFile } from "./datasetTestFixture";
-import { datasetHostFixture } from "./testing/datasetHost";
+import { datasetHostFixture } from "./testing/datasetHostFixture";
 import { errorResponse } from "./errors";
 import {
   createNamedCollectionAttachmentsRoute,

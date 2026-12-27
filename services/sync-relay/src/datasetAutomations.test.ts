@@ -12,7 +12,7 @@ import {
 import { createAutomationFormulaEvaluator } from "@dohc/automation-executor/automation-evaluator-host";
 import { createAutomationRunStore } from "@dohc/automation-executor/automation-run-store";
 import { chatDirectoryOf } from "@dohc/automation-executor/automation-chat";
-import { datasetHostFixture } from "./testing/datasetHost";
+import { datasetHostFixture } from "./testing/datasetHostFixture";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import { createSyncRelayHandler } from "./server";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
