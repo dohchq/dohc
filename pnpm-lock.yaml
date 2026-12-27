@@ -59,7 +59,7 @@ patchedDependencies:
   '@legendapp/list@3.3.11': ab6f0e9cddd0e8a6ac3c43e22ef95252c9942947f55a50e1d74caa7c9d69035b
   app-builder-lib@26.15.3: ac3ffaf45059661cccdc5e02d543a15f405c0f982308eb378cbe90925fd7067d
   electron-updater@6.8.9: 2ffc3c459ff957eceaa2fab7cd2d965a5841c6725f003550e9a7a35c639d201b
-  prosemirror-view@1.42.2: a23fcc9b7b09ea37a084567b731648792c1867981b0595fdc3a35c5c55060a84
+  prosemirror-view@1.42.2: b4e47e991142380ffd5d09603f3aa2be0af86c9845eb8ee2528f07ab7b267d1b
   react-native@0.88.1: 78165664ba8d89514b8c5f54fc596290b6f3acd34bc0bc08cb9722c28625cd85
   y-prosemirror@1.3.7: 439e074acf311774de3ce3e38acd2b9002ca3e47656e070e5a95a430cd615db5
   yjs@13.6.30: c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb
@@ -1247,7 +1247,7 @@ importers:
         version: 17.0.6
       y-prosemirror:
         specifier: 1.3.7
-        version: 1.3.7(patch_hash=439e074acf311774de3ce3e38acd2b9002ca3e47656e070e5a95a430cd615db5)(prosemirror-model@1.25.11)(prosemirror-state@1.4.4)(prosemirror-view@1.42.2(patch_hash=a23fcc9b7b09ea37a084567b731648792c1867981b0595fdc3a35c5c55060a84))(y-protocols@1.0.7(yjs@13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb)))(yjs@13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb))
+        version: 1.3.7(patch_hash=439e074acf311774de3ce3e38acd2b9002ca3e47656e070e5a95a430cd615db5)(prosemirror-model@1.25.11)(prosemirror-state@1.4.4)(prosemirror-view@1.42.2(patch_hash=b4e47e991142380ffd5d09603f3aa2be0af86c9845eb8ee2528f07ab7b267d1b))(y-protocols@1.0.7(yjs@13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb)))(yjs@13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb))
       yjs:
         specifier: 13.6.30
         version: 13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb)
@@ -15249,7 +15249,7 @@ snapshots:
       prosemirror-state: 1.4.4
       prosemirror-tables: 1.8.5
       prosemirror-transform: 1.12.0
-      prosemirror-view: 1.42.2(patch_hash=a23fcc9b7b09ea37a084567b731648792c1867981b0595fdc3a35c5c55060a84)
+      prosemirror-view: 1.42.2(patch_hash=b4e47e991142380ffd5d09603f3aa2be0af86c9845eb8ee2528f07ab7b267d1b)
 
   '@tiptap/react@3.30.5(@floating-ui/dom@1.8.0)(@tiptap/core@3.30.5(@tiptap/pm@3.30.5))(@tiptap/pm@3.30.5)(@types/react-dom@19.2.4(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
     dependencies:
@@ -19585,20 +19585,20 @@ snapshots:
     dependencies:
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.0
-      prosemirror-view: 1.42.2(patch_hash=a23fcc9b7b09ea37a084567b731648792c1867981b0595fdc3a35c5c55060a84)
+      prosemirror-view: 1.42.2(patch_hash=b4e47e991142380ffd5d09603f3aa2be0af86c9845eb8ee2528f07ab7b267d1b)
 
   prosemirror-gapcursor@1.4.1:
     dependencies:
       prosemirror-keymap: 1.2.3
       prosemirror-model: 1.25.11
       prosemirror-state: 1.4.4
-      prosemirror-view: 1.42.2(patch_hash=a23fcc9b7b09ea37a084567b731648792c1867981b0595fdc3a35c5c55060a84)
+      prosemirror-view: 1.42.2(patch_hash=b4e47e991142380ffd5d09603f3aa2be0af86c9845eb8ee2528f07ab7b267d1b)
 
   prosemirror-history@1.5.0:
     dependencies:
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.0
-      prosemirror-view: 1.42.2(patch_hash=a23fcc9b7b09ea37a084567b731648792c1867981b0595fdc3a35c5c55060a84)
+      prosemirror-view: 1.42.2(patch_hash=b4e47e991142380ffd5d09603f3aa2be0af86c9845eb8ee2528f07ab7b267d1b)
       rope-sequence: 1.3.4
 
   prosemirror-inputrules@1.5.1:
@@ -19625,7 +19625,7 @@ snapshots:
     dependencies:
       prosemirror-model: 1.25.11
       prosemirror-transform: 1.12.0
-      prosemirror-view: 1.42.2(patch_hash=a23fcc9b7b09ea37a084567b731648792c1867981b0595fdc3a35c5c55060a84)
+      prosemirror-view: 1.42.2(patch_hash=b4e47e991142380ffd5d09603f3aa2be0af86c9845eb8ee2528f07ab7b267d1b)
 
   prosemirror-tables@1.8.5:
     dependencies:
@@ -19633,13 +19633,13 @@ snapshots:
       prosemirror-model: 1.25.11
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.0
-      prosemirror-view: 1.42.2(patch_hash=a23fcc9b7b09ea37a084567b731648792c1867981b0595fdc3a35c5c55060a84)
+      prosemirror-view: 1.42.2(patch_hash=b4e47e991142380ffd5d09603f3aa2be0af86c9845eb8ee2528f07ab7b267d1b)
 
   prosemirror-transform@1.12.0:
     dependencies:
       prosemirror-model: 1.25.11
 
-  prosemirror-view@1.42.2(patch_hash=a23fcc9b7b09ea37a084567b731648792c1867981b0595fdc3a35c5c55060a84):
+  prosemirror-view@1.42.2(patch_hash=b4e47e991142380ffd5d09603f3aa2be0af86c9845eb8ee2528f07ab7b267d1b):
     dependencies:
       prosemirror-model: 1.25.11
       prosemirror-state: 1.4.4
@@ -21225,12 +21225,12 @@ snapshots:
 
   xtend@4.0.2: {}
 
-  y-prosemirror@1.3.7(patch_hash=439e074acf311774de3ce3e38acd2b9002ca3e47656e070e5a95a430cd615db5)(prosemirror-model@1.25.11)(prosemirror-state@1.4.4)(prosemirror-view@1.42.2(patch_hash=a23fcc9b7b09ea37a084567b731648792c1867981b0595fdc3a35c5c55060a84))(y-protocols@1.0.7(yjs@13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb)))(yjs@13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb)):
+  y-prosemirror@1.3.7(patch_hash=439e074acf311774de3ce3e38acd2b9002ca3e47656e070e5a95a430cd615db5)(prosemirror-model@1.25.11)(prosemirror-state@1.4.4)(prosemirror-view@1.42.2(patch_hash=b4e47e991142380ffd5d09603f3aa2be0af86c9845eb8ee2528f07ab7b267d1b))(y-protocols@1.0.7(yjs@13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb)))(yjs@13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb)):
     dependencies:
       lib0: 0.2.117
       prosemirror-model: 1.25.11
       prosemirror-state: 1.4.4
-      prosemirror-view: 1.42.2(patch_hash=a23fcc9b7b09ea37a084567b731648792c1867981b0595fdc3a35c5c55060a84)
+      prosemirror-view: 1.42.2(patch_hash=b4e47e991142380ffd5d09603f3aa2be0af86c9845eb8ee2528f07ab7b267d1b)
       y-protocols: 1.0.7(yjs@13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb))
       yjs: 13.6.30(patch_hash=c939e845e1a34d2f05d2651ac34a20c7e7c5c6244535e5e03273b9e5ddfdebeb)
 
