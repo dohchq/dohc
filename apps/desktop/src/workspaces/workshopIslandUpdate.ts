@@ -30,8 +30,6 @@ export interface IslandWrite {
   before: Uint8Array | undefined;
 }
 
-/** The island folder's files that are dohc's bookkeeping, not the island. Play and Add leave them out. */
-export const ISLAND_BOOKKEEPING = new Set(["releases.json", "migrations"]);
 const WORLD = "world.json";
 export const UNRECOGNIZED =
   "This island's Collection rules didn't come from this version of dohc, so dohc can't tell what changed. Update dohc, or play a new island.";
@@ -263,18 +261,15 @@ export function createIslandUpdate<Operation extends { workspace: { rootPath: st
   };
 }
 
-type IslandWorkspace = { shareView?: unknown; remote?: unknown; pausedRemote?: unknown };
-
 export type IslandUpdateChecks<Operation> = {
   appCompilerRefusal(): Promise<string | undefined>;
   activeVersion(operation: Operation): Promise<string>;
 };
 
 /** Why Workshop Island can't be updated in this workspace now, or undefined when it can. */
-export async function workshopIslandUpdateRefusal<Operation extends { workspace: IslandWorkspace }>(
-  deps: IslandUpdateChecks<Operation>,
-  operation: Operation,
-): Promise<string | undefined> {
+export async function workshopIslandUpdateRefusal<
+  Operation extends { workspace: { shareView?: unknown } },
+>(deps: IslandUpdateChecks<Operation>, operation: Operation): Promise<string | undefined> {
   if ((await deps.appCompilerRefusal()) !== undefined)
     return "Workshop Island needs local apps, which this computer can't run.";
   const { workspace } = operation;

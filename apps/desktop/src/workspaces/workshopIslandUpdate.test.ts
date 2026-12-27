@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
@@ -15,7 +15,6 @@ import {
 } from "../../../../packages/app-backend-runtime/src/migration";
 import { DEFAULT_LIMITS } from "../../../../packages/app-backend-runtime/src/protocol";
 import {
-  ISLAND_BOOKKEEPING,
   collectionKey,
   createIslandUpdate,
   formatWorld,
@@ -30,22 +29,8 @@ const EXAMPLE_ROOT = resolve(import.meta.dirname, "../../../../examples/workshop
 // Release 3's Collection files, as nightly 203 shipped them.
 const RELEASE_3 = resolve(import.meta.dirname, "fixtures/workshop-island-3");
 const text = (bytes: Uint8Array) => Buffer.from(bytes).toString("utf8");
-const releases = (): IslandRelease[] =>
-  JSON.parse(text(readFileSync(join(EXAMPLE_ROOT, "releases.json")))).releases;
-
-// The island as Play and Add copy it, by its path in the island folder.
-async function islandFiles(root: string) {
-  const files = new Map<string, Uint8Array>();
-  for (const name of await readdir(root, { recursive: true, withFileTypes: true })) {
-    if (!name.isFile() || name.name.endsWith(".test.mts")) continue;
-    const path = join(name.parentPath, name.name)
-      .slice(root.length + 1)
-      .replaceAll("\\", "/");
-    if (ISLAND_BOOKKEEPING.has(path.split("/")[0]!)) continue;
-    files.set(path, await readFile(join(root, path)));
-  }
-  return files;
-}
+const exampleFile = (name: string) => readFileSync(join(EXAMPLE_ROOT, name));
+const releases = (): IslandRelease[] => JSON.parse(text(exampleFile("releases.json"))).releases;
 
 // operations.js on a real SQLite ledger, the way the host runs it.
 function operations(db: DatabaseSync, source: string) {
@@ -80,31 +65,29 @@ function operations(db: DatabaseSync, source: string) {
 }
 
 describe("upgrading a shipped island's Collection", () => {
-  it("knows the last release by the rules dohc approves for its files", async () => {
-    const files = await islandFiles(EXAMPLE_ROOT);
-    const definition = parseDatasetDefinition(JSON.parse(text(files.get("dataset.json")!)), {
+  it("knows the last release by the rules dohc approves for its files", () => {
+    const definition = parseDatasetDefinition(JSON.parse(text(exampleFile("dataset.json"))), {
       descriptorPath: "workshop-island/dataset.json",
     });
-    const schemaSql = text(files.get("schema.sql")!);
-    const own = { definition, schemaSql, operationSource: text(files.get("operations.js")!) };
+    const schemaSql = text(exampleFile("schema.sql"));
+    const own = { definition, schemaSql, operationSource: text(exampleFile("operations.js")) };
     const operationSource = operationSourceToApprove(own, null);
     expect(collectionKey(describeDatasetRevision({ ...own, operationSource, revision: 1 }))).toBe(
       releases().at(-1)!.collection,
     );
   });
 
-  it("keeps release 3's progress, matches this build's schema, and still runs release 3's code", async () => {
+  it("keeps release 3's progress, matches this build's schema, and still runs release 3's code", () => {
     const all = releases();
-    const head = await islandFiles(EXAMPLE_ROOT);
+    const schema = exampleFile("schema.sql");
     const old = {
-      schema: text(await readFile(join(RELEASE_3, "schema.sql"))),
-      operations: text(await readFile(join(RELEASE_3, "operations.js"))),
+      schema: readFileSync(join(RELEASE_3, "schema.sql"), "utf8"),
+      operations: readFileSync(join(RELEASE_3, "operations.js"), "utf8"),
     };
     // Every release before the first with this build's schema shipped release 3's, so this one upgrade covers
     // them all, and every release from it on needs none.
-    const current = all.findIndex(
-      (release) => release.files["schema.sql"] === islandFileHash(head.get("schema.sql")!),
-    );
+    const schemaHash = islandFileHash(schema);
+    const current = all.findIndex((release) => release.files["schema.sql"] === schemaHash);
     expect(current).toBeGreaterThan(0);
     for (const release of all.slice(0, current))
       expect(release.files["schema.sql"]).toBe(islandFileHash(Buffer.from(old.schema)));
@@ -126,17 +109,17 @@ describe("upgrading a shipped island's Collection", () => {
     const rows = (table: string) => db.prepare(`SELECT * FROM "${table}" ORDER BY 1`).all();
     const before = { things: rows("things"), bottles: rows("bottles"), crates: rows("crates") };
 
-    const definition = parseDatasetDefinition(JSON.parse(text(head.get("dataset.json")!)));
+    const definition = parseDatasetDefinition(JSON.parse(text(exampleFile("dataset.json"))));
     const tables = definition.tables.map((table) => table.sqlName);
     const migration = all
       .slice(0, -1)
       .map((release) => join(EXAMPLE_ROOT, "migrations", `${release.id}.sql`))
       .filter((path) => existsSync(path))
-      .map((path) => text(readFileSync(path)));
+      .map((path) => readFileSync(path, "utf8"));
     authorizeMigration(db, tables);
     for (const sql of migration) db.exec(sql);
     db.setAuthorizer(null);
-    verifyDatasetSchema(db, text(head.get("schema.sql")!), tables, DEFAULT_LIMITS);
+    verifyDatasetSchema(db, text(schema), tables, DEFAULT_LIMITS);
 
     expect(rows("things")).toEqual(before.things);
     expect(rows("bottles")).toEqual(before.bottles);
@@ -145,7 +128,7 @@ describe("upgrading a shipped island's Collection", () => {
     open(2, line);
     expect(call("forfeit", { crate: 2 })).toEqual({ crate: 2 });
     // And this build's code carries on from there.
-    const latest = operations(db, text(head.get("operations.js")!));
+    const latest = operations(db, text(exampleFile("operations.js")));
     expect(latest.call("forfeit", { crate: 2 })).toEqual({ crate: 2 });
     expect(rows("crates").at(-1)).toMatchObject({ crate: 2, fair: 0, helped: 0 });
     db.close();
@@ -293,25 +276,23 @@ describe("workshopIslandUpdateRefusal", () => {
       appCompilerRefusal: vi.fn(async (): Promise<string | undefined> => undefined),
       activeVersion: vi.fn(async () => "main"),
     };
+    await expect(workshopIslandUpdateRefusal(deps, { workspace: {} })).resolves.toBeUndefined();
+
     await expect(
-      workshopIslandUpdateRefusal(deps as never, { workspace: {} }),
+      workshopIslandUpdateRefusal(deps, { workspace: { remote: {}, shareView: undefined } }),
     ).resolves.toBeUndefined();
 
     await expect(
-      workshopIslandUpdateRefusal(deps as never, { workspace: { remote: {} } }),
-    ).resolves.toBeUndefined();
-
-    await expect(
-      workshopIslandUpdateRefusal(deps as never, { workspace: { shareView: {} } }),
+      workshopIslandUpdateRefusal(deps, { workspace: { shareView: {} } }),
     ).resolves.toMatch(/your own workspace/);
 
     deps.activeVersion.mockResolvedValueOnce("draft");
-    await expect(workshopIslandUpdateRefusal(deps as never, { workspace: {} })).resolves.toMatch(
+    await expect(workshopIslandUpdateRefusal(deps, { workspace: {} })).resolves.toMatch(
       /switch to Main/,
     );
 
     deps.appCompilerRefusal.mockResolvedValueOnce("no compiler");
-    await expect(workshopIslandUpdateRefusal(deps as never, { workspace: {} })).resolves.toMatch(
+    await expect(workshopIslandUpdateRefusal(deps, { workspace: {} })).resolves.toMatch(
       /local apps/,
     );
   });
