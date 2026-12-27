@@ -198,10 +198,10 @@ struct BindingDir {
 }
 
 fn create_binding_dir(root: &Path) -> Result<BindingDir, RootBindingError> {
-    let marker = Path::new(ROOT_BINDING_RELATIVE_PATH);
-    let (Some(relative), Some(name)) = (marker.parent(), marker.file_name()) else {
-        return Err(RootBindingError::Unwritable);
-    };
+    let (shown, name) = ROOT_BINDING_RELATIVE_PATH
+        .rsplit_once('/')
+        .ok_or(RootBindingError::Unwritable)?;
+    let relative = Path::new(shown);
     #[cfg(not(target_os = "linux"))]
     let parent = root.join(relative);
     // A mode does not limit an ACL entry, so on a Mac each open makes the
@@ -228,15 +228,24 @@ fn create_binding_dir(root: &Path) -> Result<BindingDir, RootBindingError> {
     // Without that path the marker is refused.
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let folder = create_engine_dir(root, rustix::process::geteuid().as_raw())?;
-        let folder = std::os::fd::OwnedFd::from(folder);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let owner = rustix::process::geteuid().as_raw();
+            create_folder(root, ".dohc", owner).map_err(not_private(
+                root,
+                ".dohc",
+                RootBindingError::Unwritable,
+                owner,
+            ))?;
+        }
+        let folder = workspace_folder(root, shown, RootBindingError::Unwritable)?;
         #[cfg(target_os = "linux")]
         let dir = {
             use dohc_linux_files::held::{NotHeld, held_path, not_held};
             held_path(std::os::fd::AsFd::as_fd(&folder), relative).map_err(|err| match not_held(
                 &err,
             ) {
-                Some(_) => RootBindingError::NotPrivate(NotHeld::CODE, ".dohc/engine"),
+                Some(_) => RootBindingError::NotPrivate(NotHeld::CODE, shown),
                 None => RootBindingError::Unwritable,
             })?
         };
@@ -317,7 +326,11 @@ pub fn prepare_local_state(root: &Path) -> Result<LocalState, RootBindingError> 
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        create_local_state_dir(root)?;
+        workspace_folder(
+            root,
+            LOCAL_STATE_RELATIVE_PATH,
+            RootBindingError::LocalStateUnwritable,
+        )?;
         Ok(LocalState { ready: true })
     }
 }
@@ -366,31 +379,22 @@ fn prepare_local_state_with(
     }
 }
 
+/// Linux checks each component from the workspace root on every open,
+/// including when a live binding only needs to prepare `.dohc/local` again.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn create_local_state_dir(root: &Path) -> Result<(), RootBindingError> {
-    let (shown, owner) = (
-        LOCAL_STATE_RELATIVE_PATH,
-        rustix::process::geteuid().as_raw(),
-    );
-    let refused = not_private(root, shown, RootBindingError::LocalStateUnwritable, owner);
-    create_folder(root, shown, owner)
+fn workspace_folder(
+    root: &Path,
+    shown: &'static str,
+    otherwise: RootBindingError,
+) -> Result<std::os::fd::OwnedFd, RootBindingError> {
+    let owner = rustix::process::geteuid().as_raw();
+    #[cfg(target_os = "linux")]
+    let folder = dohc_linux_files::held::private_dir(root, Path::new(shown));
+    #[cfg(not(target_os = "linux"))]
+    let folder = create_folder(root, shown, owner)
         .and_then(make_private)
-        .map(drop)
-        .map_err(refused)
-}
-
-/// Create `.dohc` and the engine's folder in `root`, or take the ones there,
-/// and make the engine's folder private, as a Mac does. Both must belong to
-/// `owner`. A link, anything but a folder, or another user's folder at either
-/// is refused by name before anything changes. Returns the engine's folder,
-/// open.
-#[cfg(all(unix, not(target_os = "macos")))]
-fn create_engine_dir(root: &Path, owner: u32) -> Result<std::fs::File, RootBindingError> {
-    let refused = |shown| not_private(root, shown, RootBindingError::Unwritable, owner);
-    create_folder(root, ".dohc", owner).map_err(refused(".dohc"))?;
-    create_folder(root, ".dohc/engine", owner)
-        .and_then(make_private)
-        .map_err(refused(".dohc/engine"))
+        .map(std::os::fd::OwnedFd::from);
+    folder.map_err(not_private(root, shown, otherwise, owner))
 }
 
 /// Create the folder `shown` in `root` with mode 0700, or take the one there,
@@ -634,6 +638,15 @@ mod tests {
             .expect("xattr")
             .status
             .success()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn local_state_can_prepare_its_parent_without_minting_a_binding() {
+        let scratch = ScratchDir::new().expect("scratch");
+        assert!(prepare_local_state(scratch.path()).expect("prepare").ready);
+        assert!(scratch.join(LOCAL_STATE_RELATIVE_PATH).is_dir());
+        assert_eq!(read_root_binding(scratch.path()).unwrap(), None);
     }
 
     /// An open that writes makes `.dohc/local` for this computer's state,
