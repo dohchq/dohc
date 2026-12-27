@@ -20,13 +20,14 @@ import {
   SharedFileReadOnlyError,
   type CommitRelayCursorResult,
   type RunRelayPullBatch,
-  type ProbeRelayWorkspaceResult,
+  type RelayMaterializedPath,
   type RelayWorkspaceIdentity,
   type PullSharedChannelResult,
   MAX_REPORTED_REFUSALS,
   type RecordShareViewIdentityResult,
   type PullShareViewResult,
   type ShareReachSignatures,
+  type ShareViewChangedPath,
   type ShareViewRefusal,
   type SharingDeclined,
   type PullWorkspaceFromRelayResult,
@@ -183,10 +184,6 @@ export class RelayTransportRouteGuard {
     });
   }
 
-  isBound(workspaceId: string): boolean {
-    return this.routes.has(workspaceId);
-  }
-
   releaseWorkspace(workspaceId: string): void {
     this.routes.delete(workspaceId);
   }
@@ -196,10 +193,6 @@ export class RelayTransportRouteGuard {
     if (!route) return;
     route.locations.delete(rootPath);
     if (route.locations.size === 0) this.routes.delete(workspaceId);
-  }
-
-  workspaceIds(): string[] {
-    return [...this.routes.keys()];
   }
 
   relayForOpen(workspaceId: string, rootPath: string): RelayOpenConfiguration | null {
@@ -418,10 +411,7 @@ function assertRelayPullProgress(
   }
 }
 
-function changedPaths(
-  value: JsonValue | undefined,
-  label: string,
-): Array<{ path: string; operation: "write" | "delete"; contentKind: "text" | "binary" }> {
+function changedPaths(value: JsonValue | undefined, label: string): ShareViewChangedPath[] {
   if (!Array.isArray(value)) {
     throw new Error(`Rust engine ${label}.changedPaths must be an array.`);
   }
@@ -443,16 +433,7 @@ function changedPaths(
 // The refusals a share-view page reports. Strict: a malformed entry throws
 // rather than being dropped, because a dropped refusal is the silent skip this
 // exists to end.
-function shareViewRefusals(
-  value: JsonValue | undefined,
-  label: string,
-): Array<{
-  originId: string;
-  originSeq: number;
-  opKind: string;
-  code: string;
-  detail: string;
-}> {
+function shareViewRefusals(value: JsonValue | undefined, label: string): ShareViewRefusal[] {
   if (!Array.isArray(value)) {
     throw new Error(`Rust engine ${label}.refusals must be an array.`);
   }
@@ -612,7 +593,6 @@ export interface EngineRelayWorkspaceClient {
     runBatch: RunRelayPullBatch,
     filesArriving?: () => Promise<void>,
   ): Promise<PullWorkspaceFromRelayResult>;
-  commitCursor(cursor: Record<string, JsonValue | undefined>): Promise<CommitRelayCursorResult>;
   // Collections updates wait for a pull that has not committed its last page.
   collectionsWaiting(): Promise<boolean>;
   // Notes whose first file record waits only for their open editing session to end.
@@ -623,7 +603,6 @@ export interface EngineRelayWorkspaceClient {
     identity: RelayWorkspaceIdentity | null,
     initialize?: () => Promise<void>,
   ): Promise<void>;
-  probe(): Promise<ProbeRelayWorkspaceResult>;
   uploadKeyEnvelope(input: {
     envelopeJson: string;
     ifMatch?: string;
@@ -890,12 +869,9 @@ export class EngineRelayClient {
     };
     const claim = async (): Promise<void> => await claimWith(request);
 
-    const adoptJoinIdentity = async (
-      identity: RelayWorkspaceIdentity,
-      requester: typeof request,
-    ): Promise<void> => {
+    const adoptJoinIdentity = async (identity: RelayWorkspaceIdentity): Promise<void> => {
       const result = resultRecord(
-        await requester("sync.adoptJoinIdentity", {
+        await bootstrapRequest("sync.adoptJoinIdentity", {
           workspaceId: workspace.workspaceId,
           replicationEpoch: identity.replicationEpoch,
           streamIdentity: identity.streamIdentity,
@@ -917,7 +893,6 @@ export class EngineRelayClient {
           return {
             pushed: 0,
             hasMore: true,
-            originsPushed: [],
             ownerAdmissionPending: [],
             sharingDeclined: [],
             fileSending: true,
@@ -925,9 +900,6 @@ export class EngineRelayClient {
         return {
           pushed: result.pushed,
           hasMore: result.hasMore,
-          // The daemon owns all origin selection; desktop callers only consume
-          // the count, so no origin identifiers cross the process boundary.
-          originsPushed: [],
           ownerAdmissionPending: result.ownerAdmissionPending,
           sharingDeclined: result.sharingDeclined,
         };
@@ -955,15 +927,7 @@ export class EngineRelayClient {
           return { status: "retry" as const };
         };
         const declines: SharingDeclined[] = [];
-        const changed = new Map<
-          string,
-          {
-            versionId: string;
-            path: string;
-            operation: "write" | "delete";
-            contentKind: "text" | "binary" | "secret";
-          }
-        >();
+        const changed = new Map<string, RelayMaterializedPath>();
         for (;;) {
           const fetch = decodeOrdinarySyncResult(
             "sync.fetchPull",
@@ -1035,7 +999,6 @@ export class EngineRelayClient {
           nextCursor,
         };
       },
-      commitCursor,
       collectionsWaiting: async () =>
         decodeWorkspaceResult(
           WORKSPACE_METHOD.syncCollectionsWaiting,
@@ -1070,7 +1033,7 @@ export class EngineRelayClient {
           if (identity === null) {
             await claimWith(bootstrapRequest);
           } else {
-            await adoptJoinIdentity(identity, bootstrapRequest);
+            await adoptJoinIdentity(identity);
           }
           // Join-only initialization shares the capture-free binding. This
           // lets the product download and install a wrapped workspace key
@@ -1085,13 +1048,6 @@ export class EngineRelayClient {
             await this.sessions.closeWorkspace(workspace);
           });
         }
-      },
-      probe: async () => {
-        const result = resultRecord(
-          await request("sync.probe", { workspaceId: workspace.workspaceId }),
-          "sync.probe",
-        );
-        return { hasContent: booleanField(result, "hasContent", "sync.probe") };
       },
       uploadKeyEnvelope: async ({ envelopeJson, ifMatch }) =>
         decodeKeyEnvelopeResult(
@@ -1308,25 +1264,12 @@ export class EngineRelayClient {
         let applied = 0;
         let skipped = 0;
         let refusalCount = 0;
-        const refusals: Array<{
-          originId: string;
-          originSeq: number;
-          opKind: string;
-          code: string;
-          detail: string;
-        }> = [];
+        const refusals: ShareViewRefusal[] = [];
         let nextCursor = 0;
         let previousCursor: number | null = null;
-        let finalCursor: Record<string, JsonValue | undefined> | null = null;
+        let cursor: ReturnType<typeof pendingCursor>;
         let reachChanged: ShareReachSignatures | undefined;
-        const changed = new Map<
-          string,
-          {
-            path: string;
-            operation: "write" | "delete";
-            contentKind: "text" | "binary";
-          }
-        >();
+        const changed = new Map<string, ShareViewChangedPath>();
         const requestPage = () =>
           request("share.view.pull", {
             workspaceId: workspace.workspaceId,
@@ -1381,7 +1324,7 @@ export class EngineRelayClient {
               commitCursor: async () => {},
             };
           }
-          const cursor = pendingCursor(result.pendingCursor, "share.view.pull");
+          cursor = pendingCursor(result.pendingCursor, "share.view.pull");
           const pageCursor = numberField(result, "nextCursor", "share.view.pull");
           const hasMore = booleanField(result, "hasMore", "share.view.pull");
           // The end of the log can send the copy back for comments of files that came since.
@@ -1393,10 +1336,7 @@ export class EngineRelayClient {
           // A page the relay selected under another reach applied nothing, and
           // its cursor is where the last page left it.
           reachChanged = reachSignatures(result.reachChanged, "share.view.pull");
-          if (reachChanged) {
-            finalCursor = cursor;
-            break;
-          }
+          if (reachChanged) break;
           fetched += numberField(result, "fetched", "share.view.pull");
           applied += numberField(result, "applied", "share.view.pull");
           skipped += numberField(result, "skipped", "share.view.pull");
@@ -1432,14 +1372,8 @@ export class EngineRelayClient {
               files: changed.size,
             });
           }
-          if (!hasMore) {
-            finalCursor = cursor;
-            break;
-          }
+          if (!hasMore) break;
           await commitCursor(cursor);
-        }
-        if (!finalCursor) {
-          throw new Error("Rust engine share.view.pull returned no final cursor.");
         }
         return {
           fetched,
@@ -1450,11 +1384,9 @@ export class EngineRelayClient {
           changedPaths: [...changed.values()],
           nextCursor,
           ...(reachChanged ? { reachChanged } : {}),
-          // Share-view pulls do not surface `sharingDeclined` (out of scope
-          // for share views) — discard the richer relay-cursor result the
-          // shared `commitCursor` closure now returns.
+          // Share-view pulls do not surface sharingDeclined.
           commitCursor: async () => {
-            await commitCursor(finalCursor);
+            await commitCursor(cursor);
           },
         };
       },

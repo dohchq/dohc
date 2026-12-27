@@ -276,12 +276,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
     const workspaceId = typeof workspace === "string" ? workspace : workspace.workspaceId;
     const reconnectOwner = ownerUsesWorkspace(workspaceId);
     await withOwnerHostPaused(reconnectOwner, async () => {
-      if (rustEngineRelayClient) {
-        await rustEngineRelayClient.closeWorkspace(workspace);
-        return;
-      }
-      await rustEngineWorkspaceSessions?.closeWorkspace(workspace);
-      relayTransportRoutes.releaseWorkspace(workspaceId);
+      await rustEngineRelayClient?.closeWorkspace(workspace);
     });
   }
 
@@ -289,14 +284,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
     accountChanged?: boolean;
   }): Promise<void> {
     await withOwnerHostPaused(true, async () => {
-      if (rustEngineRelayClient) {
-        await rustEngineRelayClient.closeAll(options);
-        return;
-      }
-      await rustEngineWorkspaceSessions?.closeAll();
-      for (const workspaceId of relayTransportRoutes.workspaceIds()) {
-        relayTransportRoutes.releaseWorkspace(workspaceId);
-      }
+      await rustEngineRelayClient?.closeAll(options);
     });
   }
 

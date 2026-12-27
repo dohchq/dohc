@@ -12,6 +12,7 @@ import {
   EngineWorkspaceSessions,
   type EngineDaemonClient,
 } from "@dohc/workspace-engine-client/daemon";
+import type { OrdinarySyncMethodResultMap } from "@dohc/workspace-engine-client/relay-wire";
 import {
   RelayClaimRefusedError,
   RelayIdentityMissingError,
@@ -45,6 +46,31 @@ const PINNED_SELECTOR = {
 import { createCaptureLiveStores } from "./workspaceEngineCaptureLiveStore";
 import { createTestScratch } from "./testTemp";
 import { readLocalStateFrom } from "./workspaceLocalState";
+
+type PullPage = Extract<OrdinarySyncMethodResultMap["sync.applyPull"], { status: "complete" }>;
+
+function pullPage(overrides: Partial<PullPage> = {}): PullPage {
+  const nextCursor = overrides.nextCursor ?? 9;
+  return {
+    status: "complete",
+    refused: 0,
+    fetched: 4,
+    applied: 2,
+    skipped: 2,
+    conflictsOpened: 1,
+    hasMore: false,
+    holdsWork: false,
+    nextCursor,
+    pendingCursor: { kind: "relay", token: `cursor-${nextCursor}` },
+    changedPaths: [
+      { versionId: "main", path: "notes/plan.md", operation: "write", contentKind: "text" },
+      { versionId: "main", path: ".env", operation: "write", contentKind: "secret" },
+    ],
+    sharingDeclined: [],
+    refusals: [],
+    ...overrides,
+  };
+}
 
 class MockDaemon implements EngineDaemonClient {
   readonly requests: Request[] = [];
@@ -89,68 +115,9 @@ class MockDaemon implements EngineDaemonClient {
         case "sync.fetchPull":
           return { pageToken: "page-token" };
         case "sync.applyPull":
-          return {
-            status: "complete",
-            refused: 0,
-            pushed: 0,
-            ownerAdmissionPending: [],
-            fetched: 4,
-            applied: 2,
-            skipped: 2,
-            conflictsOpened: 1,
-            hasMore: false,
-            holdsWork: false,
-            nextCursor: 9,
-            pendingCursor: { kind: "relay", token: "cursor-9" },
-            changedPaths: [
-              {
-                versionId: "main",
-                path: "notes/plan.md",
-                operation: "write",
-                contentKind: "text",
-              },
-              {
-                versionId: "main",
-                path: ".env",
-                operation: "write",
-                contentKind: "secret",
-              },
-            ],
-            sharingDeclined: [],
-            refusals: [],
-          };
+          return pullPage();
         case "sync.commitCursor":
           return { committed: true, sharingDeclined: [] };
-        case "sync.recoverOrigin":
-          return {
-            oldOriginId: "origin-old",
-            newOriginId: "origin-new",
-            sharedPrefixLength: 5,
-            preservedOps: 2,
-          };
-        case "sync.resetClaimRefusal":
-          return { reset: true };
-        case "sync.collectionsWaiting":
-          return { waiting: true };
-        case "sync.claim":
-          return { claimed: true };
-        case "sync.adoptJoinIdentity":
-          return { adopted: true };
-        case "sync.probe":
-          return { hasContent: true };
-        case "share.channel.pull":
-          return {
-            fetched: 7,
-            applied: 5,
-            refused: 1,
-            skipped: 2,
-            hasMore: false,
-            nextCursor: 11,
-          };
-        case "share.channel.push":
-          return { pushed: 6 };
-        case "share.view.pushChat":
-          return { pushed: 3 };
         case "share.view.pull":
           return {
             fetched: 2,
@@ -162,13 +129,6 @@ class MockDaemon implements EngineDaemonClient {
             nextCursor: 13,
             changedPaths: [],
             pendingCursor: { kind: "shareView", token: "share-cursor-13" },
-          };
-        case "share.proposal.submit":
-          return {
-            submitted: 2,
-            proposalId: "proposal-1",
-            skippedOutsideShare: 0,
-            morePending: false,
           };
         case "versions.ensureMain":
           return {
@@ -248,19 +208,13 @@ describe("EngineRelayClient", () => {
     const daemon = new MockDaemon((request) => {
       if (request.method === "sync.applyPull") {
         const page = committedPages + 1;
-        return {
-          status: "complete",
-          refused: 0,
-          pushed: 0,
-          ownerAdmissionPending: [],
+        return pullPage({
           fetched: 1,
           applied: 1,
           skipped: 0,
           conflictsOpened: 0,
           hasMore: page === 1,
-          holdsWork: false,
           nextCursor: page,
-          pendingCursor: { kind: "relay", token: `cursor-${page}` },
           changedPaths: [
             {
               versionId: "main",
@@ -269,9 +223,7 @@ describe("EngineRelayClient", () => {
               contentKind: "text",
             },
           ],
-          sharingDeclined: [],
-          refusals: [],
-        };
+        });
       }
       if (request.method === "sync.commitCursor") {
         const cursor = (
@@ -675,15 +627,6 @@ describe("EngineRelayClient", () => {
           pendingCursor: { kind: "shareView", token: "share-cursor-14" },
         };
       }
-      if (request.method === "versions.ensureMain") {
-        return {
-          id: "main",
-          workspaceId: "workspace-a",
-          kind: "main",
-          name: "Main",
-          createdAtMs: 1,
-        };
-      }
       if (request.method === "versionedText.read") {
         return {
           workspaceId: "workspace-a",
@@ -772,7 +715,7 @@ describe("EngineRelayClient", () => {
     expect(opens).toBe(2);
 
     await live.closeWorkspace(firstWorkspace);
-    expect(routes.isBound(firstWorkspace.workspaceId)).toBe(true);
+    expect(routes.relayForOpen(secondWorkspace.workspaceId, rootPath)).not.toBeNull();
     await second.push();
     expect(opens).toBe(2);
     expect(
@@ -782,7 +725,10 @@ describe("EngineRelayClient", () => {
     ).toEqual(["ws-1"]);
 
     await live.closeWorkspace(secondWorkspace);
-    expect(routes.isBound(firstWorkspace.workspaceId)).toBe(false);
+    expect(routes.relayForOpen(secondWorkspace.workspaceId, rootPath)).toBeNull();
+    // Closing the last attachment also releases the workspace's relay origin.
+    live.bind({ ...secondWorkspace, relay: { ...relay, baseUrl: "https://next.test/" } });
+    await live.closeWorkspace(secondWorkspace);
     expect(
       daemon.requests
         .filter((request) => request.method === "workspace.close")
@@ -926,22 +872,16 @@ describe("EngineRelayClient", () => {
     const daemon = new MockDaemon((request) => {
       if (request.method !== "sync.applyPull" || !first) return undefined;
       first = false;
-      return {
-        status: "complete",
+      return pullPage({
         fetched: 0,
         applied: 0,
         skipped: 0,
         conflictsOpened: 0,
-        refused: 0,
         hasMore: true,
-        holdsWork: false,
         nextCursor: 1,
         referencesChanged: true,
         changedPaths: [],
-        refusals: [],
-        sharingDeclined: [],
-        pendingCursor: { kind: "relay", token: "cursor-1" },
-      };
+      });
     });
     const { sessions, client } = await harness(daemon);
     try {
@@ -973,23 +913,13 @@ describe("EngineRelayClient", () => {
     const daemon = new MockDaemon((request) => {
       // The first try already wrote these files, so the second reports none.
       if (request.method === "sync.applyPull" && ++applies > 1) {
-        return {
-          status: "complete",
-          refused: 0,
-          pushed: 0,
-          ownerAdmissionPending: [],
-          fetched: 4,
+        return pullPage({
           applied: 0,
           skipped: 4,
           conflictsOpened: 0,
-          hasMore: false,
-          holdsWork: false,
-          nextCursor: 9,
           pendingCursor: { kind: "relay", token: "cursor-9-again" },
           changedPaths: [],
-          sharingDeclined: [],
-          refusals: [],
-        };
+        });
       }
       if (request.method !== "sync.commitCursor") return undefined;
       commits += 1;
@@ -1108,22 +1038,13 @@ describe("EngineRelayClient", () => {
       if (request.method === "sync.applyPull") {
         workspacePulls += 1;
         const first = workspacePulls === 1;
-        return {
-          status: "complete",
-          refused: 0,
-          pushed: 0,
-          ownerAdmissionPending: [],
+        return pullPage({
           fetched: first ? 2 : 3,
           hasMore: first,
-          holdsWork: false,
           applied: first ? 1 : 2,
           skipped: 1,
           conflictsOpened: first ? 1 : 0,
           nextCursor: first ? 4 : 7,
-          pendingCursor: {
-            kind: "relay",
-            token: first ? "cursor-4" : "cursor-7",
-          },
           changedPaths: [
             {
               versionId: "main",
@@ -1132,9 +1053,7 @@ describe("EngineRelayClient", () => {
               contentKind: "text",
             },
           ],
-          sharingDeclined: [],
-          refusals: [],
-        };
+        });
       }
       if (request.method === "share.channel.pull") {
         channelPulls += 1;
@@ -1188,9 +1107,9 @@ describe("EngineRelayClient", () => {
       ],
     });
     expect(workspacePulls, "stopping after the first hasMore page strands remote data").toBe(2);
-    expect(
-      daemon.requests.filter((request) => request.method === "sync.commitCursor"),
-    ).toHaveLength(2);
+    const commits = () =>
+      daemon.requests.filter((request) => request.method === "sync.commitCursor");
+    expect(commits()).toHaveLength(2);
 
     await expect(
       client.pullSharedChannel({
@@ -1214,17 +1133,17 @@ describe("EngineRelayClient", () => {
       ],
     });
     expect(viewPulls).toBe(2);
+    expect(commits()).toHaveLength(3);
+    expect(commits().at(-1)?.params).toMatchObject({ pendingCursor: { token: "view-cursor-1" } });
     await view.commitCursor();
+    expect(commits()).toHaveLength(4);
+    expect(commits().at(-1)?.params).toMatchObject({ pendingCursor: { token: "view-cursor-2" } });
     await sessions.closeAll();
   });
 });
 
 describe("allowInsecureLoopbackRelayForTests", () => {
   const enabled = { [INSECURE_LOOPBACK_RELAY_TEST_ENV]: "1" };
-
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
 
   it("refuses non-loopback http hosts even with the flag set", () => {
     expect(allowInsecureLoopbackRelayForTests("http://relay.example.com", enabled)).toBe(false);
