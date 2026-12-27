@@ -25,6 +25,7 @@ const REFUSAL_TEXT = {
   "live-shared": () => documentWords.refusedLiveShared,
   conflicted: () => documentWords.refusedConflicted,
   "live-mismatch": () => documentWords.refusedLiveMismatch,
+  "restore-refused": () => documentWords.restoreRefused,
   "restore-unavailable": () => confirmWords.restoreUnavailable,
 } as const;
 

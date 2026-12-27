@@ -95,6 +95,7 @@ export type AccountFileWriteRefusal =
   | "live-shared"
   | "conflicted"
   | "live-mismatch"
+  | "restore-refused"
   | "restore-unavailable";
 
 export type AccountFileWriteResult =
@@ -1071,7 +1072,13 @@ export async function runAccountFileWrite(
             momentId: restoredMomentId,
             path,
           });
-          if (status === "refused") return changed();
+          // This copy has already written the text. Main declining it can leave
+          // different copies, unlike a stale selection rejected before the write.
+          if (status === "refused")
+            return refuse(
+              "restore-refused",
+              "The change did not sync. Check the page and any conflicts on desktop.",
+            );
           if (!status || deps.storage.objectIdAtPathInVersion(main) !== objectId)
             throw unconfirmed("the restore");
           return await complete({ ok: true, path, objectId, restoredMomentId });

@@ -59,6 +59,7 @@ const world = vi.hoisted(() => ({
   leave: undefined as ((leaving: { repeat: () => void }) => void) | undefined,
   /** The page's menu, by icon. */
   menu: {} as Record<string, () => void>,
+  startChange: vi.fn(),
 }));
 
 vi.mock("react-native", () => ({
@@ -136,7 +137,10 @@ vi.mock("../copy", () => ({
 vi.mock("../home/FileNameSheet", () => ({
   // The person confirms at once, and the change itself never answers.
   useFileLifecycle: () => {
-    const change = (file: { before(): Promise<void> }) => void file.before();
+    const change = (file: { before(): Promise<void> }) => {
+      world.startChange();
+      void file.before();
+    };
     return { sheet: null, openRename: change, confirmDelete: change };
   },
 }));
@@ -201,6 +205,7 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   server = liveServer(ready(), ready());
   world.pages = [];
+  world.startChange.mockClear();
   world.signIn = {
     client: server.client,
     isCurrent: () => true,
@@ -461,15 +466,29 @@ describe("reconnecting by itself", () => {
     expect(asks()).toBe(1);
   });
 
-  it.each([
+  describe.each([
     ["rename", "pencil"],
     ["delete", "trash"],
-  ])("asks nothing once a %s starts", async (_change, icon) => {
-    await steady();
-    await drop();
-    await act(async () => world.menu[icon]!());
-    await wait(60_000);
-    expect(asks()).toBe(1);
+  ])("%s after a drop", (_change, icon) => {
+    it("waits for the editor and still reconnects", async () => {
+      const page = await steady();
+      await drop();
+      await act(async () => world.menu[icon]!());
+      expect(world.startChange).not.toHaveBeenCalled();
+      await wait(1_000);
+      expect(asks()).toBe(2);
+      await liveAgain(page);
+    });
+
+    it("starts after a clean report and suppresses reconnect", async () => {
+      const page = await steady();
+      await drop();
+      await act(async () => page.report(facts("disconnected")));
+      await act(async () => world.menu[icon]!());
+      expect(world.startChange).toHaveBeenCalledOnce();
+      await wait(60_000);
+      expect(asks()).toBe(1);
+    });
   });
 
   /** A page whose drop left an edit unsent, and someone leaving it. */

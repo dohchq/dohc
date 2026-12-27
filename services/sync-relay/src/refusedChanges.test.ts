@@ -416,19 +416,19 @@ describe("a change the server refused", () => {
     const { storage, send } = await shared("view");
     const at = { workspaceId: WORKSPACE, path: A, objectId: "object-a" };
     await send(
-      moment(A, "new", {
-        objectId: at.objectId,
-        beforePath: A,
-        beforeContent: "old",
-        momentId: "taken",
-      }),
       moment(A, "newer", {
         objectId: at.objectId,
         beforePath: A,
         beforeContent: "new",
+        momentId: "taken",
+      }),
+      moment(A, "other", {
+        objectId: at.objectId,
+        beforePath: A,
+        beforeContent: "newer",
         momentId: "later",
       }),
-      moment(A, "new", {
+      moment(A, "newer", {
         objectId: at.objectId,
         beforePath: A,
         beforeContent: "old",

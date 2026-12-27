@@ -87,6 +87,7 @@ import { parseNamedLiveConfig } from "./namedLiveConfig";
 import { captureOwnerLiveFrameHost } from "./namedLiveFrameHost";
 import { createOwnerLiveRoutes } from "./namedLiveRoutes";
 import { createPhonePages, type PhonePages } from "./phonePages";
+import { readPageHistory } from "./pageVersionHistory";
 import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import { selfHostedLiveHostId, startSelfHostedLiveHost } from "./selfHostedLiveHost";
@@ -2151,9 +2152,13 @@ describe.skipIf(engine.missing)(
         };
         const path = "notes/concurrent.md";
         const file = { workspaceId: WORKSPACE, versionId: "main", path };
-        const write = (text: string) =>
+        const onDesktop = <T>(work: (files: VersionedLiveAdapter) => Promise<T>) =>
           desktop.sessions.run(desktop.workspace, async ({ client, workspace: handle }) =>
-            new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE }).writeTextFile({
+            work(new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE })),
+          );
+        const write = (text: string) =>
+          onDesktop((files) =>
+            files.writeTextFile({
               ...file,
               text,
               publish: true,
@@ -2190,6 +2195,49 @@ describe.skipIf(engine.missing)(
             }
           : original;
         const replica = stack.copies().replica(WORKSPACE)!;
+        const server = new VersionedLiveAdapter(replica.client, replica.workspace, {
+          workspaceId: WORKSPACE,
+        });
+        const attempted = accepted ? "Revised\n" : "Original\n";
+        const concurrent = "Concurrent edit\n";
+        const inspect = async (files: VersionedLiveAdapter) => {
+          const history = await readPageHistory(files, {
+            ...page,
+            workspaceId: WORKSPACE,
+            signal: new AbortController().signal,
+          });
+          const versions = await Promise.all(
+            history!.versions.map(({ blobSha256 }) =>
+              files.readTextBlob({ workspaceId: WORKSPACE, sha256: blobSha256 }),
+            ),
+          );
+          const { conflicts } = await files.listTextConflicts({
+            workspaceId: WORKSPACE,
+            status: "open",
+          });
+          return {
+            text: (await files.readTextFile(file))?.text,
+            versions,
+            conflicts: conflicts.map(({ path }) => path),
+          };
+        };
+        const phone = async () => {
+          const { versions } = await stack.phoneOp<{ versions: { momentId: string }[] }>(
+            "pageVersions",
+            page,
+          );
+          return {
+            text: (await stack.phoneOp<{ text: string }>("readText", { path })).text,
+            versions: await Promise.all(
+              versions.map(
+                async ({ momentId }) =>
+                  (await stack.phoneOp<{ text: string }>("readPageVersion", { ...page, momentId }))
+                    .text,
+              ),
+            ),
+          };
+        };
+        expect((await phone()).text).toBe(accepted ? "Original\n" : "Revised\n");
         const paused = replica.withSyncPaused!;
         const held = vi.spyOn(replica, "withSyncPaused").mockImplementationOnce((work, signal) =>
           paused(async () => {
@@ -2197,8 +2245,10 @@ describe.skipIf(engine.missing)(
             // Save on the computer after the local restore, but publish before it.
             const restoredBy = Date.now();
             await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(restoredBy), { interval: 1 });
-            await write("Concurrent edit\n");
+            await write(concurrent);
             await push();
+            expect(await inspect(server)).toMatchObject({ text: attempted, conflicts: [] });
+            expect(await onDesktop(inspect)).toMatchObject({ text: concurrent, conflicts: [] });
             return result;
           }, signal),
         );
@@ -2216,10 +2266,32 @@ describe.skipIf(engine.missing)(
         expect(Number(published[1]!.recorded_at_ms)).toBeGreaterThan(
           Number(published[0]!.recorded_at_ms),
         );
-        expect(reply).toMatchObject({ ok: false, refusal: "stale-object" });
+        expect(reply).toMatchObject({ ok: false, refusal: "restore-refused" });
         expect(reply).not.toHaveProperty("restoredMomentId");
+        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        const copies = async () => ({
+          server: await inspect(server),
+          desktop: await onDesktop(inspect),
+          phone: await phone(),
+        });
+        const after = await copies();
+        expect(after).toMatchObject({
+          server: {
+            text: attempted,
+            versions: expect.arrayContaining([concurrent]),
+            conflicts: [path],
+          },
+          desktop: {
+            text: concurrent,
+            versions: expect.arrayContaining([attempted]),
+            conflicts: [path],
+          },
+          phone: { text: attempted, versions: after.server.versions },
+        });
         expect(await restore(request)).toEqual(reply);
         if (accepted) expect(await restore(original)).toEqual(accepted);
+        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        expect(await copies()).toEqual(after);
         expect(rows()).toEqual(published);
       },
       4 * REAL_DAEMON_DEADLINE_MS,

@@ -6,7 +6,8 @@ import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { WorkspaceData } from "../server/workspaceData";
 import { addOpenPage } from "./openPages";
-import { holdsForMutation, type PageLiveState } from "./pageLive";
+import { facts, liveServer, pageSide, ready } from "./liveFixtures";
+import { createPageLive, holdsForMutation } from "./pageLive";
 import { useVersionRestore } from "./useVersionRestore";
 
 interface Toast {
@@ -121,6 +122,44 @@ it("says nothing was undone when someone edited the page after the restore", asy
   expect(lastToast().action).toBeUndefined();
 });
 
+it.each(["restore", "undo"])(
+  "refreshes an open page when a %s was written but did not sync",
+  async (action) => {
+    if (action === "undo") {
+      world.answers = [restoredAnswer];
+      await restore(data, version);
+    }
+    const leave = openPage("warm");
+    try {
+      world.answers = [refused("restore-refused")];
+      world.log = [];
+      if (action === "undo") {
+        await pressToast();
+        expect(lastToast()).toMatchObject({ tone: "failure", body: documentWords.restoreRefused });
+        expect(lastToast().action).toBeUndefined();
+        expect(lastToast().holdsUndo).toBeUndefined();
+      } else {
+        expect(await restore(data, version)).toEqual({
+          kind: "failed",
+          text: documentWords.restoreRefused,
+          retry: false,
+        });
+        expect(world.toasts).toEqual([]);
+      }
+      expect(world.log).toEqual([
+        "close warm",
+        "change",
+        "read again",
+        "read again",
+        "read again",
+        "reopen warm",
+      ]);
+    } finally {
+      leave();
+    }
+  },
+);
+
 it("tries an Undo again with the same request while the page is open elsewhere", async () => {
   world.answers = [restoredAnswer, refused("live-active"), restoredAnswer];
   await restore(data, version);
@@ -191,18 +230,24 @@ it.each([true, false])(
   async (dirty) => {
     world.answers = [restoredAnswer, refused("stale-object")];
     await restore(data, version);
-    let state: PageLiveState = {
-      phase: "lost",
-      confirming: true,
-      unsent: false,
-      facts: null,
-      shown: true,
-      reason: "connection",
-    };
+    const server = liveServer(ready(), ready());
+    const live = createPageLive({
+      workspaceId: "ws-1",
+      accountId: "owner",
+      path,
+      client: server.client,
+      post: () => {},
+    });
+    const page = pageSide(live);
+    live.start();
+    await vi.waitFor(() => expect(server.sockets).toHaveLength(1));
+    server.latest().open();
+    page(1)({ type: "state", facts: facts("live") });
+    server.latest().close();
     const leave = addOpenPage({
       workspaceId: "trip",
       path,
-      guardUnsent: () => holdsForMutation(state),
+      guardUnsent: () => holdsForMutation(live.state()),
       close: async () => void world.log.push("close"),
       reopen: () => world.log.push("reopen"),
     });
@@ -212,7 +257,15 @@ it.each([true, false])(
       expect(world.sent).toHaveLength(1);
       expect(world.log).toEqual([]);
       expect(lastToast()).toMatchObject({ holdsUndo: true, action: { label: confirmWords.undo } });
-      state = { ...state, confirming: false, unsent: dirty };
+      live.retry();
+      await vi.waitFor(() => expect(server.sockets).toHaveLength(2));
+      server.latest().open();
+      page(1)({ type: "state", facts: facts("disconnected") });
+      await pressToast();
+      expect(world.log).toEqual([]);
+      expect(world.sent).toHaveLength(1);
+      expect(lastToast().holdsUndo).toBe(true);
+      page(2)({ type: "state", facts: facts("live", dirty ? 1 : 0) });
       await pressToast();
       if (dirty) {
         expect(world.log).toEqual([]);
@@ -221,13 +274,15 @@ it.each([true, false])(
           holdsUndo: true,
           action: { label: confirmWords.undo },
         });
-      } else {
-        expect(world.log).toEqual(["close", "change", "reopen"]);
-        expect(world.sent).toHaveLength(2);
-        expect(lastToast()).toMatchObject({ body: documentWords.undoRestoreChanged });
+        page(2)({ type: "state", facts: facts("live") });
+        await pressToast();
       }
+      expect(world.log).toEqual(["close", "change", "reopen"]);
+      expect(world.sent).toHaveLength(2);
+      expect(lastToast()).toMatchObject({ body: documentWords.undoRestoreChanged });
     } finally {
       leave();
+      await live.end();
     }
   },
 );

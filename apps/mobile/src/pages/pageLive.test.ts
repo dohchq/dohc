@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Answer } from "../server/testServer";
 import { incoming, outgoing, toBase64, type ToPage } from "./liveBridge";
 import { answer, facts, liveServer, OPEN, pageSide, ready, TICKET, TOKEN } from "./liveFixtures";
-import { createPageLive, holdsUnsent, liveMark } from "./pageLive";
+import { createPageLive, holdsForMutation, holdsUnsent, liveMark } from "./pageLive";
 
 function setup(...answers: Answer[]) {
   const t = liveServer(...answers);
@@ -153,6 +153,41 @@ describe("the save mark", () => {
 });
 
 describe("drops", () => {
+  it("accepts a final report while the retry is still opening", async () => {
+    const t = await connected(ready(), ready());
+    const first = t.fromPage(1);
+    first({ type: "state", facts: facts("live", 1) });
+    t.latest().close();
+    t.live.retry();
+    first({ type: "close" });
+    expect(holdsForMutation(t.live.state())).toBe(true);
+    first({ type: "state", facts: facts("disconnected") });
+    expect(holdsForMutation(t.live.state())).toBe(false);
+    await t.live.end();
+  });
+
+  it("waits for the latest editor after two drops even if the first editor reports clean", async () => {
+    const t = await connected(ready(), ready());
+    const first = t.fromPage(1);
+    first({ type: "state", facts: facts("live") });
+    t.latest().close();
+    t.live.retry();
+    await vi.waitFor(() => expect(t.sockets).toHaveLength(2));
+    t.latest().open();
+    expect(holdsForMutation(t.live.state())).toBe(true);
+    const second = t.fromPage(2);
+    second({ type: "close" });
+    first({ type: "close" });
+    first({ type: "state", facts: facts("disconnected") });
+    expect(t.live.state()).toMatchObject({ phase: "lost", confirming: true });
+    second({ type: "state", facts: facts("live") });
+    expect(holdsForMutation(t.live.state())).toBe(true);
+    second({ type: "state", facts: facts("disconnected", 1) });
+    expect(holdsForMutation(t.live.state())).toBe(true);
+    second({ type: "state", facts: facts("disconnected") });
+    expect(holdsForMutation(t.live.state())).toBe(false);
+  });
+
   it("reconnects the same page after a lost connection, with a new open and a new numbering", async () => {
     const t = await connected(ready(), ready());
     const page = t.fromPage(1);

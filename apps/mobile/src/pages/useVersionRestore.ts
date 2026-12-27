@@ -49,8 +49,9 @@ export function useVersionRestore() {
           const answer = await fileWriteOperations(signIn.client, workspaceId).restorePageVersion(
             input,
           );
-          // Read again before the page opens for editing, so it never opens on the text it had.
-          if (answer.ok && current()) {
+          // Even a change Main declined was written to the server's copy.
+          // Refresh before reopening any screen that still has the old text.
+          if ((answer.ok || answer.refusal === "restore-refused") && current()) {
             active.invalidate(views.files);
             active.invalidate(views.page(input.path), true);
             active.invalidate(views.documentCollections);

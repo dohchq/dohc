@@ -80,6 +80,8 @@ export const documentWords = {
   versionsScanLimited: "Only versions from the latest 1,000 changes are shown here.",
   noRecentVersions: "No earlier versions found in the latest 1,000 changes.",
   versionUnavailable: "This version is no longer available.",
+  restoreRefused:
+    "This change didn’t sync. Your phone and computer may show different text. Check the page and any conflicts on desktop before editing.",
   versionsChanged: "This page changed, so nothing was restored. Here are its latest versions.",
   refusedLiveShared:
     "Other people can edit this page live, so an earlier version can't be restored. Open the version you want and copy its text into the page.",

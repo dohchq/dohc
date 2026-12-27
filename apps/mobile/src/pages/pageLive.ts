@@ -163,12 +163,10 @@ export function createPageLive(options: {
   const isSettled = (facts: LiveFacts | null) =>
     facts?.status === "disconnected" || facts?.status === "quarantined";
 
-  function lose(reason: string, fromPage = false) {
+  function lose(reason: string) {
     if (state.phase === "ended" || state.phase === "refused") return;
     const confirming =
-      !fromPage &&
-      !isSettled(state.facts) &&
-      (Boolean(open?.connected) || Boolean(state.confirming));
+      !isSettled(state.facts) && (Boolean(open?.connected) || Boolean(state.confirming));
     void close();
     set({ phase: "lost", reason, confirming });
   }
@@ -240,7 +238,8 @@ export function createPageLive(options: {
       if (socket.protocol !== "dohc-live-v1") return refuse("invalid-socket-protocol");
       stream = next;
       held.connected = true;
-      set({ phase: "open", reason: null, confirming: false });
+      // A new socket says nothing about the edits the provider kept across the drop.
+      set({ phase: "open", reason: null });
       next.toPage({
         type: "connect",
         limits: answer.limits,
@@ -268,15 +267,11 @@ export function createPageLive(options: {
     const held = stream;
     const order = held?.check(message) ?? "stale";
     if (order === "stale") {
-      if (retired?.check(message) === "next") {
-        if (message.type === "state") {
-          const settled = isSettled(message.facts);
-          if (message.facts.unsent || (settled && state.confirming))
-            set({
-              ...(message.facts.unsent ? { unsent: true } : {}),
-              ...(settled ? { confirming: false } : {}),
-            });
-        } else if (message.type === "close" && state.confirming) set({ confirming: false });
+      if (retired?.check(message) === "next" && message.type === "state") {
+        // Only until the next connect can the old provider settle the pending check.
+        if (!held && isSettled(message.facts))
+          set({ unsent: message.facts.unsent, confirming: false });
+        else if (message.facts.unsent) set({ unsent: true });
       }
       return;
     }
@@ -303,16 +298,18 @@ export function createPageLive(options: {
         return;
       case "close":
         // Only the open connection's: a late one must not end the open Try again started.
-        if (state.phase === "open") lose("connection", true);
+        // The provider can post close before its final state.
+        if (state.phase === "open") lose("connection");
         return;
       case "state": {
+        retired = null;
         const facts = message.facts;
         const settled = isSettled(facts);
         set({
           facts,
           unsent: facts.unsent,
           shown: state.shown || facts.status === "live",
-          ...(settled ? { confirming: false } : {}),
+          ...(settled || state.phase === "open" ? { confirming: false } : {}),
           ...(facts.status === "live" ? { objectId: held.objectId } : {}),
         });
         if (facts.status !== "quarantined") return;
