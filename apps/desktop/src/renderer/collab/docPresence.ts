@@ -247,6 +247,8 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
       if (departed.length > 0) {
         removeAwarenessStates(awareness, departed, "presence-remote");
         for (const id of departed) {
+          // The same document can rejoin with a fresh awareness clock.
+          awareness.meta.delete(id);
           remoteClients.delete(id);
           ycOwners.delete(id);
         }
@@ -323,7 +325,6 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
 }
 
 const noteAwarenesses = new WeakMap<Y.Doc, SnapshotAwareness>();
-const cursorPanes = new WeakMap<Awareness, Awareness>();
 
 function noteAwareness(doc: Y.Doc): SnapshotAwareness {
   let awareness = noteAwarenesses.get(doc);
@@ -332,28 +333,6 @@ function noteAwareness(doc: Y.Doc): SnapshotAwareness {
     noteAwarenesses.set(doc, awareness);
   }
   return awareness;
-}
-
-// One editor pane's view of its note's awareness. y-tiptap clears the shared
-// cursor from any unfocused or closing view, and CollaborationCaret writes a
-// blank `user` on mount, so a pane writes only the cursor, and clears it only
-// while it is the pane that set it. Its own state never draws as a caret.
-export function notePaneAwareness(doc: Y.Doc): Awareness {
-  const shared = noteAwareness(doc);
-  const pane = Object.create(shared) as Awareness;
-  pane.setLocalStateField = (field: string, value: unknown) => {
-    if (field !== "cursor") return;
-    if (value !== null) cursorPanes.set(shared, pane);
-    else if (cursorPanes.get(shared) === pane) cursorPanes.delete(shared);
-    else return;
-    shared.setLocalStateField(field, value);
-  };
-  pane.getStates = () => {
-    const states = new Map(shared.getStates());
-    states.delete(shared.clientID);
-    return states;
-  };
-  return pane;
 }
 
 interface NoteSession {
