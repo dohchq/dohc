@@ -263,14 +263,6 @@ impl EngineService {
         }
     }
 }
-#[cfg(test)]
-static CLOSE_WRITE_SESSION: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashSet<String>>,
-> = std::sync::OnceLock::new();
-#[cfg(test)]
-pub(super) fn mutate_close_write_session(id: String) {
-    lock(CLOSE_WRITE_SESSION.get_or_init(std::sync::Mutex::default)).insert(id);
-}
 
 impl VersionFence {
     pub(super) fn link_document_is_open(
@@ -824,10 +816,6 @@ impl VersionFence {
             // fence still name each session's note.
             for (session_id, key) in session_views {
                 let keep_write = undo && undo_writes.contains(&key.object_id);
-                #[cfg(test)]
-                let keep_write = keep_write
-                    && !lock(CLOSE_WRITE_SESSION.get_or_init(std::sync::Mutex::default))
-                        .remove(&session_id);
                 if keep_write {
                     settle_for_fence(&sessions, &self_writes, &barriers.turn, &session_id, &token)
                         .await?;

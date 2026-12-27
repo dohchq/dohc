@@ -144,12 +144,10 @@ impl Fixture {
 async fn ordinary_open_rewrite_and_inverse_preserve_typing_labels_and_new_links() {
     let f = Fixture::new(3, 3).await;
     let (lease, _) = f.open_document("source-0000").await;
-    let start = Instant::now();
     assert_eq!(
         f.pass("open-forward", Arc::new(NoFaults)).await.unwrap()["documents"],
         3
     );
-    let forward_ns = start.elapsed().as_nanos();
     let projected = f
         .document("source-0000")
         .await
@@ -164,9 +162,7 @@ async fn ordinary_open_rewrite_and_inverse_preserve_typing_labels_and_new_links(
     let body = "typing [[new#part|edited label]] [[./new.md]] [old](new.md) [[new]]";
     f.type_document("source-0000", body).await;
     f.settle_document("source-0000").await;
-    let start = Instant::now();
     let result = f.undo_open_with_busy_retry().await.unwrap();
-    let undo_ns = start.elapsed().as_nanos();
     assert!(result.not_restored.is_empty());
     let expected = "typing [[old#part|edited label]] [[./old.md]] [old](old.md) [[new]]\n";
     assert_eq!(f.text("source-0000.md").await, expected);
@@ -182,14 +178,6 @@ async fn ordinary_open_rewrite_and_inverse_preserve_typing_labels_and_new_links(
         f.leases
             .is_held(&DocKey::new(&f.ws, "main", "source-0000").unwrap())
     );
-    if let Ok(dir) = std::env::var("DOHC_LINK_REWRITE_EVIDENCE_DIR") {
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            std::path::Path::new(&dir).join("open-turns.json"),
-            json!({"forwardNs":forward_ns,"undoNs":undo_ns}).to_string(),
-        )
-        .unwrap();
-    }
     drop(lease);
     f.close().await;
 }
