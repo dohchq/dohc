@@ -28,6 +28,7 @@ import {
   isDatasetServerNotFound,
   readDatasetServerError,
 } from "../ipc/errorWords";
+import { abortable } from "../window/browserSessionControl";
 import type { LocalAppPrepared, LocalAppRow, LocalAppStore } from "./localAppStore";
 import {
   LocalAppConflictError,
@@ -252,16 +253,6 @@ export function classifyServerError(error: unknown, signal?: AbortSignal): unkno
   return error;
 }
 
-/** Waits for `work` until `signal` stops the wait; `work` itself goes on. */
-function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const stop = () => reject(signal.reason);
-    signal.addEventListener("abort", stop, { once: true });
-    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
-  });
-}
-
 /**
  * Apps approved on this computer over Collections on the workspace's server.
  * This computer keeps each approval; the server keeps it too, and runs the
@@ -340,15 +331,15 @@ export function createServerDatasetApps(options: {
     let sent: Promise<unknown> | undefined;
     const result = (async () => {
       const stop = AbortSignal.any([signal, options.lifetime]);
-      while (found.sending) await until(found.sending, stop);
+      while (found.sending) await abortable(found.sending, stop);
       stop.throwIfAborted();
       // A request already sent can still reach the server after its caller stops waiting, so it goes for the
       // workspace's lifetime, and counts as on its way until the server answers or the workspace closes.
       const request = options.server.approve(candidate, requestSignal);
       sent = request;
-      return then(await until(request, stop));
+      return then(await abortable(request, stop));
     })();
-    const settled = () => sent && until(sent, options.lifetime);
+    const settled = () => sent && abortable(sent, options.lifetime);
     const finished = result.then(settled, settled).catch(() => undefined);
     found.approving.add(finished);
     own(finished);
@@ -426,7 +417,7 @@ export function createServerDatasetApps(options: {
         if (approvals.get(row.publicationId) === revision) approvals.delete(row.publicationId);
       });
     }
-    return signal ? until(revision, signal) : revision;
+    return signal ? abortable(revision, signal) : revision;
   };
   const approvedHere = (publicationId: string, expected?: number) => {
     try {
@@ -459,7 +450,7 @@ export function createServerDatasetApps(options: {
           };
           found.sending = request.then(clear, clear);
           try {
-            await until(request, lifetime);
+            await abortable(request, lifetime);
             break;
           } catch (error) {
             // The server holds no such app or Collection.

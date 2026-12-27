@@ -30,6 +30,7 @@ import {
   type LocalAppAction,
 } from "./localAppLaunch";
 import { runWithFieldNames } from "./appFieldNames";
+import { abortable } from "../window/browserSessionControl";
 import { parseAppAttempt, parseAppUpload, selectDatasetCapability } from "./localDatasetApps";
 
 export interface SyncedVisitorPreviewSeed {
@@ -96,24 +97,6 @@ type PreviewSession = {
 };
 
 const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-
-function until<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
-}
 
 function referencedPreviewFileIds(input: unknown): Set<string> {
   const ids = new Set<string>();
@@ -248,7 +231,7 @@ export function createSyncedVisitorPreview(options: {
         if (session.datasets.get(cap.datasetId) === pending) session.datasets.delete(cap.datasetId);
       });
     }
-    return until(pending, callerSignal);
+    return abortable(pending, callerSignal);
   };
 
   const linkCaller = (visitor: AppPreviewVisitor) => ({

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { BrowserControlError, SessionControl } from "./browserSessionControl";
+import { abortable, BrowserControlError, SessionControl } from "./browserSessionControl";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -10,6 +10,15 @@ const reason = (promise: Promise<unknown>) =>
     () => "resolved",
     (error: unknown) => (error instanceof BrowserControlError ? error.reason : String(error)),
   );
+
+it("observes a later failure even when the caller already stopped waiting", async () => {
+  const work = Promise.withResolvers<void>();
+  const stopped = new Error("Stopped");
+  await expect(abortable(work.promise, AbortSignal.abort(stopped))).rejects.toBe(stopped);
+  work.reject(new Error("Late failure"));
+  // Let an unhandled rejection surface before the test ends.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+});
 
 it("runs one agent's writes in order and keeps other agents out while it holds the page", async () => {
   const control = new SessionControl();

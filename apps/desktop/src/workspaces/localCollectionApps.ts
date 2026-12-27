@@ -22,6 +22,7 @@ import { isShareablePath } from "@dohc/security-contract/share-selector";
 import type { JournalDb } from "@dohc/app-backend-runtime/journal";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import type { ActiveAgentRun } from "../agents/activeAgentRun";
+import { abortable } from "../window/browserSessionControl";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import {
   LocalAppUnavailableError,
@@ -134,16 +135,6 @@ const createBytes = (
   ) + 256;
 const base32 = (bytes: Uint8Array) =>
   [...bytes].map((byte) => "abcdefghijklmnopqrstuvwxyz234567"[byte % 32]).join("");
-/** Stops waiting when the signal aborts. The work itself continues. */
-function until<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  let stop!: () => void;
-  const aborted = new Promise<never>((_, reject) => {
-    stop = () => reject(signal.reason);
-    signal.addEventListener("abort", stop, { once: true });
-  });
-  return Promise.race([pending, aborted]).finally(() => signal.removeEventListener("abort", stop));
-}
 
 export function localCollectionAppStorage(db: JournalDb): LocalAppStorage {
   return {
@@ -217,7 +208,7 @@ export function createLocalCollectionApps(options: {
   ): Promise<T> {
     const pending = Promise.resolve().then(() => reach(options.engine()));
     try {
-      return await (signal ? until(pending, signal) : pending);
+      return await (signal ? abortable(pending, signal) : pending);
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
       throw error instanceof LocalCollectionRefusal
@@ -448,7 +439,7 @@ export function createLocalCollectionApps(options: {
     );
     const answer = async (row: Create) => {
       if (row.payload_sha256 === payload && row.envelope !== null)
-        await until(settle(publicationId, key), signal).catch(() => {});
+        await abortable(settle(publicationId, key), signal).catch(() => {});
       // Only a request whose approval lasted until now receives the outcome.
       signal.throwIfAborted();
       current(publicationId, input.authorityRevision);

@@ -1,5 +1,6 @@
 import type { DatasetPlace } from "@dohc/cli/dataset";
 import { CollectionMoveUnfinishedError } from "../ipc/errorWords";
+import { abortable } from "../window/browserSessionControl";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import type { LocalDatasetHost } from "./localDatasetHost";
 import type { DatasetTransferStatus } from "./localDatasetTransfer";
@@ -397,15 +398,5 @@ export function createBackgroundDatasetRouter(
     },
     marker: (datasetId) => local.transferStatus(datasetId),
     remote,
-  });
-}
-
-// Settles with the work, or rejects when the signal aborts. Aborting stops only the wait, not the work.
-function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
   });
 }

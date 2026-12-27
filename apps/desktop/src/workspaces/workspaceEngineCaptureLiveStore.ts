@@ -49,6 +49,7 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { abortable } from "../window/browserSessionControl";
 import type { ShareUnconfirmedChanges, ShareViewSelector } from "./shareViewInfo";
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import {
@@ -707,25 +708,6 @@ export function createCaptureLiveStores(
       retryTransportErrors: true,
       ...options,
     });
-  }
-
-  async function waitForCapture<T>(
-    signal: AbortSignal | undefined,
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    signal?.throwIfAborted();
-    if (!signal) return await operation();
-    let rejectAbort!: (reason: unknown) => void;
-    const cancelled = new Promise<never>((_resolve, reject) => {
-      rejectAbort = reject;
-    });
-    const abort = () => rejectAbort(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    try {
-      return await Promise.race([operation(), cancelled]);
-    } finally {
-      signal.removeEventListener("abort", abort);
-    }
   }
 
   async function runRawMutation<T>(
@@ -1582,7 +1564,8 @@ export function createCaptureLiveStores(
         timer = setTimeout(() => reject(didNotSettle()), Math.max(0, deadline - performance.now()));
       });
       try {
-        await waitForCapture(signal, () => Promise.race([settle(), expired]));
+        const settling = Promise.race([settle(), expired]);
+        await (signal ? abortable(settling, signal) : settling);
       } catch (error) {
         signal?.throwIfAborted();
         if (error instanceof DaemonRefusalError && error.wireCode === "DEADLINE_EXCEEDED") {
