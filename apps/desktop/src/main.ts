@@ -87,7 +87,7 @@ import {
   createOwnerShareLabelRefresh,
   createRoomCanvasNameLookup,
 } from "./workspaces/ownerShareLabels";
-import { listCanvasLayouts, readCanvasLayout } from "./workspaces/roomLayout";
+import { listCanvasLayouts, readCanvasLayout, readRoomLayout } from "./workspaces/roomLayout";
 import { describeAutomationDataset } from "./workspaces/automationDatasetDescription";
 import {
   datasetPathOf,
@@ -3694,8 +3694,18 @@ function engineForWorkspace(
   const refreshShareLabels = () =>
     scheduleShareLabelRefresh(workspace.workspaceId, () => {
       let groups: Promise<Map<string, string>> | undefined;
-      const roomCanvasName = createRoomCanvasNameLookup(() =>
-        listCanvasLayouts(workspace.rootPath),
+      const groupNames = () => (groups ??= ownerGroupNames(workspace));
+      const roomCanvasName = createRoomCanvasNameLookup(
+        () => listCanvasLayouts(workspace.rootPath),
+        async (folder, wireId) => {
+          const record = await readRoomLayout(workspace.rootPath, folder, wireId).catch(
+            (error: unknown) => {
+              if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+              throw error;
+            },
+          );
+          return record && !record.layout.deleted ? record.layout.title : null;
+        },
       );
       return refreshOwnerShareLabels({
         workspaceId: workspace.workspaceId,
@@ -3736,7 +3746,13 @@ function engineForWorkspace(
           labelsForOwnerShare(workspace, credentials, selector, {
             refresh: true,
             roomCanvasName,
-            groupNames: () => (groups ??= ownerGroupNames(workspace)),
+            groupNames,
+          }),
+        recheckChannel: (selector) =>
+          labelsForOwnerShare(workspace, credentials, selector, {
+            refresh: true,
+            roomCanvasName: (wireId) => roomCanvasName(wireId, true),
+            groupNames,
           }),
         update: (shareId, labels) =>
           relayShareJsonWithCredentials(
