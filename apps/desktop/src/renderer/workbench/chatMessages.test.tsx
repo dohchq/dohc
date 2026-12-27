@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { fireEvent, render } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { continuesRun, MentionText, MessageReactions } from "./chatMessages";
 
-it("lets Escape cancel composition before dismissing the reaction picker", () => {
+afterEach(cleanup);
+
+function openPicker() {
   const view = render(
     <MessageReactions
       messageId="m"
@@ -16,7 +19,27 @@ it("lets Escape cancel composition before dismissing the reaction picker", () =>
   const trigger = view.getByRole("button", { name: "Add reaction" });
   vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 20, 20));
   fireEvent.click(trigger);
-  const input = view.getByLabelText("Search emoji or paste any emoji");
+  return { view, trigger, input: view.getByLabelText("Search emoji or paste any emoji") };
+}
+
+it("keeps focus on the first new choice when More emoji disappears", async () => {
+  const user = userEvent.setup();
+  const { view, trigger, input } = openPicker();
+  fireEvent.change(input, { target: { value: "face" } });
+  const more = await view.findByText("More emoji");
+  const previous = view.getAllByTestId("chat-reaction-choice").length;
+  await user.click(more);
+  expect(view.queryByText("More emoji")).toBeNull();
+  const focused = document.activeElement;
+  const firstNew = view.getAllByTestId("chat-reaction-choice")[previous];
+  await user.keyboard("{Escape}");
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(trigger);
+  expect(focused).toBe(firstNew);
+});
+
+it("lets Escape cancel composition before dismissing the reaction picker", () => {
+  const { trigger, input } = openPicker();
   fireEvent.keyDown(input, { key: "Escape", isComposing: true });
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
   fireEvent.keyDown(input, { key: "Escape" });
@@ -27,7 +50,6 @@ it("lets Escape cancel composition before dismissing the reaction picker", () =>
   expect(trigger.getAttribute("aria-expanded")).toBe("true");
   fireEvent.keyDown(trigger, { key: "Escape" });
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
-  view.unmount();
 });
 
 it("keeps work, people and file headings in source order in plain chat text", () => {
@@ -49,7 +71,6 @@ it("keeps work, people and file headings in source order in plain chat text", ()
   expect(view.container.textContent).toMatch(/#route today$/);
   fireEvent.click(view.getByTestId("body-file-mention"));
   expect(open).toHaveBeenCalledWith("docs/plan.md", "route");
-  view.unmount();
 });
 
 describe("continuesRun", () => {

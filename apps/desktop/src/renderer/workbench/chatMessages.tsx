@@ -250,6 +250,9 @@ function reactionerNames(records: readonly ChatReactionRecord[]): string {
   return records.map((record) => chatAuthorLabel(record)).join(", ");
 }
 
+const EMOJI_PAGE_SIZE = 96;
+const EMOJI_CHOICE = "button[data-emoji]";
+
 // One message's reaction row: existing pills (grouped by emoji) plus an
 // add-reaction affordance. Kept obvious — pills show emoji + count, yours are
 // highlighted, and the picker searches the Unicode emoji catalog.
@@ -277,7 +280,13 @@ export function MessageReactions(props: {
   const [pickerPosition, setPickerPosition] = useState({ left: 0, top: 0 });
   const pickerId = useId();
   const [query, setQuery] = useState("");
-  const [visibleCount, setVisibleCount] = useState(96);
+  const [visibleCount, setVisibleCount] = useState(EMOJI_PAGE_SIZE);
+  // More emoji disappears on the last page. Keep focus and Escape in the grid.
+  useLayoutEffect(() => {
+    if (visibleCount <= EMOJI_PAGE_SIZE) return;
+    const choices = emojiGridRef.current?.querySelectorAll<HTMLButtonElement>(EMOJI_CHOICE);
+    choices?.[visibleCount - EMOJI_PAGE_SIZE]?.focus();
+  }, [visibleCount]);
   const [catalog, setCatalog] = useState<readonly { emoji: string; name: string }[]>([]);
   const emojiNames = useMemo(
     () =>
@@ -418,7 +427,7 @@ export function MessageReactions(props: {
       title="Add reaction"
       onClick={() => {
         setQuery("");
-        setVisibleCount(96);
+        setVisibleCount(EMOJI_PAGE_SIZE);
         setPickerOpen((open) => !open);
       }}
       className={`${TOOLBAR_BUTTON} text-muted`}
@@ -457,14 +466,13 @@ export function MessageReactions(props: {
             value={query}
             onChange={(event) => {
               setQuery(event.currentTarget.value);
-              setVisibleCount(96);
+              setVisibleCount(EMOJI_PAGE_SIZE);
             }}
             className="w-full rounded-md border border-line bg-bg py-1.5 pl-7 pr-7 text-[13px] text-ink placeholder:text-subtle"
             onKeyDown={(event) => {
               if (event.key === "ArrowDown" && !isComposingKey(event)) {
-                const firstChoice = emojiGridRef.current?.querySelector<HTMLButtonElement>(
-                  `[data-testid="${props.testIdPrefix}-reaction-choice"]`,
-                );
+                const firstChoice =
+                  emojiGridRef.current?.querySelector<HTMLButtonElement>(EMOJI_CHOICE);
                 if (firstChoice) {
                   event.preventDefault();
                   firstChoice.focus();
@@ -491,7 +499,7 @@ export function MessageReactions(props: {
               title="Clear search"
               onClick={() => {
                 setQuery("");
-                setVisibleCount(96);
+                setVisibleCount(EMOJI_PAGE_SIZE);
                 searchInputRef.current?.focus();
               }}
               className="absolute right-1.5 grid size-5 place-items-center rounded text-subtle hover:bg-hover hover:text-ink"
@@ -505,9 +513,7 @@ export function MessageReactions(props: {
           className="grid h-56 content-start grid-cols-8 gap-0.5 overflow-y-auto"
           onKeyDown={(event) => {
             const buttons = [
-              ...(emojiGridRef.current?.querySelectorAll<HTMLButtonElement>(
-                `[data-testid="${props.testIdPrefix}-reaction-choice"]`,
-              ) ?? []),
+              ...(emojiGridRef.current?.querySelectorAll<HTMLButtonElement>(EMOJI_CHOICE) ?? []),
             ];
             if (buttons.length === 0) return;
             const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
@@ -563,7 +569,7 @@ export function MessageReactions(props: {
             <button
               type="button"
               className="col-span-8 rounded-md p-2 text-[12px] text-muted hover:bg-hover"
-              onClick={() => setVisibleCount((count) => count + 96)}
+              onClick={() => setVisibleCount((count) => count + EMOJI_PAGE_SIZE)}
             >
               More emoji
             </button>
