@@ -15,7 +15,7 @@ import { bridgeMock } from "../workbench/chatBridgeMock.testHarness";
 import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { SharedRoomPanel, useSharedRoomDraft } from "./SharedRoomPanel";
 

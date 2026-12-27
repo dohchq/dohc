@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 import { useRefusals, type Refused } from "./useRefusals";
 
 afterEach(() => document.body.replaceChildren());

@@ -34,7 +34,7 @@ import { WorkspaceFileListingCache } from "../../workspaces/workspaceFileListing
 import { canvasFolder, newCanvas } from "./canvasStore";
 import { dismissOrphanedDraft, useAllOrphanedDrafts } from "../orphanedDrafts";
 import { playSound } from "../sound";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 vi.mock("../sound", () => ({ playSound: vi.fn(), soundOn: () => true, setSoundOn: vi.fn() }));
 

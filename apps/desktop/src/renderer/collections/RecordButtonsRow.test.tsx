@@ -25,7 +25,7 @@ import {
   resetAutomationButtonsForTests,
   useAutomationButtons,
 } from "./useAutomationButtons";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 const focus = vi.hoisted(() => ({ focused: false }));
 vi.mock("../windowFocus", async (importOriginal) => ({

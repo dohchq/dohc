@@ -17,7 +17,7 @@ import { widgetSize } from "./canvasPlacement";
 import { fitCamera, viewport, world } from "./stageGeometry";
 import type { Bounds, MoveInput, Placement } from "./types";
 import { playSound } from "../sound";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 vi.mock("../sound", () => ({ playSound: vi.fn() }));
 

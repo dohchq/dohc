@@ -16,7 +16,7 @@ import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
 import { CanvasAdd } from "./CanvasAdd";
 import { CanvasLive, openStandaloneApp } from "./CanvasLive";
 import type { CanvasContext, Placement } from "./types";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 // A probe that stands in for the table only in the render-count test.
 const probe = vi.hoisted(() => ({

@@ -3,13 +3,8 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { CollectionSchema, CollectionValue } from "@dohc/workspace-contracts";
 import { TableView, type TableNewRecord } from "./TableView";
-import {
-  virtualViewport,
-  indexedValue,
-  makeRecord,
-  makeSchema,
-  recordShakes,
-} from "../testSupport";
+import { virtualViewport, indexedValue, makeRecord, makeSchema } from "../testSupport";
+import { recordShakes } from "../recordShakes.testSupport";
 
 virtualViewport();
 

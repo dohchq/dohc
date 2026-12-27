@@ -12,7 +12,7 @@ import type { CanvasContext } from "./types";
 import { SeenWidgetProvider } from "./ChangeGlow";
 import { SeenCanvas } from "./seen";
 import { WidgetFrame } from "./WidgetSettings";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 const menu = vi.hoisted(() => ({ items: [] as readonly MenuEntry[] }));
 vi.mock(import("../ui/Menu"), async (importOriginal) => ({

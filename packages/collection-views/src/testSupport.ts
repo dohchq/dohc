@@ -89,28 +89,6 @@ export function statusStore(initial: Record<string, TableCellStatus> = {}) {
   return { store, set };
 }
 
-let recorded: Element[] = [];
-
-/**
- * Collects what shakes, as jsdom has no animations. A shake runs on until the next call, so an element
- * can shake only once in each.
- */
-export function recordShakes(): Element[] {
-  const shaken: Element[] = [];
-  recorded = shaken;
-  Element.prototype.animate = function (this: Element, frames: Keyframe[]) {
-    if (frames.some((frame) => frame.translate === "-3px")) shaken.push(this);
-    return {
-      get playState() {
-        return recorded === shaken ? "running" : "finished";
-      },
-      cancel() {},
-      finished: Promise.resolve(),
-    } as never;
-  } as never;
-  return shaken;
-}
-
 // Give the virtualizer a viewport in jsdom and restore it after unmounting.
 export function virtualViewport() {
   const prototype = HTMLElement.prototype;
