@@ -1,14 +1,6 @@
-import {
-  closeSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { atomicReplaceFileSync } from "../atomicReplaceFile";
+import { atomicReplaceFileSync, flushDirectorySync } from "../atomicReplaceFile";
 import { dirname } from "node:path";
 
 export function observationKey(parts: readonly string[]): string {
@@ -23,21 +15,14 @@ export function readObservationFile(file: string): unknown {
   }
 }
 
-/** A failed write leaves the previous observation intact. */
+/** A directory flush can fail after the new observation is visible. */
 export function writeObservationFile(file: string, value: unknown): void {
   const directory = dirname(file);
   mkdirSync(directory, { recursive: true });
   atomicReplaceFileSync(file, (temporary) =>
     writeFileSync(temporary, `${JSON.stringify(value)}\n`, { flag: "wx", mode: 0o600 }),
   );
-  if (process.platform !== "win32") {
-    const directoryFd = openSync(directory, "r");
-    try {
-      fsyncSync(directoryFd);
-    } finally {
-      closeSync(directoryFd);
-    }
-  }
+  flushDirectorySync(directory);
 }
 
 export function removeObservationFile(file: string): void {

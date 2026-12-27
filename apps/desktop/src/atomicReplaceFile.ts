@@ -117,6 +117,10 @@ function flushFileSync(
       wait(delay);
     }
   }
+  flushAndCloseSync(descriptor);
+}
+
+function flushAndCloseSync(descriptor: number): void {
   try {
     fsyncSync(descriptor);
   } catch (error) {
@@ -128,6 +132,11 @@ function flushFileSync(
     throw error;
   }
   closeSync(descriptor);
+}
+
+/** Flush a renamed directory entry where Node can open directory handles. */
+export function flushDirectorySync(directory: string): void {
+  if (process.platform !== "win32") flushAndCloseSync(openSync(directory, "r"));
 }
 
 /**

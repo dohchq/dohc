@@ -69,7 +69,6 @@ function harness() {
     remove: () => {
       saved = null;
     },
-    file: () => "/unused",
   };
   const listReceived = vi.fn(async (): Promise<unknown> => inventory),
     onLive = vi.fn(async () => undefined);

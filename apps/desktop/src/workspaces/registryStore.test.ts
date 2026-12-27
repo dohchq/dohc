@@ -1,7 +1,13 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
-import { createRegistryStore } from "./registryStore";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as atomicFiles from "../atomicReplaceFile";
+import {
+  createRegistryStore,
+  MAX_TRACKED_BATCH_COORDINATES,
+  MAX_TRACKED_SKIP_COORDINATES,
+  mergeShareSkippedOps,
+} from "./registryStore";
 import { createTestScratch } from "./testTemp";
 import { caseFoldDisk } from "../testing/caseFoldDisk";
 import { folderIdentitySync } from "./workspaceRootIdentity";
@@ -22,6 +28,44 @@ beforeEach(async () => {
   const dir = await createTestScratch("dohc-registry-");
   registryPath = join(dir, "workspaces.json");
   store = createRegistryStore(registryPath);
+});
+
+it("reloads the renamed registry when flushing its directory fails", () => {
+  store.register(personal);
+  const failure = new Error("directory sync failed");
+  const flush = vi.spyOn(atomicFiles, "flushDirectorySync").mockImplementationOnce(() => {
+    throw failure;
+  });
+  try {
+    expect(() => store.markOpened(personal.workspaceId, 123)).toThrow(failure);
+    expect(store.find(personal.workspaceId)?.lastOpenedAt).toBe(123);
+  } finally {
+    flush.mockRestore();
+  }
+});
+
+it("recognizes reordered retries only when the skipped batch fits in the registry", () => {
+  const skipped = Array.from(
+    { length: MAX_TRACKED_SKIP_COORDINATES + MAX_TRACKED_BATCH_COORDINATES + 1 },
+    (_, originSeq) => ({
+      originId: "a",
+      originSeq,
+      opKind: "write",
+      code: "skip",
+      detail: "",
+      atMs: 1,
+    }),
+  );
+  const full = mergeShareSkippedOps(undefined, skipped.slice(0, MAX_TRACKED_SKIP_COORDINATES));
+  const extra = skipped.slice(MAX_TRACKED_SKIP_COORDINATES);
+  const batch = extra.slice(0, MAX_TRACKED_BATCH_COORDINATES);
+  const first = mergeShareSkippedOps(full, batch);
+  expect(first.generation).toBe(full.generation + 1);
+  expect(mergeShareSkippedOps(first, batch.reverse()).generation).toBe(first.generation);
+  const oversized = mergeShareSkippedOps(first, extra);
+  expect(oversized.generation).toBe(first.generation + 1);
+  expect(oversized.lastUncountedBatch).toBeUndefined();
+  expect(mergeShareSkippedOps(oversized, extra).generation).toBe(oversized.generation + 1);
 });
 
 it("persists an unfinished join across restarts without exposing recovery details in the workspace list", () => {
