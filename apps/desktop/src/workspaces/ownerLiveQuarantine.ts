@@ -123,13 +123,12 @@ export async function readServerKeptEdits(
  * Reads a refused queue the server keeps, whole, one bounded page per
  * request through `page`, as this computer's engine would read its own. A
  * queue that changed under the read answers as changed. While the server
- * prepares the earlier copy of the workspace that holds it, each page is
- * asked for again after `wait`.
+ * prepares the earlier copy of the workspace that holds it, retry the same
+ * page once a second.
  */
 export async function readServerKeptEditsQueue(
   row: ServerKeptEdits,
   page: (cursor: JsonValue | undefined) => Promise<unknown>,
-  wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 ): Promise<OwnerYDocOutboxRecovery> {
   const served = z
     .object({ ok: z.literal(true), page: z.record(z.string(), z.unknown()) })
@@ -144,7 +143,7 @@ export async function readServerKeptEditsQueue(
           const result = served.parse(await page(params.cursor)).page;
           if (result.kind !== "preparing") return { id: request.id, result: result as JsonValue };
           if (waited >= PREPARING_LIMIT_MS) throw new ServerRecoveryCopyRefusedError("server");
-          await wait(PREPARING_POLL_MS);
+          await new Promise<void>((resolve) => setTimeout(resolve, PREPARING_POLL_MS));
         }
       },
     },
@@ -173,23 +172,9 @@ const BINDING_QUARANTINES = new Set(["stale-binding", "restore-fenced", "binding
 const QUEUE_REFUSALS = new Set(["INVALID_PARAMS", "INTERNAL"]);
 
 /**
- * paused: waiting for the owner. retrying: the owner's Try again waits for
- * delivery. stopping: a Stop waits for the server to stop live editing.
- * not-written: the Stop took the edits into the document but could not write
- * its file.
- * cannot-write: as not-written, but the engine no longer holds that release,
- * so only Save recovery copy remains. unreadable: the engine refused to read
- * the queue's head, so only reading it again can act on it.
+ * Kept owner edits on this computer. A restore's earlier queues and a retired
+ * page's queue can only be saved.
  */
-export type OwnerLiveRecovery =
-  | "paused"
-  | "retrying"
-  | "stopping"
-  | "not-written"
-  | "cannot-write"
-  | "unreadable";
-
-/** Kept owner edits on this computer. A restore's earlier queues and a retired page's queue can only be saved. */
 export type OwnerLiveQuarantineRecord = {
   objectId: string;
   path: string;
@@ -202,13 +187,18 @@ export type OwnerLiveQuarantineRecord = {
       /** The binding generation the queue was refused at, which a Try again names. */
       binding: LiveObjectBinding;
       headDeliveryId: string;
-      recovery: Exclude<OwnerLiveRecovery, "not-written" | "cannot-write" | "unreadable">;
+      /**
+       * A paused queue waits for the owner. Retrying waits for delivery after
+       * Try again. Stopping waits for the server to stop live editing.
+       */
+      recovery: "paused" | "retrying" | "stopping";
     }
   | {
       /** A refused queue whose head the engine refused to read; `reason` names that failure and `binding` is its draft's. */
       outboxId: string;
       binding: LiveObjectBinding;
       headDeliveryId: null;
+      /** Only reading the head again can act on this queue. */
       recovery: "unreadable";
     }
   | {
@@ -216,6 +206,10 @@ export type OwnerLiveQuarantineRecord = {
       outboxId: null;
       binding: LiveObjectBinding | null;
       headDeliveryId: string | null;
+      /**
+       * The Stop could not write the file. With "cannot-write" the engine
+       * no longer holds the release, so only Save recovery copy remains.
+       */
       recovery: "not-written" | "cannot-write";
     }
 );
@@ -248,14 +242,14 @@ export async function readOwnerLiveQuarantines(
   options: {
     unwritten?: readonly UnwrittenRelease[];
     heads?: OwnerLiveHeadCache;
-    signal?: AbortSignal;
     strict?: (binding: LiveObjectBinding) => boolean;
   } = {},
 ): Promise<OwnerLiveQuarantineRecord[]> {
-  const { signal, heads, strict } = options;
+  const { heads, strict } = options;
   const request = () => ({ id: 0, workspace, deadlineMs: 30_000 });
+  // The requester tracks request IDs by client identity. Keep this scan's adapter local.
   const outbox = new OwnerYDocOutbox(
-    { sendRequest: (request) => client.sendRequest(request, signal) },
+    { sendRequest: (request) => client.sendRequest(request, undefined) },
     workspace,
   );
   const found: OwnerLiveQuarantineRecord[] = [];
@@ -302,7 +296,7 @@ export async function readOwnerLiveQuarantines(
   };
   try {
     // Only a Stop for this queue's own version and binding speaks for it.
-    const stops = await client.ownerYDocStopList(request(), signal);
+    const stops = await client.ownerYDocStopList(request(), undefined);
     const stopFor = (binding: LiveObjectBinding) =>
       stops.find(
         (stop) =>
@@ -312,7 +306,7 @@ export async function readOwnerLiveQuarantines(
       );
     let after: Parameters<EngineClient["ownerYDocListDrafts"]>[1]["after"] = null;
     do {
-      const page = await client.ownerYDocListDrafts(request(), { after, limit: 64 }, signal);
+      const page = await client.ownerYDocListDrafts(request(), { after, limit: 64 }, undefined);
       for (const draft of page.drafts) {
         if (draft.state !== "quarantined" || draft.outboxId === null) continue;
         // The engine refusing one queue's head, as while an accepted update
