@@ -497,10 +497,10 @@ import { createLocalChangeAuthor } from "@dohc/workspace-core";
 import { CreateCollectionRecordPayload } from "./ipc/bridgeContract";
 import {
   collectionRecordWrites,
+  runCollectionRecordCreation,
   type CollectionRecordEditContext,
 } from "@dohc/automation-executor/collection-record-edits";
 import {
-  createRecordByHand,
   desktopRecordEditContext,
   type DesktopRecordEditHost,
   type LocalPersonAuthor,
@@ -12488,13 +12488,12 @@ function registerIpcHandlers(): AgentDoors {
       async (operation) => {
         const shared = await createShareViewRecord(operation, input);
         if (shared) return shared;
-        return createRecordByHand(input, {
-          author: createLocalChangeAuthor(localUserDisplayName()),
-          localPerson,
-          withWorkspaceOperation: (work) => work(operation),
-          editContext: (operation: DesktopWorkspaceOperation, person) =>
-            collectionEditContextFor(operation, person),
-        });
+        const author = createLocalChangeAuthor(localUserDisplayName());
+        const person = await localPerson();
+        return runCollectionRecordCreation(
+          async (work) => work(await collectionEditContextFor(operation, person)),
+          { ...input, author },
+        );
       },
     );
   });

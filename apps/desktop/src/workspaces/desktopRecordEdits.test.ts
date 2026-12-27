@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLocalChangeAuthor } from "@dohc/workspace-core";
 import {
   type RecordEditSession,
@@ -35,21 +35,25 @@ async function scratchRoot(): Promise<string> {
   return workspaceRoot;
 }
 
-async function contextFor(materializeOutcome: string) {
-  const capture: DesktopRecordEditHost["capture"] = {
-    openRecordSession: () => Promise.reject(new Error("not used")),
-    writeAuthoredFile: async (absolutePath) => ({
-      resolvedAbsolutePath: absolutePath,
-      materializeOutcome,
-      objectId: "object",
-      momentId: "moment",
-      deduped: false,
-    }),
-  };
+function captureWrite(materializeOutcome: string) {
+  return vi.fn<DesktopRecordEditHost["capture"]["writeAuthoredFile"]>(async (absolutePath) => ({
+    resolvedAbsolutePath: absolutePath,
+    materializeOutcome,
+    objectId: "object",
+    momentId: "moment",
+    deduped: false,
+  }));
+}
+
+async function contextFor(humanId: string, capture: Partial<DesktopRecordEditHost["capture"]>) {
   return desktopRecordEditContext({
-    capture,
+    capture: {
+      openRecordSession: () => Promise.reject(new Error("not used")),
+      writeAuthoredFile: () => Promise.reject(new Error("not used")),
+      ...capture,
+    },
     workspaceRoot: await scratchRoot(),
-    person: personNamed("local:installation"),
+    person: personNamed(humanId),
     withAdapter: async () => null,
     onCaptureSettled: () => () => undefined,
     signal: new AbortController().signal,
@@ -58,33 +62,13 @@ async function contextFor(materializeOutcome: string) {
 
 describe("desktopRecordEditContext createFile for an automation", () => {
   it("names creation with the same key across retries and Collection moves", async () => {
-    const inputs: Array<Parameters<DesktopRecordEditHost["capture"]["writeAuthoredFile"]>> = [];
-    const context = desktopRecordEditContext({
-      capture: {
-        openRecordSession: async () => {
-          throw Error("unused");
-        },
-        writeAuthoredFile: async (...args) => {
-          inputs.push(args);
-          return {
-            resolvedAbsolutePath: args[0],
-            materializeOutcome: "applied",
-            objectId: "object",
-            momentId: "moment",
-            deduped: false,
-          };
-        },
-      },
-      workspaceRoot: await scratchRoot(),
-      person: personNamed("local"),
-      withAdapter: async () => null,
-      onCaptureSettled: () => () => undefined,
-      signal: new AbortController().signal,
-    });
+    const writeAuthoredFile = captureWrite("applied");
+    const context = await contextFor("local", { writeAuthoredFile });
     const text = "---\nid: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb\n---\n";
     await context.createFile("tasks/a.md", text, automation);
     await context.createFile("tasks/a.md", text, automation);
     await context.createFile("moved/a.md", text, automation);
+    const inputs = writeAuthoredFile.mock.calls;
     expect(inputs.map((input) => input[3]?.requestId)).toEqual(
       Array(3).fill(inputs[0]?.[3]?.requestId),
     );
@@ -92,7 +76,9 @@ describe("desktopRecordEditContext createFile for an automation", () => {
   });
 
   it("refuses a conflict publication as a changed file", async () => {
-    const context = await contextFor("conflict");
+    const context = await contextFor("local:installation", {
+      writeAuthoredFile: captureWrite("conflict"),
+    });
     await expect(context.createFile("tasks/a.md", "text", automation)).rejects.toBeInstanceOf(
       AuthoredTextChangedError,
     );
@@ -100,27 +86,8 @@ describe("desktopRecordEditContext createFile for an automation", () => {
 });
 
 it("names main's person on a hand-made record and the run's person on an automation's or agent's", async () => {
-  const writes: Array<Parameters<DesktopRecordEditHost["capture"]["writeAuthoredFile"]>> = [];
-  const context = desktopRecordEditContext({
-    capture: {
-      openRecordSession: () => Promise.reject(new Error("not used")),
-      writeAuthoredFile: async (...args) => {
-        writes.push(args);
-        return {
-          resolvedAbsolutePath: args[0],
-          materializeOutcome: "applied",
-          objectId: "object",
-          momentId: "moment",
-          deduped: false,
-        };
-      },
-    },
-    workspaceRoot: await scratchRoot(),
-    person: personNamed("local:installation"),
-    withAdapter: async () => null,
-    onCaptureSettled: () => () => undefined,
-    signal: new AbortController().signal,
-  });
+  const writeAuthoredFile = captureWrite("applied");
+  const context = await contextFor("local:installation", { writeAuthoredFile });
   const forBob = { ...automation, onBehalfOf: "bob" };
   const scheduled = {
     kind: "automation",
@@ -138,6 +105,7 @@ it("names main's person on a hand-made record and the run's person on an automat
   await context.createFile("tasks/bob.md", "run made", forBob);
   await context.createFile("tasks/weekly.md", "run made", scheduled);
   await context.createFile("tasks/agent.md", "agent made", agent);
+  const writes = writeAuthoredFile.mock.calls;
   expect(writes.map((write) => write[2])).toEqual([
     personNamed("local:installation"),
     forBob,
@@ -157,17 +125,7 @@ it("names main's person on a person's field edit and keeps an automation's or ag
     settleNow: async () => undefined,
     close: async () => undefined,
   };
-  const context = desktopRecordEditContext({
-    capture: {
-      openRecordSession: async () => session,
-      writeAuthoredFile: () => Promise.reject(new Error("not used")),
-    },
-    workspaceRoot: await scratchRoot(),
-    person: personNamed("account-alice"),
-    withAdapter: async () => null,
-    onCaptureSettled: () => () => undefined,
-    signal: new AbortController().signal,
-  });
+  const context = await contextFor("account-alice", { openRecordSession: async () => session });
   const record = await context.openRecord("tasks/one.md");
   const forBob = {
     actorOriginId: automation.automationId,
