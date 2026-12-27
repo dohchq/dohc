@@ -1,28 +1,18 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ComponentProps } from "react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CanvasStage } from "./CanvasStage";
-import type { Move, Placement } from "./types";
+import { card, mockStageBounds, renderStage, type StageProps } from "./CanvasStage.testSupport";
+import type { Move } from "./types";
 import { playSound } from "../sound";
 
 vi.mock("../sound", () => ({ playSound: vi.fn() }));
 
-type Props = ComponentProps<typeof CanvasStage>;
-const card = (id: string, x: number, y: number, width = 200, height = 100): Placement => ({
-  id,
-  source: { kind: "app", path: id },
-  z: 1,
-  bounds: { x, y, width, height },
-});
 let now = 0;
 
 beforeEach(() => {
   vi.useFakeTimers();
   now = 1000;
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 1000, 800),
-  );
+  mockStageBounds();
   vi.spyOn(Event.prototype, "timeStamp", "get").mockImplementation(() => now);
 });
 afterEach(() => {
@@ -32,41 +22,22 @@ afterEach(() => {
   delete document.documentElement.dataset.systemReducedMotion;
 });
 
-function setup(first = [card("a", 100, 100)], more: Partial<Props> = {}) {
+function setup(first = [card("a", 100, 100)], more: Partial<StageProps> = {}) {
   let placements = first;
-  const element = () => (
-    <CanvasStage
-      placements={placements}
-      camera={{ x: 0, y: 0, zoom: 1 }}
-      activeId={null}
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
-      onExpand={vi.fn()}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
-      onMove={onMove}
-      {...more}
-    />
-  );
   const onMove = vi.fn((moves: readonly Move[], _input: string) => {
     placements = placements.map((p) => ({
       ...p,
       bounds: moves.find((m) => m.id === p.id)?.to ?? p.bounds,
     }));
-    rerender(element());
+    show({ placements });
   });
-  const { rerender } = render(element());
-  const stage = screen.getByRole("region", { name: "Canvas" });
+  const { stage, grip, show } = renderStage(placements, { onMove, ...more });
   const press = { pointerId: 3, button: 0 };
   // Moves by `step` every 10 ms, then lets go after `pause`.
   const toss = (step: [number, number], { pause = 5, on = "a", ...keys } = {} as Toss) => {
     let x = 150;
     let y = 110;
-    const target =
-      on === "a"
-        ? screen.getByRole("group", { name: "a" })
-        : stage.querySelector(`[data-cv-edge="${on}"]`)!;
+    const target = on === "a" ? grip("a") : stage.querySelector(`[data-cv-edge="${on}"]`)!;
     fireEvent.pointerDown(target, { ...press, ...keys, clientX: x, clientY: y });
     for (let i = 0; i < 6; i++) {
       now += 10;

@@ -402,18 +402,11 @@ function CanvasStageInner(props: Props) {
   const markMoving = useCallback(() => {
     const desk = stage.current?.closest(".cv-desk");
     if (!desk) return;
-    if (movingDesk.current && movingDesk.current !== desk) {
-      movingDesk.current.removeAttribute("data-cv-moving");
-    }
     movingDesk.current = desk;
     if (!desk.hasAttribute("data-cv-moving")) desk.setAttribute("data-cv-moving", "");
     if (movingTimer.current !== null) clearTimeout(movingTimer.current);
-    movingTimer.current = setTimeout(() => {
-      movingTimer.current = null;
-      movingDesk.current?.removeAttribute("data-cv-moving");
-      movingDesk.current = null;
-    }, 120);
-  }, []);
+    movingTimer.current = setTimeout(clearMoving, 120);
+  }, [clearMoving]);
   const cancelFrame = useCallback(() => {
     if (frame.current !== null) cancelAnimationFrame(frame.current);
     frame.current = null;

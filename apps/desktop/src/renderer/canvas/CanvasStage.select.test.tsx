@@ -1,29 +1,19 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ComponentProps } from "react";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CanvasStage } from "./CanvasStage";
-import type { Bounds, Placement } from "./types";
+import { card, mockStageBounds, renderStage, type StageProps } from "./CanvasStage.testSupport";
+import type { Bounds } from "./types";
 import { playSound } from "../sound";
 
 vi.mock("../sound", () => ({ playSound: vi.fn() }));
 
-type Props = ComponentProps<typeof CanvasStage>;
 const at = (x: number, y: number): Bounds => ({ x, y, width: 200, height: 100 });
-const card = (id: string, bounds: Bounds, z = 1): Placement => ({
-  id,
-  source: { kind: "app", path: id },
-  z,
-  bounds,
-});
-const a = card("a", at(100, 100));
-const b = card("b", at(400, 100));
-const c = card("c", at(700, 500));
+const a = card("a", 100, 100);
+const b = card("b", 400, 100);
+const c = card("c", 700, 500);
 
 beforeEach(() => {
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 1000, 800),
-  );
+  mockStageBounds();
   // Without this, a slow run would turn a quick pan into a flick.
   vi.spyOn(Event.prototype, "timeStamp", "get").mockReturnValue(1);
 });
@@ -32,23 +22,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function setup(more: Partial<Props> = {}) {
-  let props: Props = {
-    placements: [a, b, c],
-    camera: { x: 0, y: 0, zoom: 1 },
-    activeId: null,
-    expandedId: null,
-    onCamera: vi.fn(),
-    onFocus: vi.fn(),
-    onMove: vi.fn(),
-    onExpand: vi.fn(),
+function setup(more: Partial<StageProps> = {}) {
+  const view = renderStage([a, b, c], {
     onRemove: vi.fn(),
-    renderTitle: (p) => p.id,
     renderBody: (p) => <textarea aria-label={"In " + p.id} />,
     ...more,
-  };
-  const { rerender } = render(<CanvasStage {...props} />);
-  const stage = screen.getByRole("region", { name: "Canvas" });
+  });
+  const { stage } = view;
   const drag = (
     on: Element,
     [x, y]: readonly [number, number],
@@ -62,15 +42,9 @@ function setup(more: Partial<Props> = {}) {
     return { to, drop: () => fireEvent.pointerUp(stage, to) };
   };
   return {
-    props,
-    stage,
+    ...view,
     drag,
-    grip: (id: string) => screen.getByRole("group", { name: id }),
     click: (on: Element, keys = {}) => drag(on, [150, 110], [150, 110], keys).drop(),
-    show: (next: Partial<Props>) => {
-      props = { ...props, ...next };
-      rerender(<CanvasStage {...props} />);
-    },
     selected: () =>
       [...stage.querySelectorAll<HTMLElement>("[data-cv-selected]")].map((el) => el.dataset.cvId),
     place: (id: string) => screen.getByRole("article", { name: id }).style.transform,
@@ -139,7 +113,7 @@ it("goes on without a widget someone else moves during the drag, and ends when i
   const { stage, drag, grip, props, show } = setup();
   fireEvent.keyDown(stage, selectAll);
   const { to, drop } = drag(grip("a"), [150, 110], [150, 160], { ctrlKey: true });
-  const elsewhere = card("b", at(400, 300));
+  const elsewhere = card("b", 400, 300);
   show({ placements: [a, elsewhere, c] });
   drop();
   expect(props.onMove).toHaveBeenCalledExactlyOnceWith(
@@ -150,7 +124,7 @@ it("goes on without a widget someone else moves during the drag, and ends when i
     "drag",
   );
   drag(grip("a"), [150, 110], [150, 160], { ctrlKey: true });
-  show({ placements: [card("a", at(0, 0)), elsewhere, c] });
+  show({ placements: [card("a", 0, 0), elsewhere, c] });
   fireEvent.pointerUp(stage, to);
   expect(props.onMove).toHaveBeenCalledOnce();
 });

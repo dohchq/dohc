@@ -12,6 +12,7 @@ import { createRef, Profiler, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
+import type { StageProps } from "./CanvasStage.testSupport";
 import { widgetSize } from "./canvasPlacement";
 import { fitCamera, viewport, world } from "./stageGeometry";
 import type { Bounds, MoveInput, Placement } from "./types";
@@ -41,6 +42,17 @@ const placements: Placement[] = [
   { id: "stock", source: { kind: "app", path: "inventory" }, z: 1, bounds: stock },
   { id: "room", source: { kind: "room" }, z: 2, bounds: { ...stock, x: 300 } },
 ];
+
+const stageDefaults = {
+  camera: initial,
+  activeId: null,
+  expandedId: null,
+  onCamera: () => {},
+  onFocus: () => {},
+  onExpand: () => {},
+  renderTitle: (p) => p.id,
+  renderBody: () => null,
+} satisfies Omit<StageProps, "placements">;
 
 function setup(overlay?: ReactNode, wheelZoom = true, zoom = initial.zoom) {
   const ref = createRef<CanvasStageHandle>();
@@ -345,13 +357,8 @@ it("pans with Space over a widget, releases on blur and leaves text and buttons 
 it("drops copies in world coordinates and leaves chat and app drops alone", () => {
   const { app, input, stage, onDropFiles } = setup();
   const files = [new File(["bytes"], "notes.txt")];
-  const send = (type: string, to: Element) =>
-    fireEvent(
-      to,
-      Object.assign(new MouseEvent(type, { ...press, bubbles: true, cancelable: true }), {
-        dataTransfer: { types: ["Files"], files },
-      }),
-    );
+  const send = (type: "dragover" | "drop", to: Element) =>
+    dragFiles(to, type, { types: ["Files"], files });
   send("dragover", stage);
   expect(screen.getByText("Copy into Fair")).toBeTruthy();
   send("drop", input);
@@ -619,21 +626,16 @@ it("keeps a dragged card at its committed drop position even when the parent re-
           Re-render {tick}
         </button>
         <CanvasStage
+          {...stageDefaults}
           placements={items}
-          camera={initial}
           activeId="stock"
-          expandedId={null}
-          onFocus={vi.fn()}
           onMove={([move]) =>
             setItems((current) =>
               current.map((item) => (item.id === move!.id ? { ...item, bounds: move!.to } : item)),
             )
           }
-          onCamera={vi.fn()}
-          onExpand={vi.fn()}
           onDropFiles={vi.fn()}
           onRemove={vi.fn()}
-          renderTitle={(p) => p.id}
           renderBody={(p) => <div data-tick={tick}>{p.id}</div>}
         />
       </>
@@ -662,16 +664,10 @@ it("follows a neighbor that moves mid-drag, so the release lands where the widge
   const onMove = vi.fn();
   const ui = (x: number) => (
     <CanvasStage
+      {...stageDefaults}
       placements={[placements[0]!, { ...placements[1]!, bounds: { ...stock, x } }]}
-      camera={initial}
       activeId="stock"
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
       onMove={onMove}
-      onExpand={vi.fn()}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
     />
   );
   const { rerender } = render(ui(300));
@@ -693,19 +689,14 @@ it("saves nothing when a widget snaps back to where it started at a fractional z
   const at = { x: 0, y: 0, width: 400, height: 300 };
   render(
     <CanvasStage
+      {...stageDefaults}
       placements={[
         { ...placements[0]!, bounds: at },
         { ...placements[1]!, bounds: { ...at, x: 420, y: 40 } },
       ]}
       camera={{ x: 0, y: 0, zoom: 0.73 }}
       activeId="stock"
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
       onMove={onMove}
-      onExpand={vi.fn()}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
     />,
   );
   const stage = screen.getByRole("region", { name: "Canvas" });
@@ -730,7 +721,17 @@ class FakeDragEvent extends MouseEvent {
   }
 }
 beforeEach(() => vi.stubGlobal("DragEvent", FakeDragEvent));
-afterEach(() => vi.unstubAllGlobals());
+
+function dragFiles(
+  to: Element,
+  type: "dragover" | "drop",
+  dataTransfer: { types: string[]; files: File[]; items?: { kind: string; type: string }[] },
+) {
+  fireEvent(
+    to,
+    new FakeDragEvent(type, { ...press, bubbles: true, cancelable: true, dataTransfer }),
+  );
+}
 
 // Stands in for the drawing editor CanvasInk puts over the canvas.
 function editorOver(stage: HTMLElement) {
@@ -769,12 +770,7 @@ it("leaves pictures dropped on the drawing to the editor and takes every other f
   const { draw, paper } = editorOver(stage);
   const drop = (file: File) => {
     const items = [{ kind: "file", type: file.type }];
-    fireEvent(
-      paper,
-      Object.assign(new MouseEvent("drop", { ...press, bubbles: true, cancelable: true }), {
-        dataTransfer: { types: ["Files"], files: [file], items },
-      }),
-    );
+    dragFiles(paper, "drop", { types: ["Files"], files: [file], items });
   };
   const picture = new File(["bytes"], "stall.png", { type: "image/png" });
   drop(picture);
@@ -800,12 +796,7 @@ it("adds the marks a dropped picture carries instead of opening it over the draw
     files: [picture],
     items: [{ kind: "file", type: picture.type }],
   };
-  fireEvent(
-    paper,
-    Object.assign(new MouseEvent("drop", { ...press, bubbles: true, cancelable: true }), {
-      dataTransfer,
-    }),
-  );
+  dragFiles(paper, "drop", dataTransfer);
   expect(heard).toEqual([true]);
   draw.remove();
 });
@@ -879,19 +870,7 @@ it("sizes edges from the plane's handle step without setting it on the plane", a
 
 it("offers no way to rearrange a stage without move, remove and drop handlers", () => {
   const onExpand = vi.fn();
-  render(
-    <CanvasStage
-      placements={placements}
-      camera={initial}
-      activeId={null}
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
-      onExpand={onExpand}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
-    />,
-  );
+  render(<CanvasStage {...stageDefaults} placements={placements} onExpand={onExpand} />);
   const stage = screen.getByRole("region", { name: "Canvas" });
   stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
   const app = screen.getByRole("article", { name: "stock" });
@@ -909,12 +888,7 @@ it("offers no way to rearrange a stage without move, remove and drop handlers", 
   fireEvent.pointerUp(stage, next);
   doubleClick(grip, stage);
   expect(onExpand).toHaveBeenCalledWith("stock");
-  fireEvent(
-    stage,
-    Object.assign(new MouseEvent("dragover", { ...press, bubbles: true, cancelable: true }), {
-      dataTransfer: { types: ["Files"], files: [] },
-    }),
-  );
+  dragFiles(stage, "dragover", { types: ["Files"], files: [] });
   expect(stage.querySelector(".cv-drop")).toBeNull();
   // Nothing here can change, so the widget has no menu.
   expect(within(app).queryByRole("button", { name: "Widget settings" })).toBeNull();
@@ -925,17 +899,10 @@ it("offers Reset size only on a resized widget and keeps the grip's full instruc
   const onMove = vi.fn();
   const stage = (bounds: Placement["bounds"]) => (
     <CanvasStage
+      {...stageDefaults}
       placements={[{ ...placements[0]!, bounds }]}
-      camera={initial}
-      activeId={null}
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
-      onExpand={vi.fn()}
       onMove={onMove}
       onRemove={vi.fn()}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
     />
   );
   const { rerender } = render(stage({ x: 10, y: 20, width, height }));
@@ -1079,16 +1046,11 @@ it("keeps gliding when a render passes the saved camera back, and jumps to any o
   function Host({ camera }: { camera: typeof initial }) {
     return (
       <CanvasStage
+        {...stageDefaults}
         ref={ref}
         placements={placements}
         camera={camera}
-        activeId={null}
-        expandedId={null}
         onCamera={onCamera}
-        onFocus={vi.fn()}
-        onExpand={vi.fn()}
-        renderTitle={(p) => p.id}
-        renderBody={() => null}
       />
     );
   }
@@ -1293,17 +1255,11 @@ it("lands on the goal when the canvas hides or a widget expands mid-glide", () =
   const onCamera = vi.fn();
   const ui = (more: object) => (
     <CanvasStage
+      {...stageDefaults}
       ref={ref}
       placements={placements}
-      camera={initial}
       zoomLabel={label}
-      activeId={null}
-      expandedId={null}
       onCamera={onCamera}
-      onFocus={vi.fn()}
-      onExpand={vi.fn()}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
       {...more}
     />
   );
@@ -1377,17 +1333,10 @@ it("offers a move only on the widgets that can move, and shakes the title bar of
   const move = vi.fn();
   render(
     <CanvasStage
+      {...stageDefaults}
       placements={placements}
-      camera={initial}
-      activeId={null}
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
-      onExpand={vi.fn()}
       onMove={move}
       canMove={(id) => id === "stock"}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
     />,
   );
   const card = (id: string) => screen.getByRole("article", { name: id });
