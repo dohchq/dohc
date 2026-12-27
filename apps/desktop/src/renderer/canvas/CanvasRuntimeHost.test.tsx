@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { SYNCED as BASE_SYNCED } from "../shell/syncStatus.testHarness";
 import "../../testing/legendListMock";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -29,6 +30,7 @@ import { LazyCollectionPage } from "../shell/lazyViews";
 import { reportTextSave } from "../shell/useDocumentSaveNotices";
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { topModalPanel } from "../modalFocus";
+import { ChatMessageList } from "../workbench/chatMessages";
 import { requestFileComment } from "../workbench/fileComments";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { resetMarkdownChangeMarksCacheForTests } from "../editor/useMarkdownChangeMarks";
@@ -80,14 +82,7 @@ const WORKSPACE: WorkspaceSummary = {
   sync: "on",
 };
 
-const SYNCED: SyncStatusResult = {
-  state: "synced",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: 1_700_000_000_000,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
-  liveSessionsGeneration: 0,
-};
+const SYNCED: SyncStatusResult = { ...BASE_SYNCED, lastSyncedAtMs: 1_700_000_000_000 };
 
 function setupBridge(overrides: Record<string, unknown> = {}) {
   let versionRound: ((message: VersionRoundMessage) => void) | null = null;
@@ -507,6 +502,53 @@ afterEach(() => {
 });
 
 describe("CanvasRuntimeHost", () => {
+  it("saves a chat agent's color for the active home", async () => {
+    const setAgentColor = vi.fn().mockResolvedValue({});
+    setupBridge({ setAgentColor });
+    renderHost(undefined, {
+      desk: (
+        <ChatMessageList
+          testIdPrefix="room"
+          emptyLabel={undefined}
+          loading={false}
+          messages={[
+            {
+              id: "m1",
+              threadId: "room",
+              authorKind: "agent",
+              authorDisplayName: "Nova",
+              authorOwnerDisplayName: "Rei",
+              body: "Done",
+              createdAtMs: 1,
+              presentation: { group: "agent:17", hue: null, self: false },
+            },
+          ]}
+        />
+      ),
+    });
+    const trigger = screen.getByRole("button", { name: "Color for Nova" });
+    const badge = within(trigger).getByTestId("room-agent-badge");
+    fireEvent.mouseOver(badge);
+    expect(screen.getByRole("tooltip", { hidden: true }).textContent).toContain("Rei");
+    fireEvent.click(badge);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    // jsdom still considers manual popovers hidden after showPopover.
+    const picker = screen.getByTestId("agent-color-popover");
+    fireEvent.click(within(picker).getByRole("radio", { name: "Teal", hidden: true }));
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.getAttribute("aria-describedby")).toBe(
+      screen.getByRole("tooltip", { hidden: true }).id,
+    );
+    expect(trigger.querySelector("[tabindex]")).toBeNull();
+    expect(setAgentColor).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE.workspaceId,
+      group: "agent:17",
+      hue: "teal",
+    });
+    await act(async () => {});
+  });
+
   it("answers version rounds ready when edits settle and refuses when an open draft cannot settle", async () => {
     const { api, emitVersionRound } = setupBridge();
     renderHost();

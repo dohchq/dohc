@@ -5,6 +5,7 @@ import { PeekCard } from "../ui/PeekCard";
 import type { ActorPresentation, ChatReportedAgentRecord } from "../../ipc/bridgeContract";
 import { listAgents, type DesktopUserSettings } from "../../settings/userSettings";
 import { AGENT_TOOLS, launchCommand } from "../../agents/agentToolCatalog";
+import { AgentColorAvatar, useHasAgentColorPicker } from "./AgentColorPicker";
 import { useAgentInk } from "./ChatAvatar";
 import { AS_REPORTED, agentCardWords, reportedClaim } from "@dohc/interface-words/notices";
 
@@ -45,6 +46,9 @@ export function AgentBadge(props: {
   // then says whose agent it is on hover or focus.
   children?: ReactNode;
 }) {
+  // When this badge wraps the avatar, the color button owns the click
+  // and the one keyboard stop. A standalone badge still opens its card.
+  const colorTrigger = useHasAgentColorPicker() && props.children != null;
   const settings = useContext(AgentSettingsContext);
   const ink = useAgentInk(props.author.linkAgent ? undefined : props.presentation);
   const { author } = props;
@@ -80,7 +84,7 @@ export function AgentBadge(props: {
     (props.named ?? author.authorDisplayName !== agentCardWords.unnamed);
   return (
     <PeekCard
-      openOnClick
+      openOnClick={!colorTrigger}
       className={ink}
       content={() => (
         <>
@@ -117,18 +121,25 @@ export function AgentBadge(props: {
         </>
       )}
     >
-      {({ descriptionId }) => (
-        <span
-          data-testid={`${props.testIdPrefix}-agent-badge`}
-          tabIndex={0}
-          aria-label={label}
-          aria-describedby={descriptionId}
-          className="inline-flex rounded"
-        >
-          {props.children ?? <Mark size={12} strokeWidth={1.9} aria-hidden />}
-          <span className="sr-only">{label}</span>
-        </span>
-      )}
+      {({ descriptionId }) => {
+        const badge = (
+          <span
+            data-testid={`${props.testIdPrefix}-agent-badge`}
+            tabIndex={colorTrigger ? undefined : 0}
+            aria-label={label}
+            aria-describedby={colorTrigger ? undefined : descriptionId}
+            className="inline-flex rounded"
+          >
+            {props.children ?? <Mark size={12} strokeWidth={1.9} aria-hidden />}
+            <span className="sr-only">{label}</span>
+          </span>
+        );
+        return colorTrigger ? (
+          <AgentColorAvatar descriptionId={descriptionId}>{badge}</AgentColorAvatar>
+        ) : (
+          badge
+        );
+      }}
     </PeekCard>
   );
 }

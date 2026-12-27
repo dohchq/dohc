@@ -97,6 +97,8 @@ import type { RowOpen } from "../workbench/NoticeCenter";
 import type { OpenedShare, SharingFocus } from "../workbench/SharingView";
 import { WorkspaceSyncStatus } from "../workbench/WorkspaceSyncStatus";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { AgentColorContext, saveAgentColor } from "../workbench/AgentColorPicker";
+import { AgentSettingsProvider } from "../workbench/AgentBadge";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import type { CanvasAutomationFocus, TableFocus } from "./CanvasFileModal";
@@ -876,6 +878,10 @@ export function CanvasRuntimeHost(props: {
     bellContainer: workspaceStopped ? null : bellSlot,
   });
   noticesRef.current = notices;
+  const setAgentColor = useMemo(
+    () => saveAgentColor(bridge(), workspaceId, notices.reportError),
+    [workspaceId, notices.reportError],
+  );
 
   homeServer.current = cloudStatus?.workspaceServerUrl;
   useEffect(() => {
@@ -1721,18 +1727,22 @@ export function CanvasRuntimeHost(props: {
   return renderNotices(
     <FileViewHostProvider value={fileViewHost}>
       <div inert={workspaceStopped || undefined} className="relative isolate z-0 h-full w-full">
-        {props.children(
-          embedded
-            ? {
-                ...runtime,
-                syncSettings: {
-                  content: syncSheet,
-                  close: closeSync,
-                  covered: Object.keys(dialog).some((kind) => kind !== "settings"),
-                },
-              }
-            : runtime,
-        )}
+        <AgentSettingsProvider settings={props.settings?.settings ?? null}>
+          <AgentColorContext.Provider value={setAgentColor}>
+            {props.children(
+              embedded
+                ? {
+                    ...runtime,
+                    syncSettings: {
+                      content: syncSheet,
+                      close: closeSync,
+                      covered: Object.keys(dialog).some((kind) => kind !== "settings"),
+                    },
+                  }
+                : runtime,
+            )}
+          </AgentColorContext.Provider>
+        </AgentSettingsProvider>
       </div>
 
       {storeUpdateRefusal ? (

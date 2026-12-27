@@ -48,12 +48,10 @@ function harness(copies: readonly Row[]) {
       clearIdentity: errors.clearIdentity,
     });
   }
-  const view = render(<Shell copies={copies} />);
+  render(<Shell copies={copies} />);
   return {
     bridge,
     errors: () => errors,
-    list: (next: readonly Row[]) => view.rerender(<Shell copies={next} />),
-    unmount: view.unmount,
   };
 }
 

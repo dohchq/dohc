@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { DohcMark } from "@dohc/brand";
+import { errorMessage } from "../workspaces/workspaceError";
 import { requestGuardedReload } from "./RecoveryCloseGuard";
 import { reportRendererError } from "./rendererErrorReport";
 import { TITLEBAR_HEIGHT_PX } from "./tokens";
@@ -30,11 +31,6 @@ function reportBoundaryError(scope: string, error: unknown, info?: ErrorInfo) {
     info?.componentStack ?? "",
   );
   reportRendererError("boundary", error);
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
 }
 
 // Chromium keeps a view's failed load and gives it to every later try until
@@ -131,16 +127,14 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 }
 
-type AppErrorBoundaryState = { error: unknown; hasError: boolean };
-
 // The last line of defense at the root of the tree: whatever escaped every
 // scoped boundary lands on a branded full-window recovery screen instead of a
 // blank window. Reload restarts the renderer cleanly (workspace state is in
 // main / on disk, so nothing is lost).
-export class AppErrorBoundary extends Component<{ children: ReactNode }, AppErrorBoundaryState> {
-  override state: AppErrorBoundaryState = { error: null, hasError: false };
+export class AppErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+  override state: ErrorBoundaryState = { error: null, hasError: false };
 
-  static getDerivedStateFromError(error: unknown): AppErrorBoundaryState {
+  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
     return { error, hasError: true };
   }
 

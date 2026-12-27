@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { SYNCED as syncedStatus } from "./shell/syncStatus.testHarness";
 import {
   act,
   cleanup,
@@ -105,14 +106,6 @@ const page: ListRelayShareLinksResult = {
   supportedLinkAccess: ["view", "comment"],
   links: [row],
   independentGrants: [],
-};
-const syncedStatus: SyncStatusResult = {
-  state: "synced",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: null,
-  liveSessionsGeneration: 0,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
 };
 type Checked = Extract<OwnerAppPublicationResult, { kind: "localChecked" }>;
 type StagedSummary = NonNullable<Checked["staged"]>;

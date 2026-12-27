@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { SYNCED } from "./syncStatus.testHarness";
 import {
   act,
   cleanup,
@@ -59,15 +60,6 @@ const HOME_B: WorkspaceSummary = {
   rootPath: "/home/sam/dohc/fair",
   kind: "personal",
   mode: "local-first",
-};
-
-const SYNCED: SyncStatusResult = {
-  state: "synced",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: null,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
-  liveSessionsGeneration: 0,
 };
 
 const draftRecord = (path: string, text: string): LiveDraftRecoveryRecord => ({
