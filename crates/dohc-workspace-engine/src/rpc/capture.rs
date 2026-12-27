@@ -166,18 +166,6 @@ pub(super) fn capture_operation_id(
     Ok(holds.get(id).and_then(|hold| hold.operation_id.clone()))
 }
 
-pub(super) fn require_capture_hold(
-    open: &OpenWorkspace,
-    hold_id: Option<&str>,
-) -> Result<(), WireError> {
-    match hold_id {
-        Some(id) if !hold_is_live(&mut lock(&open.capture_holds), id, Instant::now()) => Err(
-            WireError::new(ErrorCode::InvalidParams, "capture-hold-ended"),
-        ),
-        _ => Ok(()),
-    }
-}
-
 /// Ends the hold when its lease runs out. A renewal moves the end later; the
 /// timer reads the current end each time it wakes, so it never ends a hold
 /// that was renewed since it was armed.
@@ -212,21 +200,13 @@ async fn replace_stopped_capture(
     mut params: capture_driver::CaptureDriverSpawnParams,
 ) -> bool {
     let _gate = Arc::clone(&params.apply_gate).lock_owned().await;
-    let (stopped, phase) = {
-        let mut slot = lock(&slot);
-        if !slot
-            .as_ref()
-            .is_some_and(|driver| driver.stopped() && !driver.shutdown_requested())
-        {
-            return false;
-        }
-        let Some(stopped) = slot.take() else {
-            return false;
-        };
-        let phase = stopped.replacement_phase();
-        params.initial_author_json = stopped.author_json();
-        (stopped, phase)
+    let Some(stopped) =
+        lock(&slot).take_if(|driver| driver.stopped() && !driver.shutdown_requested())
+    else {
+        return false;
     };
+    let phase = stopped.replacement_phase();
+    params.initial_author_json = stopped.author_json();
     if let Some(task) = stopped.begin_shutdown() {
         let _ = task.await;
     }
@@ -276,11 +256,6 @@ fn move_visible_file(root: &Path, from: &str, to: &str) -> Result<Option<NotMove
         };
         let resolved = std::fs::canonicalize(parent)
             .map_err(|_| invalid("capture.moveFile parent folder does not resolve"))?;
-        if !resolved.starts_with(root) {
-            return Err(invalid(
-                "capture.moveFile parent folder leads outside the workspace",
-            ));
-        }
         let relative = resolved
             .strip_prefix(root)
             .map_err(|_| invalid("capture.moveFile parent folder leads outside the workspace"))?;
@@ -647,7 +622,7 @@ impl EngineService {
             .actor
             .kept_materialization_files(open.workspace_id.clone(), open.root.clone())
             .await
-            .unwrap_or_default();
+            .map_err(map_runtime)?;
         let (capture_recoveries, holds, outside_changes, merge_removals) = open
             .actor
             .capture_notices(open.workspace_id.clone())
@@ -656,9 +631,7 @@ impl EngineService {
         let held_files = held_files_json(&holds);
         let outside_changes = outside_changes_json(&outside_changes);
         let retained_copies = crate::rpc::retained_copies::summary_json(
-            crate::rpc::retained_copies::retained_summary(&open)
-                .await
-                .unwrap_or_default(),
+            crate::rpc::retained_copies::retained_summary(&open).await?,
         );
         let outgrown = lock(&open.capture)
             .as_ref()
@@ -1065,7 +1038,7 @@ impl EngineService {
                 "capture.moveFile needs the workspace's owning handle",
             ));
         }
-        require_capture_hold(&open, Some(&params.hold_id))?;
+        capture_operation_id(&open, Some(&params.hold_id))?;
         let from = tracked_relative_path(&params.from_path)?;
         let to = tracked_relative_path(&params.to_path)?;
         let root = open.root.clone();
@@ -1081,24 +1054,6 @@ impl EngineService {
 
 #[cfg(test)]
 mod tests {
-    #[tokio::test]
-    async fn duplicate_refuses_forged_operation_and_hold_ids() {
-        assert!(serde_json::from_value::<super::CaptureDuplicateParams>(serde_json::json!({"holdId":"hold-forged","fromPath":"a.md","toPath":"b.md","operationId":"dohc-operation:forged"})).is_err());
-        let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let supervisor = Box::leak(Box::new(dohc_engine_runtime::WorkspaceSupervisor::new()));
-        let service = crate::EngineService::with_supervisor(supervisor);
-        let opened = service.workspace_open(&dohc_engine_protocol::transport::RequestContext::unbounded(), serde_json::json!({"rootDir":scratch.path().to_string_lossy(),"workspaceId":"duplicate-forged","captureMode":"none"})).await.unwrap();
-        let handle: dohc_engine_protocol::wire::WorkspaceHandle =
-            serde_json::from_value(opened["workspace"].clone()).unwrap();
-        let result = service
-            .capture_duplicate_file(
-                Some(handle.clone()),
-                serde_json::json!({"holdId":"hold-forged","fromPath":"a.md","toPath":"b.md"}),
-            )
-            .await;
-        assert!(result.is_err(), "an arbitrary id never admits a Duplicate");
-        service.workspace_close(Some(handle)).await.unwrap();
-    }
     use crate::EngineService;
     use crate::capture_driver;
     use crate::lock;
@@ -1241,7 +1196,7 @@ mod tests {
         assert!(!outside.path().join("target").exists());
     }
 
-    async fn lease_fixture() -> (ScratchDir, EngineService, WorkspaceHandle) {
+    async fn workspace_without_capture() -> (ScratchDir, EngineService, WorkspaceHandle) {
         let scratch = ScratchDir::new().expect("scratch");
         let supervisor: &'static WorkspaceSupervisor =
             Box::leak(Box::new(WorkspaceSupervisor::new()));
@@ -1251,7 +1206,7 @@ mod tests {
                 &RequestContext::unbounded(),
                 json!({
                     "rootDir": scratch.path().to_string_lossy(),
-                    "workspaceId": "capture-hold-lease",
+                    "workspaceId": "capture-test",
                     "captureMode": "none",
                 }),
             )
@@ -1261,9 +1216,52 @@ mod tests {
         (scratch, service, handle)
     }
 
+    #[tokio::test]
+    async fn watcher_status_reports_copy_read_failures() {
+        let (_scratch, service, handle) = workspace_without_capture().await;
+        let open = service.open(Some(&handle)).unwrap();
+        let db = rusqlite::Connection::open(open.actor.database_path()).unwrap();
+        // Keep the actor and other notice reads live while one query fails.
+        for table in [
+            "materialization_displacements",
+            #[cfg(unix)]
+            "materialization_retained",
+        ] {
+            db.execute_batch(&format!("ALTER TABLE {table} RENAME TO unavailable"))
+                .unwrap();
+            let error = service
+                .watcher_status(Some(handle.clone()))
+                .await
+                .unwrap_err();
+            assert_eq!(error.message, "state-corrupt", "{table}");
+            db.execute_batch(&format!("ALTER TABLE unavailable RENAME TO {table}"))
+                .unwrap();
+        }
+        let status = service.watcher_status(Some(handle.clone())).await.unwrap();
+        assert_eq!(status["keptFiles"], json!([]));
+        assert_eq!(status["retainedCopies"], json!({"count": 0, "bytes": 0}));
+        drop(db);
+        service.workspace_close(Some(handle)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn duplicate_refuses_forged_operation_and_hold_ids() {
+        let params = json!({"holdId":"hold-forged","fromPath":"a.md","toPath":"b.md"});
+        let mut forged = params.clone();
+        forged["operationId"] = json!("dohc-operation:forged");
+        assert!(serde_json::from_value::<super::CaptureDuplicateParams>(forged).is_err());
+        let (_scratch, service, handle) = workspace_without_capture().await;
+        let error = service
+            .capture_duplicate_file(Some(handle.clone()), params)
+            .await
+            .unwrap_err();
+        assert_eq!(error.message, "capture-hold-ended");
+        service.workspace_close(Some(handle)).await.unwrap();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn renewed_capture_hold_survives_its_first_deadline_then_expires() {
-        let (_scratch, service, handle) = lease_fixture().await;
+        let (_scratch, service, handle) = workspace_without_capture().await;
         let open = service.open(Some(&handle)).expect("open handle");
         let reply = service
             .capture_hold(
@@ -1295,7 +1293,7 @@ mod tests {
                 .expect("late renew"),
             json!({ "renewed": false })
         );
-        assert!(super::require_capture_hold(&open, reply["holdId"].as_str()).is_err());
+        assert!(super::capture_operation_id(&open, reply["holdId"].as_str()).is_err());
         service.workspace_close(Some(handle)).await.expect("close");
     }
 }
