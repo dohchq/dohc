@@ -13,7 +13,7 @@ use yrs::{Map, ReadTxn, Transact, updates::decoder::Decode};
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn markdown_recovery_preparation_exhaustion_survives_workspace_restart_without_a_session() {
     for queued in [false, true] {
-        preparation_exhaustion_without_session(queued, true).await;
+        preparation_exhaustion_without_session(queued).await;
     }
 }
 
@@ -65,7 +65,24 @@ fn connected_store(scratch: &ScratchDir) -> EngineStore {
     store
 }
 
-async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
+async fn configure_witness_reader(
+    open: &OpenWorkspace,
+    scratch: &ScratchDir,
+) -> Arc<dohc_engine_reader::Reader> {
+    let reader = Arc::new(dohc_engine_reader::Reader::new(Some(witness_reader(
+        scratch,
+        "witness-safe",
+    ))));
+    open.actor
+        .configure_reader_resolver(Arc::new(reader_resolver::ReaderResolver::new(
+            reader.clone(),
+        )))
+        .await
+        .unwrap();
+    reader
+}
+
+async fn preparation_exhaustion_without_session(queued: bool) {
     let scratch = ScratchDir::new().unwrap();
     let mut store = connected_store(&scratch);
     let db = engine_db_path(&scratch).unwrap();
@@ -159,17 +176,7 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
         .unwrap()
         .modified()
         .unwrap();
-    let service = EngineService::new();
-    let opened = service
-        .workspace_open(
-            &RequestContext::unbounded(),
-            json!({
-                "rootDir":scratch.path(),"workspaceId":"w","captureMode":"none",
-            }),
-        )
-        .await
-        .unwrap();
-    let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
+    let Restart { service, handle } = Restart::open(&scratch, false).await;
     let open = service.open(Some(&handle)).unwrap();
     let gate = open.session_ops.lock().await;
     let edit_seq = record_reader_edit(
@@ -179,16 +186,7 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
         doc.encode_full_state(),
     )
     .await;
-    let reader = Arc::new(dohc_engine_reader::Reader::new(Some(witness_reader(
-        &scratch,
-        "witness-safe",
-    ))));
-    open.actor
-        .configure_reader_resolver(Arc::new(reader_resolver::ReaderResolver::new(
-            reader.clone(),
-        )))
-        .await
-        .unwrap();
+    let _first_reader = configure_witness_reader(&open, &scratch).await;
     let changed_key = key.clone();
     open.actor
         .markdown_settlement_fault_for_harness(
@@ -294,38 +292,14 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
             .unwrap(),
         modified
     );
-    let (open, handle, reader) = if restart {
-        open.shutdown_capture().await;
-        drop(gate);
-        service.workspace_close(Some(handle)).await.unwrap();
-        drop(open);
-        let opened = service
-            .workspace_open(
-                &RequestContext::unbounded(),
-                json!({
-                    "rootDir":scratch.path(),"workspaceId":"w","captureMode":"none",
-                }),
-            )
-            .await
-            .unwrap();
-        let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
-        let open = service.open(Some(&handle)).unwrap();
-        let reader = Arc::new(dohc_engine_reader::Reader::new(Some(witness_reader(
-            &scratch,
-            "witness-safe",
-        ))));
-        open.actor
-            .configure_reader_resolver(Arc::new(reader_resolver::ReaderResolver::new(
-                reader.clone(),
-            )))
-            .await
-            .unwrap();
-        assert!(service.sessions.lock_for_test().is_empty());
-        (open, handle, reader)
-    } else {
-        drop(gate);
-        (open, handle, reader)
-    };
+    open.shutdown_capture().await;
+    drop(gate);
+    service.workspace_close(Some(handle)).await.unwrap();
+    drop(open);
+    let handle = Restart::open_handle(&service, &scratch, false).await;
+    let open = service.open(Some(&handle)).unwrap();
+    let reader = configure_witness_reader(&open, &scratch).await;
+    assert!(service.sessions.lock_for_test().is_empty());
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
             if open
@@ -347,7 +321,7 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
         saved.matches("Accepted edit awaiting preparation").count(),
         1
     );
-    assert_eq!(reader.dispatch_count(), if restart { 1 } else { 2 });
+    assert_eq!(reader.dispatch_count(), 1);
     {
         let store = EngineStore::open_read_only(&db).unwrap();
         assert_eq!(store.table_row_count("moments").unwrap(), 2);
@@ -495,15 +469,7 @@ impl SetAsideNotes {
             keys.push(key);
         }
         drop(store);
-        let service = EngineService::new();
-        let opened = service
-            .workspace_open(
-                &RequestContext::unbounded(),
-                json!({"rootDir":scratch.path(),"workspaceId":"w","captureMode":"none"}),
-            )
-            .await
-            .unwrap();
-        let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
+        let Restart { service, handle } = Restart::open(&scratch, false).await;
         let open = service.open(Some(&handle)).unwrap();
         // The tests run recovery themselves.
         open.shutdown_capture().await;
@@ -673,6 +639,15 @@ struct Restart {
 impl Restart {
     async fn open(scratch: &ScratchDir, capture: bool) -> Self {
         let service = EngineService::new();
+        let handle = Self::open_handle(&service, scratch, capture).await;
+        Self { service, handle }
+    }
+
+    async fn open_handle(
+        service: &EngineService,
+        scratch: &ScratchDir,
+        capture: bool,
+    ) -> WorkspaceHandle {
         let mut params = json!({"rootDir":scratch.path(),"workspaceId":"w"});
         if !capture {
             params["captureMode"] = json!("none");
@@ -681,8 +656,7 @@ impl Restart {
             .workspace_open(&RequestContext::unbounded(), params)
             .await
             .unwrap();
-        let handle = serde_json::from_value(result["workspace"].clone()).unwrap();
-        Self { service, handle }
+        serde_json::from_value(result["workspace"].clone()).unwrap()
     }
 
     async fn close(self) {
