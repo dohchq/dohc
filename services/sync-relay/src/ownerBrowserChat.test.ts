@@ -9,9 +9,9 @@ import type { SyncRelayStorage } from "./storage";
 import {
   RELAY_EXCHANGE_KEY,
   SHARE_WEB_ORIGIN,
-  chatChannelCreate,
+  channelLogOp as channel,
   chatMessageAppend,
-  chatThreadCreate,
+  threadLogOp as thread,
   closeTestStorages,
   createShare,
   json,
@@ -46,19 +46,6 @@ const limits = {
 };
 
 let ownerSeq = 0;
-const channel = (wireId: string, name: string, kind: "channel" | "dm" | "agent" = "channel") =>
-  logOp(
-    "chat.channel.create",
-    chatChannelCreate(wireId, {
-      channelId: `chan-${wireId}`,
-      name,
-      slug: name,
-      kind,
-      ...(kind === "channel" ? { type: "both", purpose: "", folderPath: name } : {}),
-    }).payload,
-  );
-const thread = (threadId: string, wireId: string) =>
-  logOp("chat.thread.create", chatThreadCreate(threadId, wireId, { slug: threadId }).payload);
 const message = (messageId: string, threadId: string, body: string) =>
   logOp(
     "chat.message.append",
@@ -190,18 +177,13 @@ function ownerChat(
   init: RequestInit = {},
   workspaceId = WORKSPACE,
 ) {
-  return h(
-    new Request(`http://relay.test/sync/named-chat/${path}`, {
-      ...init,
-      headers: {
-        authorization: `DohcOwner ${workspaceId}`,
-        cookie: `session=${userId}`,
-        origin: SHARE_WEB_ORIGIN,
-        "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-        ...Object.fromEntries(new Headers(init.headers)),
-      },
-    }),
-  );
+  return chat(h, path, userId, {
+    ...init,
+    headers: {
+      authorization: `DohcOwner ${workspaceId}`,
+      ...Object.fromEntries(new Headers(init.headers)),
+    },
+  });
 }
 
 const ownerPost = (fields: Record<string, unknown>) =>
