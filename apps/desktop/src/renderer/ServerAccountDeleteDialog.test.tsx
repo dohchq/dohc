@@ -68,6 +68,7 @@ describe("ServerAccountDeleteDialog", () => {
 
     await waitFor(() =>
       expect(props.onDeleted).toHaveBeenCalledWith({
+        ok: true,
         finished: true,
         email: "ice@dohc.dev",
         server,
