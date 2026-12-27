@@ -259,9 +259,10 @@ export function intakeLocalCompatibilityRefusal(
   record: IntakeRecord,
   next: DatasetRevision,
   nextSchemaSql: string,
+  nextOperationSource?: string,
 ): string | null {
   const hint = intakeChangeHint(record);
-  if (!hasGeneratedDatasetSources(next, nextSchemaSql))
+  if (!hasGeneratedDatasetSources(next, nextSchemaSql, nextOperationSource))
     return `Cannot switch to custom rules while ${record.appRoot} is published. ${hint}`;
   const operationId = intakeOperationId(record);
   const operation = next.definition.operations.find((op) => op.operationId === operationId);

@@ -842,7 +842,7 @@ export function createDatasetHandler<
             datasetId: string,
             ids: readonly string[],
             target: DatasetRevision,
-            targetSchemaSql: string | undefined,
+            sources: { schemaSql: string; operationSource: string } | undefined,
           ): Promise<Map<string, LocalFormJudgement> | null> => {
             const judged = new Map<string, LocalFormJudgement>();
             if (!ids.some((id) => id.startsWith(intakeAppId("")))) return judged;
@@ -862,18 +862,23 @@ export function createDatasetHandler<
                     ids.includes(intakeAppId(record.deploymentId)),
                 );
               if (forms.length === 0) return judged;
-              let schemaSql = targetSchemaSql;
-              if (schemaSql === undefined) {
+              let next = sources;
+              if (!next) {
                 const approved = await data.approvedArtifacts(datasetId);
                 current();
                 if (approved.revision.revisionSha256 !== target.revisionSha256) return null;
-                schemaSql = approved.schemaSql;
+                next = { schemaSql: approved.schemaSql, operationSource: approved.operationSource };
               }
               for (const record of forms)
                 judged.set(intakeAppId(record.deploymentId), {
                   appRoot: record.appRoot,
                   binding: record.local,
-                  refusal: intakeLocalCompatibilityRefusal(record, target, schemaSql),
+                  refusal: intakeLocalCompatibilityRefusal(
+                    record,
+                    target,
+                    next.schemaSql,
+                    next.operationSource,
+                  ),
                 });
               return judged;
             } catch (error) {
@@ -910,8 +915,8 @@ export function createDatasetHandler<
                   ? async (revisionSha256) => data.historyRevision!({ datasetId, revisionSha256 })
                   : undefined,
               lookupLocalApps,
-              judgeLocalForms: (ids, target, schemaSql) =>
-                judgeLocalForms(datasetId, ids, target, schemaSql),
+              judgeLocalForms: (ids, target, sources) =>
+                judgeLocalForms(datasetId, ids, target, sources),
               readShareLinkPublication: dependencies.readShareLinkPublication
                 ? (pubId, sig) =>
                     dependencies.readShareLinkPublication!(operation.workspace, pubId, sig)
