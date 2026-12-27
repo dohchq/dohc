@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { SeenWidgetProvider } from "./ChangeGlow";
+import { SeenCanvas } from "./seen";
+import { NO_REFRESH_CAUSES } from "../refreshCauses";
 import { CanvasFile, FileWidget } from "./CanvasFile";
 import { WidgetFrame } from "./WidgetSettings";
 import type { CanvasContext } from "./types";
@@ -51,14 +54,84 @@ function context(): CanvasContext {
   };
 }
 
-beforeEach(() => {
+function sharedPlayer(path: string, canvas = path) {
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
-});
+  const ctx = context();
+  const seen = new SeenCanvas(ctx.workspaceId, canvas);
+  const page = (share: number) => (
+    <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
+      <SeenWidgetProvider seen={seen} id="a">
+        <CanvasFile
+          ctx={ctx}
+          path={path}
+          refreshCauses={{ ...NO_REFRESH_CAUSES, share }}
+          revision={share}
+        />
+      </SeenWidgetProvider>
+    </WorkspaceSessionProvider>
+  );
+  const view = render(page(1));
+  return {
+    seen,
+    refresh: async (revision: number) => act(async () => view.rerender(page(revision))),
+  };
+}
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it.each(["song.mp3", "film.mp4"])(
+  "keeps the player for %s when a shared canvas refresh changes another file",
+  async (path) => {
+    let token = "first";
+    const fileTokens = vi.fn(async () => ({ tokens: [token] }));
+    vi.stubGlobal("dohcDesktop", { fileTokens });
+    const { seen, refresh } = sharedPlayer(path);
+    const player = await screen.findByLabelText(path);
+    const src = player.getAttribute("src");
+    await refresh(2);
+    expect(screen.getByLabelText(path)).toBe(player);
+    expect(player.getAttribute("src")).toBe(src);
+    expect(fileTokens).toHaveBeenCalledTimes(2);
+    expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+    expect(seen.beat("a")).toBe(0);
+    token = "second";
+    await refresh(3);
+    await waitFor(() => expect(screen.getByLabelText(path).getAttribute("src")).not.toBe(src));
+    expect(seen.beat("a")).toBeGreaterThan(0);
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledOnce();
+  },
+);
+
+it("retries a failed widget comparison once without replacing the player again", async () => {
+  vi.useFakeTimers();
+  const fileTokens = vi
+    .fn()
+    .mockResolvedValueOnce({ tokens: ["first"] })
+    .mockRejectedValueOnce(Error("busy"))
+    .mockResolvedValue({ tokens: ["second"] });
+  vi.stubGlobal("dohcDesktop", { fileTokens });
+  const { seen, refresh } = sharedPlayer("film.mp4", "retry");
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  const before = screen.getByLabelText("film.mp4");
+  await refresh(2);
+  const fallback = screen.getByLabelText("film.mp4");
+  expect(fallback).not.toBe(before);
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(fileTokens).toHaveBeenCalledTimes(3);
+  expect(screen.getByLabelText("film.mp4")).toBe(fallback);
+  expect(seen.beat("a")).toBeGreaterThan(0);
+
+  // The retry saw a later save. Its refresh must still load the saved bytes.
+  await refresh(3);
+  const saved = screen.getByLabelText("film.mp4");
+  expect(saved).not.toBe(fallback);
+  await refresh(4);
+  expect(screen.getByLabelText("film.mp4")).toBe(saved);
 });
 
 it("classifies standalone private HTML as known and app-folder HTML as inAppFolder", async () => {

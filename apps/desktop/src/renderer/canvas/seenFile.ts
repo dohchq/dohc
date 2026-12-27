@@ -9,12 +9,12 @@ import { hash, RUN_MS, useSeenWidget } from "./seen";
 const RETRY_MS = 2_000;
 
 /** Compares the file a widget shows with what it showed last. `revision` moves when the file may have changed. */
-export function useSeenFile(workspaceId: string, path: string, revision: unknown): void {
+export function useSeenFile(workspaceId: string, path: string | null, revision: unknown): void {
   const seen = useSeenWidget();
   // Until the first token comes, whether the file on disk was all that could have changed it.
   const opened = useRef<{ seen: unknown; path: string; first: boolean }>(null);
   useEffect(() => {
-    if (!seen) return;
+    if (!seen || path === null) return;
     if (opened.current?.seen !== seen || opened.current.path !== path)
       opened.current = { seen, path, first: !seen.typed() };
     const since = opened.current;
