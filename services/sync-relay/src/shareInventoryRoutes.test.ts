@@ -6,6 +6,7 @@ import {
   inspectDatabase,
   interceptStorage,
   request,
+  seedNamedShare,
   storagePath,
   testHandler,
   testStorage,
@@ -20,30 +21,15 @@ function seed(
   workspaceId = WORKSPACE,
   selector: unknown = { paths: [`Trip/${id}`], versionId: null },
 ) {
-  storage.createShare({
-    share: {
-      shareId: id,
-      workspaceId,
-      granterUserId: OWNER,
-      selectorJson: JSON.stringify(selector),
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: `grant-${id}`,
-      shareId: id,
-      principalKind: "user",
-      principalUserId: "recipient",
-      principalEmail: null,
-      access:
-        typeof selector === "object" && selector !== null && "kind" in selector
-          ? "read-write"
-          : "edit",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(storage, {
+    shareId: id,
+    workspaceId,
+    granterUserId: OWNER,
+    selectorJson: JSON.stringify(selector),
+    createdAtMs: 1,
+    grantId: `grant-${id}`,
+    principalUserId: "recipient",
+    access: "edit",
   });
 }
 function claim(storage: SyncRelayStorage, workspaceId = WORKSPACE, ownerUserId = OWNER) {
@@ -76,7 +62,7 @@ describe("moving a link share path", () => {
     mintedAtMs: 1,
     retiredAtMs: null,
   };
-  function seedLink(storage: SyncRelayStorage, selector: unknown, subjectName = "app") {
+  function seedLink(storage: SyncRelayStorage, selector: unknown, access = "view") {
     const selectorJson = JSON.stringify(selector);
     expect(
       storage.createFileLinkShare({
@@ -86,9 +72,9 @@ describe("moving a link share path", () => {
           granterUserId: OWNER,
           selectorJson,
           createdAtMs: 1,
-          labels: { subjectName },
+          labels: { subjectName: "app" },
         },
-        grant,
+        grant: { ...grant, access },
         credential,
         guard() {},
       }),
@@ -195,22 +181,7 @@ describe("moving a link share path", () => {
   it("refuses an edit link, so a move never shows the destination's history", async () => {
     const storage = await testStorage();
     claim(storage);
-    const selectorJson = JSON.stringify(paths);
-    expect(
-      storage.createFileLinkShare({
-        share: {
-          shareId,
-          workspaceId: WORKSPACE,
-          granterUserId: OWNER,
-          selectorJson,
-          createdAtMs: 1,
-          labels: { subjectName: "app" },
-        },
-        grant: { ...grant, access: "edit" },
-        credential,
-        guard() {},
-      }),
-    ).toBe(true);
+    const selectorJson = seedLink(storage, paths, "edit");
     place(storage, "renamed/panel/index.ts");
     expect((await testHandler(storage)(request(OWNER, route, move(selectorJson)))).status).toBe(
       409,
@@ -247,7 +218,7 @@ describe("moving a link share path", () => {
   });
 });
 
-function seedInventory(storage: SyncRelayStorage, count: number, ended = false) {
+function seedInventory(storage: SyncRelayStorage, count: number) {
   const db = inspectDatabase(storagePath(storage));
   try {
     const share =
@@ -255,18 +226,12 @@ function seedInventory(storage: SyncRelayStorage, count: number, ended = false) 
       VALUES (?, ?, ?, ?, 1)`);
     const grant = db.prepare(`INSERT INTO sync_relay_share_grants
       (grant_id, share_id, principal_kind, principal_user_id, principal_email, access, generation, status, created_at_ms, revoked_at_ms, parent_grant_id)
-      VALUES (?, ?, 'user', 'recipient', NULL, 'edit', ?, ?, 1, ?, NULL)`);
+      VALUES (?, ?, 'user', 'recipient', NULL, 'edit', 1, 'active', 1, NULL, NULL)`);
     db.exec("BEGIN");
     for (let i = 0; i < count; i++) {
-      const id = `${ended ? "ended" : "share"}-${String(i).padStart(4, "0")}`;
+      const id = `share-${String(i).padStart(4, "0")}`;
       share.run(id, WORKSPACE, OWNER, JSON.stringify({ paths: ["Trip"], versionId: null }));
-      grant.run(
-        `grant-${id}`,
-        id,
-        ended ? 2 : 1,
-        ended ? "revoked" : "active",
-        ended ? i + 2 : null,
-      );
+      grant.run(`grant-${id}`, id);
     }
     db.exec("COMMIT");
   } finally {
