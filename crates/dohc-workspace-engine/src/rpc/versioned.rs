@@ -45,115 +45,177 @@ use std::sync::Arc;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextWriteParams {
+    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
+    #[serde(default)]
     object_id: Option<String>,
     path: String,
     text: String,
     #[serde(default)]
     publish: bool,
+    #[serde(default)]
     restore_before_moment_id: Option<String>,
     #[serde(default)]
     create_only: bool,
+    #[serde(default)]
     expected_sha256: Option<String>,
+    #[serde(default)]
     expected_path_clear_since_order: Option<i64>,
+    #[serde(default)]
     expected_path_clear_object_id: Option<String>,
+    #[serde(default)]
     expected_path_clear_head_moment_id: Option<String>,
+    #[serde(default)]
     moment_id: Option<String>,
+    #[serde(default)]
     origin: Option<String>,
+    #[serde(default)]
     summary: Option<String>,
+    #[serde(default)]
     correlation_id: Option<String>,
+    #[serde(default)]
     author: Option<Value>,
+    #[serde(default)]
     now_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextWriteBlobParams {
+    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
+    #[serde(default)]
     object_id: Option<String>,
     path: String,
     sha256: String,
     bytes_base64: String,
     #[serde(default)]
     publish: bool,
+    #[serde(default)]
     restore_before_moment_id: Option<String>,
     #[serde(default)]
     create_only: bool,
+    #[serde(default)]
     expected_sha256: Option<String>,
+    #[serde(default)]
     expected_path_clear_since_order: Option<i64>,
+    #[serde(default)]
     expected_path_clear_object_id: Option<String>,
+    #[serde(default)]
     expected_path_clear_head_moment_id: Option<String>,
+    #[serde(default)]
     moment_id: Option<String>,
+    #[serde(default)]
     origin: Option<String>,
+    #[serde(default)]
     summary: Option<String>,
+    #[serde(default)]
     correlation_id: Option<String>,
+    #[serde(default)]
     author: Option<Value>,
+    #[serde(default)]
     now_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedBinaryWriteParams {
+    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
     #[serde(default)]
     create_only: bool,
+    #[serde(default)]
     expected_sha256: Option<String>,
+    #[serde(default)]
     expected_path_clear_since_order: Option<i64>,
+    #[serde(default)]
     expected_path_clear_object_id: Option<String>,
+    #[serde(default)]
     expected_path_clear_head_moment_id: Option<String>,
+    #[serde(default)]
     restore_before_moment_id: Option<String>,
+    #[serde(default)]
     object_id: Option<String>,
     path: String,
+    #[serde(default)]
     bytes: Option<Vec<u8>>,
+    #[serde(default)]
     bytes_base64: Option<String>,
+    #[serde(default)]
     origin: Option<String>,
+    #[serde(default)]
     summary: Option<String>,
+    #[serde(default)]
     correlation_id: Option<String>,
+    #[serde(default)]
     author: Option<Value>,
+    #[serde(default)]
     moment_id: Option<String>,
+    #[serde(default)]
     now_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedBinaryWriteBlobParams {
+    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
     #[serde(default)]
     create_only: bool,
+    #[serde(default)]
     expected_sha256: Option<String>,
+    #[serde(default)]
     expected_path_clear_since_order: Option<i64>,
+    #[serde(default)]
     expected_path_clear_object_id: Option<String>,
+    #[serde(default)]
     expected_path_clear_head_moment_id: Option<String>,
+    #[serde(default)]
     restore_before_moment_id: Option<String>,
+    #[serde(default)]
     object_id: Option<String>,
     path: String,
     sha256: String,
+    #[serde(default)]
     bytes_base64: Option<String>,
+    #[serde(default)]
     origin: Option<String>,
+    #[serde(default)]
     summary: Option<String>,
+    #[serde(default)]
     correlation_id: Option<String>,
+    #[serde(default)]
     author: Option<Value>,
+    #[serde(default)]
     moment_id: Option<String>,
+    #[serde(default)]
     now_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextRenameParams {
+    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
     from_path: String,
     to_path: String,
+    #[serde(default)]
     origin: Option<String>,
+    #[serde(default)]
     summary: Option<String>,
+    #[serde(default)]
     correlation_id: Option<String>,
+    #[serde(default)]
     author: Option<Value>,
+    #[serde(default)]
     now_ms: Option<i64>,
     /// The `capture.hold` this rename records under; refused once it ended.
+    #[serde(default)]
     capture_hold_id: Option<String>,
 }
 
@@ -163,9 +225,11 @@ struct VersionedTextRenameParams {
 struct VersionedTextCheckMoveParams {
     version_id: String,
     path: String,
+    #[serde(default)]
     author: Option<Value>,
     /// The change that takes the path away. A duplicate leaves it out and
     /// checks only this computer's hosted pages.
+    #[serde(default)]
     change: Option<PathChange>,
 }
 
@@ -181,42 +245,58 @@ enum PathChange {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextDeleteParams {
+    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
     path: String,
+    #[serde(default)]
     expected_object_id: Option<String>,
+    #[serde(default)]
     expected_sha256: Option<String>,
+    #[serde(default)]
     expected_path_clear_since_order: Option<i64>,
+    #[serde(default)]
     expected_path_clear_object_id: Option<String>,
+    #[serde(default)]
     expected_path_clear_head_moment_id: Option<String>,
     /// Delete only if the path is still missing on disk when the engine
     /// applies the delete: the caller saw it missing, and a replace can empty
     /// the name for a moment.
     #[serde(default)]
     only_if_absent_on_disk: bool,
+    #[serde(default)]
     origin: Option<String>,
+    #[serde(default)]
     summary: Option<String>,
+    #[serde(default)]
     correlation_id: Option<String>,
+    #[serde(default)]
     author: Option<Value>,
+    #[serde(default)]
     now_ms: Option<i64>,
     /// The `capture.hold` this delete records under; refused once it ended.
+    #[serde(default)]
     capture_hold_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextRollbackParams {
+    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
     path: String,
     mutation_moment_id: String,
+    #[serde(default)]
     origin: Option<String>,
+    #[serde(default)]
     author: Option<Value>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextCompareParams {
+    #[serde(default)]
     workspace_id: Option<String>,
     path: String,
     source_version_id: String,
@@ -226,14 +306,20 @@ struct VersionedTextCompareParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextMergeParams {
+    #[serde(default)]
     workspace_id: Option<String>,
     path: String,
     source_version_id: String,
     target_version_id: String,
+    #[serde(default)]
     origin: Option<String>,
+    #[serde(default)]
     summary: Option<String>,
+    #[serde(default)]
     correlation_id: Option<String>,
+    #[serde(default)]
     author: Option<Value>,
+    #[serde(default)]
     now_ms: Option<i64>,
 }
 
