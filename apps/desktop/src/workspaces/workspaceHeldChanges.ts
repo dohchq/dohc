@@ -11,18 +11,15 @@ export function createWorkspaceHeldChanges(
     run: (adapter: VersionedLiveAdapter) => Promise<T>,
   ) => Promise<T | null>,
 ) {
-  async function read<T>(
-    workspace: RegistryEntry,
-    run: (adapter: VersionedLiveAdapter) => Promise<T>,
-  ): Promise<T> {
-    const answer = await withAdapter(workspace, async (adapter) => ({ value: await run(adapter) }));
-    if (!answer) throw new Error("Workspace engine is unavailable.");
-    return answer.value;
-  }
   return {
     async change(workspace: RegistryEntry, path: string): Promise<HeldChange | null> {
       if (shareViewIsPresent(workspace.shareView)) return null;
-      return await read(workspace, (adapter) => adapter.heldChange(path));
+      // A running engine can also return null when it has no held change.
+      const answer = await withAdapter(workspace, async (adapter) => ({
+        value: await adapter.heldChange(path),
+      }));
+      if (!answer) throw new Error("Workspace engine is unavailable.");
+      return answer.value;
     },
   };
 }

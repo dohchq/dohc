@@ -8,8 +8,8 @@ import {
   type EngineDaemonClient,
 } from "@dohc/workspace-engine-client/daemon";
 import { readWorkspaceDataKeyForEnrollment } from "./workspaceSecretEnrollmentState";
-
 import { createTestScratch } from "./testTemp";
+
 const WORKSPACE_ID = "workspace-secret-enrollment-state";
 async function createEngineDb(root: string): Promise<void> {
   const path = join(root, SECRET_FILE_STORE_RELATIVE_PATH);
@@ -18,19 +18,18 @@ async function createEngineDb(root: string): Promise<void> {
 }
 
 class SecretStateDaemon implements EngineDaemonClient {
-  readonly requests: Request[] = [];
-  protectedRowsExist = false;
+  openParams?: Request["params"];
 
   async sendRequest(request: Request): Promise<Response> {
-    this.requests.push(structuredClone(request));
     if (request.method === "workspace.open") {
+      this.openParams = request.params;
       return { id: request.id, result: { workspace: "workspace-handle" } };
     }
     if (request.method === "workspace.close") {
       return { id: request.id, result: { closed: true } };
     }
     if (request.method === "secrets.stateExists") {
-      return { id: request.id, result: this.protectedRowsExist };
+      return { id: request.id, result: true };
     }
     throw new Error(`Unexpected daemon request: ${request.method}`);
   }
@@ -39,18 +38,23 @@ class SecretStateDaemon implements EngineDaemonClient {
 }
 
 describe("desktop workspace secret enrollment state", () => {
-  it("reports a missing key when protected files arrived without one", async () => {
+  it("opens the exact registry path and reports a missing key for protected files", async () => {
     const root = await createTestScratch("dohc-secret-enrollment-");
     await createEngineDb(root);
+    // Make normalization observable even on systems that already use forward slashes.
+    const rootPath = `${root.replaceAll("\\", "/")}/.`;
     const daemon = new SecretStateDaemon();
-    daemon.protectedRowsExist = true;
     const sessions = new EngineWorkspaceSessions({
       currentClient: () => daemon,
     });
 
-    await expect(
-      readWorkspaceDataKeyForEnrollment({ workspaceId: WORKSPACE_ID, rootPath: root }, sessions),
-    ).resolves.toBe("missing");
-    await sessions.closeAll();
+    try {
+      await expect(
+        readWorkspaceDataKeyForEnrollment({ workspaceId: WORKSPACE_ID, rootPath }, sessions),
+      ).resolves.toBe("missing");
+      expect(daemon.openParams).toMatchObject({ rootDir: rootPath });
+    } finally {
+      await sessions.closeAll();
+    }
   });
 });
