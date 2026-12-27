@@ -22,7 +22,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::sync::{Arc, Mutex, PoisonError};
 
-const SAFE: i64 = 9_007_199_254_740_991;
+use crate::live_object_binding::JAVASCRIPT_MAX_SAFE_INTEGER as SAFE;
 
 mod accepted_history;
 mod publication;
@@ -86,8 +86,8 @@ pub use restore_fence::{
     current_generation as restore_generation, require_generation as require_restore_generation,
 };
 pub use settlement::{
-    moment_renames_from_in, with_retirement_settlement, with_settlement, LiveSettlementAudit,
-    LiveSettlementPublicationState, LiveSettlementResult,
+    is_ydoc_settlement_moment_id, moment_renames_from_in, with_retirement_settlement,
+    with_settlement, LiveSettlementAudit, LiveSettlementPublicationState, LiveSettlementResult,
 };
 
 #[derive(Debug, thiserror::Error)]
