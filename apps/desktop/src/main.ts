@@ -80,6 +80,7 @@ import { net, clipboard } from "electron";
 import { writeWorkspaceFilesAs } from "./workspaces/workspaceFileWrites";
 import { createDesktopAutomationControls } from "./workspaces/desktopAutomationControls";
 import { defaultWorkspaceRoot, parseDohcSiteConfig } from "@dohc/workspace-core";
+import { readOwnerGroupNames } from "./workspaces/ownerGroupNames";
 import {
   ownerShareLabels,
   refreshOwnerShareLabels,
@@ -2443,17 +2444,7 @@ async function relayShareJsonWithCredentials(
 }
 
 async function ownerGroupNames(workspace: EngineWorkspace) {
-  const store = linkedChatStoreFor(workspace);
-  const names = new Map<string, string>();
-  for (const channel of await store.listChannels({ workspaceId: workspace.workspaceId })) {
-    if (channel.kind !== "channel") continue;
-    const wireId = await store.getChannelWireId({
-      workspaceId: workspace.workspaceId,
-      channelId: channel.id,
-    });
-    if (wireId) names.set(wireId, channel.name);
-  }
-  return names;
+  return readOwnerGroupNames(workspace.workspaceId, linkedChatStoreFor(workspace));
 }
 
 async function labelsForOwnerShare(
