@@ -941,7 +941,14 @@ pub fn claim_group_message_in_tx(
     if subscriptions.is_empty() {
         return Ok(Vec::new());
     }
-    let floor_ms = group_state(conn, workspace_id)?.floor_ms;
+    let now_ms = clock_ms();
+    let state = group_state(conn, workspace_id)?;
+    // Keep the last watch's window during a long session, but let a corrected
+    // clock undo a fast watch immediately. Discarded decisions stay covered.
+    let window_start = state
+        .window_start_ms
+        .min(now_ms.saturating_sub(AUTOMATION_GROUP_COVERAGE_MS));
+    let floor_ms = state.floor_ms.max(window_start);
     let mut inserted = Vec::new();
     let (mut decided, mut late, mut ahead) = (false, false, false);
     for (automation_id, starts_with, channel_id, lane, since_ms) in &subscriptions {
@@ -952,7 +959,7 @@ pub fn claim_group_message_in_tx(
             since_ms: *since_ms,
             floor_ms,
         };
-        match decide_group_message(conn, workspace_id, &watch, lane, message)? {
+        match decide_group_message(conn, workspace_id, &watch, lane, message, now_ms)? {
             GroupDecision::Passed => {}
             GroupDecision::Late => late = true,
             GroupDecision::Ahead => ahead = true,
@@ -962,7 +969,7 @@ pub fn claim_group_message_in_tx(
             }
         }
     }
-    record_group_skips(conn, workspace_id, ahead, late)?;
+    record_group_skips(conn, workspace_id, ahead, late, now_ms)?;
     // Once the message is decided for every subscription, so no decision
     // above met a floor another one moved.
     if decided {
@@ -978,11 +985,11 @@ fn record_group_skips(
     workspace_id: &str,
     ahead: bool,
     late: bool,
+    now_ms: i64,
 ) -> Result<(), DomainError> {
     if !ahead && !late {
         return Ok(());
     }
-    let now_ms = clock_ms();
     conn.prepare_cached(
         "INSERT INTO automation_group_state \
            (workspace_id, ahead_skipped_at_ms, late_skipped_at_ms) VALUES (?1, ?2, ?3) \
@@ -1018,6 +1025,7 @@ fn decide_group_message(
     watch: &GroupWatch<'_>,
     lane: &str,
     message: &AutomationGroupMessage<'_>,
+    now_ms: i64,
 ) -> Result<GroupDecision, DomainError> {
     let text = message.body.trim_start_matches(is_js_trim_ws);
     // A link holder's post starts no automation.
@@ -1032,7 +1040,7 @@ fn decide_group_message(
     if message.created_at_ms < watch.floor_ms {
         return Ok(GroupDecision::Late);
     }
-    if message.created_at_ms > clock_ms().saturating_add(AUTOMATION_GROUP_FUTURE_MS) {
+    if message.created_at_ms > now_ms.saturating_add(AUTOMATION_GROUP_FUTURE_MS) {
         return Ok(GroupDecision::Ahead);
     }
     let decided_now = conn
@@ -1110,6 +1118,16 @@ fn decide_group_message(
 /// starts there once this computer watches it. It claims nothing.
 const PENDING_GROUP: &str = "";
 
+/// A start recorded on a fast clock must not disable a subscription on
+/// rewatch or transfer. Preserve ordinary clock differences between hosts.
+fn group_start(since_ms: i64, now_ms: i64) -> i64 {
+    if since_ms > now_ms.saturating_add(AUTOMATION_GROUP_FUTURE_MS) {
+        now_ms
+    } else {
+        since_ms
+    }
+}
+
 /// Stop every Group subscription here from claiming, and answer what the
 /// next host needs, in one transaction (ADR 0012). The subscriptions stay,
 /// frozen, so a release repeated after a lost answer answers them again.
@@ -1123,10 +1141,17 @@ fn release_automation_groups_in_tx(
         workspace_id,
         now_ms.saturating_sub(AUTOMATION_GROUP_COVERAGE_MS),
     )?;
+    // Freeze a corrected start as well, so retrying a release after a lost
+    // response cannot move the start past messages sent during the retry.
     conn.execute(
-        "UPDATE automation_group_subscriptions SET frozen = 1 \
-         WHERE workspace_id = ?1 AND frozen = 0",
-        params![workspace_id],
+        "UPDATE automation_group_subscriptions SET frozen = 1, \
+           created_at_ms = CASE WHEN created_at_ms > ?2 THEN ?3 ELSE created_at_ms END \
+         WHERE workspace_id = ?1 AND (frozen = 0 OR created_at_ms > ?2)",
+        params![
+            workspace_id,
+            now_ms.saturating_add(AUTOMATION_GROUP_FUTURE_MS),
+            now_ms
+        ],
     )
     .map_err(DomainError::sql_persist)?;
     let mut automations: Vec<AutomationGroupHandoverAutomation> = conn
@@ -1176,7 +1201,9 @@ fn release_automation_groups_in_tx(
     Ok(AutomationGroupRelease {
         watched_generation: group_state(conn, workspace_id)?.generation,
         handover: AutomationGroupHandover {
-            floor_ms,
+            // Even an empty history needs an integer the JSON client can
+            // round-trip without excluding any representable message time.
+            floor_ms: floor_ms.max(-MAX_SAFE_INTEGER),
             automations,
         },
     })
@@ -1184,17 +1211,19 @@ fn release_automation_groups_in_tx(
 
 /// This computer's Group automations in one workspace: the host generation
 /// it last watched its Group subscriptions at, 0 before the first, when it
-/// last took a handover, and the coverage floor, `i64::MIN` before any.
+/// last took a handover, the permanent coverage floor and the local watch
+/// window. An absent limit places no restriction on message timestamps.
 struct GroupState {
     generation: i64,
     imported_at_ms: i64,
     floor_ms: i64,
+    window_start_ms: i64,
 }
 
 fn group_state(conn: &Connection, workspace_id: &str) -> Result<GroupState, DomainError> {
     Ok(conn
         .prepare_cached(
-            "SELECT generation, imported_at_ms, floor_ms FROM automation_group_state \
+            "SELECT generation, imported_at_ms, floor_ms, window_start_ms FROM automation_group_state \
              WHERE workspace_id = ?1",
         )
         .map_err(DomainError::sql_corrupt)?
@@ -1203,6 +1232,7 @@ fn group_state(conn: &Connection, workspace_id: &str) -> Result<GroupState, Doma
                 generation: row.get(0)?,
                 imported_at_ms: row.get(1)?,
                 floor_ms: row.get::<_, Option<i64>>(2)?.unwrap_or(i64::MIN),
+                window_start_ms: row.get::<_, Option<i64>>(3)?.unwrap_or(i64::MIN),
             })
         })
         .optional()
@@ -1211,11 +1241,11 @@ fn group_state(conn: &Connection, workspace_id: &str) -> Result<GroupState, Doma
             generation: 0,
             imported_at_ms: 0,
             floor_ms: i64::MIN,
+            window_start_ms: i64::MIN,
         }))
 }
 
-/// This computer's clock, where no caller passes the time: how far ahead a
-/// stored message may be dated, and when a Group message started nothing.
+/// Live delivery has no caller-supplied host time.
 fn clock_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1251,11 +1281,24 @@ fn maintain_group_coverage(
         .optional()
         .map_err(DomainError::sql_corrupt)?;
     let stored_floor_ms = group_state(conn, workspace_id)?.floor_ms;
-    let floor_ms = newest_left_out
-        .map_or(window_start, |left_out| {
-            window_start.max(left_out.saturating_add(1))
-        })
-        .max(stored_floor_ms);
+    let mut floor_ms = newest_left_out.map_or(stored_floor_ms, |left_out| {
+        stored_floor_ms.max(left_out.saturating_add(1))
+    });
+    // Only a discarded decision can make an age limit permanent. Recording
+    // the clock-derived window itself would pass a fast clock to every host.
+    if window_start > floor_ms {
+        let last_expired: Option<i64> = conn
+            .prepare_cached(
+                "SELECT MAX(created_at_ms) FROM automation_group_coverage \
+             WHERE workspace_id = ?1 AND created_at_ms < ?2",
+            )
+            .map_err(DomainError::sql_corrupt)?
+            .query_row(params![workspace_id, window_start], |row| row.get(0))
+            .map_err(DomainError::sql_corrupt)?;
+        if let Some(expired) = last_expired {
+            floor_ms = floor_ms.max(expired + 1);
+        }
+    }
     if floor_ms > stored_floor_ms {
         raise_group_floor(conn, workspace_id, floor_ms)?;
     }
@@ -1309,11 +1352,11 @@ fn watch_automation_groups_in_tx(
     watch: &AutomationGroupWatch,
     now_ms: i64,
 ) -> Result<AutomationGroupWatched, DomainError> {
-    if !(0..=MAX_SAFE_GENERATION).contains(&watch.generation)
+    if !(0..=MAX_SAFE_INTEGER).contains(&watch.generation)
         || watch
             .relay
             .as_ref()
-            .is_some_and(|relay| !(0..=MAX_SAFE_GENERATION).contains(&relay.generation))
+            .is_some_and(|relay| !(0..=MAX_SAFE_INTEGER).contains(&relay.generation))
     {
         return Err(DomainError::InvalidInput {
             reason: "An automation host generation is a whole number from 0.",
@@ -1365,23 +1408,22 @@ fn watch_automation_groups_in_tx(
                 None => resume = false,
             }
         }
-        conn.execute(
-            "INSERT INTO automation_group_state (workspace_id, generation, imported_at_ms) \
-             VALUES (?1, ?2, ?3) \
-             ON CONFLICT(workspace_id) DO UPDATE SET \
-               generation = excluded.generation, imported_at_ms = excluded.imported_at_ms",
-            params![
-                workspace_id,
-                watch.generation,
-                if import.is_some() {
-                    now_ms
-                } else {
-                    watched.imported_at_ms
-                }
-            ],
-        )
-        .map_err(DomainError::sql_persist)?;
     }
+    let window_start = now_ms.saturating_sub(AUTOMATION_GROUP_COVERAGE_MS);
+    let imported_at_ms = if import.is_some() {
+        now_ms
+    } else {
+        group_start(watched.imported_at_ms, now_ms)
+    };
+    conn.execute(
+        "INSERT INTO automation_group_state (workspace_id, generation, imported_at_ms, window_start_ms) \
+         VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT(workspace_id) DO UPDATE SET \
+           generation = excluded.generation, imported_at_ms = excluded.imported_at_ms, \
+           window_start_ms = excluded.window_start_ms",
+        params![workspace_id, watch.generation, imported_at_ms, window_start],
+    )
+    .map_err(DomainError::sql_persist)?;
     if let Some(handover) = import {
         raise_group_floor(conn, workspace_id, handover.floor_ms)?;
         let mut insert = conn
@@ -1403,11 +1445,7 @@ fn watch_automation_groups_in_tx(
             }
         }
     }
-    let floor_ms = maintain_group_coverage(
-        conn,
-        workspace_id,
-        now_ms.saturating_sub(AUTOMATION_GROUP_COVERAGE_MS),
-    )?;
+    let floor_ms = maintain_group_coverage(conn, workspace_id, window_start)?.max(window_start);
     let rows: Vec<(String, String, i64, bool)> = conn
         .prepare_cached(
             "SELECT automation_id, channel_id, created_at_ms, frozen \
@@ -1470,6 +1508,7 @@ fn watch_automation_groups_in_tx(
             .or(still_running)
             .or_else(|| kept_start(&subscription.automation_id, channel_id))
             .unwrap_or(now_ms);
+        let start_ms = group_start(start_ms, now_ms);
         insert_group_row(
             conn,
             workspace_id,
@@ -1489,7 +1528,12 @@ fn watch_automation_groups_in_tx(
                 since_ms: start_ms.max(floor_ms),
                 floor_ms,
             };
-            claims.extend(claim_stored_group_messages(conn, workspace_id, &watch)?);
+            claims.extend(claim_stored_group_messages(
+                conn,
+                workspace_id,
+                &watch,
+                now_ms,
+            )?);
         }
     }
     let pending: Vec<(&str, i64)> = if import.is_some() {
@@ -1517,18 +1561,14 @@ fn watch_automation_groups_in_tx(
             workspace_id,
             &pending_row,
             PENDING_GROUP,
-            *since_ms,
+            group_start(*since_ms, now_ms),
             true,
         )?;
     }
     // The replay's decisions stay within the bounds too. Maintenance waits
     // until every row is in place, so no replay above met a floor another
     // one moved.
-    maintain_group_coverage(
-        conn,
-        workspace_id,
-        now_ms.saturating_sub(AUTOMATION_GROUP_COVERAGE_MS),
-    )?;
+    maintain_group_coverage(conn, workspace_id, window_start)?;
     Ok(AutomationGroupWatched {
         needs_handover: false,
         claims,
@@ -1560,8 +1600,8 @@ fn insert_group_row(
     Ok(())
 }
 
-/// The largest generation a JSON number carries exactly.
-const MAX_SAFE_GENERATION: i64 = 9_007_199_254_740_991;
+/// Host generations and handover timestamps cross the JavaScript client.
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 fn validate_group_handover(handover: &AutomationGroupHandover) -> Result<(), DomainError> {
     let invalid = || DomainError::InvalidInput {
@@ -1598,6 +1638,7 @@ fn claim_stored_group_messages(
     conn: &Connection,
     workspace_id: &str,
     watch: &GroupWatch<'_>,
+    now_ms: i64,
 ) -> Result<Vec<AutomationClaim>, DomainError> {
     let mut statement = conn
         .prepare_cached(
@@ -1661,14 +1702,14 @@ fn claim_stored_group_messages(
             automation_id: automation_id.as_deref(),
             chain_depth,
         };
-        match decide_group_message(conn, workspace_id, watch, &lane, &message)? {
+        match decide_group_message(conn, workspace_id, watch, &lane, &message, now_ms)? {
             GroupDecision::Decided(claims) => inserted.extend(claims),
             GroupDecision::Ahead => ahead = true,
             GroupDecision::Passed | GroupDecision::Late => {}
         }
     }
     drop(rows);
-    record_group_skips(conn, workspace_id, ahead, false)?;
+    record_group_skips(conn, workspace_id, ahead, false, now_ms)?;
     Ok(inserted)
 }
 

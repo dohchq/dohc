@@ -1,7 +1,11 @@
 use dohc_engine_domain::{
-    BookmarkMode, BookmarkTargetKind, ChatActorKind, ChatMessageAutomation, ChatThreadLane,
-    DomainError, FollowState, FollowTargetKind, LinkedChatStore, NoFaults, SaveBookmark,
-    SendMessage, SetFollow, StartChannelThread,
+    AUTOMATION_GROUP_COVERAGE_MS, AutomationGroupHandover, AutomationGroupHandoverAutomation,
+    AutomationGroupRelayRecord, AutomationGroupSubscription, AutomationGroupWatch,
+    AutomationTrigger, BookmarkMode, BookmarkTargetKind, ChatActorKind, ChatMessageAutomation,
+    ChatThreadLane, DomainError, FollowState, FollowTargetKind, LinkedChatStore,
+    MAX_AUTOMATION_GROUP_HANDOVER_MESSAGES, NoFaults, SaveBookmark, SendMessage, SetFollow,
+    StartChannelThread, read_automation_group_skips, release_automation_groups,
+    watch_automation_groups,
 };
 use dohc_engine_storage::{EngineStore, StorageError};
 use dohc_engine_testkit::open_store;
@@ -115,6 +119,162 @@ fn a_reply_with_an_unsafe_timestamp_leaves_the_thread_usable() {
         .send_message(&reply, &NoFaults)
         .expect("retry the same message");
     assert_eq!(written.message_order, 1);
+}
+
+const GROUP_RULE: &str = "collection:tasks#watch";
+const YEAR_MS: i64 = 365 * 24 * 60 * 60 * 1000;
+
+fn group_watch(
+    store: &mut EngineStore,
+    handover: Option<AutomationGroupHandover>,
+) -> AutomationGroupWatch {
+    let channel = LinkedChatStore::new(store)
+        .ensure_general_channel(WS, 1, &NoFaults)
+        .unwrap();
+    AutomationGroupWatch {
+        generation: if handover.is_some() { 1 } else { 0 },
+        subscriptions: vec![AutomationGroupSubscription {
+            automation_id: GROUP_RULE.to_owned(),
+            channel_id: channel.channel_id,
+            starts_with: None,
+        }],
+        relay: handover.map(|handover| AutomationGroupRelayRecord {
+            generation: 1,
+            handover: Some(handover),
+        }),
+    }
+}
+
+fn group_post(store: &mut EngineStore, id: &str, at: i64) -> usize {
+    let mut chats = LinkedChatStore::new(store);
+    let opening = start_thread(
+        "channel-general",
+        &format!("thread-{id}"),
+        id,
+        "Hello",
+        ChatActorKind::Human,
+        at,
+    );
+    chats.start_channel_thread(&opening, &NoFaults).unwrap();
+    chats.take_automation_claims().len()
+}
+
+#[test]
+fn a_fast_watch_does_not_block_live_group_posts_after_clock_correction() {
+    let (_scratch, _, mut store) = open_store();
+    let watch = group_watch(&mut store, None);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    watch_automation_groups(&mut store, WS, &watch, now - 10, &NoFaults).unwrap();
+    watch_automation_groups(&mut store, WS, &watch, now + YEAR_MS, &NoFaults).unwrap();
+    // No further watch between correcting the clock and receiving this message.
+    assert_eq!(group_post(&mut store, "live", now), 1);
+    assert_eq!(
+        read_automation_group_skips(&store, WS).unwrap().late_at_ms,
+        None
+    );
+    let released = release_automation_groups(&mut store, WS, now, &NoFaults).unwrap();
+    assert_eq!(
+        released.handover.automations[0].decided,
+        [("live".to_owned(), now)]
+    );
+}
+
+#[test]
+fn a_fast_release_only_excludes_discarded_decisions_and_their_timestamp_ties() {
+    let (_a, _, mut first) = open_store();
+    let watch = group_watch(&mut first, None);
+    watch_automation_groups(&mut first, WS, &watch, 1, &NoFaults).unwrap();
+    assert_eq!(group_post(&mut first, "seen", 20), 1);
+    let released = release_automation_groups(&mut first, WS, YEAR_MS, &NoFaults).unwrap();
+    assert_eq!(released.handover.floor_ms, 21);
+    assert!(released.handover.automations[0].decided.is_empty());
+
+    let (_b, _, mut second) = open_store();
+    let takeover = group_watch(&mut second, Some(released.handover));
+    for (id, at) in [("seen", 20), ("tie", 20), ("fresh", 21)] {
+        assert_eq!(group_post(&mut second, id, at), 0);
+    }
+    let replay = watch_automation_groups(&mut second, WS, &takeover, 30, &NoFaults).unwrap();
+    assert_eq!(replay.claims.len(), 1);
+    assert_eq!(
+        replay.claims[0].trigger,
+        AutomationTrigger::Key {
+            key: "message:fresh".to_owned()
+        }
+    );
+    let next = release_automation_groups(&mut second, WS, 31, &NoFaults).unwrap();
+    assert_eq!(next.handover.floor_ms, 21);
+}
+
+#[test]
+fn a_fast_first_watch_does_not_export_an_unusable_start_or_floor() {
+    let (_a, _, mut first) = open_store();
+    let watch = group_watch(&mut first, None);
+    watch_automation_groups(&mut first, WS, &watch, YEAR_MS, &NoFaults).unwrap();
+    let handover = release_automation_groups(&mut first, WS, YEAR_MS, &NoFaults)
+        .unwrap()
+        .handover;
+    assert_eq!(handover.floor_ms, -9_007_199_254_740_991);
+
+    let (_b, _, mut second) = open_store();
+    let mut takeover = group_watch(&mut second, Some(handover));
+    let subscriptions = std::mem::take(&mut takeover.subscriptions);
+    watch_automation_groups(&mut second, WS, &takeover, 30, &NoFaults).unwrap();
+    assert_eq!(group_post(&mut second, "before", 29), 0);
+    assert_eq!(group_post(&mut second, "after", 31), 0);
+    takeover.subscriptions = subscriptions;
+    let replay = watch_automation_groups(&mut second, WS, &takeover, 32, &NoFaults).unwrap();
+    assert_eq!(replay.claims.len(), 1);
+    assert_eq!(
+        replay.claims[0].trigger,
+        AutomationTrigger::Key {
+            key: "message:after".to_owned()
+        }
+    );
+    let corrected = release_automation_groups(&mut first, WS, 30, &NoFaults).unwrap();
+    assert_eq!(corrected.handover.automations[0].since_ms, 30);
+    assert_eq!(
+        release_automation_groups(&mut first, WS, 32, &NoFaults).unwrap(),
+        corrected
+    );
+    watch_automation_groups(&mut first, WS, &watch, 33, &NoFaults).unwrap();
+    assert_eq!(group_post(&mut first, "corrected", 34), 1);
+}
+
+#[test]
+fn group_watch_keeps_its_age_limit_and_drops_all_ties_at_the_size_limit() {
+    let (_scratch, _, mut store) = open_store();
+    let handover = AutomationGroupHandover {
+        floor_ms: 1,
+        automations: vec![AutomationGroupHandoverAutomation {
+            automation_id: GROUP_RULE.to_owned(),
+            since_ms: 1,
+            decided: (0..MAX_AUTOMATION_GROUP_HANDOVER_MESSAGES)
+                .map(|n| (format!("previous-{n}"), 20))
+                .collect(),
+        }],
+    };
+    let watch = group_watch(&mut store, Some(handover));
+    let now = AUTOMATION_GROUP_COVERAGE_MS + 20;
+    watch_automation_groups(&mut store, WS, &watch, now, &NoFaults).unwrap();
+    assert_eq!(group_post(&mut store, "expired", 19), 0);
+    assert!(
+        read_automation_group_skips(&store, WS)
+            .unwrap()
+            .late_at_ms
+            .is_some()
+    );
+    assert_eq!(group_post(&mut store, "new", 21), 1);
+    assert_eq!(group_post(&mut store, "tie", 20), 0);
+    let released = release_automation_groups(&mut store, WS, now, &NoFaults).unwrap();
+    assert_eq!(released.handover.floor_ms, 21);
+    assert_eq!(
+        released.handover.automations[0].decided,
+        [("new".to_owned(), 21)]
+    );
 }
 
 #[test]

@@ -3952,6 +3952,13 @@ UPDATE automation_subscriptions SET legacy_through_order = COALESCE((
 ), -1) WHERE on_added OR on_removed;",
         sets_user_version: None,
     },
+    // An old floor may already cover discarded decisions. Leave it intact.
+    Migration {
+        ordinal: 128,
+        id: "v2-automation-group-window",
+        sql: "ALTER TABLE automation_group_state ADD COLUMN window_start_ms INTEGER;",
+        sets_user_version: None,
+    },
 ];
 
 /// `path_key` is `path` as a disk that ignores case or Unicode normalization
@@ -6496,6 +6503,10 @@ mod tests {
                 "v2-automation-lifecycle-starts",
                 "401efd36e0d5b04a370037aa367f8e7f39d5338e426686c6160410be20f3f04e",
             ),
+            (
+                "v2-automation-group-window",
+                "06da6ddb3a0ffd53921f266820f6cc522415e632b6e9fef7161ad51481e59ca7",
+            ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());
         let ordinals = (0_u32..).filter(|n| !matches!(*n, 16 | 18 | 83));
@@ -6577,6 +6588,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(starts, (20, 7, None, None));
+    }
+
+    #[test]
+    fn group_window_upgrade_preserves_the_old_floor() {
+        let dir = tempdir();
+        let mut conn = open_bare(&dir.join("engine.db"));
+        let ctx = MigrationContext::current(1);
+        let before = migrate_before(&mut conn, &ctx, "v2-automation-group-window");
+        conn.execute(
+            "INSERT INTO automation_group_state(workspace_id, floor_ms) VALUES ('ws', 123)",
+            [],
+        )
+        .unwrap();
+        apply_next(&mut conn, &ctx, before);
+        let limits: (i64, Option<i64>) = conn.query_row(
+            "SELECT floor_ms, window_start_ms FROM automation_group_state WHERE workspace_id = 'ws'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(limits, (123, None));
     }
 
     #[test]
