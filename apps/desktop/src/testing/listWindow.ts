@@ -1,4 +1,4 @@
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import type { DatasetOperation } from "@dohc/security-contract/dataset";
 import {
@@ -7,8 +7,10 @@ import {
   type OfflineCollectionWritesSaved,
   type PersistedOfflineWrite,
 } from "../ipc/offlineCollectionWritesContract";
+import { accountReports, type ListReports } from "../renderer/accountNotices";
 import {
   admitCollectionChanges,
+  collectionChangeShell,
   openCollectionChangeShell,
 } from "../renderer/collectionChangeShells";
 import { hearListAccount, listAccount } from "../renderer/listAccount";
@@ -17,7 +19,7 @@ import type { TransactionalInvoke } from "../renderer/TransactionalCollectionPag
 import {
   resetWriteQueuesForTests,
   writeQueueFor,
-  type WriteQueue,
+  WriteQueue,
   type WriteQueueHost,
 } from "../renderer/transactionalWriteQueue";
 import { deferred, type Deferred } from "./deferred";
@@ -123,10 +125,10 @@ export function windowOn(
     onServer: true,
     allowOfflineQueue: true,
     saveChanges: (change: OfflineCollectionWritesChange) => pc.save(change),
-    checkChanges: vi.fn(async () => ({
+    checkChanges: vi.fn<NonNullable<WriteQueueHost["checkChanges"]>>(async () => ({
       serverOnline: true,
-      otherEpoch: [] as string[],
-      gone: [] as string[],
+      otherEpoch: [],
+      gone: [],
     })),
     invoke: vi.fn((request: TransactionalInvoke) => {
       const answer: Sent["answer"] = deferred();
@@ -153,6 +155,53 @@ export function windowOn(
   if (read) queue.hydrateOfflineWrites(pc.entries());
   return { ...given, queue, page, sent, close };
 }
+
+export const notRemoved = expect.stringContaining("could not remove settled changes"),
+  notKept = expect.stringContaining("can't keep changes");
+
+/** The workspace's shell, with what its Notices say of this computer's file. */
+export const notices = () => {
+  const rows = new Map<string, { words: string; retry: (() => void) | null }>();
+  openCollectionChangeShell("w", {
+    onError: (words, _, retry, identity = words) => void rows.set(identity, { words, retry }),
+    onSettled: (identity) => void rows.delete(identity),
+    onNotice: vi.fn(),
+  });
+  admitCollectionChanges("w");
+  const ofFile = () => [...rows].filter(([, { words }]) => words.includes("this computer"));
+  return {
+    words: () => ofFile().map(([, { words }]) => words),
+    /** Every row, whatever it is about. */
+    all: () => [...rows.values()].map(({ words }) => words),
+    tryAgain() {
+      const [identity, { retry }] = ofFile().at(-1)!;
+      rows.delete(identity);
+      retry!();
+    },
+    /** The person takes the row away. */
+    dismiss: () => void rows.delete(ofFile().at(-1)![0]),
+  };
+};
+export const pageReports = () =>
+  accountReports(
+    { account: listAccount().account },
+    () => collectionChangeShell("w") as ListReports,
+  );
+
+export function openSignedOutCopy(
+  pc: Computer,
+  source: WriteQueueHost,
+  overrides: Partial<WriteQueueHost> = {},
+) {
+  const queue = new WriteQueue(scope, null, true);
+  const page = queue.page();
+  const host = { ...source, offline: true, signedOut: true, ...overrides };
+  page.sync(host);
+  const close = page.open();
+  queue.hydrateOfflineWrites(pc.entries());
+  return { queue, page, host, close };
+}
+
 const open = new Set<() => void>();
 let changes = 0,
   answers = 0;

@@ -6,7 +6,12 @@ import {
   create,
   edit,
   kill,
+  notices,
+  notKept,
+  notRemoved,
+  openSignedOutCopy,
   openWindow,
+  pageReports,
   name,
   refused,
   scope,
@@ -16,22 +21,18 @@ import {
   valuesOf,
   windowOn,
   type Computer,
+  type Sent,
   turnedAway,
 } from "../testing/listWindow";
 import { makerOf } from "./canvas/ownWrites";
 import type { SeenWidget } from "./canvas/seen";
-import { accountReports, resetAccountNoticesForTests, type ListReports } from "./accountNotices";
-import {
-  admitCollectionChanges,
-  collectionChangeShell,
-  openCollectionChangeShell,
-} from "./collectionChangeShells";
+import { resetAccountNoticesForTests } from "./accountNotices";
+import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import { hearListAccount, listAccount, parkedWork, resetListAccountForTests } from "./listAccount";
 import {
   resetWriteQueuesForTests,
   tableChangesAtRisk,
   tableDelivery,
-  WriteQueue,
   tableReady,
   writeQueueFor,
   type WriteQueueHost,
@@ -59,31 +60,6 @@ const shell = () => {
   admitCollectionChanges("w");
   return told;
 };
-/** The workspace's shell, with the rows its Notices show about this computer's file. */
-const notices = () => {
-  const rows = new Map<string, { words: string; retry: (() => void) | null }>();
-  openCollectionChangeShell("w", {
-    onError: (words, _, retry, identity = words) => void rows.set(identity, { words, retry }),
-    onSettled: (identity) => void rows.delete(identity),
-    onNotice: vi.fn(),
-  });
-  admitCollectionChanges("w");
-  const ofFile = () => [...rows].filter(([, { words }]) => words.includes("this computer"));
-  return {
-    words: () => ofFile().map(([, { words }]) => words),
-    tryAgain() {
-      const [identity, { retry }] = ofFile().at(-1)!;
-      rows.delete(identity);
-      retry!();
-    },
-  };
-};
-/** How a page of the account whose lists are open reports. */
-const pageReports = () =>
-  accountReports(
-    { account: listAccount().account },
-    () => collectionChangeShell("w") as ListReports,
-  );
 const here = {
   onServer: false,
   allowOfflineQueue: false,
@@ -104,8 +80,8 @@ const lost = () => new Error("lost");
 /** How far A's new row "Lisbon" had come when the account changed, and what its late answer does. */
 interface State {
   on: readonly List[];
-  before(opened: Opened, pc: Computer): Promise<unknown>;
-  after?(opened: Opened, pc: Computer): unknown;
+  /** Return the late answer, if any, for this run. */
+  before(opened: Opened, pc: Computer): Promise<void | (() => void)>;
   /** What A finds again after B, whose sign-in deletes A's file. */
   back: (list: List) => unknown[];
   /** How many of A's changes quitting would lose while B is signed in, before the late answer. */
@@ -115,25 +91,41 @@ const sentRow = async ({ queue, sent }: Opened) => {
   queue.enqueue(create("Lisbon"));
   await vi.waitFor(() => expect(sent).toHaveLength(1));
 };
+const sendThen = (settle: (answer: Sent["answer"]) => void) => async (opened: Opened) => {
+  await sentRow(opened);
+  return () => settle(opened.sent[0]!.answer);
+};
+const holdSave =
+  (keep: boolean) =>
+  async ({ queue }: Opened, pc: Computer) => {
+    const gate = deferred<void>();
+    pc.hold(() => gate.promise);
+    queue.enqueue(create("Lisbon"));
+    await tick();
+    return () => {
+      if (keep) gate.resolve();
+      else {
+        gate.reject(new Error("EIO"));
+        pc.hold();
+      }
+    };
+  };
 const states: Record<string, State> = {
   "sent, and then saved": {
     on: all,
-    before: sentRow,
-    after: ({ sent }) => sent[0]!.answer.resolve({ result: { id: 9 } }),
+    before: sendThen((answer) => answer.resolve({ result: { id: 9 } })),
     back: () => [],
     counted: () => 1,
   },
   "sent, and then refused": {
     on: all,
-    before: sentRow,
-    after: ({ sent }) => sent[0]!.answer.reject(refused("not_unique")),
+    before: sendThen((answer) => answer.reject(refused("not_unique"))),
     back: () => [["record", "Lisbon", false]],
     counted: () => 1,
   },
   "sent, and then lost": {
     on: all,
-    before: sentRow,
-    after: ({ sent }) => sent[0]!.answer.reject(lost()),
+    before: sendThen((answer) => answer.reject(lost())),
     back: () => [["unconfirmed", "Lisbon"]],
     counted: () => 1,
   },
@@ -144,7 +136,7 @@ const states: Record<string, State> = {
       opened.sent[0]!.answer.reject(refused("not_unique"));
       await vi.waitFor(() => expect(seen(opened.queue)).toEqual([["record", "Lisbon", false]]));
       await tick();
-      expect(pc.disk.size).toBeLessThan(2);
+      expect(pc.disk.size).toBe(0);
     },
     back: () => [["record", "Lisbon", false]],
     counted: () => 1,
@@ -162,30 +154,13 @@ const states: Record<string, State> = {
   },
   "being saved, and then kept": {
     on: [file],
-    before: async ({ queue }, pc) => {
-      const gate = deferred<void>();
-      pc.hold(() => gate.promise);
-      Object.assign(pc, { release: () => gate.resolve() });
-      queue.enqueue(create("Lisbon"));
-      await tick();
-    },
-    after: (_, pc) => (pc as unknown as { release(): void }).release(),
+    before: holdSave(true),
     back: () => [],
     counted: () => 1,
   },
   "being saved, and then not kept": {
     on: [file],
-    before: async ({ queue }, pc) => {
-      const gate = deferred<void>();
-      pc.hold(() => gate.promise);
-      Object.assign(pc, { release: () => gate.reject(new Error("EIO")) });
-      queue.enqueue(create("Lisbon"));
-      await tick();
-    },
-    after: (_, pc) => {
-      (pc as unknown as { release(): void }).release();
-      pc.hold();
-    },
+    before: holdSave(false),
     // It never went, so it goes now.
     back: () => ["goes"],
     counted: () => 1,
@@ -202,8 +177,7 @@ const states: Record<string, State> = {
   },
   "sent, and then its list had moved": {
     on: ["on this computer"],
-    before: sentRow,
-    after: ({ sent }) => sent[0]!.answer.reject(turnedAway("moved")),
+    before: sendThen((answer) => answer.reject(turnedAway("moved"))),
     back: () => [["waiting", "Lisbon"]],
     counted: () => 1,
   },
@@ -213,12 +187,12 @@ const cases = Object.entries(states).flatMap(([state, { on }]) =>
 );
 
 describe.each(cases)("A's row, %s, in a list %s", (state, list) => {
-  const { before, after, back, counted } = states[state]!;
+  const { before, back, counted } = states[state]!;
   const start = async () => {
     const pc = computer(),
       a = windowOn(pc, lists[list]);
-    await before(a, pc);
-    return { pc, a };
+    const after = await before(a, pc);
+    return { pc, a, after };
   };
   /** B's own row saves as B's, next to nothing of A's. */
   const asB = async (pc: Computer) => {
@@ -235,23 +209,22 @@ describe.each(cases)("A's row, %s, in a list %s", (state, list) => {
   };
 
   it("is never B's, and is A's again once after B", async () => {
-    const { pc, a } = await start(),
+    const { pc, a, after } = await start(),
       sent = a.sent.length,
       said = a.onError.mock.calls.length;
-    // Main asked, and B's sign-in deletes A's file.
     const wiped = computer();
-    if (!after || state.startsWith("sent")) pc.disk.clear();
     await become("B");
     expect(parkedWork()).toHaveLength(counted(list));
     expect(tableChangesAtRisk()).toEqual([]);
     expect(tableDelivery("w")).toBeNull();
     await asB(wiped);
-    after?.(a, pc);
+    after?.();
     await tick();
     expect(a.sent).toHaveLength(sent);
     expect(a.onError.mock.calls).toHaveLength(said);
     const b = windowOn(wiped, lists[list]);
     expect(seen(b.queue)).toEqual([]);
+    // B signed in, so A returns without the old file.
     pc.disk.clear();
     await become("A");
     const again = windowOn(pc, lists[list]);
@@ -269,7 +242,7 @@ describe.each(cases)("A's row, %s, in a list %s", (state, list) => {
   });
 
   it("is A's again once after A signed out, with what was typed meanwhile", async () => {
-    const { pc, a } = await start(),
+    const { pc, a, after } = await start(),
       before = a.sent.length;
     await become(null);
     // Only a list on this computer can be typed in while nobody is signed in.
@@ -281,7 +254,7 @@ describe.each(cases)("A's row, %s, in a list %s", (state, list) => {
       await vi.waitFor(() => expect(seen(out.queue)).toEqual([["record", "Faro", false]]));
     }
     await become("A");
-    after?.(a, pc);
+    after?.();
     await tick();
     const again = windowOn(pc, lists[list]);
     await tick();
@@ -307,16 +280,15 @@ const waitingWords = ({ queue }: Opened) =>
 const values = (opened: Opened) => opened.sent.map(({ request }) => request.input);
 
 describe("what was typed while nobody was signed in", () => {
-  const outside = async (list: Partial<WriteQueueHost> = here) => {
+  const outside = async () => {
     await become(null);
-    const pc = computer(),
-      opened = windowOn(pc, list);
+    const opened = windowOn(computer(), here);
     opened.queue.enqueue(create("Faro"));
-    return { pc, opened };
+    return opened;
   };
 
   it("is the next account's, and never the one's after that", async () => {
-    const { opened } = await outside();
+    const opened = await outside();
     opened.sent[0]!.answer.reject(refused("not_unique"));
     await tick();
     await become("B");
@@ -332,7 +304,7 @@ describe("what was typed while nobody was signed in", () => {
   });
 
   it("goes with the first account to sign in when its list had moved", async () => {
-    const { opened } = await outside();
+    const opened = await outside();
     opened.sent[0]!.answer.reject(turnedAway("moved"));
     await vi.waitFor(() => expect(opened.describe).toHaveBeenCalled());
     await become("A");
@@ -348,7 +320,7 @@ describe("what was typed while nobody was signed in", () => {
     a.queue.enqueue(create("Lisbon"));
     a.queue.hold({ id: 1 }, name, "A's older text", "Not a name");
     a.queue.hold({ id: 2 }, name, "A's own text", "Not a name");
-    const { opened } = await outside();
+    const opened = await outside();
     opened.queue.hold({ id: 1 }, name, "newer text", "Not a name");
     const { onError } = shell();
     await become("A");
@@ -397,7 +369,7 @@ describe("what was typed while nobody was signed in", () => {
   it("keeps both apart again when the account leaves before its list was opened", async () => {
     const a = windowOn(computer(), here);
     a.queue.enqueue(create("Lisbon"));
-    const { opened } = await outside();
+    const opened = await outside();
     await become("A");
     await become(null);
     expect(parkedWork()).toHaveLength(2);
@@ -477,11 +449,11 @@ describe("while an account's session has run out", () => {
         ["Sign in again to save this", false],
       ]);
       // Main keeps none of it, so it knows no epoch for it either.
-      a.checkChanges?.mockImplementation((async (keys: string[]) => ({
+      a.checkChanges?.mockImplementation(async (keys) => ({
         serverOnline: true,
         otherEpoch: keys,
         gone: [],
-      })) as never);
+      }));
       await stay("A");
       await vi.waitFor(() => expect(a.sent).toHaveLength(1));
       a.sent[0]!.answer.resolve({ result: { id: 9 } });
@@ -501,11 +473,7 @@ describe("while an account's session has run out", () => {
     await expire();
     const [gone] = pc.disk.keys();
     pc.disk.clear();
-    a.checkChanges.mockImplementation((async () => ({
-      serverOnline: true,
-      otherEpoch: [],
-      gone: [gone],
-    })) as never);
+    a.checkChanges.mockResolvedValue({ serverOnline: true, otherEpoch: [], gone: [gone!] });
     a.page.sync({ ...a, offline: false });
     await stay("A");
     await tick();
@@ -578,11 +546,7 @@ describe("a change checked before its session ran out, and let go of meanwhile",
     await tick();
     pc.disk.delete(key);
     pc.removed.add(key);
-    a.checkChanges.mockImplementation((async () => ({
-      serverOnline: true,
-      otherEpoch: [],
-      gone: [key],
-    })) as never);
+    a.checkChanges.mockResolvedValue({ serverOnline: true, otherEpoch: [], gone: [key] });
     await saves[how](pc);
     await stay("A");
     await new Promise((resolve) => setTimeout(resolve, waitsForSave[how] ?? 20));
@@ -601,11 +565,11 @@ describe("a change checked before its session ran out, and let go of meanwhile",
     await stay("A", { expired: true });
     a.sent[0]!.answer.resolve({ result: { id: 1 } });
     await tick();
-    a.checkChanges.mockImplementation((async (keys: string[]) => ({
+    a.checkChanges.mockImplementation(async (keys) => ({
       serverOnline: true,
       otherEpoch: keys,
       gone: [],
-    })) as never);
+    }));
     await stay("A");
     await tick();
     expect(a.sent).toHaveLength(1);
@@ -629,11 +593,7 @@ describe("a change checked before its session ran out, and let go of meanwhile",
       const [key] = pc.disk.keys();
       pc.disk.clear();
       pc.removed.add(key!);
-      a.checkChanges.mockImplementation((async () => ({
-        serverOnline: true,
-        otherEpoch: [],
-        gone: [key],
-      })) as never);
+      a.checkChanges.mockResolvedValue({ serverOnline: true, otherEpoch: [], gone: [key!] });
       await stay("A");
       await tick();
       expect(a.sent).toHaveLength(0);
@@ -654,11 +614,7 @@ describe("a change checked before its session ran out, and let go of meanwhile",
     await stay("A", { expired: true });
     pc.disk.clear();
     pc.removed.add(key!);
-    a.checkChanges.mockImplementation((async () => ({
-      serverOnline: true,
-      otherEpoch: [],
-      gone: [key],
-    })) as never);
+    a.checkChanges.mockResolvedValue({ serverOnline: true, otherEpoch: [], gone: [key!] });
     await stay("A");
     slow.resolve();
     await tick();
@@ -684,11 +640,7 @@ describe("a change checked before its session ran out, and let go of meanwhile",
     await stay("A");
     await tick();
     expect(pc.puts.flat().map(valuesOf)).toEqual([]);
-    a.checkChanges.mockImplementation((async () => ({
-      serverOnline: true,
-      otherEpoch: [],
-      gone: [key],
-    })) as never);
+    a.checkChanges.mockResolvedValue({ serverOnline: true, otherEpoch: [], gone: [key] });
     a.page.sync({ ...a, offline: false });
     await tick();
     expect(a.sent).toHaveLength(1);
@@ -718,7 +670,7 @@ describe("a change typed while the session is out, once its account is back and 
     a.queue.enqueue(edit("Porto"), a.page);
     await tick();
     expect(pc.disk.size).toBe(0);
-    if (check) a.checkChanges.mockImplementation(check as never);
+    if (check) a.checkChanges.mockImplementation(check);
     await stay("A");
     if (offline === "after") a.page.sync({ ...a, offline: true });
     await tick();
@@ -741,11 +693,11 @@ describe("a change typed while the session is out, once its account is back and 
   it("is still asked about before it goes", async () => {
     const { pc, a } = await typed(ways["was already out of reach"]!);
     a.checkChanges.mockClear();
-    a.checkChanges.mockImplementation((async (keys: string[]) => ({
+    a.checkChanges.mockImplementation(async (keys) => ({
       serverOnline: true,
       otherEpoch: keys,
       gone: [],
-    })) as never);
+    }));
     a.page.sync({ ...a, offline: false });
     await tick();
     expect(a.checkChanges).toHaveBeenCalledWith([...pc.disk.keys()]);
@@ -766,11 +718,11 @@ describe("a change typed while the session is out, once its account is back and 
     a.sent[0]!.answer.reject(turnedAway("offline"));
     await tick();
     // Main names no epoch for a change it has not heard of.
-    a.checkChanges.mockImplementation((async (keys: string[]) => ({
+    a.checkChanges.mockImplementation(async (keys) => ({
       serverOnline: true,
       otherEpoch: keys.filter((key) => !pc.disk.has(key)),
       gone: [],
-    })) as never);
+    }));
     await stay("A");
     await vi.waitFor(() => expect(a.sent.length).toBeGreaterThan(1));
     for (const { answer } of a.sent.slice(1)) answer.resolve({ result: { id: 1 } });
@@ -999,11 +951,7 @@ describe("a removal the file never confirmed", () => {
     a.queue.hold({ id: 1 }, name, "A's text", "Not a name");
     await vi.waitFor(() => expect(pc.disk.size).toBe(1));
     await become(null);
-    const copy = new WriteQueue(scope, null, true),
-      page = copy.page();
-    page.sync({ ...a, offline: true, signedOut: true });
-    const close = page.open();
-    copy.hydrateOfflineWrites(pc.entries());
+    const { queue: copy, close } = openSignedOutCopy(pc, a);
     // Only what the file holds, and nothing A still had in this window.
     expect(seen(copy)).toEqual([["waiting", "Lisbon"]]);
     const [item] = copy.attention();
@@ -1023,19 +971,13 @@ describe("a signed-out copy that closed", () => {
   const failing = async () => {
     throw new Error("EIO");
   };
-  const notRemoved = expect.stringContaining("could not remove settled changes"),
-    notKept = expect.stringContaining("can't keep changes");
   /** A's changes, then the signed-out copy of them, where `Lisbon` is let go of while the disk fails. */
   const letGo = async (
     changes: (a: Opened) => unknown,
-    {
-      expired = false,
-      leaves = true,
-      rules = {},
-    }: { expired?: boolean; leaves?: boolean; rules?: Partial<WriteQueueHost> } = {},
+    { expired = false, leaves = true }: { expired?: boolean; leaves?: boolean } = {},
   ) => {
     const pc = computer(),
-      a = windowOn(pc, rules);
+      a = windowOn(pc);
     changes(a);
     await vi.waitFor(() => expect(a.sent).toHaveLength(1));
     for (let at = 0; at < a.sent.length; at++) {
@@ -1045,28 +987,25 @@ describe("a signed-out copy that closed", () => {
     if (expired) await stay("A", { expired: true });
     else await become(null);
     a.close();
-    const asked: (string | null)[] = [],
-      copy = new WriteQueue(scope, null, true),
-      page = copy.page(),
-      host = {
-        ...a,
-        ...pageReports(),
-        offline: true,
-        signedOut: true,
-        copyOf: "A",
-        // Main takes a removal for the account that is signed in, or with nobody signed in.
-        saveChanges: async (change: Parameters<Computer["save"]>[0]) => {
-          const { account, expired: out } = listAccount();
-          asked.push(out ? null : account);
-          // A queue that never stops asking fails its test here, where it would otherwise hang it.
-          if (asked.length > 50) return new Promise<never>(() => {});
-          if (account !== null && account !== "A") throw new Error("other_account");
-          return pc.save(change);
-        },
-      };
-    page.sync(host);
-    const close = page.open();
-    copy.hydrateOfflineWrites(pc.entries());
+    const asked: (string | null)[] = [];
+    const {
+      queue: copy,
+      page,
+      host,
+      close,
+    } = openSignedOutCopy(pc, a, {
+      ...pageReports(),
+      copyOf: "A",
+      // Main takes a removal for the account that is signed in, or with nobody signed in.
+      saveChanges: async (change) => {
+        const { account, expired: out } = listAccount();
+        asked.push(out ? null : account);
+        // A queue that never stops asking fails its test here, where it would otherwise hang it.
+        if (asked.length > 50) return new Promise<never>(() => {});
+        if (account !== null && account !== "A") throw new Error("other_account");
+        return pc.save(change);
+      },
+    });
     pc.hold(failing);
     const item = copy
       .attention()
@@ -1075,7 +1014,7 @@ describe("a signed-out copy that closed", () => {
     await tick();
     if (leaves) close();
     await tick();
-    return { pc, a, copy, page, host, close, asked };
+    return { pc, copy, page, host, close, asked };
   };
   const restart = async (pc: Computer) => {
     kill(pc);
@@ -1140,11 +1079,7 @@ describe("a signed-out copy that closed", () => {
     a.queue.enqueue(create("Lisbon"));
     await vi.waitFor(() => expect(a.sent).toHaveLength(1));
     await become(null);
-    const copy = new WriteQueue(scope, null, true),
-      page = copy.page();
-    page.sync({ ...a, offline: true, signedOut: true, copyOf: "A" });
-    const close = page.open();
-    copy.hydrateOfflineWrites(pc.entries());
+    const { queue: copy, close } = openSignedOutCopy(pc, a, { copyOf: "A" });
     pc.hold(failing);
     const [item] = copy.attention();
     if (item?.kind === "unconfirmed") copy.discard(item.write.id);
@@ -1301,11 +1236,7 @@ describe("a signed-out copy that closed", () => {
       }
       await stay("A", { expired: true });
       const copy = () => {
-        const queue = new WriteQueue(scope, null, true),
-          page = queue.page();
-        page.sync({ ...a, ...pageReports(), offline: true, signedOut: true, copyOf: "A" });
-        const close = page.open();
-        queue.hydrateOfflineWrites(pc.entries());
+        const { queue, close } = openSignedOutCopy(pc, a, { ...pageReports(), copyOf: "A" });
         const discard = (which = rows) => {
           for (const item of queue.attention())
             if (item.kind === "unconfirmed" && which.includes(String(valuesOf(item.write))))

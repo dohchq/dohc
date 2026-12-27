@@ -11,7 +11,12 @@ import {
   edit,
   kill,
   name,
+  notices,
+  notKept,
+  notRemoved,
+  openSignedOutCopy,
   openWindow,
+  pageReports,
   operations,
   refused,
   scope,
@@ -23,14 +28,13 @@ import {
   type Computer,
   turnedAway,
 } from "../testing/listWindow";
-import { accountReports, resetAccountNoticesForTests, type ListReports } from "./accountNotices";
+import { resetAccountNoticesForTests } from "./accountNotices";
 import {
   admitCollectionChanges,
   closeCollectionChangeShellsForTests,
-  collectionChangeShell,
   openCollectionChangeShell,
 } from "./collectionChangeShells";
-import { listAccount, parkedWork, resetListAccountForTests } from "./listAccount";
+import { parkedWork, resetListAccountForTests } from "./listAccount";
 import { letGoElsewhere, SAVE_WAIT_MS, tableFiles } from "./tableFile";
 import {
   hasWriteQueueForTests,
@@ -39,7 +43,7 @@ import {
   subscribeToTableChanges,
   tableChangesAtRisk,
   tableDelivery,
-  WriteQueue,
+  type WriteQueue,
   type WriteQueueHost,
 } from "./transactionalWriteQueue";
 
@@ -64,41 +68,10 @@ const turn = async (said: Promise<void>) => {
   await pass();
   await said;
 };
-const notRemoved = expect.stringContaining("could not remove settled changes"),
-  notKept = expect.stringContaining("can't keep changes");
 const notRemovedYet = (failed: boolean) =>
   expect.stringContaining(failed ? "could not remove these" : "has not removed these");
 const newRules = { revision: 2, revisionSha256: "b".repeat(64) };
 const settledRow = expect.objectContaining({ label: "Settled changes in People" });
-
-/** The workspace's shell, with what its Notices say of this computer's file. */
-const notices = () => {
-  const rows = new Map<string, { words: string; retry: (() => void) | null }>();
-  openCollectionChangeShell("w", {
-    onError: (words, _, retry, identity = words) => void rows.set(identity, { words, retry }),
-    onSettled: (identity) => void rows.delete(identity),
-    onNotice: vi.fn(),
-  });
-  admitCollectionChanges("w");
-  const ofFile = () => [...rows].filter(([, { words }]) => words.includes("this computer"));
-  return {
-    words: () => ofFile().map(([, { words }]) => words),
-    /** Every row, whatever it is about. */
-    all: () => [...rows.values()].map(({ words }) => words),
-    tryAgain() {
-      const [identity, { retry }] = ofFile().at(-1)!;
-      rows.delete(identity);
-      retry!();
-    },
-    /** The person takes the row away. */
-    dismiss: () => void rows.delete(ofFile().at(-1)![0]),
-  };
-};
-const pageReports = () =>
-  accountReports(
-    { account: listAccount().account },
-    () => collectionChangeShell("w") as ListReports,
-  );
 
 /** A disk where each save waits until the test says how it ends. */
 const disk = (pc: Computer) => {
@@ -162,11 +135,7 @@ const opened = async (rows: string[] = [], rules: Partial<WriteQueueHost> = {}) 
   const keys = Object.fromEntries(rows.map((row) => [row, key(row)]));
   /** The list as anyone sees it while A is signed out or A's session is out. */
   const copy = (rules: Partial<WriteQueueHost> = {}) => {
-    const queue = new WriteQueue(scope, null, true),
-      page = queue.page();
-    page.sync({ ...a, ...pageReports(), offline: true, signedOut: true, copyOf: "A", ...rules });
-    const close = page.open();
-    queue.hydrateOfflineWrites(pc.entries());
+    const { queue, close } = openSignedOutCopy(pc, a, { ...pageReports(), copyOf: "A", ...rules });
     return { queue, close, discard: (row: string) => discard(queue, row) };
   };
   return { ...told, pc, a, keys, copy, slowly: () => (slow = disk(pc)) };
