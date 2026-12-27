@@ -51,7 +51,7 @@ import {
   resolveRemoteDatasetArtifacts,
   resolveRemoteDatasetRevision,
 } from "../workspaces/remoteDataset";
-import { hasGeneratedDatasetSources } from "../workspaces/datasetFieldMigration";
+import { hasGeneratedDatasetSources } from "@dohc/app-backend-runtime/dataset-host";
 import {
   AppWaitsError,
   grantRefusal,

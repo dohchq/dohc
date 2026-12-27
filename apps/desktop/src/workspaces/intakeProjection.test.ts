@@ -8,7 +8,7 @@ import {
   verifyDatasetArtifacts,
 } from "@dohc/security-contract/dataset-artifacts";
 import { compileClosedApp } from "./closedAppCompiler";
-import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
+import { hasGeneratedDatasetSources } from "@dohc/app-backend-runtime/dataset-host";
 import { generateDatasetFormSources } from "./datasetFormGenerator";
 import { generateDatasetSources } from "./datasetGenerator";
 import {

@@ -52,8 +52,10 @@ import {
 } from "../workspaces/localStagedApps";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "../workspaces/closedAppCompiler";
 import type { LocalDatasetHost } from "../workspaces/localDatasetHost";
-import { hasGeneratedDatasetSources } from "../workspaces/datasetFieldMigration";
-import type { MigrateDatasetInput } from "@dohc/app-backend-runtime/dataset-host";
+import {
+  hasGeneratedDatasetSources,
+  type MigrateDatasetInput,
+} from "@dohc/app-backend-runtime/dataset-host";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
 import type { DatasetMigrationCandidate } from "@dohc/cli/dataset";
 import {

@@ -30,13 +30,15 @@ import {
 } from "@dohc/security-contract/dataset-artifacts";
 import { displayAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
-import type { MigrateDatasetInput } from "@dohc/app-backend-runtime/dataset-host";
+import {
+  hasGeneratedDatasetSources,
+  type MigrateDatasetInput,
+} from "@dohc/app-backend-runtime/dataset-host";
 import { DatasetMigrationCandidate } from "@dohc/cli/dataset";
 import { StagedAppSummary, type StagedAppCollectionSummary } from "@dohc/cli/app-publication";
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
 import { collectionChangeRows, describeCollectionChangeRow } from "./collectionChange";
-import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
 import { assertSourcePathsNotDeferred, decodeDatasetSource } from "./datasetSourceCapture";
 import type { LocalAppPrepared } from "./localAppStore";
 import {

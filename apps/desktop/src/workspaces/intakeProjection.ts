@@ -16,7 +16,7 @@ import {
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
 import type { ClosedAppBuild } from "./closedAppCompiler";
-import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
+import { hasGeneratedDatasetSources } from "@dohc/app-backend-runtime/dataset-host";
 import { intakeColumns, type IntakeFieldType, type IntakeRecord } from "./localIntakes";
 import { generateDatasetSources } from "./datasetGenerator";
 import type { LocalDatasetHost } from "./localDatasetHost";
