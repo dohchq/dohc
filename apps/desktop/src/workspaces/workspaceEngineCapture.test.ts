@@ -44,7 +44,7 @@ import {
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { createCaptureLiveStores } from "./workspaceEngineCaptureLiveStore";
 import * as Y from "yjs";
-import { createTestScratch } from "./testTemp";
+import { createTestScratch, writeTestFile as write } from "./testTemp";
 import { openedLocalState } from "../testing/preparedLocalState";
 
 vi.mock("node:timers/promises", { spy: true });
@@ -56,12 +56,6 @@ const AGENT_RUN = { agentId: "test-agent", onBehalfOf: "local", agentRunId: "run
 afterEach(async () => {
   vi.restoreAllMocks();
 });
-
-async function write(root: string, path: string, contents: string | Uint8Array) {
-  const absolute = join(root, path);
-  await mkdir(dirname(absolute), { recursive: true });
-  await writeFile(absolute, contents);
-}
 
 function sha256Utf8(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");

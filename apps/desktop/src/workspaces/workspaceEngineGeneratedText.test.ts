@@ -1,11 +1,11 @@
 import { VERSIONED_METHOD, type Request } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { mockLiveSessions } from "../testing/liveEngineSessions";
 import { createFakeDaemonCapture } from "../testing/fakeDaemonCapture";
-import { createTestScratch } from "./testTemp";
+import { createTestScratch, writeTestFile as write } from "./testTemp";
 import { createDefaultDiskWriter, createWorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { formatChatBookmarkProjection } from "./chatBookmarkProjection";
 import {
@@ -36,12 +36,6 @@ function mockPublishingSessions(input: {
     },
   });
   return mockLiveSessions(loopback, input.requests);
-}
-
-async function write(rootPath: string, path: string, text: string): Promise<void> {
-  const absolute = join(rootPath, path);
-  await mkdir(dirname(absolute), { recursive: true });
-  await writeFile(absolute, text, "utf8");
 }
 
 function bookmarkProjection(bookmarkId: string, title: string): string {

@@ -1,6 +1,6 @@
 import { VERSIONED_METHOD, type Request, type Response } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
-import { mkdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { readFile, rm, stat, utimes } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
 
 // A built-in ESM module's namespace is not configurable, so `vi.spyOn`
@@ -12,7 +12,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return { ...actual, readFile: vi.fn(actual.readFile) };
 });
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { mockDaemonSessions, mockLiveSessions } from "../testing/liveEngineSessions";
 import {
@@ -20,19 +20,13 @@ import {
   type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
 
-import { createTestScratch } from "./testTemp";
+import { createTestScratch, writeTestFile as write } from "./testTemp";
 
 const RESTORER = { kind: "human", humanId: "local-person" } as const;
 
 const MARKER = "DESKTOP_SECRET_MARKER_31337";
 const ENV_A = `API_KEY=${MARKER}\n`;
 const ENV_B = `API_KEY=${MARKER}\nEXTRA=b\n`;
-
-async function write(root: string, path: string, contents: string) {
-  const absolute = join(root, path);
-  await mkdir(dirname(absolute), { recursive: true });
-  await writeFile(absolute, contents);
-}
 
 async function readText(root: string, path: string): Promise<string | null> {
   try {
