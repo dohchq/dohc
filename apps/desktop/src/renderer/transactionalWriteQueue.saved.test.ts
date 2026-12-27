@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred, type Deferred } from "../testing/deferred";
 import {
   canNotKeep,
@@ -136,6 +136,54 @@ describe("a change is on this computer before it leaves", () => {
     const next = windowOn(pc);
     expect(seen(next.queue)).toEqual([["unconfirmed", "Lisbon"]]);
     expect(next.sent).toHaveLength(0);
+  });
+});
+
+describe("restarting after an offline create lost its reply on reconnect", () => {
+  async function restart() {
+    const pc = computer();
+    const first = windowOn(pc, { offline: true });
+    first.queue.enqueue(create("Ada"));
+    await vi.waitFor(() => expect(pc.disk.size).toBe(1));
+    expect(first.sent).toHaveLength(0);
+
+    first.page.sync({ ...first, offline: false });
+    await vi.waitFor(() => expect(first.sent).toHaveLength(1));
+    const { request, answer } = first.sent[0]!;
+    answer.reject(new Error("Connection reset"));
+    await vi.waitFor(() => expect(seen(first.queue)).toEqual([["unconfirmed", "Ada"]]));
+    await vi.waitFor(() => expect(first.queue.atRisk()).toEqual([]));
+    const saved = pc.entries();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.uncertain).toBe(true);
+    expect(saved[0]!.sentRequest).toEqual(request);
+    first.close();
+    kill(pc);
+    return { pc, request };
+  }
+
+  it("repeats the exact request only on Try again under the same rules", async () => {
+    const { pc, request } = await restart();
+    const { queue, sent } = windowOn(pc);
+    await tick();
+    expect(tableDelivery("w")).toBe("attention");
+    expect(sent).toHaveLength(0);
+    const [item] = queue.attention();
+    assert(item?.kind === "unconfirmed");
+    queue.retry(item.write.id);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.request).toEqual(request);
+    sent[0]!.answer.resolve({ result: { id: 9 } });
+    await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+  });
+
+  it("shows the uncertain record without rebuilding the request under new rules", async () => {
+    const { pc } = await restart();
+    const { queue, sent } = windowOn(pc, { revision: 2, revisionSha256: "b".repeat(64) });
+    await tick();
+    expect(sent).toHaveLength(0);
+    expect(queue.size).toBe(0);
+    expect(seen(queue)).toEqual([["record", "Ada", true]]);
   });
 });
 
