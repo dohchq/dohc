@@ -321,7 +321,7 @@ pub(crate) fn validate_local_payload_json(
     workspace_id: &str,
     op_kind: &str,
     payload_json: &str,
-) -> Result<(), SyncError> {
+) -> Result<serde_json::Value, SyncError> {
     bounded(workspace_id, "workspace_id must be non-empty and bounded")?;
     if op_kind.is_empty() || op_kind.len() > crate::model::MAX_OP_KIND_BYTES {
         return Err(SyncError::InvalidInput {
@@ -343,7 +343,7 @@ pub(crate) fn validate_local_payload_json(
             reason: "payload exceeds the relay limit",
         });
     }
-    Ok(())
+    Ok(payload)
 }
 
 #[allow(clippy::too_many_arguments)]
