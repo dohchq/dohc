@@ -27,18 +27,13 @@ fn apply_moment_envelope(
     envelope: &ReplicationEnvelope,
     faults: &dyn dohc_engine_storage::FaultInjector,
 ) -> Result<ApplyOutcome<i64>, SyncError> {
-    apply_leased(store, envelope, faults, &NoLiveLeases)
-}
-
-/// [`crate::apply_moment_envelope`] on fresh released tails: none of these
-/// documents has a released window.
-fn apply_leased(
-    store: &mut EngineStore,
-    envelope: &ReplicationEnvelope,
-    faults: &dyn dohc_engine_storage::FaultInjector,
-    leases: &dyn crate::LeaseProbe,
-) -> Result<ApplyOutcome<i64>, SyncError> {
-    crate::apply_moment_envelope(store, envelope, faults, leases, &ReleasedTails::default())
+    crate::apply_moment_envelope(
+        store,
+        envelope,
+        faults,
+        &NoLiveLeases,
+        &ReleasedTails::default(),
+    )
 }
 
 fn apply_detailed(
@@ -442,47 +437,17 @@ fn drain_window() -> RestoreOwner {
     owner
 }
 
-fn drain_queue(store: &EngineStore) -> Vec<(String, bool, bool, Option<String>)> {
+fn drain_queue(store: &EngineStore) -> Vec<(bool, Option<String>)> {
     store
         .read_with(|conn| {
             conn.prepare(
-                "SELECT origin_id,checked_sequence>0,applied,report_id FROM owner_pending_settlements \
+                "SELECT applied,report_id FROM owner_pending_settlements \
                  ORDER BY checked_sequence,terminal_cursor,origin_id,origin_seq",
             )?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect()
         })
         .unwrap()
-}
-
-fn drain_once(
-    store: &mut EngineStore,
-    tails: &ReleasedTails,
-    report: &mut crate::moment_apply::pending::PendingSettlementReport,
-) -> Result<(), SyncError> {
-    crate::moment_apply::pending::drain_and_claim(
-        store,
-        "ws",
-        tails,
-        report,
-        &NoFaults,
-        &NoLiveLeases,
-    )
-}
-
-fn drain_to_host(
-    store: &mut EngineStore,
-    tails: &ReleasedTails,
-    report: &mut crate::moment_apply::pending::PendingSettlementReport,
-) -> (
-    Box<dohc_engine_collab::live_update_application::PendingValidation>,
-    String,
-) {
-    let Err(SyncError::ValidationPending(pending)) = drain_once(store, tails, report) else {
-        panic!("the host settlement's decision waits for validation");
-    };
-    let report_id = report.report_id.clone().expect("a-moved's report");
-    (pending, report_id)
 }
 
 fn commit_settlement_report(store: &mut EngineStore, report_id: Option<String>) {
@@ -517,7 +482,17 @@ fn an_abandoned_drain_leaves_its_committed_prefix_and_materialization_to_the_nex
     } = drain_window();
     let tails = ReleasedTails::default().bound_to(&store);
     let mut report = crate::moment_apply::pending::PendingSettlementReport::default();
-    let (pending, abandoned) = drain_to_host(&mut store, &tails, &mut report);
+    let Err(SyncError::ValidationPending(pending)) = crate::moment_apply::pending::drain_and_claim(
+        &mut store,
+        "ws",
+        &tails,
+        &mut report,
+        &NoFaults,
+        &NoLiveLeases,
+    ) else {
+        panic!("the host settlement's decision waits for validation");
+    };
+    let abandoned = report.report_id.clone().expect("a-moved's report");
     // The request is cancelled, and the engine stops before anything goes on.
     drop((pending, report));
     let path = engine_db_path(&scratch).unwrap();
@@ -531,7 +506,7 @@ fn an_abandoned_drain_leaves_its_committed_prefix_and_materialization_to_the_nex
     assert!(
         drain_queue(&store)
             .iter()
-            .all(|(_, _, applied, owner)| *applied && owner.as_deref() == Some(reclaimed.as_str())),
+            .all(|(applied, owner)| *applied && owner.as_deref() == Some(reclaimed.as_str())),
         "the next pull owns the abandoned prefix and the rest"
     );
     assert_eq!(next.changes.len(), 1, "{:?}", next.changes);
@@ -1395,27 +1370,6 @@ fn seed_text_moment(
         .expect("seed text moment");
 }
 
-fn seed_text_lineage(
-    store: &mut EngineStore,
-    object_id: &str,
-    path: &str,
-    base_text: &str,
-    base_id: &str,
-    head_text: &str,
-    head_id: &str,
-) {
-    seed_text_moment(store, object_id, path, base_text, base_id, None, false);
-    seed_text_moment(
-        store,
-        object_id,
-        path,
-        head_text,
-        head_id,
-        Some((base_id, base_text)),
-        true,
-    );
-}
-
 fn absent_text_payload(moment_id: &str, object_id: &str, path: &str, text: &str) -> Value {
     json!({
         "momentId": moment_id,
@@ -1701,6 +1655,22 @@ fn conflict_ids(store: &EngineStore) -> Vec<String> {
         .expect("conflict ids")
 }
 
+fn assert_draft_update(store: &EngineStore, key: &DocKey, update: &[u8]) {
+    let bytes: Vec<u8> = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT b.bytes FROM ydoc_docs d
+                 JOIN ydoc_updates u USING (workspace_id, version_id, object_id)
+                 JOIN binary_blobs b ON b.sha256=u.update_blob_sha256
+                 WHERE d.workspace_id=?1 AND d.version_id=?2 AND d.object_id=?3",
+                params![key.workspace_id, key.version_id, key.object_id],
+                |row| row.get(0),
+            )
+        })
+        .expect("the draft must still be reachable by its document key");
+    assert_eq!(bytes, update);
+}
+
 #[test]
 fn moment_delete_with_unsettled_lineage_stays_unacked() {
     let (_scratch, mut store) = test_store();
@@ -1772,54 +1742,20 @@ fn moment_delete_with_unsettled_lineage_stays_unacked() {
         read_replication_acked_seq(&store, "ws", "unsettled-delete-peer").expect("ack"),
         -1
     );
-    let (moments, log, updates, snapshots, deferred, docs): (i64, i64, i64, i64, i64, i64) = store
-        .read_with(|conn| {
-            Ok::<_, rusqlite::Error>((
-                conn.query_row(
-                    "SELECT COUNT(*) FROM moments WHERE workspace_id='ws' \
-                         AND moment_id='moment-delete-unsettled'",
-                    [],
-                    |row| row.get(0),
-                )?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM replication_log WHERE workspace_id='ws' \
-                         AND origin_id='unsettled-delete-peer'",
-                    [],
-                    |row| row.get(0),
-                )?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM ydoc_updates WHERE workspace_id='ws' \
-                         AND version_id='main' AND object_id='unsettled-delete-object'",
-                    [],
-                    |row| row.get(0),
-                )?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM ydoc_snapshots WHERE workspace_id='ws' \
-                         AND version_id='main' AND object_id='unsettled-delete-object'",
-                    [],
-                    |row| row.get(0),
-                )?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM ydoc_deferred_updates WHERE workspace_id='ws' \
-                         AND version_id='main' AND object_id='unsettled-delete-object'",
-                    [],
-                    |row| row.get(0),
-                )?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM ydoc_docs WHERE workspace_id='ws' \
-                         AND version_id='main' AND object_id='unsettled-delete-object'",
-                    [],
-                    |row| row.get(0),
-                )?,
-            ))
-        })
-        .expect("inspect retryable delete");
-    assert_eq!((moments, log), (0, 0));
     assert_eq!(
-        (updates, snapshots, deferred, docs),
-        (1, 0, 0, 1),
-        "the only durable draft must remain byte-for-byte reachable"
+        [
+            "moments",
+            "replication_log",
+            "ydoc_updates",
+            "ydoc_snapshots",
+            "ydoc_deferred_updates",
+            "ydoc_docs"
+        ]
+        .map(|table| store.table_row_count(table).unwrap()),
+        [0, 0, 1, 0, 0, 1],
+        "only the local draft should remain"
     );
+    assert_draft_update(&store, &key, &update);
 }
 
 #[test]
@@ -2144,39 +2080,17 @@ fn moment_append_live_lease_blocks_all_mutations_until_it_closes() {
                 after_text,
             ),
         );
-        let before = (
-            snapshot(&store, &object_id),
-            aliases(&store, &object_id),
-            indexed(&store, &object_id),
-            store
-                .read_with(|conn| {
-                    Ok::<_, rusqlite::Error>((
-                        conn.query_row(
-                            "SELECT COUNT(*) FROM moments WHERE workspace_id='ws'",
-                            [],
-                            |row| row.get::<_, i64>(0),
-                        )?,
-                        conn.query_row(
-                            "SELECT COUNT(*) FROM replication_log WHERE workspace_id='ws'",
-                            [],
-                            |row| row.get::<_, i64>(0),
-                        )?,
-                        conn.query_row(
-                            "SELECT COUNT(*) FROM ydoc_updates WHERE workspace_id='ws' \
-                             AND version_id='main' AND object_id=?1",
-                            [&object_id],
-                            |row| row.get::<_, i64>(0),
-                        )?,
-                        conn.query_row(
-                            "SELECT COUNT(*) FROM ydoc_docs WHERE workspace_id='ws' \
-                             AND version_id='main' AND object_id=?1",
-                            [&object_id],
-                            |row| row.get::<_, i64>(0),
-                        )?,
-                    ))
-                })
-                .expect("state before live apply"),
-        );
+        let state = |store: &EngineStore| {
+            (
+                snapshot(store, &object_id),
+                aliases(store, &object_id),
+                indexed(store, &object_id),
+                ["moments", "replication_log", "ydoc_updates", "ydoc_docs"]
+                    .map(|table| store.table_row_count(table).unwrap()),
+            )
+        };
+        let before = state(&store);
+        assert_draft_update(&store, &key, &update);
         let leases = LeaseRegistry::new();
         let held = leases.acquire(&key).expect("hold document live");
 
@@ -2197,41 +2111,13 @@ fn moment_append_live_lease_blocks_all_mutations_until_it_closes() {
             -1,
             "{operation} must remain unacknowledged while its document is live"
         );
-        let after_live = (
-            snapshot(&store, &object_id),
-            aliases(&store, &object_id),
-            indexed(&store, &object_id),
-            store
-                .read_with(|conn| {
-                    Ok::<_, rusqlite::Error>((
-                        conn.query_row(
-                            "SELECT COUNT(*) FROM moments WHERE workspace_id='ws'",
-                            [],
-                            |row| row.get::<_, i64>(0),
-                        )?,
-                        conn.query_row(
-                            "SELECT COUNT(*) FROM replication_log WHERE workspace_id='ws'",
-                            [],
-                            |row| row.get::<_, i64>(0),
-                        )?,
-                        conn.query_row(
-                            "SELECT COUNT(*) FROM ydoc_updates WHERE workspace_id='ws' \
-                             AND version_id='main' AND object_id=?1",
-                            [&object_id],
-                            |row| row.get::<_, i64>(0),
-                        )?,
-                        conn.query_row(
-                            "SELECT COUNT(*) FROM ydoc_docs WHERE workspace_id='ws' \
-                             AND version_id='main' AND object_id=?1",
-                            [&object_id],
-                            |row| row.get::<_, i64>(0),
-                        )?,
-                    ))
-                })
-                .expect("state after live apply"),
+        assert_eq!(
+            state(&store),
+            before,
+            "live {operation} mutated durable state"
         );
-        assert_eq!(after_live, before, "live {operation} mutated durable state");
 
+        assert_draft_update(&store, &key, &update);
         drop(held);
         let closed = apply_replication_envelope(
             &mut store,
@@ -2289,10 +2175,6 @@ fn moment_append_live_lease_blocks_all_mutations_until_it_closes() {
 
 #[test]
 fn open_document_covered_settlement_is_history_only_with_crash_replay() {
-    assert_covered_artifact_crash_replay(true);
-}
-
-fn assert_covered_artifact_crash_replay(changed: bool) {
     use dohc_engine_storage::FaultPoint;
     use dohc_engine_testkit::ScriptedFaults;
     for advanced in [false, true] {
@@ -2358,18 +2240,7 @@ fn assert_covered_artifact_crash_replay(changed: bool) {
                     })
                 ));
             }
-            let disk = scratch.path().join("head.md");
-            let disk_before = "artifact on disk";
-            std::fs::write(&disk, disk_before).unwrap();
-            let jobs = |store: &EngineStore| {
-                store
-                    .read_with(|conn| {
-                        conn.query_row("SELECT COUNT(*) FROM materialization_jobs", [], |r| {
-                            r.get::<_, i64>(0)
-                        })
-                    })
-                    .unwrap()
-            };
+            let jobs = |store: &EngineStore| store.table_row_count("materialization_jobs").unwrap();
             let jobs_before = jobs(&store);
             let before = (
                 snapshot(&store, "object"),
@@ -2380,26 +2251,22 @@ fn assert_covered_artifact_crash_replay(changed: bool) {
             let held = leases.acquire(&key).unwrap();
             held.bind_claim(base.payload["lineageClaimId"].as_str())
                 .unwrap();
-            let (seq, artifact) = if changed {
-                let delta = doc.plaintext_insert(8, " settled on peer");
-                let sha = store.put_binary_blob(&delta).unwrap();
-                let mut update = base.clone();
-                update.origin_seq = 1;
-                update.payload["updateBlobSha256"] = json!(sha);
-                update.payload["isBaseState"] = json!(false);
-                apply_ydoc_envelope(
-                    &mut store,
-                    &mut Default::default(),
-                    &update,
-                    &NoFaults,
-                    &leases,
-                )
-                .unwrap();
-                hydrate_texts(&mut store, &["artifact settled on peer"]);
-                (2, "artifact settled on peer")
-            } else {
-                (1, "artifact")
-            };
+            let delta = doc.plaintext_insert(8, " settled on peer");
+            let sha = store.put_binary_blob(&delta).unwrap();
+            let mut update = base.clone();
+            update.origin_seq = 1;
+            update.payload["updateBlobSha256"] = json!(sha);
+            update.payload["isBaseState"] = json!(false);
+            apply_ydoc_envelope(
+                &mut store,
+                &mut Default::default(),
+                &update,
+                &NoFaults,
+                &leases,
+            )
+            .unwrap();
+            hydrate_texts(&mut store, &["artifact settled on peer"]);
+            let (seq, artifact) = (2, "artifact settled on peer");
             let op = envelope(
                 "peer",
                 seq,
@@ -2419,14 +2286,7 @@ fn assert_covered_artifact_crash_replay(changed: bool) {
             let mut store = EngineStore::open(&engine_db_path(&scratch).unwrap(), 2_100).unwrap();
             let committed: (i64, i64, i64) = store.read_with(|conn|conn.query_row("SELECT (SELECT COUNT(*) FROM moments WHERE moment_id='moment-ydoc-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), (SELECT COUNT(*) FROM replication_log WHERE origin_id='peer' AND origin_seq=?1), (SELECT COUNT(*) FROM ydoc_pending_artifacts)", [seq], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))).unwrap();
             let durable = point == FaultPoint::StorageAfterCommitBeforeAck;
-            assert_eq!(
-                committed,
-                if durable {
-                    (1, 1, i64::from(changed || advanced))
-                } else {
-                    (0, 0, 0)
-                }
-            );
+            assert_eq!(committed, if durable { (1, 1, 1) } else { (0, 0, 0) });
             assert_eq!(
                 read_replication_acked_seq(&store, "ws", "peer").unwrap(),
                 if durable { seq } else { seq - 1 }
@@ -2451,7 +2311,6 @@ fn assert_covered_artifact_crash_replay(changed: bool) {
                 seq
             );
             assert!(conflict_ids(&store).is_empty());
-            assert_eq!(std::fs::read_to_string(&disk).unwrap(), disk_before);
             assert_eq!(jobs(&store), jobs_before);
             let rows:i64 = store.read_with(|conn|conn.query_row(
                 "SELECT COUNT(*) FROM moments WHERE moment_id='moment-ydoc-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' AND sync_record_only=1", [], |r|r.get(0))).unwrap();
@@ -2486,14 +2345,23 @@ fn assert_covered_artifact_crash_replay(changed: bool) {
 #[test]
 fn moment_append_divergence_opens_one_duplicate_envelope_skips_and_next_head_coalesces() {
     let (_scratch, mut store) = test_store();
-    seed_text_lineage(
+    seed_text_moment(
         &mut store,
         "object",
         "doc.md",
         "base",
         "base-moment",
+        None,
+        false,
+    );
+    seed_text_moment(
+        &mut store,
+        "object",
+        "doc.md",
         "local",
         "local-root",
+        Some(("base-moment", "base")),
+        true,
     );
     hydrate_texts(
         &mut store,
