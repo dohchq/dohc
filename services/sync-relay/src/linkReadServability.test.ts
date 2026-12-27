@@ -6,8 +6,8 @@ import { hashLinkBearer } from "./linkSecurity";
 import {
   closeTestStorages,
   json,
-  jsonBody,
   LINK_KEY,
+  linkExchangeRequest,
   moment,
   request,
   seedLinkGrant,
@@ -48,21 +48,7 @@ it.each(["edit", "read-write"] as const)(
         )
         .toBe(404);
       expect.soft((await closed(request(null, "/sync/link/log", { headers }))).status).toBe(404);
-      expect
-        .soft(
-          (
-            await closed(
-              request(null, "/sync/link-exchange", {
-                ...jsonBody({ secret: f.secret }),
-                headers: {
-                  "content-type": "application/json",
-                  "x-dohc-relay-exchange-key": "e".repeat(64),
-                },
-              }),
-            )
-          ).status,
-        )
-        .toBe(404);
+      expect.soft((await closed(linkExchangeRequest(f.secret, "e".repeat(64)))).status).toBe(404);
       const input = {
         storage: f.storage,
         capabilityToken: f.capabilityToken,
@@ -194,17 +180,7 @@ async function fixture(access: "edit" | "read-write") {
     namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
   } as HandlerOverrides;
   const h = testHandler(storage, options);
-  const exchanged = await json(
-    await h(
-      request(null, "/sync/link-exchange", {
-        ...jsonBody({ secret }),
-        headers: {
-          "content-type": "application/json",
-          "x-dohc-relay-exchange-key": "e".repeat(64),
-        },
-      }),
-    ),
-  );
+  const exchanged = await json(await h(linkExchangeRequest(secret, "e".repeat(64))));
   expect(exchanged.capabilityToken).toBeTypeOf("string");
   const capabilityToken = String(exchanged.capabilityToken);
   return {

@@ -12,6 +12,7 @@ import { type SyncRelayStorage } from "./storage";
 
 import {
   appendLog,
+  claimWorkspace,
   closeTestStorages,
   createShare,
   denialBytes,
@@ -19,6 +20,7 @@ import {
   jsonBody,
   LINK_KEY,
   linkRequest,
+  linkExchangeRequest,
   linkSecret,
   moment as buildMoment,
   putBlob as upload,
@@ -289,45 +291,27 @@ async function createLink(
   secret: string;
   shareId: string;
 }> {
-  const share = await json(
-    await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({
-          recipientUserId: `link-seed-${randomUUID()}`,
-          paths: input.paths,
-          access: input.access,
-        }),
-      ),
-    ),
-  );
+  const shareId = await createShare(h, OWNER, WORKSPACE, {
+    recipientUserId: `link-seed-${randomUUID()}`,
+    paths: input.paths,
+    access: input.access,
+  });
   const link = await json(
     await h(
       request(
         OWNER,
-        `/sync/${WORKSPACE}/shares/${String(share.shareId)}/links`,
+        `/sync/${WORKSPACE}/shares/${shareId}/links`,
         jsonBody({ access: input.access }),
       ),
     ),
   );
   const secret = linkSecret(link.url);
-  const exchange = await json(
-    await h(
-      request(null, "/sync/link-exchange", {
-        ...jsonBody({ secret }),
-        headers: {
-          "content-type": "application/json",
-          "x-dohc-relay-exchange-key": EXCHANGE_KEY,
-        },
-      }),
-    ),
-  );
+  const exchange = await json(await h(linkExchangeRequest(secret, EXCHANGE_KEY)));
   return {
     capability: String(exchange.capabilityToken),
     grantId: String(link.grantId),
     secret,
-    shareId: String(share.shareId),
+    shareId,
   };
 }
 
@@ -342,36 +326,21 @@ async function seed(
   secret: string;
   sharedSha: string;
 }> {
-  expect(
-    (await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })))).status,
-  ).toBe(200);
+  await claimWorkspace(h, OWNER, WORKSPACE);
   const sharedSha = await putBlob(h, "# shared\n");
   const hiddenSha = await putBlob(h, "hidden\n");
-  expect(
-    (
-      await h(
-        request(
-          OWNER,
-          `/sync/${WORKSPACE}/log`,
-          jsonBody({
-            originId: "origin-a",
-            ops: [
-              {
-                originSeq: 0,
-                opKind: "workspace.init",
-                payload: { private: true },
-                recordedAtMs: 900,
-              },
-              moment(1, "docs/shared.md", "# shared\n", 1_100, {
-                objectId: "object-shared",
-              }),
-              moment(2, "private/hidden.md", "hidden\n", 1_200),
-            ],
-          }),
-        ),
-      )
-    ).status,
-  ).toBe(200);
+  await appendLog(h, OWNER, WORKSPACE, [
+    {
+      originSeq: 0,
+      opKind: "workspace.init",
+      payload: { private: true },
+      recordedAtMs: 900,
+    },
+    moment(1, "docs/shared.md", "# shared\n", 1_100, {
+      objectId: "object-shared",
+    }),
+    moment(2, "private/hidden.md", "hidden\n", 1_200),
+  ]);
   const link = await createLink(h, { paths, access });
   return {
     ...link,
@@ -464,9 +433,7 @@ describe("relay capability reads", () => {
     const storage = await newStorage();
     const h = handler(storage);
     const content = `${"a".repeat(64 * 1024)}${"b".repeat(64 * 1024)}${"c".repeat(64 * 1024)}`;
-    expect(
-      (await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })))).status,
-    ).toBe(200);
+    await claimWorkspace(h, OWNER, WORKSPACE);
     const blobSha = await putBlob(h, content);
     await appendMoments(h, [moment(0, "docs/large.bin", content, 1_100)]);
     const target = await createLink(h, { paths: ["docs"], access: "view" });

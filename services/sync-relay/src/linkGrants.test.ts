@@ -16,6 +16,9 @@ import {
   seedDependentGrant,
   sequenced,
   closeTestStorage,
+  appendLog,
+  claimWorkspace,
+  createShare,
   closeTestStorages,
   countRows,
   countStorageCalls,
@@ -27,6 +30,7 @@ import {
   jsonBody,
   putBlob,
   LINK_KEY,
+  linkExchangeRequest,
   linkSecret,
   reopenTestStorage,
   request,
@@ -155,20 +159,8 @@ async function seedFileShare(
   h: SyncRelayHandler,
   access: "view" | "comment" | "edit" = "view",
 ): Promise<void> {
-  expect(
-    (await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })))).status,
-  ).toBe(200);
-  expect(
-    (
-      await h(
-        request(
-          OWNER,
-          `/sync/${WORKSPACE}/shares`,
-          jsonBody({ recipientUserId: RECIPIENT, paths: ["docs"], access }),
-        ),
-      )
-    ).status,
-  ).toBe(200);
+  await claimWorkspace(h, OWNER, WORKSPACE);
+  await createShare(h, OWNER, WORKSPACE, { recipientUserId: RECIPIENT, paths: ["docs"], access });
 }
 
 async function createLink(h: SyncRelayHandler): Promise<Record<string, unknown>> {
@@ -239,9 +231,7 @@ describe("atomic View and Comment link mint", () => {
   it("creates one View file share, one link grant, and one hashed credential", async () => {
     const { storage, dbPath } = await newStorageWithPath();
     const h = handler(storage);
-    expect(
-      (await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })))).status,
-    ).toBe(200);
+    await claimWorkspace(h, OWNER, WORKSPACE);
 
     const response = await h(
       request(
@@ -922,15 +912,7 @@ describe("relay link grants", () => {
     expect(wrong).toBe(generic);
     expect(credentialLookups()).toBe(0);
 
-    const admitted = await h(
-      request(null, "/sync/link-exchange", {
-        ...jsonBody({ secret: linkSecret(created.url) }),
-        headers: {
-          "content-type": "application/json",
-          "x-dohc-relay-exchange-key": relayExchangeKey,
-        },
-      }),
-    );
+    const admitted = await h(linkExchangeRequest(linkSecret(created.url), relayExchangeKey));
     expect(admitted.status).toBe(200);
     expect(credentialLookups()).toBeGreaterThan(0);
   });
@@ -1122,11 +1104,7 @@ describe("explicit public Edit release", () => {
     relayExchangeKey: exchangeKey,
     namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
   };
-  const exchangeRequest = (secret: string) =>
-    request(null, "/sync/link-exchange", {
-      ...jsonBody({ secret }),
-      headers: { "content-type": "application/json", "x-dohc-relay-exchange-key": exchangeKey },
-    });
+  const exchangeRequest = (secret: string) => linkExchangeRequest(secret, exchangeKey);
 
   it("issues Edit only when released, then permits narrowing after release is removed", async () => {
     const storage = await testStorage();
@@ -1230,17 +1208,7 @@ describe("named share origin isolation", () => {
         payloadAfterBlobSha256: await putBlob(h, OWNER, WORKSPACE, "a page"),
       },
     };
-    expect(
-      (
-        await h(
-          request(
-            OWNER,
-            `/sync/${WORKSPACE}/log`,
-            jsonBody({ originId: "replica", ops: [ownerOp] }),
-          ),
-        )
-      ).status,
-    ).toBe(200);
+    await appendLog(h, OWNER, WORKSPACE, [ownerOp], { originId: "replica" });
     const append = (user: string, originId: string, seq: number) =>
       h(
         request(
@@ -1301,7 +1269,7 @@ describe("named share origin isolation", () => {
 it("retries an agent link creation across restart without minting another credential", async () => {
   const { storage, dbPath } = await newStorageWithPath(),
     h = handler(storage);
-  await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })));
+  await claimWorkspace(h, OWNER, WORKSPACE);
   const agent = { kind: "agent", label: "Builder", labelSource: "agent-declared" },
     body = {
       paths: ["docs"],

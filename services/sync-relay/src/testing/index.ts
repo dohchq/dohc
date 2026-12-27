@@ -446,6 +446,12 @@ export function request(userId: string | null, path: string, init: RequestInit =
   return new Request(`http://relay.test${path}`, { ...init, headers });
 }
 
+export function linkExchangeRequest(secret: string, exchangeKey = RELAY_EXCHANGE_KEY): Request {
+  const exchange = request(null, "/sync/link-exchange", jsonBody({ secret }));
+  exchange.headers.set("x-dohc-relay-exchange-key", exchangeKey);
+  return exchange;
+}
+
 /** An accountless request carrying a link capability token. */
 export function linkRequest(capability: string, path: string, init: RequestInit = {}): Request {
   const headers = new Headers(init.headers);

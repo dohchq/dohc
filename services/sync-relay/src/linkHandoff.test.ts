@@ -6,13 +6,18 @@ import type { SyncRelayStorage } from "./storage";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import {
+  appendLog,
+  claimWorkspace,
+  createShare,
   closeTestStorages,
   inspectDatabase,
   interceptStorage,
   json,
   jsonBody,
+  moment,
   putBlob,
   LINK_KEY,
+  linkExchangeRequest,
   linkSecret,
   RELAY_EXCHANGE_KEY,
   request,
@@ -84,35 +89,19 @@ async function setup(
     ...overrides,
     nowMs: overrides.nowMs ?? (() => now.value),
   });
-  expect(
-    (await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })))).status,
-  ).toBe(200);
-  expect(
-    (
-      await h(
-        request(
-          OWNER,
-          `/sync/${WORKSPACE}/shares`,
-          jsonBody({ recipientUserId: "seed-recipient", paths: ["docs"], access: "view" }),
-        ),
-      )
-    ).status,
-  ).toBe(200);
+  await claimWorkspace(h, OWNER, WORKSPACE);
+  await createShare(h, OWNER, WORKSPACE, {
+    recipientUserId: "seed-recipient",
+    paths: ["docs"],
+    access: "view",
+  });
   const linkResponse = await h(
     request(OWNER, `/sync/${WORKSPACE}/shares/${SHARE_ID}/links`, jsonBody({ access })),
   );
   expect(linkResponse.status).toBe(200);
   const link = await json(linkResponse);
   const secret = linkSecret(link.url);
-  const exchangeResponse = await h(
-    request(null, "/sync/link-exchange", {
-      ...jsonBody({ secret }),
-      headers: {
-        "content-type": "application/json",
-        "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-      },
-    }),
-  );
+  const exchangeResponse = await h(linkExchangeRequest(secret));
   expect(exchangeResponse.status).toBe(200);
   const exchange = await json(exchangeResponse);
   return {
@@ -303,37 +292,22 @@ describe("single-use authenticated link handoff", () => {
       },
     });
 
-    const seeded = await state.h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/log`,
-        jsonBody({
-          originId: "owner-origin",
-          ops: [
-            {
-              originSeq: 0,
-              opKind: "moment.append",
-              recordedAtMs: 11_000,
-              payload: {
-                momentId: "moment-handoff-file",
-                versionId: "main",
-                objectId: "object-handoff-file",
-                path: "docs/handoff.md",
-                recordedAtMs: 11_000,
-                operation: "write",
-                payloadBeforeBlobSha256: null,
-                payloadBeforePath: null,
-                payloadAfterBlobSha256: await putBlob(state.h, OWNER, WORKSPACE, "a page"),
-                payloadAfterPath: "docs/handoff.md",
-                metadata: { origin: "user" },
-                beforePresent: "null",
-              },
-            },
-          ],
+    const content = "a page";
+    await putBlob(state.h, OWNER, WORKSPACE, content);
+    await appendLog(
+      state.h,
+      OWNER,
+      WORKSPACE,
+      [
+        moment("docs/handoff.md", content, {
+          originSeq: 0,
+          recordedAtMs: 11_000,
+          momentId: "moment-handoff-file",
+          objectId: "object-handoff-file",
         }),
-      ),
+      ],
+      { originId: "owner-origin" },
     );
-    expect(seeded.status, await seeded.clone().text()).toBe(200);
 
     const batch = {
       originId: "recipient-origin",

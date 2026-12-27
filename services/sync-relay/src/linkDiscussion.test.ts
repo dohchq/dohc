@@ -4,6 +4,7 @@ import { type SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 import {
   seedDependentGrant,
+  linkExchangeRequest,
   linkWritesPausedAtMs,
   closeTestStorage,
   closeTestStorages,
@@ -232,15 +233,7 @@ function moderationRequest(
 }
 
 async function exchangeLink(test: Fixture, linkSecret: string): Promise<string> {
-  const response = await test.handler(
-    request(null, "/sync/link-exchange", {
-      ...jsonRequest({ secret: linkSecret }),
-      headers: {
-        "content-type": "application/json",
-        "x-dohc-relay-exchange-key": RELAY_KEY,
-      },
-    }),
-  );
+  const response = await test.handler(linkExchangeRequest(linkSecret, RELAY_KEY));
   expect(response.status).toBe(200);
   return String((await body(response)).capabilityToken);
 }

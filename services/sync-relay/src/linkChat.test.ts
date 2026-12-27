@@ -5,7 +5,7 @@ import { authorizeLinkChatAction, authorizeLinkShareAction } from "./shareAuthor
 import { hashLinkProfileSecret } from "./linkSecurity";
 import { CHAT_HISTORY_WINDOWS } from "./namedRecipientChat";
 import { LINK_CHAT_MESSAGE_ID_PREFIX, LINK_CHAT_ORIGIN_PREFIX } from "./relayLogInputs";
-import type { OpenSyncRelayStorageOptions, SyncRelayStorage } from "./storage";
+import type { SyncRelayStorage } from "./storage";
 import {
   LINK_KEY,
   RELAY_EXCHANGE_KEY,
@@ -16,6 +16,7 @@ import {
   json,
   jsonBody,
   linkRequest,
+  linkExchangeRequest,
   linkSecret,
   moment,
   putBlob,
@@ -63,13 +64,10 @@ function appendOwnerOps(storage: SyncRelayStorage, originId: string, ops: ChatOp
   });
 }
 
-async function fixture(
-  overrides: HandlerOverrides = released,
-  activity = new DiscussionActivityHub(),
-  options?: OpenSyncRelayStorageOptions,
-  folder = "team",
-) {
-  const storage = await testStorage(options);
+async function fixture(overrides: HandlerOverrides = released) {
+  const activity = new DiscussionActivityHub();
+  const folder = "team";
+  const storage = await testStorage();
   storage.workspaces.claim({ workspaceId, ownerUserId: OWNER, createdAtMs: 1 });
   appendOwnerOps(storage, "owner", [
     chatChannelCreate(channelWireId, { name: "Team", type: "both", folderPath: folder }),
@@ -133,20 +131,14 @@ async function fixture(
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-function createLink(f: Fixture, access: string, shareId = f.shareId) {
-  return f.h(request(OWNER, `/sync/${workspaceId}/shares/${shareId}/links`, jsonBody({ access })));
+function createLink(f: Fixture, access: string) {
+  return f.h(
+    request(OWNER, `/sync/${workspaceId}/shares/${f.shareId}/links`, jsonBody({ access })),
+  );
 }
 
 function exchange(f: Fixture, secret: string) {
-  return f.h(
-    request(null, "/sync/link-exchange", {
-      ...jsonBody({ secret }),
-      headers: {
-        "content-type": "application/json",
-        "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-      },
-    }),
-  );
+  return f.h(linkExchangeRequest(secret));
 }
 
 async function groupLink(f: Fixture, access: "read-only" | "read-write" = "read-only") {
@@ -159,17 +151,17 @@ async function groupLink(f: Fixture, access: "read-only" | "read-write" = "read-
   return { grantId: String(link.grantId), secret, exchanged: await json(exchanged) };
 }
 
-function readChat(f: Fixture, capability: string, path: string, init: RequestInit = {}) {
-  return f.h(linkRequest(capability, `/sync/link/chat/${path}`, init));
+function readChat(f: Fixture, capability: string, path: string) {
+  return f.h(linkRequest(capability, `/sync/link/chat/${path}`));
 }
 
 const history = `messages?channelWireId=${channelWireId}`;
 
-function retune(f: Fixture, grantId: string, access: string, shareId = f.shareId) {
+function retune(f: Fixture, grantId: string, access: string) {
   return f.h(
     request(
       OWNER,
-      `/sync/shares/${shareId}/links/${grantId}/retune`,
+      `/sync/shares/${f.shareId}/links/${grantId}/retune`,
       jsonBody({
         workspaceId,
         access,
@@ -447,16 +439,14 @@ function postChat(
   f: Fixture,
   capability: string,
   fields: Record<string, unknown> = {},
-  profile: string | null = PROFILE_A,
-  headers: Record<string, string> = {},
+  profile = PROFILE_A,
 ) {
   return f.h(
     linkRequest(capability, "/sync/link/chat/messages", {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        ...(profile === null ? {} : { "x-dohc-link-profile-secret": profile }),
-        ...headers,
+        "x-dohc-link-profile-secret": profile,
       },
       body: JSON.stringify({
         channelWireId,
@@ -479,10 +469,10 @@ async function ownerLog(f: Fixture): Promise<ServedOp[]> {
 const linkOps = (ops: ServedOp[]) =>
   ops.filter((op) => op.originId.startsWith(LINK_CHAT_ORIGIN_PREFIX));
 
-function principalOf(f: Fixture, grantId: string, profile = PROFILE_A) {
+function principalOf(f: Fixture, grantId: string) {
   return f.storage.getLinkPrincipalForGrantProfile(
     grantId,
-    hashLinkProfileSecret(profile, LINK_KEY),
+    hashLinkProfileSecret(PROFILE_A, LINK_KEY),
   );
 }
 
