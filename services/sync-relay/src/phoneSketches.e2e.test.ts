@@ -1,16 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir } from "node:fs/promises";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { foldScene, insertElementRevision, type ElementSnapshot } from "@dohc/excalidraw-scene";
-import { serveFetchHandler } from "@dohc/service-http";
-import {
-  UnauthorizedError,
-  type ResolveAccountSession,
-  type ResolveActor,
-} from "@dohc/workspace-auth/session";
+import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import {
   VersionedLiveAdapter,
   openEngineYdocProviderSession,
@@ -19,23 +13,17 @@ import {
 import { createEngineClient } from "@dohc/workspace-engine-client/daemon";
 import * as Y from "yjs";
 import { requireEngineBinaryOrSkip } from "../../../apps/desktop/src/testing/engineBinary";
-import {
-  AUTOMATION_REPLICA_BEARER_PREFIX,
-  authorizeAutomationReplication,
-  deriveAutomationReplicaBearer,
-} from "./automationReplicaCredential";
+import { deriveAutomationReplicaBearer } from "./automationReplicaCredential";
 import type { AutomationReplica } from "./automationReplicas";
-import { DiscussionActivityHub } from "./discussionActivity";
 import { createSyncRelayHandler } from "./server";
-import { streamsRequestBody } from "./relayRoutes";
 import { startServerCopies, type ServerCopies } from "./serverCopies";
-import { createServiceHostReplication } from "./serviceHostReplication";
 import {
   ServiceOrdinaryReplication,
   type ServiceOrdinaryReplicationConfig,
 } from "./serviceOrdinaryReplication";
 import type { StorageContext } from "./storage/context";
-import { closeTestStorages, tempRoot, testStorage } from "./testing";
+import { closeTestStorages, resolveTestActor, tempRoot, testStorage } from "./testing";
+import { startAutomationRelay } from "./testing/automationRelay";
 
 const engine = requireEngineBinaryOrSkip();
 const WORKSPACE = "workspace-sketches";
@@ -52,14 +40,6 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
   await closeTestStorages();
 });
-
-const testActor: ResolveActor = (request, workspaceId) => {
-  const match = /^Bearer test:([A-Za-z0-9_.:-]+)$/u.exec(
-    request.headers.get("authorization") ?? "",
-  );
-  if (!match) throw new UnauthorizedError();
-  return { userId: match[1]!, workspaceId };
-};
 
 const resolveAccountSession: ResolveAccountSession = async (request) => {
   const match = /^Bearer session:([\w-]+)$/u.exec(request.headers.get("authorization") ?? "");
@@ -203,39 +183,17 @@ async function setupE2E() {
   let copies: ServerCopies | undefined;
   const relay = createSyncRelayHandler({
     storage,
-    resolveActor: testActor,
+    resolveActor: resolveTestActor,
     resolveAccountSession,
     resolvePhoneCapableAccountSession: resolveAccountSession,
     serverCopies: () => copies,
     relayPublicOrigin: RELAY_ORIGIN,
   });
-  const replicas = createServiceHostReplication({
-    activity: new DiscussionActivityHub(),
-    storage,
-    prefix: AUTOMATION_REPLICA_BEARER_PREFIX,
-    authorize: (credential) =>
-      authorizeAutomationReplication(storage, { key, namespace, ...credential }),
-  });
-  const http = serveFetchHandler({
-    handler: (request) =>
-      request.headers.get("authorization")?.startsWith(`Bearer ${AUTOMATION_REPLICA_BEARER_PREFIX}`)
-        ? replicas(request)
-        : relay(request),
-    streamBody: streamsRequestBody,
-    maxBodyBytes: () => 21 * 1024 * 1024,
-    oversized: () => new Response(null, { status: 413 }),
-    failure: () => new Response(null, { status: 500 }),
-  });
-  await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
-  cleanup.push(async () => {
-    http.closeAllConnections();
-    await new Promise<void>((resolve) => http.close(() => resolve()));
-  });
-  const relayUrl = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+  const relayUrl = await startAutomationRelay({ storage, relay, key, namespace, cleanup });
   const owner = await computer({
     root: join(root, "owner"),
     relayUrl,
-    bearerToken: "test:owner",
+    bearerToken: "user:owner",
     identity: { kind: "claim" },
   });
   await owner.sync();
