@@ -6,7 +6,6 @@ import { recoverySnapshot } from "./ownerLiveReleases";
 const outboxes = vi.hoisted(() => ({
   heads: new Map<string, unknown>(),
   pending: new Map<string, unknown>(),
-  retried: [] as unknown[],
   reads: [] as string[],
   list: vi.fn().mockResolvedValue({ queues: [], next: null }),
 }));
@@ -20,43 +19,30 @@ vi.mock("@dohc/workspace-engine-client", async (original) => ({
       const head = outboxes.heads.get(outboxId);
       return head instanceof Error ? Promise.reject(head) : Promise.resolve(head);
     }
-    readHead(outboxId: string) {
-      outboxes.reads.push(`head:${outboxId}`);
-      return Promise.resolve(outboxes.heads.get(outboxId));
-    }
     readRecovery(outboxId: string) {
       outboxes.reads.push(`recovery:${outboxId}`);
       return Promise.resolve(outboxes.pending.get(outboxId));
-    }
-    retry(input: unknown) {
-      outboxes.retried.push(input);
-      return Promise.resolve({ retryDeliveryId: "delivery-a" });
     }
     dispose() {}
   },
 }));
 const { readOwnerLiveQuarantines } = await import("./ownerLiveQuarantine");
 
-const binding = (objectId: string, restoreFenceGeneration = 1) => ({
+const binding = (objectId: string) => ({
   workspaceId: "workspace",
   mainVersionId: "main",
   objectId,
   lineageClaimId: "a".repeat(64),
   currentPath: `${objectId}.md`,
   selectorPaths: [`${objectId}.md`],
-  restoreFenceGeneration,
+  restoreFenceGeneration: 1,
 });
-const draft = (
-  objectId: string,
-  state: "active" | "quarantined" | null,
-  revision = 1,
-  pendingBytes = 10,
-) => ({
+const draft = (objectId: string, state: "active" | "quarantined" | null) => ({
   binding: binding(objectId),
   outboxId: state === null ? null : `outbox-${objectId}`,
   state,
-  revision,
-  pendingBytes,
+  revision: 1,
+  pendingBytes: 10,
 });
 const head = (objectId: string, quarantineReason: string, retryDeliveryId: string | null = null) =>
   outboxes.heads.set(`outbox-${objectId}`, {
@@ -67,22 +53,6 @@ const head = (objectId: string, quarantineReason: string, retryDeliveryId: strin
     retryDeliveryId,
     entry: { deliveryId: `delivery-${objectId}` },
   });
-const stop = (
-  objectId: string,
-  state: "requested" | "released",
-  options: {
-    retirementOwed?: boolean;
-    answered?: boolean;
-    generation?: number;
-    version?: string;
-  } = {},
-) => ({
-  document: { objectId, mainVersionId: options.version ?? "main", currentPath: `${objectId}.md` },
-  binding: binding(objectId, options.generation ?? 1),
-  state,
-  retirementOwed: options.retirementOwed ?? state === "requested",
-  ...(options.answered ? { answered: true } : {}),
-});
 const record = (objectId: string, recovery: string, extra: object = {}) => ({
   objectId,
   path: `${objectId}.md`,
@@ -119,7 +89,13 @@ it("reads every refused queue from durable state, and leaves binding changes to 
     ownerYDocListDrafts: listDrafts,
     sendRequest: vi.fn(),
     ownerYDocStopList: vi.fn(async () => [
-      stop("d", "requested", { retirementOwed: false, answered: true }),
+      {
+        document: { objectId: "d", mainVersionId: "main", currentPath: "d.md" },
+        binding: binding("d"),
+        state: "requested",
+        retirementOwed: false,
+        answered: true,
+      },
     ]),
   } as unknown as EngineClient;
   expect(await readOwnerLiveQuarantines(client, "handle")).toEqual([

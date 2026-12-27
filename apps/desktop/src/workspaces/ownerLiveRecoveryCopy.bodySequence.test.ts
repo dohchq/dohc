@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import * as Y from "yjs";
-import type { Attrs, Node as ProseMirrorNode } from "@tiptap/pm/model";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { person, stopEveryone, type Person } from "@dohc/ydoc-projection/body-sequence-testing";
 import type { OwnerYDocOutboxRecovery } from "@dohc/workspace-engine-client";
@@ -87,29 +87,16 @@ function find(editor: Person, test: (node: ProseMirrorNode) => boolean) {
 const named = (type: string, text?: string) => (node: ProseMirrorNode) =>
   node.type.name === type && (text === undefined || node.textContent === text);
 
-function markup(
-  editor: Person,
-  test: (node: ProseMirrorNode) => boolean,
-  type: string | null,
-  attrs: Attrs,
-) {
-  const { node, pos } = find(editor, test);
+function tick(editor: Person) {
+  const { node, pos } = find(editor, named("taskItem", "tick me"));
   const { view } = editor;
-  view.dispatch(
-    view.state.tr.setNodeMarkup(pos, type === null ? undefined : view.state.schema.nodes[type], {
-      ...node.attrs,
-      ...attrs,
-    }),
-  );
+  view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, checked: true }));
 }
 
 function remove(editor: Person, test: (node: ProseMirrorNode) => boolean) {
   const { node, pos } = find(editor, test);
   editor.view.dispatch(editor.view.state.tr.delete(pos, pos + node.nodeSize));
 }
-
-const tick = (checked: boolean) => (editor: Person) =>
-  markup(editor, named("taskItem", "tick me"), null, { checked });
 
 async function saved(recovery: OwnerYDocOutboxRecovery) {
   const root = await createTestScratch("dohc-live-recovery-");
@@ -135,7 +122,7 @@ async function saved(recovery: OwnerYDocOutboxRecovery) {
 }
 
 it("lists a tick on a deleted to-do at the end of a format-2 note's readable copy", async () => {
-  const copy = await saved(conflict(tick(true), (editor) => remove(editor, named("taskList"))));
+  const copy = await saved(conflict(tick, (editor) => remove(editor, named("taskList"))));
   const note = NOTE.replace("- [ ] tick me\n\n", "");
   expect(copy.markdown).toBe(`${note}\n${LISTED}Ticked a to-do that was deleted.\n`);
   expect(copy.notInNote).toBe(1);
