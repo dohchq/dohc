@@ -586,6 +586,9 @@ function preservesYamlValues(
   );
 }
 
+/** The name of the Y.Map shared by page properties, page identity and record edits. */
+export const FRONTMATTER_FIELD = "frontmatter";
+
 /** The Y.Doc meta key that holds the frontmatter text a document keeps. */
 export const FRONTMATTER_SOURCE_META_KEY = "dohcFrontmatterSource";
 /** The Y.Doc meta key that is true when the document's file ends lines with CRLF. */

@@ -29,6 +29,7 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import {
   FRONTMATTER_EDIT_REFUSED_MESSAGE,
+  FRONTMATTER_FIELD,
   frontmatterEditsRefused,
 } from "@dohc/ydoc-projection/frontmatter";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
@@ -54,10 +55,6 @@ import { recordIdFromBytes } from "./recordIds";
 // differs. Each changed field journals as its own update, so a caller that
 // names its writes gives every field its own idempotency key. A create given
 // a record id returns that record when it already exists.
-
-// The live document field the desktop writes; one name for one thing
-// (CollectionPage.tsx uses the same constant).
-const FRONTMATTER_FIELD = "frontmatter";
 
 // The engine's answer when no record has the id (collections.getRecord).
 export const RECORD_NOT_FOUND = "collection-record-not-found";

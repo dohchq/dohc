@@ -1,6 +1,7 @@
 import * as Y from "yjs";
 import { countBelow } from "./bodySequenceReading.js";
 import { splitsALetter } from "./bodySequenceWriter.js";
+import { FRONTMATTER_FIELD } from "./frontmatter.js";
 import { getDohcProseMirrorSchema } from "./import-export.js";
 import { linkSpelling } from "./linkSpelling.js";
 import {
@@ -46,7 +47,6 @@ interface ClockRange {
   readonly end: number;
 }
 
-const FRONTMATTER_FIELD = "frontmatter";
 const META_FIELD = "meta";
 const FORMAT_MARKER = "schemaVersion";
 const ROOTS: ReadonlySet<string> = new Set([

@@ -57,6 +57,7 @@ import {
 import { readLiveUpdateAsTheCutDoes } from "./orderedLiveUpdateCut.js";
 import { SOURCE_META_KEYS } from "./artifact-markdown.js";
 import {
+  FRONTMATTER_FIELD,
   FRONTMATTER_SOURCE_META_KEY,
   frontmatterBlockFor,
   MARKDOWN_CRLF_META_KEY,
@@ -72,7 +73,6 @@ import {
 import { BODY_SEQUENCE_SCHEMA_VERSION, readsBodySequence } from "./bodySequenceStore.js";
 
 const PLAIN_TEXT_FIELD = "plainText";
-const FRONTMATTER_FIELD = "frontmatter";
 const META_FIELD = "meta";
 export const DOHC_SCHEMA_VERSION = 1;
 const PLAIN_TEXT_CONTENT_KIND = "plain-text";

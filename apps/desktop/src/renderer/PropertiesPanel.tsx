@@ -1,4 +1,5 @@
 import {
+  FRONTMATTER_FIELD,
   FRONTMATTER_SOURCE_META_KEY,
   frontmatterEditsRefused,
   leadingFrontmatter,
@@ -31,7 +32,6 @@ import { PROPERTIES_LINE, PROPERTIES_PANEL, TOPMATTER_FLAG } from "./pageTopmatt
 import { isComposingKey } from "./ui/keys";
 
 const HIDDEN_KEYS = new Set(["id", "title", "icon"]);
-const FRONTMATTER_FIELD = "frontmatter";
 // A leading block's text, found cheaply so the block parses again only when
 // it changes. The projection still decides whether it is frontmatter.
 const LEADING_BLOCK = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;

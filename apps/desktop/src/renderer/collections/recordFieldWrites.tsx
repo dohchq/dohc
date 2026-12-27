@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { frontmatterEditsRefused, sameFrontmatterValue } from "@dohc/ydoc-projection/frontmatter";
+import {
+  FRONTMATTER_FIELD,
+  frontmatterEditsRefused,
+  sameFrontmatterValue,
+} from "@dohc/ydoc-projection/frontmatter";
 import {
   frontmatterMapValues,
   patchFrontmatter,
@@ -24,9 +28,6 @@ import { rewriteCollectionSchema } from "./schemaWrite";
 
 // The global host keeps accepted edits alive when navigation unmounts a page.
 // It writes through one live document at a time, preserving engine history.
-
-// The live document field PropertiesPanel writes; one name for one thing.
-const FRONTMATTER_FIELD = "frontmatter";
 
 // Main's settle retries grow from 800 ms to a 10 s cap. Report a persistent
 // lock after that retry window; the engine already holds the edit durably.
