@@ -923,16 +923,20 @@ function arrange<T>(
   const column = sort && columns.find((item) => item.key === sort.key);
   if (!column) return filtered;
   const read = (row: T) => cellValue(row, column) as string | number | null | undefined;
+  let collator: Intl.Collator | undefined;
   return filtered.sort((a, b) => {
     const av = read(a);
     const bv = read(b);
     if (av === bv) return 0;
     if (av === null || av === undefined) return 1;
     if (bv === null || bv === undefined) return -1;
-    const cmp =
-      typeof av === "number" && typeof bv === "number"
-        ? av - bv
-        : String(av).localeCompare(String(bv), undefined, { numeric: true });
+    let cmp: number;
+    if (typeof av === "number" && typeof bv === "number") {
+      cmp = av - bv;
+    } else {
+      collator ??= new Intl.Collator(undefined, { numeric: true });
+      cmp = collator.compare(String(av), String(bv));
+    }
     return sort.direction === "asc" ? cmp : -cmp;
   });
 }
