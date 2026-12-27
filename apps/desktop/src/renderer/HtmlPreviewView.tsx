@@ -1,5 +1,5 @@
 import { Code, Eye } from "lucide-react";
-import { useEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { hasBlockingModal, topModalPanel } from "./modalFocus";
@@ -48,6 +48,22 @@ export function HtmlPreviewView(
     if (text.scrollLine !== undefined) setChosen("source");
   }, [text.scrollLine]);
   const view = useRef<HTMLDivElement>(null);
+  const focusAfterShortcut = useRef(false);
+  function switchWithShortcut(next: HtmlMode) {
+    focusAfterShortcut.current = true;
+    setChosen(next);
+  }
+  useLayoutEffect(() => {
+    if (!focusAfterShortcut.current) return;
+    focusAfterShortcut.current = false;
+    const root = view.current;
+    if (!root || covered(root)) return;
+    // Switching removes the focused frame or hides the editor. Keep the
+    // next shortcut in this file even if the editor is still loading.
+    const editor = mode === "source" && root.querySelector<HTMLElement>(".cm-content");
+    const control = root.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]');
+    (editor || control)?.focus({ preventScroll: true });
+  }, [mode]);
   // The preview runs in another process. Its shortcut arrives as a menu
   // command for the whole window, so only the focused frame should respond.
   useEffect(() => {
@@ -60,7 +76,7 @@ export function HtmlPreviewView(
         view.current?.contains(active) &&
         !covered(view.current)
       )
-        setChosen("source");
+        switchWithShortcut("source");
     });
   }, [mode]);
   // The first answer decides; a refresh never stops a preview already shown.
@@ -83,7 +99,7 @@ export function HtmlPreviewView(
         )
           return;
         event.preventDefault();
-        setChosen(mode === "source" ? "preview" : "source");
+        switchWithShortcut(mode === "source" ? "preview" : "source");
       }}
     >
       <TextEditorView

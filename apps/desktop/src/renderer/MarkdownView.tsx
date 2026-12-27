@@ -41,6 +41,8 @@ import {
 } from "../ipc/errorWords";
 import { sameFrontmatterValue } from "@dohc/ydoc-projection/frontmatter";
 import { frontmatterMapValues, setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
+import { requestGuardedReload } from "./RecoveryCloseGuard";
+import type { Retry } from "./ErrorBoundary";
 import { EmptyState, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 import { isComposingKey } from "./ui/keys";
@@ -1073,7 +1075,7 @@ export function MarkdownView(props: {
     documentKey: string;
     doc: Y.Doc;
     markdown: string | null;
-    retry?: () => void;
+    retry?: Retry;
   } | null>(null);
   // Derive currentness during render, before passive-effect cleanup can run.
   // The key is FileInspector's existing workspace/path/version generation;
@@ -1355,8 +1357,17 @@ export function MarkdownView(props: {
         setSourceProjection({ documentKey, doc, markdown });
       } catch (error) {
         if (cancelled) return;
-        const retry = () => void recompute();
-        setSourceProjection({ documentKey, doc, markdown: null, retry });
+        // Chromium caches a failed module fetch until reload. Once the module
+        // is available, a projection can be retried against the live document.
+        const retry = serialize ? () => void recompute() : null;
+        setSourceProjection({
+          documentKey,
+          doc,
+          markdown: null,
+          retry: retry
+            ? { label: "Try again", run: retry }
+            : { label: "Reload dohc", run: requestGuardedReload },
+        });
         props.onButtonError?.("dohc could not open the Markdown source.", error, retry);
       } finally {
         inFlight = false;
@@ -1698,7 +1709,9 @@ export function MarkdownView(props: {
             />
             {currentProjection?.retry ? (
               <EmptyState title="dohc could not open the Markdown source.">
-                <SecondaryButton onClick={currentProjection.retry}>Try again</SecondaryButton>
+                <SecondaryButton onClick={currentProjection.retry.run}>
+                  {currentProjection.retry.label}
+                </SecondaryButton>
               </EmptyState>
             ) : sourceMarkdown === null ? (
               <PendingState layout="panel" label="Loading source…" />

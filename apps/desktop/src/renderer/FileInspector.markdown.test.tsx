@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { idleEngineDoc } from "./FileInspector.engine-fixture";
 import { scrollToPlace } from "./editor/scrollToPlace";
+import { stubEditorGlobals } from "./FileInspector.editor-fixture";
 import { FileInspector } from "./FileInspector";
 import { pathAllows } from "./shell/pathAllows";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
@@ -48,14 +49,7 @@ describe("links in a note shown in read mode", () => {
   };
 
   beforeEach(() => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
+    stubEditorGlobals();
     vi.stubGlobal("dohcDesktop", bridgeMock);
   });
 

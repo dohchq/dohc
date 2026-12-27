@@ -13,6 +13,7 @@ import * as Y from "yjs";
 vi.mock("./editor/MarkdownEditor", () => Promise.reject(new Error("editor chunk failed to load")));
 
 import { markdownToYDoc } from "@dohc/ydoc-projection";
+import { stubEditorGlobals } from "./FileInspector.editor-fixture";
 import { FileInspector } from "./FileInspector";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { disposeEngineDocLeasesForTests } from "./collab/engineDocLease";
@@ -59,17 +60,6 @@ function engineBridge(markdown: string) {
       }) => ({ saved: true }),
     ),
   };
-}
-
-function stubEditorGlobals() {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
 }
 
 beforeEach(stubEditorGlobals);

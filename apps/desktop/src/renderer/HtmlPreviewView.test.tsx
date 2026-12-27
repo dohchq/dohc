@@ -7,7 +7,7 @@ import type { DohcDesktopBridge, VisualPreviewRequest } from "../ipc/bridgeContr
 import { FileInspector } from "./FileInspector";
 import { pathAllows } from "./shell/pathAllows";
 import { settleAfterUnmount, TEST_CONTENT_HASH } from "./FileInspector.draft-fixture";
-import { stubEditorGlobals } from "./FileInspector.editor-fixture";
+import { stubEditorGlobals, textEditorContent } from "./FileInspector.editor-fixture";
 
 setupFileInspectorTests();
 
@@ -83,6 +83,7 @@ describe("an HTML file's Preview and Source", () => {
     );
     const view = render(<>{page}</>);
     const frame = await screen.findByTitle("orbit.html");
+    const content = await textEditorContent(editorHost());
     mode("Preview").focus();
     forwardShortcut();
     expect(editorHidden()).toBe(true);
@@ -102,7 +103,8 @@ describe("an HTML file's Preview and Source", () => {
     forwardShortcut();
     expect(mode("Source").getAttribute("aria-checked")).toBe("true");
     expect(editorHidden()).toBe(false);
-    fireEvent.keyDown(mode("Source"), { key: "/", code: "Slash", ctrlKey: true });
+    expect(document.activeElement).toBe(content);
+    fireEvent.keyDown(document.activeElement!, { key: "/", code: "Slash", ctrlKey: true });
     expect(mode("Preview").getAttribute("aria-checked")).toBe("true");
     view.unmount();
     expect(commands.size).toBe(0);

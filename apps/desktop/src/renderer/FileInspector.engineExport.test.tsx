@@ -7,6 +7,8 @@ import { forwardRef, useImperativeHandle } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { idleEngineDoc } from "./FileInspector.engine-fixture";
+import { resetGuardedExits } from "./RecoveryCloseGuard";
+import { stubEditorGlobals } from "./FileInspector.editor-fixture";
 import { FileInspector } from "./FileInspector";
 
 // No file head, so a check judges the witness alone.
@@ -64,55 +66,68 @@ describe("Markdown source and export from the live document", () => {
     readWorkspaceDatabase: vi.fn(async () => ({ tables: [] })),
     readHeldChange: vi.fn(async () => ({ change: null })),
     onNoticesChanged: vi.fn(() => () => undefined),
+    reloadRenderer: vi.fn(async () => undefined),
   };
 
   beforeEach(() => {
     engineDocState.available = true;
     engineDocState.doc = markdownToYDoc(LIVE_BODY);
     engineDocState.saveState = { kind: "saved-here" };
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
+    stubEditorGlobals();
     vi.stubGlobal("dohcDesktop", bridgeMock);
   });
 
   afterEach(() => {
     cleanup();
+    resetGuardedExits();
+    vi.doUnmock("./editor/import-export");
     vi.unstubAllGlobals();
     vi.clearAllMocks();
     engineDocState.available = false;
     engineDocState.doc = null;
   });
 
-  it("can retry loading the live Markdown source after a failed import", async () => {
+  async function openSource() {
     const user = userEvent.setup();
     const report = vi.fn();
+    render(<FileInspector workspaceId="ws-1" path="a.md" onButtonError={report} />);
+    await screen.findByTestId("editor-stub");
+    await user.click(await screen.findByTestId("markdown-source-toggle"));
+    await waitFor(() => expect(report).toHaveBeenCalledOnce());
+    expect(screen.queryByText("Loading source…")).toBeNull();
+    return { user, report };
+  }
+
+  it("offers a guarded reload when Chromium cannot fetch the source module", async () => {
     vi.doMock("./editor/import-export", () => {
-      throw new Error("chunk unavailable");
+      throw new TypeError("Failed to fetch dynamically imported module: file:///app/Source.js");
     });
-    try {
-      render(<FileInspector workspaceId="ws-1" path="a.md" onButtonError={report} />);
-      await screen.findByTestId("editor-stub");
-      await user.click(await screen.findByTestId("markdown-source-toggle"));
-      await waitFor(() =>
-        expect(report).toHaveBeenCalledWith(
-          "dohc could not open the Markdown source.",
-          expect.any(Error),
-          expect.any(Function),
-        ),
-      );
-      expect(screen.queryByText("Loading source…")).toBeNull();
-    } finally {
-      vi.doUnmock("./editor/import-export");
-    }
+    const { user, report } = await openSource();
+    expect(bridgeMock.reloadRenderer).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Reload dohc" }));
+    expect(bridgeMock.reloadRenderer).toHaveBeenCalledOnce();
+    expect(report).toHaveBeenCalledWith(
+      "dohc could not open the Markdown source.",
+      expect.any(Error),
+      null,
+    );
+  });
+
+  it("retries a failed Markdown projection without reloading the app", async () => {
+    const serialize = vi.fn(yDocToMarkdown).mockImplementationOnce(() => {
+      throw new Error("Projection failed");
+    });
+    vi.doMock("./editor/import-export", () => ({ yDocToMarkdown: serialize }));
+    const { user, report } = await openSource();
+    expect(report).toHaveBeenCalledWith(
+      "dohc could not open the Markdown source.",
+      expect.any(Error),
+      expect.any(Function),
+    );
     await user.click(screen.getByRole("button", { name: "Try again" }));
     await screen.findByTestId("markdown-source-view");
-    expect(report).toHaveBeenCalledOnce();
+    expect(serialize).toHaveBeenCalledTimes(2);
+    expect(bridgeMock.reloadRenderer).not.toHaveBeenCalled();
   });
 
   it("copies the witnessed settled artifact from the live Y.Doc", async () => {
