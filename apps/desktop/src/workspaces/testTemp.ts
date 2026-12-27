@@ -1,9 +1,9 @@
 import { errorMessage } from "./workspaceError.ts";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, type Stats } from "node:fs";
-import { lstat, mkdir, mkdtemp, readdir, rm, rmdir } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, rm, rmdir, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 
 // The shared parent on Windows, inside that user's own temp directory.
 const SCRATCH_PARENT = "dohc-test-scratch";
@@ -126,6 +126,12 @@ export async function createTestScratch(prefix: string): Promise<string> {
   const path = await mkdtemp(join(testScratchRunRoot(), safePrefix(prefix)));
   testScratch.add(path);
   return path;
+}
+
+export async function writeTestFile(root: string, path: string, contents: string | Uint8Array) {
+  const absolute = join(root, path);
+  await mkdir(dirname(absolute), { recursive: true });
+  await writeFile(absolute, contents);
 }
 
 export function createTestScratchSync(prefix: string): string {

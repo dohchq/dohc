@@ -1,5 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
@@ -16,52 +16,28 @@ import {
   EngineWorkspaceRetryDeadlineError,
   EngineWorkspaceSessions,
   isEngineWorkspaceOpenRefusedError,
-  type EngineWorkspaceRunOptions,
 } from "@dohc/workspace-engine-client/daemon";
 import { daemonCaptureLifecycleAnswer, mockLiveSessions } from "../testing/liveEngineSessions";
 import {
   YDOC_OPEN_RETRY_DEADLINE_MS,
   YDocUncapturedArtifactError,
-  createWorkspaceEngineCapture as createAttachedWorkspaceEngineCapture,
-  type WorkspaceEngineCaptureOptions,
+  createWorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
-
-import { createTestScratch } from "./testTemp";
-function createWorkspaceEngineCapture(
-  options: Omit<WorkspaceEngineCaptureOptions, "attachmentId">,
-) {
-  return createAttachedWorkspaceEngineCapture({
-    ...options,
-    attachmentId: Symbol(`test-workspace-attachment:${options.workspaceId}`),
-  });
-}
-
-// One document open may not hold the capture chain for the whole
-// six-attempt transport ladder. The deadline lives in the sessions layer
-// (engineWorkspaceSessions.test.ts proves what it does); these prove the
-// desktop passes it for exactly the open that holds the chain, and record
-// the measured healthy range the limit sits beyond.
+import { createTestScratch, writeTestFile as write } from "./testTemp";
 
 const WORKSPACE_ID = "ydoc-open-deadline-test";
 
-async function write(root: string, path: string, contents: string) {
-  const absolute = join(root, path);
-  await mkdir(dirname(absolute), { recursive: true });
-  await writeFile(absolute, contents);
-}
-
-function recordingSessions(): {
-  sessions: EngineWorkspaceSessions;
-  runOptions: Array<EngineWorkspaceRunOptions | undefined>;
-} {
-  const sessions = mockLiveSessions(new VersionedLoopbackEngine());
-  const runOptions: Array<EngineWorkspaceRunOptions | undefined> = [];
-  const originalRun = sessions.run.bind(sessions);
-  sessions.run = ((workspace, operation, options) => {
-    runOptions.push(options);
-    return originalRun(workspace, operation, options);
-  }) as typeof sessions.run;
-  return { sessions, runOptions };
+function stubSession(doc: Y.Doc) {
+  return {
+    doc,
+    initialUpdate: Y.encodeStateAsUpdate(doc),
+    contentKind: "plaintext" as const,
+    path: "note.md",
+    unsettled: false,
+    applyLocalUpdate: async () => undefined,
+    settleNow: async () => ({ sha256: "a".repeat(64), content: "" }) as never,
+    applyExternalMarkdownEdit: async () => ({ kind: "merged" }) as never,
+  };
 }
 
 function captureWith(root: string, sessions: EngineWorkspaceSessions, onProviderOpen = () => {}) {
@@ -69,6 +45,7 @@ function captureWith(root: string, sessions: EngineWorkspaceSessions, onProvider
   doc.getText("plainText").insert(0, "seed");
   return createWorkspaceEngineCapture({
     workspaceId: WORKSPACE_ID,
+    attachmentId: Symbol(WORKSPACE_ID),
     rootPath: root,
     rustEngineSessions: sessions,
     // The loopback speaks no ydoc.* method, so the provider is stubbed at the
@@ -78,16 +55,9 @@ function captureWith(root: string, sessions: EngineWorkspaceSessions, onProvider
     openRustYDocProviderSession: async () => {
       onProviderOpen();
       return {
-        doc,
-        initialUpdate: Y.encodeStateAsUpdate(doc),
-        contentKind: "plaintext" as const,
-        path: "note.md",
+        ...stubSession(doc),
         head: "present" as const,
         lineage: "existing" as const,
-        unsettled: false,
-        applyLocalUpdate: async () => undefined,
-        settleNow: async () => ({ sha256: "a".repeat(64), content: "" }) as never,
-        applyExternalMarkdownEdit: async () => ({ kind: "merged" }) as never,
         close: async () => undefined,
         evict: async () => undefined,
       };
@@ -185,9 +155,7 @@ describe("the document open's capture-chain hold", () => {
   });
 
   it("frees the chain at the ydoc.open bound when the daemon never answers", async () => {
-    // The retry budget above bounds retry waiting, and a daemon that
-    // accepts `ydoc.open` and then says nothing never fails once — so before
-    // this bound the chain was held for as long as the silence lasted.
+    // The retry budget only starts after a failure. A silent daemon never triggers it.
     const root = await createTestScratch("dohc-ydoc-deadline-");
     await write(root, "note.md", "hello\n");
     const loopback = new VersionedLoopbackEngine();
@@ -223,6 +191,7 @@ describe("the document open's capture-chain hold", () => {
     const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
     const engine = createWorkspaceEngineCapture({
       workspaceId: WORKSPACE_ID,
+      attachmentId: Symbol(WORKSPACE_ID),
       rootPath: root,
       rustEngineSessions: sessions,
     });
@@ -283,13 +252,14 @@ describe("the document open's capture-chain hold", () => {
     it("discharges the session it could not release, so the retry binds", async () => {
       const root = await createTestScratch("dohc-ydoc-deadline-");
       await write(root, "note.md", "uncaptured bytes\n");
-      const { sessions } = recordingSessions();
+      const sessions = mockLiveSessions(new VersionedLoopbackEngine());
       const doc = new Y.Doc();
       let opens = 0;
       let closes = 0;
       let evicts = 0;
       const engine = createWorkspaceEngineCapture({
         workspaceId: WORKSPACE_ID,
+        attachmentId: Symbol(WORKSPACE_ID),
         rootPath: root,
         rustEngineSessions: sessions,
         openRustYDocProviderSession: async () => {
@@ -299,16 +269,9 @@ describe("the document open's capture-chain hold", () => {
           // daemon has a head, so the document binds normally.
           const absent = opens === 1;
           return {
-            doc,
-            initialUpdate: Y.encodeStateAsUpdate(doc),
-            contentKind: "plaintext" as const,
-            path: "note.md",
+            ...stubSession(doc),
             head: absent ? ("absent" as const) : ("present" as const),
             lineage: absent ? ("absent" as const) : ("existing" as const),
-            unsettled: false,
-            applyLocalUpdate: async () => undefined,
-            settleNow: async () => ({ sha256: "a".repeat(64), content: "" }) as never,
-            applyExternalMarkdownEdit: async () => ({ kind: "merged" }) as never,
             close: async () => {
               closes += 1;
               if (closes === 1) {
@@ -370,25 +333,19 @@ describe("the document open's capture-chain hold", () => {
       const root = await createTestScratch("dohc-ydoc-deadline-");
       const uncaptured = "bytes the watcher has not ingested yet\n";
       await write(root, "note.md", uncaptured);
-      const { sessions } = recordingSessions();
+      const sessions = mockLiveSessions(new VersionedLoopbackEngine());
       const doc = new Y.Doc();
       const closeCalls: Array<{ settle?: boolean; settleOnRefusal?: boolean }> = [];
       let evicts = 0;
       const engine = createWorkspaceEngineCapture({
         workspaceId: WORKSPACE_ID,
+        attachmentId: Symbol(WORKSPACE_ID),
         rootPath: root,
         rustEngineSessions: sessions,
         openRustYDocProviderSession: async () => ({
-          doc,
-          initialUpdate: Y.encodeStateAsUpdate(doc),
-          contentKind: "plaintext" as const,
-          path: "note.md",
+          ...stubSession(doc),
           head: "absent" as const,
           lineage: "absent" as const,
-          unsettled: false,
-          applyLocalUpdate: async () => undefined,
-          settleNow: async () => ({ sha256: "a".repeat(64), content: "" }) as never,
-          applyExternalMarkdownEdit: async () => ({ kind: "merged" }) as never,
           close: async (closeOptions?: { settle?: boolean; settleOnRefusal?: boolean }) => {
             closeCalls.push({ ...closeOptions });
             throw new DaemonRefusalError(

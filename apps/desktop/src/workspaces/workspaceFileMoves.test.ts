@@ -1,13 +1,13 @@
 import { workspaceFileRef } from "./resolveEngineFiles";
-import { lstat, mkdir, readFile, readdir, rename, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rename, symlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { DaemonRefusalError, VERSIONED_METHOD, type Request } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { mockDaemonSessions } from "../testing/liveEngineSessions";
-import { createTestScratch } from "./testTemp";
+import { createTestScratch, writeTestFile as write } from "./testTemp";
 import {
   createWorkspaceEngineCapture,
   type AuthoredPathChanges,
@@ -50,11 +50,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const named = { kind: "agent", agentId: "Client name", onBehalfOf: "person-local" } as const;
 const person = { kind: "human", humanId: "local:installation" } as const;
 const unnamed = { kind: "agent", agentId: "dohc-mcp", onBehalfOf: "person-local" } as const;
-
-async function write(root: string, path: string, contents: string | Uint8Array) {
-  await mkdir(dirname(join(root, path)), { recursive: true });
-  await writeFile(join(root, path), contents);
-}
 
 const refusedFor = (method: string, path: string) => (request: Request) => {
   if (request.method === method && JSON.stringify(request.params).includes(`"${path}"`))

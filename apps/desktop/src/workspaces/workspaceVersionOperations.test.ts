@@ -1,7 +1,7 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   VERSIONED_METHOD,
@@ -26,7 +26,7 @@ import {
   type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
 
-import { createTestScratch } from "./testTemp";
+import { createTestScratch, writeTestFile as write } from "./testTemp";
 
 const RESTORER = { kind: "human", humanId: "local-person" } as const;
 
@@ -343,18 +343,6 @@ class ConflictLoopbackEngine extends VersionedLoopbackEngine {
   }
 }
 
-async function write(root: string, path: string, contents: string) {
-  const absolute = join(root, path);
-  await mkdir(dirname(absolute), { recursive: true });
-  await writeFile(absolute, contents);
-}
-
-async function writeBytes(root: string, path: string, contents: Uint8Array) {
-  const absolute = join(root, path);
-  await mkdir(dirname(absolute), { recursive: true });
-  await writeFile(absolute, contents);
-}
-
 async function readText(root: string, path: string): Promise<string> {
   return readFile(join(root, path), "utf8");
 }
@@ -383,7 +371,7 @@ describe("switchVersion", () => {
     const root = await createTestScratch("dohc-version-ops-");
     await write(root, "plan.md", "v1 text\n");
     const logoBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]);
-    await writeBytes(root, "logo.png", logoBytes);
+    await write(root, "logo.png", logoBytes);
     const engine = desktopOwnedVersionLoopbackCapture(root, new VersionedLoopbackEngine());
     engine.start();
     await engine.flush();
@@ -392,7 +380,7 @@ describe("switchVersion", () => {
     await write(root, "plan.md", "draft text\n");
     await write(root, "draft-only.md", "only in draft\n");
     const draftLogoBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff, 0x02]);
-    await writeBytes(root, "logo.png", draftLogoBytes);
+    await write(root, "logo.png", draftLogoBytes);
     // The switch itself captures unsettled disk edits — no observeFileEvents here.
     const toMain = await engine.switchVersion("main");
     expect(toMain.activeVersionId).toBe("main");
@@ -653,11 +641,11 @@ describe("restoreFileToBeforeMoment", () => {
     const root = await createTestScratch("dohc-version-ops-");
     const before = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]);
     const after = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0x02]);
-    await writeBytes(root, "logo.png", before);
+    await write(root, "logo.png", before);
     const engine = desktopOwnedVersionLoopbackCapture(root, new VersionedLoopbackEngine());
     engine.start();
     await engine.flush();
-    await writeBytes(root, "logo.png", after);
+    await write(root, "logo.png", after);
     engine.observeFileEvents([{ path: "logo.png", operation: "update" }]);
     await engine.flush();
 
