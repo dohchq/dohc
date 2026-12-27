@@ -48,6 +48,7 @@ vi.mock("./FileInspector", () => ({
   }) => (
     <div
       data-testid="inspector"
+      data-can-switch-account={String(!!props.onSwitchAccount)}
       data-path={props.path}
       data-editable={String(props.allows?.editable)}
       data-received={String(props.allows?.received)}
@@ -57,11 +58,6 @@ vi.mock("./FileInspector", () => ({
       title={props.levelMark?.title}
     >
       <EditStands />
-      {props.onSwitchAccount && (
-        <button type="button" onClick={props.onSwitchAccount}>
-          Switch account
-        </button>
-      )}
       {/* A page's [[Steps#plan]] link, as the page reports it. */}
       <button
         type="button"
@@ -522,7 +518,12 @@ it("reads a received share only while another account is signed in, and edits ag
   expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, refusal);
   expect(screen.queryByTestId("shared-view-send-changes")).toBeNull();
 
-  fireEvent.click(within(inspector()).getByRole("button", { name: "Switch account" }));
+  expect(inspector().dataset.canSwitchAccount).toBe("true");
+  fireEvent.click(
+    within(screen.getByTestId("shared-view-banner")).getByRole("button", {
+      name: "Switch account",
+    }),
+  );
   const accountDialog = await screen.findByRole("dialog", { name: "Sync and sharing" });
   await within(accountDialog).findByTestId("cloud-connected");
   expect(inspector().dataset.editable).toBe("false");
@@ -534,6 +535,7 @@ it("reads a received share only while another account is signed in, and edits ag
   sessionChanged();
   await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
   expect(banner()).not.toContain("other@dohc.test");
+  expect(screen.queryByRole("button", { name: "Switch account" })).toBeNull();
   expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
 });
 
@@ -1163,7 +1165,7 @@ it("shows a received canvas as arranged, moves only its open widgets and runs no
   const pageInspector = within(page).getByTestId("inspector");
   expect(pageInspector.dataset.path).toBe(`${folder}/Plan.md`);
   expect(pageInspector.dataset.editable).toBe("true");
-  expect(within(pageInspector).getByRole("button", { name: "Switch account" })).toBeTruthy();
+  expect(pageInspector.dataset.canSwitchAccount).toBe("true");
   // A received HTML file is never trusted to run on its own.
   expect(within(widget("chart.html")).getByTestId("inspector").dataset.received).toBe("true");
   // No Room is confirmed for this person, so none shows.

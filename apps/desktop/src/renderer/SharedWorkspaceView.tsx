@@ -1171,6 +1171,11 @@ function View(props: SharedWorkspaceViewProps) {
               <span id="share-delivery" className="min-w-40 flex-1">
                 {status}
               </span>
+              {otherAccount ? (
+                <SecondaryButton size="compact" onClick={openAccount}>
+                  Switch account
+                </SecondaryButton>
+              ) : null}
               {excluded.length > 0 ? (
                 <span className="text-warning">{shareUnjournalableNotice(excluded)}</span>
               ) : null}
