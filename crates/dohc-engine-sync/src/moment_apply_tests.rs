@@ -593,8 +593,6 @@ fn restore_owner_from(original: &[u8], initial_text: &str, path: &str) -> Restor
 }
 
 fn unbound_restore_owner_from(original: &[u8], initial_text: &str, path: &str) -> RestoreOwner {
-    use dohc_engine_collab::live_object_binding::LiveObjectBinding;
-    use dohc_engine_collab::owner_outbox::{OwnerOutboxLimits, draft::ObservedOwnerBinding};
     let (scratch, mut store) = test_store();
     crate::adopt_join_identity(&mut store, "ws", "local", "epoch", "stream", 1, &NoFaults).unwrap();
     let initial_moment = format!("moment-ydoc-{}", "a".repeat(64));
@@ -607,47 +605,11 @@ fn unbound_restore_owner_from(original: &[u8], initial_text: &str, path: &str) -
         None,
         true,
     );
-    let key = DocKey::new("ws", "main", "object").unwrap();
-    dohc_engine_collab::claim_base(
-        &mut store,
-        &key,
-        YdocContentKind::Richdoc,
-        original,
-        &NoFaults,
-        2,
-    )
-    .unwrap();
+    let (observed, checkpoint) =
+        crate::tests::claim_observed_owner(&mut store, "object", path, original);
     store
         .read_with(|conn| conn.execute("UPDATE ydoc_docs SET path=?1", [path]))
         .unwrap();
-    let checkpoint = store
-        .read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))
-        .unwrap()
-        .encode_full_state();
-    let observed = ObservedOwnerBinding {
-        binding: LiveObjectBinding {
-            workspace_id: "ws".into(),
-            main_version_id: "main".into(),
-            object_id: "object".into(),
-            lineage_claim_id: hex_sha256(original),
-            current_path: path.into(),
-            selector_paths: vec![path.into()],
-            restore_fence_generation: 0,
-        },
-        relay_database_namespace: "relay".into(),
-        revision: 1,
-        accepted_cursor: 0,
-        native_head_sequence: store
-            .read_with(|conn| dohc_engine_collab::read_marker_in(conn, &key))
-            .unwrap()
-            .unwrap()
-            .head_update_seq,
-        checkpoint_digest: hex_sha256(&checkpoint),
-        limits: OwnerOutboxLimits {
-            max_pending_bytes: 1_000_000,
-            max_pending_age_ms: 60_000,
-        },
-    };
     RestoreOwner {
         _scratch: scratch,
         store,
