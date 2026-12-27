@@ -16,7 +16,7 @@ import {
   type PendingSendStore,
 } from "./pendingSends";
 import { PendingSendRows } from "./PendingSendRows";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 const message = (id: string, threadId = "thread-a") =>
   ({ id, threadId, body: "Hi" }) as unknown as ChatMessageRecord;

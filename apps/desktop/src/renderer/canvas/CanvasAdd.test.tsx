@@ -28,7 +28,7 @@ import { importCanvasFiles } from "./canvasImport";
 import { sourceName } from "./canvasReport";
 import { canvasContext } from "./canvasContext.testSupport";
 import type { CanvasContext, Source } from "./types";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 type OnTables = (
   listener: (event: { workspaceId: string; datasetId?: string }) => void,

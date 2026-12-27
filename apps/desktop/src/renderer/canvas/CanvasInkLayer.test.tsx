@@ -16,7 +16,7 @@ import type { DrawingEditorHandle, DrawingEditorProps } from "./DrawingEditor";
 import type { Layout } from "../../canvasLayout";
 import { canvasContext } from "./canvasContext.testSupport";
 import type { Bounds, CameraLink, CanvasContext, Placement } from "./types";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 const drawing = vi.hoisted(() => ({
   paths: ["Fair/Selection.png"],

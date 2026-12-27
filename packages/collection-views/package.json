@@ -12,6 +12,7 @@
     "./values": "./src/values.tsx",
     "./calendar-dates": "./src/calendar/dates.ts",
     "./motion": "./src/motion.ts",
+    "./testing/record-shakes": "./src/recordShakes.testSupport.ts",
     "./color-picker": "./src/colorPicker.tsx"
   },
   "scripts": {
