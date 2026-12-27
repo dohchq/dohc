@@ -422,7 +422,7 @@ function ConflictResolver(props: {
           value={combined ?? ""}
           readOnly
           rows={6}
-          className="mt-2 w-full resize-y rounded-md border border-line bg-bg px-2 py-1.5 font-mono text-[11px] leading-4 text-ink dohc-focus-input"
+          className="mt-2 w-full resize-y rounded-md border border-line bg-bg px-2 py-1.5 font-mono text-[11px] leading-4 text-ink"
         />
       ) : null}
       {expanded && !closed ? (
@@ -527,7 +527,7 @@ function ConflictResolver(props: {
                 disabled={busy}
                 rows={6}
                 onChange={(event) => onCombinedChange(event.target.value)}
-                className="w-full resize-y rounded-md border border-line bg-bg px-2 py-1.5 font-mono text-[11px] leading-4 text-ink dohc-focus-input"
+                className="w-full resize-y rounded-md border border-line bg-bg px-2 py-1.5 font-mono text-[11px] leading-4 text-ink"
               />
               {refusedBytes !== null ? (
                 <p

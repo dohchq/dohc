@@ -28,7 +28,6 @@
   font-size: 13px;
 }
 .cv-add-head h2,
-.cv-add > h3,
 .cv-add-results > p {
   margin: 0;
 }
@@ -37,12 +36,6 @@
   letter-spacing: -0.02em;
   font-weight: 620;
   flex: 1;
-}
-.cv-add > h3 {
-  padding: 4px 6px 0;
-  color: var(--cv-muted);
-  font-size: 12px;
-  font-weight: 580;
 }
 .cv-add > :where(:not(.cv-add-preview)) :is(button, input) {
   font: inherit;
@@ -106,9 +99,6 @@
 .cv-folder-form input {
   flex: 1;
   min-width: 0;
-}
-.cv-add-search input {
-  outline: none;
 }
 .cv-add .cv-add-search button {
   min-height: 20px;

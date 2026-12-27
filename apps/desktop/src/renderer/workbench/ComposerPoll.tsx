@@ -110,9 +110,8 @@ export function ComposerPoll(props: {
                   }
                 }}
                 // A repeat stays red while the person is still typing in it.
-                // dohc-focus-input sets the focused border and its inner edge
-                // too and comes later in the stylesheet, so both are important.
-                className={`h-7 min-w-0 flex-1 rounded-md border bg-bg px-2.5 text-[13px] text-ink placeholder:text-subtle dohc-focus-input ${
+                // Override both the focused border and its inner edge.
+                className={`h-7 min-w-0 flex-1 rounded-md border bg-bg px-2.5 text-[13px] text-ink placeholder:text-subtle ${
                   isRepeat
                     ? "border-danger focus:border-danger! focus:shadow-[inset_0_-1px_0_var(--dohc-danger)]!"
                     : "border-line"
