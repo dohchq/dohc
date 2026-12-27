@@ -3,7 +3,7 @@ import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { File } from "expo-file-system";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { PortalHost } from "react-native-teleport";
 import { PageScrollTop } from "../../modules/page-scroll-top";
@@ -17,6 +17,8 @@ import { fetchPageVersion } from "../server/pageVersions";
 import { createPictureCache } from "../server/pictureFiles";
 import type { WorkspaceData } from "../server/workspaceData";
 import { useTheme } from "../theme";
+import { useLatest } from "../useLatest";
+import { useMounted } from "../useMounted";
 import { routeParam } from "../workspace/fileRoute";
 import { ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
@@ -48,7 +50,7 @@ export function PageVersion() {
     return <ScreenFailure text={documentWords.noLongerAvailable} />;
   return (
     <VersionScreen
-      key={JSON.stringify([workspace, path, objectId, moment])}
+      key={JSON.stringify([data.instance, workspace, path, objectId, moment, head])}
       data={data}
       version={{ path, objectId, momentId: moment, expectedHeadMomentId: head, savedAtMs }}
     />
@@ -111,27 +113,28 @@ function VersionScreen({
     };
   }, [signIn, workspaceId, path, objectId, momentId, attempt]);
 
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const mounted = useMounted();
+  const focused = useLatest(useIsFocused());
   const [requestId] = useState(newFileRequestId);
   const [restoring, setRestoring] = useState(false);
+  const [restored, setRestored] = useState(false);
   const [copied, markCopied] = useCopiedMark();
   const [refused, setRefused] = useState<{ text: string; retry: boolean } | null>(null);
   const restore = async () => {
-    if (restoring || refused?.retry === false) return;
+    if (!focused.current || restoring || restored || refused?.retry === false) return;
     setRestoring(true);
     setRefused(null);
     const outcome = await restoreVersion(data, { ...version, requestId });
     if (!mounted.current) return;
     setRestoring(false);
-    // Back to the page, past the list, to see it.
-    if (outcome.kind === "restored") router.dismiss(2);
-    else if (outcome.kind === "changed")
+    // A notification can open another screen while the page refreshes.
+    // Keep this version readable without dismissing that screen or replaying Restore.
+    if (outcome.kind === "restored") {
+      setRestored(true);
+      if (focused.current) router.dismiss(2);
+    } else if (outcome.kind === "changed") {
+      setRefused({ text: documentWords.versionChanged, retry: false });
+      if (!focused.current) return;
       router.dismissTo({
         pathname: "/page-versions",
         params: {
@@ -141,7 +144,7 @@ function VersionScreen({
           changed: requestId,
         },
       });
-    else if (outcome.kind === "failed") setRefused(outcome);
+    } else if (outcome.kind === "failed") setRefused(outcome);
   };
 
   return (
@@ -169,10 +172,14 @@ function VersionScreen({
               }}
             />
             <ActionPill
-              label={confirmWords.restore}
-              disabled={refused?.retry === false}
+              label={restored ? documentWords.versionRestored : confirmWords.restore}
+              disabled={restored || refused?.retry === false}
               busy={restoring}
-              accessibilityLabel={`${confirmWords.restore}: ${versionTime(savedAtMs)}`}
+              accessibilityLabel={
+                restored
+                  ? documentWords.restoredVersion(versionTime(savedAtMs))
+                  : `${confirmWords.restore}: ${versionTime(savedAtMs)}`
+              }
               onPress={() => void restore()}
             />
           </View>

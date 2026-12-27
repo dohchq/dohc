@@ -215,6 +215,13 @@ function PageScreen(props: {
   const name = path.split("/").pop() ?? path;
   const view = useMemo(() => views.page(path), [path]);
   const { state: found, retry } = useView(view);
+  // Keep the sheet's selection through the final editor report and the write.
+  // A feed read can already describe a new file before the write answers.
+  const [mutation, setMutation] = useState<
+    { kind: "version" } | { kind: "file"; objectId: string; last: string | null } | null
+  >(null);
+  const mutatingRef = useRef<"file" | "version" | null>(null);
+  const mutating = mutation !== null;
   // A file action can finish under another screen. Never bind this screen
   // to a replacement at the old path, including after Undo of a delete.
   const [finishedFile, setFinishedFile] = useState<{
@@ -222,11 +229,36 @@ function PageScreen(props: {
     kind: "renamed" | "deleted" | "restored";
     last?: string;
   } | null>(null);
-  const expectedObjectId = props.expectedObjectId ?? finishedFile?.objectId;
+  const pendingFile = mutation?.kind === "file" ? mutation : null;
+  const expectedObjectId =
+    props.expectedObjectId ?? pendingFile?.objectId ?? finishedFile?.objectId;
   const current = withoutEarlierFile(found, expectedObjectId);
+  // Delete invalidates the path before reporting success. A later server read
+  // of the same object can confirm a restore from Deleted files or another device.
+  useEffect(() => {
+    if (
+      finishedFile?.kind === "deleted" &&
+      !current.loading &&
+      !current.fromCache &&
+      !current.stale &&
+      !current.problem &&
+      current.value?.kind === "page" &&
+      current.value.objectId === finishedFile.objectId
+    )
+      setFinishedFile({ kind: "restored", objectId: finishedFile.objectId });
+  }, [finishedFile, current]);
   // A path-keyed read may still contain a previous occupant, including its last text after deletion.
-  const state: typeof current =
-    finishedFile && finishedFile.kind !== "restored"
+  const state: typeof current = pendingFile
+    ? {
+        ...current,
+        value:
+          pendingFile.last === null
+            ? null
+            : { kind: "page", objectId: pendingFile.objectId, markdown: pendingFile.last },
+        problem: null,
+        stale: false,
+      }
+    : finishedFile && finishedFile.kind !== "restored"
       ? {
           ...current,
           value: {
@@ -290,9 +322,6 @@ function PageScreen(props: {
   // The web view this mount took, and no other.
   const web = useRef<TakenEditor | null>(null);
   const [shown, setShown] = useState<{ mount: number; id: number } | null>(null);
-  const [mutation, setMutation] = useState<"file" | "version" | null>(null);
-  const mutatingRef = useRef<typeof mutation>(null);
-  const mutating = mutation !== null;
   const [commentsOpen, setCommentsOpen] = useState(false);
 
   // A page deleted while open keeps the last text its workspace's store read of it.
@@ -562,13 +591,14 @@ function PageScreen(props: {
     );
     return true;
   };
-  const closeSocketBeforeMutation = async (owner: "file" | "version") => {
+  const closeSocketBeforeMutation = async (change: NonNullable<typeof mutation>) => {
+    const owner = change.kind;
     const session = host.state().live;
     // A failed rename can leave the same sheet open for a corrected name.
     if (mutatingRef.current)
       return owner === "file" && mutatingRef.current === owner && session === null;
     mutatingRef.current = owner;
-    setMutation(owner);
+    setMutation(change);
     if (session && (!(await session.stopEditing()) || host.state().live !== session)) {
       if (mountedRef.current) {
         cancelMutation(owner);
@@ -582,7 +612,7 @@ function PageScreen(props: {
   // Restoring an earlier version, or undoing that, reaches this page from another screen or a toast.
   const versionHold = useLatest({
     guardUnsent,
-    close: () => closeSocketBeforeMutation("version"),
+    close: () => closeSocketBeforeMutation({ kind: "version" }),
     reopen: () => cancelMutation("version"),
   });
   useEffect(() => {
@@ -605,13 +635,16 @@ function PageScreen(props: {
     if (data && objectId && canSeeVersions)
       router.push(fileRoute("page-versions", data.workspaceId, path, { objectId }));
   };
+  const selectedText = (id: string) =>
+    readObjectId === id ? read : sentObjectIdTo(mount) === id ? sentTo(mount) : null;
   const startRename = () => {
     if (!canEditFiles || !objectId || guardUnsent()) return;
+    const last = selectedText(objectId);
     lifecycle.openRename({
       path,
       objectId,
       guard: guardUnsent,
-      before: () => closeSocketBeforeMutation("file"),
+      before: () => closeSocketBeforeMutation({ kind: "file", objectId, last }),
       onDone: (nextPath) =>
         expectedObjectId
           ? router.setParams({ path: encodeURIComponent(nextPath) })
@@ -625,12 +658,12 @@ function PageScreen(props: {
   };
   const startDelete = () => {
     if (!canEditFiles || !objectId || guardUnsent()) return;
-    const last = readObjectId === objectId ? read : null;
+    const last = selectedText(objectId);
     lifecycle.confirmDelete({
       path,
       objectId,
       guard: guardUnsent,
-      before: () => closeSocketBeforeMutation("file"),
+      before: () => closeSocketBeforeMutation({ kind: "file", objectId, last }),
       onDone: () => (router.canGoBack() ? router.back() : router.replace("/")),
       onDoneInBackground: () => {
         setFinishedFile({ objectId, kind: "deleted", ...(last !== null ? { last } : {}) });
@@ -645,7 +678,7 @@ function PageScreen(props: {
   // missing) never takes the editor away, with edits only its provider has.
   // A newly mounted editor must not pin the cached text while a restore
   // refreshes the page. A failed first connection has no live text to keep.
-  const refreshingVersion = mutation === "version" && !live;
+  const refreshingVersion = mutation?.kind === "version" && !live;
   const markdown = refreshingVersion ? null : holding ? (sentTo(mount) ?? read) : read;
   useEffect(() => {
     if (markdown !== null) timing?.("read");
@@ -924,41 +957,44 @@ function PageScreen(props: {
   // Leaving with edits the server hasn't applied asks first. The way out runs once the next render has let the page go.
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const question = useRef(0);
-  usePreventRemove(holdsForMutation(liveState) && !leaving, ({ repeat }) => {
-    // Don't remove the bridge while a file change waits for its final draft.
-    // After a timeout the person can still explicitly copy or discard it.
-    const latest = host.state().live?.state() ?? NO_STATE;
-    if (latest.confirming && mutatingRef.current) {
-      Alert.alert(documentWords.checkingEdits);
-      return;
-    }
-    const leave = () => setLeaving(() => repeat);
-    // This question replaces an earlier one: that one's answer no longer counts, nor does a copy of it that never came.
-    const mine = ++question.current;
-    const stay = () => {
-      if (question.current === mine) setDeciding(null);
-    };
-    if (wantsMarkdown.current?.failed) wantsMarkdown.current = null;
-    setDeciding("asked");
-    Alert.alert(
-      latest.unsent ? documentWords.unsentTitle : documentWords.unconfirmedEdits,
-      documentWords.unsentBody,
-      [
-        { text: confirmWords.cancel, style: "cancel", onPress: stay },
-        { text: documentWords.copyAsMarkdown, onPress: () => copyMarkdown(leave, stay) },
-        {
-          text: documentWords.discardEdits,
-          style: "destructive",
-          onPress() {
-            setDeciding("discarded");
-            keptEdits.current?.discard();
-            leave();
+  usePreventRemove(
+    (holdsForMutation(liveState) || (mutating && live !== null)) && !leaving,
+    ({ repeat }) => {
+      // Don't remove the bridge while a file change waits for its final draft.
+      // After a timeout the person can still explicitly copy or discard it.
+      const latest = host.state().live?.state() ?? NO_STATE;
+      if (mutatingRef.current) {
+        Alert.alert(documentWords.checkingEdits);
+        return;
+      }
+      const leave = () => setLeaving(() => repeat);
+      // This question replaces an earlier one: that one's answer no longer counts, nor does a copy of it that never came.
+      const mine = ++question.current;
+      const stay = () => {
+        if (question.current === mine) setDeciding(null);
+      };
+      if (wantsMarkdown.current?.failed) wantsMarkdown.current = null;
+      setDeciding("asked");
+      Alert.alert(
+        latest.unsent ? documentWords.unsentTitle : documentWords.unconfirmedEdits,
+        documentWords.unsentBody,
+        [
+          { text: confirmWords.cancel, style: "cancel", onPress: stay },
+          { text: documentWords.copyAsMarkdown, onPress: () => copyMarkdown(leave, stay) },
+          {
+            text: documentWords.discardEdits,
+            style: "destructive",
+            onPress() {
+              setDeciding("discarded");
+              keptEdits.current?.discard();
+              leave();
+            },
           },
-        },
-      ],
-      { cancelable: true, onDismiss: stay },
-    );
-  });
+        ],
+        { cancelable: true, onDismiss: stay },
+      );
+    },
+  );
   useEffect(() => leaving?.(), [leaving]);
 
   // Edits an earlier editor left unconfirmed (keptPage.ts) go back into the page. Ones that can't are asked about, one
@@ -1400,13 +1436,15 @@ function PageScreen(props: {
           {staleRead ? (
             <Strip
               theme={theme}
-              icon="failed"
-              text={documentWords.stalePage}
-              action={documentWords.tryAgain}
-              onAction={() => {
-                retry();
-                if (lostReason !== null) tryAgain();
-              }}
+              icon={state.loading ? "lock" : "failed"}
+              text={state.loading ? documentWords.checkingPage : documentWords.stalePage}
+              {...(!state.loading && {
+                action: documentWords.tryAgain,
+                onAction: () => {
+                  retry();
+                  if (lostReason !== null) tryAgain();
+                },
+              })}
             />
           ) : kept && markdown !== null && !liveState.shown ? (
             <Strip

@@ -83,6 +83,9 @@ export const documentWords = {
   restoreRefused:
     "This change didn't sync. Your phone and computer may show different text. Check the page and any conflicts on desktop before editing.",
   versionsChanged: "This page changed, so nothing was restored. Here are its latest versions.",
+  versionChanged:
+    "This page changed, so nothing was restored. Reopen Earlier versions to try again.",
+  versionRestored: "Restored",
   refusedLiveShared:
     "Other people can edit this page live, so an earlier version can't be restored. Open the version you want and copy its text into the page.",
   refusedConflicted: "This page has a sync conflict. Resolve it on desktop, then try again.",
@@ -164,6 +167,7 @@ export const documentWords = {
   checkingEdits: "Checking for unsaved edits. Wait a moment, then try again.",
   unconfirmedEdits: "Your latest edits may not be saved",
   stalePage: "This saved copy may be out of date. Try again to see the latest text.",
+  checkingPage: "Showing a saved copy while checking for newer text.",
   unsentTitle: "Your server hasn't saved your latest edits",
   unsentBody: "Copy the page to keep them, or discard them.",
   discardEdits: "Discard edits",
