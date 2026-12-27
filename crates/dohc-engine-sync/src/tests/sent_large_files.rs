@@ -51,14 +51,6 @@ impl Relay {
     }
 }
 
-macro_rules! refused {
-    ($($method:ident($request:ty) -> $response:ty;)*) => {
-        $(fn $method(&self, _req: $request) -> Result<$response, RelayError> {
-            Err(RelayError::InvalidResponse)
-        })*
-    };
-}
-
 impl RelayTransport for Relay {
     fn push(&self, req: PushRequest) -> Result<PushResponse, RelayError> {
         let mut held = self.held();
@@ -123,14 +115,7 @@ impl RelayTransport for Relay {
             .min(held.log.len());
         let ops: Vec<_> = held.log[from..].iter().take(req.limit).cloned().collect();
         let next = from + ops.len();
-        Ok(PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            has_more: next < held.log.len(),
-            next_cursor: next as i64,
-            ops,
-        })
+        Ok(page(ops, next as i64, next < held.log.len()))
     }
 
     fn lookup_log_coordinate(

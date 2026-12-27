@@ -513,14 +513,11 @@ fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
     assert_eq!(first.extras.conflicts_opened, 1);
 
     let relay = FakeRelay::default();
-    *relay.pull.lock().unwrap() = Some(PullResponse {
-        ops: vec![envelope("deferred-base-peer", 0, "ydoc.update", payload)],
-        next_cursor: 10,
-        has_more: false,
-        work_references: Vec::new(),
-        next_reference_after: None,
-        reference_has_more: false,
-    });
+    *relay.pull.lock().unwrap() = Some(page(
+        vec![envelope("deferred-base-peer", 0, "ydoc.update", payload)],
+        10,
+        false,
+    ));
     let pass = RelaySyncClient::new(relay)
         .pull_chat_workspace(
             &mut engine,
