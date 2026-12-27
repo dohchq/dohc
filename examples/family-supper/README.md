@@ -6,26 +6,12 @@ There are eight places on the porch. Keep the seating plan, guest list and a sur
 
 Open an empty folder as a local home in dohc. Keep dohc open. Copy this whole folder into the home as `family-supper/`, alongside `.dohc/`. Keep the paths as they are. No account, agent, package install or server is needed.
 
-1. Approve the **Supper guests** Data Collection first. Review [the definition](list/dataset.json), [eight starting places](list/schema.sql) and [reservation rules](list/operations.js). From the home root, use the dohc CLI in PowerShell. Read the preparation and its warnings before approving.
+1. Choose **New canvas** and call it **Supper**. Use **Add** to find **Seating plan** (`family-supper/host`). In **App access**, review the new **Supper guests** list and the two actions the plan requests, **Read place cards** and **Change a place card**. Choose **Approve and open** if they look right. This sets up [eight places](list/schema.sql) and the [reservation rules](list/operations.js).
+2. Use **Add** again to place **Guest list** from **Supper guests** and the page `family-supper/Surprise.md` beside the plan. Keep this canvas private.
+3. Pick plate **4**, enter **Sam** and choose **Save place card**. Four people now have seats. Check that seat 4 in the table says Sam. Widen the plan to see all the place cards, then correct Sam’s name in the table and check the plan. Use **Refresh** if needed.
+4. Add **Sunday supper** (`family-supper/guest`). In **App access**, review **See open seat numbers** and **Take an open seat**. Choose **Approve and open**. In **App access**, choose **Open in browser** and narrow the window to try the invitation. Pick **2**, enter **Alex** and choose **Save me seat 2**. Check the receipt, then look for Alex in the host’s plan and list. Pick Alex’s plate in the plan and choose **Clear seat** to reopen it.
 
-   ```powershell
-   $homeId = (Get-Content -Raw .dohc/manifest.json | ConvertFrom-Json).workspaceId
-   @{workspaceId=$homeId; descriptorPath='family-supper/list/dataset.json'} |
-     ConvertTo-Json -Compress | dohc dataset prepare -
-   ```
-
-   Substitute the returned `preparationId` and `revision.revisionSha256` below.
-
-   ```powershell
-   @{workspaceId=$homeId; preparationId='PREPARATION_ID'; revisionSha256='REVISION_SHA256'} |
-     ConvertTo-Json -Compress | dohc dataset approve -
-   ```
-
-2. Create a canvas called **Supper**. Use **Add → Search library** to place **Guest list** from **Supper guests**, the page `family-supper/Surprise.md` and **Seating plan** (`family-supper/host`). For first use, open **App access**, check the plan requests only `guestList` and `setGuest`, then choose **Approve and open**. The plan imports the illustration and base styles from the guest folder.
-3. **First check** — pick plate **4**, enter **Sam** and choose **Save place card**. The count goes from three to four and seat 4 in the ordinary table now says Sam. Widen the plan to see the full place cards alongside the plates. Correct Sam’s name in the table and check the plan. Use **Refresh** if needed. Under Collection history you can review changes and undo a current host edit.
-4. Open **Sunday supper** (`family-supper/guest`) in dohc. Review just `openSeats` and `reserve` in **App access** and choose **Approve and open**. Use **Open in browser** and narrow the window to try the phone layout. Pick **2**, enter **Alex** and choose **Save me seat 2**. Look for the receipt, then check Alex on the host’s plate and in the list. Pick Alex’s plate and **Clear seat** to reopen it. Refresh the invitation in a new page to verify.
-
-This local browser session is on the host computer. It uses the local preview principal and writes real records. It doesn’t give a friend a link. You can resize, remove and place the plan again without losing the list.
+This browser session runs on the host computer and writes real records. It doesn’t give a friend a link. Removing the plan from your canvas leaves the list intact.
 
 ## What the invitation allows
 

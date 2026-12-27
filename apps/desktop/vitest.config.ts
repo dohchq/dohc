@@ -39,6 +39,9 @@ const ISOLATE_ALL = process.env.DOHC_DESKTOP_TEST_ISOLATION === "all";
 const EXAMPLE_TESTS = [
   "../../examples/lightbox/api.test.mts",
   "../../examples/hex-tactics/hex-tactics.test.mts",
+  "../../examples/family-supper/supper.test.mts",
+  "../../examples/little-shop/little-shop.test.mts",
+  "../../examples/my-corner/shelf.test.mts",
 ];
 
 const common = {
