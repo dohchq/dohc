@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { saveProblem } from "@dohc/workspace-contracts/save-state";
+import { otherAccountOpen } from "../ipc/sharedDocumentOpenState";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import type { EngineDocInput } from "./collab/engineDocLease";
@@ -93,7 +94,7 @@ function makeBridge(): DohcDesktopBridge {
   } as unknown as DohcDesktopBridge;
 }
 
-describe("FileInspector when an open note changed outside dohc", () => {
+describe("FileInspector page notices", () => {
   beforeAll(async () => {
     await Promise.all([
       import("@dohc/ydoc-projection/body-sequence-editor"),
@@ -118,8 +119,22 @@ describe("FileInspector when an open note changed outside dohc", () => {
   afterEach(() => {
     cleanup();
     resetSharedLocalDocumentsForTests();
-    vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("offers to switch accounts when a shared page is waiting for its recipient", async () => {
+    const onSwitchAccount = vi.fn();
+    engine.state = {
+      ...idleEngineDoc(),
+      engineMayEdit: false,
+      readOnlyReason: "shared-waiting",
+      liveHostUnavailable: true,
+      sharedWaiting: otherAccountOpen("other@dohc.test"),
+    };
+    render(<FileInspector workspaceId="ws-1" path="a.md" onSwitchAccount={onSwitchAccount} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Switch account" }));
+    expect(onSwitchAccount).toHaveBeenCalledOnce();
+    expect(retryKeys).toEqual([0]);
   });
 
   async function openNote(): Promise<void> {

@@ -32,6 +32,9 @@ import { bridge } from "./bridge";
 import { marker, markerId } from "./canvas/canvasStore";
 import { listGrant } from "./canvas/listGrant";
 import { useCanvasListChanges } from "./canvas/canvasListChanges";
+import { DialogBoundary } from "./DialogBoundary";
+import { dialogPanel, Overlay } from "./Overlay";
+import { LazyCloudLogin } from "./canvas/lazyModals";
 import { SharedCanvas } from "./canvas/SharedCanvas";
 import { CollectionFieldMarksProvider } from "./collections/collectionFieldMarks";
 import {
@@ -823,6 +826,9 @@ function View(props: SharedWorkspaceViewProps) {
     clearIdentity,
   });
   useAccessSavedNotice(workspaceId, view.accessSaved, reportShellFailure);
+  const [showAccount, setShowAccount] = useState(false);
+  const openAccount = useCallback(() => setShowAccount(true), []);
+  const closeAccount = () => setShowAccount(false);
   const openManager = useCallback(() => {
     void bridge()
       .openWorkspaceManager()
@@ -1322,6 +1328,7 @@ function View(props: SharedWorkspaceViewProps) {
               </div>
             ) : canvasId && !showFiles ? (
               <SharedCanvas
+                onSwitchAccount={openAccount}
                 key={canvasId}
                 workspaceId={workspaceId}
                 canvasId={canvasId}
@@ -1481,6 +1488,7 @@ function View(props: SharedWorkspaceViewProps) {
                           onOpenPath={selectFile}
                           {...(heading ? { headingTarget: heading } : {})}
                           levelMark={mark}
+                          onSwitchAccount={openAccount}
                           onButtonError={report}
                           onButtonNotice={showSuccessNotice}
                         />
@@ -1507,6 +1515,7 @@ function View(props: SharedWorkspaceViewProps) {
                         onOpenPath={selectFile}
                         {...(heading ? { headingTarget: heading } : {})}
                         levelMark={mark}
+                        onSwitchAccount={openAccount}
                         onButtonError={report}
                         onButtonNotice={showSuccessNotice}
                       />
@@ -1550,6 +1559,13 @@ function View(props: SharedWorkspaceViewProps) {
             <ExternalLinkConfirm workspaceId={workspaceId} alwaysConfirm />
           </div>
         </CollectionFieldMarksProvider>
+        {showAccount ? (
+          <Overlay onClose={closeAccount} panelProps={dialogPanel("Sync and sharing")}>
+            <DialogBoundary onClose={closeAccount}>
+              <LazyCloudLogin onClose={closeAccount} onConnected={closeAccount} />
+            </DialogBoundary>
+          </Overlay>
+        ) : null}
       </ShellNoticeClear.Provider>
     </ShellErrorReporter.Provider>
   );

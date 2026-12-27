@@ -44,6 +44,7 @@ vi.mock("./FileInspector", () => ({
     headingTarget?: HeadingTarget;
     levelMark?: LevelMark | null;
     onOpenPath?: (path: string, heading?: HeadingTarget) => void;
+    onSwitchAccount?: () => void;
   }) => (
     <div
       data-testid="inspector"
@@ -56,6 +57,11 @@ vi.mock("./FileInspector", () => ({
       title={props.levelMark?.title}
     >
       <EditStands />
+      {props.onSwitchAccount && (
+        <button type="button" onClick={props.onSwitchAccount}>
+          Switch account
+        </button>
+      )}
       {/* A page's [[Steps#plan]] link, as the page reports it. */}
       <button
         type="button"
@@ -193,16 +199,30 @@ const NO_EDIT = "This share does not have Edit access.";
 const fakes = new Map<string, ReturnType<typeof vi.fn>>();
 const cloudListeners = new Set<(event: { phase: "changing" | "ready" }) => void>();
 let files = ["Notes.md", "Plan/Board.excalidraw"];
-const UNCHANGED = (_payload: RefreshSharedViewPayload): RefreshSharedViewResult => ({
-  ok: true,
-  status: "unchanged",
-  changedPaths: 0,
-  excludedPaths: [],
-  unjournalablePaths: [],
-  refusedOps: 0,
-  refusedDetail: null,
-});
-let refreshResult = UNCHANGED;
+const UNCHANGED = (_payload: RefreshSharedViewPayload) =>
+  ({
+    ok: true,
+    status: "unchanged",
+    changedPaths: 0,
+    excludedPaths: [],
+    unjournalablePaths: [],
+    refusedOps: 0,
+    refusedDetail: null,
+  }) satisfies RefreshSharedViewResult;
+let refreshResult: (payload: RefreshSharedViewPayload) => RefreshSharedViewResult = UNCHANGED;
+function canvasLayout<Card>(id: string, cards: Card[], title = "Print fair") {
+  return { version: 1, id, title, channelName: title + " room", roomId: "room-1", cards };
+}
+function canvasText(layout: unknown) {
+  return { text: JSON.stringify(layout), truncated: false, contentHash: "h1" };
+}
+function showDataset(datasetId: string, datasetPath: string, tableId: string, name: string) {
+  fake("dataset").mockResolvedValue({
+    kind: "list",
+    datasets: [{ datasetId, datasetPath, tables: [{ tableId, name }] }],
+    nextCursor: null,
+  });
+}
 const known: Record<string, (...args: never[]) => unknown> = {
   openWorkspace: async () => ({}),
   fileTokens: async ({ paths }: { paths: string[] }) => ({ tokens: paths.map(() => "1") }),
@@ -392,13 +412,9 @@ it("says who changed this person's access and to what, once for each change", as
 
 it("lists the files again and rereads the open file after a Refresh that changed files", async () => {
   refreshResult = (payload) => ({
-    ok: true,
+    ...UNCHANGED(payload),
     status: payload.trigger === "manual" ? "updated" : "unchanged",
     changedPaths: payload.trigger === "manual" ? 1 : 0,
-    excludedPaths: [],
-    unjournalablePaths: [],
-    refusedOps: 0,
-    refusedDetail: null,
   });
   render(show(VIEW_SHARE));
   fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
@@ -506,6 +522,14 @@ it("reads a received share only while another account is signed in, and edits ag
   expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, refusal);
   expect(screen.queryByTestId("shared-view-send-changes")).toBeNull();
 
+  fireEvent.click(within(inspector()).getByRole("button", { name: "Switch account" }));
+  const accountDialog = await screen.findByRole("dialog", { name: "Sync and sharing" });
+  await within(accountDialog).findByTestId("cloud-connected");
+  expect(inspector().dataset.editable).toBe("false");
+  fireEvent.keyDown(document, { key: "Escape" });
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Sync and sharing" })).toBeNull(),
+  );
   fake("cloudStatus").mockResolvedValue(RECIPIENT);
   sessionChanged();
   await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
@@ -530,17 +554,7 @@ it.each([
   await act(async () => undefined);
   expect(screen.queryByTestId("collection")).toBeNull();
 
-  fake("dataset").mockResolvedValue({
-    kind: "list",
-    datasets: [
-      {
-        datasetId: "ds",
-        datasetPath: "Volunteers/dataset.json",
-        tables: [{ tableId: "people", name: "Volunteers" }],
-      },
-    ],
-    nextCursor: null,
-  });
+  showDataset("ds", "Volunteers/dataset.json", "people", "Volunteers");
   sessionChanged();
   expect((await screen.findByTestId("collection")).dataset.path).toBe("Volunteers/dataset.json");
 });
@@ -972,17 +986,7 @@ it("opens a Collection that arrives while the view is open as a Collection", asy
   await waitFor(() => expect(activity.size).toBeGreaterThan(0));
 
   files = [...files, "Volunteers/dataset.json"];
-  fake("dataset").mockResolvedValue({
-    kind: "list",
-    datasets: [
-      {
-        datasetId: "ds-new",
-        datasetPath: "Volunteers/dataset.json",
-        tables: [{ tableId: "people", name: "Volunteers" }],
-      },
-    ],
-    nextCursor: null,
-  });
+  showDataset("ds-new", "Volunteers/dataset.json", "people", "Volunteers");
   act(() => {
     for (const listener of activity)
       listener({ workspaceId: ID, paths: ["Volunteers/dataset.json"] });
@@ -995,28 +999,14 @@ it("opens a Collection that arrives while the view is open as a Collection", asy
 
 it("opens a Collection that a Refresh pulled in as a Collection", async () => {
   refreshResult = (payload) => ({
-    ok: true,
+    ...UNCHANGED(payload),
     status: payload.trigger === "manual" ? "updated" : "unchanged",
     changedPaths: payload.trigger === "manual" ? 3 : 0,
-    excludedPaths: [],
-    unjournalablePaths: [],
-    refusedOps: 0,
-    refusedDetail: null,
   });
   render(show(VIEW_SHARE));
   await screen.findByRole("button", { name: "Notes.md" });
   files = [...files, "Volunteers/dataset.json"];
-  fake("dataset").mockResolvedValue({
-    kind: "list",
-    datasets: [
-      {
-        datasetId: "ds-new",
-        datasetPath: "Volunteers/dataset.json",
-        tables: [{ tableId: "people", name: "Volunteers" }],
-      },
-    ],
-    nextCursor: null,
-  });
+  showDataset("ds-new", "Volunteers/dataset.json", "people", "Volunteers");
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   fireEvent.click(await screen.findByRole("button", { name: "Volunteers/dataset.json" }));
   expect((await screen.findByTestId("collection")).dataset.path).toBe("Volunteers/dataset.json");
@@ -1033,18 +1023,7 @@ it("opens a list the canvas share includes on its widget, and leaves how it is s
     bounds: { x: n * 500, y: 0, width: 400, height: 300 },
   }));
   files = [`${folder}/canvas.dohc.json`, "Tasks/collection.yaml", "Tasks/Ship.md"];
-  fake("readWorkspaceText").mockResolvedValue({
-    text: JSON.stringify({
-      version: 1,
-      id: canvasId,
-      title: "Fair",
-      channelName: "Fair room",
-      roomId: "room-1",
-      cards,
-    }),
-    truncated: false,
-    contentHash: "h1",
-  });
+  fake("readWorkspaceText").mockResolvedValue(canvasText(canvasLayout(canvasId, cards, "Fair")));
   fake("describeWorkReferences").mockImplementation(async (input: { references: string[] }) => ({
     links: input.references.map((reference) => ({
       reference,
@@ -1090,14 +1069,7 @@ it("shows a received canvas's background picture and runs its page only once the
   const folder = `canvas-${canvasId}`;
   const page = `${folder}/canvas.background.html`;
   files = [`${folder}/canvas.dohc.json`, page, `${folder}/canvas.background.png`];
-  const layout = {
-    version: 1,
-    id: canvasId,
-    title: "Fair",
-    channelName: "Fair room",
-    roomId: "room-1",
-    cards: [],
-  };
+  const layout = canvasLayout(canvasId, [], "Fair");
   fake("readWorkspaceText").mockImplementation(async (input: { relativePath: string }) => ({
     text: input.relativePath === page ? "<p>waves</p>" : JSON.stringify(layout),
     truncated: false,
@@ -1152,27 +1124,20 @@ it("shows a received canvas as arranged, moves only its open widgets and runs no
     bounds: { x, y: 0, width: 400, height: 300 },
   });
   const url = "https://example.com/stock";
-  const layout = {
-    version: 1,
-    id: canvasId,
-    title: "Print fair",
-    channelName: "Print fair room",
-    roomId: "room-1",
-    cards: [
-      card("room", 0),
-      card(ref("P"), 500),
-      card(ref("H"), 1000),
-      card(ref("A"), 1500),
-      card(ref("L"), 2000),
-      { ...card("browser", 2500), browser: { url } },
-      card(ref("D"), 3000),
-    ],
-  };
+  const layout = canvasLayout(canvasId, [
+    card("room", 0),
+    card(ref("P"), 500),
+    card(ref("H"), 1000),
+    card(ref("A"), 1500),
+    card(ref("L"), 2000),
+    { ...card("browser", 2500), browser: { url } },
+    card(ref("D"), 3000),
+  ]);
   files = ["Notes.md", `${folder}/canvas.dohc.json`, `${folder}/Plan.md`, `${folder}/chart.html`];
   fake("appView").mockResolvedValue({ kind: "received", publicationId: null });
   fake("readWorkspaceText").mockImplementation(async (input: { relativePath: string }) => {
     expect(input).toEqual({ workspaceId: ID, relativePath: `${folder}/canvas.dohc.json` });
-    return { text: JSON.stringify(layout), truncated: false, contentHash: "h1" };
+    return canvasText(layout);
   });
   fake("describeWorkReferences").mockImplementation(
     async (input: { workspaceId: string; references: string[] }) => {
@@ -1198,6 +1163,7 @@ it("shows a received canvas as arranged, moves only its open widgets and runs no
   const pageInspector = within(page).getByTestId("inspector");
   expect(pageInspector.dataset.path).toBe(`${folder}/Plan.md`);
   expect(pageInspector.dataset.editable).toBe("true");
+  expect(within(pageInspector).getByRole("button", { name: "Switch account" })).toBeTruthy();
   // A received HTML file is never trusted to run on its own.
   expect(within(widget("chart.html")).getByTestId("inspector").dataset.received).toBe("true");
   // No Room is confirmed for this person, so none shows.
@@ -1304,15 +1270,7 @@ it("shows a received canvas as arranged, moves only its open widgets and runs no
   const share = () => within(widget("chart.html")).getByTestId("inspector").dataset.share;
   expect(share()).toBe("0");
   layout.cards = layout.cards.filter((each) => each.reference !== ref("P"));
-  refreshResult = () => ({
-    ok: true,
-    status: "updated",
-    changedPaths: 1,
-    excludedPaths: [],
-    unjournalablePaths: [],
-    refusedOps: 0,
-    refusedDetail: null,
-  });
+  refreshResult = (payload) => ({ ...UNCHANGED(payload), status: "updated", changedPaths: 1 });
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() => expect(within(canvas).queryByRole("article", { name: "Plan" })).toBeNull());
   expect(widget("chart.html").hasAttribute("inert")).toBe(false);
@@ -1334,20 +1292,13 @@ it("opens only the selected shared build, and closes it when the grant disappear
   const reference = "A".repeat(43);
   const publicationId = "b".repeat(64);
   files = [`canvas-${id}/canvas.dohc.json`];
-  fake("readWorkspaceText").mockResolvedValue({
-    text: JSON.stringify({
-      version: 1,
-      id,
-      title: "Print fair",
-      roomId: "room-1",
-      channelName: "Print fair room",
-      cards: [
+  fake("readWorkspaceText").mockResolvedValue(
+    canvasText(
+      canvasLayout(id, [
         { id: placementId, reference, z: 1, bounds: { x: 0, y: 0, width: 400, height: 300 } },
-      ],
-    }),
-    truncated: false,
-    contentHash: "h1",
-  });
+      ]),
+    ),
+  );
   fake("describeWorkReferences").mockResolvedValue({
     links: [{ reference, open: null, kind: null }],
   });
@@ -1403,25 +1354,18 @@ it("says a shared app stopped working in place of its blank frame, and opens it 
   const reference = "A".repeat(43);
   const publicationId = "b".repeat(64);
   files = [`canvas-${id}/canvas.dohc.json`];
-  fake("readWorkspaceText").mockResolvedValue({
-    text: JSON.stringify({
-      version: 1,
-      id,
-      title: "Print fair",
-      roomId: "room-1",
-      channelName: "Print fair room",
-      cards: [
+  fake("readWorkspaceText").mockResolvedValue(
+    canvasText(
+      canvasLayout(id, [
         {
           id: crypto.randomUUID(),
           reference,
           z: 1,
           bounds: { x: 0, y: 0, width: 400, height: 300 },
         },
-      ],
-    }),
-    truncated: false,
-    contentHash: "h1",
-  });
+      ]),
+    ),
+  );
   fake("describeWorkReferences").mockResolvedValue({
     links: [{ reference, open: null, kind: null }],
   });
@@ -1464,27 +1408,16 @@ it("says a shared app stopped working in place of its blank frame, and opens it 
 function receivedRoomCanvas(access: "view" | "comment") {
   const canvasId = crypto.randomUUID();
   const folder = `canvas-${canvasId}`;
-  const layout = {
-    version: 1,
-    id: canvasId,
-    title: "Print fair",
-    channelName: "Print fair room",
-    roomId: "room-1",
-    cards: [
-      {
-        id: crypto.randomUUID(),
-        reference: "room",
-        z: 1,
-        bounds: { x: 0, y: 0, width: 400, height: 300 },
-      },
-    ],
-  };
+  const layout = canvasLayout(canvasId, [
+    {
+      id: crypto.randomUUID(),
+      reference: "room",
+      z: 1,
+      bounds: { x: 0, y: 0, width: 400, height: 300 },
+    },
+  ]);
   files = [`${folder}/canvas.dohc.json`];
-  fake("readWorkspaceText").mockResolvedValue({
-    text: JSON.stringify(layout),
-    truncated: false,
-    contentHash: "h1",
-  });
+  fake("readWorkspaceText").mockResolvedValue(canvasText(layout));
   const chat = inMemoryChat(ID);
   chat.addChannel("room-wire", { name: "Print fair room" });
   chat.addThread("earlier", "room-wire");
@@ -1679,17 +1612,7 @@ function listChanges() {
 
 it("sends a shared list's changes from Files only while the share allows Edit", async () => {
   files = ["stock/dataset.json", "Notes.md"];
-  fake("dataset").mockResolvedValue({
-    kind: "list",
-    datasets: [
-      {
-        datasetId: "stock",
-        datasetPath: "stock/dataset.json",
-        tables: [{ tableId: "items", name: "Items" }],
-      },
-    ],
-    nextCursor: null,
-  });
+  showDataset("stock", "stock/dataset.json", "items", "Items");
   const view = render(show(withShare({ access: "edit" })));
   fireEvent.click(await screen.findByRole("button", { name: "stock/dataset.json" }));
   await screen.findByTestId("collection");
@@ -1718,27 +1641,16 @@ it("sends a shared list's changes from Files only while the share allows Edit", 
 it("sends a granted list's changes from a received canvas only while the share allows Edit", async () => {
   const canvasId = crypto.randomUUID();
   const folder = `canvas-${canvasId}`;
-  const layout = {
-    version: 1,
-    id: canvasId,
-    title: "Print fair",
-    channelName: "Print fair room",
-    roomId: "room-1",
-    cards: [
-      {
-        id: crypto.randomUUID(),
-        reference: "D".repeat(43),
-        z: 1,
-        bounds: { x: 0, y: 0, width: 400, height: 300 },
-      },
-    ],
-  };
+  const layout = canvasLayout(canvasId, [
+    {
+      id: crypto.randomUUID(),
+      reference: "D".repeat(43),
+      z: 1,
+      bounds: { x: 0, y: 0, width: 400, height: 300 },
+    },
+  ]);
   files = [`${folder}/canvas.dohc.json`];
-  fake("readWorkspaceText").mockResolvedValue({
-    text: JSON.stringify(layout),
-    truncated: false,
-    contentHash: "h1",
-  });
+  fake("readWorkspaceText").mockResolvedValue(canvasText(layout));
   fake("describeWorkReferences").mockImplementation(async (input: { references: string[] }) => ({
     links: input.references.map((reference) => ({
       reference,
@@ -2115,20 +2027,9 @@ describe("moving widgets on a received canvas", () => {
       z: 1,
       bounds: { x: i * 500, y: 0, width: 400, height: 300 },
     }));
-    const layout = {
-      version: 1,
-      id: canvasId,
-      title: "Fair",
-      channelName: "Fair",
-      roomId: "r",
-      cards,
-    };
+    const layout = { ...canvasLayout(canvasId, cards, "Fair"), channelName: "Fair", roomId: "r" };
     files = [`${folder}/canvas.dohc.json`, `${folder}/Plan.md`, `${folder}/Notes.md`];
-    fake("readWorkspaceText").mockImplementation(async () => ({
-      text: JSON.stringify(layout),
-      truncated: false,
-      contentHash: "h1",
-    }));
+    fake("readWorkspaceText").mockImplementation(async () => canvasText(layout));
     const sources = async ({ references }: { references: string[] }) => ({
       links: references.map((reference) => ({
         reference,

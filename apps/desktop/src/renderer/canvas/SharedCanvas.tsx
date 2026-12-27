@@ -99,6 +99,7 @@ type Props = {
   pull: () => Promise<unknown>;
   // `heading`: the section a link names, where the file opens.
   onOpenFile: (path: string, heading?: HeadingTarget) => void;
+  onSwitchAccount: () => void;
   // The Document Collections this share includes. A file widget on one's
   // definition shows its records. Any other file shows as itself.
   collectionFolders: readonly string[];
@@ -127,7 +128,7 @@ function SharedAddress({ source }: { source: { url: string; profile: string } })
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
   const { checks, listRevision, listSince, looked, signedIn, listGrants, roomChecks } = props;
-  const { refreshCauses, accessEnded, report, notice } = props;
+  const { refreshCauses, accessEnded, report, notice, onSwitchAccount } = props;
   const { canArrange, pull, viewer } = props;
   const { collectionFolders, renderCollection } = props;
   const collectionAt = useCallback(
@@ -334,49 +335,24 @@ export function SharedCanvas(props: Props) {
   );
   const renderTitle = useCallback(
     ({ id, source }: Placement) => {
-      if (lists.has(id))
-        return (
-          <span className="cv-heading">
-            <Table2 size={16} />
-            <span>{titles[id] ?? ""}</span>
-          </span>
-        );
-      if (!source && apps.has(id) && available.get(id) === apps.get(id))
-        return (
-          <span className="cv-heading">
-            <AppWindow size={16} />
-            <span>Shared app</span>
-          </span>
-        );
-      if (!source)
-        return (
-          <span className="cv-heading">
-            <LockKeyhole size={16} />
-            <span>Not shared</span>
-          </span>
-        );
-      const collection = source.kind === "file" ? collectionAt(source.path) : null;
-      if (collection !== null)
-        return (
-          <span className="cv-heading">
-            <Table2 size={16} />
-            <span>{basenameOf(collection)}</span>
-          </span>
-        );
-      if (source.kind === "file")
-        return (
-          <span className="cv-heading">
-            <CanvasFileIcon path={source.path} />
-            <span>{fileDisplayName(source.path)}</span>
-          </span>
-        );
-      const Icon = ICONS[source.kind];
-      return (
+      const heading = (icon: ReactNode, label: string) => (
         <span className="cv-heading">
-          <Icon size={16} />
-          <span>{sourceName(source)}</span>
+          {icon}
+          <span>{label}</span>
         </span>
       );
+      if (lists.has(id)) return heading(<Table2 size={16} />, titles[id] ?? "");
+      if (!source && apps.has(id) && available.get(id) === apps.get(id))
+        return heading(<AppWindow size={16} />, "Shared app");
+      if (!source) return heading(<LockKeyhole size={16} />, "Not shared");
+      if (source.kind === "file") {
+        const collection = collectionAt(source.path);
+        return collection !== null
+          ? heading(<Table2 size={16} />, basenameOf(collection))
+          : heading(<CanvasFileIcon path={source.path} />, fileDisplayName(source.path));
+      }
+      const Icon = ICONS[source.kind];
+      return heading(<Icon size={16} />, sourceName(source));
     },
     [apps, available, collectionAt, lists, titles],
   );
@@ -470,6 +446,7 @@ export function SharedCanvas(props: Props) {
             allows={allowsFor(source.path)}
             refreshCauses={refreshCauses}
             accessEnded={accessEnded}
+            onSwitchAccount={onSwitchAccount}
           />
         </div>
       ) : (
@@ -497,6 +474,7 @@ export function SharedCanvas(props: Props) {
       renderCollection,
       refreshCauses,
       accessEnded,
+      onSwitchAccount,
       apps,
       mark,
       lists,
