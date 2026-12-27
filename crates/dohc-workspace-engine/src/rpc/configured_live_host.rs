@@ -1105,34 +1105,52 @@ impl EngineService {
             .ok_or_else(|| invalid("ordinary service namespace unavailable"))
     }
 
-    pub(crate) fn owner_adoption_config(
+    pub(super) fn owner_adoption_config(
         &self,
         connection: &ConnectionHandle,
         workspace: Option<&WorkspaceHandle>,
     ) -> Result<ConfiguredOwnerAdoption, WireError> {
+        let (config, access) = self.owner_adoption_upload(connection, workspace)?;
+        access?;
+        Ok(config)
+    }
+
+    /// A detached workspace can still have a queued upload. Its declaration
+    /// must respect the host's byte limit even when all input will be discarded.
+    pub(crate) fn owner_adoption_upload(
+        &self,
+        connection: &ConnectionHandle,
+        workspace: Option<&WorkspaceHandle>,
+    ) -> Result<(ConfiguredOwnerAdoption, Result<(), WireError>), WireError> {
         if let Some(host) = self.ordinary_live_host.get() {
             if !host.connection.same_connection(connection) || !connection.is_current() {
                 return Err(invalid("owner adoption connection retired"));
             }
-            return Ok(ConfiguredOwnerAdoption {
-                max_bytes: host.max_adoption_bytes,
-                max_events: host.max_adoption_events,
-                owner_outbox: host.owner_outbox.clone(),
-            });
+            return Ok((
+                ConfiguredOwnerAdoption {
+                    max_bytes: host.max_adoption_bytes,
+                    max_events: host.max_adoption_events,
+                    owner_outbox: host.owner_outbox.clone(),
+                },
+                Ok(()),
+            ));
         }
         let host = self
             .configured_live_host
             .get()
             .ok_or_else(|| invalid("owner adoption not configured"))?;
-        if !host.connection.same_connection(connection)
-            || !connection.is_current()
-            || !workspace.is_some_and(|workspace| host.is_ordinary(workspace))
-        {
+        if !host.connection.same_connection(connection) || !connection.is_current() {
             return Err(invalid("owner adoption connection retired"));
         }
-        host.adoption
-            .clone()
-            .ok_or_else(|| invalid("owner adoption not configured"))
+        let access = workspace
+            .filter(|workspace| host.is_ordinary(workspace))
+            .map(|_| ())
+            .ok_or_else(|| invalid("owner adoption connection retired"));
+        let Some(config) = &host.adoption else {
+            access?;
+            return Err(invalid("owner adoption not configured"));
+        };
+        Ok((config.clone(), access))
     }
 
     pub(super) fn configured_ordinary_request(
@@ -1390,11 +1408,8 @@ mod tests {
         .unwrap()
     }
 
-    #[tokio::test]
-    async fn owner_adoption_is_limited_to_the_configured_connection_and_attached_workspace() {
-        let attached = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let private = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let mut config = config(&[(attached.path(), "attached"), (private.path(), "private")]);
+    fn adoption_config(attached: &Path, private: &Path) -> ConfiguredLiveHostConfig {
+        let mut config = config(&[(attached, "attached"), (private, "private")]);
         config.workspaces[0].relay = Some(
             serde_json::from_value(
                 json!({"baseUrl":"https://relay.invalid","bearerToken":"owner"}),
@@ -1409,6 +1424,14 @@ mod tests {
                 max_pending_age_ms: 60_000,
             },
         });
+        config
+    }
+
+    #[tokio::test]
+    async fn owner_adoption_is_limited_to_the_configured_connection_and_attached_workspace() {
+        let attached = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let private = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let config = adoption_config(attached.path(), private.path());
         let (service, owner, _ingress) = EngineService::configured_live_host(config).await.unwrap();
         let (attached, private) = (handle(&service, 0), handle(&service, 1));
         assert!(
@@ -1433,6 +1456,74 @@ mod tests {
                 .owner_adoption_config(&owner.handle(), Some(&attached))
                 .is_err()
         );
+        close(&service).await;
+    }
+
+    #[tokio::test]
+    async fn detached_adoption_drains_within_the_configured_limit() {
+        use crate::live_application_ingress::UploadCompletion;
+        use dohc_engine_protocol::wire::BlobStart;
+
+        let attached = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let private = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let config = adoption_config(attached.path(), private.path());
+        let (service, owner, mut ingress) =
+            EngineService::configured_live_host(config).await.unwrap();
+        let mut ctx = RequestContext::unbounded();
+        ctx.connection = Some(owner.handle());
+        let detached = handle(&service, 0);
+        service
+            .configured_detach_workspace(
+                &ctx,
+                host_request(
+                    "liveApplication.detachWorkspace",
+                    Some(detached.clone()),
+                    json!({}),
+                ),
+            )
+            .await
+            .unwrap();
+        let bytes = b"queued";
+        let digest = dohc_engine_storage::hex_sha256(bytes);
+        let request = host_request(
+            "liveApplication.adoptOwner",
+            Some(detached),
+            json!({
+                "sessionId": "session", "registrationId": 1, "streamId": 1,
+                "byteLength": bytes.len(), "digest": digest,
+            }),
+        );
+        let error = ingress.begin(request.clone(), &owner.handle()).unwrap_err();
+        assert_eq!(error, invalid("owner adoption connection retired"));
+        let mut oversized = request.clone();
+        oversized.params["byteLength"] = json!(1_000_001);
+        assert_eq!(
+            ingress
+                .begin_framed(oversized, &owner.handle())
+                .unwrap_err(),
+            invalid("invalid-owner-adoption-bounds")
+        );
+        ingress.begin_framed(request, &owner.handle()).unwrap();
+        ingress
+            .start(BlobStart {
+                request_id: 1,
+                stream_id: 1,
+                total_bytes: Some(bytes.len() as u64),
+                sha256: Some(digest),
+            })
+            .unwrap();
+        let Some(UploadCompletion::Refused(1, refusal)) = ingress.chunk(1, true, bytes).unwrap()
+        else {
+            panic!("expected the membership refusal");
+        };
+        assert_eq!(refusal, error);
+        let hosts = service
+            .configured_live_hosts(
+                &ctx,
+                &host_request("liveApplication.hosts", None, json!({})),
+            )
+            .unwrap();
+        assert_eq!(hosts["workspaces"][0]["workspaceId"], "private");
         close(&service).await;
     }
 

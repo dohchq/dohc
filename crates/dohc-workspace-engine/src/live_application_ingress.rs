@@ -503,8 +503,8 @@ impl LiveApplicationIngress {
         self.begin_upload(request, connection, false)
     }
 
-    /// The client pipelines the body behind the header. For a valid stream
-    /// declaration, drain it before reporting a lost workspace or registration.
+    /// The client pipelines the body behind the header. Drain valid live and
+    /// owner streams before reporting a lost workspace or registration.
     pub fn begin_framed(
         &mut self,
         request: Request,
@@ -548,11 +548,13 @@ impl LiveApplicationIngress {
             .method
             .starts_with("ydoc.ownerDelivery.")
         {
-            owner_access = self
+            let access = self
                 .service
                 .owner_delivery_connection(connection, request.workspace.as_ref());
-            if !framed && let Err(error) = owner_access {
-                return Err(error);
+            if framed {
+                owner_access = access;
+            } else {
+                access?;
             }
             let params = crate::rpc::owner_delivery::OwnerUpload::parse(
                 &request.method,
@@ -584,9 +586,14 @@ impl LiveApplicationIngress {
                 0,
             )
         } else if request.method == "liveApplication.adoptOwner" {
-            let config = self
+            let (config, access) = self
                 .service
-                .owner_adoption_config(connection, request.workspace.as_ref())?;
+                .owner_adoption_upload(connection, request.workspace.as_ref())?;
+            if framed {
+                owner_access = access;
+            } else {
+                access?;
+            }
             let params: AdoptionParams =
                 serde_json::from_value(std::mem::take(&mut request.params))
                     .map_err(|_| invalid("invalid-owner-adoption-upload"))?;
@@ -688,9 +695,8 @@ impl LiveApplicationIngress {
         }) {
             return Err(invalid("invalid-live-application-bounds"));
         }
-        let registration = match &metadata {
-            Metadata::Owner(_) => owner_access.map(|()| None),
-            Metadata::Replica { .. } => Ok(None),
+        let registration = owner_access.and_then(|()| match &metadata {
+            Metadata::Owner(_) | Metadata::Replica { .. } => Ok(None),
             _ => self
                 .service
                 .live_application_registration(
@@ -699,11 +705,14 @@ impl LiveApplicationIngress {
                     registration_id,
                 )
                 .map(Some),
-        };
+        });
         if !framed && let Err(error) = registration {
             return Err(error);
         }
-        let reserved = if matches!(&metadata, Metadata::Replica { .. }) {
+        let reserved = if registration.is_err() {
+            // Sizing a body we will discard can overflow and mask the refusal.
+            Some(0)
+        } else if matches!(&metadata, Metadata::Replica { .. }) {
             update
                 .expected
                 .checked_mul(8)
@@ -1178,6 +1187,24 @@ pub(crate) mod tests {
                 "registrationId": registration, "rangeCount": ranges.len()/16, "rangeStreamId": 2, "rangeDigest": hex_sha256(ranges), "updateStreamId": 1, "updateByteLength": bytes.len(),
             }),
         }
+    }
+
+    #[tokio::test]
+    async fn stale_registration_skips_sizing_a_discarded_attachment() {
+        let (_scratch, service, owner, workspace, registration, binding) = fixture().await;
+        let bytes = Ydoc::wire().plaintext_insert(0, "queued");
+        let mut header = request(&workspace, registration + 1, &binding, &bytes, &[]);
+        // Only declare the attachment. Its fourfold charge cannot fit in u32.
+        header.params["metadataByteLength"] = json!(1_usize << 30);
+        let mut ingress = LiveApplicationIngress::new(service, config()).unwrap();
+        ingress.begin_framed(header, &owner.handle()).unwrap();
+        let upload = &ingress.uploads[&3];
+        let Err(error) = &upload.admission else {
+            panic!("expected a registration refusal");
+        };
+        assert_eq!(error.code, ErrorCode::WorkspaceUnavailable);
+        assert_eq!(upload.metadata_bytes.capacity(), 0);
+        assert!(ingress.cancel(3));
     }
 
     #[tokio::test]
