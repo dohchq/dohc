@@ -180,6 +180,19 @@ fn two_computers_that_take_in_the_same_outside_save_write_it_once() {
 }
 
 #[test]
+fn format_one_saves_keep_both_edits_to_the_same_paragraph() {
+    let base = in_format(false, "one 😀 two\n");
+    let (here, there) = (elsewhere(&base), elsewhere(&base));
+    let first = fold(&here, ContentKind::Richdoc, "ONE 😀 two\n");
+    let last = fold(&there, ContentKind::Richdoc, "one 😀 TWO\n");
+    here.apply(&last).unwrap();
+    there.apply(&first).unwrap();
+    for doc in [here, there] {
+        assert_eq!(doc.project_richdoc().unwrap(), "ONE 😀 TWO\n");
+    }
+}
+
+#[test]
 fn different_outside_saves_onto_one_note_never_share_a_writer() {
     let base = folded(&note(20, ""));
     let edited = note(20, " Edited.");
