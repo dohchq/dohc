@@ -1002,6 +1002,15 @@ it("re-renders a table widget for its source, view, width and History action", (
     live({ source: { ...source, view: { kind: "table", search: "jam" } } as Placement["source"] }),
   );
   expect(probe.views.at(-1)).toMatchObject({ value: { search: "jam" } });
+  const viewWithSearch = probe.views.at(-1) as {
+    addRecordToCanvas(recordId: string | number, title: string): void;
+  };
+  viewWithSearch.addRecordToCanvas(0, "Apricot jam");
+  expect(stable.open).toHaveBeenCalledExactlyOnceWith({
+    ...source,
+    recordId: 0,
+    name: "Apricot jam",
+  });
   expect(probe.views).toHaveLength(3);
   view.rerender(live({}));
   const offerHistory = vi.fn();
@@ -1012,6 +1021,8 @@ it("re-renders a table widget for its source, view, width and History action", (
   // A narrow list has room for its table when it expands.
   view.rerender(live({}, { expanded: true }));
   expect(probe.views.at(-1)).toMatchObject({ compact: false });
+  view.rerender(live({ source: { ...source, kind: "table", recordId: 0 } }));
+  expect(probe.views.at(-1)).toBeUndefined();
 });
 
 it("routes schedule settings from a table widget to Automations instead of Agents", () => {
