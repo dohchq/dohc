@@ -1,4 +1,5 @@
 import { NOTICE_MARK_KEY_MAX_CHARS } from "@dohc/workspace-contracts/relay";
+import { matchesSchema } from "./schemaComparison";
 import type { SqliteDb } from "./types";
 
 export const NOTICE_LISTS = "sync_relay_notice_lists";
@@ -105,11 +106,6 @@ const MARK_KEY_SCHEMA = {
   ON sync_relay_notice_mark_keys(recipient_user_id, applied_at_ms)`,
 } as const;
 
-function sameSql(left: string, right: string): boolean {
-  const normalize = (value: string) => value.trim().replace(/;$/, "").replace(/\s+/g, " ");
-  return normalize(left) === normalize(right);
-}
-
 function assertSchema(
   db: SqliteDb,
   schema: Record<string, string>,
@@ -120,16 +116,7 @@ function assertSchema(
       `SELECT name, sql FROM sqlite_schema WHERE tbl_name IN (${tables.map(() => "?").join(", ")}) AND sql IS NOT NULL ORDER BY name`,
     )
     .all(...tables);
-  const expected = Object.keys(schema).sort();
-  if (
-    objects.length !== expected.length ||
-    objects.some(
-      (row, index) =>
-        row.name !== expected[index] ||
-        typeof row.sql !== "string" ||
-        !sameSql(row.sql, schema[row.name as string]!),
-    )
-  ) {
+  if (!matchesSchema(objects, schema)) {
     throw new Error("notice schema is missing or damaged");
   }
 }

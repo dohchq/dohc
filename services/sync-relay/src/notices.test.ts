@@ -10,7 +10,6 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
-import type { StorageContext } from "./storage/context";
 import {
   claimWorkspace,
   closeTestStorages,
@@ -77,9 +76,6 @@ async function relay(
   clock = 10_000;
   shares = 0;
   const storage = await testStorage();
-  // These tests fill lists with 1,000 rows, one commit each. None tests crash
-  // durability, so skip the per-commit disk flush.
-  (storage as unknown as StorageContext).db.exec("PRAGMA synchronous = OFF");
   current = storage;
   const h = testHandler(storage, {
     nowMs: () => clock,
