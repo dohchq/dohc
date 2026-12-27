@@ -1,5 +1,4 @@
-//! AES-256-GCM secret-file AEAD, byte-exact with the TS oracle
-//! (`encryptSecretText`/`decryptSecretText`).
+//! AES-256-GCM secret-file format shared with the desktop.
 //!
 //! Parameters, fixed and non-negotiable for cross-engine parity:
 //! - 256-bit key, 96-bit (12-byte) random IV per write, 128-bit (16-byte) tag.
@@ -31,7 +30,7 @@ pub const SECRET_TAG_BYTES: usize = 16;
 pub const MAX_SECRET_FILE_BYTES: usize = 1024 * 1024;
 
 /// Build the AEAD associated data: `dohc-secret-v1\0<workspace>\0<path>` as raw
-/// UTF-8 bytes (NUL-separated). Byte-identical to `secretAad` in TS.
+/// UTF-8 bytes (NUL-separated).
 #[must_use]
 pub fn secret_aad(workspace_id: &str, path: &str) -> Vec<u8> {
     let mut aad = Vec::with_capacity(SECRET_AAD_PREFIX.len() + workspace_id.len() + path.len() + 2);
@@ -64,19 +63,9 @@ impl SealedSecret {
         ciphertext_base64: &str,
         byte_length: usize,
     ) -> Result<Self, CryptoError> {
-        // Enforce the 1 MiB cap and a cheap encoded-length precheck before
-        // decoding, so a poison DB/replication row cannot make us allocate and
-        // decode a huge string only to reject it (everything bounded; the cap
-        // `seal` enforces must also hold on the read/ingest path).
+        // Bound the declared size before strict decoding checks each field.
         if byte_length > MAX_SECRET_FILE_BYTES {
             return Err(CryptoError::PlaintextTooLarge);
-        }
-        let expected_encoded_len = byte_length
-            .div_ceil(3)
-            .checked_mul(4)
-            .ok_or(CryptoError::InvalidBase64)?;
-        if ciphertext_base64.len() != expected_encoded_len {
-            return Err(CryptoError::InvalidBase64);
         }
         let iv_vec = base64::strict_decode_exact(iv_base64, SECRET_IV_BYTES)?;
         let tag_vec = base64::strict_decode_exact(auth_tag_base64, SECRET_TAG_BYTES)?;
@@ -141,12 +130,7 @@ impl core::fmt::Debug for SealedSecret {
     }
 }
 
-fn cipher_for(key: &SecretDataKey) -> Result<Aes256Gcm, CryptoError> {
-    Aes256Gcm::new_from_slice(key.as_bytes()).map_err(|_| CryptoError::InvalidKeyLength)
-}
-
-/// The always-compiled sealing core. Private: the only public entry is [`seal`]
-/// (fresh CSPRNG IV). `seal_with_iv` also routes here for parity tests.
+/// The public entry generates a fresh IV. Only the parity test supplies one.
 fn seal_core(
     key: &SecretDataKey,
     workspace_id: &str,
@@ -157,7 +141,7 @@ fn seal_core(
     if plaintext.len() > MAX_SECRET_FILE_BYTES {
         return Err(CryptoError::PlaintextTooLarge);
     }
-    let cipher = cipher_for(key)?;
+    let cipher = Aes256Gcm::new(key.as_bytes().into());
     let aad = secret_aad(workspace_id, path);
     let mut buffer = plaintext.to_vec();
     let nonce = Nonce::from(iv);
@@ -176,26 +160,7 @@ fn seal_core(
     })
 }
 
-/// Encrypt `plaintext` under `key`, bound to `workspace_id`+`path`, using the
-/// caller-supplied `iv`. **Only for deterministic tests / cross-engine parity
-/// fixtures**. Private and compiled only for unit tests.
-///
-/// A fixed IV reused under one key is catastrophic for AES-GCM, so production
-/// code must never reach this: use [`seal`], which draws a fresh CSPRNG nonce.
-#[cfg(test)]
-fn seal_with_iv(
-    key: &SecretDataKey,
-    workspace_id: &str,
-    path: &str,
-    plaintext: &[u8],
-    iv: [u8; SECRET_IV_BYTES],
-) -> Result<SealedSecret, CryptoError> {
-    seal_core(key, workspace_id, path, plaintext, iv)
-}
-
-/// Encrypt `plaintext` under `key` with a fresh random 96-bit IV. The sole
-/// production sealing entry point (`encryptSecretText`). Each call draws a new
-/// nonce from the OS CSPRNG — never a caller-controlled IV.
+/// Encrypt with a fresh random 96-bit IV from the OS on every call.
 pub fn seal(
     key: &SecretDataKey,
     workspace_id: &str,
@@ -217,7 +182,7 @@ pub fn open(
     path: &str,
     sealed: &SealedSecret,
 ) -> Result<SecretPlaintext, CryptoError> {
-    let cipher = cipher_for(key)?;
+    let cipher = Aes256Gcm::new(key.as_bytes().into());
     let aad = secret_aad(workspace_id, path);
     let mut buffer = sealed.ciphertext.clone();
     let nonce = Nonce::from(sealed.iv);
@@ -327,10 +292,7 @@ mod tests {
         );
     }
 
-    // Byte-exact re-encryption parity vs the real Node fixture. Lives inline (not
-    // in tests/) because it needs the private, test-only `seal_with_iv`. The
-    // integration test (`tests/cross_engine_parity.rs`) covers the public-API
-    // decrypt/AAD parity.
+    // The fixture supplies its IV here so the public API can always generate one.
     #[test]
     fn reencrypt_matches_ts_fixture_byte_exact() {
         let raw = std::fs::read_to_string(concat!(
@@ -348,7 +310,7 @@ mod tests {
             let plaintext = entry["plaintext"].as_str().unwrap();
             let mut iv = [0u8; SECRET_IV_BYTES];
             iv.copy_from_slice(&hex(entry["ivHex"].as_str().unwrap()));
-            let resealed = seal_with_iv(&key, ws, path, plaintext.as_bytes(), iv).unwrap();
+            let resealed = seal_core(&key, ws, path, plaintext.as_bytes(), iv).unwrap();
             assert_eq!(
                 resealed.iv_base64(),
                 entry["ivBase64"].as_str().unwrap(),

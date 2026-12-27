@@ -9,9 +9,8 @@
 //! 2. The AAD binds workspace+path: a ciphertext sealed for path A does not
 //!    decrypt under path B's AAD — it fails closed.
 //!
-//! The complementary "re-encrypt with the same IV → byte-identical
-//! ciphertext+tag" proof lives as an inline unit test in `src/aead.rs`, because
-//! it needs the private, test-only `seal_with_iv`.
+//! The matching inline test in `src/aead.rs` uses the fixture IV to compare
+//! ciphertext and tag bytes through the private sealing function.
 
 use dohc_engine_crypto::{CryptoError, SealedSecret, SecretDataKey, open};
 use serde_json::Value;

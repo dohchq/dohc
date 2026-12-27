@@ -48,11 +48,8 @@ impl SecretPlaintext {
         self.0.is_empty()
     }
 
-    /// Validate the bytes as UTF-8 and hand back an owned `String`. Secret files
-    /// round-trip through UTF-8 (`normalizeSecretText`),
-    /// so a non-UTF-8 payload is rejected rather than lossily decoded. The
-    /// returned `String` is not zeroizing — a caller that needs the text as a
-    /// string owns that exposure deliberately.
+    /// Return valid UTF-8 as a caller-owned string. The caller is responsible
+    /// for clearing that string.
     pub fn into_utf8(self) -> Result<String, CryptoError> {
         // Validate IN PLACE (no copy): only the Ok path allocates the
         // deliberately caller-owned `String`. A non-UTF-8 payload never leaves a
@@ -96,6 +93,7 @@ mod tests {
     #[test]
     fn into_utf8_round_trips() {
         let secret = SecretPlaintext::from("API_KEY=🔐");
+        assert_eq!(secret.len(), "API_KEY=🔐".len());
         assert_eq!(secret.into_utf8().unwrap(), "API_KEY=🔐");
     }
 
@@ -109,8 +107,9 @@ mod tests {
     }
 
     #[test]
-    fn len_and_empty() {
-        assert!(SecretPlaintext::new(vec![]).is_empty());
-        assert_eq!(SecretPlaintext::from("abc").len(), 3);
+    fn empty_secret_is_valid_utf8() {
+        let empty = SecretPlaintext::new(vec![]);
+        assert!(empty.is_empty());
+        assert_eq!(empty.into_utf8().unwrap(), "");
     }
 }

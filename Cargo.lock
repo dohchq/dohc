@@ -445,7 +445,6 @@ dependencies = [
  "dohc-test-scratch",
  "getrandom 0.4.3",
  "libc",
- "serde",
  "serde_json",
  "thiserror",
  "zeroize",
