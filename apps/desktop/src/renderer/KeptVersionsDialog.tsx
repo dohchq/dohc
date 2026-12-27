@@ -3,14 +3,12 @@ import { useState } from "react";
 import type { KeptShareEdit } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { dialogPanel, Overlay } from "./Overlay";
-import { dirnameOf } from "./path";
+import { basenameOf, dirnameOf } from "./path";
 import { CopyButton } from "./ui/CopyButton";
 import { RetryRow } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import type { WorkspaceSession } from "./workspace/workspaceSession";
-
-const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 export type KeptVersionsNotice = {
   message: string;
@@ -50,8 +48,8 @@ function whatHappened(edits: readonly KeptShareEdit[]): string {
   const [first] = edits;
   if (first && edits.length === 1)
     return first.removed
-      ? `${nameOf(first.path)} was moved or removed in the share.`
-      : `The shared version of ${nameOf(first.path)} replaced yours.`;
+      ? `${basenameOf(first.path)} was moved or removed in the share.`
+      : `The shared version of ${basenameOf(first.path)} replaced yours.`;
   return edits.some((edit) => edit.removed)
     ? `${edits.length} files you changed were replaced, moved or removed in the share.`
     : `The shared versions of ${edits.length} files replaced yours.`;
@@ -62,7 +60,7 @@ function FileName(props: { path: string }) {
   const folder = dirnameOf(props.path);
   return (
     <>
-      {nameOf(props.path)} {folder ? <span className="text-muted">in {folder}</span> : null}
+      {basenameOf(props.path)} {folder ? <span className="text-muted">in {folder}</span> : null}
     </>
   );
 }

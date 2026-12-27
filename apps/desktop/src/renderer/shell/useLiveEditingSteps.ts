@@ -92,19 +92,20 @@ export function useLiveEditingSteps(input: {
     [refused],
   );
 
-  const retryLiveDeliveryRef = useRef<() => void>(() => undefined);
-  const retryLiveDelivery = useCallback(() => {
-    void bridge()
-      .retryOwnerLiveDelivery({ workspaceId })
-      .catch((error: unknown) => {
-        latest.current.reportError(
-          "dohc could not retry live editing for this workspace.",
-          error,
-          () => retryLiveDeliveryRef.current(),
-        );
-      });
-  }, [workspaceId]);
-  retryLiveDeliveryRef.current = retryLiveDelivery;
+  const retryLiveDelivery = useCallback(
+    function retry() {
+      void bridge()
+        .retryOwnerLiveDelivery({ workspaceId })
+        .catch((error: unknown) => {
+          latest.current.reportError(
+            "dohc could not retry live editing for this workspace.",
+            error,
+            retry,
+          );
+        });
+    },
+    [workspaceId],
+  );
   // The steps running, each with its workspace and the paths of its pages,
   // until the status read after it is answered.
   const [running, setRunning] = useState<

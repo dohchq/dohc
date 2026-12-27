@@ -36,13 +36,12 @@ export function useWorkLinkOpener(options: {
   const lookupQuery = useWorkspaceQuery(session, {
     key: `work-link:${workspaceId}`,
     manual: true,
-    load: async (signal) => {
+    load: async () => {
       const pending = pendingRef.current;
       if (!pending) return null;
       const place = await bridge()
         .resolveWorkLink({ workspaceId, url: pending.url })
         .catch(() => undefined);
-      if (signal.aborted) return null;
       return { id: pending.id, place };
     },
   });
