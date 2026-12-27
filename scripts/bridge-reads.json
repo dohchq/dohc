@@ -119,7 +119,6 @@
     "apps/desktop/src/renderer/useRelayShareLinkPane.tsx | pollRelayShareDiscussionActivity",
     "apps/desktop/src/renderer/workbench/ChatPosts.tsx | dataset:describe",
     "apps/desktop/src/renderer/workbench/EngineMomentDiffPage.tsx | readEngineMoment",
-    "apps/desktop/src/renderer/workbench/ProposalReviewDialog.tsx | readShareProposalFileContent",
     "apps/desktop/src/renderer/workbench/SharingView.tsx | getRelayReceivedShare",
     "apps/desktop/src/renderer/workbench/SharingView.tsx | getShareCopyDetails",
     "apps/desktop/src/renderer/workbench/SharingView.tsx | getShareCopyDetails #2",
