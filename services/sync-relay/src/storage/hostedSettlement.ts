@@ -1,3 +1,4 @@
+import { liveDocumentFrom } from "../liveDocumentKey.js";
 import { clientMomentAuthorsRefused, isOwnerLogOrigin } from "../relayLogInputs";
 import {
   parseHostControlIdentifier,
@@ -548,12 +549,7 @@ async function proveSettlementRecord(
   const normalized = await liveValidation
     .normalizeSettlement(
       {
-        document: {
-          workspaceId: binding.workspaceId,
-          mainVersionId: binding.mainVersionId,
-          objectId: binding.objectId,
-          lineageClaimId: binding.lineageClaimId,
-        },
+        document: liveDocumentFrom(binding),
         currentPath: binding.currentPath,
         checkpoint: bytes,
       },

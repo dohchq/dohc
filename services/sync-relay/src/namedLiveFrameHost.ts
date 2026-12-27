@@ -1,3 +1,4 @@
+import { liveDocumentFrom, liveDocumentId } from "./liveDocumentKey.js";
 import { LiveConnectionLimitError } from "@dohc/live-session-contract/live-connection";
 import type { StorageContext } from "./storage/context.js";
 import {
@@ -261,12 +262,7 @@ const checkQueues = new WeakMap<object, Map<string, Promise<void>>>();
 async function enterCheckQueue(storage: object, document: LiveDocumentKey, signal: AbortSignal) {
   let queues = checkQueues.get(storage);
   if (!queues) checkQueues.set(storage, (queues = new Map()));
-  const key = JSON.stringify([
-    document.workspaceId,
-    document.mainVersionId,
-    document.objectId,
-    document.lineageClaimId,
-  ]);
+  const key = liveDocumentId(document);
   const earlier = queues.get(key) ?? Promise.resolve();
   let leave!: () => void;
   const mine = new Promise<void>((resolve) => {
@@ -341,12 +337,7 @@ export function captureOwnerLiveFrameHost(
   },
 ): NamedFrameRoomHost {
   const binding = parseLiveObjectBinding(options.native.binding);
-  const document = {
-    workspaceId: binding.workspaceId,
-    mainVersionId: binding.mainVersionId,
-    objectId: binding.objectId,
-    lineageClaimId: binding.lineageClaimId,
-  };
+  const document = liveDocumentFrom(binding);
   const request = snapshotCurrentBindingRequest({
     document,
     actor: { kind: "owner", userId: options.authenticatedUserId },
@@ -418,12 +409,7 @@ function captureLiveFrameHost(
     if (native.binding[field] !== binding[field])
       throw new Error("Native registration binding changed.");
   }
-  const document: LiveDocumentKey = {
-    workspaceId: binding.workspaceId,
-    mainVersionId: binding.mainVersionId,
-    objectId: binding.objectId,
-    lineageClaimId: binding.lineageClaimId,
-  };
+  const document: LiveDocumentKey = liveDocumentFrom(binding);
   const actor = Object.freeze(
     snapshotCurrentBindingRequest({ document, actor: options.actor }).actor,
   );

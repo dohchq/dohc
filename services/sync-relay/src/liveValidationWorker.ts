@@ -1,3 +1,4 @@
+import { liveDocumentId } from "./liveDocumentKey.js";
 import { createLiveMarkdownRegistrationValidator } from "@dohc/ydoc-projection/live-journal-validation";
 import { NoteDoesNotFitError } from "@dohc/ydoc-projection";
 import { buildRichdocSeed } from "@dohc/workspace-engine-client";
@@ -19,14 +20,7 @@ let keptFor: string | undefined;
 process.on("message", (message) => {
   const work = message as LiveValidationWork;
   const document = work.kind === "journal" && !work.fresh ? work.input?.document : undefined;
-  const note = document
-    ? JSON.stringify([
-        document.workspaceId,
-        document.mainVersionId,
-        document.objectId,
-        document.lineageClaimId,
-      ])
-    : undefined;
+  const note = document ? liveDocumentId(document) : undefined;
   if (note === undefined || note !== keptFor) replays.clear();
   keptFor = note;
   if (work.kind === "seed") {

@@ -1,3 +1,4 @@
+import { liveDocumentId } from "./liveDocumentKey.js";
 import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
 
 /**
@@ -11,13 +12,6 @@ export type NamedFrameChangeScope =
 export interface NamedFrameChanges {
   subscribe(changed: () => void, scope: NamedFrameChangeScope): () => void;
 }
-const documentKey = (document: LiveDocumentKey) =>
-  JSON.stringify([
-    document.workspaceId,
-    document.mainVersionId,
-    document.objectId,
-    document.lineageClaimId,
-  ]);
 const objectKey = (workspaceId: string, objectId: string) =>
   JSON.stringify([workspaceId, objectId]);
 
@@ -88,7 +82,7 @@ export function createNamedFrameChanges(maxListeners: number) {
         : {
             changed,
             kind: scope.kind,
-            key: documentKey(scope.document),
+            key: liveDocumentId(scope.document),
             workspace: scope.document.workspaceId,
           };
       add(byKey, row.key, row);
@@ -110,14 +104,15 @@ export function createNamedFrameChanges(maxListeners: number) {
     },
     /** The native feed of `document` changed. */
     notify(document: LiveDocumentKey) {
-      mark(byKey.get(documentKey(document)));
+      mark(byKey.get(liveDocumentId(document)));
       mark(byKey.get(objectKey(document.workspaceId, document.objectId)));
       wake();
     },
     /** A relay write may have changed standing on `documents`, or on any document when it names none. */
     notifyWrite(documents?: readonly LiveDocumentKey[]) {
       if (!documents) mark(standing);
-      else for (const document of documents) mark(byKey.get(documentKey(document)), standingOnly);
+      else
+        for (const document of documents) mark(byKey.get(liveDocumentId(document)), standingOnly);
       wake();
     },
     notifyHost(workspaceIds: readonly string[]) {

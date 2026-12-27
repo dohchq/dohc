@@ -1,3 +1,4 @@
+import { liveDocumentId } from "./liveDocumentKey.js";
 import type { EngineClient } from "@dohc/workspace-engine-client/daemon";
 import {
   parseLiveDocumentKey,
@@ -80,12 +81,7 @@ export class LiveCommittedDelivery {
   }
   async drain(document: LiveDocumentKey, signal?: AbortSignal): Promise<CommittedDeliveryOutcome> {
     document = parseLiveDocumentKey(document);
-    const key = JSON.stringify([
-      document.workspaceId,
-      document.mainVersionId,
-      document.objectId,
-      document.lineageClaimId,
-    ]);
+    const key = liveDocumentId(document);
     if (this.#active.has(key))
       throw new Error("A committed delivery drain already owns this document.");
     this.#active.add(key);
@@ -174,12 +170,7 @@ export class LiveCommittedDelivery {
 
   async settle(document: LiveDocumentKey, signal?: AbortSignal): Promise<SettlementOutcome> {
     document = parseLiveDocumentKey(document);
-    const key = JSON.stringify([
-      document.workspaceId,
-      document.mainVersionId,
-      document.objectId,
-      document.lineageClaimId,
-    ]);
+    const key = liveDocumentId(document);
     if (this.#active.has(key))
       throw new Error("A committed delivery operation already owns this document.");
     this.#active.add(key);
