@@ -4465,13 +4465,6 @@ const activity = {
       workspaceActivity.workspaceRootPath(lease.state.activity),
     );
   },
-  registerExpectedEngineEvents: (
-    workspaceId: string,
-    events: Parameters<WorkspaceEngineCapture["registerExpectedEngineEvents"]>[0],
-  ) =>
-    withWorkspaceActivityState(workspaceId, (lease, workspace) =>
-      workspaceActivity.registerExpectedEngineEvents(workspace, lease.state.activity, events),
-    ),
 };
 // Local agent integration: owns the per-workspace active-run slot and
 // persists agent-run records. The run slot is wired into the watcher

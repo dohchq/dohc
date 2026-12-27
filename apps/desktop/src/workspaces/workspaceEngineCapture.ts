@@ -191,10 +191,6 @@ import {
   MAX_LARGE_CANVAS_FILE_BYTES,
   overHistoryLimitWords,
 } from "./workspaceEngineCaptureLimits";
-export {
-  MAX_ENGINE_CAPTURE_BINARY_BYTES,
-  MAX_ENGINE_CAPTURE_TEXT_BYTES,
-} from "./workspaceEngineCaptureLimits";
 import { createLiveDocumentHost, pathIsAtOrUnder, type Vacancy } from "./liveDocumentHost";
 
 function liveDocumentMutationRefusal(
@@ -336,7 +332,7 @@ const OUTSIDE_WRITE_RECORD_DEADLINE_MS = 10_000;
 // An engine-originated removal the chain is about to make on disk. The
 // detached-debt cleanup reads it to tell dohc's own removal from an external
 // delete; a failing-close session reads it to arm its removal suppression.
-export interface ExpectedEngineEvent {
+interface ExpectedEngineEvent {
   path: string;
 }
 
@@ -533,8 +529,8 @@ export interface WorkspaceEngineCapture {
   // Starts the daemon capture health poll on the capture chain.
   start(): void;
   noteWriteDeferred(path: string): void;
-  // Enqueues a settled watcher batch for engine capture. Synchronous and
-  // non-throwing: the watcher's record chain never waits on the engine.
+  // Record deletions immediately for close retries, then queue cleanup of
+  // pending writes. The daemon captures disk changes independently.
   observeFileEvents(events: readonly WatcherEvent[]): void;
   // Whether a delete or move dohc started holds this path.
   removalInProgress(path: string): boolean;
@@ -548,9 +544,6 @@ export interface WorkspaceEngineCapture {
   // is ordered before the caller launches agent work; clearing first flushes
   // the daemon so every write observed during the run retains its author.
   setActiveAgentRun(run: ActiveAgentRun | null): Promise<void>;
-  // Registers engine-originated disk writes the watcher is about to observe;
-  // matching observations skip engine re-capture. Returns a cancel function.
-  registerExpectedEngineEvents(events: readonly ExpectedEngineEvent[]): () => void;
   // Writes text or bytes with an explicit per-operation author. This never changes the
   // workspace's ambient agent slot. Returns the resolved path where the
   // write landed. With `typedNotReady`, it throws CaptureNotReadyError,
@@ -590,11 +583,7 @@ export interface WorkspaceEngineCapture {
   }>;
   // Opens a live engine Y.Doc session for one rich file. The session journals
   // editor edits as ydoc.update ops and, on each debounced settle, projects
-  // the Markdown in the daemon and writes the on-disk .md. While it is live
-  // its path is marked live-ydoc-driven, so the watcher's observation of the
-  // settle's own .md write is deferred. Re-captured as a moment.append, that
-  // write would double-replicate on a shared workspace and collide with the
-  // ydoc.update stream. The returned session's close() lifts the guard.
+  // the Markdown in the daemon and writes the on-disk .md.
   // Rejects (secret path, already-live) propagate to the caller, which uses
   // the plain editor. A path-not-in-version reject must surface as a refusal,
   // never as a writable fallback.
@@ -722,9 +711,6 @@ export interface WorkspaceEngineCapture {
     sourceVersionId: string,
     options?: { targetVersionId?: string; afterPath?: string },
   ): Promise<WorkspaceVersionComparePage>;
-  // How many files differ between a version and Main (text and protected),
-  // computed from the metadata listing without hydrating any text.
-  compareVersionsChangedCount(sourceVersionId: string): Promise<number>;
   // Merges a named version into Main through the engine merge API. When Main
   // is the active version, merged results are materialized to disk.
   mergeVersionIntoMain(sourceVersionId: string): Promise<WorkspaceVersionMergeResult>;
@@ -741,11 +727,6 @@ export interface WorkspaceEngineCapture {
   // Combines canvas layouts that two computers or people changed apart, and
   // answers how many. A widget both changed stays open for the person.
   combineCanvasLayouts(): Promise<number>;
-  // Open conflicts a merge left, per version they came from, read from at most
-  // `pageLimit` pages without any conflict's text. `more` says the list ran on.
-  countOpenMergeConflicts(
-    pageLimit: number,
-  ): Promise<{ versions: { versionId: string; count: number }[]; more: boolean }>;
   // Files dohc moved aside while saving because another program changed them
   // meanwhile. Each waits at a hidden name until saveKeptCopy moves it to a
   // visible copy beside its file.
@@ -808,10 +789,8 @@ export interface WorkspaceEngineCapture {
   listObjectMomentsAfter(objectId: string, momentId: string): Promise<string[]>;
   // Engine restore: returns the file to its state before the given
   // moment. Runs on the capture chain; records a forward "Restored <file>"
-  // moment (history is never rewritten) and materializes the result to disk
-  // with expected-event registration so the watcher's observation of our own
-  // write is not re-captured. Undo = call again with the returned
-  // restoredMomentId. History first saves the file's current disk state.
+  // moment and materializes the result to disk. To undo, call again with
+  // the returned restoredMomentId. History first saves the current disk state.
   // When dohc does not restore the file, this throws the refusal's error or
   // an Error with its words. `person` is who restores, as desktop main read
   // them when the request arrived; the restore moment names them. A
@@ -867,7 +846,6 @@ export interface WorkspaceEngineCapture {
   // leave out. They have one copy for every version, so a change to one
   // changes it in Main too. null on Main, which never lists the files.
   notVersioned(files: () => Promise<readonly string[]>): Promise<string[] | null>;
-  resolveFileForPath(path: string): Promise<{ objectId: string; path: string } | null>;
   // Reverse lookup for projections that must name a linked object's current
   // active-version path after renames.
   filePathForObjectId(objectId: string): Promise<string | null>;
@@ -959,9 +937,7 @@ export interface WorkspaceEngineCapture {
   ): Promise<Result>;
   // Apply runs on the same capture chain as local batch capture and version
   // operations. The task owns apply, materialization, and the cursor commit.
-  // Fetch and push run off the chain. Returned
-  // active-version paths are materialized with expected-event suppression so
-  // watcher observations of sync writes never become new local moments.
+  // Fetch and push run off the chain.
   // Data-safety contract: the task must give every pull page to the supplied
   // materializer before it commits that page's relay cursor. A failed page
   // remains available to the next pass instead of being skipped forever.
@@ -1121,15 +1097,15 @@ function isCaptureBusy(error: unknown): boolean {
   return isWorkspaceUpdatingRefusal(error) || error instanceof EngineCaptureNotSettledError;
 }
 
+function outsideChangesOf(status: WatcherStatusResult): OutsideChange[] {
+  return status.outsideChanges.map(({ path, firstObservedAtMs }) => ({ path, firstObservedAtMs }));
+}
+
 // Capture works unless it stopped. A deliberate rescan, such as a due
 // refresh, `capture.reconcile` or a tracking-rule edit, replaces the watching
 // layer: for a moment it reads not running while ready and neither degraded
 // nor terminal (capture_driver.rs `PolicyChanged`). A failure reads degraded,
 // and a stopped task degraded and terminal.
-function outsideChangesOf(status: WatcherStatusResult): OutsideChange[] {
-  return status.outsideChanges.map(({ path, firstObservedAtMs }) => ({ path, firstObservedAtMs }));
-}
-
 function captureWorks(status: WatcherStatusResult | undefined): boolean {
   return (
     status === undefined ||
@@ -2392,13 +2368,6 @@ export function createWorkspaceEngineCapture(
   // through this registry — flushing + releasing the session first — so a later
   // settle can never write a stale projection into a new version, resurrect a
   // moved/deleted path, or orphan the object.
-  //
-  // Capture coexistence is sha-precise, not a blanket skip: a healthy live
-  // session's own settle .md self-write is suppressed by its expected-event sha
-  // (registered in onSettled before the disk write), so a genuine external edit
-  // to a live path is captured normally instead of silently dropped. Only a
-  // session whose teardown is failing is blanket-deferred (its reservation may
-  // still be held and the on-disk state is indeterminate).
   interface LiveYDocSession {
     path: string;
     // The version active when the session opened. A version op invalidates it,
@@ -2408,7 +2377,6 @@ export function createWorkspaceEngineCapture(
     publicSession: WorkspaceEngineYDocProviderSession | null;
     recordWriters: Set<Promise<void>>;
     closing: boolean;
-    // "live": healthy; sha-precise suppression, external edits captured.
     // "dead-generation": the daemon generation died; the canonical doc still
     // holds the user's text and a later op can rebuild a generation around it.
     // "failing-close": close/settle threw during teardown; the reservation may
@@ -3069,37 +3037,19 @@ export function createWorkspaceEngineCapture(
     return true;
   }
 
-  // A detached-debt marker's cleanup on removal must not depend on whether
-  // policy tracks the path, or on any other capture-side gate: a debt can
-  // exist for a path policy later excludes, and an external delete of an
-  // excluded path must still clear the marker it left behind. Cleanup runs
-  // whether the delete is external or expected: an engine-materialized
-  // removal (a version switch whose target omits the file, a relay
-  // fast-forward delete) is registered as an expected event so it never
-  // re-journals as a new moment, but it is exactly as terminal for an
-  // abandoned write as an external delete. Only the trace needs to say
-  // which.
-  //
-  // Only a path with a registered debt is touched: every other path,
-  // secrets included, keeps its own verdict. Peek decides the trace and
-  // whether to cancel, so the expected-event token is never spent here.
+  // A delete must clear a pending write even if policy now excludes the
+  // path. Only touch paths with a debt. The synchronous watcher pass has
+  // already recorded deletions for paths without one.
+  // Both external deletes and dohc's own removals cancel the write.
+  // Here the expected event only tells the trace which happened.
   async function cleanupDetachedDebtForEvent(event: WatcherEvent): Promise<void> {
-    if (!detachedLockedDebts.has(event.path)) {
-      // `observeFileEvents`'s own synchronous pass, at watcher-delivery time,
-      // already recorded a delete's no-debt tombstone. Nothing is left to do
-      // for a path with no debt by the time this enqueued task runs.
-      return;
-    }
-    if (event.operation === "delete") {
-      const isExternalDelete = !peekExpectedEvent(event.path);
-      liveDocuments.forget(
-        event.path,
-        isExternalDelete
-          ? `an external delete of ${event.path}`
-          : `dohc's own removal of ${event.path}`,
-      );
-      return;
-    }
+    if (event.operation !== "delete" || !detachedLockedDebts.has(event.path)) return;
+    liveDocuments.forget(
+      event.path,
+      peekExpectedEvent(event.path)
+        ? `dohc's own removal of ${event.path}`
+        : `an external delete of ${event.path}`,
+    );
   }
 
   // A later write in the same batch can take a kept name, even through
@@ -3341,12 +3291,6 @@ export function createWorkspaceEngineCapture(
     }
   }
 
-  // The secret half of a version switch: protected files follow the
-  // version. Plaintext is produced here through the store's single authorized
-  // materialization accessor, held only in the in-memory operation list on
-  // its way to the workspace folder, and every write/delete registers an
-  // expected engine event. A pre-existing non-text/unreadable file at a
-  // secret path is never clobbered (same never-clobber rule as text).
   async function presentOnDisk(path: string): Promise<boolean> {
     try {
       await lstat(join(rootPath, path));
@@ -3358,6 +3302,9 @@ export function createWorkspaceEngineCapture(
   }
   const secretKeyFileExists = () => presentOnDisk(SECRET_KEY_RELATIVE_PATH);
 
+  // Protected files follow the target version. Keep plaintext from the
+  // store's materialization accessor in the in-memory plan and leave
+  // unreadable or non-text files on disk untouched.
   async function planSecretMaterialization(
     targetVersionId: string,
     previousVersionId: string,
@@ -4182,8 +4129,8 @@ export function createWorkspaceEngineCapture(
       //
       // The discharge must not settle. Content existing in the doc does not
       // mean the disk is captured: this doc was seeded from neither a head
-      // nor a snapshot (rule 1 above), so settling it writes whatever
-      // replication delivered over bytes the watcher has not ingested yet.
+      // nor a snapshot. Settling it could overwrite uncaptured bytes with
+      // replicated content. See the three rules for an absent head below.
       // Without the flag the provider escalates a repeated UnsettledClose to
       // a settling close (ydocProviderSession), and a quick retry on a dirty
       // orphan materializes the Y.Doc over the user's uncaptured file.
@@ -4823,10 +4770,7 @@ export function createWorkspaceEngineCapture(
           // or moved away, which is the recreation every fence above exists
           // to prevent. `suppressSettleForRemoval` covers the same window
           // for a delete that landed after registration passed with no
-          // tombstone yet on record. `suppressSettleForRemoval`
-          // already opens with `if (writeCancelled) return true;`, side-
-          // effect-free, so a separate `writeCancelled ||` guard here
-          // would only duplicate that check.
+          // tombstone yet on record.
           if (
             detachedLockedDebts.get(input.path)?.pay !== payDetachedLockedDebt ||
             suppressSettleForRemoval()
@@ -4863,14 +4807,10 @@ export function createWorkspaceEngineCapture(
           }
           const live = liveYDocSessions.get(input.path);
           if (live) {
-            // A HANDOFF, not a hand-wave. Firing this
-            // settle and dropping the debt took "a live session exists"
-            // as proof the write would land: that settle can exhaust its
-            // own reconnect retry, and the receiving generation never saw
-            // the original lock refusal, so nothing there re-arms. Await
-            // it — success IS this write landing, and a failure keeps the
-            // debt (a still-held lock re-arms; anything else reports and
-            // re-arms like every other unproven attempt).
+            // A live session can exhaust its reconnect retries. It never saw
+            // the original lock refusal, so it cannot re-arm this retry.
+            // Wait for proof that its settle wrote the pending changes
+            // before clearing the debt.
             const materialized = await settleForProof(live.session);
             // Asked before the proof: a blocked target is a definite answer
             // about this write, and `settleCovers` can still hold an earlier
@@ -5274,18 +5214,10 @@ export function createWorkspaceEngineCapture(
         // An admitted record write owns no daemon lease. Keep the real
         // owner alive until its writes and settlement finish.
         await Promise.all(liveEntry.recordWriters);
-        // THE ORPHAN'S POLICY, and it belongs to the ORPHAN rather than to
-        // each caller. An orphan is a session no caller ever received: its
-        // doc was seeded from neither a head nor a snapshot, so it holds
-        // nothing of the user's, and settling it writes what replication
-        // delivered over disk bytes the watcher has not captured yet.
-        //
-        // Two rounds fixed that at two call sites — the first release, then
-        // the discharge — and a third was still escalating: the lifecycle
-        // sweep a version switch, merge, rename or delete reaches. Three
-        // sites is a class, so the rule moved here. Every present and
-        // future caller inherits it, and a caller asking to settle an
-        // orphan is asking for the one write that is never correct.
+        // No caller received an orphaned session. Its document was seeded
+        // from neither a head nor a snapshot, so settling it could overwrite
+        // uncaptured disk edits with replicated content. Disable settlement
+        // here for every caller, including the lifecycle sweep.
         const effective: WorkspaceEngineYDocCloseOptions | undefined =
           liveEntry.orphaned || (liveEntry.status === "failing-close" && suppressSettleForRemoval())
             ? { ...opts, settle: false, settleOnRefusal: false }
@@ -5654,8 +5586,7 @@ export function createWorkspaceEngineCapture(
           // This narrows, it does not close: a writer can always land one
           // tick after any recheck. It is here because this is the one
           // terminal decision that makes a user-facing statement, and a
-          // false one is worth a second syscall. The admit paths take no
-          // recheck deliberately — see the note below.
+          // false one is worth a second syscall.
           if ((await absentHeadDiskState(rootPath, input.path)) === "missing") {
             throw new YDocPathNotInVersionError(input.path, versionId);
           }
@@ -5879,15 +5810,6 @@ export function createWorkspaceEngineCapture(
       return (await read(input.toPath))?.objectId === input.expectedObjectId;
     const [source, destination] = await Promise.all([read(input.fromPath), read(input.toPath)]);
     return !source && !!destination;
-  }
-
-  async function resolveFileForPath(path: string) {
-    // Drain capture work before resolving a newly saved file.
-    await chain;
-    const engine = await engineStore();
-    await engine.flushCapture?.();
-    const [file] = (await engine.resolveFiles({ workspaceId, targets: [{ path }] })).results;
-    return file?.status === "found" ? file : null;
   }
 
   async function* objectMoments(engine: VersionedTextStore, versionId: string, objectId: string) {
@@ -7409,8 +7331,6 @@ export function createWorkspaceEngineCapture(
       });
     },
 
-    registerExpectedEngineEvents,
-
     writeAuthoredFile(absolutePath, content, submittedAuthor, writeOptions = {}) {
       // The author as submitted, before the write waits for its turn.
       const author = structuredClone(submittedAuthor);
@@ -8182,37 +8102,6 @@ export function createWorkspaceEngineCapture(
       });
     },
 
-    compareVersionsChangedCount(sourceVersionId) {
-      return enqueueResult("count changed files", async () => {
-        const engine = await engineStore();
-        await engine.flushCapture?.();
-        let count = 0;
-        let afterPath: string | undefined;
-        do {
-          const page = await engine.compareVersionFilesPage({
-            workspaceId,
-            sourceVersionId,
-            targetVersionId: ENGINE_MAIN_VERSION_ID,
-            ...(afterPath !== undefined ? { afterPath } : {}),
-          });
-          count += page.entries.length;
-          afterPath = page.nextAfterPath ?? undefined;
-        } while (afterPath !== undefined);
-        let secretAfterPath: string | undefined;
-        do {
-          const page = await secretStoreFor().compareSecretFileVersions({
-            workspaceId,
-            targetVersionId: ENGINE_MAIN_VERSION_ID,
-            sourceVersionId,
-            ...(secretAfterPath !== undefined ? { afterPath: secretAfterPath } : {}),
-          });
-          count += page.entries.length;
-          secretAfterPath = page.nextAfterPath ?? undefined;
-        } while (secretAfterPath !== undefined);
-        return count;
-      });
-    },
-
     mergeVersionIntoMain(sourceVersionId) {
       return mergeVersionPair(sourceVersionId, true);
     },
@@ -8277,34 +8166,6 @@ export function createWorkspaceEngineCapture(
         afterConflictId = page.nextAfterConflictId ?? undefined;
       } while (afterConflictId !== undefined);
       return count;
-    },
-
-    async countOpenMergeConflicts(pageLimit) {
-      const engine = await engineStore();
-      const counts = new Map<string, number>();
-      let afterConflictId: string | undefined;
-      for (let page = 0; page < pageLimit; page += 1) {
-        const result = await engine.listTextConflicts({
-          workspaceId,
-          status: "open",
-          bodies: "withheld",
-          ...(afterConflictId !== undefined ? { afterConflictId } : {}),
-        });
-        for (const conflict of result.conflicts) {
-          if (conflict.metadata.origin === "sync") continue;
-          const versionId =
-            conflict.sourceVersionId === ENGINE_MAIN_VERSION_ID
-              ? conflict.targetVersionId
-              : conflict.sourceVersionId;
-          counts.set(versionId, (counts.get(versionId) ?? 0) + 1);
-        }
-        afterConflictId = result.nextAfterConflictId ?? undefined;
-        if (afterConflictId === undefined) break;
-      }
-      return {
-        versions: [...counts].map(([versionId, count]) => ({ versionId, count })),
-        more: afterConflictId !== undefined,
-      };
     },
 
     async listKeptCopies() {
@@ -9043,8 +8904,6 @@ export function createWorkspaceEngineCapture(
       });
     },
 
-    resolveFileForPath,
-
     async notVersioned(listFiles) {
       // A version switch queued ahead decides where the change lands. The
       // change itself queues behind it, so the wait costs nothing on Main.
@@ -9089,7 +8948,12 @@ export function createWorkspaceEngineCapture(
     },
 
     async fileObjectIdForPath(path) {
-      return (await resolveFileForPath(path))?.objectId ?? null;
+      // Drain capture work before resolving a newly saved file.
+      await chain;
+      const engine = await engineStore();
+      await engine.flushCapture?.();
+      const [file] = (await engine.resolveFiles({ workspaceId, targets: [{ path }] })).results;
+      return file?.status === "found" ? file.objectId : null;
     },
 
     async captureUnreported() {
