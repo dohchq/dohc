@@ -2,24 +2,15 @@
 import { createRef } from "react";
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ResizeObserverStub, stubEditorFrames } from "../layout.testSupport";
 import type { Editor } from "@tiptap/core";
 import { serializeRichdocBody, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { openLiveNote } from "./liveNote.testSupport";
 import type { MarkdownEditorHandle } from "./MarkdownEditor";
 
 beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
-    Number(setTimeout(() => callback(performance.now()), 0)),
-  );
-  vi.stubGlobal("cancelAnimationFrame", (handle: number) => clearTimeout(handle));
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  stubEditorFrames(0);
 });
 
 afterEach(() => {

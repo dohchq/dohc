@@ -3,36 +3,8 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { stubEditorLayout } from "./editor/editorLayout.testSupport";
 import { SourceCodeEditor } from "./SourceCodeEditor";
-
-function stubCodeMirrorLayout() {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Range.prototype, "getClientRects", {
-    configurable: true,
-    value: () => [],
-  });
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value: () => ({
-      bottom: 0,
-      height: 0,
-      left: 0,
-      right: 0,
-      top: 0,
-      width: 0,
-      x: 0,
-      y: 0,
-      toJSON: () => {},
-    }),
-  });
-}
 
 function EchoHarness(props: { externalValue: string; onChange?: (value: string) => void }) {
   const [value, setValue] = useState(props.externalValue);
@@ -60,9 +32,7 @@ function EchoHarness(props: { externalValue: string; onChange?: (value: string) 
 }
 
 describe("SourceCodeEditor value synchronization", () => {
-  beforeEach(() => {
-    stubCodeMirrorLayout();
-  });
+  beforeEach(stubEditorLayout);
 
   afterEach(() => {
     cleanup();

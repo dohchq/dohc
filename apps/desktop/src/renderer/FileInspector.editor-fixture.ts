@@ -1,6 +1,8 @@
 import { EditorView } from "@codemirror/view";
 import { act, screen, waitFor } from "@testing-library/react";
 import { expect, vi } from "vitest";
+import { stubEditorFrames } from "./layout.testSupport";
+import { stubEditorLayout } from "./editor/editorLayout.testSupport";
 import userEvent from "@testing-library/user-event";
 import { AUTOSAVE_DEBOUNCE_MS } from "./useAutosavedTextDraft";
 
@@ -89,36 +91,8 @@ export function useAutoAdvancingFakeTimers(): void {
 // The DOM/layout stubs Tiptap + CodeMirror need under jsdom — shared by every
 // describe that renders an editor surface.
 export function stubEditorGlobals() {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Range.prototype, "getClientRects", {
-    configurable: true,
-    value: () => [],
-  });
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value: () => ({
-      bottom: 0,
-      height: 0,
-      left: 0,
-      right: 0,
-      top: 0,
-      width: 0,
-      x: 0,
-      y: 0,
-      toJSON: () => {},
-    }),
-  });
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
-    Number(setTimeout(() => callback(performance.now()), 16)),
-  );
-  vi.stubGlobal("cancelAnimationFrame", (handle: number) => clearTimeout(handle));
+  stubEditorLayout();
+  stubEditorFrames(16);
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
     configurable: true,
     value: vi.fn(),

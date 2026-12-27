@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ResizeObserverStub } from "./layout.testSupport";
 import type * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { saveProblem } from "@dohc/workspace-contracts/save-state";
@@ -107,14 +108,7 @@ describe("FileInspector page notices", () => {
   beforeEach(() => {
     retryKeys.length = 0;
     engine.boundRetryKey = 0;
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
     vi.stubGlobal("dohcDesktop", makeBridge());
   });
 

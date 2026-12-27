@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { stubRangeRects } from "./editorLayout.testSupport";
 import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { Markdown } from "@tiptap/markdown";
@@ -48,24 +49,7 @@ function makeEditor(markdown: string): Editor {
 beforeEach(() => {
   // Unhandled arrows fall through to gapcursor, whose vertical-motion probe
   // needs client rects jsdom does not implement.
-  Object.defineProperty(Range.prototype, "getClientRects", {
-    configurable: true,
-    value: () => [],
-  });
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value: () => ({
-      bottom: 0,
-      height: 0,
-      left: 0,
-      right: 0,
-      top: 0,
-      width: 0,
-      x: 0,
-      y: 0,
-      toJSON: () => {},
-    }),
-  });
+  stubRangeRects();
 });
 
 afterEach(() => {

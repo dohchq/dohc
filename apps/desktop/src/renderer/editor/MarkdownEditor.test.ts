@@ -3,40 +3,14 @@ import { createElement, createRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { stubEditorFrames } from "../layout.testSupport";
+import { stubEditorLayout } from "./editorLayout.testSupport";
 import { liveNote } from "./liveNote.testSupport";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
 
 beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Range.prototype, "getClientRects", {
-    configurable: true,
-    value: () => [],
-  });
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value: () => ({
-      bottom: 0,
-      height: 0,
-      left: 0,
-      right: 0,
-      top: 0,
-      width: 0,
-      x: 0,
-      y: 0,
-      toJSON: () => {},
-    }),
-  });
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
-    Number(setTimeout(() => callback(performance.now()), 16)),
-  );
-  vi.stubGlobal("cancelAnimationFrame", (handle: number) => clearTimeout(handle));
+  stubEditorLayout();
+  stubEditorFrames(16);
 });
 
 afterEach(() => {
