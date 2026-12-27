@@ -283,7 +283,7 @@ async function relay() {
       sessions,
       launchable: true,
       nowMs: () => now,
-      served: (auth, id, reviewing) => datasetHost.servedPublication(auth, id, reviewing),
+      served: (auth, id) => datasetHost.servedPublication(auth, id, false),
     }),
     publicationId,
     collectionApp,

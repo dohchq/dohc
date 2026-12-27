@@ -125,11 +125,7 @@ export function retainedOwnerRollbackCandidates(
     .map((row) => String(row.publication_id));
 }
 
-function approvedOwnerAppPredecessors(
-  storage: SyncRelayStorage,
-  input: PhoneAppTarget,
-  includeReplaced: boolean,
-): string[] {
+function approvedOwnerAppPredecessors(storage: SyncRelayStorage, input: PhoneAppTarget): string[] {
   return db(storage)
     .prepare(`SELECT p.publication_id FROM sync_relay_app_publications next
       JOIN sync_relay_app_publications p USING (workspace_id, owner_user_id, app_root, audience)
@@ -138,8 +134,8 @@ function approvedOwnerAppPredecessors(
       WHERE next.publication_id=? AND next.workspace_id=? AND next.owner_user_id=? AND next.audience='owner'
       AND next.active=1 AND next.owner_state='current' AND p.active=1
       AND (p.owner_state='current' AND (p.created_at_ms,p.rowid)<(next.created_at_ms,next.rowid)
-        OR ? AND p.owner_state='replaced')`)
-    .all(input.publicationId, input.workspaceId, input.userId, includeReplaced ? 1 : 0)
+        OR p.owner_state='replaced')`)
+    .all(input.publicationId, input.workspaceId, input.userId)
     .map((row) => String(row.publication_id));
 }
 
@@ -176,7 +172,7 @@ export function approvePhoneApp(
     return { approval: current, launchHashes: [] };
   const launchHashes = current ? deletePhoneAppLaunches(storage, input) : [];
   if (current) deletePhoneAppApproval(storage, input);
-  for (const publicationId of approvedOwnerAppPredecessors(storage, input, true)) {
+  for (const publicationId of approvedOwnerAppPredecessors(storage, input)) {
     const previous = { ...input, publicationId };
     launchHashes.push(...deletePhoneAppLaunches(storage, previous));
     deletePhoneAppApproval(storage, previous);
@@ -193,6 +189,7 @@ function finishApproval(
   storage: SyncRelayStorage,
   input: PhoneAppTarget & { authorityRevision: number; newApprovalId: string; nowMs: number },
   launchHashes: string[],
+  timestamp: "replace" | "preserve" = "replace",
 ) {
   db(storage)
     .prepare(`INSERT INTO ${PHONE_APP_APPROVALS} VALUES (?, ?, ?, ?, ?, ?)`)
@@ -204,9 +201,10 @@ function finishApproval(
       input.authorityRevision,
       input.nowMs,
     );
+  const approvedAt = timestamp === "preserve" ? "COALESCE(last_approved_at_ms, ?)" : "?";
   db(storage)
     .prepare(
-      "UPDATE sync_relay_app_publications SET last_approved_at_ms=? WHERE publication_id=? AND audience='owner'",
+      `UPDATE sync_relay_app_publications SET last_approved_at_ms=${approvedAt} WHERE publication_id=? AND audience='owner'`,
     )
     .run(input.nowMs, input.publicationId);
   return {
@@ -240,29 +238,7 @@ export function ensurePhoneAppApproval(
       return { approval: current, launchHashes: [] };
     const launchHashes = current ? deletePhoneAppLaunches(storage, input) : [];
     if (current) deletePhoneAppApproval(storage, input);
-    db(storage)
-      .prepare(`INSERT INTO ${PHONE_APP_APPROVALS} VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(
-        input.newApprovalId,
-        input.userId,
-        input.workspaceId,
-        input.publicationId,
-        input.authorityRevision,
-        input.nowMs,
-      );
-    db(storage)
-      .prepare(
-        "UPDATE sync_relay_app_publications SET last_approved_at_ms=COALESCE(last_approved_at_ms, ?) WHERE publication_id=? AND audience='owner'",
-      )
-      .run(input.nowMs, input.publicationId);
-    return {
-      approval: {
-        approvalId: input.newApprovalId,
-        authorityRevision: input.authorityRevision,
-        approvedAtMs: input.nowMs,
-      },
-      launchHashes,
-    };
+    return finishApproval(storage, input, launchHashes, "preserve");
   });
 }
 
