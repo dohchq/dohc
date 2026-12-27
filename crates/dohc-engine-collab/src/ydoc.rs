@@ -800,23 +800,13 @@ impl Ydoc {
         Some((sequence, containers))
     }
 
-    /// Validate an update without mutating any doc: decode the whole v1 update.
-    /// A truncated/malformed update fails here (yrs decodes the full update
-    /// before applying — constraint 5), so the durable layer can refuse to
-    /// journal bytes that would fail an apply.
+    /// Decode the whole v1 update without modifying a document. This lets
+    /// the durable layer reject malformed bytes before journaling them.
     ///
-    /// Pre-validates the raw wire bytes first via
-    /// [`crate::replay_parity::prevalidate_update_bytes`], before the real
-    /// `Update::decode_v1` below: yrs 0.27.3's `decode_v1` can HARD-ABORT the
-    /// whole process on adversarial bytes (uncatchable UB —
-    /// `std::panic::catch_unwind` cannot intercept it; see
-    /// `replay_parity::safe_read_string`'s doc comment for the root cause).
-    /// This method, [`Ydoc::apply`] below, and [`merge_updates`] are the
-    /// crate's `Update::decode_v1` call sites, and each pre-validates first, so
-    /// guarding here — not merely at the durable layer's `validate_update_bytes`
-    /// choke point — is what makes every caller of the raw primitive (durable,
-    /// replication, tests, and any future caller) intrinsically safe, not just
-    /// the ones that remember to pre-validate first.
+    /// Like [`Ydoc::apply`] and [`merge_updates`], this checks the bytes with
+    /// `prevalidate_update_bytes` before calling yrs. Keep that check here
+    /// for direct callers too. Malformed input can abort the process during
+    /// decoding, beyond the reach of `catch_unwind`.
     pub fn validate_update(bytes: &[u8]) -> Result<(), CollabError> {
         crate::replay_parity::prevalidate_update_bytes(bytes)?;
         Update::decode_v1(bytes).map_err(|e| CollabError::MalformedUpdate {
@@ -829,9 +819,8 @@ impl Ydoc {
     /// truncated update is rejected on decode with the doc state-unchanged, and
     /// no bytes that fail here are ever journaled by the caller.
     ///
-    /// Pre-validates the raw wire bytes first — see [`Ydoc::validate_update`]'s
-    /// doc comment for why this (not just the durable layer) is the abort-safe
-    /// choke point.
+    /// See [`Ydoc::validate_update`] for why both methods check the bytes
+    /// before decoding.
     pub fn apply(&self, bytes: &[u8]) -> Result<(), CollabError> {
         crate::replay_parity::prevalidate_update_bytes(bytes)?;
         let update = Update::decode_v1(bytes).map_err(|e| CollabError::MalformedUpdate {

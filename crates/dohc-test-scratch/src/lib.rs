@@ -16,11 +16,6 @@ const SCRATCH_PARENT: &str = "dohc-test-scratch";
 /// The parent on macOS and Linux is `dohc-scratch-<uid>` in the shared `/tmp`.
 /// The short name leaves room within the 104-byte macOS socket path limit.
 const USER_SCRATCH_PREFIX: &str = "dohc-scratch-";
-/// Hex digits of the nonce in a scratch directory's name. `create_dir` refuses
-/// a name that exists, so the nonce only makes a retry rare: two live
-/// directories with the same sequence share a nonce once in 65,536 tries, and
-/// each of the 16 attempts takes a new sequence and nonce.
-const SCRATCH_NONCE_HEX: usize = 4;
 /// The nonce every run root's name ends in: `{:016x}` here, and
 /// `randomBytes(8).toString("hex")` in the JS twin and in the Rust gate that
 /// hands a root down (`tools/rust-engine-program/run-rust-checks.mjs`).
@@ -72,8 +67,10 @@ impl ScratchDir {
         let name = safe_component(name, "scratch");
         for _ in 0..16 {
             let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let nonce = RandomState::new().build_hasher().finish();
-            let path = run_root.join(scratch_dir_name(&name, sequence, nonce));
+            // Four hex digits keep socket paths short. A collision on the same
+            // sequence costs a retry because create_dir refuses existing names.
+            let nonce = RandomState::new().build_hasher().finish() as u16;
+            let path = run_root.join(format!("{name}-{sequence}-{nonce:04x}"));
             let created = {
                 let _root = RUN_ROOT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
                 fs::create_dir_all(&run_root)?;
@@ -138,15 +135,6 @@ impl Drop for ScratchDir {
             let _ = fs::remove_dir(root);
         }
     }
-}
-
-/// The name of a scratch directory inside its run root.
-fn scratch_dir_name(name: &str, sequence: u64, nonce: u64) -> String {
-    let nonce = nonce & ((1 << (4 * SCRATCH_NONCE_HEX)) - 1);
-    format!(
-        "{name}-{sequence}-{nonce:0width$x}",
-        width = SCRATCH_NONCE_HEX
-    )
 }
 
 /// The path with every link resolved. macOS temp directories are links into
@@ -218,7 +206,7 @@ fn derive_private_parent() -> io::Result<PathBuf> {
         std::env::temp_dir()
     };
     let uid = current_uid(&base)?;
-    let parent = base.join(user_scratch_parent_name(uid));
+    let parent = base.join(format!("{USER_SCRATCH_PREFIX}{uid}"));
     match fs::DirBuilder::new().mode(0o700).create(&parent) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -228,11 +216,6 @@ fn derive_private_parent() -> io::Result<PathBuf> {
         Some(problem) => Err(io::Error::new(io::ErrorKind::PermissionDenied, problem)),
         None => Ok(parent),
     }
-}
-
-#[cfg(unix)]
-fn user_scratch_parent_name(uid: u32) -> String {
-    format!("{USER_SCRATCH_PREFIX}{uid}")
 }
 
 /// This process's user id, read from a directory it creates. The workspace
