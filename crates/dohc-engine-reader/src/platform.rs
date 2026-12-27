@@ -142,8 +142,8 @@ mod os {
         reaped: bool,
     }
     pub type Pipes = (Process, ChildStdout, ChildStdin, ChildStderr);
-    #[cfg(target_os = "linux")]
-    fn descriptor_fallback(limit: i32) -> io::Result<()> {
+    fn mark_close_on_exec(limit: i32) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
         if limit > 65_536 {
             return Err(io::Error::from_raw_os_error(libc::ENOTSUP));
         }
@@ -222,20 +222,7 @@ mod os {
                         return Ok(());
                     }
                 }
-                #[cfg(target_os = "linux")]
-                return descriptor_fallback(limit);
-                #[cfg(target_os = "macos")]
-                {
-                    for fd in 3..limit {
-                        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == -1 {
-                            let error = io::Error::last_os_error();
-                            if error.raw_os_error() != Some(libc::EBADF) {
-                                return Err(error);
-                            }
-                        }
-                    }
-                    Ok(())
-                }
+                mark_close_on_exec(limit)
             });
         }
         let mut child = command.spawn()?;
@@ -553,14 +540,6 @@ mod os {
 }
 #[cfg(test)]
 pub(super) use os::exit_code;
-#[cfg(all(test, unix))]
-pub(super) fn leave_test_group() {
-    // SAFETY: The helper joins its parent's group in the same session before its receipt.
-    assert_eq!(
-        unsafe { libc::setpgid(0, libc::getpgid(libc::getppid())) },
-        0
-    );
-}
 pub(super) use os::{Process, spawn};
 
 #[cfg(test)]

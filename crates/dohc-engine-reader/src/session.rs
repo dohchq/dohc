@@ -26,16 +26,14 @@ struct Reply {
 }
 pub(super) struct Session<R, W> {
     pipe: Pipe<R, W>,
-    manifest: Value,
+    checker_identity: String,
     id: u64,
 }
 impl<R: Read, W: Write> Session<R, W> {
     pub fn prepare(&mut self, request: &PreparationRequest) -> Result {
-        let PreparationRequest::Witness(request) = request else {
-            let PreparationRequest::Projection(request) = request else {
-                unreachable!()
-            };
-            return self.execute(request);
+        let request = match request {
+            PreparationRequest::Projection(request) => return self.execute(request),
+            PreparationRequest::Witness(request) => request,
         };
         self.id += 1;
         self.pipe
@@ -64,20 +62,18 @@ impl<R: Read, W: Write> Session<R, W> {
         Ok(Outcome::WitnessChecked {
             source_sha256: reply.source_sha256,
             projection_sha256: reply.projection_sha256,
-            checker_identity: crate::wire::sha(
-                &serde_json::to_vec(&self.manifest).map_err(|_| Failure::Unavailable)?,
-            ),
+            checker_identity: self.checker_identity.clone(),
             keeps_meaning: reply.keeps_meaning,
         })
     }
-    pub fn new(reader: R, writer: W, manifest: Value) -> Self {
+    pub fn new(reader: R, writer: W, checker_identity: String) -> Self {
         Self {
             pipe: Pipe::new(reader, writer),
-            manifest,
+            checker_identity,
             id: 1,
         }
     }
-    pub fn hello(&mut self) -> std::result::Result<(), Failure> {
+    pub fn hello(&mut self, mut manifest: Value) -> std::result::Result<(), Failure> {
         self.pipe.control(&json!({"id": 1, "method": "hello"}))?;
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -90,16 +86,16 @@ impl<R: Read, W: Write> Session<R, W> {
         }
         let h: Hello =
             serde_json::from_value(self.pipe.json()?).map_err(|_| Failure::Unavailable)?;
-        let mut runtime = self.manifest["runtime"].clone();
-        runtime
-            .as_object_mut()
+        manifest
+            .get_mut("runtime")
+            .and_then(Value::as_object_mut)
             .ok_or(Failure::Unavailable)?
             .remove("sha256");
         if h.id != 1
             || h.kind != "hello"
             || h.protocol_version != 1
             || h.schema_version != 1
-            || h.runtime != runtime
+            || h.runtime != manifest["runtime"]
         {
             return Err(Failure::Unavailable);
         }

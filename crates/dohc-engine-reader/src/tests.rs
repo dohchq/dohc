@@ -102,6 +102,8 @@ fn markdown_witness_pipe_checks_identities_and_carries_no_checkpoint() {
         ("witness-source-mismatch", None),
     ] {
         let (_directory, config) = fixture(mode);
+        let manifest: Value = serde_json::from_slice(&fs::read(&config.manifest).unwrap()).unwrap();
+        let expected_identity = wire::sha(&serde_json::to_vec(&manifest).unwrap());
         let mut reader = Reader::new(Some(config));
         let request = CheckMarkdownWitness {
             source: b"source only".to_vec(),
@@ -119,6 +121,7 @@ fn markdown_witness_pipe_checks_identities_and_carries_no_checkpoint() {
                 } => {
                     assert_eq!(source_sha256, request.source_sha256);
                     assert_eq!(projection_sha256, request.projection_sha256);
+                    assert_eq!(checker_identity, expected_identity);
                     assert_eq!(Some(checker_identity), reader.checker_identity());
                     assert_eq!(keeps_meaning, expected);
                 }
@@ -346,7 +349,7 @@ fn invalid_configuration_or_identity_is_unavailable() {
     }
 }
 #[test]
-fn crashes_and_restarts() {
+fn crashes_and_restarts_with_the_fixed_launch_contract() {
     let (_dir, c) = fixture("ok");
     let mut reader = Reader::new(Some(c));
     // One fault from each part of a reply: the process, its frame, and its fields.
@@ -361,13 +364,6 @@ fn crashes_and_restarts() {
         run(reader.request(request("stderr"))),
         Ok(Outcome::Constructed { .. })
     ));
-    finish(&mut reader);
-}
-#[test]
-fn child_receives_only_the_fixed_launch_contract() {
-    let (_dir, c) = fixture("ok");
-    let mut reader = Reader::new(Some(c));
-    assert!(run(reader.request(request("ok"))).is_ok());
     let cwd = reader
         .shared
         .state
