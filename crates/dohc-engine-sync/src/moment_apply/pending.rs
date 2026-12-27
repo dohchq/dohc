@@ -35,38 +35,20 @@ pub(super) fn enqueue(
         ],
     )
     .map_err(SyncError::persist)?;
-    for (role, digest, kind) in [
-        (
-            "payload-before",
-            payload.payload_before_blob_sha256.as_deref(),
-            payload.payload_before_content_kind.as_deref(),
-        ),
-        (
-            "payload-after",
-            Some(payload.payload_after_blob_sha256.as_str()),
-            payload.payload_after_content_kind.as_deref(),
-        ),
-        (
-            "before",
-            payload.before_blob_sha256.as_deref(),
-            payload.before_content_kind.as_deref(),
-        ),
-    ] {
-        if let Some(digest) = digest {
-            tx.execute(
-                "INSERT INTO owner_pending_settlement_blobs \
-                 (workspace_id,origin_id,origin_seq,role,text_sha256,binary_sha256) VALUES (?1,?2,?3,?4,?5,?6)",
-                params![
-                    envelope.workspace_id,
-                    envelope.origin_id,
-                    envelope.origin_seq,
-                    role,
-                    (ContentKind::from_wire(kind) == ContentKind::Text).then_some(digest),
-                    (ContentKind::from_wire(kind) == ContentKind::Binary).then_some(digest)
-                ],
-            )
-            .map_err(SyncError::persist)?;
-        }
+    for (role, digest, kind) in payload.blobs() {
+        tx.execute(
+            "INSERT INTO owner_pending_settlement_blobs \
+             (workspace_id,origin_id,origin_seq,role,text_sha256,binary_sha256) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                envelope.workspace_id,
+                envelope.origin_id,
+                envelope.origin_seq,
+                role,
+                (kind == ContentKind::Text).then_some(digest),
+                (kind == ContentKind::Binary).then_some(digest)
+            ],
+        )
+        .map_err(SyncError::persist)?;
     }
     Ok(())
 }
@@ -255,7 +237,6 @@ fn settle(
         let payload: MomentAppendPayload =
             serde_json::from_value(envelope.payload.clone()).map_err(SyncError::corrupt)?;
         envelope.validate()?;
-        validate_payload_bounds(&payload)?;
         validate_payload(&payload)?;
         // Re-run native binding, settlement digest and cursor checks.
         // The envelope was ACKed on enqueue, so bypass coordinate dedup.
