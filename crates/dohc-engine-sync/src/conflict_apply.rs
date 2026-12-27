@@ -337,16 +337,10 @@ fn parse_choice(value: &str) -> Result<ConflictChoice, SyncError> {
 
 fn map_domain(error: DomainError) -> SyncError {
     match error {
-        DomainError::Storage(storage) => SyncError::Storage(storage),
-        hard @ (DomainError::StateCorrupt { .. } | DomainError::Crypto(_)) => {
-            SyncError::Storage(dohc_engine_storage::StorageError::corrupt_public(hard))
-        }
         DomainError::ConflictMetadataTooLarge { .. } => SyncError::InvalidInput {
             reason: "replicated conflict metadata exceeds the conflicts.list row budget",
         },
-        _ => SyncError::InvalidInput {
-            reason: "replicated conflict operation is invalid",
-        },
+        other => crate::apply::map_chat_rule(other, "replicated conflict operation is invalid"),
     }
 }
 
