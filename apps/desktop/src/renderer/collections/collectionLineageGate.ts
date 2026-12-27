@@ -5,27 +5,23 @@ import {
 } from "./recordFieldWrites";
 
 /**
- * The renderer-side gate every lineage operation (Explorer rename/move/
- * delete, version switch/create/merge, moment restore) takes
- * before changing the paths or lineage a collection write targets. It pauses
- * the workspace's cell acceptance immediately, flushes mounted drafts, and
- * drains the queued writes. It refuses the operation — pause released, error
- * thrown with the user-facing line — when a write failed or the queue
- * stalled, because a retained edit retried after the change would land on a
- * path or lineage its user never saw.
+ * Before changing a write's target path or lineage, pause new cell edits,
+ * flush mounted drafts and drain queued writes in this workspace. A failed
+ * or stalled write blocks the change, releases the pause and reports an
+ * error so a retry cannot land on a path or version its author never saw.
  *
  * The caller holds the returned release across its IPCs and path projection,
  * and calls it when the operation ends, on success and on failure alike.
  */
 export async function beginCollectionLineageOperation(
   workspaceId: string,
-  flushDrafts?: () => Promise<void>,
+  flushDrafts: () => Promise<void>,
 ): Promise<() => void> {
   const operation = beginCollectionWriteOperation(workspaceId, {
     stallMs: COLLECTION_WRITE_STALL_MS,
   });
   try {
-    await flushDrafts?.();
+    await flushDrafts();
     const settled = await operation.settled;
     if (settled.stalled) {
       throw new Error("dohc could not finish saving a Collection change. Try again.");

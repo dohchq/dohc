@@ -1,7 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { datasetColumnFields, parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import { datasetDefinitionFromDrafts } from "./datasetDefinitionFromDrafts";
 import type { TransactionalFieldDraft } from "./datasetDefinitionFromDrafts";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 const drafts: TransactionalFieldDraft[] = [
   { name: "Name", type: "text", required: true, unique: false },
@@ -33,14 +37,15 @@ describe("datasetDefinitionFromDrafts", () => {
       "record-id",
     );
     expect(datasetColumnFields(definition.tables[0]!)[1]?.sqlColumn).toMatch(/^f_[0-9a-f]{32}$/);
-    expect(definition.operations.map((operation) => [operation.kind, operation.access])).toEqual([
-      ["read", "helper"],
-      ["create", "link"],
-      ["edit", "helper"],
-      ["delete", "owner"],
+    expect(
+      definition.operations.map(({ kind, access, readOnly }) => [kind, access, readOnly]),
+    ).toEqual([
+      ["read", "helper", true],
+      ["create", "link", false],
+      ["edit", "helper", false],
+      ["delete", "owner", false],
     ]);
     expect(definition.operations[1]?.fieldIds).toHaveLength(2);
-    vi.unstubAllGlobals();
   });
 });
 

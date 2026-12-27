@@ -178,10 +178,7 @@ import {
   type WriteQueueRules,
 } from "./transactionalWriteQueue";
 
-export type {
-  TransactionalDatasetDescription,
-  TransactionalRow,
-} from "./transactionalCollectionModel";
+export type { TransactionalDatasetDescription } from "./transactionalCollectionModel";
 const LazyTransactionalCollectionViews = preloadableLazy(() =>
   import("./TransactionalCollectionViews").then((module) => module.TransactionalCollectionViews),
 );
@@ -713,9 +710,6 @@ function rememberFieldLookup(
   }
 }
 
-export function clearRememberedFieldLookupsForTests(): void {
-  rememberedFieldLookups.clear();
-}
 function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const { workspaceId, dataset, tableId, invoke, onError, confirmDelete, onCustomAction } = props;
   // On a canvas, the widget compares the records it now shows with those it last showed.
