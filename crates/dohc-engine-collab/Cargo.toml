@@ -20,9 +20,8 @@ publish.workspace = true
 description = "Durable Y.Doc layer for the workspace engine: update log, snapshots, compaction, per-document leases, replicated lineage, and the settle projection."
 
 [features]
-# Cache inspection, poison hooks, and replay fault injection for tests.
+# Cache inspection and test helpers.
 # Production builds must not enable this feature.
-# Poison tests require debug assertions.
 test-support = []
 # Links `dohc-heap-profiler`, dhat as the unit tests' global allocator, for
 # the held-proof memory measurement in

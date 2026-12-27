@@ -1242,7 +1242,7 @@ mod tests {
     fn automation_drafts_retain_the_presser_and_refuse_changed_retry_provenance() {
         let (_dir, mut store, observed, checkpoint) = fixture();
         install(&mut store, &observed, &checkpoint);
-        let mut cache = crate::WriterDocCache::with_limits_for_test(16, 0);
+        let mut cache = crate::WriterDocCache::with_byte_limit_for_test(0);
         let owner = Ydoc::wire();
         owner.apply(&checkpoint).unwrap();
         let declaration = dohc_engine_domain::AutomationDeclaration {
