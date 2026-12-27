@@ -46,7 +46,7 @@ async function fixture() {
     text: "# Trip\n",
     objectId: "object-readme",
   });
-  let relay: "accept" | "refuse" | "hold" = "accept";
+  let relay: "accept" | "refuse" = "accept";
   const pushed = (row: PhoneWriteRow) => {
     if (relay === "accept") {
       raw
@@ -67,8 +67,6 @@ async function fixture() {
     }
   };
   let requestId = 0;
-  let syncError: Error | null = null;
-  let heldSync: { reached(): void; open: Promise<void> } | null = null;
   const lifetime = new AbortController();
   const copy: AutomationReplica = {
     workspaceId: WORKSPACE,
@@ -86,15 +84,9 @@ async function fixture() {
     withRecordWork: (work) => work(),
     holdsWork: false,
     busy: () => false,
-    sync: async () => {
-      if (heldSync !== null) {
-        heldSync.reached();
-        await heldSync.open;
-      }
-      if (syncError !== null) throw syncError;
-    },
+    sync: async () => {},
     step: async () => {
-      if (relay !== "hold") engine.push(pushed);
+      engine.push(pushed);
       return true;
     },
   };
@@ -126,7 +118,6 @@ async function fixture() {
       .get(operationId);
   return {
     storage,
-    raw,
     engine,
     copy,
     chats,
@@ -150,28 +141,6 @@ async function fixture() {
         formerGrants: [],
         endedGrants: [],
       } as unknown as RosterListing;
-    },
-    failSync: (error: Error | null) => {
-      syncError = error;
-    },
-    holdSync: () => {
-      let reached!: () => void, release!: () => void;
-      const waiting = new Promise<void>((resolve) => {
-        reached = resolve;
-      });
-      heldSync = {
-        reached,
-        open: new Promise<void>((resolve) => {
-          release = resolve;
-        }),
-      };
-      return {
-        reached: waiting,
-        release: () => {
-          heldSync = null;
-          release();
-        },
-      };
     },
   };
 }

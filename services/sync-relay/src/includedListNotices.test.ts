@@ -119,11 +119,7 @@ const WHOLE: NoticeListRead = {
 
 async function setup(byHand = false) {
   const folder = `${CANVAS}/Stock`;
-  const rules = {
-    ...(byHand ? plain : definition),
-    schemaPath: `${folder}/schema.sql`,
-    operationsPath: `${folder}/operations.js`,
-  };
+  const rules = byHand ? plain : definition;
   const operationSource = generateDatasetOperations(rules) + (byHand ? "\n" : "");
   const storage = (await testStorage()) as StorageContext;
   const directory = await tempRoot("included-list-notices");
