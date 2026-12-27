@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { stubRangeRects } from "./editorLayout.testSupport";
 import * as Y from "yjs";
 import { Editor, Extension } from "@tiptap/core";
 import {
@@ -24,13 +25,7 @@ import { makeTableControlsPlugin } from "./tableControls";
 
 afterEach(stopEveryone);
 
-beforeAll(() => {
-  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [] });
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value: () => new DOMRect(),
-  });
-});
+beforeAll(stubRangeRects);
 
 const EmojiTrigger = Extension.create({
   name: "emojiTrigger",

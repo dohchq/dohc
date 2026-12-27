@@ -2,21 +2,12 @@
 import { createElement, createRef } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ResizeObserverStub, stubEditorFrames } from "../layout.testSupport";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
 
 beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
-    Number(setTimeout(() => callback(performance.now()), 0)),
-  );
-  vi.stubGlobal("cancelAnimationFrame", (handle: number) => clearTimeout(handle));
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  stubEditorFrames(0);
 });
 
 afterEach(() => {

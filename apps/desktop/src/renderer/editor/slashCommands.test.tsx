@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
+import { stubRangeRects } from "./editorLayout.testSupport";
 import { Editor, Extension } from "@tiptap/core";
 import * as Y from "yjs";
 import { bodySequencePositions } from "./collabPositions";
@@ -20,26 +21,7 @@ import { insertBlockAfter } from "./blockControls";
 
 // The plugin calls view.coordsAtPos, which reaches into DOM Range measurement
 // that jsdom lacks.
-beforeEach(() => {
-  Object.defineProperty(Range.prototype, "getClientRects", {
-    configurable: true,
-    value: () => [],
-  });
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value: () => ({
-      bottom: 0,
-      height: 0,
-      left: 0,
-      right: 0,
-      top: 0,
-      width: 0,
-      x: 0,
-      y: 0,
-      toJSON: () => {},
-    }),
-  });
-});
+beforeEach(stubRangeRects);
 
 describe("the gutter '+' slash menu", () => {
   it("keeps gutter '+' in pure UI state with zero Y.Doc mutation until typing or picking a block", () => {
