@@ -20,16 +20,15 @@ describe("server discovery", () => {
     expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it.each([{ ...descriptor, authUrl: "https://other.test" }])(
-    "rejects invalid or cross-origin auth descriptions",
-    async (value) => {
-      const fetcher = vi.fn<typeof fetch>(async () => Response.json(value));
-      await expect(discoverServer("https://server.test", fetcher)).rejects.toThrow(
-        "connection description",
-      );
-      expect(fetcher).toHaveBeenCalledOnce();
-    },
-  );
+  it("rejects a cross-origin auth URL", async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      Response.json({ ...descriptor, authUrl: "https://other.test" }),
+    );
+    await expect(discoverServer("https://server.test", fetcher)).rejects.toThrow(
+      "connection description",
+    );
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
 
   it("rejects a remote deployment advertising loopback plaintext endpoints", async () => {
     await expect(

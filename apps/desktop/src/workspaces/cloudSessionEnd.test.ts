@@ -58,18 +58,14 @@ describe("ending a disconnected computer's sign-in", () => {
     expect(w.options.unconfirmed).toHaveBeenCalledExactlyOnceWith({ serverUrl, email });
   });
 
-  it("says an unknown sign-in may still be active when it couldn't read which one it removed", async () => {
-    const w = setup();
-    await w.sessions.end("unreadable");
-    expect(w.fetchImpl).not.toHaveBeenCalled();
-    expect(w.options.unconfirmed).toHaveBeenCalledExactlyOnceWith(null);
-  });
-
-  it("doesn't wait for the withdrawal when it has no token to send", async () => {
+  it("reports an unreadable sign-in without waiting for withdrawal or contacting the server", async () => {
     const w = setup({ runnersWithdrawn: () => new Promise<void>(() => undefined) });
-    void w.sessions.end("unreadable");
+    const ended = w.sessions.end("unreadable");
     await turn();
-    expect(w.options.unconfirmed).toHaveBeenCalledExactlyOnceWith(null);
+    expect(w.options.unconfirmed).toHaveBeenCalledWith(null);
+    await ended;
+    expect(w.options.unconfirmed).toHaveBeenCalledTimes(1);
+    expect(w.fetchImpl).not.toHaveBeenCalled();
   });
 
   it("still ends it when the withdrawal hangs past its limit, or fails", async () => {
