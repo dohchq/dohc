@@ -297,7 +297,6 @@ where
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_transport_with_live<R, W, S, C>(
     auth_token: String,
     mut input: R,
@@ -1582,13 +1581,8 @@ fn constant_time_eq(candidate: &[u8], expected: &[u8]) -> bool {
     candidate.ct_eq(expected).into()
 }
 
-/// Daemon-liveness coverage: in-flight work drains before the daemon closes
-/// workspaces.
-/// Cancellable admission for `workspace.open` is covered in
-/// `dohc_workspace_engine::tests` (the `open_lock` seam lives in `lib.rs`).
 #[cfg(test)]
 mod tests {
-
     use super::*;
     use dohc_engine_protocol::transport::{RequestContext, ServiceResponse};
     use dohc_engine_protocol::wire::{BlobStart, Request as WireRequest, Response as WireResponse};
@@ -1614,14 +1608,22 @@ mod tests {
         let (scratch, service, owner, workspace, registration, binding) =
             live_test_support::fixture().await;
         let fixture = std::env::var_os("DOHC_LIVE_APPLICATION_CLIENT_FIXTURE");
-        let (frames, expected_digest, expected_bytes, expected_ranges, auth) =
+        let (frames, expected_digest, source_update, expected_ranges, auth) =
             if let Some(path) = fixture {
                 let frames = std::fs::read(path).unwrap();
                 let mut decoder = FrameDecoder::new(WireLimits::default());
                 decoder.push(&frames);
                 let mut expected = None;
+                let mut update = Vec::new();
                 while let Some(frame) = decoder.next_frame().unwrap() {
-                    if let Frame::Control(payload) = frame
+                    if let Frame::BlobChunk {
+                        stream_id: 1,
+                        bytes,
+                        ..
+                    } = frame
+                    {
+                        update.extend(bytes);
+                    } else if let Frame::Control(payload) = frame
                         && let Envelope::Request(request) =
                             decode_control(&payload, &WireLimits::default()).unwrap()
                     {
@@ -1641,13 +1643,8 @@ mod tests {
                         );
                     }
                 }
-                (
-                    frames,
-                    expected.unwrap(),
-                    20 * 1024 * 1024,
-                    16_385,
-                    "parent-secret",
-                )
+                assert_eq!(update.len(), 20 * 1024 * 1024);
+                (frames, expected.unwrap(), update, 16_385, "parent-secret")
             } else {
                 let bytes = Ydoc::wire().plaintext_insert(0, "real framed update");
                 let request =
@@ -1671,22 +1668,8 @@ mod tests {
                         encode_blob_chunk_frame(id, true, bytes, &WireLimits::default()).unwrap(),
                     );
                 }
-                (frames, hex_sha256(&bytes), bytes.len(), 0, TEST_AUTH_TOKEN)
+                (frames, hex_sha256(&bytes), bytes, 0, TEST_AUTH_TOKEN)
             };
-        let mut source_decoder = FrameDecoder::new(WireLimits::default());
-        source_decoder.push(&frames);
-        let mut source_update = Vec::new();
-        while let Some(frame) = source_decoder.next_frame().unwrap() {
-            if let Frame::BlobChunk {
-                stream_id: 1,
-                bytes,
-                ..
-            } = frame
-            {
-                source_update.extend(bytes);
-            }
-        }
-        assert_eq!(source_update.len(), expected_bytes);
         let source_doc = Ydoc::wire();
         source_doc.apply(&source_update).unwrap();
         let expected_content = source_doc.canonical_content_sha256();
@@ -1830,9 +1813,6 @@ mod tests {
         retired: CancelSignal,
         deadline: Option<std::time::Instant>,
         dropped: Arc<AtomicBool>,
-        /// For a held read's answer rather than an acknowledgement, the
-        /// connection it goes to, which ends when cancelled.
-        read_connection: Option<CancelSignal>,
     }
 
     impl Drop for TestOutputGuard {
@@ -1864,28 +1844,6 @@ mod tests {
             }
             action();
             true
-        }
-        // As the live host's read guard.
-        fn withheld_error(&self) -> Option<WireError> {
-            if self
-                .read_connection
-                .as_ref()
-                .is_none_or(CancelSignal::is_cancelled)
-            {
-                return None;
-            }
-            if self.retired.is_cancelled() {
-                return Some(WireError::new(ErrorCode::WorkspaceUnavailable, "retired"));
-            }
-            if self
-                .deadline
-                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
-            {
-                return Some(WireError::new(ErrorCode::DeadlineExceeded, "expired"));
-            }
-            self.cancel
-                .is_cancelled()
-                .then(|| WireError::new(ErrorCode::Cancelled, "cancelled"))
         }
     }
 
@@ -1984,7 +1942,6 @@ mod tests {
                 retired: retired.clone(),
                 deadline,
                 dropped: dropped.clone(),
-                read_connection: None,
             });
             let (tx, mut rx) = tokio::sync::mpsc::channel(2);
             tx.send(guarded_blob(guard)).await.unwrap();
@@ -2113,106 +2070,28 @@ mod tests {
         .expect("control envelope arrives")
     }
 
-    fn request_bytes(id: u64) -> Vec<u8> {
-        encode_envelope(&Envelope::Request(WireRequest {
-            id,
+    fn hello_and_request() -> io::Cursor<Vec<u8>> {
+        let request = encode_envelope(&Envelope::Request(WireRequest {
+            id: 1,
             method: "test.echo".to_owned(),
             workspace: None,
             deadline_ms: None,
             idempotency_key: None,
             progress: false,
             params: serde_json::Value::Null,
-        }))
+        }));
+        io::Cursor::new([hello_bytes(), request].concat())
     }
 
-    /// A finite reader: `hello` plus `n` request frames, then EOF (`Ok(0)`).
-    struct HelloThenRequests {
-        bytes: Vec<u8>,
-        pos: usize,
-    }
+    struct ResetReader;
 
-    impl HelloThenRequests {
-        fn new(request_ids: &[u64]) -> Self {
-            let mut bytes = hello_bytes();
-            for id in request_ids {
-                bytes.extend_from_slice(&request_bytes(*id));
-            }
-            HelloThenRequests { bytes, pos: 0 }
-        }
-    }
-
-    impl AsyncRead for HelloThenRequests {
+    impl AsyncRead for ResetReader {
         fn poll_read(
             self: Pin<&mut Self>,
             _cx: &mut TaskContext<'_>,
-            buf: &mut ReadBuf<'_>,
+            _buf: &mut ReadBuf<'_>,
         ) -> Poll<io::Result<()>> {
-            let this = self.get_mut();
-            let take = (this.bytes.len() - this.pos).min(buf.remaining());
-            buf.put_slice(&this.bytes[this.pos..this.pos + take]);
-            this.pos += take;
-            Poll::Ready(Ok(()))
-        }
-    }
-
-    /// A reader that yields `hello` + `n` request frames on its first poll,
-    /// then returns a read ERROR (simulating e.g. a socket ECONNRESET -- the
-    /// normal close for a stream transport). Proves the error path still
-    /// drains/closes.
-    struct HelloThenRequestsThenError {
-        bytes: Vec<u8>,
-        pos: usize,
-    }
-
-    impl HelloThenRequestsThenError {
-        fn new(request_ids: &[u64]) -> Self {
-            let mut bytes = hello_bytes();
-            for id in request_ids {
-                bytes.extend_from_slice(&request_bytes(*id));
-            }
-            HelloThenRequestsThenError { bytes, pos: 0 }
-        }
-    }
-
-    impl AsyncRead for HelloThenRequestsThenError {
-        fn poll_read(
-            self: Pin<&mut Self>,
-            _cx: &mut TaskContext<'_>,
-            buf: &mut ReadBuf<'_>,
-        ) -> Poll<io::Result<()>> {
-            let this = self.get_mut();
-            if this.pos < this.bytes.len() {
-                let take = (this.bytes.len() - this.pos).min(buf.remaining());
-                buf.put_slice(&this.bytes[this.pos..this.pos + take]);
-                this.pos += take;
-                return Poll::Ready(Ok(()));
-            }
-            Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::ConnectionReset,
-                "simulated connection reset",
-            )))
-        }
-    }
-
-    /// A well-behaved writer that discards its bytes but always succeeds —
-    /// used where the test cares about ordering, not the transcript.
-    struct SinkWriter;
-
-    impl AsyncWrite for SinkWriter {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _cx: &mut TaskContext<'_>,
-            buf: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            Poll::Ready(Ok(buf.len()))
-        }
-
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-
-        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
+            Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
         }
     }
 
@@ -2284,7 +2163,6 @@ mod tests {
                 retired: CancelSignal::new(),
                 deadline: None,
                 dropped: Arc::new(AtomicBool::new(false)),
-                read_connection: None,
             }) as Arc<dyn OutputGuard>
         };
         let blob = |id| BlobEgress {
@@ -2438,13 +2316,8 @@ mod tests {
                 payload: serde_json::json!({ "marker": "post-handshake" }),
             })
             .expect("queue post-handshake notice");
-        let event = tokio::time::timeout(
-            Duration::from_secs(10),
-            next_envelope(&mut decoder, &mut client_input, &limits),
-        )
-        .await
-        .expect("event envelope arrives");
-        let Envelope::Event(event) = event else {
+        let Envelope::Event(event) = next_envelope(&mut decoder, &mut client_input, &limits).await
+        else {
             panic!("second envelope must be the Event");
         };
         assert_eq!(event.name, "capture.momentRecorded");
@@ -2476,8 +2349,8 @@ mod tests {
 
         let run = tokio::spawn(run_transport(
             TEST_AUTH_TOKEN.to_owned(),
-            HelloThenRequests::new(&[1]),
-            SinkWriter,
+            hello_and_request(),
+            tokio::io::sink(),
             supervisor,
             no_events(),
             move || {
@@ -2525,8 +2398,8 @@ mod tests {
             Duration::from_secs(5),
             run_transport(
                 TEST_AUTH_TOKEN.to_owned(),
-                HelloThenRequestsThenError::new(&[1]),
-                SinkWriter,
+                hello_and_request().chain(ResetReader),
+                tokio::io::sink(),
                 supervisor,
                 no_events(),
                 move || {
@@ -2538,10 +2411,7 @@ mod tests {
         .await
         .expect("daemon shut down after a read error");
 
-        assert!(
-            outcome.is_err(),
-            "a read error must ultimately surface, after a clean shutdown"
-        );
+        assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
         assert!(
             closed.load(std::sync::atomic::Ordering::SeqCst),
             "workspaces must be closed even when shutdown was triggered by a read error"
