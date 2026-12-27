@@ -10,7 +10,7 @@ use dohc_engine_protocol::transport::{
     ConnectionHandle, ConnectionOwner, ProgressSink, RequestContext,
 };
 use dohc_engine_protocol::wire::{Envelope, Request, Response, WorkspaceHandle, encode_control};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::Read;
@@ -27,7 +27,7 @@ const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 pub struct ConfiguredLiveHostConfig {
     version: u32,
     relay_namespace: String,
-    host: HostCoordinate,
+    host: ApplicationHostCoordinate,
     workspaces: Vec<WorkspaceConfig>,
     ingress: IngressConfig,
     settlement: Option<SettlementConfig>,
@@ -48,26 +48,6 @@ pub(crate) struct ConfiguredOwnerAdoption {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SettlementConfig {
     max_applications_per_settlement: usize,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HostCoordinate {
-    host_id: String,
-    host_epoch: i64,
-    instance_id: String,
-    connection_id: String,
-}
-
-impl HostCoordinate {
-    fn coordinate(&self) -> ApplicationHostCoordinate {
-        ApplicationHostCoordinate {
-            host_id: self.host_id.clone(),
-            host_epoch: self.host_epoch,
-            instance_id: self.instance_id.clone(),
-            connection_id: self.connection_id.clone(),
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -172,7 +152,6 @@ impl ConfiguredLiveHostConfig {
             return Err(invalid("invalid live host configuration"));
         }
         self.host
-            .coordinate()
             .validate()
             .map_err(|_| invalid("invalid live host coordinate"))?;
         let mut roots = HashSet::new();
@@ -204,7 +183,7 @@ impl ConfiguredLiveHostConfig {
 pub(crate) struct Discovery {
     connection: ConnectionHandle,
     namespace: String,
-    host: HostCoordinate,
+    host: ApplicationHostCoordinate,
     attached: Mutex<Vec<AttachedWorkspace>>,
     /// Serializes attach and detach. Other host methods do not wait on it.
     membership: tokio::sync::Mutex<()>,
@@ -313,17 +292,6 @@ pub(super) struct RecoveryRead {
     pub(super) _lease: tokio::sync::OwnedRwLockReadGuard<()>,
 }
 
-#[cfg(test)]
-struct PreparationGate {
-    root: PathBuf,
-    open: std::sync::mpsc::Receiver<()>,
-    waiting: Option<tokio::sync::oneshot::Sender<()>>,
-    began: Option<tokio::sync::oneshot::Sender<()>>,
-}
-
-#[cfg(test)]
-static PREPARATION_GATES: Mutex<Vec<PreparationGate>> = Mutex::new(Vec::new());
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RecoveryStoreParams {
@@ -378,20 +346,6 @@ fn prepare_recovery(
 ) -> Preparation {
     use dohc_engine_storage::{RecoveryError, StorageError};
     use rusqlite::OptionalExtension;
-    #[cfg(test)]
-    {
-        let gate = {
-            let mut gates = lock(&PREPARATION_GATES);
-            let found = gates.iter().position(|gate| gate.root == root);
-            found.map(|index| gates.remove(index))
-        };
-        if let Some(mut gate) = gate {
-            if let Some(began) = gate.began.take() {
-                let _ = began.send(());
-            }
-            let _ = gate.open.recv();
-        }
-    }
     let (Ok(Some(token)), Ok(now_ms)) = (
         crate::root_binding::read_root_binding(root),
         super::request::now_ms(),
@@ -605,6 +559,19 @@ impl EngineService {
         Ok(discovery)
     }
 
+    /// Discovery, ordinary workspace access and settlement also require
+    /// every registered host to be current on this connection.
+    fn current_configured_host(&self, ctx: &RequestContext) -> Result<&Discovery, WireError> {
+        let discovery = self.configured_host_caller(ctx)?;
+        if !lock(&self.live_applications).hosts_current(&discovery.connection) {
+            return Err(WireError::new(
+                ErrorCode::SessionExpired,
+                "live host connection is not current",
+            ));
+        }
+        Ok(discovery)
+    }
+
     pub(super) async fn configured_attach_workspace(
         &self,
         ctx: &RequestContext,
@@ -779,14 +746,6 @@ impl EngineService {
         });
         let preparations = discovery.preparations.clone();
         tokio::spawn(async move {
-            #[cfg(test)]
-            if let Some(waiting) = lock(&PREPARATION_GATES)
-                .iter_mut()
-                .find(|gate| gate.root == root)
-                .and_then(|gate| gate.waiting.take())
-            {
-                let _ = waiting.send(());
-            }
             let permit = tokio::select! {
                 biased;
                 () = cancel.cancelled() => None,
@@ -969,9 +928,7 @@ impl EngineService {
                         ));
                     }
                     unfinished.push(entry.handle.clone());
-                } else if entry.root.starts_with(&workspace.root)
-                    || workspace.root.starts_with(&entry.root)
-                {
+                } else if overlaps(&entry.root, &workspace.root) {
                     // Capture and the engine store would cover another workspace's files.
                     return Err(invalid(
                         "live host workspace roots must not contain one another",
@@ -1064,7 +1021,7 @@ impl EngineService {
             LiveApplicationHostConfig {
                 workspace: handle.clone(),
                 namespace: discovery.namespace.clone(),
-                coordinate: discovery.host.coordinate(),
+                coordinate: discovery.host.clone(),
                 max_registrations: workspace.max_registrations,
             },
         )
@@ -1180,13 +1137,7 @@ impl EngineService {
         ctx: &RequestContext,
         workspace: &WorkspaceHandle,
     ) -> Result<(), WireError> {
-        let discovery = self.configured_host_caller(ctx)?;
-        if !lock(&self.live_applications).hosts_current(&discovery.connection) {
-            return Err(WireError::new(
-                ErrorCode::SessionExpired,
-                "live host connection is not current",
-            ));
-        }
+        let discovery = self.current_configured_host(ctx)?;
         if !discovery.is_ordinary(workspace) {
             return Err(super::error::workspace_unavailable());
         }
@@ -1208,22 +1159,7 @@ impl EngineService {
                 "liveApplication.hosts requires empty params and no workspace",
             ));
         }
-        let discovery = self
-            .configured_live_host
-            .get()
-            .ok_or_else(|| WireError::new(ErrorCode::Forbidden, "live host is not configured"))?;
-        if !discovery.connection.is_current()
-            || !lock(&self.live_applications).hosts_current(&discovery.connection)
-            || !ctx
-                .connection
-                .as_ref()
-                .is_some_and(|connection| discovery.connection.same_connection(connection))
-        {
-            return Err(WireError::new(
-                ErrorCode::SessionExpired,
-                "live host connection is not current",
-            ));
-        }
+        let discovery = self.current_configured_host(ctx)?;
         let result = self.configured_discovery(discovery);
         validate_discovery(&result, request.id, ctx.max_frame_bytes)?;
         Ok(result)
@@ -1288,22 +1224,7 @@ impl EngineService {
                 host.settlement.1.reserve_reconstruction()?,
             ));
         }
-        let discovery = self
-            .configured_live_host
-            .get()
-            .ok_or_else(|| WireError::new(ErrorCode::Forbidden, "live host is not configured"))?;
-        if !discovery.connection.is_current()
-            || !lock(&self.live_applications).hosts_current(&discovery.connection)
-            || !ctx
-                .connection
-                .as_ref()
-                .is_some_and(|connection| discovery.connection.same_connection(connection))
-        {
-            return Err(WireError::new(
-                ErrorCode::SessionExpired,
-                "live host connection is not current",
-            ));
-        }
+        let discovery = self.current_configured_host(ctx)?;
         let (max, admission) = discovery.settlement.as_ref().ok_or_else(|| {
             WireError::new(ErrorCode::Forbidden, "live settlement is not configured")
         })?;
@@ -1352,7 +1273,11 @@ impl EngineService {
     }
 }
 
-fn discovery_json(namespace: &str, host: &HostCoordinate, workspaces: Vec<Value>) -> Value {
+fn discovery_json(
+    namespace: &str,
+    host: &ApplicationHostCoordinate,
+    workspaces: Vec<Value>,
+) -> Value {
     json!({"relayNamespace": namespace, "host": host, "workspaces": workspaces})
 }
 
