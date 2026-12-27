@@ -82,6 +82,35 @@ pub(super) fn send_msg(
 }
 
 #[test]
+fn channel_pages_and_single_lookups_choose_the_lowest_wire_id_in_the_workspace() {
+    let (_scratch, _, mut store) = open_store();
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute_batch(
+                "INSERT INTO chat_channels \
+                 (workspace_id, channel_id, name, slug, kind, created_at_ms, updated_at_ms) \
+                 VALUES ('ws-1', 'a', 'A', 'a', 'channel', 1, 1), \
+                        ('ws-1', 'b', 'B', 'b', 'channel', 1, 1); \
+                 INSERT INTO chat_channel_wire_ids (workspace_id, wire_id, channel_id) \
+                 VALUES ('ws-1', 'wire-z', 'a'), ('ws-1', 'wire-b', 'a'), \
+                        ('other', 'wire-a', 'a'), ('other', 'wire-b', 'b');",
+            )
+            .map_err(StorageError::persist_public)
+        })
+        .unwrap();
+    let chats = LinkedChatStore::new(&mut store);
+    let mut after = None;
+    for (id, expected) in [("a", Some("wire-b")), ("b", None)] {
+        let page = chats.list_channels_page(WS, after, 1).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].channel.channel_id, id);
+        assert_eq!(page[0].wire_id.as_deref(), expected);
+        assert_eq!(chats.get_channel_wire_id(WS, id).unwrap(), page[0].wire_id);
+        after = Some((1, id));
+    }
+}
+
+#[test]
 fn a_reply_with_an_unsafe_timestamp_leaves_the_thread_usable() {
     let (_scratch, _, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);

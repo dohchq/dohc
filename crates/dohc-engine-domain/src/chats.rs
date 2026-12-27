@@ -7428,10 +7428,12 @@ fn record_channel_wire_id(
 /// id. `get_channel_wire_id` and `list_channels` share it so both return the
 /// same id for a channel with several mappings.
 fn canonical_channel_wire_id_sql(workspace_id: &str, channel_id: &str) -> String {
+    // Without statistics SQLite can walk the workspace's wire ids in primary
+    // key order for every channel on the page. Read only this channel's aliases.
     format!(
-        "(SELECT w.wire_id FROM chat_channel_wire_ids w \
-          WHERE w.workspace_id = {workspace_id} AND w.channel_id = {channel_id} \
-          ORDER BY w.wire_id LIMIT 1)"
+        "(SELECT MIN(w.wire_id) FROM chat_channel_wire_ids w \
+          INDEXED BY idx_chat_channel_wire_ids_channel \
+          WHERE w.workspace_id = {workspace_id} AND w.channel_id = {channel_id})"
     )
 }
 
