@@ -10,9 +10,9 @@ import {
 import {
   APP_COLLECTION_MAX_RECORD_BYTES,
   APP_COLLECTION_MAX_SCHEMA_BYTES,
+  createAppCollectionPageBuilder,
   isAppCollectionPageRequest,
   isAppCollectionRecordPath,
-  pageAppCollectionRecords,
   projectAppCollectionRecord,
   validateAppCollectionCreateFields,
   validateAppCollectionSchema,
@@ -559,36 +559,39 @@ export function createLocalCollectionApps(options: {
     const versionId = approval.candidate.versionId;
     const approvedSchema = await schema(capability, versionId, signal);
     // Only direct-child Markdown files in the workspace can be records. No other file reaches the page, so no cursor names one.
-    const rows: Array<{ path: string; record: AppCollectionPage["records"][number] | null }> = [];
-    let more = false;
+    const page = createAppCollectionPageBuilder();
+    let scanned = 0,
+      more = false;
     for await (const file of recordFiles(capability.collectionPath, versionId, signal, afterPath)) {
       if (!contained(file.path)) continue;
-      if (rows.length === limit) {
+      if (scanned === limit) {
         more = true;
         break;
       }
+      scanned++;
       const text =
         file.contentKind !== "text" ||
         file.byteLength === null ||
         file.byteLength > APP_COLLECTION_MAX_RECORD_BYTES
           ? null
           : await call(signal, (engine) => engine.readText({ versionId, path: file.path }));
-      rows.push({
-        path: file.path,
-        record:
-          text === null
-            ? null
-            : projectAppCollectionRecord(
-                file.path,
-                new TextEncoder().encode(text),
-                capability,
-                approvedSchema,
-              ),
-      });
+      const record =
+        text === null
+          ? null
+          : projectAppCollectionRecord(
+              file.path,
+              new TextEncoder().encode(text),
+              capability,
+              approvedSchema,
+            );
+      if (!page.add(file.path, record)) {
+        more = true;
+        break;
+      }
     }
-    const page = pageAppCollectionRecords(rows, more);
+    signal.throwIfAborted();
     current(publicationId, raw.authorityRevision);
-    return page;
+    return page.finish(more);
   }
   /** Every file that can be a record here, whether or not the app can show it. */
   async function files(
