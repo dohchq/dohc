@@ -6,7 +6,7 @@ import { atomicWriteFile } from "../atomicReplaceFile";
 import { createOwnerDatasetCopy } from "./ownerDatasetCopy";
 import { offlineWritesInFolder } from "./offlineCollectionWrites";
 import type { CloudCredentials } from "./cloudCredentialStore";
-import { hasLocalDatasetFolder, localDatasetFolder } from "./localDatasetFolders";
+import { hasLocalDatasetCopyFolder, localDatasetFolder } from "./localDatasetFolders";
 import type { SavedCollectionsList } from "./collectionsHome";
 import { ownedSqliteFiles } from "./workspaceLocalState";
 
@@ -679,7 +679,7 @@ export function createOwnerDatasetCopyRegistry(options: {
       }
       // Asked before there is an entry, so another reader's first open never waits on this answer.
       if (!entry && input.existing) {
-        if (!(await until(hasLocalDatasetFolder(input.rootPath, "copies", key))))
+        if (!(await until(hasLocalDatasetCopyFolder(input.rootPath, key))))
           throw new NoCollectionCopyError();
         current();
         entry = entries.get(key);
@@ -702,7 +702,7 @@ export function createOwnerDatasetCopyRegistry(options: {
             attachmentId: input.attachmentId,
           };
           // Signed out, only a copy already kept here opens.
-          if (signedOut && !(await hasLocalDatasetFolder(workspace.rootPath, "copies", key)))
+          if (signedOut && !(await hasLocalDatasetCopyFolder(workspace.rootPath, key)))
             throw Error("Sign in to your server first.");
           // This computer's copy, in `.dohc/local`, which only the engine's open prepares.
           const directory = resolve(
