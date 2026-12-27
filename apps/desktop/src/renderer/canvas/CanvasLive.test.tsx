@@ -53,6 +53,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function appPlacement(
+  path: string,
+  { id = "slot", versionId }: { id?: string; versionId?: string } = {},
+): Placement {
+  return {
+    id,
+    source: { kind: "app", path, ...(versionId && { versionId }) },
+    bounds: { x: 0, y: 0, width: 500, height: 400 },
+    z: 1,
+  };
+}
+
+function openedOrders(viewId: string | undefined) {
+  return {
+    kind: "opened",
+    viewId,
+    publicationId: "orders",
+    partition: "owner-orders",
+    url: "http://127.0.0.1:43101/",
+  };
+}
+
 it("makes opening a standalone page explicit in Library and keeps manifest apps on Add", async () => {
   const open = vi.fn();
   const ctx = {
@@ -148,12 +170,6 @@ it("opens another version's app as that version's preview, never through Main's 
     getSitePackage: async () => ({ root: "garden", title: "Garden" }),
     onLocalAppsChanged: () => () => {},
   });
-  const app = (versionId?: string): Placement => ({
-    id: "slot",
-    source: { kind: "app", path: "garden", ...(versionId && { versionId }) },
-    bounds: { x: 0, y: 0, width: 500, height: 400 },
-    z: 1,
-  });
   const show = (placement: Placement) => (
     <WorkspaceSessionProvider workspaceId="home">
       <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
@@ -163,11 +179,11 @@ it("opens another version's app as that version's preview, never through Main's 
     expect(appView).toHaveBeenLastCalledWith(
       expect.objectContaining({ action: "open", versionId }),
     );
-  const { rerender } = render(show(app("draft")));
+  const { rerender } = render(show(appPlacement("garden", { versionId: "draft" })));
   await screen.findByRole("button", { name: "App access" });
   opened("draft");
   expect(publishOwnerApp).not.toHaveBeenCalled();
-  rerender(show(app()));
+  rerender(show(appPlacement("garden")));
   await vi.waitFor(() => opened("main"));
   await vi.waitFor(() =>
     expect(publishOwnerApp).toHaveBeenCalledWith(expect.objectContaining({ versionId: "main" })),
@@ -194,12 +210,7 @@ it("closes an open app review when the version changes, so nobody approves the o
       <CanvasLive
         expanded={false}
         ctx={ctx}
-        placement={{
-          id: "slot",
-          source: { kind: "app", path: "garden", versionId },
-          bounds: { x: 0, y: 0, width: 500, height: 400 },
-          z: 1,
-        }}
+        placement={appPlacement("garden", { versionId })}
         focused
         visible
       />
@@ -238,12 +249,7 @@ it("drops an Open that is still being prepared when the version changes", async 
       <CanvasLive
         expanded={false}
         ctx={ctx}
-        placement={{
-          id: "slot",
-          source: { kind: "app", path: "garden", ...(versionId && { versionId }) },
-          bounds: { x: 0, y: 0, width: 500, height: 400 },
-          z: 1,
-        }}
+        placement={appPlacement("garden", { versionId })}
         focused
         visible
       />
@@ -290,12 +296,7 @@ it("keeps list storage recovery on the placed app that needs it, out of Apps dis
   );
   await screen.findByText(/No apps|No matches|No results/i);
   expect(screen.queryByRole("button", { name: "Use this computer" })).toBeNull();
-  const placement: Placement = {
-    id: "slot",
-    source: { kind: "app", path: "orders" },
-    bounds: { x: 0, y: 0, width: 500, height: 400 },
-    z: 1,
-  };
+  const placement = appPlacement("orders");
   rerender(
     <WorkspaceSessionProvider workspaceId="home">
       <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
@@ -324,18 +325,7 @@ it("does not offer to take over a joined workspace's tables", async () => {
   });
   render(
     <WorkspaceSessionProvider workspaceId="home">
-      <CanvasLive
-        expanded={false}
-        ctx={ctx}
-        placement={{
-          id: "slot",
-          source: { kind: "app", path: "orders" },
-          bounds: { x: 0, y: 0, width: 500, height: 400 },
-          z: 1,
-        }}
-        focused
-        visible
-      />
+      <CanvasLive expanded={false} ctx={ctx} placement={appPlacement("orders")} focused visible />
     </WorkspaceSessionProvider>,
   );
   await screen.findByText("Open the workspace on the other computer.");
@@ -361,12 +351,7 @@ it("names a placed app by its title, and by its folder only when it has none", a
         <CanvasLive
           expanded={false}
           ctx={ctx}
-          placement={{
-            id: "slot",
-            source: { kind: "app", path: "orders" },
-            bounds: { x: 0, y: 0, width: 500, height: 400 },
-            z: 1,
-          }}
+          placement={appPlacement("orders")}
           focused
           visible
           onTitle={onTitle}
@@ -406,12 +391,7 @@ it("retries access and build failures without approving anything", async () => {
     publishOwnerApp,
   });
   const ctx = { workspaceId: "home", report: vi.fn() } as unknown as CanvasContext;
-  const placement: Placement = {
-    id: "slot",
-    source: { kind: "app", path: "demo" },
-    bounds: { x: 0, y: 0, width: 500, height: 400 },
-    z: 1,
-  };
+  const placement = appPlacement("demo");
   render(
     <WorkspaceSessionProvider workspaceId="home">
       <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
@@ -489,12 +469,7 @@ it("lists everything an app can do before one Allow, and sends what it can't lis
     publishOwnerApp,
   });
   const ctx = { workspaceId: "home", report: vi.fn() } as unknown as CanvasContext;
-  const placement: Placement = {
-    id: "slot",
-    source: { kind: "app", path: "shop" },
-    bounds: { x: 0, y: 0, width: 500, height: 400 },
-    z: 1,
-  };
+  const placement = appPlacement("shop");
   const widget = (
     <WorkspaceSessionProvider workspaceId="home">
       <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
@@ -569,12 +544,7 @@ it("adds a doctype to the inspected file, checks again and undoes only that edit
     listeners: new Set<(root: string) => void>(),
   };
   const ctx = { workspaceId: "home", notice, report, appEdits } as unknown as CanvasContext;
-  const placement: Placement = {
-    id: "slot",
-    source: { kind: "app", path: "garden" },
-    bounds: { x: 0, y: 0, width: 500, height: 400 },
-    z: 1,
-  };
+  const placement = appPlacement("garden");
   const canvas = (visible: boolean) => (
     <WorkspaceSessionProvider workspaceId="home">
       <article className="cv-card">
@@ -656,26 +626,13 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
     report: vi.fn(),
     refresh: vi.fn(),
   } as unknown as CanvasContext;
-  const placement: Placement = {
-    id: "slot",
-    source: { kind: "app", path: "orders" },
-    bounds: { x: 0, y: 0, width: 500, height: 400 },
-    z: 1,
-  };
+  const placement = appPlacement("orders");
   const listeners = new Set<(event: { workspaceId: string }) => void>();
   let approved = false;
   let edited = false;
   let activity!: () => void;
   const appView = vi.fn(async ({ viewId }: { viewId: string }) =>
-    approved
-      ? {
-          kind: "opened",
-          viewId,
-          publicationId: "orders",
-          partition: "owner-orders",
-          url: "http://127.0.0.1:43101/",
-        }
-      : { kind: "unapproved", viewId },
+    approved ? openedOrders(viewId) : { kind: "unapproved", viewId },
   );
   let emit!: (event: AppViewEvent) => void;
   vi.stubGlobal("dohcDesktop", {
@@ -838,24 +795,11 @@ it("wires canvas app agent setup, chat open, and Room agent selection", async ()
     report: vi.fn(),
     refresh: vi.fn(),
   } as unknown as CanvasContext;
-  const placement: Placement = {
-    id: "slot",
-    source: { kind: "app", path: "orders" },
-    bounds: { x: 0, y: 0, width: 500, height: 400 },
-    z: 1,
-  };
+  const placement = appPlacement("orders");
   let emit!: (event: AppViewEvent) => void;
   const appView = vi.fn(async (input: { action: string; viewId?: string }) =>
     input.action === "open"
-      ? {
-          kind: "opened",
-          viewId: input.viewId,
-          publicationId: "orders",
-          partition: "owner-orders",
-          url: "http://127.0.0.1:43101/",
-          liveReload: false,
-          visitors: false,
-        }
+      ? { ...openedOrders(input.viewId), liveReload: false, visitors: false }
       : { kind: "agent", viewId: input.viewId },
   );
   vi.stubGlobal("dohcDesktop", {
@@ -902,23 +846,10 @@ it("wires canvas app agent setup, chat open, and Room agent selection", async ()
 it("matches full Room agent identity, keeps disabled selections, and drops replaced or shared Room agents", async () => {
   const channel = { id: "room-2", wireId: "wire-2" } as CanvasContext["channel"];
   const storageKey = `dohc:room:${JSON.stringify(["home", "wire-2"])}:agent`;
-  const placement: Placement = {
-    id: "slot-2",
-    source: { kind: "app", path: "orders" },
-    bounds: { x: 0, y: 0, width: 500, height: 400 },
-    z: 1,
-  };
+  const placement = appPlacement("orders", { id: "slot-2" });
   const appView = vi.fn(async (input: { action: string; viewId?: string }) =>
     input.action === "open"
-      ? {
-          kind: "opened",
-          viewId: input.viewId,
-          publicationId: "orders",
-          partition: "owner-orders",
-          url: "http://127.0.0.1:43101/",
-          liveReload: false,
-          visitors: false,
-        }
+      ? { ...openedOrders(input.viewId), liveReload: false, visitors: false }
       : { kind: "agent", viewId: input.viewId },
   );
   vi.stubGlobal("dohcDesktop", {
@@ -942,38 +873,23 @@ it("matches full Room agent identity, keeps disabled selections, and drops repla
     report: vi.fn(),
     refresh: vi.fn(),
   };
-  try {
-    // 1. Replaced agent with the same ID and a different memory UUID must NOT inherit app asks.
-    localStorage.setItem(storageKey, JSON.stringify(["nova", "mem-old"]));
-    const { rerender } = render(
+  function show(choice: { memory: string; enabled: boolean }, room = channel) {
+    const nova = { id: "nova", name: "Nova", ...choice, launch: { tool: "claude-code" } };
+    const ctx = {
+      ...baseCtx,
+      channel: room,
+      settings: { settings: { agents: { nova } } },
+    } as unknown as CanvasContext;
+    return (
       <WorkspaceSessionProvider workspaceId="home">
-        <CanvasLive
-          expanded={false}
-          ctx={
-            {
-              ...baseCtx,
-              channel,
-              settings: {
-                settings: {
-                  agents: {
-                    nova: {
-                      id: "nova",
-                      name: "Nova",
-                      memory: "mem-new",
-                      enabled: true,
-                      launch: { tool: "claude-code" },
-                    },
-                  },
-                },
-              },
-            } as unknown as CanvasContext
-          }
-          placement={placement}
-          focused
-          visible
-        />
-      </WorkspaceSessionProvider>,
+        <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
+      </WorkspaceSessionProvider>
     );
+  }
+  try {
+    // A replacement with the same ID but a new memory does not inherit app asks.
+    localStorage.setItem(storageKey, JSON.stringify(["nova", "mem-old"]));
+    const { rerender } = render(show({ memory: "mem-new", enabled: true }));
     await screen.findByTestId("app-view-webview");
     const openCall = appView.mock.calls.find(([input]) => input.action === "open")?.[0] as Record<
       string,
@@ -981,70 +897,19 @@ it("matches full Room agent identity, keeps disabled selections, and drops repla
     >;
     expect(openCall.agentId).toBeUndefined();
 
-    // 2. Matching disabled agent IS synced via action: "agent" without reopening, so askAgent offers setup.
-    rerender(
-      <WorkspaceSessionProvider workspaceId="home">
-        <CanvasLive
-          expanded={false}
-          ctx={
-            {
-              ...baseCtx,
-              channel,
-              settings: {
-                settings: {
-                  agents: {
-                    nova: {
-                      id: "nova",
-                      name: "Nova",
-                      memory: "mem-old",
-                      enabled: false,
-                      launch: { tool: "claude-code" },
-                    },
-                  },
-                },
-              },
-            } as unknown as CanvasContext
-          }
-          placement={placement}
-          focused
-          visible
-        />
-      </WorkspaceSessionProvider>,
-    );
+    // A matching disabled agent syncs without reopening, so askAgent can offer setup.
+    rerender(show({ memory: "mem-old", enabled: false }));
     expect(appView).toHaveBeenCalledWith(
       expect.objectContaining({ action: "agent", agentId: "nova" }),
     );
     expect(appView.mock.calls.filter(([input]) => input.action === "open")).toHaveLength(1);
 
-    // 3. Shared Room clears agentId without reopening.
+    // A shared Room clears the selection without reopening.
     rerender(
-      <WorkspaceSessionProvider workspaceId="home">
-        <CanvasLive
-          expanded={false}
-          ctx={
-            {
-              ...baseCtx,
-              channel: { ...channel, fileLinks: { kind: "shared" } },
-              settings: {
-                settings: {
-                  agents: {
-                    nova: {
-                      id: "nova",
-                      name: "Nova",
-                      memory: "mem-old",
-                      enabled: true,
-                      launch: { tool: "claude-code" },
-                    },
-                  },
-                },
-              },
-            } as unknown as CanvasContext
-          }
-          placement={placement}
-          focused
-          visible
-        />
-      </WorkspaceSessionProvider>,
+      show(
+        { memory: "mem-old", enabled: true },
+        { ...channel, fileLinks: { kind: "shared", shares: [[]] } },
+      ),
     );
     expect(appView).toHaveBeenCalledWith(
       expect.objectContaining({ action: "agent", agentId: null }),
@@ -1186,26 +1051,12 @@ it("says only that the app stopped when it crashes while its automatic updates a
     report,
     refresh: vi.fn(),
   } as unknown as CanvasContext;
-  const placement: Placement = {
-    id: "slot",
-    source: { kind: "app", path: "orders" },
-    bounds: { x: 0, y: 0, width: 500, height: 400 },
-    z: 1,
-  };
+  const placement = appPlacement("orders");
   let emit!: (event: AppViewEvent) => void;
   const turningOn = deferred<never>();
   const appView = vi.fn(async (input: { action: string; viewId?: string }) => {
     if (input.action === "open")
-      return {
-        kind: "opened",
-        viewId: input.viewId,
-        publicationId: "orders",
-        partition: "owner-orders",
-        url: "http://127.0.0.1:43101/",
-        liveReload: true,
-        autoUpdate: true,
-        visitors: false,
-      };
+      return { ...openedOrders(input.viewId), liveReload: true, autoUpdate: true, visitors: false };
     if (input.action === "liveReload") return turningOn.promise;
     return { kind: "closed", viewId: input.viewId };
   });

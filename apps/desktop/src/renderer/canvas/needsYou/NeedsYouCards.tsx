@@ -311,11 +311,6 @@ export function ThreadQuestionCard({
   }, [settled, surely, stack, id]);
   const shows = over ? "ended" : view === "form" ? "question" : "loading";
   const [failure, setFailure] = useState<string | null>(null);
-  const live = useRef(true);
-  useEffect(() => {
-    live.current = true;
-    return () => void (live.current = false);
-  }, []);
   const canvas = home.canvasOf(
     source.from === "widget" ? { canvasId: source.canvasId } : { channelId: null },
   );
@@ -332,7 +327,7 @@ export function ThreadQuestionCard({
         });
       } else await bridge().openAgentThread({ workspaceId, agentId: source.agentId });
     } catch (cause) {
-      if (live.current) setFailure(withErrorWords("Could not open T3 Code.", cause));
+      setFailure(withErrorWords("Could not open T3 Code.", cause));
     }
   }
   const target =

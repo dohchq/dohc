@@ -7,7 +7,7 @@ import { SeenCanvas } from "./seen";
 import { NO_REFRESH_CAUSES } from "../refreshCauses";
 import { CanvasFile, FileWidget } from "./CanvasFile";
 import { WidgetFrame } from "./WidgetSettings";
-import type { CanvasContext } from "./types";
+import { canvasContext } from "./canvasContext.testSupport";
 import type { LargeFileSync } from "../../ipc/bridgeContract";
 
 vi.mock("../FileInspector", () => ({
@@ -35,23 +35,8 @@ vi.mock("./DocumentPreview", () => ({
   DocumentPreview: ({ path }: { path: string }) => <article>{path}</article>,
 }));
 
-function context(): CanvasContext {
-  return {
-    workspaceId: "private",
-    channel: {} as CanvasContext["channel"],
-    folder: "Fair",
-    title: "Fair",
-    files: [],
-    folders: [],
-    settings: null,
-    revision: 0,
-    open: vi.fn(),
-    report: vi.fn(),
-    refuseAdd: vi.fn(),
-    notice: vi.fn(),
-    refresh: vi.fn(),
-    openSettings: vi.fn(),
-  };
+function context() {
+  return canvasContext({ workspaceId: "private", folder: "Fair" });
 }
 
 function sharedPlayer(path: string, canvas = path) {
