@@ -64,8 +64,6 @@ pub(crate) struct Host {
     open: Arc<OpenWorkspace>,
     connection: ConnectionHandle,
     owner: ActorLiveApplicationOwner,
-    /// The activations a retirement tore down; shared with `owner`.
-    retired_activations: RetiredActivations,
     namespace: String,
     coordinate: ApplicationHostCoordinate,
     max_registrations: usize,
@@ -95,10 +93,6 @@ impl Host {
             && self.connection.is_current()
             && self.owner.is_current()
     }
-
-    fn retired_activations(&self) -> RetiredActivations {
-        self.retired_activations.clone()
-    }
 }
 
 pub(crate) struct Registration {
@@ -114,6 +108,29 @@ impl Registration {
     /// resolved it, including one its adoption made.
     pub(crate) fn activation_id(&self) -> Option<String> {
         self.handle.activation_id()
+    }
+
+    fn matches_session(&self, session: &super::live_session::YdocSessionView) -> bool {
+        let binding = &self.binding;
+        session.key.workspace_id == binding.workspace_id
+            && session.key.version_id == binding.main_version_id
+            && session.key.object_id == binding.object_id
+            && session.path == binding.current_path
+            && session.lineage_claim_id.as_deref() == Some(binding.lineage_claim_id.as_str())
+    }
+
+    fn output_guard(
+        self: &Arc<Self>,
+        ctx: &RequestContext,
+        reservation: Arc<dyn Send + Sync>,
+    ) -> ApplicationOutputGuard {
+        ApplicationOutputGuard {
+            activation_id: self.activation_id(),
+            registration: self.clone(),
+            cancel: ctx.cancel.clone(),
+            deadline: ctx.deadline,
+            reservation: Mutex::new(Some(reservation)),
+        }
     }
 }
 
@@ -141,7 +158,27 @@ impl Registry {
     ) -> Option<RetiredActivations> {
         self.hosts
             .get(workspace)
-            .map(|host| host.retired_activations())
+            .map(|host| host.owner.retired_activations())
+    }
+
+    fn retire_object(
+        &mut self,
+        host: &Arc<Host>,
+        object_id: &str,
+        matches: impl Fn(&Registration) -> bool,
+    ) {
+        let _fence = lock(&host.output_fence);
+        self.registrations.retain(|_, registration| {
+            if Arc::ptr_eq(&registration.host, host)
+                && registration.object_id == object_id
+                && matches(registration)
+            {
+                registration.retired.cancel();
+                false
+            } else {
+                true
+            }
+        });
     }
 
     pub(crate) fn retire_workspace(&mut self, workspace: &Arc<OpenWorkspace>) {
@@ -211,17 +248,13 @@ impl Drop for RetireOnCancellation {
     }
 }
 
-/// Output a workspace's live host answers, withheld once the host retires:
+/// Read answers from a workspace's live host, withheld once the host retires:
 /// its connection ends or its workspace detaches.
 #[derive(Debug)]
 struct HostOutputGuard {
     host: Arc<Host>,
     cancel: CancelSignal,
     deadline: Option<Instant>,
-    /// A read's answer, which has no side effect, so its caller is told
-    /// when it is cancelled, expires, or its host retires, rather than left
-    /// waiting, for as long as its connection lasts.
-    read: bool,
 }
 
 impl OutputGuard for HostOutputGuard {
@@ -257,7 +290,7 @@ impl OutputGuard for HostOutputGuard {
         true
     }
     fn withheld_error(&self) -> Option<WireError> {
-        if !self.read || !self.host.connection.is_current() {
+        if !self.host.connection.is_current() {
             return None;
         }
         // `retire` cancels `retired` before it retires the owner, so check both.
@@ -315,7 +348,7 @@ impl OutputGuard for ApplicationOutputGuard {
             && !self
                 .activation_id
                 .as_deref()
-                .is_some_and(|id| host.retired_activations.contains(id))
+                .is_some_and(|id| host.owner.retired_activations().contains(id))
             && self
                 .deadline
                 .is_none_or(|deadline| Instant::now() < deadline)
@@ -384,7 +417,6 @@ impl EngineService {
             host,
             cancel: ctx.cancel.clone(),
             deadline: ctx.deadline,
-            read: true,
         };
         if !guard.is_current() {
             return Err(workspace_unavailable());
@@ -421,22 +453,8 @@ impl EngineService {
             params.registration_id,
         )?;
         let cancellation = super::request::OperationCancellation::new(&ctx);
-        if ctx.cancel.is_cancelled() {
-            return Err(cancellation.interruption("application ACK read"));
-        }
-        if ctx.deadline.is_some_and(|end| Instant::now() >= end) {
-            return Err(WireError::new(
-                ErrorCode::DeadlineExceeded,
-                "application ACK read deadline elapsed",
-            ));
-        }
-        let guard = Arc::new(ApplicationOutputGuard {
-            activation_id: registration.activation_id(),
-            registration: registration.clone(),
-            cancel: ctx.cancel.clone(),
-            deadline: ctx.deadline,
-            reservation: Mutex::new(Some(Arc::new(()))),
-        });
+        cancellation.check_read(&ctx, "application ACK read")?;
+        let guard = Arc::new(registration.output_guard(&ctx, Arc::new(())));
         if !guard.is_current() {
             return Err(workspace_unavailable());
         }
@@ -487,13 +505,8 @@ impl EngineService {
             .lock_owned()
             .await;
         let (open, session) = self.ydoc_session(workspace.as_ref(), &params.session_id)?;
-        let b = &registration.binding;
         if !Arc::ptr_eq(&open, &registration.host.open)
-            || session.key.workspace_id != b.workspace_id
-            || session.key.version_id != b.main_version_id
-            || session.key.object_id != b.object_id
-            || session.path != b.current_path
-            || session.lineage_claim_id.as_deref() != Some(&b.lineage_claim_id)
+            || !registration.matches_session(&session)
             || session.first_update_pending
             || !registration.host.current(connection)
             || registration.retired.is_cancelled()
@@ -552,27 +565,16 @@ impl EngineService {
             serial = Arc::clone(&host.open.session_ops).lock_owned() => serial,
         };
         let (open, session) = self.ydoc_session(Some(&workspace), &session_id)?;
-        let b = &registration.binding;
         if !host.current(connection)
             || registration.retired.is_cancelled()
             || !Arc::ptr_eq(&open, &host.open)
-            || session.key.workspace_id != b.workspace_id
-            || session.key.version_id != b.main_version_id
-            || session.key.object_id != b.object_id
-            || session.path != b.current_path
-            || session.lineage_claim_id.as_deref() != Some(&b.lineage_claim_id)
+            || !registration.matches_session(&session)
             || session.content_kind != dohc_engine_collab::ContentKind::Richdoc
             || session.first_update_pending
         {
             return Err(workspace_unavailable());
         }
-        let mut guard = ApplicationOutputGuard {
-            activation_id: registration.activation_id(),
-            registration: registration.clone(),
-            cancel: ctx.cancel,
-            deadline: ctx.deadline,
-            reservation: Mutex::new(Some(reservation.clone())),
-        };
+        let mut guard = registration.output_guard(&ctx, reservation.clone());
         if !guard.is_current() {
             return Err(workspace_unavailable());
         }
@@ -687,13 +689,7 @@ impl EngineService {
         let (max_applications, reconstruction) = self.configured_settlement_admission(&ctx)?;
         let now_ms = super::request::now_ms()?;
         let token = cancellation.token();
-        let guard = Arc::new(ApplicationOutputGuard {
-            activation_id: registration.activation_id(),
-            registration: registration.clone(),
-            cancel: ctx.cancel.clone(),
-            deadline: ctx.deadline,
-            reservation: Mutex::new(Some(reconstruction.reservation.clone())),
-        });
+        let guard = Arc::new(registration.output_guard(&ctx, reconstruction.reservation.clone()));
         let mut retirement = RetireOnCancellation(Some(host));
         let sessions = self.sessions.clone();
         let events = self.events.clone();
@@ -791,7 +787,6 @@ impl EngineService {
             retired: CancelSignal::new(),
             open,
             connection: connection.clone(),
-            retired_activations: owner.retired_activations(),
             owner,
             namespace: config.namespace,
             coordinate: config.coordinate,
@@ -884,20 +879,7 @@ impl EngineService {
         };
         // Re-registering an object retires its queued acknowledgements under the
         // same fence as output polling, before the replacement writer command.
-        {
-            let mut registry = lock(&self.live_applications);
-            let _fence = lock(&host.output_fence);
-            registry.registrations.retain(|_, registration| {
-                if Arc::ptr_eq(&registration.host, &host)
-                    && registration.object_id == params.binding.object_id
-                {
-                    registration.retired.cancel();
-                    false
-                } else {
-                    true
-                }
-            });
-        }
+        lock(&self.live_applications).retire_object(&host, &params.binding.object_id, |_| true);
         if lock(&self.live_applications)
             .registrations
             .values()
@@ -1059,21 +1041,9 @@ impl EngineService {
                 .unload(object_id.clone(), activation_id.clone(), keys, root, now_ms)
                 .await?;
             if pending.is_none() {
-                {
-                    let mut registry = lock(&registry);
-                    let _fence = lock(&task_host.output_fence);
-                    registry.registrations.retain(|_, registration| {
-                        if Arc::ptr_eq(&registration.host, &task_host)
-                            && registration.object_id == object_id
-                            && ends(registration.activation_id().as_deref())
-                        {
-                            registration.retired.cancel();
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                }
+                lock(&registry).retire_object(&task_host, &object_id, |registration| {
+                    ends(registration.activation_id().as_deref())
+                });
                 sessions.end_where(|session| {
                     session.workspace == workspace
                         && session.key.object_id == object_id
@@ -1398,21 +1368,9 @@ impl EngineService {
                 .await?;
             if !target.released {
                 let serves = |tag: Option<&str>| tag == Some(key.activation_id.as_str());
-                {
-                    let mut registry = lock(&registry);
-                    let _fence = lock(&host.output_fence);
-                    registry.registrations.retain(|_, registration| {
-                        if Arc::ptr_eq(&registration.host, &host)
-                            && registration.object_id == key.object_id
-                            && serves(registration.activation_id().as_deref())
-                        {
-                            registration.retired.cancel();
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                }
+                lock(&registry).retire_object(&host, &key.object_id, |registration| {
+                    serves(registration.activation_id().as_deref())
+                });
                 sessions.end_where(|session| {
                     session.workspace == workspace
                         && session.key.object_id == key.object_id
@@ -1615,13 +1573,11 @@ impl EngineService {
             ));
         }
         // The writer command holds the permit independently of this future.
-        let guard = Arc::new(ApplicationOutputGuard {
-            activation_id: input.registration.activation_id(),
-            registration: input.registration.clone(),
-            cancel: ctx.cancel,
-            deadline: ctx.deadline,
-            reservation: Mutex::new(Some(input.reservation.clone())),
-        });
+        let guard = Arc::new(
+            input
+                .registration
+                .output_guard(&ctx, input.reservation.clone()),
+        );
         // Keep the workspace fence until the writer is terminal if the RPC is cancelled.
         let mut retirement = RetireOnCancellation(Some(host.clone()));
         let claim_events = self.events.clone();

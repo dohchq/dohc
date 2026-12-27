@@ -73,6 +73,23 @@ impl OperationCancellation {
         }
     }
 
+    /// Check the request directly in case the cancellation bridge hasn't run yet.
+    pub(super) fn check_read(&self, ctx: &RequestContext, what: &str) -> Result<(), WireError> {
+        if ctx.cancel.is_cancelled() {
+            return Err(self.interruption(what));
+        }
+        if ctx
+            .deadline
+            .is_some_and(|end| std::time::Instant::now() >= end)
+        {
+            return Err(WireError::new(
+                ErrorCode::DeadlineExceeded,
+                format!("{what} deadline elapsed"),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn token(&self) -> CancellationToken {
         self.token.clone()
     }
