@@ -22,12 +22,10 @@ fn committed<T: std::fmt::Debug>(outcome: TxnOutcome<T>) -> T {
     }
 }
 
-fn base_of(texts: &[&str]) -> Vec<u8> {
+fn base_of(text: &str) -> Vec<u8> {
     let doc = dohc_engine_collab::Ydoc::wire();
-    for text in texts {
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, text)
-            .unwrap();
-    }
+    doc.rewrite_content_to_markdown(ContentKind::Richdoc, text)
+        .unwrap();
     doc.encode_full_state()
 }
 
@@ -256,18 +254,6 @@ fn hand_over(from: &EngineStore, to: &mut EngineStore, carrier: &serde_json::Val
     }
 }
 
-fn receive(
-    from: &EngineStore,
-    to: &mut EngineStore,
-    carrier: &serde_json::Value,
-    origin: &str,
-) -> Result<ApplyDisposition<ConflictApplyResult>, SyncError> {
-    hand_over(from, to, carrier);
-    let mut parent = envelope(origin, 0, "conflict.resolve", carrier.clone());
-    parent.recorded_at_ms = carrier["effectContext"]["recordedAtMs"].as_i64().unwrap();
-    apply_conflict_envelope(to, &parent, &NoFaults, &NoLiveLeases).map(|outcome| outcome.primary)
-}
-
 fn claim(store: &EngineStore, key: &DocKey) -> Option<String> {
     dohc_engine_collab::read_marker(store, key)
         .unwrap()
@@ -302,36 +288,21 @@ fn open_reviews(store: &EngineStore) -> i64 {
         .unwrap()
 }
 
-fn relay(ops: Vec<ReplicationEnvelope>) -> RelaySyncClient<FakeRelay> {
+fn pull(peer: &mut EngineStore, ops: Vec<ReplicationEnvelope>) -> SyncPassOutcome {
     let next_cursor = i64::try_from(ops.len()).unwrap();
     RelaySyncClient::new(FakeRelay {
-        pull: Mutex::new(Some(PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops,
-            next_cursor,
-            has_more: false,
-        })),
+        pull: Mutex::new(Some(page(ops, next_cursor, false))),
         ..Default::default()
     })
-}
-
-fn pull(
-    client: &RelaySyncClient<FakeRelay>,
-    peer: &mut EngineStore,
-    leases: &dyn LeaseProbe,
-) -> SyncPassOutcome {
-    client
-        .pull_chat_workspace(
-            peer,
-            &mut WriterDocCache::new(),
-            "ws",
-            &NoFaults,
-            leases,
-            1_000,
-        )
-        .expect("the pull goes on")
+    .pull_chat_workspace(
+        peer,
+        &mut WriterDocCache::new(),
+        "ws",
+        &NoFaults,
+        &NoLiveLeases,
+        1_000,
+    )
+    .expect("the pull goes on")
 }
 
 fn pending_cursor(outcome: &SyncPassOutcome) -> Option<i64> {
@@ -343,15 +314,15 @@ fn pending_cursor(outcome: &SyncPassOutcome) -> Option<i64> {
     }
 }
 
-fn conversion_op(seq: i64, carrier: &serde_json::Value) -> ReplicationEnvelope {
-    let mut op = envelope("owner", seq, "conflict.resolve", carrier.clone());
-    op.recorded_at_ms = 21;
+fn conversion_op(carrier: &serde_json::Value) -> ReplicationEnvelope {
+    let mut op = envelope("owner", 0, "conflict.resolve", carrier.clone());
+    op.recorded_at_ms = carrier["effectContext"]["recordedAtMs"].as_i64().unwrap();
     op
 }
 
-fn later_owner_op(seq: i64) -> ReplicationEnvelope {
+fn later_owner_op() -> ReplicationEnvelope {
     let mut op = version_create_with_shipped_snapshots("owner", "later-version", Vec::new());
-    op.origin_seq = seq;
+    op.origin_seq = 1;
     op
 }
 
@@ -368,7 +339,7 @@ fn peer_without_ydoc(
 
 #[test]
 fn a_converted_note_projects_the_same_bytes_in_format_two() {
-    let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
+    let (_scratch, mut store, key) = owner(&base_of(NOTE));
     assert_eq!(note(&store, &key), (1, NOTE.to_owned()));
     let expected = prebuilt(&mut store);
     assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
@@ -427,7 +398,7 @@ fn a_crash_at_each_commit_converts_once() {
         FaultPoint::StorageBeforePersist,
         FaultPoint::StorageAfterCommitBeforeAck,
     ] {
-        let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
+        let (_scratch, mut store, key) = owner(&base_of(NOTE));
         let faults = ScriptedFaults::crash_at(point);
         let _ = {
             store.write_with(&*faults, |tx| {
@@ -457,7 +428,7 @@ fn a_note_format_two_cannot_hold_is_left_in_format_one() {
             &mut store,
             markdown,
             "moment-linked",
-            Some(&base_of(&[markdown])),
+            Some(&base_of(markdown)),
         );
         let before = claim(&store, &key);
         assert_eq!(
@@ -473,7 +444,7 @@ fn a_note_format_two_cannot_hold_is_left_in_format_one() {
 
 #[test]
 fn a_peer_that_deleted_the_note_offline_keeps_it_deleted_and_pulls_on() {
-    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base_of(&[NOTE]));
+    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base_of(NOTE));
     let (_scratch, mut peer, key) = peer_without_ydoc(&owner_store, &carrier);
     VersionedTextStore::new(&mut peer)
         .delete_text_file(
@@ -492,8 +463,7 @@ fn a_peer_that_deleted_the_note_offline_keeps_it_deleted_and_pulls_on() {
             &NoFaults,
         )
         .unwrap();
-    let client = relay(vec![conversion_op(0, &carrier), later_owner_op(1)]);
-    let outcome = pull(&client, &mut peer, &NoLiveLeases);
+    let outcome = pull(&mut peer, vec![conversion_op(&carrier), later_owner_op()]);
     assert_eq!(pending_cursor(&outcome), Some(2), "{outcome:?}");
     assert_eq!(read_replication_acked_seq(&peer, "ws", "owner").unwrap(), 1);
     assert_eq!(read_at(&mut peer, "doc.md"), None);
@@ -503,12 +473,19 @@ fn a_peer_that_deleted_the_note_offline_keeps_it_deleted_and_pulls_on() {
 
 #[test]
 fn a_peer_with_an_unsent_edit_keeps_it_in_review() {
-    let base = base_of(&[NOTE]);
+    let base = base_of(NOTE);
     let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base);
     let (_scratch, mut peer, key) = owner(&base);
     let before = claim(&peer, &key);
     edit(&mut peer, &key, "An unsent edit.\n", "moment-unsent");
-    receive(&owner_store, &mut peer, &carrier, "owner").unwrap();
+    hand_over(&owner_store, &mut peer, &carrier);
+    apply_conflict_envelope(
+        &mut peer,
+        &conversion_op(&carrier),
+        &NoFaults,
+        &NoLiveLeases,
+    )
+    .unwrap();
     assert_eq!(claim(&peer, &key), before);
     assert_eq!(open_reviews(&peer), 1);
     assert_eq!(text(&mut peer), "An unsent edit.\n");
@@ -538,7 +515,6 @@ fn typed_on_replaced(
     store: &EngineStore,
     base: &[u8],
     carrier: &serde_json::Value,
-    origin: &str,
 ) -> ReplicationEnvelope {
     let typed = {
         let doc = dohc_engine_collab::Ydoc::wire();
@@ -547,7 +523,7 @@ fn typed_on_replaced(
             .unwrap()
     };
     envelope(
-        origin,
+        "joiner",
         0,
         "ydoc.update",
         json!({
@@ -615,7 +591,7 @@ fn remote_changes_cover_a_late_recovery_inside_the_app_folder() {
     };
     use dohc_engine_storage::remote_changes::{remote_changes_applied_in, remote_paths_since_in};
 
-    let base = base_of(&[NOTE]);
+    let base = base_of(NOTE);
     let (_scratch, mut store, key, carrier) = converted_peer(&base);
     // The note was in Orders at conversion. Both the active note and the
     // offline peer's update now name doc.md outside the app.
@@ -623,7 +599,7 @@ fn remote_changes_cover_a_late_recovery_inside_the_app_folder() {
         &mut store,
         "UPDATE ydoc_inactive_lineages SET path='Orders/doc.md' WHERE object_id='object-a'",
     );
-    let typed = typed_on_replaced(&store, &base, &carrier, "joiner");
+    let typed = typed_on_replaced(&store, &base, &carrier);
     let count = |store: &EngineStore| {
         store
             .read_with(|conn| remote_changes_applied_in(conn, "ws"))
@@ -704,12 +680,12 @@ fn remote_changes_cover_a_late_recovery_inside_the_app_folder() {
 
 #[test]
 fn a_save_typed_on_the_replaced_claim_is_history_and_the_owner_pulls_on() {
-    let base = base_of(&[NOTE]);
+    let base = base_of(NOTE);
     let (_scratch, mut store, key, carrier) = converted_peer(&base);
-    let typed = typed_on_replaced(&store, &base, &carrier, "joiner");
+    let typed = typed_on_replaced(&store, &base, &carrier);
     let saved = format!("moment-ydoc-{}", "c".repeat(64));
     let save = saved_as(&mut store, "joiner", &saved, STALE);
-    let outcome = pull(&relay(vec![typed, save]), &mut store, &NoLiveLeases);
+    let outcome = pull(&mut store, vec![typed, save]);
     assert_eq!(pending_cursor(&outcome), Some(2), "{outcome:?}");
     assert_eq!(
         read_replication_acked_seq(&store, "ws", "joiner").unwrap(),
@@ -753,7 +729,7 @@ fn deliver(store: &mut EngineStore, op: &ReplicationEnvelope) {
 
 #[test]
 fn a_diverging_save_on_a_claim_nothing_replaced_still_opens_a_review() {
-    let base = base_of(&[NOTE]);
+    let base = base_of(NOTE);
     for lineage in [None, Some("claim-elsewhere")] {
         let (_scratch, _path, mut store) = open_store();
         seed_identity(&mut store);
