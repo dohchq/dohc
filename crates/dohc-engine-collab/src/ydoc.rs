@@ -3016,7 +3016,7 @@ fn blocks_read_alike(
                     }))
     };
     let item_alike = |source: &MdListItem<'_>, projection: &MdListItem<'_>| {
-        text_alike(&source.paragraph, &projection.paragraph, TextPlace::Item)
+        text_alike(&source.paragraph, &projection.paragraph, TextPlace::Block)
             && blocks_read_alike(source.blocks(), projection.blocks(), reading)
     };
     let items_alike = |source: &[MdListItem<'_>], projection: &[MdListItem<'_>]| {
@@ -3052,7 +3052,7 @@ fn blocks_read_alike(
                 source.len() == projection.len()
                     && source.iter().zip(projection.iter()).all(
                         |((source, blocks), (projected, projected_blocks))| {
-                            text_alike(source, projected, TextPlace::Item)
+                            text_alike(source, projected, TextPlace::Block)
                                 && blocks_read_alike(blocks, projected_blocks, reading)
                         },
                     )
@@ -3107,10 +3107,8 @@ fn blocks_read_alike(
 /// Where a run of text the engine keeps as written sits in its block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TextPlace {
-    /// A paragraph. Each of its lines can start a block for a reader.
+    /// Paragraph or list item text. Each line can start a block for a reader.
     Block,
-    /// A list item's text, which starts a block and then continues it.
-    Item,
     /// Heading text, read inline.
     Inline,
     /// A table cell, read inline. A `<br>` here separates the cell's blocks,
@@ -3203,7 +3201,7 @@ fn read_text(text: &str, place: TextPlace) -> (String, Vec<String>) {
     let mut resolved = String::with_capacity(text.len());
     let mut syntax = Vec::new();
     let tag = encoded_tag_span(text);
-    if matches!(place, TextPlace::Block | TextPlace::Item) {
+    if place == TextPlace::Block {
         // A list item's text starts a paragraph too, so a link reference
         // definition can open it.
         for (index, line) in text.split('\n').enumerate() {
@@ -7594,9 +7592,7 @@ fn leading_markdown_block_escape_index(markdown: &str) -> Option<(usize, bool)> 
 // the text the file holds, and reads them with marked 17's own rules. The
 // projector finds them by the same rules: it writes an empty link as it is,
 // and a definition as one tag span, whose exact bytes the importer reads back
-// as the same text. The importer's tests pin marked's readings of the cases
-// `marked_literal_source_readings` repeats here, and compare the importer's
-// own copy of `EmptyLinks` with marked on generated text.
+// as the same text.
 
 /// A run of bare destination text, which every candidate whose destination
 /// starts in it shares: where it stops, its last two `)`, and what the rule
@@ -8029,15 +8025,10 @@ impl<'a> EmptyLinks<'a> {
     }
 }
 
-/// Where a `"…"`, `'…'`, or `(…)` definition title at `at` can end, in the
-/// order the pattern `open(?:\\close?|[^close\\])*close` tries them.
+/// `at` points to the opening double quote of a definition title.
+/// Return byte offsets just past each possible closing quote in match order.
 fn quoted_title_ends(text: &str, at: usize) -> Vec<usize> {
-    let close = match text[at..].chars().next() {
-        Some('"') => '"',
-        Some('\'') => '\'',
-        Some('(') => ')',
-        _ => return Vec::new(),
-    };
+    let close = '"';
     let mut escaped = Vec::new();
     let mut last = None;
     let mut index = at + 1;
@@ -11591,9 +11582,8 @@ mod projection_tests {
         }
     }
 
-    /// The relay's `renderedReferences` checks the same vectors.
     #[test]
-    fn references_read_by_the_rule_the_relay_shares() {
+    fn rendered_references_match_the_reading_vectors() {
         #[derive(serde::Deserialize)]
         struct Vector {
             text: String,
