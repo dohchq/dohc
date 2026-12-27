@@ -1,7 +1,6 @@
 import { seedCurrentFiles } from "./testing/seedCurrentFiles";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { closeTestStorages, inspectDatabase, sha256, type InspectionDatabase } from "./testing";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -13,71 +12,65 @@ import {
   registerLiveDeliveryBaseline,
 } from "./storage/liveDeliveryReservations.js";
 
-interface RawDatabase {
-  close(): void;
-  exec(sql: string): void;
-  prepare(sql: string): {
-    all(...params: unknown[]): Array<Record<string, unknown>>;
-    get(...params: unknown[]): Record<string, unknown> | undefined;
-    run(...params: unknown[]): unknown;
-  };
-}
-const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
-  DatabaseSync: new (path: string) => RawDatabase;
-};
 const roots: string[] = [];
 const documents = "sync_relay_live_documents";
 
 afterEach(async () => {
+  await closeTestStorages();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
-function raw<T>(path: string, inspect: (db: RawDatabase) => T): T {
-  const db = new DatabaseSync(path);
+function raw<T>(path: string, inspect: (db: InspectionDatabase) => T): T {
+  const db = inspectDatabase(path);
   try {
     return inspect(db);
   } finally {
     db.close();
   }
 }
-function reopen(path: string): void {
-  openSyncRelayStorage(path).close();
-}
+
 async function database(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "dohc-live-authority-schema-"));
   roots.push(root);
   const path = join(root, "relay.sqlite");
-  reopen(path);
+  openSyncRelayStorage(path).close();
   return path;
 }
+
 // These rows exercise SQLite representability, not validated Yjs admission.
-function baseline(db: Pick<RawDatabase, "prepare">, changed: Record<string, unknown> = {}): void {
-  const row = {
+function insert(
+  db: Pick<InspectionDatabase, "prepare">,
+  table: typeof documents | "sync_relay_object_moments" | "sync_relay_share_grants",
+  row: Record<string, unknown>,
+) {
+  const columns = Object.keys(row);
+  db.prepare(
+    `INSERT INTO ${table} (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`,
+  ).run(...Object.values(row));
+}
+
+function baseline(db: Pick<InspectionDatabase, "prepare">): void {
+  insert(db, documents, {
     workspace_id: "workspace-1",
     main_version_id: "main",
     object_id: "object-1",
-    lineage_claim_id: "a".repeat(64),
+    lineage_claim_id: readLineage,
     replaces_lineage_claim_id: null,
     current_path: "docs/a.md",
     baseline_moment_relay_seq: 1,
     baseline_projected_sha256: "b".repeat(64),
-    baseline_projected_byte_length: 0,
-    baseline_digest: "a".repeat(64),
-    baseline_bytes: new Uint8Array([0]),
+    baseline_projected_byte_length: 1,
+    baseline_digest: readLineage,
+    baseline_bytes: readBaseline,
     lineage_state: "current",
     admission_state: "open",
-    restore_fence_generation: 0,
+    restore_fence_generation: 7,
     registered_at_ms: 0,
     retired_at_ms: null,
-    ...changed,
-  };
-  db.prepare(
-    `INSERT INTO ${documents} (${Object.keys(row).join(",")}) VALUES (${Object.keys(row)
-      .map(() => "?")
-      .join(",")})`,
-  ).run(...Object.values(row));
+  });
 }
-function workspace(db: RawDatabase): void {
+
+function workspace(db: InspectionDatabase): void {
   db.exec("PRAGMA foreign_keys = ON");
   db.prepare(
     "INSERT INTO sync_relay_workspaces (workspace_id, owner_user_id, created_at_ms) VALUES (?, ?, ?)",
@@ -86,7 +79,7 @@ function workspace(db: RawDatabase): void {
 
 // These synthetic bytes and moments prove authority reads, not validated registration.
 const readBaseline = new Uint8Array([0, 0]);
-const readLineage = createHash("sha256").update(readBaseline).digest("hex");
+const readLineage = sha256(readBaseline);
 const readDocument = {
   workspaceId: "workspace-1",
   mainVersionId: "main",
@@ -103,8 +96,8 @@ const readHost = {
   connectionId: "connection-1",
 } as const;
 
-function seedReadMoment(db: RawDatabase, changed: Record<string, unknown> = {}): void {
-  const row = {
+function seedReadMoment(db: InspectionDatabase): void {
+  insert(db, "sync_relay_object_moments", {
     workspace_id: "workspace-1",
     object_id: "object-1",
     relay_seq: 1,
@@ -115,19 +108,11 @@ function seedReadMoment(db: RawDatabase, changed: Record<string, unknown> = {}):
     content_kind: "text",
     byte_length: 1,
     recorded_at_ms: 1,
-    ...changed,
-  };
-  db.prepare(
-    `INSERT INTO sync_relay_object_moments (${Object.keys(row).join(",")}) VALUES (${Object.keys(
-      row,
-    )
-      .map(() => "?")
-      .join(",")})`,
-  ).run(...Object.values(row));
+  });
 }
 
-function seedReadGrant(db: RawDatabase, changed: Record<string, unknown> = {}): void {
-  const row = {
+function seedReadGrant(db: InspectionDatabase, changed: Record<string, unknown> = {}): void {
+  insert(db, "sync_relay_share_grants", {
     grant_id: "edit-1",
     share_id: "share-1",
     principal_kind: "user",
@@ -140,12 +125,7 @@ function seedReadGrant(db: RawDatabase, changed: Record<string, unknown> = {}): 
     revoked_at_ms: null,
     parent_grant_id: null,
     ...changed,
-  };
-  db.prepare(
-    `INSERT INTO sync_relay_share_grants (${Object.keys(row).join(",")}) VALUES (${Object.keys(row)
-      .map(() => "?")
-      .join(",")})`,
-  ).run(...Object.values(row));
+  });
 }
 
 async function withBindingFixture(
@@ -172,13 +152,7 @@ async function withBindingFixture(
     const context = storage as StorageContext;
     context.tx(() => {
       prepareLiveDeliveryWorkspace(context, readDocument.workspaceId, readHost.hostId);
-      baseline(context.db, {
-        lineage_claim_id: readLineage,
-        baseline_digest: readLineage,
-        baseline_bytes: readBaseline,
-        baseline_projected_byte_length: 1,
-        restore_fence_generation: 7,
-      });
+      baseline(context.db);
       registerLiveDeliveryBaseline(context, readDocument, readHost.hostId);
     });
     expect(
