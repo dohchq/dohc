@@ -7,6 +7,7 @@ import {
   closeTestStorages,
   createShare,
   json,
+  moment,
   putBlob,
   request,
   testHandler,
@@ -17,53 +18,12 @@ afterEach(closeTestStorages);
 
 const OTHER_WIRE = "channel_wire_other";
 
-function noteOp(sha: string) {
-  return {
-    originSeq: 0,
-    opKind: "moment.append",
-    payload: {
-      momentId: "m1",
-      versionId: "main",
-      objectId: "o1",
-      path: "docs/shared.md",
-      recordedAtMs: 3000,
-      operation: "write",
-      payloadBeforeBlobSha256: null,
-      payloadBeforePath: null,
-      payloadAfterBlobSha256: sha,
-      payloadAfterPath: "docs/shared.md",
-      metadata: { origin: "user" },
-      beforePresent: "null",
-    },
-    recordedAtMs: 3000,
-  };
-}
-
-async function unrelatedRows(
-  h: ReturnType<typeof testHandler>,
-  batches: number,
-  perBatch: number,
-): Promise<void> {
-  for (let batch = 0; batch < batches; batch += 1) {
-    await appendLog(
-      h,
-      "owner",
-      "w",
-      Array.from({ length: perBatch }, (_, index) => ({
-        originSeq: index,
-        ...chatThreadCreate(`thread-${batch}-${index}`, OTHER_WIRE),
-        recordedAtMs: 1000 + index,
-      })),
-      { originId: `origin-unrelated-${batch}` },
-    );
-  }
-}
-
-async function shareOfOneNoteBehind(batches: number, perBatch: number) {
+async function shareOfOneNoteBehind() {
   const storage = await testStorage();
   const h = testHandler(storage, { nowMs: () => 4242 });
   await claimWorkspace(h, "owner", "w");
-  const sha = await putBlob(h, "owner", "w", "shared note");
+  const content = "shared note";
+  await putBlob(h, "owner", "w", content);
   await appendLog(
     h,
     "owner",
@@ -71,8 +31,26 @@ async function shareOfOneNoteBehind(batches: number, perBatch: number) {
     [{ originSeq: 0, ...chatChannelCreate(OTHER_WIRE, { kind: "channel" }), recordedAtMs: 1000 }],
     { originId: "origin-channel" },
   );
-  await unrelatedRows(h, batches, perBatch);
-  await appendLog(h, "owner", "w", [noteOp(sha)], { originId: "origin-note" });
+  for (let batch = 0; batch < 50; batch += 1) {
+    await appendLog(
+      h,
+      "owner",
+      "w",
+      Array.from({ length: 200 }, (_, index) => ({
+        originSeq: index,
+        ...chatThreadCreate(`thread-${batch}-${index}`, OTHER_WIRE),
+        recordedAtMs: 1000 + index,
+      })),
+      { originId: `origin-unrelated-${batch}` },
+    );
+  }
+  const note = moment("docs/shared.md", content, {
+    momentId: "m1",
+    objectId: "o1",
+    originSeq: 0,
+    recordedAtMs: 3000,
+  });
+  await appendLog(h, "owner", "w", [note], { originId: "origin-note" });
   const shareId = await createShare(h, "owner", "w", {
     recipientUserId: "member",
     paths: ["docs/shared.md"],
@@ -87,7 +65,7 @@ async function shareOfOneNoteBehind(batches: number, perBatch: number) {
 }
 
 it("stops a page at 10,000 rows, and the next page goes on from its cursor", async () => {
-  const { page } = await shareOfOneNoteBehind(50, 200);
+  const { page } = await shareOfOneNoteBehind();
 
   const first = await page(0);
 

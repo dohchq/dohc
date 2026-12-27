@@ -15,10 +15,10 @@ import {
   testStorage,
 } from "./testing";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
-import { inspectDatabase, storagePath } from "./testing";
 import { CHAT_HISTORY_WINDOWS } from "./namedRecipientChat";
 import { expectHiddenChatUnseen, fileChanges, seedLog, watchWindows } from "./testing/chatHistory";
-import type { SyncRelayStorage, SyncRelayShareGrantRow } from "./storage";
+import type { StorageContext } from "./storage/context";
+import { insertShareGrant } from "./storage/shares";
 
 const limits = {
   maxSessions: 8,
@@ -59,7 +59,7 @@ async function fixture(ownerName = "owner") {
     },
     grant: grant("write", "alice", "read-write"),
   });
-  addGrant(storage, grant("read", "reader", "read-only"));
+  insertShareGrant(storage as StorageContext, grant("read", "reader", "read-only"));
   let clock = 2000;
   const handler = testHandler(storage, {
     lookupUserDisplayName: (userId) =>
@@ -110,25 +110,7 @@ async function fixture(ownerName = "owner") {
     post,
   };
 }
-function addGrant(storage: SyncRelayStorage, value: SyncRelayShareGrantRow) {
-  const db = inspectDatabase(storagePath(storage));
-  db.prepare(`INSERT INTO sync_relay_share_grants
-    (grant_id, share_id, principal_kind, principal_user_id, principal_email, access, generation, status, created_at_ms, revoked_at_ms, parent_grant_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-    value.grantId,
-    value.shareId,
-    value.principalKind,
-    value.principalUserId,
-    value.principalEmail,
-    value.access,
-    value.generation,
-    value.status,
-    value.createdAtMs,
-    value.revokedAtMs,
-    value.parentGrantId,
-  );
-  db.close();
-}
+
 function grant(grantId: string, userId: string, access: "read-only" | "read-write") {
   return {
     grantId,
