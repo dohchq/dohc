@@ -1,3 +1,4 @@
+import { matchesSchema, matchesSchemaSql } from "./schemaComparison";
 import type { SqliteDb } from "./types";
 
 export const PUSH_SUBSCRIPTIONS = "sync_relay_push_subscriptions";
@@ -74,23 +75,14 @@ const PUSH_DEVICE_SCHEMA = {
   [PUSH_GENERATIONS]: PUSH_SCHEMA[PUSH_GENERATIONS],
 } as const;
 
-const normalize = (sql: string) => sql.trim().replace(/;$/u, "").replace(/\s+/gu, " ");
-
 function assertSchema(db: SqliteDb, schema: Record<string, string>): void {
   const objects = db
     .prepare(
       `SELECT name, sql FROM sqlite_schema WHERE tbl_name IN (${TABLES.map(() => "?").join(", ")}) AND sql IS NOT NULL ORDER BY name`,
     )
     .all(...TABLES);
-  const expected = Object.keys(schema).sort();
   if (
-    objects.length !== expected.length ||
-    objects.some(
-      (row, index) =>
-        row.name !== expected[index] ||
-        typeof row.sql !== "string" ||
-        normalize(row.sql) !== normalize(schema[row.name as string]!),
-    ) ||
+    !matchesSchema(objects, schema) ||
     !db.prepare(`SELECT 1 FROM ${PUSH_GENERATIONS} WHERE singleton = 1`).get()
   ) {
     throw new Error("push subscription schema is missing or damaged");
@@ -187,7 +179,7 @@ export function initializeAndroidPushDeviceSchema(db: SqliteDb): void {
   }
   for (const [name, sql] of Object.entries(PUSH_ANDROID_SCHEMA)) {
     const found = held(name);
-    if (typeof found !== "string" || normalize(found) !== normalize(sql))
+    if (!matchesSchemaSql(found, sql))
       throw new Error("push subscription schema is missing or damaged");
   }
 }
@@ -211,7 +203,7 @@ export function initializePushRevokedSessionSchema(db: SqliteDb): void {
     .prepare("SELECT sql FROM sqlite_schema WHERE name = ?")
     .get(PUSH_REVOKED_SESSIONS)?.sql;
   if (marked(db, REVOKED_MARKER)) {
-    if (typeof sql !== "string" || normalize(sql) !== normalize(PUSH_REVOKED_SCHEMA))
+    if (!matchesSchemaSql(sql, PUSH_REVOKED_SCHEMA))
       throw new Error("push subscription schema is missing or damaged");
     return;
   }

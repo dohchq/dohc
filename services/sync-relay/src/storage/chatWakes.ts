@@ -10,6 +10,7 @@ import {
 } from "@dohc/workspace-contracts/chat-wakes";
 import { notifyChatWakeChange } from "../relayWriteChanges";
 import type { StorageContext } from "./context";
+import { matchesSchema } from "./schemaComparison";
 import type { SqliteDb } from "./types";
 
 const MARKER = "chat-wakes-v1";
@@ -114,25 +115,13 @@ const SCHEMA = {
   ON sync_relay_chat_wakes(ended_at_ms) WHERE ended_at_ms IS NOT NULL`,
 } as const;
 
-const normalize = (sql: string) => sql.trim().replace(/;$/u, "").replace(/\s+/gu, " ");
-
 function assertSchema(db: SqliteDb): void {
   const objects = db
     .prepare(
       "SELECT name, sql FROM sqlite_schema WHERE tbl_name IN (?, ?, ?, ?) AND sql IS NOT NULL ORDER BY name",
     )
     .all(RUNNERS, WAKES, HEADS, CHAT_WAKE_RETRIES);
-  const expected = Object.keys(SCHEMA).sort();
-  const schema: Record<string, string> = SCHEMA;
-  if (
-    objects.length !== expected.length ||
-    objects.some(
-      (row, index) =>
-        row.name !== expected[index] ||
-        typeof row.sql !== "string" ||
-        normalize(row.sql) !== normalize(schema[row.name as string]!),
-    )
-  ) {
+  if (!matchesSchema(objects, SCHEMA)) {
     throw new Error("chat wake schema is missing or damaged");
   }
 }

@@ -83,13 +83,20 @@ function publish(
   operationId: string,
   messageId: string,
   targets: ChatWakeTarget[],
-  input: { accountId?: string; workspaceId?: string; held?: boolean } = {},
+  input: { accountId?: string; workspaceId?: string; threadId?: string; held?: boolean } = {},
 ) {
   return record(
     storage,
     operationId,
     input,
-  )({ publish: { messageId, threadId: "thread-1", held: input.held ?? false, targets } });
+  )({
+    publish: {
+      messageId,
+      threadId: input.threadId ?? "thread-1",
+      held: input.held ?? false,
+      targets,
+    },
+  });
 }
 
 function wakes(storage: SyncRelayStorage) {
@@ -115,18 +122,18 @@ it("deletes runners and wakes with their workspace, keeps retries' bindings, and
     context.db
       .prepare("UPDATE sync_relay_workspaces SET owner_user_id = ? WHERE workspace_id = ?")
       .run(ownerUserId, workspaceId);
+  const declare = (accountId: string, workspaceId: string, installId: "mac" | "laptop" = "mac") =>
+    storage.replaceChatRunners({
+      accountId,
+      workspaceId,
+      installId,
+      computerLabel: installId === "mac" ? "Mac" : "Laptop",
+      runners: [{ agentId: "default", handle: "claude", displayName: "Claude", enabled: true }],
+      nowMs: NOW,
+    });
   const retried = (accountId: string, workspaceId: string, operationId: string) => {
     // The computer the retry moves to holds a leased declaration.
-    expect(
-      storage.replaceChatRunners({
-        accountId,
-        workspaceId,
-        installId: "laptop",
-        computerLabel: "Laptop",
-        runners: [{ agentId: "default", handle: "claude", displayName: "Claude", enabled: true }],
-        nowMs: NOW,
-      }),
-    ).toBe(true);
+    expect(declare(accountId, workspaceId, "laptop")).toBe(true);
     const wakeId = wakeOf(`message-${workspaceId}`, "claude", 1, workspaceId, accountId);
     storage.claimChatWake({ accountId, wakeId, installId: "mac", nowMs: NOW });
     expect(
@@ -145,15 +152,6 @@ it("deletes runners and wakes with their workspace, keeps retries' bindings, and
         "SELECT account_id, workspace_id FROM sync_relay_chat_wake_retries ORDER BY account_id, workspace_id",
       )
       .all();
-  const declare = (accountId: string, workspaceId: string) =>
-    storage.replaceChatRunners({
-      accountId,
-      workspaceId,
-      installId: "mac",
-      computerLabel: "Mac",
-      runners: [{ agentId: "default", handle: "claude", displayName: "Claude", enabled: true }],
-      nowMs: NOW,
-    });
   for (const [accountId, workspaceId] of [
     ["ana", "trip"],
     ["ana", "other"],
@@ -416,28 +414,8 @@ it("lists the threads whose wakes changed after a position, only in the workspac
       since,
       through: storage.chatWakeHead(accountId),
     });
-  record(
-    storage,
-    "op-1",
-  )({
-    publish: {
-      messageId: "message-1",
-      threadId: "thread-a",
-      held: false,
-      targets: [target("claude", "mac")],
-    },
-  });
-  record(
-    storage,
-    "op-2",
-  )({
-    publish: {
-      messageId: "message-2",
-      threadId: "thread-b",
-      held: false,
-      targets: [target("claude", "mac")],
-    },
-  });
+  publish(storage, "op-1", "message-1", [target("claude", "mac")], { threadId: "thread-a" });
+  publish(storage, "op-2", "message-2", [target("claude", "mac")], { threadId: "thread-b" });
   const published = storage.chatWakeHead("ana");
   expect(changes(0)).toEqual({ next: published, threadIds: ["thread-a", "thread-b"] });
   storage.claimChatWake({

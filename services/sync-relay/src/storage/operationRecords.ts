@@ -8,6 +8,7 @@ import {
 } from "./chatWakes";
 import type { StorageContext } from "./context";
 import { rowToLogRow } from "./rows";
+import { matchesSchema } from "./schemaComparison";
 import type { SqliteDb, SyncRelayLogRow } from "./types";
 
 export const ACCOUNT_OPERATIONS = "sync_relay_account_operations";
@@ -76,25 +77,13 @@ function tombstone(stage: string): string {
     created_at_ms = NULL, updated_at_ms = NULL, settled_at_ms = NULL, log_floor = NULL, log_ceiling = NULL`;
 }
 
-const normalize = (sql: string) => sql.trim().replace(/;$/u, "").replace(/\s+/gu, " ");
-
 function assertSchema(db: SqliteDb): void {
   const objects = db
     .prepare(
       "SELECT name, sql FROM sqlite_schema WHERE (tbl_name = ? OR name IN (?, ?)) AND sql IS NOT NULL ORDER BY name",
     )
     .all(ACCOUNT_OPERATIONS, WORKSPACE_DELETED, IDENTITY_ENDED);
-  const expected = Object.keys(SCHEMA).sort();
-  const schema: Record<string, string> = SCHEMA;
-  if (
-    objects.length !== expected.length ||
-    objects.some(
-      (row, index) =>
-        row.name !== expected[index] ||
-        typeof row.sql !== "string" ||
-        normalize(row.sql) !== normalize(schema[row.name as string]!),
-    )
-  ) {
+  if (!matchesSchema(objects, SCHEMA)) {
     throw new Error("account operation schema is missing or damaged");
   }
 }

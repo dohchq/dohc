@@ -15,6 +15,7 @@ import { badRequest, notFound } from "../errors";
 import { workspaceIsDeleted } from "./accountDeletion";
 import type { StorageContext } from "./context";
 import { assertMayBind } from "./pushDevices";
+import { matchesSchemaSql } from "./schemaComparison";
 import type { SqliteDb } from "./types";
 
 export const PUSH_ALERT_PREFERENCES = "sync_relay_phone_alert_preferences";
@@ -54,7 +55,6 @@ const PREFERENCES_SCHEMA = {
   ON sync_relay_phone_muted_workspaces(workspace_id)`,
 } as const;
 
-const normalize = (sql: string) => sql.trim().replace(/;$/u, "").replace(/\s+/gu, " ");
 const marked = (db: SqliteDb) =>
   db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?").get(MARKER) !==
   undefined;
@@ -62,7 +62,7 @@ const marked = (db: SqliteDb) =>
 function assertSchema(db: SqliteDb): void {
   for (const [name, sql] of Object.entries(PREFERENCES_SCHEMA)) {
     const row = db.prepare("SELECT sql FROM sqlite_schema WHERE name = ?").get(name);
-    if (typeof row?.sql !== "string" || normalize(row.sql) !== normalize(sql))
+    if (!matchesSchemaSql(row?.sql, sql))
       throw new Error("push preferences schema is missing or damaged");
   }
 }
