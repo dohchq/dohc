@@ -523,6 +523,51 @@ impl SetAsideNotes {
     }
 }
 
+// Windows holds the workspace folder open for the lifetime of the binding.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_retries_when_the_workspace_folder_returns() {
+    let scratch = ScratchDir::new().unwrap();
+    let reader = witness_reader(&scratch, "witness-safe");
+    let notes = SetAsideNotes::new(2, None, reader, scratch).await;
+    let root = notes.scratch.path();
+    let other = ScratchDir::new().unwrap();
+    let away = other.path().join("away");
+    std::fs::rename(root, &away).unwrap();
+    let (cancel, mut passes, task) = notes.recover();
+    assert!(next_pass(&mut passes).await.is_empty());
+
+    // A replacement folder is not the home whose saves are pending.
+    {
+        let _gate = notes.open.capture_apply_gate.lock().await;
+        // Discard passes from before this swap while no new write can start.
+        while let Ok(attempts) = passes.try_recv() {
+            assert!(attempts.is_empty());
+        }
+        std::fs::create_dir_all(root.join(".dohc/engine")).unwrap();
+        std::fs::write(root.join(".dohc/engine/engine.db"), []).unwrap();
+    }
+    assert!(next_pass(&mut passes).await.is_empty());
+    {
+        let _gate = notes.open.capture_apply_gate.lock().await;
+        std::fs::rename(root, other.path().join("replacement")).unwrap();
+        std::fs::rename(away, root).unwrap();
+    }
+    // No new edit, epoch change or explicit wake.
+    notes.wait_until_waiting(&[]).await;
+    cancel.cancel();
+    task.await.unwrap();
+    for (index, key) in notes.keys.iter().enumerate() {
+        let edited = edited_note(index).0.project(ContentKind::Richdoc).unwrap();
+        assert_eq!(notes.head(key), edited.content);
+    }
+    notes
+        .service
+        .workspace_close(Some(notes.handle))
+        .await
+        .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn set_aside_notes_leave_room_for_other_note_checks() {
     let scratch = ScratchDir::new().unwrap();
