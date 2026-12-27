@@ -1624,7 +1624,15 @@ fn apply_moment_append(
         base_moment_id,
         Some((local_root.as_deref(), Some(payload.moment_id.as_str()))),
     );
-    let base = before_conflict_side(payload);
+    let base = match &remote_before {
+        MomentBefore::Present(snapshot) => side_from_snapshot(snapshot),
+        MomentBefore::Absent | MomentBefore::Null => ConflictSide::absent(
+            payload
+                .payload_before_path
+                .as_deref()
+                .unwrap_or(&payload.path),
+        ),
+    };
     let mut opened = open_or_coalesce(
         tx,
         &envelope.workspace_id,
@@ -3271,6 +3279,23 @@ fn require_binary_blob(tx: &Transaction<'_>, sha: &str) -> Result<i64, SyncError
         .ok_or(SyncError::BlobInvalid)
 }
 
+// Only one blob join matches the kind. A missing length means the head
+// and its stored content disagree.
+macro_rules! snapshot_query {
+    ($selection:literal) => {
+        concat!(
+            "SELECT s.object_id,s.path,COALESCE(s.content_kind,'text'), \
+                s.blob_sha256,s.binary_sha256,COALESCE(b.byte_length,bb.byte_length), \
+                s.updated_at_ms,s.latest_moment_id,s.metadata_origin, \
+                s.metadata_summary,s.metadata_correlation_id \
+             FROM snapshots s \
+             LEFT JOIN blobs b ON b.sha256=s.blob_sha256 AND COALESCE(s.content_kind,'text')='text' \
+             LEFT JOIN binary_blobs bb ON bb.sha256=s.binary_sha256 AND COALESCE(s.content_kind,'text')='binary' ",
+            $selection
+        )
+    };
+}
+
 fn select_snapshot_by_object(
     tx: &rusqlite::Connection,
     workspace_id: &str,
@@ -3278,25 +3303,16 @@ fn select_snapshot_by_object(
     object_id: &str,
 ) -> Result<Option<Snapshot>, SyncError> {
     let snapshot = text::ReadSnapshot::new(tx).map_err(SyncError::corrupt)?;
-    let row = tx.query_row(
-        "SELECT s.object_id,s.version_id,s.path,COALESCE(s.content_kind,'text'), \
-                s.blob_sha256,s.binary_sha256,b.sha256,COALESCE(b.byte_length,bb.byte_length), \
-                s.updated_at_ms,s.latest_moment_id,s.metadata_origin,
-                s.metadata_summary,s.metadata_correlation_id \
-         FROM snapshots s \
-         LEFT JOIN blobs b ON b.sha256=s.blob_sha256 AND COALESCE(s.content_kind,'text')='text' \
-         LEFT JOIN binary_blobs bb ON bb.sha256=s.binary_sha256 AND COALESCE(s.content_kind,'text')='binary' \
-         WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.object_id=?3",
-        params![workspace_id, version_id, object_id],
-        snapshot_from_row,
-    )
-    .optional()
-    .map_err(SyncError::corrupt)?
-    .transpose()?;
-    snapshot.finish(
-        hydrate_snapshots(tx, row.into_iter().collect()).map(|rows| rows.into_iter().next()),
-        SyncError::corrupt,
-    )
+    let row = tx
+        .query_row(
+            snapshot_query!("WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.object_id=?3"),
+            params![workspace_id, version_id, object_id],
+            snapshot_from_row,
+        )
+        .optional()
+        .map_err(SyncError::corrupt)?
+        .transpose()?;
+    snapshot.finish(hydrate_snapshot(tx, row), SyncError::corrupt)
 }
 
 fn select_snapshot_by_path(
@@ -3307,15 +3323,11 @@ fn select_snapshot_by_path(
 ) -> Result<Option<Snapshot>, SyncError> {
     let aliased = tx
         .query_row(
-            "SELECT s.object_id,s.version_id,s.path,COALESCE(s.content_kind,'text'), \
-                    s.blob_sha256,s.binary_sha256,b.sha256,COALESCE(b.byte_length,bb.byte_length), \
-                    s.updated_at_ms,s.latest_moment_id,s.metadata_origin,
-                    s.metadata_summary,s.metadata_correlation_id \
-             FROM path_aliases a \
-             JOIN snapshots s ON s.workspace_id=a.workspace_id AND s.version_id=a.version_id AND s.object_id=a.object_id \
-             LEFT JOIN blobs b ON b.sha256=s.blob_sha256 AND COALESCE(s.content_kind,'text')='text' \
-             LEFT JOIN binary_blobs bb ON bb.sha256=s.binary_sha256 AND COALESCE(s.content_kind,'text')='binary' \
-             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3",
+            snapshot_query!(
+                "JOIN path_aliases a ON s.workspace_id=a.workspace_id \
+                 AND s.version_id=a.version_id AND s.object_id=a.object_id \
+                 WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3"
+            ),
             params![workspace_id, version_id, path],
             snapshot_from_row,
         )
@@ -3326,19 +3338,12 @@ fn select_snapshot_by_path(
         if snapshot.path != path {
             return Err(SyncError::CoordinateDiverged);
         }
-        return hydrate_snapshots(tx, vec![snapshot]).map(|rows| rows.into_iter().next());
+        return hydrate_snapshot(tx, Some(snapshot));
     }
     let mut statement = tx
-        .prepare(
-            "SELECT s.object_id,s.version_id,s.path,COALESCE(s.content_kind,'text'), \
-                    s.blob_sha256,s.binary_sha256,b.sha256,COALESCE(b.byte_length,bb.byte_length), \
-                    s.updated_at_ms,s.latest_moment_id,s.metadata_origin,
-                    s.metadata_summary,s.metadata_correlation_id \
-             FROM snapshots s \
-             LEFT JOIN blobs b ON b.sha256=s.blob_sha256 AND COALESCE(s.content_kind,'text')='text' \
-             LEFT JOIN binary_blobs bb ON bb.sha256=s.binary_sha256 AND COALESCE(s.content_kind,'text')='binary' \
-             WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.path=?3 LIMIT 2",
-        )
+        .prepare(snapshot_query!(
+            "WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.path=?3 LIMIT 2"
+        ))
         .map_err(SyncError::corrupt)?;
     let rows = statement
         .query_map(params![workspace_id, version_id, path], snapshot_from_row)
@@ -3348,32 +3353,23 @@ fn select_snapshot_by_path(
     if rows.len() > 1 {
         return Err(SyncError::CoordinateDiverged);
     }
-    let rows = rows.into_iter().collect::<Result<Vec<_>, _>>()?;
-    hydrate_snapshots(tx, rows).map(|rows| rows.into_iter().next())
+    hydrate_snapshot(tx, rows.into_iter().next().transpose()?)
 }
 
-fn hydrate_snapshots(
+fn hydrate_snapshot(
     conn: &rusqlite::Connection,
-    mut rows: Vec<Snapshot>,
-) -> Result<Vec<Snapshot>, SyncError> {
-    let mut bodies = text::read_batch(
-        conn,
-        rows.iter()
-            .filter(|row| row.kind == ContentKind::Text)
-            .map(|row| row.digest.as_str()),
-        None,
-    )
-    .map_err(SyncError::corrupt)?;
-    for row in &mut rows {
-        if row.kind == ContentKind::Text {
-            row.text = text::take(&mut bodies, &row.digest);
-        }
+    mut row: Option<Snapshot>,
+) -> Result<Option<Snapshot>, SyncError> {
+    if let Some(snapshot) = &mut row
+        && snapshot.kind == ContentKind::Text
+    {
+        snapshot.text = text::read(conn, &snapshot.digest).map_err(SyncError::corrupt)?;
     }
-    Ok(rows)
+    Ok(row)
 }
 
 fn snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Snapshot, SyncError>> {
-    let kind: String = row.get(3)?;
+    let kind: String = row.get(2)?;
     let kind = match kind.as_str() {
         "text" => ContentKind::Text,
         "binary" => ContentKind::Binary,
@@ -3381,36 +3377,29 @@ fn snapshot_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Snapsho
             return Ok(Err(SyncError::CoordinateDiverged));
         }
     };
-    let text: Option<String> = row.get(6)?;
     let digest = match kind {
-        ContentKind::Text => row.get::<_, Option<String>>(4)?,
-        ContentKind::Binary => row.get::<_, Option<String>>(5)?,
+        ContentKind::Text => row.get::<_, Option<String>>(3)?,
+        ContentKind::Binary => row.get::<_, Option<String>>(4)?,
     };
     let Some(digest) = digest else {
         return Ok(Err(SyncError::CoordinateDiverged));
     };
-    let text = match (kind, text) {
-        (ContentKind::Text, Some(_)) => String::new(),
-        (ContentKind::Binary, _) => String::new(),
-        _ => return Ok(Err(SyncError::CoordinateDiverged)),
-    };
-    let byte_length: Option<i64> = row.get(7)?;
+    let byte_length: Option<i64> = row.get(5)?;
     if byte_length.is_none() {
         return Ok(Err(SyncError::CoordinateDiverged));
     }
-    let _version_id: String = row.get(1)?;
     Ok(Ok(Snapshot {
         object_id: row.get(0)?,
-        path: row.get(2)?,
+        path: row.get(1)?,
         kind,
         digest,
-        text,
-        updated_at_ms: row.get(8)?,
-        latest_moment_id: row.get(9)?,
+        text: String::new(),
+        updated_at_ms: row.get(6)?,
+        latest_moment_id: row.get(7)?,
         metadata: Metadata {
-            origin: row.get(10)?,
-            summary: row.get(11)?,
-            correlation_id: row.get(12)?,
+            origin: row.get(8)?,
+            summary: row.get(9)?,
+            correlation_id: row.get(10)?,
         },
     }))
 }
@@ -3693,36 +3682,6 @@ fn side_from_snapshot(snapshot: &Snapshot) -> ConflictSide {
         updated_at_ms: Some(snapshot.updated_at_ms),
         latest_moment_id: Some(snapshot.latest_moment_id.clone()),
         metadata: Some(snapshot.metadata.clone()),
-    }
-}
-
-fn before_conflict_side(payload: &MomentAppendPayload) -> ConflictSide {
-    if payload.before_present != "present" {
-        return ConflictSide::absent(
-            payload
-                .payload_before_path
-                .as_deref()
-                .unwrap_or(&payload.path),
-        );
-    }
-    ConflictSide {
-        exists: true,
-        path: payload
-            .before_path
-            .clone()
-            .unwrap_or_else(|| payload.path.clone()),
-        object_id: payload.before_object_id.clone(),
-        kind: Some(ContentKind::from_wire(
-            payload.before_content_kind.as_deref(),
-        )),
-        digest: Some(payload.before_blob_sha256.clone().unwrap_or_default()),
-        updated_at_ms: payload.before_updated_at_ms,
-        latest_moment_id: payload.before_latest_moment_id.clone(),
-        metadata: Some(payload.before_metadata.clone().unwrap_or(Metadata {
-            origin: "unknown".to_owned(),
-            summary: None,
-            correlation_id: None,
-        })),
     }
 }
 
