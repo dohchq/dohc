@@ -479,18 +479,21 @@ export async function waitForWorkspaceFile(
   path: string,
 ): Promise<void> {
   assertSafeRelativePath(path);
-  await page.waitForFunction(
-    async ({ expectedPath, id }) => {
-      const api = window.dohcDesktop;
-      if (!api) return false;
-      const result = await api.listWorkspaceFiles({ workspaceId: id });
-      return (
-        result.files.some((file) => file.path === expectedPath) ||
-        (result.folders ?? []).includes(expectedPath)
-      );
-    },
-    { expectedPath: path, id: workspaceId },
-  );
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          async ({ workspaceId, path }) => {
+            const api = window.dohcDesktop;
+            if (!api) return false;
+            const { files, folders } = await api.listWorkspaceFiles({ workspaceId });
+            return files.some((file) => file.path === path) || (folders ?? []).includes(path);
+          },
+          { workspaceId, path },
+        ),
+      { message: `Waiting for ${path} in workspace ${workspaceId}` },
+    )
+    .toBe(true);
 }
 
 /** Waits for a zoom, fit, reveal or flick to finish. Measure positions after this. */
