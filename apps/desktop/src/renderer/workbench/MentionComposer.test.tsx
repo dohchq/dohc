@@ -6,7 +6,7 @@ import { CurrentTabReferenceContext, MentionComposer } from "./MentionComposer";
 import { createWorkReferenceLinks, WorkReferences } from "./workReferences";
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
 import type { WorkspaceHeadingRecord } from "../../ipc/bridgeContract";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
 const candidates: MentionCandidate[] = [
   {
@@ -23,9 +23,7 @@ function Harness(props: {
   fileCandidates?: { path: string; label: string; readPath?: string }[];
   onSend?: () => void;
   onRosterPick?: (pick: import("../offers/agentAddressed").AgentRosterPick | null) => void;
-  onEscape?: () => void;
   loadFileHeadings?: (path: string) => Promise<readonly WorkspaceHeadingRecord[]>;
-  above?: ReactNode;
 }) {
   const [value, setValue] = useState("");
   return (
@@ -42,8 +40,6 @@ function Harness(props: {
       onRosterPick={props.onRosterPick}
       onChange={setValue}
       onSend={props.onSend ?? (() => {})}
-      {...(props.onEscape ? { onEscape: props.onEscape } : {})}
-      above={props.above}
     />
   );
 }
@@ -93,6 +89,54 @@ it("offers a different record, but never offers the same draft link twice", asyn
 });
 
 describe("MentionComposer autocomplete", () => {
+  it("keeps the chosen agent when a slash command opens the file list before it", async () => {
+    const user = userEvent.setup();
+    const onRosterPick = vi.fn();
+    render(<Harness onRosterPick={onRosterPick} />);
+    const composer = screen.getByTestId("chats-composer") as HTMLTextAreaElement;
+    await user.type(composer, " @ag");
+    await user.click(await screen.findByTestId("chats-mention-option"));
+    await user.keyboard("{Home}/file{Enter}");
+    await screen.findByTestId("chats-file-mention-option");
+    expect(composer.value).toBe("@ @agent ");
+    expect(onRosterPick).toHaveBeenLastCalledWith({ candidate: candidates[0], from: 2, to: 8 });
+  });
+
+  it("can link a file immediately before a selected agent", async () => {
+    const user = userEvent.setup();
+    const onRosterPick = vi.fn();
+    render(<Harness onRosterPick={onRosterPick} />);
+    const input = screen.getByTestId<HTMLTextAreaElement>("chats-composer");
+    await user.type(input, "@ag{Enter}{Home}");
+    expect(input.value).toBe("@agent ");
+    await user.click(screen.getByTestId("chats-add"));
+    await user.click(await screen.findByTestId("chats-attach-page"));
+    expect(input.value).toBe("@ @agent ");
+    expect(input.selectionStart).toBe(1);
+    await user.click(await screen.findByTestId("chats-file-mention-option"));
+    await user.click(await screen.findByTestId("chats-file-mention-whole"));
+    expect(input.value).toBe("@[docs/plan.md] @agent ");
+    const from = input.value.indexOf("@agent");
+    expect(onRosterPick).toHaveBeenLastCalledWith({ candidate: candidates[0], from, to: from + 6 });
+  });
+
+  it("keeps the chosen agent when a file is inserted before it", async () => {
+    const user = userEvent.setup();
+    const onRosterPick = vi.fn();
+    render(<Harness onRosterPick={onRosterPick} />);
+    const composer = screen.getByTestId("chats-composer") as HTMLTextAreaElement;
+    await user.type(composer, " @ag");
+    await user.click(await screen.findByTestId("chats-mention-option"));
+    expect(onRosterPick).toHaveBeenLastCalledWith(expect.objectContaining({ from: 1, to: 7 }));
+    await user.keyboard("{Home}@plan");
+    await user.click(await screen.findByTestId("chats-file-mention-option"));
+    await user.click(await screen.findByTestId("chats-file-mention-whole"));
+    const from = composer.value.indexOf("@agent");
+    expect(composer.value.indexOf("@[docs/plan.md]")).toBe(0);
+    expect(from).toBeGreaterThan(0);
+    expect(onRosterPick).toHaveBeenLastCalledWith({ candidate: candidates[0], from, to: from + 6 });
+  });
+
   it("does not accept a candidate or send on Enter while IME composing (menu open)", async () => {
     const onSend = vi.fn();
     render(<Harness onSend={onSend} />);

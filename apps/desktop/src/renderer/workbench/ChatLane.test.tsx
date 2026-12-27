@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { bridgeMock, channel, message, thread } from "./chatBridgeMock.testHarness";
@@ -10,7 +11,11 @@ import { ipcErrorMessage } from "../ipcError";
 import { ReactionStoreProvider } from "./reactionStore";
 import { PendingSendsProvider } from "./pendingSends";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import type { SendChatMessagePayload, WorkspaceActivityEvent } from "../../ipc/bridgeContract";
+import type {
+  ListWorkspaceHeadingsResult,
+  SendChatMessagePayload,
+  WorkspaceActivityEvent,
+} from "../../ipc/bridgeContract";
 import { COLLECTION_CHANGE_FILE } from "../collections/collectionChangeFlow";
 import {
   ask,
@@ -26,6 +31,7 @@ function lane(
   id = "channel-1",
   workspaceId = "workspace-a",
   reads?: ReturnType<typeof emptyChatThreadReads>,
+  fileCandidates?: { path: string; label: string }[],
 ) {
   return (
     <WorkspaceSessionProvider workspaceId={workspaceId}>
@@ -35,6 +41,7 @@ function lane(
             workspaceId={workspaceId}
             channel={channel({ id, type: "chat" })}
             mentionCandidates={[]}
+            fileCandidates={fileCandidates}
             onError={onError}
             revision={0}
             {...(reads ? { reads } : {})}
@@ -64,6 +71,84 @@ beforeEach(() => {
 });
 
 describe("ChatLane", () => {
+  const withFile = (workspace = "workspace-a", path = "plan.md") =>
+    lane("channel-1", workspace, undefined, [{ path, label: "Plan" }]);
+
+  it("still inserts a whole file directly from the Room @ menu", async () => {
+    render(withFile());
+    const input = screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement;
+    await userEvent.type(input, "@plan");
+    await screen.findByTestId("chats-lane-file-mention-option");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toContain("@[plan.md]");
+    expect(bridgeMock.listWorkspaceHeadings).not.toHaveBeenCalled();
+  });
+
+  it.each(["plan.md", "plan.markdown"])(
+    "links a heading from %s in the current Room's workspace",
+    async (path) => {
+      bridgeMock.listWorkspaceHeadings.mockResolvedValueOnce({
+        headings: [{ text: "Route", anchor: "route", line: 3, level: 2, occurrence: 0 }],
+      });
+      render(withFile("workspace-a", path));
+      const input = screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement;
+      await userEvent.type(input, "/heading");
+      const file = await screen.findByTestId("chats-lane-catalog-option");
+      expect(file.textContent).toBe("File or heading");
+      await userEvent.click(file);
+      await userEvent.click(await screen.findByTestId("chats-lane-file-mention-option"));
+      expect(bridgeMock.listWorkspaceHeadings).toHaveBeenCalledWith({
+        workspaceId: "workspace-a",
+        path,
+      });
+      await userEvent.click(await screen.findByTestId("chats-lane-file-mention-heading"));
+      expect(input.value).toContain(`@[${path}#route]`);
+    },
+  );
+
+  it("retires a pending heading menu when its mention is deleted", async () => {
+    const user = userEvent.setup();
+    const pending = deferred<ListWorkspaceHeadingsResult>();
+    bridgeMock.listWorkspaceHeadings.mockReturnValueOnce(pending.promise);
+    render(withFile());
+    const input = screen.getByTestId<HTMLTextAreaElement>("chats-lane-composer");
+    await user.type(input, "/heading{Enter}{Enter}");
+    await screen.findByTestId("chats-lane-file-mention-whole");
+    await user.keyboard("{Backspace}");
+    expect(input.value).toBe("");
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+    await user.keyboard("@plan");
+    await act(async () =>
+      pending.resolve({
+        headings: [{ text: "Old heading", anchor: "old", line: 1, level: 1, occurrence: 0 }],
+      }),
+    );
+    expect(screen.queryByText("Old heading")).toBeNull();
+    await screen.findByTestId("chats-lane-file-mention-option");
+    await user.keyboard("{Enter}");
+    expect(input.value).toBe("@[plan.md] ");
+    expect(bridgeMock.listWorkspaceHeadings).toHaveBeenCalledOnce();
+  });
+
+  it("drops the previous workspace's pending heading menu", async () => {
+    const pending = deferred<ListWorkspaceHeadingsResult>();
+    bridgeMock.listWorkspaceHeadings.mockReturnValueOnce(pending.promise);
+    const view = render(withFile());
+    const input = screen.getByTestId("chats-lane-composer");
+    await userEvent.type(input, "/heading{Enter}{Enter}");
+    expect(bridgeMock.listWorkspaceHeadings).toHaveBeenCalledOnce();
+    await screen.findByTestId("chats-lane-file-mention-whole");
+    view.rerender(withFile("workspace-b"));
+    await act(async () =>
+      pending.resolve({
+        headings: [{ text: "Old heading", anchor: "old", line: 1, level: 1, occurrence: 0 }],
+      }),
+    );
+    expect(screen.queryByText("Old heading")).toBeNull();
+    expect(screen.queryByTestId("chats-lane-file-mention-whole")).toBeNull();
+    expect(bridgeMock.listWorkspaceHeadings).toHaveBeenCalledOnce();
+  });
+
   it.each([{ authorDisplayName: "Agent" }, { authorDisplayName: "Nova", authorAgentId: "p-nova" }])(
     "shows the same owner for $authorDisplayName in the reply peek and open thread",
     async (agent) => {
