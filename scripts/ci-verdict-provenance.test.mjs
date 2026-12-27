@@ -217,8 +217,13 @@ test("every JavaScript worker but the last, which only lints, installs the Rust 
     job.strategy.matrix.shard,
     Array.from({ length: JS_SHARDS }, (_, index) => index),
   );
-  const toolchain = job.steps.find((step) => step.name === "Rust toolchain");
-  assert.equal(toolchain.if, `matrix.shard != ${JS_SHARDS - 1}`);
+  const testing = job.steps.find((step) => step.run?.includes("rustup"));
+  const lint = job.steps.find((step) => step.name === "Install dependencies for lint");
+  assert.equal(testing.if, `matrix.shard != ${JS_SHARDS - 1}`);
+  assert.equal(lint.if, `matrix.shard == ${JS_SHARDS - 1}`);
+  for (const install of [testing, lint])
+    assert.match(install.run, /pnpm install --frozen-lockfile/u);
+  assert.doesNotMatch(lint.run, /rustup/u);
 });
 
 test("only a pull request builds the Windows engine without optimization, and no check saves a cache", () => {
