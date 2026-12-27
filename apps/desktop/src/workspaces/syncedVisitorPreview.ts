@@ -13,13 +13,11 @@ import {
   appBackendFileSignatureMatches,
   appBackendLimit,
   parseAppBackendInvokeRequest,
-  parseAppBackendUploadMeta,
   type AppBackendFile,
 } from "@dohc/security-contract/app-backend";
-import {
-  parseDatasetAttemptRequest,
-  type DatasetAttemptResult,
-  type DatasetPendingAttempt,
+import type {
+  DatasetAttemptResult,
+  DatasetPendingAttempt,
 } from "@dohc/security-contract/dataset-attempts";
 import type { AppDatasetCapability } from "@dohc/security-contract/app-publication";
 import type { DatasetRevision } from "@dohc/security-contract/dataset";
@@ -32,7 +30,7 @@ import {
   type LocalAppAction,
 } from "./localAppLaunch";
 import { runWithFieldNames } from "./appFieldNames";
-import { selectDatasetCapability } from "./localDatasetApps";
+import { parseAppAttempt, parseAppUpload, selectDatasetCapability } from "./localDatasetApps";
 
 export interface SyncedVisitorPreviewSeed {
   snapshotBytes: Uint8Array;
@@ -381,22 +379,7 @@ export function createSyncedVisitorPreview(options: {
       if (action === "list" || action === "create")
         throw new Error("This app is not approved for document Collection access.");
       if (action === "attempt") {
-        if (!raw || typeof raw !== "object" || Array.isArray(raw))
-          throw new Error("Invalid pending submission request.");
-        const {
-          authorityRevision,
-          operation: name,
-          dataset,
-          ...rest
-        } = raw as Record<string, unknown>;
-        const parsed = parseDatasetAttemptRequest(rest);
-        const identity = parseAppBackendInvokeRequest({
-          authorityRevision,
-          operation: name,
-          input: {},
-          idempotencyKey: "attempt",
-          ...(Object.hasOwn(raw, "dataset") ? { dataset } : {}),
-        });
+        const { parsed, identity } = parseAppAttempt(raw);
         const cap = selectDatasetCapability(capabilities, identity.dataset);
         const session = getSession(
           sessionKeyFor(publicationId, identity.authorityRevision, visitor),
@@ -447,17 +430,7 @@ export function createSyncedVisitorPreview(options: {
         });
       }
       if (action === "upload") {
-        if (
-          !raw ||
-          typeof raw !== "object" ||
-          Array.isArray(raw) ||
-          !("bytes" in raw) ||
-          !(raw.bytes instanceof Uint8Array)
-        )
-          throw new Error("Invalid app upload.");
-        const { bytes, ...meta } = raw as Record<string, unknown> & { bytes: Uint8Array };
-        const { authorityRevision, ...upload } = parseAppBackendUploadMeta(meta);
-        if (upload.byteLength !== bytes.byteLength) throw new Error("Invalid app upload.");
+        const { bytes, authorityRevision, upload } = parseAppUpload(raw);
         if (!appBackendFileSignatureMatches(upload.contentType, bytes))
           throw new Error("The file's contents do not match its file type.");
         const cap = selectDatasetCapability(capabilities, upload.dataset);

@@ -42,11 +42,12 @@ import { createLocalUnconnectedApps, localUnconnectedAppStorage } from "./localU
 import {
   approvedOperation,
   datasetCapabilitiesOf,
+  localDatasetAppId,
   localDatasetAppStorage,
   selectDatasetCapability,
 } from "./localDatasetApps";
 import type { OwnerDatasetData } from "./remoteDataset";
-import { createServerDatasetApps, localDatasetAppId } from "./serverDatasetApps";
+import { createServerDatasetApps } from "./serverDatasetApps";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
 import { personalAppsAllowed } from "./shareViewMarker";
 import { recordedShareSelector } from "./shareViewRecords";

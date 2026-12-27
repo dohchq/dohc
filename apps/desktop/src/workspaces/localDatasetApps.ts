@@ -58,14 +58,56 @@ export interface LocalDatasetAppContext {
   readonly visitor?: AppPreviewVisitor;
 }
 
-export function datasetCapabilitiesOf(candidate: AppPublicationCandidate): AppDatasetCapability[] {
-  if (
-    candidate.capabilities.length === 0 ||
-    candidate.capabilities.some((capability) => capability.kind !== "dataset")
-  ) {
-    throw new Error("Invalid app approval.");
+/** Keep the same publication ID when a Collection moves to the workspace server. */
+export function localDatasetAppId(workspaceId: string, candidate: AppPublicationCandidate) {
+  return sha256Hex(JSON.stringify(["dohc-local-dataset-app-v1", workspaceId, candidate]));
+}
+
+export function parseDatasetAppActivation(prepared: LocalAppPrepared) {
+  const candidate = parseAppPublicationCandidate(prepared.candidate, APP_PUBLICATION_LIMITS);
+  const capabilities = datasetCapabilitiesOf(candidate, "Choose an app connected to a Collection.");
+  return { candidate, capabilities };
+}
+
+export function datasetCapabilitiesOf(
+  candidate: AppPublicationCandidate,
+  message = "Invalid app approval.",
+): AppDatasetCapability[] {
+  const { capabilities } = candidate;
+  if (!capabilities.length || !capabilities.every((capability) => capability.kind === "dataset")) {
+    throw new Error(message);
   }
-  return candidate.capabilities as AppDatasetCapability[];
+  return capabilities;
+}
+
+export function parseAppAttempt(raw: unknown) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw new Error("Invalid pending submission request.");
+  const { authorityRevision, operation, dataset, ...request } = raw as Record<string, unknown>;
+  const parsed = parseDatasetAttemptRequest(request);
+  const identity = parseAppBackendInvokeRequest({
+    authorityRevision,
+    operation,
+    input: {},
+    idempotencyKey: "attempt",
+    ...(Object.hasOwn(raw, "dataset") ? { dataset } : {}),
+  });
+  return { parsed, identity };
+}
+
+export function parseAppUpload(raw: unknown) {
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    Array.isArray(raw) ||
+    !("bytes" in raw) ||
+    !(raw.bytes instanceof Uint8Array)
+  )
+    throw new Error("Invalid app upload.");
+  const { bytes, ...meta } = raw as Record<string, unknown> & { bytes: Uint8Array };
+  const { authorityRevision, ...upload } = parseAppBackendUploadMeta(meta);
+  if (upload.byteLength !== bytes.byteLength) throw new Error("Invalid app upload.");
+  return { bytes, authorityRevision, upload };
 }
 
 export function selectDatasetCapability(
@@ -289,17 +331,14 @@ export function createLocalDatasetApps(options: {
             /while dohc (read|reopened) it/i.test(error.message)))
       ) {
         current(id, expected);
-        throw new LocalAppUnavailableError(
-          error instanceof Error ? error.message : "Collection temporarily unavailable.",
-          { cause: error },
-        );
+        throw new LocalAppUnavailableError(error.message, { cause: error });
       }
       throw error;
     } finally {
       contexts.delete(context);
     }
   }
-  const api = {
+  return {
     current,
     async checkBrowserPublication(publicationId: string, authorityRevision: number) {
       current(publicationId, authorityRevision);
@@ -328,13 +367,7 @@ export function createLocalDatasetApps(options: {
     ) {
       options.assertCurrent();
       signal.throwIfAborted();
-      const candidate = parseAppPublicationCandidate(prepared.candidate, APP_PUBLICATION_LIMITS);
-      if (
-        candidate.capabilities.length === 0 ||
-        candidate.capabilities.some((capability) => capability.kind !== "dataset")
-      )
-        throw new Error("Choose an app connected to a Collection.");
-      const declaredList = candidate.capabilities as AppDatasetCapability[];
+      const { candidate, capabilities: declaredList } = parseDatasetAppActivation(prepared);
       const verified = declaredList.map((declared) => {
         let approved;
         try {
@@ -354,9 +387,7 @@ export function createLocalDatasetApps(options: {
         }
         return verifyAppDatasetCapability(declared, approved.revision);
       });
-      const publicationId = sha256Hex(
-        JSON.stringify(["dohc-local-dataset-app-v1", options.workspaceId, candidate]),
-      );
+      const publicationId = localDatasetAppId(options.workspaceId, candidate);
       const resourceId = verified.length === 1 ? verified[0]!.datasetId : "";
       const newBindings = verified.map((cap) => {
         const { operations: _, name: _name, alias: _alias, ...binding } = cap;
@@ -429,22 +460,7 @@ export function createLocalDatasetApps(options: {
       if (options.preview && (action === "attempt" || action === "upload"))
         throw new Error(PREVIEW_READ_ONLY);
       if (action === "attempt") {
-        if (!raw || typeof raw !== "object" || Array.isArray(raw))
-          throw new Error("Invalid pending submission request.");
-        const {
-          authorityRevision,
-          operation: operationName,
-          dataset,
-          ...request
-        } = raw as Record<string, unknown>;
-        const parsed = parseDatasetAttemptRequest(request);
-        const identity = parseAppBackendInvokeRequest({
-          authorityRevision,
-          operation: operationName,
-          input: {},
-          idempotencyKey: "attempt",
-          ...(Object.hasOwn(raw, "dataset") ? { dataset } : {}),
-        });
+        const { parsed, identity } = parseAppAttempt(raw);
         return inContext(
           publicationId,
           identity.authorityRevision,
@@ -473,25 +489,15 @@ export function createLocalDatasetApps(options: {
         );
       }
       if (action === "upload") {
-        if (
-          !raw ||
-          typeof raw !== "object" ||
-          Array.isArray(raw) ||
-          !("bytes" in raw) ||
-          !(raw.bytes instanceof Uint8Array)
-        )
-          throw new Error("Invalid app upload.");
-        const { bytes, ...meta } = raw as Record<string, unknown> & { bytes: Uint8Array };
-        const input = parseAppBackendUploadMeta(meta);
-        if (input.byteLength !== bytes.byteLength) throw new Error("Invalid app upload.");
+        const { bytes, authorityRevision, upload } = parseAppUpload(raw);
         return inContext(
           publicationId,
-          input.authorityRevision,
+          authorityRevision,
           signal,
           activated,
           visitor,
           async (context, { capabilities }) => {
-            const cap = selectDatasetCapability(capabilities, input.dataset);
+            const cap = selectDatasetCapability(capabilities, upload.dataset);
             // A previewed visitor needs a write a link's visitor can run, as the share link does.
             if (
               !cap.operations.some(
@@ -503,9 +509,9 @@ export function createLocalDatasetApps(options: {
               datasetId: cap.datasetId,
               revision: cap.revision,
               revisionSha256: cap.revisionSha256,
-              idempotencyKey: input.idempotencyKey,
-              name: input.name,
-              contentType: input.contentType,
+              idempotencyKey: upload.idempotencyKey,
+              name: upload.name,
+              contentType: upload.contentType,
               bytes,
               signal,
             });
@@ -583,8 +589,7 @@ export function createLocalDatasetApps(options: {
         signal,
         false,
         visitor,
-        async (context) => {
-          const { capabilities } = current(publicationId, input.authorityRevision);
+        async (context, { capabilities }) => {
           const cap = selectDatasetCapability(capabilities, input.dataset);
           const operation = cap.operations.find(
             (operation) => operation.name === input.operation && operation.readOnly,
@@ -613,9 +618,6 @@ export function createLocalDatasetApps(options: {
         },
       );
     },
-  };
-  return {
-    ...api,
     resolveAuthority,
     owns: (context: object) => contexts.has(context as LocalDatasetAppContext),
   };
