@@ -3,51 +3,22 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
-  BLOCK_ELEMENT,
   BODY_CONTAINERS_FIELD,
   BODY_SEQUENCE_FIELD,
-  BODY_SEQUENCE_SCHEMA_VERSION,
 } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { resetOrphanedDrafts, useOrphanedDrafts } from "../orphanedDrafts";
 import { disposeEngineDocLeasesForTests } from "./engineDocLease";
-import { retainObservedEngineDocLease } from "./engineDocLeaseTestHarness";
+import { deferred, type Deferred } from "../../testing/deferred";
+import { block, retainRichDocument, richInitialUpdate } from "./engineDocLeaseTestHarness";
 import { harnessBridge } from "./engineDocSaveStateTestHarness";
 
 let projectionShouldFail = false;
-let projectionGate: { promise: Promise<void>; release: () => void } | null = null;
+let projectionGate: Deferred | null = null;
 vi.mock("@dohc/ydoc-projection", async (importOriginal) => {
   if (projectionGate) await projectionGate.promise;
   if (projectionShouldFail) throw new Error("projection import failed");
   return importOriginal();
 });
-
-function armProjectionGate(): () => void {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  projectionGate = { promise, release };
-  return release;
-}
-
-function block(attributes: Record<string, unknown>): Y.XmlElement {
-  const boundary = new Y.XmlElement(BLOCK_ELEMENT);
-  for (const [key, value] of Object.entries(attributes))
-    boundary.setAttribute(key, value as string);
-  return boundary;
-}
-
-// A rich-text doc, so the crude walk (raw text, no markdown syntax) and the
-// faithful projection (real heading syntax) visibly differ — the only way to
-// prove an upgrade happened rather than the same value read twice.
-function richTextInitialUpdate(): Uint8Array {
-  const doc = new Y.Doc();
-  doc.getMap("meta").set("schemaVersion", BODY_SEQUENCE_SCHEMA_VERSION);
-  const sequence = doc.getText(BODY_SEQUENCE_FIELD);
-  sequence.insertEmbed(0, block({ type: "heading", level: 1, path: [] }), {});
-  sequence.insert(1, "My Heading", {});
-  return Y.encodeStateAsUpdate(doc);
-}
 
 function editRichDocument(doc: Y.Doc) {
   doc.transact(() => {
@@ -58,7 +29,7 @@ function editRichDocument(doc: Y.Doc) {
     containers.set("row", "tableRow");
     containers.set("cell", "tableCell");
     const sequence = doc.getText(BODY_SEQUENCE_FIELD);
-    sequence.insertEmbed(sequence.length, block({ type: "paragraph", path: ["list", "item"] }), {});
+    sequence.insertEmbed(sequence.length, block("paragraph", { path: ["list", "item"] }), {});
     sequence.insert(sequence.length, "linked", { link: { href: "https://example.test" } });
     const image = new Y.XmlElement("image");
     image.setAttribute("src", "assets/diagram.png");
@@ -66,7 +37,7 @@ function editRichDocument(doc: Y.Doc) {
     sequence.insertEmbed(sequence.length, image, {});
     sequence.insertEmbed(
       sequence.length,
-      block({ type: "paragraph", path: ["table", "row", "cell"] }),
+      block("paragraph", { path: ["table", "row", "cell"] }),
       {},
     );
     sequence.insert(sequence.length, "Cell", {});
@@ -92,17 +63,7 @@ function expectRichStructure(recovered: Y.Doc) {
   expect(delta).toContainEqual({ insert: "Cell" });
 }
 
-let observer: ReturnType<typeof retainObservedEngineDocLease> | null = null;
-
-function retainDocument() {
-  const retained = retainObservedEngineDocLease({
-    workspaceId: "ws-1",
-    path: "notes/rich.md",
-    enabled: true,
-  });
-  observer = retained;
-  return retained;
-}
+let observer: ReturnType<typeof retainRichDocument> | null = null;
 
 let harness: ReturnType<typeof harnessBridge>;
 
@@ -116,7 +77,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  projectionGate?.release();
+  projectionGate?.resolve();
   cleanup();
   observer?.release();
   await disposeEngineDocLeasesForTests();
@@ -130,12 +91,13 @@ afterEach(async () => {
 
 it("persists a lossless rich snapshot when delivery and projection fail", async () => {
   projectionShouldFail = true;
-  harness = harnessBridge(richTextInitialUpdate());
+  harness = harnessBridge(richInitialUpdate());
   harness.rejectUpdates();
   vi.stubGlobal("dohcDesktop", harness.api);
   const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
-  const retained = retainDocument();
+  const retained = retainRichDocument();
+  observer = retained;
   await waitFor(() => expect(retained.snapshot.outcome?.kind).toBe("bound"));
   act(() => {
     editRichDocument(retained.boundDoc());
@@ -174,12 +136,13 @@ it("persists a lossless rich snapshot when delivery and projection fail", async 
 // module scope, for the lifetime of this whole test FILE — once resolved by
 // an earlier test, a later "held" gate has nothing left to hold.
 it("persists a crude-text draft synchronously, before the held projection import resolves", async () => {
-  const release = armProjectionGate();
-  harness = harnessBridge(richTextInitialUpdate());
+  projectionGate = deferred();
+  harness = harnessBridge(richInitialUpdate());
   vi.stubGlobal("dohcDesktop", harness.api);
 
   const drafts = renderHook(() => useOrphanedDrafts("ws-1", "notes/rich.md"));
-  const retained = retainDocument();
+  const retained = retainRichDocument();
+  observer = retained;
   await waitFor(() => expect(retained.snapshot.outcome?.kind).toBe("bound"));
 
   act(() => {
@@ -188,18 +151,12 @@ it("persists a crude-text draft synchronously, before the held projection import
   });
   harness.emitNow("deleted", 0);
 
-  await waitFor(() =>
-    expect(
-      drafts.result.current.length,
-      "skip the synchronous captureOrphanedDraft call in captureDeletion -> this reads 'none' because nothing is durable yet; the only route to a draft would be the still-held projection import.",
-    ).toBe(1),
-  );
+  await waitFor(() => expect(drafts.result.current).toHaveLength(1));
   expect(drafts.result.current.at(-1)?.text).toContain("My Heading");
 
-  release();
+  projectionGate.resolve();
   await waitFor(() => {
     expect(drafts.result.current.length).toBe(1);
     expect(drafts.result.current.at(-1)?.text).toBe("# My Heading\n");
   });
-  expect(drafts.result.current.length).toBe(1);
 });
