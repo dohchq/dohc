@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256 } from "./testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DRAIN_TIMEOUT_HEADER } from "@dohc/service-http";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
@@ -62,11 +62,11 @@ const inspection: HeldDocumentInspection = {
   preservation: null,
   resolution: null,
 };
-const sha256 = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-const blob = (
-  bytes: Uint8Array,
-  announced: { sha256?: string; totalBytes?: number } = {},
-): StreamedBlob => ({ bytes, sha256: sha256(bytes), totalBytes: bytes.length, ...announced });
+const blob = (bytes: Uint8Array): StreamedBlob => ({
+  bytes,
+  sha256: sha256(bytes),
+  totalBytes: bytes.length,
+});
 // Preserved text past the engine's in-band limit, as the session host answers it whole.
 const markdown = "# Plan\n\n" + "Kept paragraph with ünïcode.\n\n".repeat(4096);
 const contributions = Buffer.from(
@@ -99,47 +99,29 @@ const contributionsPath =
 const accounts: Record<string, string> = {
   "Bearer owner": "owner-1",
   "Bearer editor": scope.userId,
-  "Bearer viewer": "viewer-1",
   "Bearer stranger": "owner-2",
-  "Bearer third": "owner-3",
 };
 
-async function relay(host: HeldDocumentHost | undefined) {
+async function relay(host: HeldDocumentHost) {
   const f = await ticketFixture();
   cleanups.push(f.close);
-  f.raw
-    .prepare(`INSERT INTO sync_relay_share_grants (grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
-    VALUES ('view-1', ?, 'user', 'viewer-1', NULL, 'view', 1, 'active', 0, NULL, NULL)`)
-    .run(scope.shareId);
   f.raw
     .prepare(
       "INSERT INTO sync_relay_workspaces (workspace_id, owner_user_id, created_at_ms) VALUES ('workspace-2', 'owner-2', 0)",
     )
     .run();
-  const resolveActor = vi.fn(async (request: Request, workspaceId: string) => {
-    const userId = accounts[request.headers.get("authorization") ?? ""];
-    if (!userId) throw new UnauthorizedError();
-    return { userId, workspaceId };
-  });
-  let current = host;
   const handler = createSyncRelayHandler({
     storage: f.storage,
-    resolveActor,
-    heldDocumentHost: () => current,
-  });
-  const get = (
-    path: string,
-    headers: Record<string, string> = { authorization: "Bearer owner" },
-    method = "GET",
-  ) => handler(new Request(`http://relay.test/sync/${path}`, { method, headers }));
-  return {
-    ...f,
-    get,
-    resolveActor,
-    replaceHost(next: HeldDocumentHost | undefined) {
-      current = next;
+    async resolveActor(request, workspaceId) {
+      const userId = accounts[request.headers.get("authorization") ?? ""];
+      if (!userId) throw new UnauthorizedError();
+      return { userId, workspaceId };
     },
-  };
+    heldDocumentHost: () => host,
+  });
+  const get = (path: string, headers: Record<string, string> = { authorization: "Bearer owner" }) =>
+    handler(new Request(`http://relay.test/sync/${path}`, { headers }));
+  return { raw: f.raw, get };
 }
 
 function fakeHost(
@@ -148,24 +130,19 @@ function fakeHost(
   const calls: unknown[][] = [];
   return {
     calls,
-    heldDocuments:
-      overrides.heldDocuments ??
-      (async (...args) => {
-        calls.push(["list", ...args.slice(0, 2)]);
-        return page;
-      }),
-    heldDocument:
-      overrides.heldDocument ??
-      (async (...args) => {
-        calls.push(["one", ...args.slice(0, 3)]);
-        return inspection;
-      }),
-    heldContributions:
-      overrides.heldContributions ??
-      (async (...args) => {
-        calls.push(["contributions", ...args.slice(0, 2)]);
-        return { inspected: inspection, contributions: null };
-      }),
+    async heldDocuments(...args) {
+      calls.push(["list", ...args.slice(0, 2)]);
+      return page;
+    },
+    async heldDocument(...args) {
+      calls.push(["one", ...args.slice(0, 3)]);
+      return inspection;
+    },
+    async heldContributions(...args) {
+      calls.push(["contributions", ...args.slice(0, 2)]);
+      return { inspected: inspection, contributions: null };
+    },
+    ...overrides,
   };
 }
 
