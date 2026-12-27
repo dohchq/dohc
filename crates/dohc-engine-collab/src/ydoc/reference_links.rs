@@ -207,7 +207,7 @@ pub(super) fn link_attributes(href: &str) -> Attrs {
         json_to_any(&json!({
             "href": href,
             "target": "_blank",
-            "rel": "noopener noreferrer nofollow",
+            "rel": super::body_sequence::REL,
             "class": null,
             "title": null,
         })),

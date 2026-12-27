@@ -6,7 +6,7 @@
 
 use super::*;
 
-const LINK_REL: &str = "noopener noreferrer nofollow";
+use super::body_sequence::REL;
 
 #[derive(Clone, PartialEq)]
 pub(super) enum InlinePiece {
@@ -749,11 +749,8 @@ fn hard_break(src: &[u16]) -> Option<usize> {
     } else {
         return None;
     };
-    (src.get(marker) == Some(&0x0a)
-        && src[marker + 1..]
-            .iter()
-            .any(|&unit| char::from_u32(u32::from(unit)).is_none_or(|ch| !is_js_whitespace(ch))))
-    .then_some(marker + 1)
+    (src.get(marker) == Some(&0x0a) && src[marker + 1..].iter().copied().any(nonspace))
+        .then_some(marker + 1)
 }
 
 fn email_unit(unit: u16) -> bool {
@@ -831,7 +828,7 @@ fn short_link(src: &[u16], work: &mut usize, out: &mut Vec<InlinePiece>) -> Read
     let attrs = json!({
         "href": href,
         "target": "_blank",
-        "rel": LINK_REL,
+        "rel": REL,
         "class": null,
         "title": null,
         "spelling": spelling,
@@ -1317,7 +1314,7 @@ fn link(
         let attrs = json!({
             "href": destination,
             "target": "_blank",
-            "rel": LINK_REL,
+            "rel": REL,
             "class": null,
             "title": title,
         });
