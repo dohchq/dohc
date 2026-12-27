@@ -2775,7 +2775,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             )
             .map_err(local)?
             {
-                TxnOutcome::Committed(declined) => sharing_declined.extend(declined),
+                TxnOutcome::Committed((declined, _)) => sharing_declined.extend(declined),
                 TxnOutcome::Crashed { .. } => {
                     return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
                 }
@@ -3078,7 +3078,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 )
                 .map_err(local)?
                 {
-                    TxnOutcome::Committed(declined) => sharing_declined.extend(declined),
+                    TxnOutcome::Committed((declined, _)) => sharing_declined.extend(declined),
                     TxnOutcome::Crashed { .. } => {
                         return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
                     }
@@ -3395,7 +3395,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
         for (origin_id, max_seq) in pulled_foreign_max {
             if max_seq > read_pushed_seq(store, workspace_id, &origin_id).map_err(local)? {
-                match crate::cursor::write_pushed_seq_tracking_backfill(
+                match write_pushed_seq(
                     store,
                     workspace_id,
                     &origin_id,
