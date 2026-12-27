@@ -227,7 +227,9 @@ export interface Outbox {
    * What Sign out would delete of the last signed-in account's: messages never sent, withheld or refused, and messages
    * that may still send. Null until the records are read, so a sheet never says nothing is lost when it can't know.
    */
-  signOutCounts(): { readonly unsent: number; readonly maySend: number } | null;
+  signOutCounts(
+    draftedReplies?: ReadonlySet<string>,
+  ): { readonly unsent: number; readonly maySend: number } | null;
   /** A read of the workspace showed these messages: saved records whose result they show are deleted. */
   handoff(
     account: Pick<SignIn, "origin" | "userId">,
@@ -1226,7 +1228,7 @@ export function createOutbox(options: {
         .finally(() => (recovery = null)));
     },
 
-    signOutCounts() {
+    signOutCounts(draftedReplies) {
       if (status !== "ready" || held) return null;
       let unsent = [...unreadable.values()].filter((row) => ownedBy(row, lastAccount)).length;
       let maySend = 0;
@@ -1241,7 +1243,8 @@ export function createOutbox(options: {
         else if (!unfinished(record)) continue;
         // A request may have reached the server, even for a record a failed discard withheld.
         else if (record.attempted) maySend += 1;
-        else unsent += 1;
+        // Recovery puts the reply in a draft before its save can retire the withheld record.
+        else if (!record.withheld || !draftedReplies?.has(record.operationId)) unsent += 1;
       }
       return { unsent, maySend };
     },

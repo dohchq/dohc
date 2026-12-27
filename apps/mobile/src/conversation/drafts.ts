@@ -36,6 +36,8 @@ export function createDraftStore(
 ) {
   /** The drafts no composer holds. */
   const drafts = new Map<Place, string>();
+  /** A draft made solely from a tapped reply that the outbox may still withhold, by its operation ID. */
+  const recovered = new Map<Place, string>();
   /** What each composer holds, from its first edit. */
   const holding = new Map<Holder, string>();
   /** The places whose row may be out of date. */
@@ -118,6 +120,7 @@ export function createDraftStore(
               String(row.chat_id),
               String(row.lane),
             );
+            recovered.delete(place);
             drafts.set(place, join(String(row.text), drafts.get(place)));
           }
           read.add(account);
@@ -160,15 +163,17 @@ export function createDraftStore(
     /** What the composer holds now. */
     edit(holder: Holder, text: string) {
       if (holder.epoch !== epoch || (holding.get(holder) ?? "") === text) return;
+      recovered.delete(holder.place);
       holding.set(holder, text);
       unsaved.add(holder.place);
       saveIn(SAVE_MS);
     },
     /** The composer has gone: the next one at its place shows what it held. */
-    leave(holder: Holder) {
+    leave(holder: Holder, recoveredId?: string) {
       const text = holding.get(holder);
       if (text === undefined) return;
       holding.delete(holder);
+      if (recoveredId && !textAt(holder.place)) recovered.set(holder.place, recoveredId);
       if (text) drafts.set(holder.place, join(drafts.get(holder.place), text));
       void save();
     },
@@ -176,22 +181,30 @@ export function createDraftStore(
     save,
     /** Whether the place's row holds its draft now. Without a disk, the draft is as kept as it can be. */
     saved: (place: Place) => !kept || (read.has(accountOf(place)) && !unsaved.has(place)),
-    /** How many drafts Sign out would delete. */
-    async count(signIn: SignIn): Promise<number> {
+    /** Count the drafts and identify any replies the outbox mustn't count a second time. */
+    async signOutCounts(signIn: SignIn) {
       await load(signIn);
       const account = JSON.stringify([signIn.origin, signIn.userId]);
       const places = new Set([
         ...drafts.keys(),
         ...[...holding.keys()].map((holder) => holder.place),
       ]);
-      return [...places].filter((place) => accountOf(place) === account && textAt(place)).length;
+      const replies = new Set<string>();
+      let unsent = 0;
+      for (const place of places) {
+        if (accountOf(place) !== account || !textAt(place)) continue;
+        unsent += 1;
+        const id = recovered.get(place);
+        if (id) replies.add(id);
+      }
+      return { unsent, replies };
     },
     /** Forgets every draft, once Sign out has deleted the account's rows. Another account's are read again. */
     clear() {
       epoch += 1;
       clearTimeout(timer);
       due = Infinity;
-      for (const each of [drafts, holding, unsaved, read, reading]) each.clear();
+      for (const each of [drafts, recovered, holding, unsaved, read, reading]) each.clear();
     },
   };
 }

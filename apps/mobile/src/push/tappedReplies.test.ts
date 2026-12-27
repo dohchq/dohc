@@ -190,7 +190,7 @@ it("says a reply isn't in a draft yet until the drafts count it", async () => {
   // The alert of a reply typed before dohc ran names its registration, which the phone then has to read.
   const f = await launch();
   const signIn = f.signedIn()!;
-  const counted = async () => [f.tapped.unplaced(), await f.drafts.count(signIn)];
+  const counted = async () => [f.tapped.unplaced(), (await f.drafts.signOutCounts(signIn)).unsent];
   expect(await counted()).toEqual([false, 0]);
 
   f.disk.failReads = /push_registrations/;
@@ -210,29 +210,70 @@ it("says a reply isn't in a draft yet until the drafts count it", async () => {
   expect(await counted()).toEqual([false, 1]);
 });
 
-it("warns about a reply that reached its draft while Sign out counted shared files", async () => {
-  const f = await launch();
-  const signIn = f.signedIn()!;
-  await f.drafts.load(signIn);
-  let finish!: (count: number) => void;
-  const files = new Promise<number>((resolve) => (finish = resolve));
-  const empty = { count: async () => 0 };
-  const warning = signOutBody(signIn, {
-    sketchDrafts: empty,
-    pageDrafts: empty,
-    keptChanges: empty,
-    keptShares: { count: () => files },
-    drafts: f.drafts,
-    tappedReplies: f.tapped,
-    outbox: f.outbox,
-    captureQueue: { signOutCount: () => 0 },
-    unsentCaptures: createUnsentCaptures(),
-  });
-  // The draft read can finish before the folder answers.
-  expect(await f.drafts.count(signIn)).toBe(0);
-  f.tapped.hold(alert("r1", "t1", "Tuesday"));
-  await vi.waitFor(() => expect(f.tapped.words("r1", signIn)).toBe("Tuesday"));
-  expect(f.tapped.unplaced()).toBe(false);
-  finish(0);
-  expect(await warning).toContain("1 message hasn't been sent");
-});
+it.each(["draft only", "withheld", "separate draft", "failed discard"])(
+  "counts a reply once when tapped while Sign out counts shared files (%s)",
+  async (scenario) => {
+    const f = await launch();
+    const signIn = f.signedIn()!;
+    await f.drafts.load(signIn);
+    await vi.waitFor(() => expect(f.outbox.state().status).toBe("ready"));
+    if (scenario !== "draft only") {
+      f.disk.failCommits = { match: /RETURNING/, lands: true };
+      await expect(
+        f.outbox.enqueue({
+          operationId: "r1",
+          workspaceId: "w1",
+          write: {
+            operation: "reply",
+            args: { threadId: "t1", body: "Tuesday", resolves: { messageId: "q1" } },
+          },
+        }),
+      ).rejects.toMatchObject({ kind: "indeterminate" });
+      f.disk.failCommits = null;
+      expect(f.outbox.signOutCounts()).toEqual({ unsent: 1, maySend: 0 });
+    }
+    if (scenario === "separate draft") {
+      f.tapped.hold(alert("r2", "t2", "Tuesday"));
+      await vi.waitFor(() => expect(f.tapped.words("r2", signIn)).toBe("Tuesday"));
+    }
+    let finish!: (count: number) => void;
+    const files = new Promise<number>((resolve) => (finish = resolve));
+    const empty = { count: async () => 0 };
+    const stores = {
+      sketchDrafts: empty,
+      pageDrafts: empty,
+      keptChanges: empty,
+      keptShares: { count: () => files },
+      drafts: f.drafts,
+      tappedReplies: f.tapped,
+      outbox: f.outbox,
+      captureQueue: { signOutCount: () => 0 },
+      unsentCaptures: createUnsentCaptures(),
+    };
+    const warning = signOutBody(signIn, stores);
+    const separate = scenario === "separate draft";
+    const expected = separate ? "2 messages haven't been sent" : "1 message hasn't been sent";
+    expect((await f.drafts.signOutCounts(signIn)).unsent).toBe(separate ? 1 : 0);
+    const release = f.disk.holdCommits();
+    try {
+      f.tapped.hold(alert("r1", "t1", "Tuesday"));
+      await vi.waitFor(() => expect(f.disk.waiting()).toBe(1));
+      expect(f.tapped.unplaced()).toBe(false);
+      expect((await f.drafts.signOutCounts(signIn)).unsent).toBe(separate ? 2 : 1);
+      if (scenario === "draft only") {
+        release();
+        await vi.waitFor(() => expect(f.tapped.words("r1", signIn)).toBe("Tuesday"));
+      }
+      finish(0);
+      expect(await warning).toContain(expected);
+      if (scenario === "failed discard")
+        f.disk.failCommits = { match: /DELETE FROM outbox/, lands: false };
+    } finally {
+      release();
+    }
+    await vi.waitFor(() => expect(f.tapped.words("r1", signIn)).toBe("Tuesday"));
+    f.tapped.release("r1");
+    expect(f.outbox.state().records).toHaveLength(scenario === "failed discard" ? 1 : 0);
+    expect(await signOutBody(signIn, stores)).toContain(expected);
+  },
+);
