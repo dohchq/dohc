@@ -85,12 +85,8 @@ pub(super) fn copy(point: &Ydoc, staged: &Ydoc, max_bytes: usize) -> Result<(), 
         _ => return Err(unsupported()),
     }
     if reader || clear_reader {
-        for key in [
-            MARKDOWN_SOURCE_READER_META_KEY,
-            MARKDOWN_SOURCE_META_KEY,
-            MARKDOWN_SOURCE_SHA_META_KEY,
-            MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-        ] {
+        // Keep the reader marker first so restored items retain their clock order.
+        for key in std::iter::once(MARKDOWN_SOURCE_READER_META_KEY).chain(MARKDOWN_WITNESS_KEYS) {
             match source_meta.get(&source, key) {
                 Some(Out::Any(value)) if reader => {
                     meta.insert(&mut target, key, value);
@@ -218,13 +214,9 @@ mod tests {
     use yrs::types::Attrs;
 
     fn restored(frozen: &Ydoc, markdown: &str, point: &Ydoc) -> Result<Vec<u8>, CollabError> {
-        frozen.stage_source_preserving_edit_bounded(
-            markdown,
-            Some(2_000_000),
-            true,
-            true,
-            |staged| copy(point, staged, 2_000_000),
-        )
+        frozen.stage_source_preserving_edit_bounded(markdown, Some(2_000_000), true, |staged| {
+            copy(point, staged, 2_000_000)
+        })
     }
 
     #[test]
