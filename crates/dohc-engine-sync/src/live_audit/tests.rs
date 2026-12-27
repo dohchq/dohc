@@ -333,14 +333,7 @@ fn length_claim_pull(
     }
     let final_seq = pending.last().unwrap().origin_seq;
     let relay = crate::tests::FakeRelay::default();
-    *relay.pull.lock().unwrap() = Some(crate::PullResponse {
-        work_references: Vec::new(),
-        next_reference_after: None,
-        reference_has_more: false,
-        ops: pending,
-        next_cursor: final_seq + 1,
-        has_more: false,
-    });
+    *relay.pull.lock().unwrap() = Some(crate::tests::page(pending, final_seq + 1, false));
     (
         scratch,
         receiver,
@@ -1862,14 +1855,11 @@ fn origin_recovery_preserves_live_publication_coordinates() {
             _ => event.origin_seq as usize,
         };
         let relay = crate::tests::FakeRelay::default();
-        *relay.pull.lock().unwrap() = Some(crate::PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: old[..prefix].to_vec(),
-            next_cursor: prefix as i64,
-            has_more: false,
-        });
+        *relay.pull.lock().unwrap() = Some(crate::tests::page(
+            old[..prefix].to_vec(),
+            prefix as i64,
+            false,
+        ));
         let result = crate::RelaySyncClient::new(relay)
             .recover_origin(&mut f.store, "ws", "new-origin", &NoFaults)
             .expect("recover the journal with its live audit publications");

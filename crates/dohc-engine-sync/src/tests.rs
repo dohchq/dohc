@@ -442,12 +442,6 @@ impl RelayTransport for FakeRelay {
         assign_fixture_relay_sequences(&mut page);
         Ok(page)
     }
-    fn lookup_log_coordinate(
-        &self,
-        _req: LogCoordinateRequest,
-    ) -> Result<LogCoordinateResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
     fn probe(&self, _req: ProbeRequest) -> Result<ProbeResponse, RelayError> {
         Ok(ProbeResponse { has_content: false })
     }
@@ -457,9 +451,6 @@ impl RelayTransport for FakeRelay {
             Some(error) => Err(error),
             None => Ok(ClaimResponse),
         }
-    }
-    fn rotate_epoch(&self, _req: EpochRequest) -> Result<EpochResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
     }
     fn blobs_have(&self, _req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError> {
         Ok(BlobHaveResponse {
@@ -495,38 +486,19 @@ impl RelayTransport for FakeRelay {
     ) -> Result<KeyEnvelopeDownloadResponse, RelayError> {
         Err(RelayError::KeyEnvelopeMissing)
     }
-    fn shared_channel_pull(
-        &self,
-        _req: SharedChannelRequest,
-    ) -> Result<SharedChannelResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-    fn share_log_push(&self, _req: ShareLogPushRequest) -> Result<PushResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-    fn share_view_pull(&self, _req: ShareViewRequest) -> Result<ShareViewResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
     fn share_blob(&self, _req: ShareBlobRequest) -> Result<BlobDownloadResponse, RelayError> {
         Err(RelayError::ShareUnavailable)
     }
 
-    fn share_blob_upload(&self, _req: ShareBlobUploadRequest) -> Result<(), RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn share_proposal_submit(
-        &self,
-        _req: ShareProposalSubmitRequest,
-    ) -> Result<ShareProposalSubmitResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn share_collection_write(
-        &self,
-        _req: ShareCollectionWriteRequest,
-    ) -> Result<ShareCollectionWriteResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
+    refused! {
+        lookup_log_coordinate(LogCoordinateRequest) -> LogCoordinateResponse;
+        rotate_epoch(EpochRequest) -> EpochResponse;
+        shared_channel_pull(SharedChannelRequest) -> SharedChannelResponse;
+        share_log_push(ShareLogPushRequest) -> PushResponse;
+        share_view_pull(ShareViewRequest) -> ShareViewResponse;
+        share_blob_upload(ShareBlobUploadRequest) -> ();
+        share_proposal_submit(ShareProposalSubmitRequest) -> ShareProposalSubmitResponse;
+        share_collection_write(ShareCollectionWriteRequest) -> ShareCollectionWriteResponse;
     }
 }
 
@@ -735,10 +707,6 @@ impl RelayTransport for PagedRelay {
         Ok(ClaimResponse)
     }
 
-    fn rotate_epoch(&self, _req: EpochRequest) -> Result<EpochResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
     fn blobs_have(&self, _req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError> {
         Ok(BlobHaveResponse {
             missing: Vec::new(),
@@ -775,13 +743,6 @@ impl RelayTransport for PagedRelay {
         })
     }
 
-    fn upload_key_envelope(
-        &self,
-        _req: KeyEnvelopeRequest,
-    ) -> Result<KeyEnvelopeResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
     fn download_key_envelope(
         &self,
         _req: KeyEnvelopeDownloadRequest,
@@ -789,41 +750,19 @@ impl RelayTransport for PagedRelay {
         Err(RelayError::KeyEnvelopeMissing)
     }
 
-    fn shared_channel_pull(
-        &self,
-        _req: SharedChannelRequest,
-    ) -> Result<SharedChannelResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn share_log_push(&self, _req: ShareLogPushRequest) -> Result<PushResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn share_view_pull(&self, _req: ShareViewRequest) -> Result<ShareViewResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
     fn share_blob(&self, _req: ShareBlobRequest) -> Result<BlobDownloadResponse, RelayError> {
         Err(RelayError::ShareUnavailable)
     }
 
-    fn share_blob_upload(&self, _req: ShareBlobUploadRequest) -> Result<(), RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn share_proposal_submit(
-        &self,
-        _req: ShareProposalSubmitRequest,
-    ) -> Result<ShareProposalSubmitResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn share_collection_write(
-        &self,
-        _req: ShareCollectionWriteRequest,
-    ) -> Result<ShareCollectionWriteResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
+    refused! {
+        rotate_epoch(EpochRequest) -> EpochResponse;
+        upload_key_envelope(KeyEnvelopeRequest) -> KeyEnvelopeResponse;
+        shared_channel_pull(SharedChannelRequest) -> SharedChannelResponse;
+        share_log_push(ShareLogPushRequest) -> PushResponse;
+        share_view_pull(ShareViewRequest) -> ShareViewResponse;
+        share_blob_upload(ShareBlobUploadRequest) -> ();
+        share_proposal_submit(ShareProposalSubmitRequest) -> ShareProposalSubmitResponse;
+        share_collection_write(ShareCollectionWriteRequest) -> ShareCollectionWriteResponse;
     }
 }
 
@@ -935,62 +874,6 @@ impl PagedShareRelay {
 }
 
 impl RelayTransport for PagedShareRelay {
-    fn push(&self, _req: PushRequest) -> Result<PushResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn pull(&self, _req: PullRequest) -> Result<PullResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn lookup_log_coordinate(
-        &self,
-        _req: LogCoordinateRequest,
-    ) -> Result<LogCoordinateResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn probe(&self, _req: ProbeRequest) -> Result<ProbeResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn claim_workspace(&self, _req: ClaimRequest) -> Result<ClaimResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn rotate_epoch(&self, _req: EpochRequest) -> Result<EpochResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn blobs_have(&self, _req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn upload_blob(&self, _req: BlobUploadRequest) -> Result<(), RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn download_blobs(
-        &self,
-        _req: BlobDownloadBatchRequest,
-    ) -> Result<BlobDownloadBatchResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn upload_key_envelope(
-        &self,
-        _req: KeyEnvelopeRequest,
-    ) -> Result<KeyEnvelopeResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn download_key_envelope(
-        &self,
-        _req: KeyEnvelopeDownloadRequest,
-    ) -> Result<KeyEnvelopeDownloadResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
     fn shared_channel_pull(
         &self,
         req: SharedChannelRequest,
@@ -1171,6 +1054,20 @@ impl RelayTransport for PagedShareRelay {
             .expect("collection write answers")
             .pop_front()
             .unwrap_or(Ok(ShareCollectionWriteResponse::Written { paths }))
+    }
+
+    refused! {
+        push(PushRequest) -> PushResponse;
+        pull(PullRequest) -> PullResponse;
+        lookup_log_coordinate(LogCoordinateRequest) -> LogCoordinateResponse;
+        probe(ProbeRequest) -> ProbeResponse;
+        claim_workspace(ClaimRequest) -> ClaimResponse;
+        rotate_epoch(EpochRequest) -> EpochResponse;
+        blobs_have(BlobHaveRequest) -> BlobHaveResponse;
+        upload_blob(BlobUploadRequest) -> ();
+        download_blobs(BlobDownloadBatchRequest) -> BlobDownloadBatchResponse;
+        upload_key_envelope(KeyEnvelopeRequest) -> KeyEnvelopeResponse;
+        download_key_envelope(KeyEnvelopeDownloadRequest) -> KeyEnvelopeDownloadResponse;
     }
 }
 
