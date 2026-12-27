@@ -197,7 +197,7 @@ function NewBrowser({
 type Section = (typeof sections)[number]["name"] | "Library" | "Apps";
 type Conversation = { thread: string; message?: string; room?: string };
 type ConversationItem = { conversation: Conversation; title: string; detail: string };
-type RecallPass = { session: WorkspaceSession; resume?: () => void };
+type RecallQueue = { session: WorkspaceSession; active: number; resume?: () => void };
 type PickerProps = {
   onThread?: (mode: "new-thread" | "link-thread") => void;
   ctx: CanvasContext;
@@ -584,25 +584,23 @@ export function CanvasAdd({
   const [asOf, setAsOf] = useState({ scope: recallScope });
   if (asOf.scope !== recallScope) setAsOf({ scope: recallScope });
   const canRecall = !!onOpenConversation && phrase.length <= 512 && /[\p{L}\p{N}]/u.test(phrase);
-  const activeRecall = useRef<RecallPass | null>(null);
+  const recalls = useRef<RecallQueue>({ session, active: 0 });
   const recall = useWorkspaceQuery(session, {
     key: JSON.stringify([phrase, recallScope, canRecall]),
     manual: true,
     load: async (signal) => {
-      // Each search can queue a shared-channel sync that IPC can't cancel.
-      // Wait here instead. A new query or refresh aborts the previous waiter.
-      const active = activeRecall.current;
-      if (active?.session === session) {
-        const ready = Promise.withResolvers<void>();
-        const resume = () => ready.resolve();
-        active.resume = resume;
-        signal.addEventListener("abort", resume, { once: true });
-        await ready.promise;
-        signal.removeEventListener("abort", resume);
+      // One slow IPC reply shouldn't block Find. Beyond two, wait here so each
+      // prefix doesn't queue a shared-channel sync. A newer read aborts the waiter.
+      if (recalls.current.session !== session) recalls.current = { session, active: 0 };
+      const queue = recalls.current;
+      if (queue.active === 2) {
+        await new Promise<void>((resolve) => {
+          queue.resume = resolve;
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
         signal.throwIfAborted();
       }
-      const pass: RecallPass = { session };
-      activeRecall.current = pass;
+      queue.active++;
       try {
         const answer = await bridge().workspaceSearch({
           workspaceId: ctx.workspaceId,
@@ -615,8 +613,9 @@ export function CanvasAdd({
         });
         return { ...answer, asOf };
       } finally {
-        if (activeRecall.current === pass) activeRecall.current = null;
-        pass.resume?.();
+        queue.active--;
+        queue.resume?.();
+        queue.resume = undefined;
       }
     },
   });

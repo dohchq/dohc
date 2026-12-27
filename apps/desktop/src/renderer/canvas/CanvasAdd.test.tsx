@@ -2014,7 +2014,7 @@ const marigolds = [
   },
 ];
 
-it("sends only the latest waiting words or refresh after a slow conversation search", async () => {
+it("searches past a stuck reply and keeps only the latest waiting words or refresh", async () => {
   vi.useFakeTimers();
   try {
     const { type, changed, recalls, rows } = slowMatches();
@@ -2024,10 +2024,11 @@ it("sends only the latest waiting words or refresh after a slow conversation sea
       await tick();
     }
     expect(api.searchWorkspace).toHaveBeenCalledTimes(4);
-    expect(api.workspaceSearch).toHaveBeenCalledOnce();
-    await act(async () => recalls[0]!.fail(new Error("offline")));
-    expect(screen.queryByRole("alert")).toBeNull();
     expect(api.workspaceSearch).toHaveBeenCalledTimes(2);
+    // The first request stays stuck through typing, a failure and two refreshes.
+    await act(async () => recalls[1]!.fail(new Error("offline")));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(api.workspaceSearch).toHaveBeenCalledTimes(3);
     expect(api.workspaceSearch).toHaveBeenLastCalledWith(
       expect.objectContaining({ query: "marigold" }),
     );
@@ -2036,11 +2037,13 @@ it("sends only the latest waiting words or refresh after a slow conversation sea
       changed({ workspaceId: "home", chatChanged: true, paths: [] });
       await tick();
     }
-    expect(recalls).toHaveLength(2);
-    await act(async () => recalls[1]!.done({ complete: true, results: marigolds }));
-    expect(rows()).toEqual([]);
     expect(recalls).toHaveLength(3);
-    await act(async () => recalls[2]!.done({ complete: true, results: [marigolds[0]] }));
+    await act(async () => recalls[2]!.done({ complete: true, results: marigolds }));
+    expect(rows()).toEqual([]);
+    expect(recalls).toHaveLength(4);
+    await act(async () => recalls[3]!.done({ complete: true, results: [marigolds[0]] }));
+    expect(rows()).toEqual([expect.stringContaining("Order marigolds")]);
+    await act(async () => recalls[0]!.done({ complete: true, results: marigolds }));
     expect(rows()).toEqual([expect.stringContaining("Order marigolds")]);
   } finally {
     vi.useRealTimers();
@@ -2052,33 +2055,44 @@ it("drops queued searches on a home change and keeps the new visit independent",
   try {
     const { type, show, recalls, rows } = slowMatches();
     const tick = () => act(() => vi.advanceTimersByTimeAsync(200));
+    type("ma");
+    await tick();
     type("mar");
     await tick();
     type("mari");
     await tick();
-    expect(recalls).toHaveLength(1);
+    expect(recalls).toHaveLength(2);
     show({ workspaceId: "other" });
     show();
     await tick();
-    expect(recalls).toHaveLength(2);
-    await act(async () => recalls[0]!.done({ complete: true, results: marigolds }));
-    expect(rows()).toEqual([]);
+    expect(recalls).toHaveLength(3);
     type("marig");
     await tick();
+    expect(recalls).toHaveLength(4);
+    type("marigo");
+    await tick();
+    await act(async () => {
+      recalls[0]!.done({ complete: true, results: marigolds });
+      recalls[1]!.done({ complete: true, results: marigolds });
+    });
+    expect(rows()).toEqual([]);
     show({ canvases: [], deleted: ["gone"] });
     await tick();
-    expect(recalls).toHaveLength(2);
-    await act(async () => recalls[1]!.done({ complete: true, results: marigolds }));
+    expect(recalls).toHaveLength(4);
+    await act(async () => recalls[2]!.done({ complete: true, results: marigolds }));
     expect(rows()).toEqual([]);
-    expect(recalls).toHaveLength(3);
+    expect(recalls).toHaveLength(5);
     expect(api.workspaceSearch).toHaveBeenLastCalledWith(
-      expect.objectContaining({ query: "marig", channelWireIds: [], excludedRoots: ["gone"] }),
+      expect.objectContaining({ query: "marigo", channelWireIds: [], excludedRoots: ["gone"] }),
     );
     type("marigold");
     await tick();
     type("");
-    await act(async () => recalls[2]!.done({ complete: true, results: marigolds }));
-    expect(recalls).toHaveLength(3);
+    await act(async () => {
+      recalls[3]!.done({ complete: true, results: marigolds });
+      recalls[4]!.done({ complete: true, results: marigolds });
+    });
+    expect(recalls).toHaveLength(5);
   } finally {
     vi.useRealTimers();
   }
