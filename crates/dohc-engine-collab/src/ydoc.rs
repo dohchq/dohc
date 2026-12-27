@@ -6198,7 +6198,6 @@ fn unchanged_ends<T: ReadTxn, const WIRE_DEFAULTS: bool>(
     let fresh = scratch.get_or_insert_xml_fragment(ROOT_BODY);
     let mut scratch_txn = scratch.transact_mut();
     let mut kept = |old: &XmlOut, block: &MdBlock<'_>| {
-        let before = fresh.len(&scratch_txn);
         insert_md_block::<_, WIRE_DEFAULTS>(
             &mut scratch_txn,
             &fresh,
@@ -6206,9 +6205,6 @@ fn unchanged_ends<T: ReadTxn, const WIRE_DEFAULTS: bool>(
             block,
             inline.then_some(MarkdownReading::Projection),
         );
-        if fresh.len(&scratch_txn) != before + 1 {
-            return false;
-        }
         fresh
             .get(&scratch_txn, 0)
             .is_some_and(|new| same_xml(txn, old, &scratch_txn, &new))
@@ -6329,49 +6325,26 @@ fn edit_block_in_place<const WIRE_DEFAULTS: bool>(
     let (Some(new), 1) = (fresh.get(&scratch_txn, 0), fresh.len(&scratch_txn)) else {
         return false;
     };
-    let old = &old[index as usize];
-    same_shape(&*txn, old, &scratch_txn, &new) && edit_in_place(txn, old, &scratch_txn, &new)
-}
-
-fn same_shape<A: ReadTxn, B: ReadTxn>(
-    old_txn: &A,
-    old: &XmlOut,
-    new_txn: &B,
-    new: &XmlOut,
-) -> bool {
-    match (old, new) {
-        (XmlOut::Element(old), XmlOut::Element(new)) => {
-            let olds: Vec<XmlOut> = old.children(old_txn).collect();
-            let news: Vec<XmlOut> = new.children(new_txn).collect();
-            same_element(old_txn, old, new_txn, new)
-                && olds.len() as u32 == old.len(old_txn)
-                && olds.len() == news.len()
-                && olds
-                    .iter()
-                    .zip(&news)
-                    .all(|pair| matches!(pair, (XmlOut::Text(_), XmlOut::Text(_))))
-        }
-        _ => false,
+    let (XmlOut::Element(old), XmlOut::Element(new)) = (&old[index as usize], &new) else {
+        return false;
+    };
+    if !same_element(&*txn, old, &scratch_txn, new) {
+        return false;
     }
-}
-
-fn edit_in_place<T: ReadTxn>(
-    txn: &mut yrs::TransactionMut<'_>,
-    old: &XmlOut,
-    new_txn: &T,
-    new: &XmlOut,
-) -> bool {
-    match (old, new) {
-        (XmlOut::Element(old), XmlOut::Element(new)) => {
-            let olds: Vec<XmlOut> = old.children(&*txn).collect();
-            let news: Vec<XmlOut> = new.children(new_txn).collect();
-            olds.iter()
-                .zip(&news)
-                .all(|(old, new)| edit_in_place(txn, old, new_txn, new))
-        }
-        (XmlOut::Text(old), XmlOut::Text(new)) => edit_text_in_place(txn, old, new_txn, new),
-        _ => false,
+    // Validate every pair before editing. A non-XML child stops the iterator early.
+    let mut pairs = Vec::new();
+    for pair in old.children(&*txn).zip(new.children(&scratch_txn)) {
+        let (XmlOut::Text(before), XmlOut::Text(after)) = pair else {
+            return false;
+        };
+        pairs.push((before, after));
     }
+    if pairs.len() as u32 != old.len(&*txn) || pairs.len() as u32 != new.len(&scratch_txn) {
+        return false;
+    }
+    pairs
+        .into_iter()
+        .all(|(old, new)| edit_text_in_place(txn, &old, &scratch_txn, &new))
 }
 
 fn edit_text_in_place<T: ReadTxn>(
