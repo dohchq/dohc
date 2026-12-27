@@ -1,7 +1,7 @@
 import type { LinksConnectionsResult } from "@dohc/workspace-contracts/links";
 import { AppWindow, Database, PanelsTopLeft, Table2, Waypoints } from "lucide-react";
-import { useEffect, useRef } from "react";
 import { bridge } from "../bridge";
+import { useRevisionChange } from "../workspace/useRevisionChange";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { readTables } from "./canvasLibrary";
@@ -88,13 +88,9 @@ export function CanvasData({
     },
   });
   // Chat and file activity read again behind what is shown instead of flashing Loading.
-  const readRevision = useRef(ctx.revision);
-  const { retry } = query;
-  useEffect(() => {
-    if (readRevision.current === ctx.revision) return;
-    readRevision.current = ctx.revision;
-    void retry();
-  }, [ctx.revision, retry]);
+  useRevisionChange(ctx.revision, () => {
+    void query.retry();
+  });
   const rows = alsoOn.map(([ref, { name, canvases }]) => (
     <div className="cv-link" key={ref}>
       <span>

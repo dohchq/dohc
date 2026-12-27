@@ -40,8 +40,7 @@ import {
   KEEPABLE_COLLECTIONS_REFUSALS,
   readCollectionsRefusal,
 } from "../../ipc/errorWords";
-import { KeepTablesHere, useKeepTablesHere } from "./keepTablesHere";
-export { KeepTablesHere, useKeepTablesHere };
+import { KeepTablesHere } from "./keepTablesHere";
 import { useRequestSequence } from "../useRequestSequence";
 import { boardGroup } from "../transactionalCollectionModel";
 import { ipcErrorMessage } from "../ipcError";
@@ -54,6 +53,7 @@ import { pageFileStem } from "../workbench/new-file-name";
 import { CanvasArtwork, CanvasFileIcon } from "./CanvasArtwork";
 import { createMarkdown } from "./CanvasFooter";
 import { normalizeBrowserUrl } from "./browserUrl";
+import { useRevisionChange } from "../workspace/useRevisionChange";
 import { useWorkspaceQuery, type WorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { calendarDate } from "../collections/calendarDateChoice";
 import { isComposingKey } from "../ui/keys";
@@ -541,11 +541,6 @@ export function CanvasAdd({
     key: "tables",
     load: (signal) => readTables(ctx.workspaceId, signal),
   });
-  // A workspace change reads again but keeps what is shown, so the open
-  // Library does not empty and refill while someone browses it.
-  const readRevision = useRef(ctx.revision);
-  const { retry: retryApps } = apps;
-  const { retry: retryTables } = tables;
   const covers = useMemo(
     () => new Set(ctx.files.filter((f) => f.path.endsWith("/cover.png")).map((f) => f.path)),
     [ctx.files],
@@ -564,14 +559,13 @@ export function CanvasAdd({
   });
   // True from the first render, before the read starts.
   const locating = !!references.length && !places.value && places.error === null;
-  const { retry: retryPlaces } = places;
-  useEffect(() => {
-    if (readRevision.current === ctx.revision) return;
-    readRevision.current = ctx.revision;
-    void retryApps();
-    void retryTables();
-    if (references.length) void retryPlaces();
-  }, [ctx.revision, retryApps, retryTables, references.length, retryPlaces]);
+  // A workspace change reads again but keeps what is shown, so the open
+  // Library does not empty and refill while someone browses it.
+  useRevisionChange(ctx.revision, () => {
+    void apps.retry();
+    void tables.retry();
+    if (references.length) void places.retry();
+  });
   const locations = useMemo(
     () => widgetLocations(findCanvases ?? [], places.value?.sources),
     [findCanvases, places.value],

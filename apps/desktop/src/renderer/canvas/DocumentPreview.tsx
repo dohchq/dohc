@@ -4,6 +4,7 @@ import type { Sheet, WordBlock } from "../../ipc/documentPreview";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { useRequestSequence } from "../useRequestSequence";
+import { useRevisionChange } from "../workspace/useRevisionChange";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import type { Reply } from "./documentPdf.worker";
@@ -43,14 +44,11 @@ export function DocumentPreview({ workspaceId, path, revision }: Props) {
   // A saved change reads again behind the shown preview, so its page, zoom and
   // sheet stay. Try again shows Opening… until the new answer arrives.
   const [quiet, setQuiet] = useState(false);
-  const readRevision = useRef(revision);
   const shown = value !== undefined;
-  useEffect(() => {
-    if (readRevision.current === revision) return;
-    readRevision.current = revision;
+  useRevisionChange(revision, () => {
     setQuiet(shown);
     void retry();
-  }, [revision, retry, shown]);
+  });
   const again = () => {
     setQuiet(false);
     void retry();
