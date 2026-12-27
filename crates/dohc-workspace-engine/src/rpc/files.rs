@@ -100,6 +100,7 @@ impl EngineService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rpc::test_common::request;
     use dohc_engine_runtime::WorkspaceSupervisor;
     use serde_json::json;
 
@@ -168,15 +169,12 @@ mod tests {
         let denied = service
             .dispatch(
                 RequestContext::unbounded(),
-                dohc_engine_protocol::wire::Request {
-                    id: 42,
-                    method: "files.resolve".into(),
-                    workspace: Some(read_only.clone()),
-                    deadline_ms: None,
-                    idempotency_key: None,
-                    progress: false,
-                    params: json!({ "targets": [{ "path": "missing.md" }] }),
-                },
+                request(
+                    42,
+                    "files.resolve",
+                    Some(read_only.clone()),
+                    json!({ "targets": [{ "path": "missing.md" }] }),
+                ),
             )
             .await
             .unwrap_err();

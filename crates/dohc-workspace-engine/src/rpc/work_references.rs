@@ -161,9 +161,10 @@ impl EngineService {
 #[cfg(test)]
 mod tests {
     use crate::EngineService;
+    use crate::rpc::test_common::request;
     use dohc_engine_protocol::error::ErrorCode;
     use dohc_engine_protocol::transport::RequestContext;
-    use dohc_engine_protocol::wire::{Request, WorkspaceHandle};
+    use dohc_engine_protocol::wire::WorkspaceHandle;
     use dohc_engine_runtime::WorkspaceSupervisor;
     use serde_json::{Value, json};
 
@@ -176,15 +177,7 @@ mod tests {
         service
             .dispatch(
                 RequestContext::unbounded(),
-                Request {
-                    id: 1,
-                    method: method.to_owned(),
-                    workspace: Some(handle.clone()),
-                    deadline_ms: None,
-                    idempotency_key: None,
-                    progress: false,
-                    params,
-                },
+                request(1, method, Some(handle.clone()), params),
             )
             .await
             .map(|answer| answer.response.result)
