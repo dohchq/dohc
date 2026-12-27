@@ -36,11 +36,7 @@ import {
 import { accountIsFenced, workspaceIsDeleted } from "./accountDeletion";
 import { chooseAutomationHost, readHost, type AutomationServer } from "./automationHosts";
 import { bindTo, type Bound, type StorageContext } from "./context";
-import {
-  currentFileObjectId,
-  objectMomentFromMomentPayload,
-  objectPathFromMomentPayload,
-} from "./currentFiles";
+import { currentFileObjectId, objectMomentFromMomentPayload } from "./currentFiles";
 import { listActiveWorkspaceShareGrants, truncateUtf8Bytes } from "./outboundWebhooks";
 import type { SqliteDb, SyncRelayLogInput } from "./types";
 import { assertWorkspaceQuota } from "./workspaces";
@@ -672,7 +668,6 @@ export function admitIncomingWebhookOpsInTransaction(
       )
       .get(workspaceId, webhookId);
     const moment = objectMomentFromMomentPayload(op.payloadJson);
-    const opPath = moment?.path ?? objectPathFromMomentPayload(op.payloadJson)?.path ?? null;
     const collectionPath = webhook ? String(webhook.collection_path) : null;
     const isShared =
       ownerUserId !== null && collectionPath !== null
@@ -685,9 +680,9 @@ export function admitIncomingWebhookOpsInTransaction(
       moment !== null &&
       moment.versionId === MAIN_VERSION_ID &&
       !moment.deleted &&
-      opPath !== null &&
+      moment.path !== null &&
       collectionPath !== null &&
-      pathWithinFolder(loosePathKey(opPath), loosePathKey(collectionPath)) &&
+      pathWithinFolder(loosePathKey(moment.path), loosePathKey(collectionPath)) &&
       !isShared;
 
     if (!allowed) {
