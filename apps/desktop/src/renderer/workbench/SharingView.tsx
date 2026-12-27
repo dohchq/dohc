@@ -81,6 +81,7 @@ import { useRadioGroup } from "../ui/SegmentedControl";
 import { REVEAL_MS, useShownAfter } from "../ui/useShownAfter";
 import { notSentWords } from "../notSentWords";
 import { useRequestSequence } from "../useRequestSequence";
+import { useRevisionChange } from "../workspace/useRevisionChange";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import {
@@ -2655,12 +2656,9 @@ export function SharingView(props: {
   }, [loadGranted, loadReceived, readGranted, readReceived, reconnects, refresh]);
   // A share ended or came back while the view was open, from any surface or
   // from a Notices Try again or Undo.
-  const readRevision = useRef(props.sharesRevision);
-  useEffect(() => {
-    if (readRevision.current === props.sharesRevision) return;
-    readRevision.current = props.sharesRevision;
+  useRevisionChange(props.sharesRevision, () => {
     if (!props.shareView) void loadGranted({ refreshed: refresh() });
-  }, [loadGranted, props.shareView, props.sharesRevision, refresh]);
+  });
 
   const setupFor = useCallback(
     (lane: SharingLane): AccessSetup => ({

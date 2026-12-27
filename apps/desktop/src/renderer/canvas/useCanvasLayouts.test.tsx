@@ -214,15 +214,22 @@ it("deletes and restores the exact saved layout and refuses a stale deletion", a
   await waitFor(() => expect(result.current.records[0]!.layout).toEqual(desk.disk));
 });
 
-it("picks up a Room's new sharing when its layout hasn't changed", async () => {
+it("picks up a Room's sharing and its removal when the layout hasn't changed", async () => {
   const { desk, open } = fixture();
   const { result } = open();
   const [listed] = (await desk.listChatChannels()).channels;
-  vi.spyOn(desk, "listChatChannels").mockResolvedValue({
-    channels: [{ ...listed!, roomShared: true }],
+  vi.spyOn(desk, "listChatChannels").mockResolvedValueOnce({
+    channels: [{ ...listed!, roomShared: true, fileLinks: { kind: "none" } }],
   });
   act(() => result.current.refreshLayouts());
-  await waitFor(() => expect(result.current.records[0]!.channel.roomShared).toBe(true));
+  const channel = () => result.current.records[0]!.channel;
+  await waitFor(() => expect(channel().roomShared).toBe(true));
+  expect(channel().fileLinks?.kind).toBe("none");
+  expect(result.current.records[0]!.layout).toEqual(desk.disk);
+
+  act(() => result.current.refreshLayouts());
+  await waitFor(() => expect(channel().roomShared).toBeUndefined());
+  expect(channel().fileLinks).toBeUndefined();
   expect(result.current.records[0]!.layout).toEqual(desk.disk);
 });
 

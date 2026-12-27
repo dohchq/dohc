@@ -129,6 +129,7 @@ import { reportLeftBehind } from "./canvasNewList";
 import { type ChatThreadReads, useChatThreadReads } from "../workbench/chatThreadView";
 import { agentAsksInRoom } from "./roomQuestion";
 import { PendingSendNotices } from "../workbench/pendingSends";
+import { useRevisionChange } from "../workspace/useRevisionChange";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost";
@@ -1310,12 +1311,9 @@ function Desk({
     [workspaceId],
   );
   useEffect(() => agentWatch.start(), [agentWatch]);
-  const readRevision = useRef(revision);
-  useEffect(() => {
-    if (readRevision.current === revision) return;
-    readRevision.current = revision;
+  useRevisionChange(revision, () => {
     void status.retry();
-  }, [revision, status.retry]);
+  });
   const runs = useMemo(() => {
     const byChannel = new Map<string, boolean | undefined>();
     for (const chat of status.value?.chats ?? [])

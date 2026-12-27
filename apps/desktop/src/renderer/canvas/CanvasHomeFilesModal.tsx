@@ -7,6 +7,7 @@ import { bridge } from "../bridge";
 import { IconButton, SecondaryButton } from "../ui/controls";
 import { ipcErrorMessage } from "../ipcError";
 import { dialogPanel, Overlay } from "../Overlay";
+import { useRevisionChange } from "../workspace/useRevisionChange";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { foldCase } from "../workbench/quick-open-rank";
@@ -40,16 +41,10 @@ export function CanvasHomeFilesModal(props: {
   // not flash back to the desk's files and rebuild every row. If the previous
   // read failed, bump the key epoch instead so a pending retry stays on the
   // desk's files rather than flashing the stale pre-error result.
-  const readRevision = useRef(props.revision);
-  const listedFailed = useRef(false);
-  listedFailed.current = Boolean(listed.error);
-  const { retry: retryListed } = listed;
-  useEffect(() => {
-    if (readRevision.current === props.revision) return;
-    readRevision.current = props.revision;
-    if (listedFailed.current) setErrorEpoch((epoch) => epoch + 1);
-    else void retryListed();
-  }, [props.revision, retryListed]);
+  useRevisionChange(props.revision, () => {
+    if (listed.error) setErrorEpoch((epoch) => epoch + 1);
+    else void listed.retry();
+  });
   // A failed read falls back to the desk's files, which keep up with changes,
   // rather than holding the last good list.
   const liveFiles = listed.error ? props.files : (listed.value?.files ?? props.files);

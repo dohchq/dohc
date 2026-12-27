@@ -1,7 +1,8 @@
-import { useEffect, useRef, type ComponentProps } from "react";
+import type { ComponentProps } from "react";
 import { bridge } from "../bridge";
 import { FileInspector } from "../FileInspector";
 import { isHtmlPath } from "../path";
+import { useRevisionChange } from "../workspace/useRevisionChange";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 
@@ -15,14 +16,11 @@ function HtmlCanvasFileInspector({ siteRevision = 0, ...props }: CanvasFileInspe
     key: `html-app-sites:${props.workspaceId}`,
     load: () => bridge().listSites({ workspaceId: props.workspaceId }),
   });
-  const lastRevision = useRef(siteRevision);
-  useEffect(() => {
-    if (lastRevision.current === siteRevision) return;
-    lastRevision.current = siteRevision;
+  useRevisionChange(siteRevision, () => {
     // retry() revalidates without clearing sites.value, so an open app-folder
     // HTML file never flashes from Source into an auto-running preview.
     void sites.retry();
-  }, [siteRevision, sites.retry]);
+  });
   const appLookup = sites.value ? "known" : sites.error ? "unknown" : "pending";
   const inAppFolder = Boolean(
     sites.value?.sites.some(
