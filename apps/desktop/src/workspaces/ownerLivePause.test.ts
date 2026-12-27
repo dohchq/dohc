@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { settleOwnerLivePauses, type OwnerLivePause, type RelayLivePause } from "./ownerLivePause";
+import { settleOwnerLivePauses, type RelayLivePause } from "./ownerLivePause";
 
 const binding = {
   workspaceId: "ws",
@@ -94,15 +94,12 @@ function fixture() {
   );
   const errors: unknown[] = [];
   const tried = new Map<string, { objectId: string; state: Uint8Array | null }>();
-  const settle = (
-    pauses = [pause],
-    options: { listed?: boolean; previous?: OwnerLivePause[] } = {},
-  ) =>
+  const settle = (pauses = [pause]) =>
     settleOwnerLivePauses({
       pauses,
-      previous: options.previous ?? [],
+      previous: [],
       tried,
-      documents: options.listed === false ? [] : [{ binding, relayDatabaseNamespace: "ns" }],
+      documents: [{ binding, relayDatabaseNamespace: "ns" }],
       client: client as never,
       workspaceHandle: "handle",
       pause: client.ownerYDocPause as never,
@@ -125,7 +122,6 @@ function fixture() {
     leaveLiveEditing,
     errors,
     settle,
-    setStop: (value: Stop | null) => (stop = value),
   };
 }
 

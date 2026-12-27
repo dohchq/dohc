@@ -1,4 +1,3 @@
-import type { ShareRecordStatus } from "./shareRecordStatus";
 import * as Y from "yjs";
 import { afterEach, expect, it, vi } from "vitest";
 import { createNamedDesktopLiveCapture } from "./namedDesktopLive";
@@ -14,17 +13,13 @@ const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn();
   vi.clearAllMocks();
-  vi.useRealTimers();
 });
 
 function fixture(
-  recordDelivery?: () => Promise<ShareRecordStatus | null>,
-  isOnline = true,
   selector: ShareViewSelector = { access: "edit", versionId: null, paths: ["docs"] },
 ) {
   const doc = new Y.Doc();
   cleanup.push(async () => doc.destroy());
-  let ended = false;
   let current = true,
     status = "disconnected",
     pendingUpdates = 0,
@@ -37,7 +32,6 @@ function fixture(
     for (const listener of listeners) listener(state());
   }
   const closed = vi.fn();
-  const removedListeners = new Set<(removed: { text: string }) => void>();
   const session = {
     doc,
     state,
@@ -45,10 +39,7 @@ function fixture(
       listeners.add(fn);
       return () => listeners.delete(fn);
     },
-    onRemovedText(fn: (removed: { text: string }) => void) {
-      removedListeners.add(fn);
-      return () => removedListeners.delete(fn);
-    },
+    onRemovedText: () => () => {},
     async reconnect() {
       status = "live";
       notify();
@@ -120,47 +111,21 @@ function fixture(
       userId: "reader",
       signal: new AbortController().signal,
     },
-    accessEnded: () => ended,
+    accessEnded: () => false,
     assertCurrent() {
       if (!current) throw new Error("switched");
     },
     fetch: request,
     preserveDraft,
-    recordDelivery,
-    isOnline: () => isOnline,
+    isOnline: () => true,
   });
   return {
-    refuse(code: string) {
-      reason = code;
-      status = "disconnected";
-      notify();
-    },
-    select,
-    stop(accessEnded: boolean) {
-      ended = accessEnded;
-      session.disconnect();
-    },
     capture,
     request,
-    closed,
     preserveDraft,
     session,
     switchWorkspace() {
       current = false;
-    },
-    quarantineEdit(change: () => void) {
-      doc.transact(change);
-      status = "quarantined";
-      notify();
-      return false;
-    },
-    removeText(text: string) {
-      for (const listener of removedListeners) listener({ text });
-    },
-    retry() {
-      status = "live";
-      reason = "admission-unavailable";
-      notify();
     },
     terminal() {
       status = "quarantined";
@@ -273,7 +238,7 @@ it("rejects a workspace switch and pinned-selector escape before editing", async
 });
 
 it("co-edits any reached path in a joined workspace at Edit, and nothing outside the member's reach", async () => {
-  const f = fixture(undefined, true, {
+  const f = fixture({
     access: "edit",
     versionId: null,
     paths: [],
@@ -295,7 +260,7 @@ it("co-edits any reached path in a joined workspace at Edit, and nothing outside
   });
   expect(f.request).toHaveBeenCalledOnce();
   await provider.close();
-  const comment = fixture(undefined, true, {
+  const comment = fixture({
     access: "comment",
     versionId: null,
     paths: [],

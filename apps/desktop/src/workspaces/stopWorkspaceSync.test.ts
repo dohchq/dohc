@@ -1,11 +1,6 @@
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import {
-  DaemonRefusalError,
-  VersionedLiveAdapter,
-  type Request,
-  type Response,
-} from "@dohc/workspace-engine-client";
+import { VersionedLiveAdapter, type Request, type Response } from "@dohc/workspace-engine-client";
 import {
   EngineWorkspaceSessions,
   type EngineDaemonClient,
@@ -21,32 +16,18 @@ import {
 } from "./workspaceActivity";
 import { idleObservation } from "./workspaceActivity.testSupport";
 import { createTestScratch } from "./testTemp";
-import type { ActiveAgentRun } from "../agents/activeAgentRun";
-import type { WorkspaceObservationCallbacks } from "./workspaceFileObservation";
 
 const remote = { serverUrl: "https://server.test", ownerUserId: "owner" };
 
-// The engine's side of an unfinished pull: its token stays until an owner
-// open that abandons it succeeds.
 class PullDaemon implements EngineDaemonClient {
-  openFails = false;
-  constructor(public pullUnfinished: boolean) {}
   async sendRequest(request: Request): Promise<Response> {
-    const params = request.params as Record<string, unknown>;
     switch (request.method) {
       case "workspace.open":
-        if (this.openFails) {
-          throw new DaemonRefusalError(
-            { code: "WORKSPACE_UNAVAILABLE", message: "workspace-open-failed", retry: "no" },
-            new Error("open"),
-          );
-        }
-        if (params.abandonOrdinaryPull === true) this.pullUnfinished = false;
         return { id: request.id, result: { workspace: "handle" } };
       case "workspace.close":
         return { id: request.id, result: { closed: true } };
       case "sync.collectionsWaiting":
-        return { id: request.id, result: { waiting: this.pullUnfinished } };
+        return { id: request.id, result: { waiting: false } };
       default:
         throw new Error(`unexpected engine request: ${request.method}`);
     }
@@ -54,7 +35,7 @@ class PullDaemon implements EngineDaemonClient {
   close(): void {}
 }
 
-async function fixture(synced = true, collectionsWaiting = false) {
+async function fixture() {
   const rootPath = await createTestScratch("stop-workspace-sync-");
   const registryPath = join(rootPath, "registry.json");
   const store = createRegistryStore(registryPath);
@@ -65,12 +46,11 @@ async function fixture(synced = true, collectionsWaiting = false) {
     mode: "local-first",
     attachmentId: Symbol("workspace"),
   };
-  store.register({ ...workspace, ...(synced ? { remote } : {}) });
+  store.register({ ...workspace, remote });
   const steps: string[] = [];
-  const resumeAdmission = vi.fn();
   const settle = vi.fn<() => Promise<() => void>>(async () => {
     steps.push("settle");
-    return resumeAdmission;
+    return () => {};
   });
   const engineStop = vi.fn(async () => {
     steps.push("engine-stop");
@@ -81,10 +61,7 @@ async function fixture(synced = true, collectionsWaiting = false) {
   const watcherStop = vi.fn(async () => {
     steps.push("watcher-stop");
   });
-  const captureRuns: ReturnType<typeof vi.fn<(run: ActiveAgentRun | null) => Promise<void>>>[] = [];
-  const capturedWrites: (ActiveAgentRun | null)[] = [];
-  let observation!: WorkspaceObservationCallbacks;
-  const daemon = new PullDaemon(collectionsWaiting);
+  const daemon = new PullDaemon();
   const sessions = new EngineWorkspaceSessions(
     new RelayConfiguredDaemonClientSource(
       { currentClient: () => daemon },
@@ -104,10 +81,10 @@ async function fixture(synced = true, collectionsWaiting = false) {
       reads.push(read);
       return read;
     },
-    observationFor: (_workspace, callbacks) => {
-      observation = callbacks;
-      return { ...idleObservation(workspace, callbacks), stop: watcherStop };
-    },
+    observationFor: (_workspace, callbacks) => ({
+      ...idleObservation(workspace, callbacks),
+      stop: watcherStop,
+    }),
     cloudStateFor: () => {
       const entry = store.find(workspace.workspaceId)!;
       return {
@@ -125,35 +102,25 @@ async function fixture(synced = true, collectionsWaiting = false) {
             snapshot: () => ({}),
           } as never)
         : null,
-    captureFor: () => {
-      let activeRun: ActiveAgentRun | null = null;
-      const setActiveAgentRun = vi.fn(async (run: ActiveAgentRun | null) => {
-        activeRun = run;
-      });
-      captureRuns.push(setActiveAgentRun);
-      return {
-        shareView: false,
-        capture: {
-          setActiveAgentRun,
-          observeFileEvents: () => {
-            capturedWrites.push(activeRun);
-          },
-          start: () => {},
-          stop: async () => {
-            steps.push("capture-stop");
-          },
-          settleAndCloseLiveSessionsForSyncPause: settle,
-          settleAndCloseAllLiveSessions: settle,
-        } as never,
-      };
-    },
+    captureFor: () => ({
+      shareView: false,
+      capture: {
+        setActiveAgentRun: async () => {},
+        observeFileEvents: () => {},
+        start: () => {},
+        stop: async () => {
+          steps.push("capture-stop");
+        },
+        settleAndCloseLiveSessionsForSyncPause: settle,
+        settleAndCloseAllLiveSessions: settle,
+      } as never,
+    }),
   });
   const state = new WorkspaceActivityState();
   await service.open(workspace, state);
   // The answer the open asked for in the background.
   await reads[0];
   steps.length = 0;
-  let current = true;
   // As in the app, closing the relay closes the workspace's engine sessions.
   const closeRelay = vi.fn(async () => {
     steps.push("relay-close");
@@ -165,22 +132,16 @@ async function fixture(synced = true, collectionsWaiting = false) {
       store.pauseRemote(id, pause);
     },
   );
-  const cleanupFailed = vi.fn();
-  const person = vi.fn(async () => ({ kind: "person" as const, personId: "local-person" }));
-  const openActivity = vi.fn(() => service.open(workspace, state));
-  const reopen = {
+  const stop = createWorkspaceSyncStop({
     closeActivity: () => service.close(workspace, state, { notify: false, preserveAgentRun: true }),
     closeRelay,
-    openActivity,
+    openActivity: () => service.open(workspace, state),
     collectionsWaiting: () => service.readCollectionsWaiting(workspace, state),
     notify: () => {
       steps.push("notify");
     },
-  };
-  const stop = createWorkspaceSyncStop({
-    ...reopen,
-    person,
-    cleanupFailed,
+    person: async () => ({ kind: "person", personId: "local-person" }),
+    cleanupFailed: vi.fn(),
     nowMs: () => 42,
     pauseStatus: (pause) => workspaceSyncPauseStatus(pause, "local-person"),
     withOwnerHostPaused: async (work) => {
@@ -201,37 +162,18 @@ async function fixture(synced = true, collectionsWaiting = false) {
     get workspace() {
       return { ...store.find(workspace.workspaceId)!, attachmentId: workspace.attachmentId };
     },
-    assertCurrent() {
-      if (!current) throw new Error("workspace changed");
-    },
+    assertCurrent() {},
   });
   return {
     workspace,
     store,
     registryPath,
     steps,
-    settle,
-    engineStart,
-    engineStop,
-    watcherStop,
-    closeRelay,
     pauseRemote,
-    resumeAdmission,
     service,
     state,
     stop,
     operation,
-    cleanupFailed,
-    person,
-    captureRuns,
-    capturedWrites,
-    openActivity,
-    reopen,
-    daemon,
-    write: () => observation.facts([{ path: "note.md", kind: "changed" }]),
-    retire: () => {
-      current = false;
-    },
   };
 }
 
