@@ -27,17 +27,15 @@ pub(crate) fn redelivered_materialization_changes(
     envelope: &ReplicationEnvelope,
 ) -> Result<Vec<crate::MomentMaterializationChange>, SyncError> {
     match envelope.op_kind.as_str() {
-        "moment.append" => {
-            crate::moment_apply::redelivered_materialization_changes(store, envelope)
+        "moment.append"
+        | "version.create"
+        | "conflict.resolve"
+        | "secret.file.put"
+        | "secret.file.delete"
+        | "secret.version.fork" => {
+            crate::moment_apply::stored_materialization_changes(store, envelope)
         }
-        "version.create" => crate::moment_apply::stored_materialization_changes(store, envelope),
         "ydoc.update" => crate::ydoc_apply::redelivered_materialization_changes(store, envelope),
-        "conflict.resolve" => {
-            crate::conflict_apply::redelivered_materialization_changes(store, envelope)
-        }
-        "secret.file.put" | "secret.file.delete" | "secret.version.fork" => {
-            crate::secret_apply::redelivered_materialization_changes(store, envelope)
-        }
         _ => Ok(Vec::new()),
     }
 }

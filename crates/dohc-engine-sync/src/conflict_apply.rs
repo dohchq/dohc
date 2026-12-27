@@ -101,9 +101,6 @@ pub(crate) fn redelivered_conflicts_opened(
     store: &EngineStore,
     envelope: &ReplicationEnvelope,
 ) -> Result<i64, SyncError> {
-    if envelope.op_kind != "conflict.open" {
-        return Ok(0);
-    }
     // A malformed operation can be redelivered after its refusal was
     // committed. It never opened a conflict, so don't stop the pull.
     let Ok(payload) = OpenPayload::deserialize(&envelope.payload) else {
@@ -118,16 +115,6 @@ pub(crate) fn redelivered_conflicts_opened(
         )
         .map_err(SyncError::corrupt)
     })
-}
-
-pub(crate) fn redelivered_materialization_changes(
-    store: &EngineStore,
-    envelope: &ReplicationEnvelope,
-) -> Result<Vec<crate::MomentMaterializationChange>, SyncError> {
-    if envelope.op_kind != "conflict.resolve" {
-        return Ok(Vec::new());
-    }
-    crate::moment_apply::stored_materialization_changes(store, envelope)
 }
 
 #[derive(Deserialize)]
