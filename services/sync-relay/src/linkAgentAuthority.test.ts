@@ -17,6 +17,7 @@ import {
   jsonBody,
   LINK_KEY,
   linkRequest,
+  linkExchangeRequest,
   linkSecret,
   moment,
   putBlob,
@@ -167,21 +168,7 @@ function agentRequest(
 }
 
 async function exchange(f: Fixture, link: Link): Promise<string> {
-  return String(
-    (
-      await ok(
-        await f.h(
-          request(null, "/sync/link-exchange", {
-            ...jsonBody({ secret: link.secret }),
-            headers: {
-              "content-type": "application/json",
-              "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-            },
-          }),
-        ),
-      )
-    ).capabilityToken,
-  );
+  return String((await ok(await f.h(linkExchangeRequest(link.secret)))).capabilityToken);
 }
 
 function disconnect(f: Fixture, agent: Agent): Promise<Response> {
