@@ -255,18 +255,16 @@ pub fn journal_live_settlement_in_tx(
     if pending {
         return Ok(None);
     }
-    journal_ready_in_tx(tx, workspace, id, now_ms)
+    journal_ready_in_tx(tx, workspace, id, now_ms).map(Some)
 }
 
+/// The caller has checked relay replication and export ordering for this workspace.
 pub(super) fn journal_ready_in_tx(
     tx: &Transaction<'_>,
     workspace: &str,
     id: &str,
     now_ms: i64,
-) -> Result<Option<i64>, SyncError> {
-    if !crate::workspace_replicates_with_relay_in_tx(tx, workspace)? {
-        return Ok(None);
-    }
+) -> Result<i64, SyncError> {
     let unavailable:Option<String>=tx.query_row("SELECT moment_id FROM live_device_settlements s WHERE s.workspace_id=?1 AND s.settlement_id=?2 AND NOT EXISTS(SELECT 1 FROM live_settlement_publication_states p WHERE p.settlement_id=s.settlement_id)",params![workspace,id],|r|r.get(0)).optional().map_err(SyncError::corrupt)?;
     if let Some(moment) = unavailable {
         let terminal: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM live_settlement_attribution_unavailable WHERE workspace_id=?1 AND moment_id=?2 AND settlement_id=?3 AND reason='terminal-owner-source')",params![workspace,moment,id],|r|r.get(0)).map_err(SyncError::corrupt)?;
@@ -280,8 +278,7 @@ pub(super) fn journal_ready_in_tx(
             workspace,
             &moment,
             before.as_ref(),
-        )
-        .map(Some);
+        );
     }
     let record = read_native(tx, workspace, id)?;
     let payload = record.payload()?;
@@ -292,7 +289,7 @@ pub(super) fn journal_ready_in_tx(
         {
             return Err(invalid("published settlement changed"));
         }
-        return Ok(Some(sequence));
+        return Ok(sequence);
     }
     let (origin, sequence) =
         crate::journal_local_op_coordinate_in_tx(tx, workspace, SETTLEMENT_OP, &payload, now_ms)?;
@@ -317,7 +314,7 @@ pub(super) fn journal_ready_in_tx(
         params![workspace,record.moment_id,serde_json::to_string(&payload).map_err(SyncError::corrupt)?],
         ).map_err(SyncError::persist)?;
     }
-    Ok(Some(sequence))
+    Ok(sequence)
 }
 
 /// At cursor 0, publication starts at the admitted source. The local moment
@@ -525,7 +522,8 @@ fn relay_event_zero_before_in_tx(
         return Err(invalid("settlement event zero was not applied at its path"));
     }
     let moved_origin = path != base_binding.current_path;
-    if moved_base || moved_origin {
+    let moved = moved_base || moved_origin;
+    if moved {
         let mut needed = std::collections::HashSet::new();
         if path != b.current_path {
             needed.insert(path.as_str());
@@ -568,39 +566,35 @@ fn relay_event_zero_before_in_tx(
         .preserved_markdown_source(&projected)
         .unwrap_or(projected);
     let digest = hex_sha256(markdown.as_bytes());
-    if !moved_base && !moved_origin {
-        return tx.query_row(
-            concat!("SELECT m.moment_id,m.version_id,m.object_id,m.path,m.after_blob_sha256,t.byte_length,m.recorded_at_ms,m.metadata_origin,m.metadata_summary,m.metadata_correlation_id
+    tx.query_row(
+        concat!(
+            "SELECT m.moment_id,m.version_id,m.object_id,m.path,m.after_blob_sha256,
+                    t.byte_length,m.recorded_at_ms,m.metadata_origin,m.metadata_summary,m.metadata_correlation_id
              FROM moments m JOIN blobs t ON t.sha256=m.after_blob_sha256
-             WHERE ", dohc_engine_domain::exclude_capture_recovery_sql!("m"), " AND m.workspace_id=?1 AND m.version_id=?2 AND m.object_id=?3 AND m.path=?4
-               AND m.after_content_kind='text' AND m.after_blob_sha256=?5 AND t.byte_length=?6
-             ORDER BY m.moment_order LIMIT 1"),
-            params![b.workspace_id,b.main_version_id,b.object_id,b.current_path,digest,markdown.len() as i64],
-            portable_before_from_row,
-        ).map(Some).map_err(SyncError::corrupt);
-    }
-    let _origin_moment: String = tx
-        .query_row(
-            concat!(
-                "SELECT m.moment_id FROM moments m JOIN blobs t ON t.sha256=m.after_blob_sha256
-             WHERE ",
-                dohc_engine_domain::exclude_capture_recovery_sql!("m"),
-                " AND m.workspace_id=?1 AND m.version_id=?2 AND m.object_id=?3 AND m.path=?4
+             WHERE ", dohc_engine_domain::exclude_capture_recovery_sql!("m"), "
+               AND m.workspace_id=?1 AND m.version_id=?2 AND m.object_id=?3 AND m.path=?4
                AND m.after_content_kind='text' AND m.after_blob_sha256=?5 AND t.byte_length=?6
              ORDER BY m.moment_order LIMIT 1"
-            ),
-            params![
-                b.workspace_id,
-                b.main_version_id,
-                b.object_id,
-                path,
-                digest,
-                markdown.len() as i64
-            ],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    Ok(None)
+        ),
+        params![
+            b.workspace_id,
+            b.main_version_id,
+            b.object_id,
+            path,
+            digest,
+            markdown.len() as i64
+        ],
+        |row| {
+            if moved {
+                // After a rename, only the origin moment ID is needed as evidence.
+                row.get::<_, String>(0)?;
+                Ok(None)
+            } else {
+                portable_before_from_row(row).map(Some)
+            }
+        },
+    )
+    .map_err(SyncError::corrupt)
 }
 
 pub(super) fn apply_settlement_envelope(
@@ -733,7 +727,6 @@ mod tests {
             restore_fence_generation: 0,
         };
         let adopted = serde_json::to_string(&binding).unwrap();
-        let current = adopted.clone();
         let accepted = hex_sha256(b"Accepted note.");
         store.write_with(&NoFaults, |tx| {
             dohc_engine_storage::put_binary_blob(tx, b"lineage")?;
@@ -759,7 +752,7 @@ mod tests {
                  markdown_digest,source_state_vector_digest,binding_json,host_coordinate_json,recorded_at_ms)
                  VALUES ('unavailable','relay','ws','main','object',?1,3,4,1,2,1,?1,
                  'saved-copy',?2,?1,?3,'{}',20)",
-                params![binding.lineage_claim_id, hex_sha256(b"Unaccepted note."), current],
+                params![binding.lineage_claim_id, hex_sha256(b"Unaccepted note."), adopted],
             ).map_err(SyncError::persist)?;
             tx.execute(
                 "INSERT INTO live_settlement_attribution_unavailable VALUES

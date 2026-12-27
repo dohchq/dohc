@@ -199,8 +199,10 @@ fn export_next(
         .ok_or_else(|| invalid("native audit export has no relay position"))?;
     let next_settlement:Option<(String,i64)>=tx.query_row(&format!("SELECT s.settlement_id,s.terminal_cursor FROM live_device_settlements s WHERE {SCOPE} AND s.terminal_cursor>(SELECT after_settlement_cursor FROM live_audit_pending_exports WHERE {SCOPE}) ORDER BY s.terminal_cursor LIMIT 1"),p,|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(SyncError::corrupt)?;
     if let Some((id, cursor)) = next_settlement {
-        settlement_record::journal_ready_in_tx(tx, workspace, &id, now_ms)?
-            .ok_or_else(|| invalid("native settlement export has no relay position"))?;
+        if !crate::workspace_replicates_with_relay_in_tx(tx, workspace)? {
+            return Err(invalid("native settlement export has no relay position"));
+        }
+        settlement_record::journal_ready_in_tx(tx, workspace, &id, now_ms)?;
         tx.execute(
             &format!(
                 "UPDATE live_audit_pending_exports SET after_settlement_cursor=?6 WHERE {SCOPE}"
