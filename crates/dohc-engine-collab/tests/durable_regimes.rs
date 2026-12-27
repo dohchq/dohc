@@ -1119,6 +1119,25 @@ fn original_record_replay_after_compaction_and_restart_binds_complete_attributio
     assert_eq!(replay.seq, first.seq);
     assert_eq!(storage_fingerprint(&store, &key), before);
 
+    let recovered = committed(
+        store
+            .write_with(&NoFaults, |tx| {
+                dohc_engine_collab::durable::record_recovery_update_in_tx(
+                    tx,
+                    &key,
+                    "notes/original.txt",
+                    "original-request",
+                    &update,
+                    Some("automation-a"),
+                    Some(&attribution),
+                    2_125,
+                )
+            })
+            .expect("recovery retries the original live request"),
+    );
+    assert_eq!(recovered, replay);
+    assert_eq!(storage_fingerprint(&store, &key), before);
+
     let delete_replay = committed(
         record_local_update(
             &mut store,

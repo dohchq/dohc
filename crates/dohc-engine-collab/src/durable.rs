@@ -171,6 +171,18 @@ pub struct AppendOutcome {
     pub record_facts: Option<dohc_engine_domain::CollectionRecordApplyFacts>,
 }
 
+impl AppendOutcome {
+    fn deduped(seq: i64) -> Self {
+        Self {
+            settlement_requested: false,
+            seq,
+            deduped: true,
+            emit_outbound: false,
+            record_facts: None,
+        }
+    }
+}
+
 /// The outcome of a compaction attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompactOutcome {
@@ -560,21 +572,14 @@ where
     // digest instead of re-walking the update bytes.
     let update_sha = crate::hex_sha256(update);
     let request_hash = request_id.map(|_| {
-        let path_identity = match path {
-            Some(path) => format!("some:{}", crate::hex_sha256(path.as_bytes())),
-            None => "none".to_owned(),
-        };
-        crate::hex_sha256(
-            format!(
-                "ydoc-record-v6{sep}{restore_generation:?}{sep}{is_seed}{sep}{}{sep}{}{sep}{}{sep}{path_identity}{sep}{}{sep}{}",
-                key.workspace_id,
-                key.version_id,
-                key.object_id,
-                update_sha,
-                serde_json::json!([actor_origin_id, attribution]),
-                sep = char::from(0),
-            )
-            .as_bytes(),
+        append_request_hash(
+            key,
+            restore_generation,
+            is_seed,
+            path,
+            &update_sha,
+            actor_origin_id,
+            attribution,
         )
     });
     let mut probe = GateBaseProbe::default();
@@ -592,26 +597,8 @@ where
             }
         }
         if let (Some(request_id), Some(hash)) = (request_id, request_hash.as_deref()) {
-            let recorded: Option<(String, i64)> = tx
-                .query_row(
-                    "SELECT payload_hash, result_seq FROM engine_requests                      WHERE request_id = ?1",
-                    rusqlite::params![request_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()
-                .map_err(map_sql)?;
-            if let Some((payload_hash, result_seq)) = recorded {
-                if payload_hash != hash {
-                    return Err(CollabError::IdempotencyKeyReused);
-                }
-                // Negative namespace: -seq (see the insert below).
-                return Ok(AppendOutcome {
-            settlement_requested: false,
-                    seq: -result_seq,
-                    deduped: true,
-                    emit_outbound: false,
-                    record_facts: None,
-                });
+            if let Some(seq) = recorded_request_seq(tx, request_id, hash)? {
+                return Ok(AppendOutcome::deduped(seq));
             }
         }
         if let Some(path) = path {
@@ -638,13 +625,7 @@ where
             // A retry of the same first update after a timed-out commit must
             // dedupe, not refuse: check the blob before the guard.
             if let Some(existing) = blob_seq_in_log(tx, key, &update_sha, update)? {
-                return Ok(AppendOutcome {
-            settlement_requested: false,
-                    seq: existing,
-                    deduped: true,
-                    emit_outbound: false,
-                    record_facts: None,
-                });
+                return Ok(AppendOutcome::deduped(existing));
             }
             return Err(CollabError::SeedOntoExistingLineage);
         }
@@ -767,16 +748,7 @@ where
                 post_append(tx, &mut outcome, &update_sha)?;
             }
             if let (Some(request_id), Some(hash)) = (request_id, request_hash.as_deref()) {
-                // Negative namespace (-seq): rollback cleanup deletes ledger
-                // rows by positive moment_order, so a stored -seq can never
-                // be swept out from under a retry.
-                tx.execute(
-                    "INSERT INTO engine_requests \
-                     (request_id, payload_hash, result_seq, committed_at, kind) \
-                     VALUES (?1, ?2, ?3, ?4, 'ydoc')",
-                    rusqlite::params![request_id, hash, -outcome.seq, now_ms],
-                )
-                .map_err(map_sql)?;
+                record_append_request(tx, request_id, hash, outcome.seq, now_ms)?;
             }
             probe.capture_commit(tx, key);
             Ok(outcome)
@@ -955,16 +927,7 @@ fn append_local_update(
     // Dedup before the gate — `blob_seq_in_log`'s doc explains the order.
     // A redelivered change was looked at when it first merged.
     if let Some(existing) = blob_seq_in_log(conn, key, sha, update)? {
-        return Ok((
-            AppendOutcome {
-                settlement_requested: false,
-                seq: existing,
-                deduped: true,
-                emit_outbound: false,
-                record_facts: None,
-            },
-            None,
-        ));
+        return Ok((AppendOutcome::deduped(existing), None));
     }
     let settlement_requested = !authors_admitted
         && crate::author_coverage::check_admission_in(conn, key, actor_origin_id, attribution)?;
@@ -1130,13 +1093,7 @@ fn append_local_update_cached(
     // Dedup before the gate — `blob_seq_in_log`'s doc explains the order. A
     // dedupe changes no durable state, so it never touches the cache.
     if let Some(existing) = blob_seq_in_log(conn, key, sha, update)? {
-        return Ok(AppendOutcome {
-            settlement_requested: false,
-            seq: existing,
-            deduped: true,
-            emit_outbound: false,
-            record_facts: None,
-        });
+        return Ok(AppendOutcome::deduped(existing));
     }
     let settlement_requested = !is_seed
         && crate::author_coverage::check_admission_in(conn, key, actor_origin_id, attribution)?;
@@ -4042,7 +3999,6 @@ pub(crate) fn blob_seq_in_log(
 
 /// Insert one update row with `seq = head + 1` and advance the head, atomically
 /// within the caller's transaction. Returns the assigned seq.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn append_row(
     conn: &Connection,
     key: &DocKey,
@@ -4749,7 +4705,6 @@ pub fn require_recovery_write_in(tx: &Transaction<'_>, key: &DocKey) -> Result<(
     crate::owner_outbox::draft::require_ordinary_write(tx, key)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn recovery_update_is_recorded_in(
     tx: &Transaction<'_>,
     key: &DocKey,
@@ -4772,7 +4727,6 @@ pub fn recovery_update_is_recorded_in(
     .is_some())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn recovery_request_in(
     tx: &Transaction<'_>,
     key: &DocKey,
@@ -4782,14 +4736,49 @@ fn recovery_request_in(
     actor_origin_id: Option<&str>,
     attribution: Option<&ChangeAttribution>,
 ) -> Result<(String, Option<i64>), CollabError> {
-    let path_identity = format!("some:{}", crate::hex_sha256(original_path.as_bytes()));
-    let update_sha = crate::hex_sha256(update);
     let restore_generation = crate::live_update_application::restore_generation(tx, key)?;
-    let hash = crate::hex_sha256(format!(
-        "ydoc-record-v6{sep}{restore_generation:?}{sep}false{sep}{}{sep}{}{sep}{}{sep}{path_identity}{sep}{}{sep}{}",
-        key.workspace_id, key.version_id, key.object_id, update_sha,
-        serde_json::json!([actor_origin_id, attribution]), sep = char::from(0),
-    ).as_bytes());
+    let hash = append_request_hash(
+        key,
+        restore_generation,
+        false,
+        Some(original_path),
+        &crate::hex_sha256(update),
+        actor_origin_id,
+        attribution,
+    );
+    let recorded = recorded_request_seq(tx, request_id, &hash)?;
+    Ok((hash, recorded))
+}
+
+fn append_request_hash(
+    key: &DocKey,
+    restore_generation: Option<i64>,
+    is_seed: bool,
+    path: Option<&str>,
+    update_sha: &str,
+    actor_origin_id: Option<&str>,
+    attribution: Option<&ChangeAttribution>,
+) -> String {
+    let path_identity = match path {
+        Some(path) => format!("some:{}", crate::hex_sha256(path.as_bytes())),
+        None => "none".to_owned(),
+    };
+    let identity = format!(
+        "ydoc-record-v6{sep}{restore_generation:?}{sep}{is_seed}{sep}{}{sep}{}{sep}{}{sep}{path_identity}{sep}{update_sha}{sep}{}",
+        key.workspace_id,
+        key.version_id,
+        key.object_id,
+        serde_json::json!([actor_origin_id, attribution]),
+        sep = char::from(0),
+    );
+    crate::hex_sha256(identity.as_bytes())
+}
+
+fn recorded_request_seq(
+    tx: &Transaction<'_>,
+    request_id: &str,
+    hash: &str,
+) -> Result<Option<i64>, CollabError> {
     let recorded: Option<(String, i64)> = tx
         .query_row(
             "SELECT payload_hash,result_seq FROM engine_requests WHERE request_id=?1",
@@ -4799,10 +4788,27 @@ fn recovery_request_in(
         .optional()
         .map_err(map_sql)?;
     match recorded {
-        Some((prior, seq)) if prior == hash => Ok((hash, Some(-seq))),
+        Some((prior, seq)) if prior == hash => Ok(Some(-seq)),
         Some(_) => Err(CollabError::IdempotencyKeyReused),
-        None => Ok((hash, None)),
+        None => Ok(None),
     }
+}
+
+fn record_append_request(
+    tx: &Transaction<'_>,
+    request_id: &str,
+    hash: &str,
+    seq: i64,
+    now_ms: i64,
+) -> Result<(), CollabError> {
+    // Negative sequences survive rollback cleanup by positive moment order.
+    tx.execute(
+        "INSERT INTO engine_requests (request_id, payload_hash, result_seq, committed_at, kind) \
+         VALUES (?1, ?2, ?3, ?4, 'ydoc')",
+        rusqlite::params![request_id, hash, -seq, now_ms],
+    )
+    .map_err(map_sql)?;
+    Ok(())
 }
 
 /// Recovery retains each original request's ledger identity across a restart.
@@ -4828,17 +4834,10 @@ pub fn record_recovery_update_in_tx(
         attribution,
     )?;
     if let Some(seq) = recorded {
-        return Ok(AppendOutcome {
-            settlement_requested: false,
-            seq,
-            deduped: true,
-            emit_outbound: false,
-            record_facts: None,
-        });
+        return Ok(AppendOutcome::deduped(seq));
     }
     let outcome = record_update_in_tx(tx, key, update, actor_origin_id, attribution, now_ms)?;
-    tx.execute("INSERT INTO engine_requests(request_id,payload_hash,result_seq,committed_at,kind) VALUES(?1,?2,?3,?4,'ydoc')",
-        rusqlite::params![request_id,hash,-outcome.seq,now_ms]).map_err(map_sql)?;
+    record_append_request(tx, request_id, &hash, outcome.seq, now_ms)?;
     Ok(outcome)
 }
 
