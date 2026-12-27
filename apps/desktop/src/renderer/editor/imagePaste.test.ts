@@ -77,6 +77,24 @@ describe("placeImageFiles", () => {
     expect(dispatched[0]?.node.attrs.src).toMatch(/^100%2520\//);
   });
 
+  it("keeps animated PNGs as PNG files", async () => {
+    const { view, dispatched } = makeMockView();
+    await placeImageFiles(
+      view as never,
+      [
+        {
+          name: "wave.apng",
+          mimeType: "image/apng",
+          size: 1,
+          read: async () => new Uint8Array([1]),
+        },
+      ],
+      { docPath: "notes/plan.md", writeAsset: vi.fn() },
+      3,
+    );
+    expect(dispatched[0]?.node.attrs.src).toMatch(/\.png$/);
+  });
+
   it("reports unreadable and empty files without saving either", async () => {
     const { view, dispatched } = makeMockView();
     const reportFailure = vi.fn();

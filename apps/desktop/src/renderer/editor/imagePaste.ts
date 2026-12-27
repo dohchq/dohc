@@ -80,6 +80,7 @@ export function computeAttachmentPaths(
 // Extension by mime type, for clipboard images that arrive without a filename.
 const MIME_EXTENSIONS: Record<string, string> = {
   "image/png": "png",
+  "image/apng": "png",
   "image/jpeg": "jpg",
   "image/webp": "webp",
   "image/gif": "gif",
@@ -196,6 +197,7 @@ export function shortContentHash(bytes: Uint8Array): string {
 
 function imageExtension(name: string, mimeType: string): string | undefined {
   const nameExt = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase();
+  if (nameExt === "apng") return "png";
   if (nameExt && KNOWN_IMAGE_EXTENSIONS.has(nameExt)) return nameExt;
   return MIME_EXTENSIONS[mimeType.toLowerCase()];
 }

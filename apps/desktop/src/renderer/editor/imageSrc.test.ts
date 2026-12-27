@@ -47,6 +47,21 @@ describe("makeImageNodeView", () => {
     },
   );
 
+  it("tries an older literal attachment folder once if the Markdown destination is missing", () => {
+    const old = node("My%20Images/photo.png");
+    const view = makeImageNodeView(() => ({ workspaceId: "ws1", docPath: "notes/plan.md" }))(old);
+    const img = view.dom.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe("dohc-file://ws1/notes/My%20Images/photo.png");
+    img.dispatchEvent(new Event("error"));
+    const literal = "dohc-file://ws1/notes/My%2520Images/photo.png";
+    expect(img.getAttribute("src")).toBe(literal);
+    expect(img.hidden).toBe(false);
+    view.update?.(old, [], DecorationSet.empty);
+    expect(img.getAttribute("src")).toBe(literal);
+    img.dispatchEvent(new Event("error"));
+    expect(img.hidden).toBe(true);
+  });
+
   // The editor reuses a node view when its document moves. The same link can
   // be inside the workspace from one folder and escape it from another, so an
   // update must judge the current context and drop the src it served before.
