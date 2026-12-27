@@ -1076,10 +1076,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
 
       const publishKey = `${lockKey}\0${input.appRoot}`;
       const priorPublish = activeStagePublishes.get(publishKey) ?? Promise.resolve();
-      let releasePublish!: () => void;
-      const myTurn = new Promise<void>((resolve) => {
-        releasePublish = resolve;
-      });
+      const { promise: myTurn, resolve: releasePublish } = Promise.withResolvers<void>();
       const publishTail = priorPublish.then(() => myTurn);
       activeStagePublishes.set(publishKey, publishTail);
       try {
