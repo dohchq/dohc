@@ -80,6 +80,36 @@ it("stops waiting for a capture flush while the daemon request is still pending"
   response.reject(new Error("Daemon closed"));
 });
 
+it("preserves live authors and refuses corrupt provenance on a separate request", async () => {
+  const authors = [
+    { kind: "human", humanId: "ana", humanName: "Ana", relayConfirmed: true },
+    { kind: "link", publicPrincipalId: "reader", label: "Guest" },
+  ];
+  const ids: number[] = [];
+  const client = clientFor(async ({ id }) => {
+    ids.push(id);
+    return {
+      id,
+      result: {
+        ...moment,
+        metadataOrigin: "ydoc",
+        metadataSummary: null,
+        authors: ids.length === 1 ? authors : [{ corrupt: true }],
+      },
+    };
+  });
+  const { store } = createCaptureLiveStores(
+    { workspaceId: WORKSPACE_ID, rootPath: "C:/workspace", attachmentId: Symbol() },
+    sessionsFor(client),
+  );
+  const read = () => store.getMoment({ workspaceId: WORKSPACE_ID, momentId: moment.momentId });
+  const first = await read();
+  expect(first?.authors).toEqual(authors);
+  expect(first?.metadata).toStrictEqual({ origin: "ydoc", correlationId: "conflict-1" });
+  await expect(read()).rejects.toMatchObject({ code: "state-corrupt" });
+  expect(new Set(ids).size).toBe(2);
+});
+
 describe("Stop and restore relay confirmation through the moment reader", () => {
   it("checks local live settlement authors from the daemon", async () => {
     const created = {

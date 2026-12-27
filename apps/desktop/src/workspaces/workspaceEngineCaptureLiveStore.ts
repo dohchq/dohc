@@ -122,11 +122,6 @@ const DOMAIN_ERROR_CODES: ReadonlySet<string> = new Set(VERSIONED_TEXT_STORE_ERR
 /**
  * Present a daemon refusal as the domain error this store's contract promises.
  *
- * The in-process store raised `VersionedTextStoreError` with a domain code. The
- * daemon reports the same failure as a `DaemonRefusalError` whose message is
- * that same code, so a caller keying on `error.code` — the obvious way to write
- * "that name is already taken" — matched nothing here.
- *
  * A refusal the domain has no code for is rethrown untouched. Collapsing it
  * into a generic code would lose exactly the information this translation
  * exists to keep.
@@ -231,8 +226,8 @@ export type CaptureVersionedTextStore = VersionedTextStore & {
   holdCapture?(input?: { operationId?: string }): Promise<{ holdId: string; leaseMs: number }>;
   renewCapture?(holdId: string): Promise<boolean>;
   releaseCapture?(holdId: string): Promise<boolean>;
-  // One rename that refuses to replace, of a visible regular file, under a hold.
   duplicateFileUnderHold?: VersionedLiveAdapter["duplicateFileUnderHold"];
+  // Rename a visible regular file under a hold without replacing the destination.
   moveFileUnderHold?(input: {
     holdId: string;
     fromPath: string;
@@ -250,14 +245,16 @@ export interface CaptureLiveStores {
   secretStore: SecretFileStore;
 }
 
-function metadataFromOrigin(
-  origin: string,
-  supplied?: ActorNeutralWriteMetadata,
-): ActorNeutralWriteMetadata {
+type MetadataDetails = {
+  summary?: string | null;
+  correlationId?: string | null;
+};
+
+function metadataFromOrigin(origin: string, supplied: MetadataDetails): ActorNeutralWriteMetadata {
   return {
     origin: publicOrigin(origin),
-    ...(supplied?.summary !== undefined ? { summary: supplied.summary } : {}),
-    ...(supplied?.correlationId !== undefined ? { correlationId: supplied.correlationId } : {}),
+    ...(supplied.summary != null ? { summary: supplied.summary } : {}),
+    ...(supplied.correlationId != null ? { correlationId: supplied.correlationId } : {}),
   };
 }
 
@@ -279,12 +276,18 @@ function publicOrigin(origin: string): ActorNeutralWriteMetadata["origin"] {
 // A moment keeps the live settle's "ydoc" origin, which History shows as a
 // live edit. Snapshot, conflict, and secret metadata share the write type,
 // so they keep the write origins above.
-function momentMetadataFromOrigin(
-  origin: string,
-  supplied?: ActorNeutralWriteMetadata,
-): MomentMetadata {
+function momentMetadataFromOrigin(origin: string, supplied: MetadataDetails): MomentMetadata {
   const metadata = metadataFromOrigin(origin, supplied);
   return origin === "ydoc" || isCaptureRecoveryOrigin(origin) ? { ...metadata, origin } : metadata;
+}
+
+function wireSnapshot(
+  wire: Awaited<ReturnType<VersionedLiveAdapter["renameTextFile"]>>["before"],
+  text: string,
+): VersionedTextReadValue {
+  return wire.contentKind === "text"
+    ? { ...wire, contentKind: "text", blobSha256: wire.sha256, text }
+    : { ...wire, contentKind: "binary", blobSha256: wire.sha256, text: "" };
 }
 
 function snapshotFromWire(
@@ -305,11 +308,8 @@ function snapshotFromWire(
     updatedAtMs: value.updatedAtMs,
     latestMomentId: value.latestMomentId,
     metadata: metadataFromOrigin(value.metadataOrigin, {
-      origin: publicOrigin(value.metadataOrigin),
-      ...(value.metadataSummary != null ? { summary: value.metadataSummary } : {}),
-      ...(value.metadataCorrelationId != null
-        ? { correlationId: value.metadataCorrelationId }
-        : {}),
+      summary: value.metadataSummary,
+      correlationId: value.metadataCorrelationId,
       ...metadata,
     }),
   };
@@ -326,60 +326,7 @@ function authorFromWire(author: NonNullable<MomentRecord["authors"]>[number]): M
       "Engine moment contains corrupt author provenance.",
     );
   }
-  if (author.kind === "unattributed") return { kind: "unattributed" };
-  if (author.kind === "human" && "humanName" in author) {
-    return {
-      kind: "human",
-      humanId: author.humanId,
-      humanName: author.humanName,
-      ...(author.relayConfirmed === true ? { relayConfirmed: true } : {}),
-    };
-  }
-  if (author.kind === "human") {
-    return {
-      kind: "human",
-      humanId: author.humanId,
-      ...(author.relayConfirmed === true ? { relayConfirmed: true } : {}),
-      ...(author.onBehalfOf !== undefined ? { onBehalfOf: author.onBehalfOf } : {}),
-    };
-  }
-  if (author.kind === "public")
-    return { kind: "public", principalId: author.principalId, grantId: author.grantId };
-  if (author.kind === "named") {
-    return {
-      kind: "named",
-      userId: author.userId,
-      grantId: author.grantId,
-      grantGeneration: author.grantGeneration,
-    };
-  }
-  if (author.kind === "link") {
-    if ("publicPrincipalId" in author) {
-      return { kind: "link", publicPrincipalId: author.publicPrincipalId, label: author.label };
-    }
-    return {
-      kind: "link",
-      grantId: author.grantId,
-      grantGeneration: author.grantGeneration,
-      principalId: author.principalId,
-    };
-  }
-  if (author.kind === "automation") {
-    return {
-      kind: "automation",
-      automationId: author.automationId,
-      ...(author.onBehalfOf !== undefined ? { onBehalfOf: author.onBehalfOf } : {}),
-      depth: author.depth,
-    };
-  }
-  return {
-    kind: "agent",
-    agentId: author.agentId,
-    ...(author.agentName !== undefined ? { agentName: author.agentName } : {}),
-    ...(author.onBehalfOf !== undefined ? { onBehalfOf: author.onBehalfOf } : {}),
-    ...(author.agentRunId !== undefined ? { agentRunId: author.agentRunId } : {}),
-    ...(author.depth !== undefined ? { depth: author.depth } : {}),
-  };
+  return author;
 }
 
 function payloadSnapshot(
@@ -442,11 +389,8 @@ function momentFromWire(
       after: payloadSnapshot(moment, "after"),
     },
     metadata: momentMetadataFromOrigin(moment.metadataOrigin, {
-      origin: publicOrigin(moment.metadataOrigin),
-      ...(moment.metadataSummary != null ? { summary: moment.metadataSummary } : {}),
-      ...(moment.metadataCorrelationId != null
-        ? { correlationId: moment.metadataCorrelationId }
-        : {}),
+      summary: moment.metadataSummary,
+      correlationId: moment.metadataCorrelationId,
       ...suppliedMetadata,
     }),
     ...(authors !== undefined ? { authors } : {}),
@@ -474,11 +418,8 @@ function momentSummaryFromWire(
     ...(moment.afterByteLength !== null ? { byteLength: moment.afterByteLength } : {}),
     ...(sha256 !== undefined ? { sha256 } : {}),
     metadata: momentMetadataFromOrigin(moment.metadataOrigin, {
-      origin: publicOrigin(moment.metadataOrigin),
-      ...(moment.metadataSummary != null ? { summary: moment.metadataSummary } : {}),
-      ...(moment.metadataCorrelationId != null
-        ? { correlationId: moment.metadataCorrelationId }
-        : {}),
+      summary: moment.metadataSummary,
+      correlationId: moment.metadataCorrelationId,
     }),
     ...(authors !== undefined ? { authors } : {}),
     momentOrder: moment.momentOrder,
@@ -496,13 +437,7 @@ function conflictFromWire(conflict: ConflictRecord): VersionedTextConflictRecord
     base: conflictStateFromWire(conflict.base),
     current: conflictStateFromWire(conflict.current),
     incoming: conflictStateFromWire(conflict.incoming),
-    metadata: metadataFromOrigin(conflict.metadata.origin, {
-      origin: publicOrigin(conflict.metadata.origin),
-      ...(conflict.metadata.summary !== null ? { summary: conflict.metadata.summary } : {}),
-      ...(conflict.metadata.correlationId !== null
-        ? { correlationId: conflict.metadata.correlationId }
-        : {}),
-    }),
+    metadata: metadataFromOrigin(conflict.metadata.origin, conflict.metadata),
     ...(resolution !== null ? { resolution } : {}),
   };
 }
@@ -545,11 +480,8 @@ function conflictStateFromWire(state: ConflictFileState): VersionedTextFileState
     updatedAtMs: snapshot.updatedAtMs,
     latestMomentId: snapshot.latestMomentId,
     metadata: metadataFromOrigin(snapshot.metadataOrigin, {
-      origin: publicOrigin(snapshot.metadataOrigin),
-      ...(state.metadataSummary !== null ? { summary: state.metadataSummary } : {}),
-      ...(state.metadataCorrelationId !== null
-        ? { correlationId: state.metadataCorrelationId }
-        : {}),
+      summary: state.metadataSummary,
+      correlationId: state.metadataCorrelationId,
     }),
   };
 }
@@ -557,13 +489,7 @@ function conflictStateFromWire(state: ConflictFileState): VersionedTextFileState
 function secretMomentFromWire(moment: SecretMomentRecord): SecretFileMoment {
   return {
     ...moment,
-    metadata: metadataFromOrigin(moment.metadata.origin, {
-      origin: publicOrigin(moment.metadata.origin),
-      ...(moment.metadata.summary !== null ? { summary: moment.metadata.summary } : {}),
-      ...(moment.metadata.correlationId !== null
-        ? { correlationId: moment.metadata.correlationId }
-        : {}),
-    }),
+    metadata: metadataFromOrigin(moment.metadata.origin, moment.metadata),
   };
 }
 
@@ -584,11 +510,8 @@ function comparisonFromWire(comparison: VersionedComparisonRecord) {
       updatedAtMs: value.updatedAtMs,
       latestMomentId: value.latestMomentId,
       metadata: metadataFromOrigin(value.metadataOrigin, {
-        origin: publicOrigin(value.metadataOrigin),
-        ...(value.metadataSummary != null ? { summary: value.metadataSummary } : {}),
-        ...(value.metadataCorrelationId != null
-          ? { correlationId: value.metadataCorrelationId }
-          : {}),
+        summary: value.metadataSummary,
+        correlationId: value.metadataCorrelationId,
       }),
     };
   };
@@ -620,14 +543,6 @@ function fileObjectFromWire(value: unknown): FileObjectRecord {
     id: object.id,
     workspaceId: object.workspaceId,
     createdAtMs: object.createdAtMs,
-  };
-}
-
-function adapterMetadata(metadata: ActorNeutralWriteMetadata) {
-  return {
-    origin: metadata.origin,
-    ...(metadata.summary !== undefined ? { summary: metadata.summary } : {}),
-    ...(metadata.correlationId !== undefined ? { correlationId: metadata.correlationId } : {}),
   };
 }
 
@@ -674,26 +589,14 @@ export function createCaptureLiveStores(
   sessions: EngineWorkspaceSessions,
   captureWaitSignal?: AbortSignal,
 ): CaptureLiveStores {
-  const adapters = new WeakMap<object, Map<string, VersionedLiveAdapter>>();
   if (workspace.shareMount !== true) {
     sessions.rememberCaptureAuthor(workspace, null);
   }
 
   function adapterFor(binding: EngineWorkspaceBinding): VersionedLiveAdapter {
-    const clientKey = binding.client as object;
-    let byHandle = adapters.get(clientKey);
-    if (!byHandle) {
-      byHandle = new Map();
-      adapters.set(clientKey, byHandle);
-    }
-    let adapter = byHandle.get(binding.workspace);
-    if (!adapter) {
-      adapter = new VersionedLiveAdapter(binding.client, binding.workspace, {
-        workspaceId: workspace.workspaceId,
-      });
-      byHandle.set(binding.workspace, adapter);
-    }
-    return adapter;
+    return new VersionedLiveAdapter(binding.client, binding.workspace, {
+      workspaceId: workspace.workspaceId,
+    });
   }
 
   // Untranslated. `sessions.run` reads a refusal's disposition to decide
@@ -913,11 +816,7 @@ export function createCaptureLiveStores(
   }
 
   const store = {
-    async listUnconfirmedSharePaths(input: {
-      workspaceId: string;
-      shareId: string;
-      grantedSelector: ShareViewSelector;
-    }): Promise<ShareUnconfirmedChanges> {
+    async listUnconfirmedSharePaths(input): Promise<ShareUnconfirmedChanges> {
       return sessions.run(workspace, async (binding) => {
         const adapter = adapterFor(binding);
         const rows = (
@@ -964,38 +863,26 @@ export function createCaptureLiveStores(
         return { paths, unchecked: false, checked };
       });
     },
-    ensureMainVersion: (input: { workspaceId: string }) =>
+    ensureMainVersion: (input) =>
       runMutation(async (adapter) => await adapter.ensureMainVersion(input)),
     makeWritesDurable: () =>
       runMutation(async (adapter) => await adapter.makeAutomationWritesDurable()),
-    getMainVersion: (input: { workspaceId: string }) =>
-      runRead(async (adapter) => await adapter.getMainVersion(input)),
-    getActiveVersion: (input: { workspaceId: string }) =>
-      runRead(async (adapter) => await adapter.getActiveVersion(input)),
-    setActiveVersion: (input: { workspaceId: string; versionId: string }) =>
+    getMainVersion: (input) => runRead(async (adapter) => await adapter.getMainVersion(input)),
+    getActiveVersion: (input) => runRead(async (adapter) => await adapter.getActiveVersion(input)),
+    setActiveVersion: (input) =>
       runMutation(async (adapter) => await adapter.setActiveVersion(input)),
-    setVersionArchived: (input: { workspaceId: string; versionId: string; archived: boolean }) =>
+    setVersionArchived: (input) =>
       runMutation(async (adapter) => await adapter.setVersionArchived(input)),
-    createNamedVersion: (input: { workspaceId: string; name: string; fromVersionId: string }) =>
+    createNamedVersion: (input) =>
       runMutation(async (adapter) => await adapter.createNamedVersion(input)),
-    listVersions: (input: { workspaceId: string; includeArchived?: boolean }) =>
-      runRead(async (adapter) => await adapter.listVersions(input)),
+    listVersions: (input) => runRead(async (adapter) => await adapter.listVersions(input)),
 
-    async readTextFile(input: { workspaceId: string; versionId: string; path: string }) {
+    async readTextFile(input) {
       const value = await runRead(async (adapter) => await adapter.readTextFile(input));
       return value === null ? null : snapshotFromWire(value);
     },
 
-    checkMove: ({
-      author,
-      ...input
-    }: {
-      workspaceId: string;
-      versionId: string;
-      path: string;
-      author?: MomentWriteAuthor;
-      change?: "movePage" | "moveFolder" | "delete";
-    }) =>
+    checkMove: ({ author, ...input }) =>
       runRead(
         async (adapter) =>
           await adapter.checkMove({
@@ -1007,15 +894,11 @@ export function createCaptureLiveStores(
     linkEdges: (input) => runRead((adapter) => adapter.linkEdges(input)),
     incomingLinks: (input) => runRead((adapter) => adapter.incomingLinks(input)),
     resolveLinks: (input) => runRead((adapter) => adapter.resolveLinks(input)),
-    async resolveFiles(input: Parameters<VersionedLiveAdapter["resolveFiles"]>[0]) {
+    async resolveFiles(input) {
       return await runRead((adapter) => adapter.resolveFiles(input));
     },
 
-    async listTextFileMetadata(input: {
-      workspaceId: string;
-      versionId: string;
-      under?: string;
-    }): Promise<CaptureTextFileMetadata[]> {
+    async listTextFileMetadata(input): Promise<CaptureTextFileMetadata[]> {
       const rows = await runRead(async (adapter) => await adapter.listTextFileMetadata(input));
       return rows.map((row: VersionedTextListEntry) => ({
         path: row.path,
@@ -1029,25 +912,8 @@ export function createCaptureLiveStores(
       }));
     },
 
-    async writeTextFile(input: {
-      workspaceId: string;
-      versionId: string;
-      path: string;
-      requestId?: string;
-      expectedSha256?: string;
-      expectedPathClearSinceOrder?: number;
-      expectedPathClearObjectId?: string;
-      expectedPathClearHeadMomentId?: string;
-      text: string;
-      publish?: boolean;
-      createOnly?: boolean;
-      restoreBeforeMomentId?: string;
-      metadata: ActorNeutralWriteMetadata;
-      author?: MomentWriteAuthor;
-      momentId?: string;
-      beforeSend?: () => void;
-    }) {
-      const { metadata, author, beforeSend, ...writeInput } = input;
+    async writeTextFile(input) {
+      const { author, beforeSend, ...writeInput } = input;
       const requestId = input.requestId ?? randomUUID();
       const raw = await runMutation(async (adapter) => {
         beforeSend?.();
@@ -1055,7 +921,6 @@ export function createCaptureLiveStores(
           ...writeInput,
           requestId,
           ...(author ? { author: adapterAuthor(author) } : {}),
-          metadata: adapterMetadata(metadata),
         });
       });
       // The engine refuses to read a long text back while it records a new home.
@@ -1075,24 +940,8 @@ export function createCaptureLiveStores(
       };
     },
 
-    async writeBinaryFile(input: {
-      workspaceId: string;
-      versionId: string;
-      path: string;
-      requestId?: string;
-      expectedSha256?: string;
-      expectedPathClearSinceOrder?: number;
-      expectedPathClearObjectId?: string;
-      expectedPathClearHeadMomentId?: string;
-      bytes: Uint8Array;
-      createOnly?: boolean;
-      restoreBeforeMomentId?: string;
-      metadata: ActorNeutralWriteMetadata;
-      author?: MomentWriteAuthor;
-      momentId?: string;
-      beforeSend?: () => void;
-    }) {
-      const { metadata, author, beforeSend, ...writeInput } = input;
+    async writeBinaryFile(input) {
+      const { author, beforeSend, ...writeInput } = input;
       const requestId = input.requestId ?? randomUUID();
       const raw = await runMutation(async (adapter) => {
         beforeSend?.();
@@ -1100,7 +949,6 @@ export function createCaptureLiveStores(
           ...writeInput,
           requestId,
           ...(author ? { author: adapterAuthor(author) } : {}),
-          metadata: adapterMetadata(metadata),
         });
       });
       const value: VersionedTextReadValue = {
@@ -1127,35 +975,16 @@ export function createCaptureLiveStores(
       };
     },
 
-    readBinaryFile: (input: { workspaceId: string; versionId: string; path: string }) =>
-      runRead(async (adapter) => await adapter.readBinaryFile(input)),
-    readBinaryBlob: (input: { workspaceId: string; sha256: string }) =>
-      runRead(async (adapter) => await adapter.readBinaryBlob(input)),
+    readBinaryFile: (input) => runRead(async (adapter) => await adapter.readBinaryFile(input)),
+    readBinaryBlob: (input) => runRead(async (adapter) => await adapter.readBinaryBlob(input)),
 
-    async deleteTextFile(input: {
-      workspaceId: string;
-      versionId: string;
-      path: string;
-      expectedObjectId?: string;
-      expectedSha256?: string;
-      expectedPathClearSinceOrder?: number;
-      expectedPathClearObjectId?: string;
-      expectedPathClearHeadMomentId?: string;
-      onlyIfAbsentOnDisk?: boolean;
-      requestId?: string;
-      metadata: ActorNeutralWriteMetadata;
-      author?: MomentWriteAuthor;
-      momentId?: string;
-      captureHoldId?: string;
-      beforeSend?: () => void;
-    }) {
-      const { metadata, author, beforeSend, ...deleteInput } = input;
+    async deleteTextFile(input) {
+      const { author, beforeSend, ...deleteInput } = input;
       const raw = await runMutation(async (adapter) => {
         beforeSend?.();
         return await adapter.deleteTextFile({
           ...deleteInput,
           ...(author ? { author: adapterAuthor(author) } : {}),
-          metadata: adapterMetadata(metadata),
         });
       });
       if (!raw.moment.beforePresent) {
@@ -1166,21 +995,7 @@ export function createCaptureLiveStores(
       }
       const hydrated = await hydratedMoment(raw.moment);
       const beforePayload = payloadSnapshot(hydrated, "before");
-      const wireBefore: VersionedTextReadValue =
-        raw.before.contentKind === "text"
-          ? {
-              ...raw.before,
-              contentKind: "text",
-              blobSha256: raw.before.sha256,
-              text: beforePayload.text,
-            }
-          : {
-              ...raw.before,
-              contentKind: "binary",
-              blobSha256: raw.before.sha256,
-              text: "",
-            };
-      const before = snapshotFromWire(wireBefore, input.metadata);
+      const before = snapshotFromWire(wireSnapshot(raw.before, beforePayload.text), input.metadata);
       return {
         object: raw.object,
         before,
@@ -1188,23 +1003,13 @@ export function createCaptureLiveStores(
       };
     },
 
-    async renameTextFile(input: {
-      workspaceId: string;
-      versionId: string;
-      fromPath: string;
-      toPath: string;
-      requestId?: string;
-      metadata: ActorNeutralWriteMetadata;
-      author?: MomentWriteAuthor;
-      captureHoldId?: string;
-    }): ReturnType<VersionedTextStore["renameTextFile"]> {
+    async renameTextFile(input): ReturnType<VersionedTextStore["renameTextFile"]> {
       const { author, ...renameInput } = input;
       const raw = await runMutation(
         async (adapter) =>
           await adapter.renameTextFile({
             ...renameInput,
             ...(author ? { author: adapterAuthor(author) } : {}),
-            metadata: adapterMetadata(input.metadata),
           }),
       );
       if (!raw.moment.beforePresent) {
@@ -1214,10 +1019,6 @@ export function createCaptureLiveStores(
         );
       }
       const hydrated = await hydratedMoment(raw.moment);
-      const wireSnapshot = (wire: typeof raw.before, text: string): VersionedTextReadValue =>
-        wire.contentKind === "text"
-          ? { ...wire, contentKind: "text", blobSha256: wire.sha256, text }
-          : { ...wire, contentKind: "binary", blobSha256: wire.sha256, text: "" };
       return {
         object: raw.object,
         before: snapshotFromWire(
@@ -1231,17 +1032,7 @@ export function createCaptureLiveStores(
       };
     },
 
-    rollbackTextFileMutation: ({
-      author,
-      ...input
-    }: {
-      workspaceId: string;
-      versionId: string;
-      path: string;
-      mutationMomentId: string;
-      origin: ActorNeutralWriteMetadata["origin"];
-      author?: MomentWriteAuthor;
-    }) =>
+    rollbackTextFileMutation: ({ author, ...input }) =>
       runMutation(
         async (adapter) =>
           await adapter.rollbackTextFileMutation({
@@ -1250,13 +1041,7 @@ export function createCaptureLiveStores(
           }),
       ),
 
-    async listMoments(input: {
-      workspaceId: string;
-      versionId?: string;
-      objectId?: string;
-      limit?: number;
-      beforeMomentOrder?: number;
-    }) {
+    async listMoments(input) {
       const page = await runRead(
         async (adapter) => await adapter.listMoments({ ...input, metadataOnly: true }),
       );
@@ -1272,14 +1057,7 @@ export function createCaptureLiveStores(
       };
     },
 
-    async listHistoryPage(input: {
-      workspaceId: string;
-      versionId?: string;
-      objectId?: string;
-      pathPrefix?: string;
-      limit?: number;
-      cursor?: HistoryCursor;
-    }) {
+    async listHistoryPage(input) {
       const page = await runRead(async (adapter) => await adapter.readHistoryPage(input), {
         endRetriesAtQuit: true,
       });
@@ -1290,32 +1068,23 @@ export function createCaptureLiveStores(
       };
     },
 
-    async getMoment(input: { workspaceId: string; momentId: string }) {
+    async getMoment(input) {
       const moment = await runRead(async (adapter) => await adapter.getMoment(input));
       return moment === null
         ? null
         : momentFromWire(input.workspaceId, await hydratedMoment(moment));
     },
 
-    async publicationApplied(input: { workspaceId: string; requestId: string; momentId: string }) {
+    async publicationApplied(input) {
       return await runRead(async (adapter) => await adapter.publicationApplied(input));
     },
 
-    async compareTextFileVersions(input: {
-      workspaceId: string;
-      targetVersionId: string;
-      sourceVersionId: string;
-      path: string;
-    }) {
+    async compareTextFileVersions(input) {
       const result = await runRead(async (adapter) => await adapter.compareTextFileVersions(input));
       return comparisonFromWire(result);
     },
 
-    async listTextConflicts(input: {
-      workspaceId: string;
-      status?: "open" | "resolved";
-      afterConflictId?: string;
-    }) {
+    async listTextConflicts(input) {
       const page = await runRead(async (adapter) => await adapter.listTextConflicts(input));
       return {
         conflicts: page.conflicts.map(conflictFromWire),
@@ -1323,39 +1092,23 @@ export function createCaptureLiveStores(
       };
     },
 
-    async compareVersionFilesPage(input: {
-      workspaceId: string;
-      sourceVersionId: string;
-      targetVersionId: string;
-      afterPath?: string;
-      includeBaseDrift?: boolean;
-    }) {
+    async compareVersionFilesPage(input) {
       return await runRead(async (adapter) => await adapter.compareVersionFilesPage(input));
     },
 
-    async orderFileSteps(steps: Array<{ path: string; delete: boolean }>) {
+    async orderFileSteps(steps) {
       return runRead((adapter) => adapter.orderFileSteps(steps));
     },
 
-    async mergeTextFileFromVersion(input: {
-      workspaceId: string;
-      targetVersionId: string;
-      sourceVersionId: string;
-      path: string;
-      metadata: ActorNeutralWriteMetadata;
-    }): ReturnType<VersionedTextStore["mergeTextFileFromVersion"]> {
+    async mergeTextFileFromVersion(
+      input,
+    ): ReturnType<VersionedTextStore["mergeTextFileFromVersion"]> {
       const before = await store.readTextFile({
         workspaceId: input.workspaceId,
         versionId: input.targetVersionId,
         path: input.path,
       });
-      const raw = await runMutation(
-        async (adapter) =>
-          await adapter.mergeTextFileFromVersion({
-            ...input,
-            metadata: adapterMetadata(input.metadata),
-          }),
-      );
+      const raw = await runMutation((adapter) => adapter.mergeTextFileFromVersion(input));
       const comparison = comparisonFromWire(raw.comparison);
       if (raw.status === "unchanged") {
         return {
@@ -1410,16 +1163,7 @@ export function createCaptureLiveStores(
       };
     },
 
-    async resolveTextConflict(input: {
-      workspaceId: string;
-      conflictId: string;
-      resolution:
-        | { kind: "keep-current" }
-        | { kind: "apply-incoming" }
-        | { kind: "apply-merged"; text: string };
-      reviewId?: string;
-      metadata: ActorNeutralWriteMetadata;
-    }) {
+    async resolveTextConflict(input) {
       const existing = await findOpenConflict(input.workspaceId, input.conflictId);
       if (!existing) throw new Error(`Engine conflict ${input.conflictId} was not found.`);
       const raw = await runMutation(
@@ -1608,7 +1352,7 @@ export function createCaptureLiveStores(
       });
     },
 
-    async saveKeptCopy(id: number) {
+    async saveKeptCopy(id) {
       return await runMutation(async (adapter) => await adapter.saveKeptCopy(id));
     },
 
@@ -1624,7 +1368,7 @@ export function createCaptureLiveStores(
       return await runRead(async (adapter) => await adapter.listRetainedCopies());
     },
 
-    async deleteRetainedCopies(copies: readonly RetainedCopy[]) {
+    async deleteRetainedCopies(copies) {
       return await runMutation(async (adapter) => await adapter.deleteRetainedCopies(copies));
     },
 
@@ -1635,13 +1379,13 @@ export function createCaptureLiveStores(
     holdCapture: async (input) =>
       await runMutation(async (adapter) => await adapter.holdCapture(input)),
 
-    renewCapture: async (holdId: string) =>
+    renewCapture: async (holdId) =>
       await runMutation(async (adapter) => await adapter.renewCapture(holdId)),
 
-    releaseCapture: async (holdId: string) =>
+    releaseCapture: async (holdId) =>
       await runMutation(async (adapter) => await adapter.releaseCapture(holdId)),
 
-    moveFileUnderHold: async (input: { holdId: string; fromPath: string; toPath: string }) =>
+    moveFileUnderHold: async (input) =>
       await runMutation(async (adapter) => await adapter.moveFileUnderHold(input)),
     replaceFile: (input) => runMutation((adapter) => adapter.replaceFile(input)),
     materializeHeads: (files) => runMutation((adapter) => adapter.materializeHeads(files)),
@@ -1649,7 +1393,7 @@ export function createCaptureLiveStores(
     largeFiles: () => runRead((adapter) => adapter.largeFiles()),
     trackLargeFile: (input) => runMutation((adapter) => adapter.trackLargeFile(input)),
 
-    async setCaptureAuthor(author: Extract<MomentWriteAuthor, { kind: "agent" }> | null) {
+    async setCaptureAuthor(author) {
       const desired = author === null ? null : captureAuthor(author);
       await runMutation(async (adapter) => {
         await adapter.setCaptureAuthor(desired);
@@ -1665,43 +1409,32 @@ export function createCaptureLiveStores(
   } satisfies CaptureVersionedTextStore;
 
   const secretStore = {
-    async writeSecretFile(input: Parameters<SecretFileStore["writeSecretFile"]>[0]) {
+    async writeSecretFile(input) {
       return await runRawMutation(async (adapter) => {
-        const result = await adapter.writeSecretFile({
-          ...input,
-          metadata: adapterMetadata(input.metadata),
-        });
+        const result = await adapter.writeSecretFile(input);
         return {
           changed: result.changed,
           ...(result.moment ? { moment: secretMomentFromWire(result.moment) } : {}),
         };
       });
     },
-    async deleteSecretFile(input: Parameters<SecretFileStore["deleteSecretFile"]>[0]) {
+    async deleteSecretFile(input) {
       return await runRawMutation(async (adapter) => {
-        const result = await adapter.deleteSecretFile({
-          ...input,
-          metadata: adapterMetadata(input.metadata),
-        });
+        const result = await adapter.deleteSecretFile(input);
         return {
           moment: result.moment === null ? null : secretMomentFromWire(result.moment),
         };
       });
     },
-    listSecretFiles: (input: Parameters<SecretFileStore["listSecretFiles"]>[0]) =>
-      runRawRead(async (adapter) => await adapter.listSecretFiles(input)),
-    async getSecretMoment(input: Parameters<SecretFileStore["getSecretMoment"]>[0]) {
+    listSecretFiles: (input) => runRawRead(async (adapter) => await adapter.listSecretFiles(input)),
+    async getSecretMoment(input) {
       const moment = await runRawRead(async (adapter) => await adapter.getSecretMoment(input));
       return moment === null ? null : secretMomentFromWire(moment);
     },
-    forkVersion: (input: Parameters<SecretFileStore["forkVersion"]>[0]) =>
-      runRawMutation(async (adapter) => await adapter.forkVersion(input)),
-    compareSecretFileVersions: (
-      input: Parameters<SecretFileStore["compareSecretFileVersions"]>[0],
-    ) => runRawRead(async (adapter) => await adapter.compareSecretFileVersions(input)),
-    applySecretFileFromVersion: (
-      input: Parameters<SecretFileStore["applySecretFileFromVersion"]>[0],
-    ) =>
+    forkVersion: (input) => runRawMutation(async (adapter) => await adapter.forkVersion(input)),
+    compareSecretFileVersions: (input) =>
+      runRawRead(async (adapter) => await adapter.compareSecretFileVersions(input)),
+    applySecretFileFromVersion: (input) =>
       runRawMutation(async (adapter) => {
         const result = await adapter.applySecretFileFromVersion(input);
         return {
@@ -1710,21 +1443,13 @@ export function createCaptureLiveStores(
           ...(result.moment ? { moment: secretMomentFromWire(result.moment) } : {}),
         };
       }),
-    restoreSecretFileToBeforeMoment: (
-      input: Parameters<SecretFileStore["restoreSecretFileToBeforeMoment"]>[0],
-    ) =>
-      runRawMutation(
-        async (adapter) =>
-          await adapter.restoreSecretFileToBeforeMoment({
-            ...input,
-            metadata: adapterMetadata(input.metadata),
-          }),
-      ),
-    materializeSecretFile: (input: Parameters<SecretFileStore["materializeSecretFile"]>[0]) =>
+    restoreSecretFileToBeforeMoment: (input) =>
+      runRawMutation((adapter) => adapter.restoreSecretFileToBeforeMoment(input)),
+    materializeSecretFile: (input) =>
       runRawRead(async (adapter) => await adapter.materializeSecretFile(input)),
-    secretTextRecorded: (input: Parameters<SecretFileStore["secretTextRecorded"]>[0]) =>
+    secretTextRecorded: (input) =>
       runRawRead(async (adapter) => await adapter.secretTextRecorded(input)),
-    secretFileSetAside: (input: Parameters<SecretFileStore["secretFileSetAside"]>[0]) =>
+    secretFileSetAside: (input) =>
       runRawRead(async (adapter) => await adapter.secretFileSetAside(input)),
     close: async () => await sessions.closeWorkspace(workspace),
   } satisfies SecretFileStore;
