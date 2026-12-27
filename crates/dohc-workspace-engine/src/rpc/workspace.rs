@@ -141,6 +141,16 @@ impl WorkspaceHandleKind {
     }
 }
 
+fn remove_attached_handles(
+    handles: &mut HashMap<WorkspaceHandle, Arc<OpenWorkspace>>,
+    owner: &WorkspaceHandle,
+) -> Vec<WorkspaceHandle> {
+    handles
+        .extract_if(|_, open| open.handle_kind.is_attached_to(owner))
+        .map(|(handle, _)| handle)
+        .collect()
+}
+
 impl OpenWorkspace {
     pub(super) fn projects_collections(&self) -> bool {
         self.projects_collections
@@ -272,17 +282,13 @@ impl OpenWorkspace {
 
 impl Drop for EngineService {
     fn drop(&mut self) {
-        let open: Vec<(WorkspaceHandle, Arc<OpenWorkspace>)> = match self.handles.get_mut() {
-            Ok(handles) => handles
-                .drain()
-                .filter(|(_, open)| open.handle_kind.owns_binding())
-                .collect(),
-            Err(poisoned) => poisoned
-                .into_inner()
-                .drain()
-                .filter(|(_, open)| open.handle_kind.owns_binding())
-                .collect(),
-        };
+        let open: Vec<_> = self
+            .handles
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+            .filter(|(_, open)| open.handle_kind.owns_binding())
+            .collect();
         if open.is_empty() {
             return;
         }
@@ -929,18 +935,7 @@ impl EngineService {
             }
             lock(&self.handles).remove(&handle);
             lock(&self.live_applications).retire_workspace(&open);
-            let attached_handles = {
-                let mut handles = lock(&self.handles);
-                let attached: Vec<WorkspaceHandle> = handles
-                    .iter()
-                    .filter(|(_, open)| open.handle_kind.is_attached_to(&handle))
-                    .map(|(attached, _)| attached.clone())
-                    .collect();
-                for attached in &attached {
-                    handles.remove(attached);
-                }
-                attached
-            };
+            let attached_handles = remove_attached_handles(&mut lock(&self.handles), &handle);
             lock(&self.pending_cursors).retain(|_, pending| {
                 pending.handle != handle && !attached_handles.contains(&pending.handle)
             });
@@ -1281,10 +1276,6 @@ impl EngineService {
             // Drop cancels the files layer.
             // Desktop rebinds opt out because their runner processes outlive the daemon.
             if actor_open.created_actor && params.recover_running_dispatches.unwrap_or(true) {
-                // Cancellation-aware like every other actor wait in this flow:
-                // a caller abort stops waiting promptly (the actor still finishes
-                // the reclaim it already accepted — it is idempotent on the next
-                // open) and the open_guard above closes the actor on early drop.
                 Self::read_under_ctx(
                     &cancellation,
                     "workspace.open (dispatch reclaim)",
@@ -1362,44 +1353,40 @@ impl EngineService {
         } else {
             None
         };
-        let session_ops = Arc::new(tokio::sync::Mutex::new(()));
-        lock(&self.handles).insert(
-            handle.clone(),
-            Arc::new(OpenWorkspace {
-                root,
-                workspace_id: params.workspace_id,
-                actor,
-                durability: super::automations::DurabilityQueue::default(),
-                mode: requested_mode,
-                handle_kind: WorkspaceHandleKind::Owner,
-                relay: params
-                    .relay
-                    .map(|configuration| configuration.configuration()),
-                capture_enabled: requested_mode == WorkspaceOpenMode::Full && capture_enabled,
-                capture: Arc::new(Mutex::new(capture)),
-                observation,
-                reconciles_collections: params.reconcile_collections,
-                projects_collections: params.project_collections,
-                collection_projection: Arc::new(Mutex::new(collection_projection)),
-                automation_recovery: Arc::new(Mutex::new(automation_recovery)),
-                undo_recovery: Arc::new(Mutex::new(None)),
-                markdown_recovery: Arc::new(Mutex::new(None)),
-                capture_apply_gate,
-                capture_holds: CaptureHolds::default(),
-                session_ops,
-                pending_pull: Default::default(),
-                applying_pulls: Default::default(),
-                pull_fetch_cancel: Default::default(),
-                pull_repair_retries: Default::default(),
-                cursors_issued: Default::default(),
-                collections_owed: Default::default(),
-                pulls_in_flight: Default::default(),
-                unfinished_closes: Default::default(),
-                local_state: Mutex::new(local_state),
-            }),
-        );
+        let open = Arc::new(OpenWorkspace {
+            root,
+            workspace_id: params.workspace_id,
+            actor,
+            durability: super::automations::DurabilityQueue::default(),
+            mode: requested_mode,
+            handle_kind: WorkspaceHandleKind::Owner,
+            relay: params
+                .relay
+                .map(|configuration| configuration.configuration()),
+            capture_enabled: requested_mode == WorkspaceOpenMode::Full && capture_enabled,
+            capture: Arc::new(Mutex::new(capture)),
+            observation,
+            reconciles_collections: params.reconcile_collections,
+            projects_collections: params.project_collections,
+            collection_projection: Arc::new(Mutex::new(collection_projection)),
+            automation_recovery: Arc::new(Mutex::new(automation_recovery)),
+            undo_recovery: Arc::new(Mutex::new(None)),
+            markdown_recovery: Arc::new(Mutex::new(None)),
+            capture_apply_gate,
+            capture_holds: CaptureHolds::default(),
+            session_ops: Arc::new(tokio::sync::Mutex::new(())),
+            pending_pull: Default::default(),
+            applying_pulls: Default::default(),
+            pull_fetch_cancel: Default::default(),
+            pull_repair_retries: Default::default(),
+            cursors_issued: Default::default(),
+            collections_owed: Default::default(),
+            pulls_in_flight: Default::default(),
+            unfinished_closes: Default::default(),
+            local_state: Mutex::new(local_state),
+        });
+        lock(&self.handles).insert(handle.clone(), Arc::clone(&open));
         if requested_mode == WorkspaceOpenMode::Full {
-            let open = self.open(Some(&handle))?;
             *lock(&open.markdown_recovery) = Some(super::markdown_recovery::spawn(
                 &open,
                 handle.clone(),
@@ -1446,7 +1433,9 @@ impl EngineService {
                 }
             }));
         }
+        drop(open);
         open_guard.disarm();
+        // Disarming releases the open lock, so a concurrent close can remove the handle.
         if abandoned_pull
             && let Ok(opened) = self.open(Some(&handle))
             && self.reconciles_collections_itself(&opened)
@@ -1481,41 +1470,27 @@ impl EngineService {
             let closing = supervisor
                 .begin_close_identity(open.actor.identity())
                 .map_err(map_runtime)?;
-            let (removed, attached_handles) = {
+            let attached_handles = {
                 let mut handles = lock(&self.handles);
-                let removed = handles.remove(&handle);
-                let attached: Vec<WorkspaceHandle> = handles
-                    .iter()
-                    .filter(|(_, open)| open.handle_kind.is_attached_to(&handle))
-                    .map(|(attached, _)| attached.clone())
-                    .collect();
-                for attached in &attached {
-                    handles.remove(attached);
-                }
-                (removed, attached)
+                handles.remove(&handle);
+                remove_attached_handles(&mut handles, &handle)
             };
             lock(&self.live_applications).retire_workspace(&open);
             lock(&self.pending_cursors).retain(|_, pending| {
                 pending.handle != handle && !attached_handles.contains(&pending.handle)
             });
-            (closing, removed, attached_handles)
+            (closing, open, attached_handles)
         };
-        let removed = removed.ok_or_else(workspace_unavailable)?;
         removed.pull_fetch_cancel.cancel();
         let closed = closing.is_some();
         // A hold whose caller went away must not keep teardown waiting.
         lock(&removed.capture_holds).clear();
-        let capture_gate = Arc::clone(&removed.capture_apply_gate);
-        let session_gate = Arc::clone(&removed.session_ops);
         let sessions = self.sessions.clone();
         // Suppression entries clear after the capture drain: an in-flight
         // reconcile apply still consults the registry, and clearing first
         // would let it re-ingest the daemon's own just-settled file as a
         // capture write (provenance flip) during teardown.
-        let clear_suppression = (
-            self.self_writes.scoped(&removed.root),
-            removed.workspace_id.clone(),
-        );
+        let self_writes = self.self_writes.scoped(&removed.root);
         // Signal cancellation without taking the driver. A paused fresh import
         // releases the capture gate promptly, while a version fence that already
         // owns the gate can still read the driver and finish. Cancellation is
@@ -1530,18 +1505,18 @@ impl EngineService {
             let gate_wait = probe
                 .as_ref()
                 .map(capture_driver::CaptureApplyProbe::observe_close_gate_wait);
-            let _capture = capture_gate.lock_owned().await;
+            let _capture = removed.capture_apply_gate.lock().await;
             #[cfg(feature = "harness")]
             drop(gate_wait);
             let capture_drain = removed.begin_capture_shutdown();
-            let _session = session_gate.lock_owned().await;
+            let _session = removed.session_ops.lock().await;
             // Session rows stay present until in-flight session work drains,
             // then their lease guards are released.
             sessions.end_workspace(&handle, &attached_handles);
             for drain in capture_drain.into_iter().flatten() {
                 let _ = drain.await;
             }
-            clear_suppression.0.clear_workspace(&clear_suppression.1);
+            self_writes.clear_workspace(&removed.workspace_id);
             if let Some(pending) = pending {
                 let _ = Self::release_fetched_pull(&removed, &pending.page).await;
             }
@@ -1746,6 +1721,7 @@ mod tests {
             "capture.hold",
             "capture.release",
             "capture.reconcile",
+            "capture.setAuthor",
             "ydoc.open",
             "ydoc.recordUpdate",
             "ydoc.putSceneAsset",
