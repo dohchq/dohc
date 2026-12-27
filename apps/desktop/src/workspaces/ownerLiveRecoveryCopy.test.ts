@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { access, lstat, readFile, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { access, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
@@ -98,19 +98,12 @@ async function workspace() {
   const root = await createTestScratch("dohc-live-recovery-");
   const local = { workspaceId: "live-recovery", rootPath: root };
   await openedLocalState(local);
-  // Every path Save recovery copy looks at in the workspace.
-  const looked: string[] = [];
   const writes = {
     create: (relative: string, text: string) => createDurableFile(root, relative, text),
     keep: keepOnThisComputer(local),
-    exists: existsInWorkspace(local, {
-      lstat: (async (path: string) => {
-        looked.push(relative(root, path).replaceAll("\\", "/"));
-        return lstat(path);
-      }) as typeof lstat,
-    }),
+    exists: existsInWorkspace(local),
   };
-  return { root, writes, looked };
+  return { root, writes };
 }
 
 /** Follows the package's own `open` field with nothing but its bytes. */

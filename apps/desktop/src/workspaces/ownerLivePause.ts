@@ -67,18 +67,23 @@ export interface OwnerLivePauseWrites {
 const causeOf = (pause: RelayLivePause): OwnerLivePause["cause"] =>
   pause.refusal === "stale-binding" ? "ended" : pause.cause;
 
-const MAX_NAME_ATTEMPTS = 100;
+export const MAX_COPY_NAME_ATTEMPTS = 100;
 
-export function unsavedEditsName(path: string, attempt: number): string {
+export function liveCopyName(
+  path: string,
+  label: "unsaved edits" | "recovered",
+  attempt: number,
+  extension?: string,
+): string {
   const slash = path.lastIndexOf("/"),
     dot = path.lastIndexOf(".");
   const [stem, ext] = dot > slash + 1 ? [path.slice(0, dot), path.slice(dot)] : [path, ""];
-  return `${stem} (unsaved edits${attempt === 1 ? "" : ` ${attempt}`})${ext}`;
+  return `${stem} (${label}${attempt === 1 ? "" : ` ${attempt}`})${extension ?? ext}`;
 }
 
 async function freeName(path: string, writes: OwnerLivePauseWrites): Promise<string> {
-  for (let attempt = 1; attempt <= MAX_NAME_ATTEMPTS; attempt += 1) {
-    const name = unsavedEditsName(path, attempt);
+  for (let attempt = 1; attempt <= MAX_COPY_NAME_ATTEMPTS; attempt += 1) {
+    const name = liveCopyName(path, "unsaved edits", attempt);
     if (!(await writes.exists(name))) return name;
   }
   throw new Error(
