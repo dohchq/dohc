@@ -125,6 +125,13 @@ it("retries a failed widget comparison once without replacing the player again",
   expect(fileTokens).toHaveBeenCalledTimes(3);
   expect(screen.getByLabelText("film.mp4")).toBe(fallback);
   expect(seen.beat("a")).toBeGreaterThan(0);
+
+  // The retry saw a later save. Its refresh must still load the saved bytes.
+  await refresh(3);
+  const saved = screen.getByLabelText("film.mp4");
+  expect(saved).not.toBe(fallback);
+  await refresh(4);
+  expect(screen.getByLabelText("film.mp4")).toBe(saved);
 });
 
 it("classifies standalone private HTML as known and app-folder HTML as inAppFolder", async () => {

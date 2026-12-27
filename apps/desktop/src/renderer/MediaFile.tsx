@@ -33,13 +33,16 @@ export function MediaFile({
     },
   });
   const [version, setVersion] = useState(revision);
-  const previous = useRef<string | null | undefined>(undefined);
+  const previous = useRef<{ revision: number; token: string | null } | null>(null);
   useEffect(() => {
     if (token === undefined) return;
-    // When comparison fails, preserve the usual refresh and try once more for the widget.
-    if (token === null || token !== previous.current) setVersion(revision);
-    const first = previous.current === undefined && !seen?.typed();
-    previous.current = token;
+    const first = previous.current === null && !seen?.typed();
+    // A retry can observe a newer save than the fallback player loaded.
+    // Report it to the widget, but leave the comparison unknown until the next refresh.
+    if (previous.current?.revision !== revision) {
+      if (token === null || token !== previous.current?.token) setVersion(revision);
+      previous.current = { revision, token };
+    }
     if (token !== null) seen?.file(token, first);
     else if (seen) {
       const timer = setTimeout(() => void retry(), 2000);
