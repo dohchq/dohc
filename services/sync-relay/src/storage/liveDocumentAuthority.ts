@@ -59,6 +59,7 @@ import {
   type ServerDerivedLiveUpdateAuthority,
   parseServerDerivedLiveUpdateAuthority,
 } from "@dohc/live-session-contract/live-update-admission";
+import { baselineRecord, journalBytes, journalRanges } from "./liveJournalInputs";
 import { types as nodeTypes } from "node:util";
 import type { HostControlSnapshot } from "@dohc/live-session-contract/host-control";
 import {
@@ -235,66 +236,6 @@ export function snapshotCurrentBindingRequest(
   };
 }
 
-export function baselineRecord(
-  value: unknown,
-  fields: readonly string[],
-  allowExtra = false,
-): Record<string, unknown> {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    nodeTypes.isProxy(value) ||
-    Array.isArray(value) ||
-    (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)
-  ) {
-    throw new TypeError("Invalid baseline record.");
-  }
-  if (!allowExtra) {
-    const keys = Reflect.ownKeys(value);
-    if (
-      keys.length !== fields.length ||
-      keys.some((key) => typeof key !== "string" || !fields.includes(key))
-    ) {
-      throw new TypeError("Invalid baseline fields.");
-    }
-  }
-  const result: Record<string, unknown> = {};
-  for (const field of fields) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, field);
-    if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value"))
-      throw new TypeError("Invalid baseline field.");
-    result[field] = descriptor.value;
-  }
-  return result;
-}
-
-const baselineBytePrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-
-export const baselineByteBuffer = Object.getOwnPropertyDescriptor(
-  baselineBytePrototype,
-  "buffer",
-)!.get!;
-
-export const baselineByteOffset = Object.getOwnPropertyDescriptor(
-  baselineBytePrototype,
-  "byteOffset",
-)!.get!;
-
-export const baselineByteLength = Object.getOwnPropertyDescriptor(
-  baselineBytePrototype,
-  "byteLength",
-)!.get!;
-
-export const baselineBufferLength = Object.getOwnPropertyDescriptor(
-  ArrayBuffer.prototype,
-  "byteLength",
-)!.get!;
-
-export const baselineBufferResizable = Object.getOwnPropertyDescriptor(
-  ArrayBuffer.prototype,
-  "resizable",
-)?.get;
-
 function snapshotBaseline(
   outer: Record<string, unknown>,
 ): Omit<LiveDocumentBaselineRegistrationInput, "host"> {
@@ -337,52 +278,10 @@ function snapshotBaseline(
   const updateDigest = parseLiveUpdateDigest(checkpoint.updateDigest);
   if (parseLiveUpdateDigest(document.lineageClaimId) !== updateDigest)
     throw new TypeError("Baseline lineage mismatch.");
-  const bytes = outer.baselineBytes;
-  if (!nodeTypes.isUint8Array(bytes)) throw new TypeError("Invalid baseline bytes.");
-  const buffer = Reflect.apply(baselineByteBuffer, bytes, []) as ArrayBuffer;
-  const offset = Reflect.apply(baselineByteOffset, bytes, []) as number;
-  const length = Reflect.apply(baselineByteLength, bytes, []) as number;
-  const backingLength = Reflect.apply(baselineBufferLength, buffer, []) as number;
-  if (
-    length < 1 ||
-    length > 20_971_520 ||
-    offset > backingLength ||
-    length > backingLength - offset ||
-    (baselineBufferResizable !== undefined && Reflect.apply(baselineBufferResizable, buffer, []))
-  ) {
-    throw new TypeError("Invalid baseline bytes.");
-  }
-  const baselineBytes = new Uint8Array(new Uint8Array(buffer, offset, length));
+  const baselineBytes = journalBytes(outer.baselineBytes);
   if (createHash("sha256").update(baselineBytes).digest("hex") !== updateDigest)
     throw new TypeError("Baseline digest mismatch.");
-  const rawRanges = checkpoint.ranges;
-  if (
-    !Array.isArray(rawRanges) ||
-    nodeTypes.isProxy(rawRanges) ||
-    Object.getPrototypeOf(rawRanges) !== Array.prototype
-  ) {
-    throw new TypeError("Invalid baseline ranges.");
-  }
-  const rangeCount = Object.getOwnPropertyDescriptor(rawRanges, "length")!.value as number;
-  if (Reflect.ownKeys(rawRanges).length !== rangeCount + 1)
-    throw new TypeError("Invalid baseline ranges.");
-  const ranges: LiveUpdateStructRange[] = [];
-  for (let index = 0; index < rangeCount; index++) {
-    const descriptor = Object.getOwnPropertyDescriptor(rawRanges, String(index));
-    if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value"))
-      throw new TypeError("Invalid baseline range.");
-    const range = parseLiveUpdateStructRange(
-      baselineRecord(descriptor.value, ["clientId", "startClock", "endClock"]),
-    );
-    const previous = ranges.at(-1);
-    if (
-      previous &&
-      (range.clientId < previous.clientId ||
-        (range.clientId === previous.clientId && range.startClock <= previous.endClock))
-    )
-      throw new TypeError("Noncanonical baseline ranges.");
-    ranges.push(range);
-  }
+  const ranges = journalRanges(checkpoint.ranges);
   const projectedMarkdownSha256 = parseLiveUpdateDigest(evidence.projectedMarkdownSha256);
   const projectedMarkdownByteLength = parseHostControlTimestamp(
     evidence.projectedMarkdownByteLength,
@@ -461,6 +360,28 @@ export function assertCurrentAuthorityHost(db: SqliteDb, host: HostControlSnapsh
       );
     }
   }
+}
+
+export function journalHost(
+  db: SqliteDb,
+  candidate: LiveHostConnectionCoordinate,
+):
+  | HostControlSnapshot
+  | { kind: "retry"; reason: "host-unavailable" }
+  | { kind: "refused"; reason: "stale-session" } {
+  const host = readLiveHostControl(db);
+  if (host) assertCurrentAuthorityHost(db, host);
+  if (!host || host.admissionState !== "open" || host.transition)
+    return { kind: "retry", reason: "host-unavailable" };
+  if (
+    candidate.mode !== host.configuredMode ||
+    candidate.hostId !== host.configuredHostId ||
+    candidate.hostEpoch !== host.hostEpoch ||
+    candidate.instanceId !== host.registeredInstanceId ||
+    candidate.connectionId !== host.registeredConnectionId
+  )
+    return { kind: "refused", reason: "stale-session" };
+  return host;
 }
 
 const baselineFormats = new WeakMap<StorageContext, Map<string, boolean>>();
@@ -1488,19 +1409,10 @@ function registerValidatedBaseline(
   const { evidence, baselineBytes, registeredAtMs } = owned;
   const { document, currentPath, checkpoint } = evidence;
   return run(() => {
-    const host = readLiveHostControl(storage.db);
-    if (host !== null) assertCurrentAuthorityHost(storage.db, host);
-    if (host === null || host.admissionState !== "open" || host.transition !== null) {
-      return { kind: "refused", reason: "host-unavailable" };
+    const host = journalHost(storage.db, coordinate);
+    if ("kind" in host) {
+      return { kind: "refused", reason: host.kind === "retry" ? "host-unavailable" : "stale-host" };
     }
-    if (
-      host.configuredMode !== coordinate.mode ||
-      host.configuredHostId !== coordinate.hostId ||
-      host.hostEpoch !== coordinate.hostEpoch ||
-      host.registeredInstanceId !== coordinate.instanceId ||
-      host.registeredConnectionId !== coordinate.connectionId
-    )
-      return { kind: "refused", reason: "stale-host" };
     const latest = ordinaryCut
       ? ordinaryActivationBaseline(storage, owned, ordinaryCut)
       : currentLiveDocumentMoment(storage, document, currentPath);
