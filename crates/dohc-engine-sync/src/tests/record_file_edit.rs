@@ -167,17 +167,7 @@ fn pull_leased(
     leases: &LeaseRegistry,
 ) -> (RelaySyncClient<PagedRelay>, RelayCursor, bool) {
     let next = from + ops.len() as i64;
-    let mut relay = PagedRelay::new([(
-        from,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: ops.to_vec(),
-            next_cursor: next,
-            has_more: false,
-        },
-    )]);
+    let mut relay = PagedRelay::new([(from, page(ops.to_vec(), next, false))]);
     for text in texts {
         relay.blobs.insert(sha(text), text.as_bytes().to_vec());
     }
@@ -207,11 +197,7 @@ fn device_b(
     created: &[ReplicationEnvelope],
     apollo: &str,
 ) -> (ScratchDir, std::path::PathBuf, EngineStore) {
-    let (scratch, path, mut b) = open_store();
-    seed_identity(&mut b);
-    VersionedTextStore::new(&mut b)
-        .ensure_main_version("ws", "main", 1_000, &NoFaults)
-        .expect("main version");
+    let (scratch, path, mut b) = open_synced_store();
     pull(&mut b, 0, created, &[SCHEMA, apollo]);
     reconcile(&mut b);
     (scratch, path, b)
@@ -752,17 +738,7 @@ fn a_crash_between_a_held_save_and_the_next_file_loses_nothing() {
     } = conflict;
     let ops = vec![splashed_op.clone(), packing_op.clone()];
 
-    let mut relay = PagedRelay::new([(
-        3,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: ops.clone(),
-            next_cursor: 5,
-            has_more: false,
-        },
-    )]);
+    let mut relay = PagedRelay::new([(3, page(ops.clone(), 5, false))]);
     for text in [splashed.as_str(), PACKING_TEXT] {
         relay.blobs.insert(sha(text), text.as_bytes().to_vec());
     }

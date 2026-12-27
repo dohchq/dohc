@@ -1223,14 +1223,7 @@ fn a_marked_private_record_this_build_cannot_read_is_kept_quietly_then_replayed_
         }),
     );
     let client = RelaySyncClient::new(FakeRelay {
-        pull: Mutex::new(Some(PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: vec![future.clone(), known],
-            next_cursor: 2,
-            has_more: false,
-        })),
+        pull: Mutex::new(Some(page(vec![future.clone(), known], 2, false))),
         ..Default::default()
     });
     let outcome = client

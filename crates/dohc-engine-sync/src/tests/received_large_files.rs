@@ -19,14 +19,7 @@ fn film(edits: &[(usize, u8)]) -> Vec<u8> {
 
 /// A log that writes `versions` of one film, one page each.
 fn relay_with(versions: &[Vec<u8>]) -> PagedRelay {
-    let page = |cursor: usize, ops| PullResponse {
-        work_references: Vec::new(),
-        next_reference_after: None,
-        reference_has_more: false,
-        ops,
-        next_cursor: cursor as i64,
-        has_more: cursor < versions.len(),
-    };
+    let film_page = |cursor: usize, ops| page(ops, cursor as i64, cursor < versions.len());
     let write = |at: usize| {
         let before = at.checked_sub(1).map(|at| hex_sha256(&versions[at]));
         envelope(
@@ -57,8 +50,8 @@ fn relay_with(versions: &[Vec<u8>]) -> PagedRelay {
     };
     let mut relay = PagedRelay::new(
         (0..versions.len())
-            .map(|at| (at as i64, page(at + 1, vec![write(at)])))
-            .chain([(versions.len() as i64, page(versions.len(), Vec::new()))]),
+            .map(|at| (at as i64, film_page(at + 1, vec![write(at)])))
+            .chain([(versions.len() as i64, film_page(versions.len(), Vec::new()))]),
     );
     relay.large_files = versions
         .iter()
@@ -67,13 +60,17 @@ fn relay_with(versions: &[Vec<u8>]) -> PagedRelay {
     relay
 }
 
-fn home() -> (ScratchDir, std::path::PathBuf, EngineStore) {
-    let (scratch, path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    VersionedTextStore::new(&mut engine)
-        .ensure_main_version("ws", "main", 1_000, &NoFaults)
+/// Import one film and forget its source in this fixture so it looks locally added.
+fn add_local_film(engine: &mut EngineStore, versions: &[Vec<u8>]) {
+    let first = RelaySyncClient::new(relay_with(versions));
+    let page = fetch(&first, engine).unwrap();
+    apply(&first, engine, &page, 1);
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute("DELETE FROM replication_log", [])
+                .map_err(dohc_engine_storage::StorageError::persist_public)
+        })
         .unwrap();
-    (scratch, path, engine)
 }
 
 fn fetch(
@@ -163,7 +160,7 @@ fn files_and_conflicts(engine: &EngineStore) -> (Option<String>, Option<String>)
 #[test]
 fn a_received_file_is_whole_tracked_and_shares_its_unchanged_parts() {
     let versions = [film(&[]), film(&[(3, 1)])];
-    let (_scratch, _path, mut engine) = home();
+    let (_scratch, _path, mut engine) = open_synced_store();
     let client = RelaySyncClient::new(relay_with(&versions[..1]));
     let page = fetch(&client, &mut engine).unwrap();
     assert_eq!(parts_asked(&client), (0..PARTS).collect::<Vec<_>>());
@@ -186,7 +183,7 @@ fn a_received_file_is_whole_tracked_and_shares_its_unchanged_parts() {
 #[test]
 fn a_cut_off_download_goes_on_from_the_parts_it_has() {
     let versions = [film(&[])];
-    let (_scratch, path, mut engine) = home();
+    let (_scratch, path, mut engine) = open_synced_store();
     let relay = relay_with(&versions);
     relay
         .part_faults
@@ -211,7 +208,7 @@ fn a_cut_off_download_goes_on_from_the_parts_it_has() {
 #[test]
 fn content_removed_during_the_last_download_is_downloaded_again() {
     let versions = [film(&[]), film(&[(1, 1)])];
-    let (_scratch, path, mut engine) = home();
+    let (_scratch, path, mut engine) = open_synced_store();
     let first = RelaySyncClient::new(relay_with(&versions[..1]));
     let page = fetch(&first, &mut engine).unwrap();
     apply(&first, &mut engine, &page, 1);
@@ -236,7 +233,7 @@ fn content_removed_during_the_last_download_is_downloaded_again() {
 #[test]
 fn a_wrong_part_is_never_kept() {
     let versions = [film(&[])];
-    let (_scratch, _path, mut engine) = home();
+    let (_scratch, _path, mut engine) = open_synced_store();
     let relay = relay_with(&versions);
     let wrong = vec![9; FILE_PART_BYTES];
     relay
@@ -262,7 +259,7 @@ fn a_wrong_part_is_never_kept() {
 fn a_part_damaged_here_is_downloaded_again_when_the_file_is_needed() {
     // The third version is the first one again.
     let versions = [film(&[]), film(&[(3, 1)]), film(&[])];
-    let (_scratch, _path, mut engine) = home();
+    let (_scratch, _path, mut engine) = open_synced_store();
     let client = RelaySyncClient::new(relay_with(&versions[..2]));
     let page = fetch(&client, &mut engine).unwrap();
     apply(&client, &mut engine, &page, 2);
@@ -285,7 +282,7 @@ fn a_list_of_parts_that_cannot_be_the_file_is_refused() {
     other.large_files.insert(claimed, film(&[(1, 1)]));
     // One is small enough to come whole, the other is some other file.
     for relay in [relay_with(&[small]), other] {
-        let (_scratch, _path, mut engine) = home();
+        let (_scratch, _path, mut engine) = open_synced_store();
         let client = RelaySyncClient::new(relay);
         assert!(fetch(&client, &mut engine).is_err());
         assert_eq!(read_relay_cursor(&engine, "ws").unwrap(), None);
@@ -303,7 +300,7 @@ fn a_list_of_parts_that_cannot_be_the_file_is_refused() {
 fn a_synced_film_keeps_its_name(version: Option<&str>) {
     let versions = vec![film(&[]); if version.is_some() { 3 } else { 2 }];
     let last = versions.len() as i64 - 1;
-    let (_scratch, _path, mut engine) = home();
+    let (_scratch, _path, mut engine) = open_synced_store();
     let mut relay = relay_with(&versions);
     let written = relay.pages[&0].ops[0].clone();
     if let Some(version) = version {
@@ -357,7 +354,7 @@ fn a_file_that_synced_with_a_version_keeps_its_name_there() {
 #[test]
 fn the_same_file_added_on_two_computers_is_one_file() {
     let versions = [film(&[]), film(&[])];
-    let (_scratch, _path, mut engine) = home();
+    let (_scratch, _path, mut engine) = open_synced_store();
     let mut relay = relay_with(&versions);
     let mut op = relay.pages[&0].ops[0].clone();
     op.origin_id = "other-peer".into();
@@ -365,16 +362,7 @@ fn the_same_file_added_on_two_computers_is_one_file() {
     op.payload["momentId"] = json!("film-there");
     relay.pages.get_mut(&1).unwrap().has_more = false;
     relay.pages.get_mut(&1).unwrap().ops[0] = op;
-    let first = RelaySyncClient::new(relay_with(&versions[..1]));
-    let page = fetch(&first, &mut engine).unwrap();
-    apply(&first, &mut engine, &page, 1);
-    // As if this computer had added its copy itself, which no server has.
-    engine
-        .write_with(&NoFaults, |tx| {
-            tx.execute("DELETE FROM replication_log", [])
-                .map_err(dohc_engine_storage::StorageError::persist_public)
-        })
-        .unwrap();
+    add_local_film(&mut engine, &versions[..1]);
 
     let client = RelaySyncClient::new(relay);
     let page = fetch(&client, &mut engine).unwrap();
@@ -388,7 +376,7 @@ fn the_same_file_added_on_two_computers_is_one_file() {
 #[test]
 fn a_damaged_file_in_parts_that_a_relay_sends_whole_is_downloaded_again() {
     let small = [film(&[])[..9 * FILE_PART_BYTES].to_vec()];
-    let (_scratch, _path, mut engine) = home();
+    let (_scratch, _path, mut engine) = open_synced_store();
     engine.enable_large_files(1_000).unwrap();
     engine
         .write_with(&NoFaults, |tx| {
@@ -436,7 +424,7 @@ fn parts_are_refused_for_anything_but_a_files_own_content() {
             json!({"updateBlobSha256": sha256, "isBaseState": false}),
         ),
     ] {
-        let (_scratch, _path, mut engine) = home();
+        let (_scratch, _path, mut engine) = open_synced_store();
         let mut relay = relay_with(&versions);
         let page = relay.pages.get_mut(&0).unwrap();
         page.ops.push(envelope("film-peer", 1, op_kind, payload));
@@ -457,7 +445,7 @@ fn content_here_in_parts_is_whole_again_for_a_reader_that_needs_that() {
     for length in [9 * FILE_PART_BYTES, 11 * FILE_PART_BYTES] {
         let bytes = film(&[])[..length].to_vec();
         let sha256 = hex_sha256(&bytes);
-        let (_scratch, _path, mut engine) = home();
+        let (_scratch, _path, mut engine) = open_synced_store();
         engine.enable_large_files(1_000).unwrap();
         engine
             .write_with(&NoFaults, |tx| {
@@ -491,17 +479,8 @@ fn content_here_in_parts_is_whole_again_for_a_reader_that_needs_that() {
 #[test]
 fn a_refused_change_does_not_make_a_file_known_elsewhere() {
     let versions = [film(&[]), film(&[]), film(&[])];
-    let (_scratch, _path, mut engine) = home();
-    let first = RelaySyncClient::new(relay_with(&versions[..1]));
-    let page = fetch(&first, &mut engine).unwrap();
-    apply(&first, &mut engine, &page, 1);
-    // As if this computer had added the film itself, which no server has.
-    engine
-        .write_with(&NoFaults, |tx| {
-            tx.execute("DELETE FROM replication_log", [])
-                .map_err(dohc_engine_storage::StorageError::persist_public)
-        })
-        .unwrap();
+    let (_scratch, _path, mut engine) = open_synced_store();
+    add_local_film(&mut engine, &versions[..1]);
 
     let photo = b"\xff a photo".to_vec();
     let mut relay = relay_with(&versions);
@@ -549,7 +528,7 @@ fn a_large_file_whose_content_was_here_in_one_row_arrives() {
     // Alone, or with a version that comes in parts.
     for versions in [&films[..1], &films[..]] {
         let sha256 = hex_sha256(&versions[0]);
-        let (_scratch, _path, mut engine) = home();
+        let (_scratch, _path, mut engine) = open_synced_store();
         engine
             .write_with(&NoFaults, |tx| {
                 dohc_engine_storage::put_binary_blob(tx, &versions[0])
@@ -579,7 +558,7 @@ fn a_large_file_whose_content_was_here_in_one_row_arrives() {
 fn a_large_file_is_refused_at_a_text_files_name() {
     let versions = [film(&[]), film(&[]), film(&[(3, 1)])];
     for change in ["write", "rename", "version"] {
-        let (_scratch, _path, mut engine) = home();
+        let (_scratch, _path, mut engine) = open_synced_store();
         let mut relay = relay_with(&versions);
         let op = &mut relay.pages.get_mut(&1).unwrap().ops[0];
         op.origin_id = "broken-peer".into();
@@ -625,15 +604,7 @@ fn a_large_file_is_refused_at_a_text_files_name() {
         let client = RelaySyncClient::new(relay);
         let page = fetch(&client, &mut engine).unwrap();
         apply(&client, &mut engine, &page, 2);
-        let refused: Option<String> = engine
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT group_concat(reason_message) FROM replication_pending_refusals",
-                    [],
-                    |row| row.get(0),
-                )
-            })
-            .unwrap();
+        let refused = refusals(&engine);
         assert!(
             refused
                 .as_deref()
@@ -743,7 +714,7 @@ fn a_resolve_that_keeps_a_large_file_at_a_text_files_name_is_refused() {
     let versions = [film(&[]), film(&[])];
     // The version it keeps is not here, or came here under another name.
     for kept in ["film-text", "film-0"] {
-        let (_scratch, _path, mut engine) = home();
+        let (_scratch, _path, mut engine) = open_synced_store();
         let mut relay = relay_with(&versions);
         let page = relay.pages.get_mut(&1).unwrap();
         page.ops = resolve(
@@ -781,17 +752,8 @@ fn a_refused_resolves_writes_leave_a_large_file_alone() {
     let versions = [film(&[]), film(&[])];
     // The resolve is about another file, or claims to be about this one.
     for object in ["other", "film"] {
-        let (_scratch, _path, mut engine) = home();
-        let first = RelaySyncClient::new(relay_with(&versions[..1]));
-        let page = fetch(&first, &mut engine).unwrap();
-        apply(&first, &mut engine, &page, 1);
-        // As if this computer had added the film itself, which no server has.
-        engine
-            .write_with(&NoFaults, |tx| {
-                tx.execute("DELETE FROM replication_log", [])
-                    .map_err(dohc_engine_storage::StorageError::persist_public)
-            })
-            .unwrap();
+        let (_scratch, _path, mut engine) = open_synced_store();
+        add_local_film(&mut engine, &versions[..1]);
 
         let mut relay = relay_with(&versions);
         let mut photo_added = relay.pages[&0].ops[0].clone();

@@ -4,11 +4,7 @@ use super::*;
 /// proposed change names. `seed_identity` journals the origin's op 0, so the
 /// first moment below lands at origin_seq 1.
 pub(super) fn proposal_fixture(texts: &[&str]) -> (ScratchDir, std::path::PathBuf, EngineStore) {
-    let (scratch, path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    VersionedTextStore::new(&mut engine)
-        .ensure_main_version("ws", "main", 1_000, &NoFaults)
-        .expect("main version");
+    let (scratch, path, mut engine) = open_synced_store();
     for text in texts {
         seed_blob(&mut engine, text);
     }
