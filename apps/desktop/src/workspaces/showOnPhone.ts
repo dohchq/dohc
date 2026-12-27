@@ -9,7 +9,7 @@ export interface ShowOnPhoneSession {
   unauthorized(): Promise<void>;
 }
 
-export const SHOW_ON_PHONE_REFRESH_MS = 3 * 60_000;
+const SHOW_ON_PHONE_REFRESH_MS = 3 * 60_000;
 
 const AccountWorkspacesResponse = z.object({
   workspaces: z.array(z.object({ workspaceId: z.string(), showOnPhone: z.boolean() })),
@@ -22,14 +22,10 @@ const LiveNotesResponse = z.object({
 export function createShowOnPhone(options: {
   session(): Promise<ShowOnPhoneSession | null>;
   onError(message: string, error: unknown): void;
-  refreshMs?: number;
-  liveNotesTimeoutMs?: number;
 }): {
   shows(workspaceId: string): Promise<boolean | null>;
   liveNotes(workspaceId: string, signal?: AbortSignal): Promise<ReadonlySet<string> | null>;
 } {
-  const refreshMs = options.refreshMs ?? SHOW_ON_PHONE_REFRESH_MS;
-  const liveNotesTimeoutMs = options.liveNotesTimeoutMs ?? RELAY_FETCH_TIMEOUT_MS;
   let last:
     | { generation: number; at: number; shown: Promise<ReadonlySet<string> | null> }
     | undefined;
@@ -58,7 +54,11 @@ export function createShowOnPhone(options: {
     async shows(workspaceId) {
       const session = await options.session();
       if (!session) return false;
-      if (!last || last.generation !== session.generation || Date.now() - last.at >= refreshMs)
+      if (
+        !last ||
+        last.generation !== session.generation ||
+        Date.now() - last.at >= SHOW_ON_PHONE_REFRESH_MS
+      )
         last = { generation: session.generation, at: Date.now(), shown: read(session) };
       const current = last;
       const shown = await current.shown;
@@ -70,7 +70,10 @@ export function createShowOnPhone(options: {
       const session = await options.session();
       if (!session || signal?.aborted) return null;
       const deadline = new AbortController();
-      const timer = setTimeout(() => deadline.abort(new TypeError("timeout")), liveNotesTimeoutMs);
+      const timer = setTimeout(
+        () => deadline.abort(new TypeError("timeout")),
+        RELAY_FETCH_TIMEOUT_MS,
+      );
       timer.unref?.();
       try {
         const response = await relayRequest({

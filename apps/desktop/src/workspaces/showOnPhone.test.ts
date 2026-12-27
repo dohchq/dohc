@@ -1,13 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 import { createShowOnPhone, type ShowOnPhoneSession } from "./showOnPhone";
 
-function server(answer: () => Response | Promise<Response>) {
-  const requests: Request[] = [];
-  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    requests.push(new Request(input, init));
-    return await answer();
+function installTestClock() {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
   });
-  return { fetch, requests };
 }
 
 const listing = (rows: Array<{ workspaceId: string; showOnPhone: boolean }>) =>
@@ -16,12 +15,20 @@ const listing = (rows: Array<{ workspaceId: string; showOnPhone: boolean }>) =>
     workspaces: rows.map((row) => ({ ...row, name: null, canOpen: true })),
   });
 
-function setup(answer: () => Response | Promise<Response>) {
-  const relay = server(answer);
+function setup(answer: (request: Request) => Response | Promise<Response>) {
+  const requests: Request[] = [];
   let session: ShowOnPhoneSession | null = {
     generation: 1,
-    relay: { baseUrl: "https://relay.test/", token: "token-1", fetch: relay.fetch },
-    unauthorized: vi.fn(async () => undefined),
+    relay: {
+      baseUrl: "https://relay.test/",
+      token: "token-1",
+      async fetch(input, init) {
+        const request = new Request(input, init);
+        requests.push(request);
+        return answer(request);
+      },
+    },
+    unauthorized: async () => undefined,
   };
   const errors: unknown[] = [];
   const showOnPhone = createShowOnPhone({
@@ -30,9 +37,8 @@ function setup(answer: () => Response | Promise<Response>) {
   });
   return {
     showOnPhone,
-    relay,
+    requests,
     errors,
-    session: () => session,
     setSession: (next: ShowOnPhoneSession | null) => {
       session = next;
     },
@@ -40,11 +46,8 @@ function setup(answer: () => Response | Promise<Response>) {
 }
 
 describe("Show on phone", () => {
-  beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
-
   it("reads the account's workspaces once, with the session's bearer", async () => {
-    const { showOnPhone, relay } = setup(() =>
+    const { showOnPhone, requests } = setup(() =>
       listing([
         { workspaceId: "shown", showOnPhone: true },
         { workspaceId: "hidden", showOnPhone: false },
@@ -56,13 +59,45 @@ describe("Show on phone", () => {
       showOnPhone.shows("not-owned"),
     ]);
     expect(answers).toEqual([true, false, false]);
-    expect(relay.requests).toHaveLength(1);
-    expect(relay.requests[0]!.method).toBe("GET");
-    expect(relay.requests[0]!.url).toBe("https://relay.test/sync/account/workspaces");
-    expect(relay.requests[0]!.headers.get("authorization")).toBe("Bearer token-1");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.method).toBe("GET");
+    expect(requests[0]!.url).toBe("https://relay.test/sync/account/workspaces");
+    expect(requests[0]!.headers.get("authorization")).toBe("Bearer token-1");
+  });
+
+  it("refreshes the workspace list after three minutes", async () => {
+    installTestClock();
+    let shown = true;
+    const { showOnPhone, requests } = setup(() =>
+      listing([{ workspaceId: "w", showOnPhone: shown }]),
+    );
+    expect(await showOnPhone.shows("w")).toBe(true);
+    shown = false;
+    vi.advanceTimersByTime(3 * 60_000 - 1);
+    expect(await showOnPhone.shows("w")).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(await showOnPhone.shows("w")).toBe(false);
+    expect(requests).toHaveLength(2);
   });
 
   describe("live notes", () => {
+    it("aborts a stalled read at the relay deadline", async () => {
+      installTestClock();
+      const { showOnPhone, requests, errors } = setup(
+        ({ signal }) =>
+          new Promise<Response>((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          }),
+      );
+      const notes = showOnPhone.liveNotes("w");
+      await vi.advanceTimersByTimeAsync(RELAY_FETCH_TIMEOUT_MS - 1);
+      expect(requests[0]!.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(requests[0]!.signal.aborted).toBe(true);
+      expect(await notes).toBeNull();
+      expect(errors).toEqual([new TypeError("timeout")]);
+    });
+
     it("fails closed when signed out, on server errors, or on an invalid body", async () => {
       const signedOut = setup(() => Response.json({ notes: [] }));
       signedOut.setSession(null);
