@@ -252,10 +252,7 @@ impl EngineService {
                 .bound_to(workspace, binding)
                 .then(|| session_id.to_owned())
         }) {
-            self.events.emit(
-                "ydoc.remoteUpdate",
-                json!({"sessionId":session_id,"resyncRequired":true}),
-            );
+            self.events.emit_ydoc_resync(&session_id);
         }
     }
 

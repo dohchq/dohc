@@ -286,10 +286,7 @@ impl VersionFence {
                 (session.workspace == handle && session.key == *key).then(|| id.to_owned())
             });
             for id in ids {
-                events.emit(
-                    "ydoc.remoteUpdate",
-                    json!({"sessionId":id,"resyncRequired":true}),
-                );
+                events.emit_ydoc_resync(&id);
             }
         })
     }

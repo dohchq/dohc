@@ -1530,10 +1530,7 @@ impl EngineService {
                         .map_err(dohc_engine_runtime::RuntimeError::Collab)?;
                     if handed {
                         claimed += 1;
-                        events.emit(
-                            "ydoc.remoteUpdate",
-                            json!({ "sessionId": session_id, "resyncRequired": true }),
-                        );
+                        events.emit_ydoc_resync(&session_id);
                     }
                 }
                 Ok::<_, dohc_engine_runtime::RuntimeError>(())
@@ -1842,10 +1839,7 @@ impl EngineService {
         {
             Ok(behind) => {
                 for (session_id, _) in session_ids.iter().zip(behind).filter(|(_, is)| *is) {
-                    self.events.emit(
-                        "ydoc.remoteUpdate",
-                        json!({ "sessionId": session_id, "resyncRequired": true }),
-                    );
+                    self.events.emit_ydoc_resync(session_id);
                 }
             }
             Err(dohc_engine_runtime::RuntimeError::Cancelled) => {}

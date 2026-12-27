@@ -544,14 +544,14 @@ fn notify_sessions(
     settlement_wanted: bool,
 ) {
     for id in sessions.scan(|id, session| owes(session, handle, owed).then(|| id.to_owned())) {
-        events.emit(
-            "ydoc.remoteUpdate",
-            if settlement_wanted {
-                serde_json::json!({"sessionId":id,"settlementWanted":true})
-            } else {
-                serde_json::json!({"sessionId":id,"resyncRequired":true})
-            },
-        );
+        if settlement_wanted {
+            events.emit(
+                "ydoc.remoteUpdate",
+                serde_json::json!({"sessionId":id,"settlementWanted":true}),
+            );
+        } else {
+            events.emit_ydoc_resync(&id);
+        }
     }
 }
 
