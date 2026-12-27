@@ -1253,45 +1253,43 @@ function parseDelimitedRows(text: string, delimiter: "," | "\t") {
   let quoted = false;
   let cellStarted = false;
 
-  const start = text.startsWith("\uFEFF") ? 1 : 0;
-  for (let index = start; index < text.length; index += 1) {
+  // Keep ordinary text in the source until a quote, bare CR or field boundary
+  // splits the span. Long cells otherwise build a string node per character.
+  let spanStart = text.startsWith("\uFEFF") ? 1 : 0;
+  for (let index = spanStart; index < text.length; index += 1) {
     const char = text[index];
     if (quoted) {
-      if (char === '"' && text[index + 1] === '"') {
+      if (char !== '"') continue;
+      cell += text.slice(spanStart, index);
+      if (text[index + 1] === '"') {
         cell += '"';
-        cellStarted = true;
         index += 1;
-      } else if (char === '"') {
-        quoted = false;
       } else {
-        cell += char;
-        cellStarted = true;
+        quoted = false;
       }
-      continue;
-    }
-
-    if (char === '"' && !cellStarted) {
+    } else if (char === '"' && !cellStarted) {
       quoted = true;
       cellStarted = true;
-    } else if (char === delimiter) {
-      row.push(cell);
+    } else if (char === delimiter || char === "\n") {
+      row.push(cell + text.slice(spanStart, index));
       cell = "";
       cellStarted = false;
-    } else if (char === "\n") {
-      newline ??= text[index - 1] === "\r" ? "\r\n" : "\n";
-      row.push(cell);
-      rows.push(row);
-      row = [];
-      cell = "";
-      cellStarted = false;
-    } else if (char !== "\r") {
-      cell += char;
+      if (char === "\n") {
+        newline ??= text[index - 1] === "\r" ? "\r\n" : "\n";
+        rows.push(row);
+        row = [];
+      }
+    } else if (char === "\r") {
+      cell += text.slice(spanStart, index);
+    } else {
       cellStarted = true;
+      continue;
     }
+    spanStart = index + 1;
   }
 
-  if (cellStarted || cell.length > 0 || row.length > 0) {
-    row.push(cell);
+  if (cellStarted || row.length > 0) {
+    row.push(cell + text.slice(spanStart));
     rows.push(row);
   }
   return { rows, newline: newline ?? "\n" };
