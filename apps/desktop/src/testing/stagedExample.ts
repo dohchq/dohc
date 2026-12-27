@@ -22,11 +22,18 @@ export async function openStagedExample(options: {
   let opened: LocalDatasetHost | undefined;
   onTestFinished(async () => {
     readLocalStateFrom(null);
+    const failures: unknown[] = [];
     try {
       await opened?.close();
-    } finally {
-      await rm(workspaceRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 25 });
+    } catch (error) {
+      failures.push(error);
     }
+    try {
+      await rm(workspaceRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 25 });
+    } catch (error) {
+      failures.push(error);
+    }
+    if (failures.length) throw failures[0];
   });
   await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
   const host = await createLocalDatasetHost({
