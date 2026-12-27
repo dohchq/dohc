@@ -12,6 +12,7 @@ import type { SyncRelayStorage } from "./storage";
 import type { CopyReason } from "./storage/automationWorkspaces";
 import type { StorageContext } from "./storage/context";
 import { closeTestStorages, testStorage } from "./testing";
+import { testReplicas } from "./testing/replicas";
 
 afterEach(closeTestStorages);
 const cleanup: Array<() => Promise<void>> = [];
@@ -84,26 +85,16 @@ async function copies(storage: SyncRelayStorage, automations?: CopyAutomations) 
     ...(automations ? { automations } : {}),
     startReplicas: async (options) => {
       hooks = options;
-      return {
-        unavailable: false,
-        replica: (id) => open.get(id),
+      return testReplicas((id) => open.get(id), {
         reconcile: () => queueMicrotask(pass),
-        deleteWorkspaces: async () => undefined,
-        failedSyncs: () => new Map(),
         filling: (id) => filling.has(id),
-        settled: async () => undefined,
-        close: async () => undefined,
-      };
+      });
     },
   });
   cleanup.push(() => started.close());
   return {
     copies: started,
     wanted: () => hooks!.wanted(),
-    holdOnly: (workspaceId: string) => hooks!.holdOnly?.(workspaceId),
-    lose: (workspaceId: string) => {
-      open.delete(workspaceId);
-    },
     holdOpens: () => {
       opens = false;
     },
@@ -279,16 +270,7 @@ describe("the copies the phone's unsent writes keep", () => {
           .listAutomationWorkspaces()
           .map((row): [string, readonly CopyReason[]] => [row.workspaceId, row.reasons]);
         wanted = options.wanted();
-        return {
-          unavailable: false,
-          replica: () => undefined,
-          reconcile: () => undefined,
-          deleteWorkspaces: async () => undefined,
-          failedSyncs: () => new Map(),
-          filling: () => false,
-          settled: async () => undefined,
-          close: async () => undefined,
-        };
+        return testReplicas(() => undefined);
       },
     });
     cleanup.push(() => started.close());

@@ -15,6 +15,7 @@ import { streamsRequestBody } from "./relayRoutes";
 import { closeTestStorages, jsonBody, resolveTestActor, tempRoot, testStorage } from "./testing";
 import { startAutomationRelay } from "./testing/automationRelay";
 import { createComputerFixture } from "./testing/relayComputer";
+import { testReplicas } from "./testing/replicas";
 
 // A schedule runs on the server while no computer of the owner's runs:
 // the real engine in the server's copy of the workspace, the real executor
@@ -162,16 +163,7 @@ it.skipIf(engine.missing)(
       startReplicas: async (options) => {
         hooks = options;
         const stop = copy.client.onEvent((event) => options.onEngineEvent?.(event));
-        return {
-          unavailable: false,
-          replica: () => replica,
-          reconcile: () => undefined,
-          deleteWorkspaces: async () => undefined,
-          failedSyncs: () => new Map(),
-          filling: () => false,
-          settled: async () => undefined,
-          close: async () => stop(),
-        };
+        return testReplicas(() => replica, { close: async () => stop() });
       },
     });
     cleanup.push(() => running.close());

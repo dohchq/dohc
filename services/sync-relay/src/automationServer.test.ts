@@ -40,6 +40,7 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
+import { testReplicas } from "./testing/replicas";
 
 const WORKSPACE = "workspace-trip";
 const OWNER = "owner";
@@ -328,16 +329,7 @@ async function server(
     },
     startReplicas: async (options) => {
       hooks = options;
-      return {
-        unavailable: false,
-        replica: (id) => open.get(id),
-        reconcile: () => undefined,
-        deleteWorkspaces: async () => undefined,
-        failedSyncs: () => new Map(),
-        filling: () => false,
-        settled: async () => undefined,
-        close: async () => undefined,
-      };
+      return testReplicas((id) => open.get(id));
     },
     ...(input.recordDelivery ? { recordDelivery: input.recordDelivery } : {}),
     createExecutor: (options) => {
