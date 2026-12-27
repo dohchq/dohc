@@ -15,9 +15,8 @@ afterEach(() => {
 
 function harness(initial: KeptCopy[]) {
   let kept = initial;
-  let more = false;
   const bridge = {
-    listKeptCopies: vi.fn(async () => ({ keptCopies: kept, more })),
+    listKeptCopies: vi.fn(async () => ({ keptCopies: kept, more: false })),
     saveKeptCopy: vi.fn(
       async ({ id }: { workspaceId: string; id: number }): Promise<SaveKeptCopyResult> => {
         const copy = kept.find((entry) => entry.id === id);
@@ -47,10 +46,6 @@ function harness(initial: KeptCopy[]) {
     bridge,
     openFile,
     result: rendered.result,
-    keep: (copies: KeptCopy[], past = false) => {
-      kept = copies;
-      more = past;
-    },
   };
 }
 

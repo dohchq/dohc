@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { SYNCED as BASE_SYNCED } from "./shell/syncStatus.testHarness";
 import "../testing/legendListMock";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -48,14 +49,7 @@ const OTHER_WORKSPACE: Workspace = {
   rootPath: "/home/sam/dohc/other",
 };
 
-const SYNCED: SyncStatusResult = {
-  state: "not-connected",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: null,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
-  liveSessionsGeneration: 0,
-};
+const SYNCED: SyncStatusResult = { ...BASE_SYNCED, state: "not-connected" };
 
 const INSIDE_SETTINGS =
   "This folder is inside the folder that holds dohc's own settings, so it cannot be a workspace.";

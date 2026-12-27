@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { SYNCED } from "./syncStatus.testHarness";
 import { act, cleanup, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +7,6 @@ import type {
   DohcDesktopBridge,
   EngineYDocSaveStateEvent,
   RetryEngineYDocSaveResult,
-  SyncStatusResult,
 } from "../../ipc/bridgeContract";
 import { deferred } from "../../testing/deferred";
 import { documentVersionKey } from "../documentVersionKey";
@@ -17,10 +17,8 @@ import {
   resetSharedLocalDocumentsForTests,
 } from "../sharedLocalDocument";
 import { useAutosavedTextDraft } from "../useAutosavedTextDraft";
-import { NoticeCenter } from "../workbench/NoticeCenter";
 import { WorkspaceSyncStatus } from "../workbench/WorkspaceSyncStatus";
 import { ConnectionNotices } from "./connectionNotices";
-import { errorDetails } from "./copyDetails";
 import { noticeRows } from "./noticeRows";
 import {
   REPLACED_DOCUMENT_SAVED,
@@ -41,15 +39,6 @@ const retryEngineYDocSave =
   >();
 const writeWorkspaceText = vi.fn<DohcDesktopBridge["writeWorkspaceText"]>();
 const open = vi.fn<(path: string) => void>();
-
-const SYNCED: SyncStatusResult = {
-  state: "synced",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: null,
-  liveSessionsGeneration: 0,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
-};
 
 // The shell's title bar status, error list and notice center, with no editor
 // mounted: a closing settle reports after its tab has gone.
@@ -73,44 +62,6 @@ function Shell(props: { folderLocked?: boolean }) {
         onDismiss={shell.dismissShellError}
       />
     </>
-  );
-}
-
-function ActionNotices() {
-  const shell = useShellError("ws-1");
-  useDocumentSaveNotices({
-    workspaceId: "ws-1",
-    report: shell.reportShellFailure,
-    clear: shell.clearIdentity,
-    open,
-  });
-  return (
-    <NoticeCenter
-      workspaceId="ws-1"
-      host="corner"
-      activeAgentRun={null}
-      onOpenHistory={() => {}}
-      workspaceErrors={shell.shellErrors.map((error) => ({
-        id: error.id,
-        ...(error.title ? { title: error.title } : {}),
-        message: error.message,
-        copy: {
-          report: errorDetails([
-            ["Error", error.message],
-            ["Title", error.title],
-            ...(error.details ?? []),
-          ]),
-        },
-        atMs: error.atMs,
-        canRetry: error.retry !== null,
-        ...(error.action ? { actionLabel: error.action.label } : {}),
-        seen: error.seen,
-      }))}
-      onRetryWorkspaceError={shell.retryShellError}
-      onWorkspaceErrorAction={shell.runShellErrorAction}
-      onHideWorkspaceError={shell.hideShellError}
-      onDismissWorkspaceError={shell.dismissShellError}
-    />
   );
 }
 
@@ -322,7 +273,7 @@ describe("document save notices", () => {
   it("warns once that a saved text file holds a likely secret token, clears it when the token goes, and never warns for a .env file", async () => {
     const token = `ghp_${"a".repeat(30)}`;
     writeWorkspaceText.mockResolvedValue({ status: "written", contentHash: "saved-hash" });
-    render(<ActionNotices />);
+    render(<Shell />);
     const save = async (
       editor: { result: { current: ReturnType<typeof useAutosavedTextDraft> } },
       text: string,
@@ -338,15 +289,16 @@ describe("document save notices", () => {
     expect(writeWorkspaceText).toHaveBeenLastCalledWith(
       expect.objectContaining({ text: `token=${token}` }),
     );
-    const toast = screen.getByTestId("workspace-shell-error");
+    const toast = screen.getByTestId("workspace-shell-notice");
     expect(toast.textContent).toContain("notes/keys.txt has a GitHub token");
     expect(toast.textContent).toContain("Move it to a .env file");
     expect(toast.textContent).not.toContain(token);
 
     await save(editor, `token=${token}\nmore`);
-    expect(screen.getAllByTestId("workspace-shell-error")).toHaveLength(1);
+    expect(screen.getAllByTestId("workspace-shell-notice")).toHaveLength(1);
 
     await save(editor, "token=moved");
+    expect(screen.queryByTestId("workspace-shell-notice")).toBeNull();
     expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
     await closeEditor(editor, note);
 
@@ -356,6 +308,7 @@ describe("document save notices", () => {
     expect(writeWorkspaceText).toHaveBeenLastCalledWith(
       expect.objectContaining({ text: `TOKEN=${token}` }),
     );
+    expect(screen.queryByTestId("workspace-shell-notice")).toBeNull();
     expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
     await closeEditor(envEditor, env);
   });

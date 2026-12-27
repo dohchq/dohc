@@ -189,11 +189,7 @@ export function useSyncFailureNotice(input: {
   }, [clear, file, retryCloudSync]);
   retryRef.current = retry;
 
-  const known = failure !== undefined;
-  const sinceMs = failure?.sinceMs ?? null;
-  const attempts = failure?.attempts ?? null;
-  const cause = failure?.cause ?? null;
-  const detail = failure?.detail ?? null;
+  const passKey = failure && failedPassKey(failure, limitWords);
   // Counts the ends of busy-server waits, so the effect below runs again.
   const [busyWaitsEnded, setBusyWaitsEnded] = useState(0);
   useEffect(() => {
@@ -241,18 +237,7 @@ export function useSyncFailureNotice(input: {
       !(listed && current.cause === "server-busy");
     if (toast) shown.toasted = true;
     file({ ...syncFailureNotice(current, limitWords), detail: current.detail, toast }, key);
-  }, [
-    attempts,
-    busyWaitsEnded,
-    cause,
-    clear,
-    detail,
-    file,
-    known,
-    limitWords,
-    sinceMs,
-    workspaceId,
-  ]);
+  }, [busyWaitsEnded, clear, file, passKey, limitWords, workspaceId]);
 
   // Back online: a failing sync tries now instead of waiting out the backoff,
   // and a healthy one asks its server for changes it may have missed. The

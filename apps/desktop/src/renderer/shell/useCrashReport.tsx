@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CrashReportSource, ReadCrashReportResult } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
-import { ipcErrorMessage } from "../ipcError";
 import type { CrashReportNotice } from "../workbench/NoticeCenter";
 
 const CRASH_REPORT_TITLES: Record<CrashReportSource, string> = {
@@ -56,7 +55,7 @@ export function useCrashReport(notify: CrashReportNotify): {
     } catch (error) {
       notifyRef.current.reportError(
         "dohc could not send the crash report.",
-        new Error(ipcErrorMessage(error)),
+        error,
         () => void send(),
       );
     } finally {
@@ -72,11 +71,7 @@ export function useCrashReport(notify: CrashReportNotify): {
       .dismissCrashReport({ through: report.through })
       .then(async () => await reload())
       .catch((error: unknown) => {
-        notifyRef.current.reportError(
-          "dohc could not dismiss the crash report.",
-          new Error(ipcErrorMessage(error)),
-          null,
-        );
+        notifyRef.current.reportError("dohc could not dismiss the crash report.", error, null);
       });
   }, [report, reload]);
 
@@ -98,7 +93,7 @@ export function useCrashReport(notify: CrashReportNotify): {
         (error: unknown) => {
           notifyRef.current.reportError(
             "dohc could not mark the crash report as read.",
-            new Error(ipcErrorMessage(error)),
+            error,
             () => markRead(),
           );
           return reload();

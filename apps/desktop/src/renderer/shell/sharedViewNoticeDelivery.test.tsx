@@ -25,11 +25,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function delivery(rootPath?: string) {
+async function delivery() {
   let changed: (() => void) | undefined;
-  let rows: unknown[] = [];
   const fetch = vi.fn(async () =>
-    Response.json({ ok: true, notices: rows, nextCursor: "1", hasMore: false, replace: true }),
+    Response.json({ ok: true, notices: [], nextCursor: "1", hasMore: false, replace: true }),
   );
   const store = createNoticeStore({
     directory: await createTestScratch("shared-notices-"),
@@ -46,7 +45,6 @@ async function delivery(rootPath?: string) {
     }),
   });
   const h = await createSharedViewsIpcHarness({
-    rootPath,
     syncNotices: (current) => store.sync(current),
   });
   vi.stubGlobal("dohcDesktop", {
@@ -80,27 +78,17 @@ async function delivery(rootPath?: string) {
     expiresAtMs: Date.now() + NOTICE_UNREAD_RETENTION_MS,
     removed: false,
   } satisfies RelayNotice;
-  return {
-    h,
-    hook,
-    store,
-    fetch,
-    failed,
-    arrive: () => {
-      rows = [failed];
-    },
-  };
+  return { h, hook, fetch, failed };
 }
 
-async function pendingBurst(rootPath?: string) {
-  const f = await delivery(rootPath);
-  const logFetch = vi.fn<typeof globalThis.fetch>(async (input) =>
+async function pendingBurst() {
+  const f = await delivery();
+  const logFetch: typeof globalThis.fetch = async (input) =>
     Response.json({
       ops: [],
       nextCursor: Number(new URL(String(input)).searchParams.get("since")),
       hasMore: false,
-    }),
-  );
+    });
   f.h.probeLog.mockImplementation((input) =>
     probeShareViewLog({ ...input, relay: { ...input.relay, fetch: logFetch } }),
   );
@@ -133,9 +121,8 @@ async function pendingBurst(rootPath?: string) {
       Response.json({ ok: true, pressId: "press", state: "pending", createdAtMs: Date.now() }),
   });
   const bridge = window.dohcDesktop!;
-  const check = vi.fn(async () => ({ status: "current", access: "edit" }));
   Object.assign(bridge, {
-    checkSharedViewAccess: check,
+    checkSharedViewAccess: async () => ({ status: "current", access: "edit" }),
     onCloudSessionChanged: () => () => undefined,
     onAutomationRunSettled: () => () => undefined,
     onAutomationRunWaiting: () => () => undefined,
@@ -183,12 +170,6 @@ async function pendingBurst(rootPath?: string) {
   );
   await act(async () => opened.promise);
   expect(f.h.syncNotices).not.toHaveBeenCalled();
-  f.h.reconcile.mockClear();
-  f.h.storeFor.mockClear();
-  f.h.status.mockClear();
-  f.h.recordIdentity.mockClear();
-  f.h.startup.mockClear();
-  check.mockClear();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const buttons = createAutomationButtons({
     workspaceId: "existing",
@@ -196,25 +177,23 @@ async function pendingBurst(rootPath?: string) {
   });
   await act(async () => buttons.press("Finish", { id: "docs/task.md", label: "task" }));
   expect(f.h.syncNotices).not.toHaveBeenCalled();
-  const probe = async (delay: number, waitForNotices = true) => {
+  const probe = async (delay: number) => {
     pulled = deferred();
     const previousProbes = f.h.probeLog.mock.calls.length;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(delay);
       expect(f.h.probeLog).toHaveBeenCalledTimes(previousProbes + 1);
       await pulled.promise;
-      const pass = f.h.syncNotices.mock.results.at(-1)?.value;
-      if (pass && waitForNotices) await pass;
     });
   };
-  return { ...f, probe, check, logFetch };
+  return { ...f, probe };
 }
 
 it("drops an unchanged burst's late Notice and toast after switching away", async () => {
   const f = await pendingBurst();
   const response = deferred<Response>();
   f.fetch.mockImplementationOnce(() => response.promise);
-  await f.probe(2_000, false);
+  await f.probe(2_000);
   expect(f.fetch).toHaveBeenCalledOnce();
   await act(async () => {
     f.h.retireRenderer();

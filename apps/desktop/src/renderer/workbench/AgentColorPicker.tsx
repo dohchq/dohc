@@ -11,7 +11,6 @@ import {
   type RefObject,
 } from "react";
 import type { ActorPresentation, DohcDesktopBridge } from "../../ipc/bridgeContract";
-import { ipcErrorMessage } from "../ipcError";
 import { HueControl } from "../settings/SettingRow";
 import type { IdentityHue } from "@dohc/workspace-contracts/agent-hues";
 import { MENU_ENTER, MENU_FRAME, menuEnterFrom } from "../ui/Menu";
@@ -30,13 +29,11 @@ export const AgentColorContext = createContext<SaveAgentColor | null>(null);
 export function saveAgentColor(
   api: Pick<DohcDesktopBridge, "setAgentColor">,
   workspaceId: string,
-  report: (message: string, error: Error, retry: () => void) => void,
+  report: (message: string, error: unknown, retry: () => void) => void,
 ): SaveAgentColor {
   const save: SaveAgentColor = (group, hue) => {
     api.setAgentColor({ workspaceId, group, hue }).catch((error: unknown) => {
-      report("dohc could not save this agent's color.", new Error(ipcErrorMessage(error)), () =>
-        save(group, hue),
-      );
+      report("dohc could not save this agent's color.", error, () => save(group, hue));
     });
   };
   return save;

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { SYNCED as BASE_SYNCED } from "../shell/syncStatus.testHarness";
 import "../../testing/legendListMock";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -29,6 +30,7 @@ import { LazyCollectionPage } from "../shell/lazyViews";
 import { reportTextSave } from "../shell/useDocumentSaveNotices";
 import { openWorkLinkInDohc } from "../workLinkOpener";
 import { topModalPanel } from "../modalFocus";
+import { AgentColorAvatar, AgentColorScope } from "../workbench/AgentColorPicker";
 import { requestFileComment } from "../workbench/fileComments";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { resetMarkdownChangeMarksCacheForTests } from "../editor/useMarkdownChangeMarks";
@@ -80,14 +82,7 @@ const WORKSPACE: WorkspaceSummary = {
   sync: "on",
 };
 
-const SYNCED: SyncStatusResult = {
-  state: "synced",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: 1_700_000_000_000,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
-  liveSessionsGeneration: 0,
-};
+const SYNCED: SyncStatusResult = { ...BASE_SYNCED, lastSyncedAtMs: 1_700_000_000_000 };
 
 function setupBridge(overrides: Record<string, unknown> = {}) {
   let versionRound: ((message: VersionRoundMessage) => void) | null = null;
@@ -507,6 +502,30 @@ afterEach(() => {
 });
 
 describe("CanvasRuntimeHost", () => {
+  it("saves a chat agent's color for the active home", async () => {
+    const setAgentColor = vi.fn().mockResolvedValue({});
+    setupBridge({ setAgentColor });
+    renderHost(undefined, {
+      desk: (
+        <AgentColorScope
+          name="Nova"
+          kind="agent"
+          presentation={{ group: "agent:17", hue: null, self: false }}
+        >
+          <AgentColorAvatar>Nova</AgentColorAvatar>
+        </AgentColorScope>
+      ),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Color for Nova" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Teal" }));
+    expect(setAgentColor).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE.workspaceId,
+      group: "agent:17",
+      hue: "teal",
+    });
+    await act(async () => {});
+  });
+
   it("answers version rounds ready when edits settle and refuses when an open draft cannot settle", async () => {
     const { api, emitVersionRound } = setupBridge();
     renderHost();

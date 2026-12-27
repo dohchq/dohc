@@ -29,7 +29,7 @@ export interface NoticeSink {
 
 // This computer's dohc profile keeps which workspaces heard a condition told
 // once per computer. Nothing syncs the profile's storage.
-function toldBefore(key: string): boolean {
+export function toldBefore(key: string): boolean {
   try {
     return localStorage.getItem(key) !== null;
   } catch {
