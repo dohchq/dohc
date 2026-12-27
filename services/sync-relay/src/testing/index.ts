@@ -665,6 +665,28 @@ export function chatThreadCreate(
   };
 }
 
+export function channelLogOp(
+  wireId: string,
+  name: string,
+  kind: "channel" | "dm" | "agent" = "channel",
+  folderPath = name,
+) {
+  return logOp(
+    "chat.channel.create",
+    chatChannelCreate(wireId, {
+      channelId: `chan-${wireId}`,
+      name,
+      slug: name,
+      kind,
+      ...(kind === "channel" ? { type: "both", purpose: "", folderPath } : {}),
+    }).payload,
+  );
+}
+
+export function threadLogOp(threadId: string, wireId: string, slug = threadId) {
+  return logOp("chat.thread.create", chatThreadCreate(threadId, wireId, { slug }).payload);
+}
+
 export function chatMessageAppend(
   messageId: string,
   threadId: string,

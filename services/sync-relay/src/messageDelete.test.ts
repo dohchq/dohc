@@ -6,9 +6,9 @@ import type { SyncRelayStorage } from "./storage";
 import {
   RELAY_EXCHANGE_KEY,
   SHARE_WEB_ORIGIN,
-  chatChannelCreate,
+  channelLogOp as channel,
   chatMessageAppend,
-  chatThreadCreate,
+  threadLogOp as thread,
   closeTestStorages,
   createShare,
   expectNoDeletedDigest,
@@ -39,23 +39,6 @@ const DM = "wire-dm";
 const AGENT = "wire-agent";
 const UNKNOWN = "wire-never-created";
 const PLAN_OBJECT = "object-docs/plan.md";
-
-function channel(wireId: string, name: string, kind: "channel" | "dm" | "agent" = "channel") {
-  return logOp(
-    "chat.channel.create",
-    chatChannelCreate(wireId, {
-      channelId: `chan-${wireId}`,
-      name,
-      slug: name,
-      kind,
-      ...(kind === "channel" ? { type: "both", purpose: "", folderPath: name } : {}),
-    }).payload,
-  );
-}
-
-function thread(threadId: string, wireId: string, slug: string) {
-  return logOp("chat.thread.create", chatThreadCreate(threadId, wireId, { slug }).payload);
-}
 
 function ownerMessage(messageId: string, threadId: string, body: string) {
   return logOp(

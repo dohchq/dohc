@@ -5,9 +5,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { SyncRelayHandler } from "./server";
 import type { StorageContext } from "./storage/context";
 import {
-  chatChannelCreate,
+  channelLogOp as channel,
   chatMessageAppend,
-  chatThreadCreate,
+  threadLogOp as thread,
   closeTestStorages,
   json,
   jsonBody,
@@ -33,25 +33,6 @@ const NAMES: Record<string, string> = {
 };
 const browserKey = createECDH("prime256v1");
 browserKey.generateKeys();
-
-function channel(wireId: string, name: string, folderPath = name) {
-  return logOp(
-    "chat.channel.create",
-    chatChannelCreate(wireId, {
-      channelId: `chan-${wireId}`,
-      name,
-      slug: name,
-      kind: "channel",
-      type: "both",
-      purpose: "",
-      folderPath,
-    }).payload,
-  );
-}
-
-function thread(threadId: string, wireId: string, slug: string) {
-  return logOp("chat.thread.create", chatThreadCreate(threadId, wireId, { slug }).payload);
-}
 
 function post(h: SyncRelayHandler, as: string, path: string, body: Record<string, unknown> = {}) {
   return h(request(as, path, jsonBody(body)));
@@ -85,7 +66,7 @@ async function seed(names: Record<string, string> = NAMES) {
   const ownerOps = await post(h, OWNER, `/sync/${WORKSPACE}/log`, {
     originId: "origin-owner",
     ops: [
-      channel(EVENTS, "events", CANVAS),
+      channel(EVENTS, "events", "channel", CANVAS),
       thread("t-events", EVENTS, "events"),
       thread("t-quiet", EVENTS, "quiet"),
       channel(GENERAL_CHANNEL_WIRE_ID, "general"),
