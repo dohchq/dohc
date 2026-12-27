@@ -1,3 +1,4 @@
+import { liveDocumentFrom, parseLiveDocumentFrom } from "./liveDocumentKey.js";
 import { workspaceIsDeleted } from "./storage/accountDeletion";
 import { stopWithoutSessionHost } from "./sessionHostStop";
 import {
@@ -2413,15 +2414,8 @@ export async function startServiceLiveHost(options: {
         ) => {
           const { binding } = kept;
           reachable(kept);
-          return runDocument(
-            {
-              workspaceId: binding.workspaceId,
-              mainVersionId: binding.mainVersionId,
-              objectId: binding.objectId,
-              lineageClaimId: binding.lineageClaimId,
-            },
-            callerSignal,
-            (joined) => openKeptOutbox(kept, joined, work),
+          return runDocument(liveDocumentFrom(binding), callerSignal, (joined) =>
+            openKeptOutbox(kept, joined, work),
           );
         };
         // `preparing`: an earlier store is still being prepared; its reader asks again.
@@ -4006,12 +4000,7 @@ export async function startServiceLiveHost(options: {
             if (!changes || !config.sync)
               throw new Error("Named frame sync is not configured on this service host.");
             const binding = parseLiveObjectBinding(value);
-            const document = parseLiveDocumentKey({
-              workspaceId: binding.workspaceId,
-              mainVersionId: binding.mainVersionId,
-              objectId: binding.objectId,
-              lineageClaimId: binding.lineageClaimId,
-            });
+            const document = parseLiveDocumentFrom(binding);
             // An open whose caller gives up stops waiting at once, even for a started reload step that can't stop
             // at once, so the relay frees what it holds for that open. The reload keeps its turn until it ends.
             const waitFor = <T>(work: Promise<T>) =>
@@ -4060,12 +4049,7 @@ export async function startServiceLiveHost(options: {
           ) {
             if (!changes || !config.sync || signal.aborted) return undefined;
             const binding = parseLiveObjectBinding(value);
-            const document = parseLiveDocumentKey({
-              workspaceId: binding.workspaceId,
-              mainVersionId: binding.mainVersionId,
-              objectId: binding.objectId,
-              lineageClaimId: binding.lineageClaimId,
-            });
+            const document = parseLiveDocumentFrom(binding);
             const key = hostedKey(document);
             if (key !== undefined && (unloading.has(key) || activation!.asleep(document)))
               return undefined;

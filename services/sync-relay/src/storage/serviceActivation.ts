@@ -1,3 +1,4 @@
+import { parseLiveDocumentFrom } from "../liveDocumentKey.js";
 import { parseNativeOwnerActivationSource } from "@dohc/workspace-engine-client/daemon";
 import { registerLiveHostInTransaction } from "./hostControl";
 import { sha256Hex as digest } from "@dohc/workspace-core/hash";
@@ -136,13 +137,17 @@ function retainedBoundary(value: RetainedPrefixBody | null): RetainedPrefixBody 
     historyEvidenceDigest: parseLiveUpdateDigest(value.historyEvidenceDigest),
   };
 }
-const key = (source: NativeOwnerActivationSource): LiveDocumentKey =>
-  parseLiveDocumentKey({
-    workspaceId: source.workspaceId,
-    mainVersionId: source.mainVersionId,
-    objectId: source.objectId,
-    lineageClaimId: source.lineageClaimId,
-  });
+
+type ActivationHost = {
+  host: LiveHostConnectionCoordinate;
+  registeredAtMs: number;
+  guard(): void;
+};
+
+type RetainedActivation = ActivationHost & {
+  document: LiveDocumentKey;
+  activationId: string;
+};
 
 export class ServiceActivationStore {
   constructor(
@@ -165,33 +170,36 @@ export class ServiceActivationStore {
     );
   }
 
-  resume(input: {
-    document: LiveDocumentKey;
-    activationId: string;
-    host: LiveHostConnectionCoordinate;
-    registeredAtMs: number;
-    guard(): void;
-  }) {
+  #registerHost(input: ActivationHost) {
+    if (
+      !registerLiveHostInTransaction(this.storage, {
+        ...input.host,
+        updatedAtMs: input.registeredAtMs,
+        guard: input.guard,
+      }).ok
+    ) {
+      throw new Error("Service activation host is unavailable.");
+    }
+  }
+
+  #registerRetained(input: RetainedActivation) {
+    input.guard();
+    requireLiveJournalHistory(this.storage, this.history);
+    const row = readServiceActivation(this.storage, input.document);
+    if (
+      !row ||
+      row.activation_id !== input.activationId ||
+      row.relay_database_namespace !== this.history.namespace
+    ) {
+      throw new Error("Retained service activation is unavailable.");
+    }
+    this.#registerHost(input);
+    return row;
+  }
+
+  resume(input: RetainedActivation) {
     return this.storage.tx(() => {
-      input.guard();
-      requireLiveJournalHistory(this.storage, this.history);
-      const row = readServiceActivation(this.storage, input.document);
-      if (
-        !row ||
-        row.activation_id !== input.activationId ||
-        row.relay_database_namespace !== this.history.namespace
-      ) {
-        throw new Error("Retained service activation is unavailable.");
-      }
-      if (
-        !registerLiveHostInTransaction(this.storage, {
-          ...input.host,
-          updatedAtMs: input.registeredAtMs,
-          guard: input.guard,
-        }).ok
-      ) {
-        throw new Error("Service activation host is unavailable.");
-      }
+      const row = this.#registerRetained(input);
       const access =
         row.completion_json === null ? this.pending(input.document, input.host) : undefined;
       const current = currentLiveDocumentBinding(
@@ -216,33 +224,9 @@ export class ServiceActivationStore {
    * establishes this connection's standing for the retained activation
    * without the owner's authority, so what the host applied can settle.
    */
-  departing(input: {
-    document: LiveDocumentKey;
-    activationId: string;
-    host: LiveHostConnectionCoordinate;
-    registeredAtMs: number;
-    guard(): void;
-  }): void {
+  departing(input: RetainedActivation): void {
     this.storage.tx(() => {
-      input.guard();
-      requireLiveJournalHistory(this.storage, this.history);
-      const row = readServiceActivation(this.storage, input.document);
-      if (
-        !row ||
-        row.activation_id !== input.activationId ||
-        row.relay_database_namespace !== this.history.namespace
-      ) {
-        throw new Error("Retained service activation is unavailable.");
-      }
-      if (
-        !registerLiveHostInTransaction(this.storage, {
-          ...input.host,
-          updatedAtMs: input.registeredAtMs,
-          guard: input.guard,
-        }).ok
-      ) {
-        throw new Error("Service activation host is unavailable.");
-      }
+      this.#registerRetained(input);
     });
   }
 
@@ -454,15 +438,7 @@ export class ServiceActivationStore {
       ) {
         throw new Error("Service activation retirement names another generation.");
       }
-      if (
-        !registerLiveHostInTransaction(this.storage, {
-          ...input.host,
-          updatedAtMs: input.registeredAtMs,
-          guard: input.guard,
-        }).ok
-      ) {
-        throw new Error("Service activation host is unavailable.");
-      }
+      this.#registerHost(input);
       this.#requireJournalBoundary(document, boundary, key.acceptedThrough);
       const ownerKey = [
         namespace,
@@ -667,7 +643,7 @@ export class ServiceActivationStore {
           JSON.parse(String(row.binding_json)).currentPath,
           20_971_520,
         );
-        const document = key(source);
+        const document = parseLiveDocumentFrom(source);
         if (
           source.workspaceId !== workspaceId ||
           source.currentPath !== path ||
@@ -774,7 +750,7 @@ export class ServiceActivationStore {
         input.capture.source.currentPath,
         20_971_520,
       ),
-      document = key(source),
+      document = parseLiveDocumentFrom(source),
       baselineBytes = new Uint8Array(input.capture.baselineBytes),
       fullState = new Uint8Array(input.capture.fullState),
       activationId = input.capture.activationId;
@@ -862,14 +838,7 @@ export class ServiceActivationStore {
         baselineBytes,
         baseline: base,
       });
-      if (
-        !registerLiveHostInTransaction(this.storage, {
-          ...input.host,
-          updatedAtMs: input.registeredAtMs,
-          guard: input.guard,
-        }).ok
-      )
-        throw new Error("Service activation host is unavailable.");
+      this.#registerHost(input);
       const registration = registerOrdinaryActivationBaselineInTransaction(
         this.storage,
         {

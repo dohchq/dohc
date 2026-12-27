@@ -1,3 +1,4 @@
+import { parseLiveDocumentFrom } from "./liveDocumentKey.js";
 import { isConfigInteger } from "./liveHostConfigChecks.js";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import type { OwnerOutboxAdmission } from "./ownerOutboxDelivery";
@@ -705,12 +706,7 @@ export class ServiceActivationDriver {
     const o = this.options,
       saved = this.#read(target, objectId);
     if (!saved) return undefined;
-    const document = parseLiveDocumentKey({
-      workspaceId: saved.source.workspaceId,
-      mainVersionId: saved.source.mainVersionId,
-      objectId: saved.source.objectId,
-      lineageClaimId: saved.source.lineageClaimId,
-    });
+    const document = parseLiveDocumentFrom(saved.source);
     this.#store.departing({
       document,
       activationId: saved.activationId,
@@ -1255,14 +1251,7 @@ export class ServiceActivationDriver {
       })
     )
       return retiring;
-    let document = saved
-      ? parseLiveDocumentKey({
-          workspaceId: saved.source.workspaceId,
-          mainVersionId: saved.source.mainVersionId,
-          objectId: saved.source.objectId,
-          lineageClaimId: saved.source.lineageClaimId,
-        })
-      : undefined;
+    let document = saved ? parseLiveDocumentFrom(saved.source) : undefined;
     let owner = document ? this.#owners.get(JSON.stringify(document)) : undefined;
     if (owner?.completed && document && this.#invalidated(owner, document)) {
       // A fenced binding keeps its owner; another binding activates again.
@@ -1445,12 +1434,7 @@ export class ServiceActivationDriver {
         o.registered();
         saved = this.#read(target, objectId)!;
       }
-      document = parseLiveDocumentKey({
-        workspaceId: saved.source.workspaceId,
-        mainVersionId: saved.source.mainVersionId,
-        objectId: saved.source.objectId,
-        lineageClaimId: saved.source.lineageClaimId,
-      });
+      document = parseLiveDocumentFrom(saved.source);
       const resumed = this.#store.resume({
         document,
         activationId: saved.activationId,

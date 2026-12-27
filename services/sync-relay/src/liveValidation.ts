@@ -1,3 +1,4 @@
+import { liveDocumentId, liveDocumentParts } from "./liveDocumentKey.js";
 import { fork, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
@@ -106,10 +107,7 @@ function checkedInput(work: Extract<LiveValidationWork, { kind: "journal" | "set
   const { document } = work.input;
   return JSON.stringify([
     work.kind,
-    document.workspaceId,
-    document.mainVersionId,
-    document.objectId,
-    document.lineageClaimId,
+    ...liveDocumentParts(document),
     createHash("sha256")
       .update(work.kind === "journal" ? work.input.candidate : work.input.checkpoint)
       .digest("hex"),
@@ -126,10 +124,7 @@ export function createValidatorFailureLog(
     errorClass: string,
   ) => {
     const key = JSON.stringify([
-      document.workspaceId,
-      document.mainVersionId,
-      document.objectId,
-      document.lineageClaimId,
+      ...liveDocumentParts(document),
       createHash("sha256").update(candidate).digest("hex"),
       errorClass,
     ]);
@@ -271,14 +266,7 @@ export function createLiveValidationExecutor(
   function journalOf(work: LiveValidationWork): string | undefined {
     if (work.kind !== "journal") return undefined;
     const document = work.input?.document;
-    return document
-      ? JSON.stringify([
-          document.workspaceId,
-          document.mainVersionId,
-          document.objectId,
-          document.lineageClaimId,
-        ])
-      : undefined;
+    return document ? liveDocumentId(document) : undefined;
   }
   /**
    * An idle child for the work, or a new one, or none. A journal check goes to the child that

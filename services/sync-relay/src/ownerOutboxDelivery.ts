@@ -1,3 +1,4 @@
+import { liveDocumentFrom } from "./liveDocumentKey.js";
 import type { StorageContext } from "./storage/context.js";
 import {
   claimsPersonalAgent,
@@ -441,12 +442,7 @@ export async function drainOwnerOutbox(
       if (seed && service && !acknowledgeFirst)
         throw new Error("Service seed delivery is unavailable.");
       const actor = admittedOwner(storage, admission, binding.workspaceId);
-      const document = {
-        workspaceId: binding.workspaceId,
-        mainVersionId: binding.mainVersionId,
-        objectId: binding.objectId,
-        lineageClaimId: binding.lineageClaimId,
-      };
+      const document = liveDocumentFrom(binding);
       const current = storage.resolveCurrentLiveDocumentBinding(
         { document, actor },
         admission.activation,
