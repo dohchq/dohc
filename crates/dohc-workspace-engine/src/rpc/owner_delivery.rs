@@ -8,7 +8,7 @@ use dohc_engine_collab::{LiveObjectBinding, OwnerDeliveryReceipt};
 use dohc_engine_protocol::{
     error::{ErrorCode, WireError},
     transport::{BlobEgress, ConnectionHandle, OutputGuard, RequestContext, ServiceResponse},
-    wire::{Request, Response, WorkspaceHandle},
+    wire::{Request, RequestId, Response, WorkspaceHandle},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -199,19 +199,39 @@ impl OutputGuard for OwnerOutputGuard {
         self.deadline
     }
     fn is_current_ignoring_cancel(&self) -> bool {
-        self.connection.is_current()
-            && self.deadline.is_none_or(|d| Instant::now() < d)
-            && self.service.upgrade().is_some_and(|service| {
-                service
-                    .open(Some(&self.workspace))
-                    .is_ok_and(|open| Arc::ptr_eq(&open, &self.open))
-            })
+        self.with_current(false, &mut || {})
     }
     fn release(&self) {
         crate::lock(&self.reservation).take();
     }
 }
 impl OwnerOutputGuard {
+    fn respond_json(
+        self: Arc<Self>,
+        id: RequestId,
+        result: impl FnOnce() -> Value,
+    ) -> Result<ServiceResponse, WireError> {
+        self.respond(id, || (result(), None))
+    }
+
+    /// Check before building the payload, then keep the reservation and
+    /// output fence attached until the writer releases the response.
+    fn respond(
+        self: Arc<Self>,
+        id: RequestId,
+        build: impl FnOnce() -> (Value, Option<BlobEgress>),
+    ) -> Result<ServiceResponse, WireError> {
+        if !self.is_current() {
+            return Err(workspace_unavailable());
+        }
+        let (result, blob_egress) = build();
+        Ok(ServiceResponse {
+            response: Response { id, result },
+            blob_egress,
+            output_guard: Some(self),
+        })
+    }
+
     fn hold(&self, reservation: Arc<dyn Send + Sync>) {
         *crate::lock(&self.reservation) = Some(reservation);
     }
@@ -319,18 +339,16 @@ impl EngineService {
             .map_err(map_runtime)?
             .map_err(map_owner_outbox)?;
         self.notify_owner_sessions(&guard.workspace, &binding);
-        if !guard.is_current() {
-            return Err(workspace_unavailable());
-        }
-        Ok(ServiceResponse {
-            response: Response {
-                id: request.id,
-                result: json!({
-                    "outboxId":result.outbox_id,"sequence":result.sequence,"deliveryId":result.delivery_id,"updateDigest":result.update_digest,"pendingBytes":result.pending_bytes,"oldestEntryAtMs":result.oldest_entry_at_ms,"state":result.state.as_str(),
-                }),
-            },
-            blob_egress: None,
-            output_guard: Some(guard),
+        guard.respond_json(request.id, || {
+            json!({
+                "outboxId": result.outbox_id,
+                "sequence": result.sequence,
+                "deliveryId": result.delivery_id,
+                "updateDigest": result.update_digest,
+                "pendingBytes": result.pending_bytes,
+                "oldestEntryAtMs": result.oldest_entry_at_ms,
+                "state": result.state.as_str(),
+            })
         })
     }
 
@@ -349,16 +367,9 @@ impl EngineService {
         if !ctx.capabilities.iter().any(|c| c == "blobs") {
             return Err(invalid());
         }
-        let connection = ctx.connection.as_ref().ok_or_else(workspace_unavailable)?;
-        self.owner_delivery_connection(connection, request.workspace.as_ref())?;
-        let cancellation = OperationCancellation::new(&ctx);
-        let reservation = self.reserve_owner_delivery(&cancellation).await?;
-        let guard = self.owner_delivery_guard(
-            &ctx,
-            request.workspace.as_ref(),
-            Some(&params.binding),
-            reservation.clone(),
-        )?;
+        let (cancellation, reservation, guard) = self
+            .begin_owner_delivery(&ctx, request.workspace.as_ref(), Some(&params.binding))
+            .await?;
         let state = guard
             .open
             .actor
@@ -371,25 +382,24 @@ impl EngineService {
             .await
             .map_err(map_runtime)?
             .map_err(map_owner_outbox)?;
-        if !guard.is_current() {
-            return Err(workspace_unavailable());
-        }
-        let digest = dohc_engine_storage::hex_sha256(&state.initial_update);
-        let result = json!({"status":"draft","draft":state.descriptor,"streamId":request.id,"byteLength":state.initial_update.len(),"digest":digest});
-        Ok(ServiceResponse {
-            response: Response {
-                id: request.id,
-                result,
-            },
-            blob_egress: Some(BlobEgress {
+        guard.respond(request.id, || {
+            let digest = dohc_engine_storage::hex_sha256(&state.initial_update);
+            let result = json!({
+                "status": "draft",
+                "draft": state.descriptor,
+                "streamId": request.id,
+                "byteLength": state.initial_update.len(),
+                "digest": digest,
+            });
+            let blob = BlobEgress {
                 stream_id: request.id,
                 sha256: digest,
                 bytes: state.initial_update,
                 cancel: ctx.cancel,
                 deadline: ctx.deadline,
                 byte_permit: None,
-            }),
-            output_guard: Some(guard),
+            };
+            (result, Some(blob))
         })
     }
 
@@ -409,12 +419,9 @@ impl EngineService {
             writes: Option<Vec<dohc_engine_collab::owner_outbox::draft::OwnerDraftWrite>>,
         }
         let params: Params = serde_json::from_value(request.params).map_err(|_| invalid())?;
-        let connection = ctx.connection.as_ref().ok_or_else(workspace_unavailable)?;
-        self.owner_delivery_connection(connection, request.workspace.as_ref())?;
-        let cancellation = OperationCancellation::new(&ctx);
-        let reservation = self.reserve_owner_delivery(&cancellation).await?;
-        let guard =
-            self.owner_delivery_guard(&ctx, request.workspace.as_ref(), None, reservation.clone())?;
+        let (cancellation, reservation, guard) = self
+            .begin_owner_delivery(&ctx, request.workspace.as_ref(), None)
+            .await?;
         if let Some(writes) = params.writes {
             let states = guard
                 .open
@@ -428,17 +435,7 @@ impl EngineService {
                 .await
                 .map_err(map_runtime)?
                 .map_err(map_owner_outbox)?;
-            if !guard.is_current() {
-                return Err(workspace_unavailable());
-            }
-            return Ok(ServiceResponse {
-                response: Response {
-                    id: request.id,
-                    result: json!({"states": states}),
-                },
-                blob_egress: None,
-                output_guard: Some(guard),
-            });
+            return guard.respond_json(request.id, || json!({"states": states}));
         }
         let rows = guard
             .open
@@ -488,17 +485,7 @@ impl EngineService {
         if !truncated && fetched < params.limit {
             next = None;
         }
-        if !guard.is_current() {
-            return Err(workspace_unavailable());
-        }
-        Ok(ServiceResponse {
-            response: Response {
-                id: request.id,
-                result: json!({"drafts":drafts,"next":next}),
-            },
-            blob_egress: None,
-            output_guard: Some(guard),
-        })
+        guard.respond_json(request.id, || json!({"drafts":drafts,"next":next}))
     }
 
     pub(crate) fn owner_delivery_connection(
@@ -515,6 +502,29 @@ impl EngineService {
         }
         self.open(workspace)?;
         Ok(())
+    }
+
+    /// For calls that need no session serial. Check the connection both
+    /// before waiting for capacity and again when constructing the guard.
+    async fn begin_owner_delivery(
+        &self,
+        ctx: &RequestContext,
+        workspace: Option<&WorkspaceHandle>,
+        binding: Option<&LiveObjectBinding>,
+    ) -> Result<
+        (
+            OperationCancellation,
+            Arc<dyn Send + Sync>,
+            Arc<OwnerOutputGuard>,
+        ),
+        WireError,
+    > {
+        let connection = ctx.connection.as_ref().ok_or_else(workspace_unavailable)?;
+        self.owner_delivery_connection(connection, workspace)?;
+        let cancellation = OperationCancellation::new(ctx);
+        let reservation = self.reserve_owner_delivery(&cancellation).await?;
+        let guard = self.owner_delivery_guard(ctx, workspace, binding, reservation.clone())?;
+        Ok((cancellation, reservation, guard))
     }
 
     fn owner_delivery_guard(
@@ -691,16 +701,12 @@ impl EngineService {
         })
         .await
         .map_err(|_| WireError::new(ErrorCode::Internal, "owner delivery task failed"))??;
-        if !guard.is_current() {
-            return Err(workspace_unavailable());
-        }
-        Ok(ServiceResponse {
-            response: Response {
-                id: request.id,
-                result: json!({"revision":result.revision,"acceptedCursor":result.accepted_cursor,"nativeHeadSequence":result.native_head_sequence}),
-            },
-            blob_egress: None,
-            output_guard: Some(guard),
+        guard.respond_json(request.id, || {
+            json!({
+                "revision": result.revision,
+                "acceptedCursor": result.accepted_cursor,
+                "nativeHeadSequence": result.native_head_sequence,
+            })
         })
     }
 
@@ -742,21 +748,13 @@ impl EngineService {
         if outcome != OwnerRowOutcome::Unchanged {
             self.notify_owner_sessions(&guard.workspace, &params.binding);
         }
-        if !guard.is_current() {
-            return Err(workspace_unavailable());
-        }
-        let outcome = match outcome {
-            OwnerRowOutcome::Added => "added",
-            OwnerRowOutcome::Unchanged => "unchanged",
-            OwnerRowOutcome::Reconnect => "reconnect",
-        };
-        Ok(ServiceResponse {
-            response: Response {
-                id: request.id,
-                result: json!({ "outcome": outcome }),
-            },
-            blob_egress: None,
-            output_guard: Some(guard),
+        guard.respond_json(request.id, || {
+            let outcome = match outcome {
+                OwnerRowOutcome::Added => "added",
+                OwnerRowOutcome::Unchanged => "unchanged",
+                OwnerRowOutcome::Reconnect => "reconnect",
+            };
+            json!({ "outcome": outcome })
         })
     }
 
@@ -772,16 +770,9 @@ impl EngineService {
             binding: LiveObjectBinding,
         }
         let params: Params = serde_json::from_value(request.params).map_err(|_| invalid())?;
-        let connection = ctx.connection.as_ref().ok_or_else(workspace_unavailable)?;
-        self.owner_delivery_connection(connection, request.workspace.as_ref())?;
-        let cancellation = OperationCancellation::new(&ctx);
-        let reservation = self.reserve_owner_delivery(&cancellation).await?;
-        let guard = self.owner_delivery_guard(
-            &ctx,
-            request.workspace.as_ref(),
-            Some(&params.binding),
-            reservation.clone(),
-        )?;
+        let (cancellation, reservation, guard) = self
+            .begin_owner_delivery(&ctx, request.workspace.as_ref(), Some(&params.binding))
+            .await?;
         let key = dohc_engine_collab::DocKey::new(
             &params.binding.workspace_id,
             &params.binding.main_version_id,
@@ -795,17 +786,7 @@ impl EngineService {
             .await
             .map_err(map_runtime)?;
         self.notify_owner_sessions(&guard.workspace, &params.binding);
-        if !guard.is_current() {
-            return Err(workspace_unavailable());
-        }
-        Ok(ServiceResponse {
-            response: Response {
-                id: request.id,
-                result: json!({}),
-            },
-            blob_egress: None,
-            output_guard: Some(guard),
-        })
+        guard.respond_json(request.id, || json!({}))
     }
 
     /// A paused note's Stop and the copy's bytes, for writing the copy file.
@@ -825,12 +806,9 @@ impl EngineService {
         if !ctx.capabilities.iter().any(|c| c == "blobs") {
             return Err(invalid());
         }
-        let connection = ctx.connection.as_ref().ok_or_else(workspace_unavailable)?;
-        self.owner_delivery_connection(connection, request.workspace.as_ref())?;
-        let cancellation = OperationCancellation::new(&ctx);
-        let reservation = self.reserve_owner_delivery(&cancellation).await?;
-        let guard =
-            self.owner_delivery_guard(&ctx, request.workspace.as_ref(), None, reservation.clone())?;
+        let (cancellation, _reservation, guard) = self
+            .begin_owner_delivery(&ctx, request.workspace.as_ref(), None)
+            .await?;
         let key = dohc_engine_collab::DocKey::new(
             &guard.open.workspace_id,
             &params.main_version_id,
@@ -844,10 +822,7 @@ impl EngineService {
             .await
             .map_err(map_runtime)?
             .map_err(map_owner_outbox)?;
-        if !guard.is_current() {
-            return Err(workspace_unavailable());
-        }
-        let (result, blob_egress) = match paused {
+        guard.respond(request.id, || match paused {
             Some((stop, bytes)) if !bytes.is_empty() => {
                 let digest = dohc_engine_storage::hex_sha256(&bytes);
                 (
@@ -866,14 +841,6 @@ impl EngineService {
                 json!({"status":"empty","stop":paused.map(|(stop, _)| stop)}),
                 None,
             ),
-        };
-        Ok(ServiceResponse {
-            response: Response {
-                id: request.id,
-                result,
-            },
-            blob_egress,
-            output_guard: Some(guard),
         })
     }
 
@@ -934,17 +901,7 @@ impl EngineService {
         // from being routed through ordinary publication after this commit.
         self.sessions.set_owner_draft(&guard.workspace, &draft);
         self.notify_owner_sessions(&guard.workspace, &draft.binding);
-        if !guard.is_current() {
-            return Err(workspace_unavailable());
-        }
-        Ok(ServiceResponse {
-            response: Response {
-                id: request.id,
-                result: json!({"draft": draft}),
-            },
-            blob_egress: None,
-            output_guard: Some(guard),
-        })
+        guard.respond_json(request.id, || json!({"draft": draft}))
     }
 
     pub(crate) async fn owner_delivery_prepare_enrollment(
@@ -961,16 +918,9 @@ impl EngineService {
             recovery: bool,
         }
         let params: Params = serde_json::from_value(request.params).map_err(|_| invalid())?;
-        let connection = ctx.connection.as_ref().ok_or_else(workspace_unavailable)?;
-        self.owner_delivery_connection(connection, request.workspace.as_ref())?;
-        let cancellation = OperationCancellation::new(&ctx);
-        let reservation = self.reserve_owner_delivery(&cancellation).await?;
-        let guard = self.owner_delivery_guard(
-            &ctx,
-            request.workspace.as_ref(),
-            Some(&params.binding),
-            reservation.clone(),
-        )?;
+        let (cancellation, reservation, guard) = self
+            .begin_owner_delivery(&ctx, request.workspace.as_ref(), Some(&params.binding))
+            .await?;
         let result = guard
             .open
             .actor
@@ -984,17 +934,7 @@ impl EngineService {
             .await
             .map_err(map_runtime)?
             .map_err(map_owner_outbox)?;
-        if !guard.is_current() {
-            return Err(workspace_unavailable());
-        }
-        Ok(ServiceResponse {
-            response: Response {
-                id: request.id,
-                result: json!(result),
-            },
-            blob_egress: None,
-            output_guard: Some(guard),
-        })
+        guard.respond_json(request.id, || json!(result))
     }
 
     pub(crate) fn owner_delivery_refuse_entry(
@@ -1030,17 +970,7 @@ impl EngineService {
                 .map_err(map_runtime)?
                 .map_err(map_owner_outbox)?;
             self.notify_owner_sessions(&guard.workspace, &binding);
-            if !guard.is_current() {
-                return Err(workspace_unavailable());
-            }
-            Ok(ServiceResponse {
-                response: Response {
-                    id: request.id,
-                    result: json!({"refused":true}),
-                },
-                blob_egress: None,
-                output_guard: Some(guard),
-            })
+            guard.respond_json(request.id, || json!({"refused":true}))
         })
     }
 
@@ -1063,16 +993,9 @@ impl EngineService {
         if p.receipt.is_none() && !ctx.capabilities.iter().any(|c| c == "blobs") {
             return Err(invalid());
         }
-        let connection = ctx.connection.as_ref().ok_or_else(workspace_unavailable)?;
-        self.owner_delivery_connection(connection, request.workspace.as_ref())?;
-        let cancellation = OperationCancellation::new(&ctx);
-        let reservation = self.reserve_owner_delivery(&cancellation).await?;
-        let guard = self.owner_delivery_guard(
-            &ctx,
-            request.workspace.as_ref(),
-            Some(&p.binding),
-            reservation.clone(),
-        )?;
+        let (cancellation, reservation, guard) = self
+            .begin_owner_delivery(&ctx, request.workspace.as_ref(), Some(&p.binding))
+            .await?;
         let (result, blob_egress) = if let Some(receipt) = p.receipt {
             let applied = guard
                 .open
@@ -1115,17 +1038,7 @@ impl EngineService {
                 }),
             )
         };
-        if !guard.is_current() {
-            return Err(workspace_unavailable());
-        }
-        Ok(ServiceResponse {
-            response: Response {
-                id: request.id,
-                result,
-            },
-            blob_egress,
-            output_guard: Some(guard),
-        })
+        guard.respond(request.id, || (result, blob_egress))
     }
 }
 
