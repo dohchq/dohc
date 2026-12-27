@@ -101,6 +101,36 @@ async function synced(options: OpenSyncRelayStorageOptions = {}) {
   return f;
 }
 
+function snapshotRow(
+  path: string,
+  objectId: string | undefined,
+  blobSha256: string,
+  latestMomentId: string,
+) {
+  return {
+    path,
+    objectId,
+    blobSha256,
+    contentKind: "binary",
+    updatedAtMs: 1,
+    latestMomentId,
+    metadata: {},
+  };
+}
+
+function beginCopy(forkSnapshots: unknown[], originSeq = 0) {
+  return {
+    ...logOp("version.create", {
+      versionId: "copy",
+      name: "Copy",
+      kind: "named",
+      createdAtMs: 1,
+      forkSnapshots,
+    }),
+    originSeq,
+  };
+}
+
 /** A version that names `content` and then a small file at one path, and its share with each access. */
 async function versionWithTwoFilesAtOneName(
   h: Awaited<ReturnType<typeof home>>["h"],
@@ -110,22 +140,14 @@ async function versionWithTwoFilesAtOneName(
   content: string,
 ) {
   for (const small of ["note", "cut"]) await putBlob(h, OWNER, HOME, small);
-  const row = (objectId: string | undefined, blobSha256: string) => ({
-    path: "docs/clip.mov",
-    objectId,
-    blobSha256,
-    contentKind: "binary",
-    updatedAtMs: 1,
-    latestMomentId: `${objectId}-0`,
-    metadata: {},
-  });
+  const row = (objectId: string | undefined, blobSha256: string) =>
+    snapshotRow("docs/clip.mov", objectId, blobSha256, `${objectId}-0`);
   const first = row(objectId, content);
   const rows = [{ ...first, path: undefined }, first];
   const second = row("note", sha256Hex("note"));
-  const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
   const begins = sent === "same" ? [[...rows, second]] : [rows, [second]];
   for (const [originSeq, forkSnapshots] of begins.entries()) {
-    const op = { ...logOp("version.create", { ...version, forkSnapshots }), originSeq };
+    const op = beginCopy(forkSnapshots, originSeq);
     const response = await now.append([op], "origin-b");
     expect(response.status, await response.clone().text()).toBe(200);
   }
@@ -855,21 +877,12 @@ describe("access", () => {
   it.each([true, false])("shows no file kept only for merging (setting %s)", async (largeFiles) => {
     const { h, now } = await home({ largeFiles });
     for (const text of ["last", "note"]) await putBlob(h, OWNER, HOME, text);
-    const row = (path: string, text: string) => ({
-      path,
-      objectId: path,
-      blobSha256: sha256Hex(text),
-      contentKind: "binary",
-      updatedAtMs: 1,
-      latestMomentId: path,
-      metadata: {},
-    });
+    const row = (path: string, text: string) => snapshotRow(path, path, sha256Hex(text), path);
     const forkSnapshots = [
       row("docs/clip.mov", "last"),
       { ...row("docs/old.mov", "note"), forkBaseOnly: true },
     ];
-    const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
-    const op = { ...logOp("version.create", { ...version, forkSnapshots }), originSeq: 0 };
+    const op = beginCopy(forkSnapshots);
     expect((await now.append([op], "origin-b")).status).toBe(200);
     for (const access of ["view", "edit"]) {
       const share = await createShare(h, OWNER, HOME, {
@@ -893,26 +906,8 @@ describe("access", () => {
     async (forkBaseOnly) => {
       const { h, now, storage, write } = await shared();
       await write("docs/clip.mov", first, file.sha256);
-      const row = {
-        path: "docs/clip.mov",
-        objectId: "clip",
-        blobSha256: first,
-        contentKind: "binary",
-        updatedAtMs: 1,
-        latestMomentId: "moment-0",
-        metadata: {},
-      };
-      const other = {
-        ...row,
-        path: "docs/other.mov",
-        objectId: "other",
-        blobSha256: note,
-        latestMomentId: "other-0",
-      };
-      const begin = (forkSnapshots: unknown[]) => {
-        const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
-        return { ...logOp("version.create", { ...version, forkSnapshots }), originSeq: 0 };
-      };
+      const row = snapshotRow("docs/clip.mov", "clip", first, "moment-0");
+      const other = snapshotRow("docs/other.mov", "other", note, "other-0");
       const renamed = names(last, {
         versionId: "copy",
         objectId: "clip",
@@ -929,8 +924,8 @@ describe("access", () => {
         beforeLatestMomentId: "moment-0",
       });
       for (const [origin, ops] of [
-        ["origin-b", [begin([{ ...row, forkBaseOnly }]), { ...renamed, originSeq: 1 }]],
-        ["origin-c", [begin([row, other])]],
+        ["origin-b", [beginCopy([{ ...row, forkBaseOnly }]), { ...renamed, originSeq: 1 }]],
+        ["origin-c", [beginCopy([row, other])]],
       ] as const) {
         const response = await now.append([...ops], origin);
         expect(response.status, await response.clone().text()).toBe(200);
@@ -991,20 +986,8 @@ describe("access", () => {
     const path = "docs/note.png";
     const change = names(note, { versionId: "copy", objectId: "note", momentId: "note-1" });
     const wrote = { ...change.payload, path, payloadAfterPath: path, recordedAtMs: undefined };
-    const row = {
-      path,
-      objectId: "note",
-      blobSha256: note,
-      contentKind: "binary",
-      updatedAtMs: 1,
-      latestMomentId: "note-1",
-      metadata: {},
-    };
-    const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
-    const sent = [
-      { ...change, payload: wrote },
-      { ...logOp("version.create", { ...version, forkSnapshots: [row] }), originSeq: 1 },
-    ];
+    const row = snapshotRow(path, "note", note, "note-1");
+    const sent = [{ ...change, payload: wrote }, beginCopy([row], 1)];
     const send = async (op: unknown) => {
       const response = await now.append([op], "origin-b");
       expect(response.status, await response.clone().text()).toBe(200);
@@ -1047,21 +1030,11 @@ describe("access", () => {
     const { h, storage, write } = await shared();
     const small = first;
     const inCopy = { versionId: "copy" };
-    const row = {
-      path: "docs/clip.mov",
-      objectId: "clip",
-      blobSha256: small,
-      contentKind: "binary",
-      updatedAtMs: 1,
-      latestMomentId: "moment-0",
-      metadata: {},
-    };
+    const row = snapshotRow("docs/clip.mov", "clip", small, "moment-0");
     // A rename to a name in use has no effect, and the version is sent after it.
     await write("docs/cut.mov", null, note, "other", undefined, inCopy);
     await write("docs/cut.mov", small, small, "clip", "docs/clip.mov", inCopy);
-    const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
-    const begin = logOp("version.create", { ...version, forkSnapshots: [row] });
-    const response = await engine(h).append([{ ...begin, originSeq: 0 }], "origin-b");
+    const response = await engine(h).append([beginCopy([row])], "origin-b");
     expect(response.status, await response.clone().text()).toBe(200);
     const read = async (access: "view" | "edit", share: string) => {
       const reader = `copy-${access}`;
@@ -1396,24 +1369,8 @@ describe("access", () => {
       });
       const link = await linked("view", h, share);
       expect(await json(await link("/share"))).toMatchObject({ lastSettledAtMs: 1001 });
-      const version = { versionId, name: "Copy", kind: "named", createdAtMs: 1 };
-      const forkSnapshots = [
-        {
-          path: "docs/old.mov",
-          objectId: "old",
-          blobSha256: file.sha256,
-          contentKind: "binary",
-          updatedAtMs: 1,
-          latestMomentId: "old-1",
-          metadata: {},
-          forkBaseOnly,
-        },
-      ];
-      const op = {
-        ...logOp("version.create", { ...version, forkSnapshots }),
-        originSeq: 0,
-        recordedAtMs: 1,
-      };
+      const row = snapshotRow("docs/old.mov", "old", file.sha256, "old-1");
+      const op = { ...beginCopy([{ ...row, forkBaseOnly }]), recordedAtMs: 1 };
       const response = await now.append([op], "origin-b");
       expect(response.status, await response.clone().text()).toBe(200);
       expect(await json(await link("/current"))).toMatchObject({ lastSettledAtMs: 1001 });
@@ -1462,28 +1419,10 @@ describe("access", () => {
       expect(await own.text()).toContain(file.sha256);
     }
 
-    const snapshot = (path: string, blobSha256: string) => ({
-      path,
-      objectId: path,
-      blobSha256,
-      contentKind: "binary",
-      updatedAtMs: 1,
-      latestMomentId: path,
-      metadata: {},
-    });
+    const snapshot = (path: string, blobSha256: string) =>
+      snapshotRow(path, path, blobSha256, path);
     const forked = await now.append(
-      [
-        {
-          ...logOp("version.create", {
-            versionId: "copy",
-            name: "Copy",
-            kind: "named",
-            createdAtMs: 1,
-            forkSnapshots: [snapshot("docs/clip.mov", file.sha256), snapshot("docs/note.md", note)],
-          }),
-          originSeq: 0,
-        },
-      ],
+      [beginCopy([snapshot("docs/clip.mov", file.sha256), snapshot("docs/note.md", note)])],
       "origin-b",
     );
     expect(forked.status, await forked.clone().text()).toBe(200);
