@@ -108,6 +108,59 @@ function createWorkspaceEngineCapture(
   });
 }
 
+// A restart replaces the transport but keeps the same loopback store.
+function loopbackClient(
+  workspace: string,
+  loopback = new VersionedLoopbackEngine(),
+  beforeRequest?: () => void,
+): EngineDaemonClient & EngineTransport {
+  return {
+    close: () => undefined,
+    onEvent: () => () => undefined,
+    async sendRequest(request: Request): Promise<Response> {
+      beforeRequest?.();
+      if (request.method === "workspace.open") {
+        return { id: request.id, result: { workspace } };
+      }
+      if (request.method === "workspace.close") {
+        return { id: request.id, result: { closed: true } };
+      }
+      const lifecycle = daemonCaptureLifecycleAnswer(request);
+      if (lifecycle) return lifecycle;
+      return await loopback.sendRequest(request);
+    },
+  };
+}
+
+function plaintextProvider(path: string, doc: Y.Doc) {
+  return {
+    doc,
+    initialUpdate: Y.encodeStateAsUpdate(doc),
+    contentKind: "plaintext",
+    path,
+    head: "present",
+    lineage: "existing",
+    unsettled: false,
+    evict: async () => undefined,
+    close: async () => undefined,
+  } as const;
+}
+
+function settledResult(path: string, content: string, momentId: string) {
+  return {
+    momentId,
+    path,
+    content,
+    sha256: createHash("sha256").update(content).digest("hex"),
+    materialized: true,
+    projection: {
+      contentKind: "plaintext" as const,
+      sourceStateVectorSha256: "a".repeat(64),
+      destructive: false,
+    },
+  };
+}
+
 function daemonRefusal(
   message: string,
   code: "INVALID_PARAMS" | "INTERNAL" | "OVERLOADED" = "INVALID_PARAMS",
@@ -212,14 +265,7 @@ async function reconnectFailureCapture(prefix: string) {
     const openedGeneration = ++state.generation;
     const doc = new Y.Doc();
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present" as const,
-      lineage: "existing" as const,
-      unsettled: false,
-      evict: async () => undefined,
+      ...plaintextProvider(options.path, doc),
       async applyLocalUpdate() {
         throw Object.assign(new Error("control frame encoding failed"), {
           code: "transport-error",
@@ -227,18 +273,7 @@ async function reconnectFailureCapture(prefix: string) {
       },
       async settleNow() {
         const markdown = doc.getText("plainText").toString();
-        return {
-          momentId: `moment-${openedGeneration}`,
-          path: options.path,
-          content: markdown,
-          sha256: createHash("sha256").update(markdown).digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext",
-            sourceStateVectorSha256: "a".repeat(64),
-            destructive: false,
-          },
-        };
+        return settledResult(options.path, markdown, `moment-${openedGeneration}`);
       },
       async close(closeOptions) {
         if (state.adoptOnClose) state.refusePreflight = true;
@@ -428,27 +463,9 @@ it("rebinds a live Y.Doc and replays renderer state after the daemon restarts", 
   const rootPath = await createTestScratch("dohc-ydoc-restart-");
   const loopback = new VersionedLoopbackEngine();
 
-  const client = (generation: number): EngineDaemonClient & EngineTransport => ({
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return {
-          id: request.id,
-          result: { workspace: "ydoc-restart" },
-        };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  });
-  const firstClient = client(1);
-  const secondClient = client(2);
-  const thirdClient = client(3);
+  const firstClient = loopbackClient("ydoc-restart", loopback);
+  const secondClient = loopbackClient("ydoc-restart", loopback);
+  const thirdClient = loopbackClient("ydoc-restart", loopback);
   let currentClient = firstClient;
   let secondGenerationApplyCount = 0;
   const sessions = new EngineWorkspaceSessions(
@@ -471,14 +488,7 @@ it("rebinds a live Y.Doc and replays renderer state after the daemon restarts", 
     const generation =
       options.transport === firstClient ? 1 : options.transport === secondClient ? 2 : 3;
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present" as const,
-      lineage: "existing" as const,
-      unsettled: false,
-      evict: async () => undefined,
+      ...plaintextProvider(options.path, doc),
       async applyLocalUpdate(update) {
         Y.applyUpdate(doc, update);
         Y.applyUpdate(durableDoc, update);
@@ -499,23 +509,9 @@ it("rebinds a live Y.Doc and replays renderer state after the daemon restarts", 
       },
       async settleNow() {
         const markdown = doc.getText("plainText").toString();
-        const result = {
-          momentId: `moment-${generation}`,
-          path: options.path,
-          content: markdown,
-          sha256: createHash("sha256").update(markdown).digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext" as const,
-            sourceStateVectorSha256: "a".repeat(64),
-            destructive: false,
-          },
-        };
+        const result = settledResult(options.path, markdown, `moment-${generation}`);
         await options.onSettled?.(result, 1);
         return result;
-      },
-      async close() {
-        return;
       },
     };
   };
@@ -565,23 +561,8 @@ it("rebinds a live Y.Doc and replays renderer state after the daemon restarts", 
 it("replaces rather than merges an independently rooted lineage after restart", async () => {
   const rootPath = await createTestScratch("dohc-ydoc-lineage-restart-");
   const loopback = new VersionedLoopbackEngine();
-  const client = (): EngineDaemonClient & EngineTransport => ({
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: "lineage-restart" } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  });
-  const losingClient = client();
-  const winningClient = client();
+  const losingClient = loopbackClient("lineage-restart", loopback);
+  const winningClient = loopbackClient("lineage-restart", loopback);
   let currentClient = losingClient;
   const sessions = new EngineWorkspaceSessions(
     { currentClient: () => currentClient },
@@ -594,15 +575,8 @@ it("replaces rather than merges an independently rooted lineage after restart", 
     const doc = new Y.Doc();
     doc.getText("plainText").insert(0, losing ? "losing root" : "winning root");
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
+      ...plaintextProvider(options.path, doc),
       lineageClaimId: losing ? null : "winning-claim",
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present",
-      lineage: "existing",
-      unsettled: false,
-      evict: async () => undefined,
       async applyLocalUpdate() {
         return;
       },
@@ -613,21 +587,7 @@ it("replaces rather than merges an independently rooted lineage after restart", 
             code: "transport-error",
           });
         }
-        return {
-          momentId: "winner-moment",
-          path: options.path,
-          content: "winning root",
-          sha256: createHash("sha256").update("winning root").digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext",
-            sourceStateVectorSha256: "a".repeat(64),
-            destructive: false,
-          },
-        };
-      },
-      async close() {
-        return;
+        return settledResult(options.path, "winning root", "winner-moment");
       },
     };
   };
@@ -675,23 +635,8 @@ async function typeIntoLostGeneration(input: {
 }) {
   const rootPath = await createTestScratch("dohc-ydoc-lineage-claim-typing-");
   const loopback = new VersionedLoopbackEngine();
-  const client = (): EngineDaemonClient & EngineTransport => ({
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: "claim-typing" } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  });
-  const unclaimedClient = client();
-  const claimedClient = client();
+  const unclaimedClient = loopbackClient("claim-typing", loopback);
+  const claimedClient = loopbackClient("claim-typing", loopback);
   let currentClient = unclaimedClient;
   const sessions = new EngineWorkspaceSessions(
     { currentClient: () => currentClient },
@@ -720,17 +665,10 @@ async function typeIntoLostGeneration(input: {
     Y.applyUpdate(doc, unclaimed ? baseUpdate : claimedUpdate);
     if (!unclaimed) claimedDocs.push(doc);
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
+      ...plaintextProvider(options.path, doc),
       objectId: unclaimed ? "original-object" : claimedObjectId,
       lineageClaimId: unclaimed ? null : claimId,
       lineageOriginatedHere: !unclaimed && input.originatedHere,
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present",
-      lineage: "existing",
-      unsettled: false,
-      evict: async () => undefined,
       async applyLocalUpdate(update) {
         if (unclaimed) {
           currentClient = claimedClient;
@@ -743,21 +681,7 @@ async function typeIntoLostGeneration(input: {
       },
       async settleNow() {
         const markdown = doc.getText("plainText").toString();
-        return {
-          momentId: "claimed-moment",
-          path: options.path,
-          content: markdown,
-          sha256: createHash("sha256").update(markdown).digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext",
-            sourceStateVectorSha256: "a".repeat(64),
-            destructive: false,
-          },
-        };
-      },
-      async close() {
-        return;
+        return settledResult(options.path, markdown, "claimed-moment");
       },
     };
   };
@@ -889,23 +813,8 @@ for (const order of ["settle failure first", "drop first"] as const) {
   it(`settles a recorded word whose settle was lost with its generation (${order})`, async () => {
     const rootPath = await createTestScratch("dohc-ydoc-lineage-owed-settle-");
     const loopback = new VersionedLoopbackEngine();
-    const client = (): EngineDaemonClient & EngineTransport => ({
-      close: () => undefined,
-      onEvent: () => () => undefined,
-      async sendRequest(request: Request): Promise<Response> {
-        if (request.method === "workspace.open") {
-          return { id: request.id, result: { workspace: "owed-settle" } };
-        }
-        if (request.method === "workspace.close") {
-          return { id: request.id, result: { closed: true } };
-        }
-        const lifecycle = daemonCaptureLifecycleAnswer(request);
-        if (lifecycle) return lifecycle;
-        return await loopback.sendRequest(request);
-      },
-    });
-    const unclaimedClient = client();
-    const claimedClient = client();
+    const unclaimedClient = loopbackClient("owed-settle", loopback);
+    const claimedClient = loopbackClient("owed-settle", loopback);
     let currentClient = unclaimedClient;
     const sessions = new EngineWorkspaceSessions(
       { currentClient: () => currentClient },
@@ -933,17 +842,10 @@ for (const order of ["settle failure first", "drop first"] as const) {
       if (unclaimed) lostOptions = options;
       else claimedOpens += 1;
       return {
-        doc,
-        initialUpdate: Y.encodeStateAsUpdate(doc),
+        ...plaintextProvider(options.path, doc),
         objectId: "original-object",
         lineageClaimId: unclaimed ? null : claimId,
         lineageOriginatedHere: !unclaimed,
-        contentKind: "plaintext",
-        path: options.path,
-        head: "present",
-        lineage: "existing",
-        unsettled: false,
-        evict: async () => undefined,
         async applyLocalUpdate(update) {
           Y.applyUpdate(doc, update);
           Y.applyUpdate(engineDoc, update);
@@ -952,21 +854,7 @@ for (const order of ["settle failure first", "drop first"] as const) {
         async settleNow() {
           const markdown = doc.getText("plainText").toString();
           if (!unclaimed) settledOnClaim(markdown);
-          return {
-            momentId: "owed-moment",
-            path: options.path,
-            content: markdown,
-            sha256: createHash("sha256").update(markdown).digest("hex"),
-            materialized: true,
-            projection: {
-              contentKind: "plaintext",
-              sourceStateVectorSha256: "a".repeat(64),
-              destructive: false,
-            },
-          };
-        },
-        async close() {
-          return;
+          return settledResult(options.path, markdown, "owed-moment");
         },
       };
     };
@@ -1017,22 +905,7 @@ for (const order of ["settle failure first", "drop first"] as const) {
 
 it("evicts a failed generation before accepting the next edit", async () => {
   const rootPath = await createTestScratch("dohc-ydoc-close-retry-");
-  const loopback = new VersionedLoopbackEngine();
-  const daemonClient: EngineDaemonClient & EngineTransport = {
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: "ydoc-close-retry" } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  };
+  const daemonClient = loopbackClient("ydoc-close-retry");
   const sessions = new EngineWorkspaceSessions({
     currentClient: () => daemonClient,
   });
@@ -1056,13 +929,7 @@ it("evicts a failed generation before accepting the next edit", async () => {
     const doc = new Y.Doc();
     Y.applyUpdate(doc, seedUpdate);
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present" as const,
-      lineage: "existing" as const,
-      unsettled: false,
+      ...plaintextProvider(options.path, doc),
       evict: async () => {
         providerClosed = true;
         closeAttempts.push({ generation: openedGeneration, settle: false });
@@ -1079,18 +946,7 @@ it("evicts a failed generation before accepting the next edit", async () => {
       },
       async settleNow() {
         const markdown = doc.getText("plainText").toString();
-        return {
-          momentId: `moment-${openedGeneration}`,
-          path: options.path,
-          content: markdown,
-          sha256: createHash("sha256").update(markdown).digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext",
-            sourceStateVectorSha256: "a".repeat(64),
-            destructive: false,
-          },
-        };
+        return settledResult(options.path, markdown, `moment-${openedGeneration}`);
       },
       async close(closeOptions) {
         providerClosed = true;
@@ -1144,36 +1000,16 @@ it("evicts a failed generation before accepting the next edit", async () => {
   await capture.stop();
 });
 
-it("an over-cap settle (content omitted from the response) leaves the engine's file on disk intact", async () => {
-  // AUDIT-SILENTSAVE, fix 2. Past the engine's in-band response cap the settle
-  // still commits and the DAEMON materializes the .md — the response just
-  // cannot carry the body as one wire string, so it answers content: null.
-  // The capture must recognize that and stand down. Mirroring null onto disk
-  // would truncate the user's file to zero bytes, which is the very loss this
-  // whole change exists to stop.
-  const rootPath = await createTestScratch("dohc-ydoc-overcap-");
-  const loopback = new VersionedLoopbackEngine();
-  const daemonClient: EngineDaemonClient & EngineTransport = {
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: "ydoc-overcap" } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  };
-  const sessions = new EngineWorkspaceSessions({
-    currentClient: () => daemonClient,
-  });
-
-  const onDiskBody = "pasted load-test paragraph.\n".repeat(4_000);
-  await writeFile(join(rootPath, "load.md"), onDiskBody);
+async function settleWithoutContent(
+  scenario: "overcap" | "blocked",
+  path: string,
+  onDiskBody: string,
+) {
+  const workspaceId = `ydoc-${scenario}`;
+  const rootPath = await createTestScratch(`dohc-${workspaceId}-`);
+  const client = loopbackClient(workspaceId);
+  const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
+  await writeFile(join(rootPath, path), onDiskBody);
 
   const seed = new Y.Doc();
   seed.getText("plainText").insert(0, "seed");
@@ -1184,54 +1020,50 @@ it("an over-cap settle (content omitted from the response) leaves the engine's f
     const doc = new Y.Doc();
     Y.applyUpdate(doc, seedUpdate);
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present",
-      lineage: "existing" as const,
-      unsettled: false,
-      evict: async () => undefined,
+      ...plaintextProvider(options.path, doc),
       async applyLocalUpdate(update) {
         Y.applyUpdate(doc, update);
       },
       async settleNow() {
+        const materialized = scenario === "overcap";
+        const content = materialized ? onDiskBody : "never landed";
         const result = {
-          momentId: "moment-overcap",
-          path: options.path,
+          ...settledResult(options.path, content, `moment-${scenario}`),
           content: null,
-          sha256: createHash("sha256").update(onDiskBody).digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext" as const,
-            sourceStateVectorSha256: "b".repeat(64),
-            destructive: false,
-          },
+          materialized,
         };
         await options.onSettled?.(result, 1);
         return result;
-      },
-      async close() {
-        return;
       },
     };
   };
   const onError = vi.fn();
   const states: string[] = [];
   const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-overcap",
+    workspaceId,
     rootPath,
     rustEngineSessions: sessions,
     openRustYDocProviderSession: openProvider,
     onError,
   });
   const session = await capture.openYDocSession({
-    path: "load.md",
+    path,
     onRemoteUpdate: () => undefined,
     onSaveState: (state) => states.push(state),
   });
   await session.settleNow();
+  return { rootPath, session, capture, states, onError };
+}
 
+it("an over-cap settle (content omitted from the response) leaves the engine's file on disk intact", async () => {
+  // Past the response cap the daemon writes the full file and returns null
+  // for the body. The file must stay intact.
+  const onDiskBody = "pasted load-test paragraph.\n".repeat(4_000);
+  const { rootPath, session, capture, states, onError } = await settleWithoutContent(
+    "overcap",
+    "load.md",
+    onDiskBody,
+  );
   const onDisk = await readFile(join(rootPath, "load.md"), "utf8");
   expect(onDisk).toBe(onDiskBody);
   expect(onDisk.length).toBeGreaterThan(48 * 1024);
@@ -1244,86 +1076,12 @@ it("an over-cap settle (content omitted from the response) leaves the engine's f
 });
 
 it("a settle whose materialization was blocked reports an error, never Saved", async () => {
-  const rootPath = await createTestScratch("dohc-ydoc-blocked-");
-  const loopback = new VersionedLoopbackEngine();
-  const daemonClient: EngineDaemonClient & EngineTransport = {
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: "ydoc-blocked" } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  };
-  const sessions = new EngineWorkspaceSessions({
-    currentClient: () => daemonClient,
-  });
-
   const stale = "the artifact that is still on disk\n";
-  await writeFile(join(rootPath, "note.md"), stale);
-
-  const seed = new Y.Doc();
-  seed.getText("plainText").insert(0, "seed");
-  const seedUpdate = Y.encodeStateAsUpdate(seed);
-  const openProvider = async (
-    options: EngineYdocProviderSessionOptions,
-  ): Promise<EngineYdocProviderSession> => {
-    const doc = new Y.Doc();
-    Y.applyUpdate(doc, seedUpdate);
-    return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present",
-      lineage: "existing" as const,
-      unsettled: false,
-      evict: async () => undefined,
-      async applyLocalUpdate(update) {
-        Y.applyUpdate(doc, update);
-      },
-      async settleNow() {
-        const result = {
-          momentId: "moment-blocked",
-          path: options.path,
-          content: null,
-          sha256: createHash("sha256").update("never landed").digest("hex"),
-          materialized: false,
-          projection: {
-            contentKind: "plaintext" as const,
-            sourceStateVectorSha256: "c".repeat(64),
-            destructive: false,
-          },
-        };
-        await options.onSettled?.(result, 1);
-        return result;
-      },
-      async close() {
-        return;
-      },
-    };
-  };
-  const onError = vi.fn();
-  const states: string[] = [];
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-blocked",
-    rootPath,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: openProvider,
-    onError,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-    onSaveState: (state) => states.push(state),
-  });
-  await session.settleNow();
+  const { rootPath, session, capture, states, onError } = await settleWithoutContent(
+    "blocked",
+    "note.md",
+    stale,
+  );
 
   expect(states).not.toContain("saved");
   expect(states).toContain("error");
@@ -1335,7 +1093,7 @@ it("a settle whose materialization was blocked reports an error, never Saved", a
   await capture.stop();
 });
 
-// AUDIT-KILLREC. A hard `taskkill /F` on the daemon takes the whole transport
+// A hard `taskkill /F` on the daemon takes the whole transport
 // with it: the generation's applyLocalUpdate fails and the replacement open
 // fails, until the supervisor relaunches. This harness reproduces that window,
 // which is where the dogfood journey lost the text typed before the kill.
@@ -1377,22 +1135,9 @@ async function daemonDeathCapture(prefix: string, workspaceId: string) {
     Object.assign(new Error("The engine client is closed: transport closed."), {
       code: "transport-error",
     });
-  const daemonClient: EngineDaemonClient & EngineTransport = {
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (!state.daemonAlive) throw transportDeath();
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: workspaceId } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  };
+  const daemonClient = loopbackClient(workspaceId, loopback, () => {
+    if (!state.daemonAlive) throw transportDeath();
+  });
   // Backoff never sleeps, so no test pays wall time for it; the requested
   // delays are the record a test asserts against.
   const backoff = { delays: [] as number[] };
@@ -1451,18 +1196,11 @@ async function daemonDeathCapture(prefix: string, workspaceId: string) {
       return markdown;
     };
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      // The .md exists on disk throughout this fake, so the VERSION SNAPSHOT
-      // never goes away: `head` is about that, and stays present.
-      head: "present" as const,
+      ...plaintextProvider(options.path, doc),
       // Adoption checks for durable updates even when the file still exists
       // after loseDurableLineage().
       lineage:
         state.lineage === "present" && state.durableUpdates.length > 0 ? "existing" : "absent",
-      unsettled: false,
       evict: async () => {
         if (!state.daemonAlive) throw transportDeath();
       },
@@ -1517,18 +1255,7 @@ async function daemonDeathCapture(prefix: string, workspaceId: string) {
       async settleNow() {
         if (!state.daemonAlive) throw transportDeath();
         const markdown = settle();
-        return {
-          momentId: `moment-${openedGeneration}`,
-          path: options.path,
-          content: markdown,
-          sha256: createHash("sha256").update(markdown).digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext",
-            sourceStateVectorSha256: "b".repeat(64),
-            destructive: false,
-          },
-        };
+        return settledResult(options.path, markdown, `moment-${openedGeneration}`);
       },
       async close(closeOptions) {
         if (!state.daemonAlive) throw transportDeath();
@@ -2231,7 +1958,7 @@ it("does not adopt an absent lineage as the winner of an acknowledged claim", as
   await session.close({ settle: false });
 });
 
-// AUDIT-KILLREC N1. `will-quit` races the whole shutdown chain against one 3s
+// `will-quit` races the whole shutdown chain against one 3s
 // timer and then calls app.exit(0); the Y.Doc session closes are its first
 // link, with the SQLite/WAL closes and the daemon stop chained behind them. A
 // recovery attempt on the close/settle path must therefore be BOUNDED: against
@@ -2495,21 +2222,7 @@ async function lockedRebindCapture(
   const rootPath = await createTestScratch(prefix);
   const workspaceId = prefix.replace(/-+$/, "");
   const loopback = new VersionedLoopbackEngine();
-  const client: EngineDaemonClient & EngineTransport = {
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: workspaceId } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  };
+  const client = loopbackClient(workspaceId, loopback);
   const sessions = options?.daemonDisk
     ? mockDaemonSessions({ rootPath, workspaceId, loopback })
     : new EngineWorkspaceSessions(
@@ -2586,14 +2299,9 @@ async function lockedRebindCapture(
       if (listening) options.onRemoteUpdate(update);
     };
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present" as const,
+      ...plaintextProvider(options.path, doc),
       // The daemon reports a lineage only once it holds durable state.
       lineage: state.journal.length > 0 ? "existing" : "absent",
-      unsettled: false,
       evict: async () => {
         state.evicts += 1;
       },
@@ -2625,16 +2333,8 @@ async function lockedRebindCapture(
         }
         const markdown = doc.getText("plainText").toString();
         const result = {
-          momentId: `moment-${gen}-${token}`,
-          path: options.path,
-          content: markdown,
-          sha256: createHash("sha256").update(markdown).digest("hex"),
+          ...settledResult(options.path, markdown, `moment-${gen}-${token}`),
           materialized: !state.unmaterialized,
-          projection: {
-            contentKind: "plaintext" as const,
-            sourceStateVectorSha256: "a".repeat(64),
-            destructive: false,
-          },
         };
         await options.onSettled?.(result, token);
         // The array is what landed on disk. An unmaterialized settle
