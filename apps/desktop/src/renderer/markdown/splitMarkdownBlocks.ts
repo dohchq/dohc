@@ -18,15 +18,18 @@ const FOOTNOTE_RE = /^ {0,3}\[\^[^\]]+\]:/;
 // items share numbering and list-wide paragraph spacing across blank lines.
 const CONTINUATION = /^(?:[ \t]|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$))/;
 
-export function splitMarkdownBlocks(source: string): string[] {
-  const chunks: string[] = [];
+type MarkdownBlock = { source: string; lineOffset: number };
+
+export function splitMarkdownBlocks(source: string): MarkdownBlock[] {
+  const chunks: MarkdownBlock[] = [];
+  let lineOffset = 0;
   const definitions: string[] = [];
   let fence: ReturnType<typeof fenceOpener> = null;
   let afterRowHeights = false;
   let blank = false;
   let start = 0;
   let offset = 0;
-  for (const raw of source.split("\n")) {
+  for (const [index, raw] of source.split("\n").entries()) {
     const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
     const pos = offset;
     offset += raw.length + 1;
@@ -40,14 +43,15 @@ export function splitMarkdownBlocks(source: string): string[] {
     }
     // Footnotes have a single numbered section and backreferences for the
     // whole document. Rendering definitions in each chunk duplicates them.
-    if (FOOTNOTE_RE.test(line)) return [source];
+    if (FOOTNOTE_RE.test(line)) return [{ source, lineOffset: 0 }];
     if (
       blank &&
       !afterRowHeights &&
       pos - start >= CHUNK_TARGET_BYTES &&
       !CONTINUATION.test(line)
     ) {
-      chunks.push(source.slice(start, pos));
+      chunks.push({ source: source.slice(start, pos), lineOffset });
+      lineOffset = index;
       start = pos;
     }
     blank = false;
@@ -55,17 +59,18 @@ export function splitMarkdownBlocks(source: string): string[] {
     fence = fenceOpener(line);
     if (LINK_DEF_RE.test(line)) definitions.push(line);
   }
-  if (start === 0) return [source];
-  chunks.push(source.slice(start));
+  if (start === 0) return [{ source, lineOffset: 0 }];
+  chunks.push({ source: source.slice(start), lineOffset });
   if (!definitions.length) return chunks;
   const suffix = "\n\n" + definitions.join("\n");
-  return chunks.map((chunk) => chunk + suffix);
+  for (const chunk of chunks) chunk.source += suffix;
+  return chunks;
 }
 
-export function initialChunkCount(chunks: string[], windowBytes: number): number {
+export function initialChunkCount(chunks: MarkdownBlock[], windowBytes: number): number {
   let bytes = 0;
   for (let i = 0; i < chunks.length; i++) {
-    bytes += chunks[i].length;
+    bytes += chunks[i].source.length;
     if (bytes >= windowBytes) return i + 1;
   }
   return chunks.length;

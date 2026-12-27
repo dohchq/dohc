@@ -13,6 +13,26 @@ describe("PropertiesPanel", () => {
     cleanup();
   });
 
+  it("commits a deferred property name just once when Enter moves to its value", async () => {
+    const doc = markdownToYDoc("---\ndue date: Friday\n---\n\nBody\n");
+    try {
+      const user = userEvent.setup();
+      render(<PropertiesPanel ydoc={doc} />);
+      await user.click(screen.getByRole("button", { name: "Add property" }));
+      await user.keyboard("due{Enter}");
+      expect(screen.queryAllByText("Duplicate name")).toHaveLength(0);
+      expect(screen.getAllByTestId("property-row")).toHaveLength(2);
+      expect(document.activeElement).toBe(screen.getByLabelText("Property due value"));
+      await user.keyboard("today");
+      expect(frontmatterMapValues(doc.getMap("frontmatter"))).toEqual({
+        "due date": "Friday",
+        due: "today",
+      });
+    } finally {
+      doc.destroy();
+    }
+  });
+
   it("keeps another device's new value when a rename lands before the rows refresh", () => {
     const doc = markdownToYDoc("---\nstatus: draft\n---\n\nBody\n");
     // Rename after the panel reads the new value, before its effect refreshes

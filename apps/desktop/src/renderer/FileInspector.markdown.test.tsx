@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { UseEngineDoc } from "./collab/useEngineDoc";
+import { idleEngineDoc } from "./FileInspector.engine-fixture";
+import { scrollToPlace } from "./editor/scrollToPlace";
+import { stubEditorGlobals } from "./FileInspector.editor-fixture";
 import { FileInspector } from "./FileInspector";
 import { pathAllows } from "./shell/pathAllows";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
@@ -13,48 +15,9 @@ import "./markdown/IncrementalMarkdownDocument";
 import "./editor/MarkdownEditor";
 import "./SourceCodeEditor";
 
-// Mocks the full UseEngineDoc contract, not just the fields this file reads —
-// a partial mock hands undefined to a `!== null` check elsewhere in
-// FileInspector.tsx (removalInProgress), which is not the same as null.
-const engineDocState: UseEngineDoc = {
-  available: false,
-  lastSave: null,
-  pairedInstalls: 0,
-  opening: false,
-  engineMayEdit: true,
-  readOnlyReason: null,
-  doc: null,
-  objectId: null,
-  versionId: null,
-  saveState: { kind: "saved-here" },
-  saveError: null,
-  authorCapacity: false,
-  documentUnavailable: false,
-  liveHostUnavailable: false,
-  engineMayHoldDocument: false,
-  keptEditsPath: null,
-  deletedWhileEditing: false,
-  goneCause: null,
-  deletedDraftId: null,
-  recoveryAssets: null,
-  permanentFailureWhileEditing: false,
-  saveUnanswered: false,
-  permanentFailureDraftId: null,
-  changedOutside: null,
-  unsavedEditsPending: () => false,
-  readOnlyWhileEditing: false,
-  readOnlyDraftId: null,
-  readOnlyCause: null,
-  retryReplacement: null,
-  replacedDraftIds: [],
-  removalInProgress: null,
-  artifactAssets: [],
-  addImage: async () => ({ status: "unavailable" }),
-  readArtifactAsset: async () => {
-    throw new Error("no artifact asset");
-  },
-  flushPendingLocalUpdates: async () => undefined,
-};
+const engineDocState = idleEngineDoc();
+
+vi.mock("./editor/scrollToPlace", () => ({ scrollToPlace: vi.fn() }));
 
 vi.mock("./collab/useEngineDoc", () => ({
   useEngineDoc: () => engineDocState,
@@ -86,14 +49,7 @@ describe("links in a note shown in read mode", () => {
   };
 
   beforeEach(() => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
+    stubEditorGlobals();
     vi.stubGlobal("dohcDesktop", bridgeMock);
   });
 
@@ -104,6 +60,36 @@ describe("links in a note shown in read mode", () => {
     vi.clearAllMocks();
     resetOrphanedDrafts();
   });
+
+  it.each([
+    ["> # Note", 0],
+    ["# `<div>`", 0],
+    [
+      "# Plan\n\n[ref]: https://example.com\n\n" +
+        ("x".repeat(4300) + "\n\n").repeat(8) +
+        "> # Note",
+      1,
+    ],
+  ] as const)(
+    "follows a heading after skipped headings, occurrence %#",
+    async (before, occurrence) => {
+      bridgeMock.readWorkspaceText.mockResolvedValueOnce({
+        text: ["---", "title: Example", "---", before, "", "Plan", "===="].join("\n"),
+        truncated: false,
+      });
+      render(
+        <FileInspector
+          workspaceId="ws-1"
+          path="a.md"
+          allows={pathAllows({ shareView: true }, "a.md")}
+          headingTarget={{ anchor: "plan", occurrence, nonce: 1 }}
+        />,
+      );
+      await waitFor(() => expect(scrollToPlace).toHaveBeenCalledOnce());
+      const headings = screen.getAllByRole("heading", { name: "Plan" });
+      expect(scrollToPlace).toHaveBeenCalledWith(headings[occurrence], true);
+    },
+  );
 
   it("shows a record's buttons without a history dialog and hides them in read-only shares", async () => {
     const listRecordButtons = vi.fn(async () => ({

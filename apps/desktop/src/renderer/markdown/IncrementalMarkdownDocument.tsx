@@ -1,5 +1,6 @@
 import {
   createContext,
+  createElement,
   memo,
   useContext,
   useEffect,
@@ -11,7 +12,7 @@ import {
   type RefObject,
 } from "react";
 import type { Nodes, Parents, Root, RootContent } from "mdast";
-import Markdown, { type Components } from "react-markdown";
+import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   TABLE_ROW_HEIGHTS_COMMENT,
@@ -203,6 +204,19 @@ const OpenWorkspaceLink = createContext<
   RefObject<((target: WorkspaceLinkTarget) => void) | undefined>
 >({ current: undefined });
 
+// The same cached chunk can appear on different lines in different notes.
+// Setext headings point at the text immediately above the underline.
+const LineOffset = createContext(0);
+function ReadOnlyHeading({
+  node,
+  ...props
+}: React.HTMLAttributes<HTMLHeadingElement> & ExtraProps) {
+  const offset = useContext(LineOffset);
+  const position = node?.position;
+  const line = position && offset + Math.max(position.start.line, position.end.line - 1);
+  return createElement(node!.tagName, { ...props, "data-heading-line": line });
+}
+
 const ForceExternalLinkConfirm = createContext(false);
 
 const ReadOnlyImageContext = createContext<ImageSrcContext | null>(null);
@@ -276,7 +290,17 @@ function renderChunk(source: string, components: Components): ReactElement {
       ? cached.element
       : Markdown({
           children: source,
-          components: { ...components, a: ReadOnlyLink, img: ReadOnlyImage },
+          components: {
+            h1: ReadOnlyHeading,
+            h2: ReadOnlyHeading,
+            h3: ReadOnlyHeading,
+            h4: ReadOnlyHeading,
+            h5: ReadOnlyHeading,
+            h6: ReadOnlyHeading,
+            ...components,
+            a: ReadOnlyLink,
+            img: ReadOnlyImage,
+          },
           remarkPlugins: REMARK_PLUGINS,
         });
   if (source.length <= CHUNK_CACHE_BYTES) {
@@ -320,7 +344,7 @@ export function IncrementalMarkdownDocument(props: {
   const chunks = useMemo(
     () =>
       props.body.length <= INCREMENTAL_THRESHOLD_BYTES
-        ? [props.body]
+        ? [{ source: props.body, lineOffset: 0 }]
         : splitMarkdownBlocks(props.body),
     [props.body],
   );
@@ -359,7 +383,9 @@ export function IncrementalMarkdownDocument(props: {
             {chunks.slice(0, visibleCount).map((chunk, i) => (
               // Chunks are content-stable for a given body; index keys are correct
               // because a body change rebuilds the whole list.
-              <MarkdownChunk key={i} source={chunk} components={props.components} />
+              <LineOffset.Provider key={i} value={chunk.lineOffset}>
+                <MarkdownChunk source={chunk.source} components={props.components} />
+              </LineOffset.Provider>
             ))}
           </MarkdownVisualContext.Provider>
         </OpenWorkspaceLink.Provider>

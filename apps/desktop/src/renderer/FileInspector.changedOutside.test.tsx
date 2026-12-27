@@ -8,6 +8,7 @@ import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import type { EngineDocInput } from "./collab/engineDocLease";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
+import { idleEngineDoc } from "./FileInspector.engine-fixture";
 import { FileInspector } from "./FileInspector";
 import { CHANGED_OUTSIDE_NOTICE } from "./MarkdownView";
 import { resetSharedLocalDocumentsForTests } from "./sharedLocalDocument";
@@ -17,17 +18,8 @@ const engine = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   retryKeys: [] as number[],
   boundRetryKey: 0,
-  closedWhenDisabled: false,
-  sharedLease: false,
 }));
 const retryKeys = engine.retryKeys;
-// The large lossy note needs a note past the WYSIWYG limit, not the limit
-// itself. A small limit keeps it small, so opening it stays fast on a busy host.
-vi.mock("../workspaces/workspaceTextLimits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../workspaces/workspaceTextLimits")>()),
-  WYSIWYG_MARKDOWN_THRESHOLD_BYTES: 512,
-}));
-
 vi.mock("./collab/useEngineDoc", async () => {
   const { useSyncExternalStore } = await import("react");
   const subscribe = (listener: () => void) => {
@@ -38,10 +30,7 @@ vi.mock("./collab/useEngineDoc", async () => {
     useEngineDoc: (input: EngineDocInput) => {
       if (engine.retryKeys.at(-1) !== input.retryKey) engine.retryKeys.push(input.retryKey ?? 0);
       const state = useSyncExternalStore(subscribe, () => engine.state);
-      if (engine.closedWhenDisabled && input.enabled === false) {
-        return { ...state, available: false, opening: false, doc: null, changedOutside: null };
-      }
-      return engine.sharedLease || (input.retryKey ?? 0) === engine.boundRetryKey
+      return (input.retryKey ?? 0) === engine.boundRetryKey
         ? state
         : {
             ...state,
@@ -62,20 +51,11 @@ function setEngine(state: UseEngineDoc): void {
   });
 }
 
-// `headSha256` is the head of the file the session opened on.
-function engineState(
-  doc: Y.Doc,
-  changedOutside: UseEngineDoc["changedOutside"],
-  headSha256?: string,
-): UseEngineDoc {
+function engineState(doc: Y.Doc, changedOutside: UseEngineDoc["changedOutside"]): UseEngineDoc {
   return {
+    ...idleEngineDoc(),
     available: true,
-    headSha256,
-    lastSave: null,
-    pairedInstalls: 0,
-    opening: false,
-    engineMayEdit: true,
-    readOnlyReason: null,
+    changedOutside,
     doc,
     objectId: "object-1",
     versionId: "version-1",
@@ -83,33 +63,6 @@ function engineState(
       changedOutside === "unsaved"
         ? saveProblem("changed-on-disk", "The file changed on disk.")
         : { kind: "saved-here" },
-    saveError: null,
-    authorCapacity: false,
-    documentUnavailable: false,
-    liveHostUnavailable: false,
-    engineMayHoldDocument: false,
-    keptEditsPath: null,
-    deletedWhileEditing: false,
-    goneCause: null,
-    deletedDraftId: null,
-    recoveryAssets: null,
-    permanentFailureWhileEditing: false,
-    saveUnanswered: false,
-    permanentFailureDraftId: null,
-    changedOutside,
-    unsavedEditsPending: () => false,
-    readOnlyWhileEditing: false,
-    readOnlyDraftId: null,
-    readOnlyCause: null,
-    retryReplacement: null,
-    replacedDraftIds: [],
-    removalInProgress: null,
-    artifactAssets: [],
-    addImage: async () => ({ status: "unavailable" }),
-    readArtifactAsset: async () => {
-      throw new Error("no artifact asset");
-    },
-    flushPendingLocalUpdates: async () => undefined,
   };
 }
 
@@ -151,8 +104,6 @@ describe("FileInspector when an open note changed outside dohc", () => {
   beforeEach(() => {
     retryKeys.length = 0;
     engine.boundRetryKey = 0;
-    engine.closedWhenDisabled = false;
-    engine.sharedLease = false;
     vi.stubGlobal(
       "ResizeObserver",
       class {

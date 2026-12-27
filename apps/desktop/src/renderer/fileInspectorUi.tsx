@@ -364,18 +364,6 @@ export type OpenExternallyTarget = {
 // Opens a read-only note in the system's app for the file. A surface that can
 // show beside a lossy note's notice gives the link its own test ID.
 export function OpenExternallyLink(props: OpenExternallyTarget & { testId?: string }) {
-  const openExternally = () => {
-    void bridge()
-      .openFileExternally({ workspaceId: props.workspaceId, relativePath: props.path })
-      .catch((error: unknown) =>
-        props.onError?.(
-          "dohc could not open this note externally.",
-          error,
-          openExternally,
-          `lossy-note-open:${props.path}`,
-        ),
-      );
-  };
   return (
     <OpenExternallyControl workspaceId={props.workspaceId} path={props.path}>
       {(describedBy) => (
@@ -383,7 +371,7 @@ export function OpenExternallyLink(props: OpenExternallyTarget & { testId?: stri
           type="button"
           data-testid={props.testId ?? "lossy-note-open-externally"}
           aria-describedby={describedBy}
-          onClick={openExternally}
+          onClick={() => openExternally(props, "note")}
           className="whitespace-nowrap text-muted hover:text-ink"
         >
           Open externally
@@ -617,19 +605,15 @@ async function historyKeeps(
 
 // Opens a file in the system's app for it. A failure goes to the shell's
 // toasts and Notices, with Try again.
-export function openExternally(props: {
-  workspaceId: string;
-  path: string;
-  onError?: ReportButtonError;
-}): void {
+export function openExternally(props: OpenExternallyTarget, kind: "file" | "note" = "file"): void {
   void bridge()
     .openFileExternally({ workspaceId: props.workspaceId, relativePath: props.path })
     .catch((error: unknown) =>
       props.onError?.(
-        "dohc could not open this file externally.",
+        `dohc could not open this ${kind} externally.`,
         error,
-        () => openExternally(props),
-        `open-externally:${props.path}`,
+        () => openExternally(props, kind),
+        kind === "note" ? `lossy-note-open:${props.path}` : `open-externally:${props.path}`,
       ),
     );
 }
