@@ -497,8 +497,27 @@ impl LiveApplicationIngress {
 
     pub fn begin(
         &mut self,
+        request: Request,
+        connection: &ConnectionHandle,
+    ) -> Result<(), WireError> {
+        self.begin_upload(request, connection, false)
+    }
+
+    /// The client pipelines the body behind the header. For a valid stream
+    /// declaration, drain it before reporting a lost workspace or registration.
+    pub fn begin_framed(
+        &mut self,
+        request: Request,
+        connection: &ConnectionHandle,
+    ) -> Result<(), WireError> {
+        self.begin_upload(request, connection, true)
+    }
+
+    fn begin_upload(
+        &mut self,
         mut request: Request,
         connection: &ConnectionHandle,
+        framed: bool,
     ) -> Result<(), WireError> {
         self.service.guard_replica_request(&mut request)?;
         if !matches!(
@@ -524,12 +543,17 @@ impl LiveApplicationIngress {
         if self.uploads.len() >= self.config.max_uploads {
             return Err(overloaded());
         }
+        let mut owner_access = Ok(());
         let (metadata, registration_id, update, ranges, range_count) = if request
             .method
             .starts_with("ydoc.ownerDelivery.")
         {
-            self.service
-                .owner_delivery_connection(connection, request.workspace.as_ref())?;
+            owner_access = self
+                .service
+                .owner_delivery_connection(connection, request.workspace.as_ref());
+            if !framed && let Err(error) = owner_access {
+                return Err(error);
+            }
             let params = crate::rpc::owner_delivery::OwnerUpload::parse(
                 &request.method,
                 std::mem::take(&mut request.params),
@@ -664,15 +688,21 @@ impl LiveApplicationIngress {
         }) {
             return Err(invalid("invalid-live-application-bounds"));
         }
-        let registration = if matches!(&metadata, Metadata::Owner(_) | Metadata::Replica { .. }) {
-            None
-        } else {
-            Some(self.service.live_application_registration(
-                connection,
-                request.workspace.as_ref(),
-                registration_id,
-            )?)
+        let registration = match &metadata {
+            Metadata::Owner(_) => owner_access.map(|()| None),
+            Metadata::Replica { .. } => Ok(None),
+            _ => self
+                .service
+                .live_application_registration(
+                    connection,
+                    request.workspace.as_ref(),
+                    registration_id,
+                )
+                .map(Some),
         };
+        if !framed && let Err(error) = registration {
+            return Err(error);
+        }
         let reserved = if matches!(&metadata, Metadata::Replica { .. }) {
             update
                 .expected
@@ -702,6 +732,7 @@ impl LiveApplicationIngress {
         let mut bytes = Vec::new();
         let mut first_seen = Vec::new();
         let admission = (|| {
+            let registration = registration?;
             let permit = Arc::new(Reservation {
                 slot: Some(
                     self.upload_slots
@@ -1147,6 +1178,48 @@ pub(crate) mod tests {
                 "registrationId": registration, "rangeCount": ranges.len()/16, "rangeStreamId": 2, "rangeDigest": hex_sha256(ranges), "updateStreamId": 1, "updateByteLength": bytes.len(),
             }),
         }
+    }
+
+    #[tokio::test]
+    async fn unavailable_owner_drains_framed_input_without_reserving_the_body() {
+        let (_scratch, service, owner, workspace, registration, binding) = fixture().await;
+        let bytes = Ydoc::wire().plaintext_insert(0, "queued owner row");
+        let mut row = request(&workspace, registration, &binding, &bytes, &[]);
+        row.method = "ydoc.ownerDelivery.putCommittedRow".into();
+        row.params = json!({
+            "binding": binding, "cursor": 1, "streamId": 1,
+            "byteLength": bytes.len(), "digest": hex_sha256(&bytes),
+        });
+        // This host has a live registration but no ordinary owner connection.
+        let mut ingress = LiveApplicationIngress::new(service, config()).unwrap();
+        let error = ingress.begin(row.clone(), &owner.handle()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::WorkspaceUnavailable);
+        ingress.begin_framed(row, &owner.handle()).unwrap();
+        assert_eq!(
+            ingress.budget.available_permits(),
+            ingress.config.aggregate_bytes
+        );
+        assert_eq!(
+            ingress.upload_slots.available_permits(),
+            ingress.config.max_uploads
+        );
+        ingress
+            .start(BlobStart {
+                request_id: 3,
+                stream_id: 1,
+                total_bytes: Some(bytes.len() as u64),
+                sha256: Some(hex_sha256(&bytes)),
+            })
+            .unwrap();
+        assert!(ingress.chunk(1, false, &bytes[..1]).unwrap().is_none());
+        assert_eq!(ingress.uploads[&3].bytes.capacity(), 0);
+        let Some(UploadCompletion::Refused(3, refusal)) =
+            ingress.chunk(1, true, &bytes[1..]).unwrap()
+        else {
+            panic!("expected the original owner refusal");
+        };
+        assert_eq!(refusal, error);
+        assert!(ingress.uploads.is_empty());
     }
 
     #[tokio::test]

@@ -621,7 +621,7 @@ where
                                     "invalid-live-upload-request",
                                 ))
                             } else {
-                                ingress.begin(request.clone(), &connection.handle())
+                                ingress.begin_framed(request.clone(), &connection.handle())
                             };
                             match result {
                                 Ok(()) => {
@@ -1511,58 +1511,68 @@ mod tests {
         let (scratch, service, owner, workspace, registration, binding) =
             live_test_support::fixture().await;
         let fixture = std::env::var_os("DOHC_LIVE_APPLICATION_CLIENT_FIXTURE");
-        let (frames, expected_digest, source_update, expected_ranges, auth) =
-            if let Some(path) = fixture {
-                let frames = std::fs::read(path).unwrap();
-                let mut decoder = FrameDecoder::new(WireLimits::default());
-                decoder.push(&frames);
-                let mut expected = None;
-                let mut update = Vec::new();
-                while let Some(frame) = decoder.next_frame().unwrap() {
-                    if let Frame::BlobChunk {
-                        stream_id: 1,
-                        bytes,
-                        ..
-                    } = frame
-                    {
-                        update.extend(bytes);
-                    } else if let Frame::Control(payload) = frame
-                        && let Envelope::Request(request) =
-                            decode_control(&payload, &WireLimits::default()).unwrap()
-                    {
-                        assert_eq!(request.workspace.as_ref().unwrap().0, workspace);
-                        assert_eq!(request.params["registrationId"], registration);
-                        assert_eq!(
-                            request.params["accepted"]["binding"],
-                            serde_json::to_value(&binding).unwrap()
-                        );
-                        assert_eq!(request.params["updateByteLength"], 20 * 1024 * 1024);
-                        assert_eq!(request.params["rangeCount"], 16_385);
-                        expected = Some(
-                            request.params["accepted"]["receipt"]["updateDigest"]
-                                .as_str()
-                                .unwrap()
-                                .to_owned(),
-                        );
-                    }
+        let pipelined = fixture.is_none();
+        let (frames, expected_digest, source_update, expected_ranges, auth) = if let Some(path) =
+            fixture
+        {
+            let frames = std::fs::read(path).unwrap();
+            let mut decoder = FrameDecoder::new(WireLimits::default());
+            decoder.push(&frames);
+            let mut expected = None;
+            let mut update = Vec::new();
+            while let Some(frame) = decoder.next_frame().unwrap() {
+                if let Frame::BlobChunk {
+                    stream_id: 1,
+                    bytes,
+                    ..
+                } = frame
+                {
+                    update.extend(bytes);
+                } else if let Frame::Control(payload) = frame
+                    && let Envelope::Request(request) =
+                        decode_control(&payload, &WireLimits::default()).unwrap()
+                {
+                    assert_eq!(request.workspace.as_ref().unwrap().0, workspace);
+                    assert_eq!(request.params["registrationId"], registration);
+                    assert_eq!(
+                        request.params["accepted"]["binding"],
+                        serde_json::to_value(&binding).unwrap()
+                    );
+                    assert_eq!(request.params["updateByteLength"], 20 * 1024 * 1024);
+                    assert_eq!(request.params["rangeCount"], 16_385);
+                    expected = Some(
+                        request.params["accepted"]["receipt"]["updateDigest"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned(),
+                    );
                 }
-                assert_eq!(update.len(), 20 * 1024 * 1024);
-                (frames, expected.unwrap(), update, 16_385, "parent-secret")
-            } else {
-                let bytes = Ydoc::wire().plaintext_insert(0, "real framed update");
-                let request =
-                    live_test_support::request(&workspace, registration, &binding, &bytes, &[]);
-                let mut frames = encode_envelope(&Envelope::Hello(Hello {
-                    protocol_version: PROTOCOL_VERSION,
-                    auth_token: TEST_AUTH_TOKEN.into(),
-                    capabilities: vec!["blobs".into()],
-                    last_session_generation: None,
-                    max_frame_bytes: None,
-                }));
+            }
+            assert_eq!(update.len(), 20 * 1024 * 1024);
+            (frames, expected.unwrap(), update, 16_385, "parent-secret")
+        } else {
+            let bytes = Ydoc::wire().plaintext_insert(0, "real framed update");
+            let mut frames = encode_envelope(&Envelope::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                auth_token: TEST_AUTH_TOKEN.into(),
+                capabilities: vec!["blobs".into()],
+                last_session_generation: None,
+                max_frame_bytes: None,
+            }));
+            // Pipeline both uploads without waiting for a reply. A stale
+            // registration must fail only its own request.
+            for (request_id, registration_id, first) in
+                [(3, registration + 1, 1), (4, registration, 3)]
+            {
+                let mut request =
+                    live_test_support::request(&workspace, registration_id, &binding, &bytes, &[]);
+                request.id = request_id;
+                request.params["updateStreamId"] = first.into();
+                request.params["rangeStreamId"] = (first + 1).into();
                 frames.extend(encode_envelope(&Envelope::Request(request)));
-                for (id, bytes) in [(1, bytes.as_slice()), (2, &[][..])] {
+                for (id, bytes) in [(first, bytes.as_slice()), (first + 1, &[][..])] {
                     frames.extend(encode_envelope(&Envelope::BlobStart(BlobStart {
-                        request_id: 3,
+                        request_id,
                         stream_id: id,
                         total_bytes: Some(bytes.len() as u64),
                         sha256: Some(hex_sha256(bytes)),
@@ -1571,8 +1581,9 @@ mod tests {
                         encode_blob_chunk_frame(id, true, bytes, &WireLimits::default()).unwrap(),
                     );
                 }
-                (frames, hex_sha256(&bytes), bytes, 0, TEST_AUTH_TOKEN)
-            };
+            }
+            (frames, hex_sha256(&bytes), bytes, 0, TEST_AUTH_TOKEN)
+        };
         let source_doc = Ydoc::wire();
         source_doc.apply(&source_update).unwrap();
         let expected_content = source_doc.canonical_content_sha256();
@@ -1606,6 +1617,7 @@ mod tests {
         });
         let mut decoder = FrameDecoder::new(WireLimits::default());
         let mut read = [0; 8192];
+        let mut expect_refusal = pipelined;
         let response = tokio::time::timeout(Duration::from_secs(60), async {
             'response: loop {
                 let count = receiver.read(&mut read).await.unwrap();
@@ -1616,7 +1628,15 @@ mod tests {
                 decoder.push(&read[..count]);
                 while let Some(Frame::Control(payload)) = decoder.next_frame().unwrap() {
                     match decode_control(&payload, &WireLimits::default()).unwrap() {
-                        Envelope::Response(response) => break 'response response,
+                        Envelope::Response(response) => {
+                            assert!(!expect_refusal, "missing stale registration refusal");
+                            break 'response response;
+                        }
+                        Envelope::Error(error) if expect_refusal => {
+                            assert_eq!(error.id, Some(3));
+                            assert_eq!(error.error.code, ErrorCode::WorkspaceUnavailable);
+                            expect_refusal = false;
+                        }
                         Envelope::Error(error) => {
                             panic!("transport refused valid application: {error:?}")
                         }
@@ -1627,6 +1647,9 @@ mod tests {
         })
         .await
         .unwrap();
+        if pipelined {
+            assert_eq!(response.id, 4);
+        }
         assert_eq!(response.result["status"], "applied");
         let ack = dohc_engine_collab::live_update_application::parse_application_ack(
             response.result["ack"].clone(),
