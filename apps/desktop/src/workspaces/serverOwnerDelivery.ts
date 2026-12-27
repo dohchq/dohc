@@ -89,7 +89,7 @@ export async function catchUpOwnerDocuments(
   documents: readonly DesktopOwnerDeliveryDocument[],
   objectIds: readonly string[],
   sync: (document: DesktopOwnerDeliveryDocument) => Promise<string>,
-  check: () => void = () => undefined,
+  check: () => void,
 ): Promise<boolean> {
   for (const objectId of objectIds) {
     const document = documents.find((row) => row.binding.objectId === objectId);
@@ -113,7 +113,7 @@ export function startServerOwnerDelivery(options: {
     fresh: boolean,
   ): Promise<{ documentCount: number; acknowledged: boolean }>;
   /** One owner sync for each listed document, for a move waiting on them. True only when every one answered. */
-  runTargetedPass?(
+  runTargetedPass(
     workspaceId: string,
     objectIds: readonly string[],
     signal: AbortSignal,
@@ -144,7 +144,7 @@ export function startServerOwnerDelivery(options: {
     targeted.delete(workspaceId);
     let answered = false;
     try {
-      answered = await options.runTargetedPass!(
+      answered = await options.runTargetedPass(
         workspaceId,
         request.objectIds,
         AbortSignal.any([
@@ -293,8 +293,7 @@ export function startServerOwnerDelivery(options: {
       objectIds: readonly string[],
       signal: AbortSignal,
     ): Promise<boolean> {
-      if (lifetime.signal.aborted || signal.aborted || !options.runTargetedPass)
-        return Promise.resolve(false);
+      if (lifetime.signal.aborted || signal.aborted) return Promise.resolve(false);
       return new Promise<boolean>((answer) => {
         targeted.get(workspaceId)?.answer(false);
         targeted.set(workspaceId, { objectIds: [...objectIds], signal, answer });

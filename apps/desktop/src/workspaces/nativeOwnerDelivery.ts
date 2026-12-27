@@ -1,13 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { OwnerYDocOutbox } from "@dohc/workspace-engine-client";
-import type { EngineClient } from "@dohc/workspace-engine-client/daemon";
+import { EngineRequestError, type EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { OwnerYDocFrameDelivery, type OwnerAcceptedState } from "./ownerYDocFrameDelivery";
 import { OwnerYDocOutboxDrainer, type OwnerKnownRefusals } from "./ownerYDocOutbox";
 import type {
   DesktopOwnerDeliveryConfig,
   DesktopOwnerDeliveryDocument,
 } from "./desktopOwnerDelivery";
-import { isOwnerDeliveryBackoff } from "./ownerDeliveryBackoff";
 
 export { OwnerKnownRefusals } from "./ownerYDocOutbox";
 
@@ -341,7 +340,12 @@ export async function runNativeOwnerDeliveryPass(
     }
     return result === "acknowledged" || result === "empty" ? answered(result) : result;
   } catch (error) {
-    if (isOwnerDeliveryBackoff(error)) return "retry";
+    if (
+      error instanceof EngineRequestError &&
+      error.wireError?.code === "OVERLOADED" &&
+      error.wireError.retry === "afterBackoff"
+    )
+      return "retry";
     throw error;
   } finally {
     drainer?.dispose();
