@@ -171,18 +171,8 @@ jobs:
               - 'docs/reference/**'
               # packages/mcp and share-web serve the public skill as guides and test their copies against it.
               - 'skills/dohc/**'
-              # Source-backed example apps are compiled and staged by the desktop scripts.
-              - 'examples/trip-poll/**'
-              - 'examples/fundraiser/**'
-              - 'examples/stock-orders/**'
-              - 'examples/personal-control-tower/**'
-              - 'examples/accounting/**'
-              - 'examples/lightbox/**'
-              - 'examples/tournament/**'
-              - 'examples/hex-tactics/**'
-              - 'examples/workshop-island/**'
-              - 'examples/quant-workbench/**'
-              - 'examples/team-roadmap/**'
+              # Desktop checks example apps and the site packages their sources and license.
+              - 'examples/**'
               # The desktop daemon prebuild reads Cargo configuration.
               - '.cargo/**'
               - '.npmrc'
