@@ -83,11 +83,7 @@ export interface LocalAppLaunchBackend {
     dataset: string | undefined,
   ): { dataset: string; readOnly: boolean } | null;
   /** Every record file in the app's document Collection. */
-  collectionFiles?(
-    publicationId: string,
-    authorityRevision: number,
-    signal: AbortSignal | undefined,
-  ): Promise<CollectionFile[]>;
+  collectionFiles?(publicationId: string, authorityRevision: number): Promise<CollectionFile[]>;
   external?(
     publicationId: string,
     input: { authorityRevision: number; operation: string; input: unknown },
