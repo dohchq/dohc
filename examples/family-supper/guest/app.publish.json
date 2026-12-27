@@ -1,0 +1,10 @@
+{
+  "version": 8,
+  "entryPath": "index.tsx",
+  "inputs": ["index.tsx", "Table.tsx", "supper.css"],
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "family-supper/list/dataset.json",
+    "operations": ["openSeats", "reserve"]
+  }
+}

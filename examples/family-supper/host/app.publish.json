@@ -1,0 +1,11 @@
+{
+  "version": 8,
+  "entryPath": "index.tsx",
+  "inputs": ["index.tsx", "host.css", "../guest/Table.tsx", "../guest/supper.css"],
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "family-supper/list/dataset.json",
+    "operations": ["guestList", "setGuest"],
+    "fieldNames": true
+  }
+}
