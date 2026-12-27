@@ -2,7 +2,12 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CurrentTabReferenceContext, MentionComposer } from "./MentionComposer";
+import {
+  CurrentTabReferenceContext,
+  MentionComposer,
+  type FileMentionCandidate,
+} from "./MentionComposer";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { createWorkReferenceLinks, WorkReferences } from "./workReferences";
 import type { MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
 import type { WorkspaceHeadingRecord } from "../../ipc/bridgeContract";
@@ -20,12 +25,13 @@ const candidates: MentionCandidate[] = [
 ];
 
 function Harness(props: {
-  fileCandidates?: { path: string; label: string; readPath?: string }[];
+  initial?: string;
+  fileCandidates?: FileMentionCandidate[];
   onSend?: () => void;
   onRosterPick?: (pick: import("../offers/agentAddressed").AgentRosterPick | null) => void;
   loadFileHeadings?: (path: string) => Promise<readonly WorkspaceHeadingRecord[]>;
 }) {
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(props.initial ?? "");
   return (
     <MentionComposer
       testIdPrefix="chats"
@@ -89,6 +95,42 @@ it("offers a different record, but never offers the same draft link twice", asyn
 });
 
 describe("MentionComposer autocomplete", () => {
+  it("stops after the first six label or path matches in candidate order", async () => {
+    const files = [
+      { path: "other.md", label: "Other" },
+      { path: "NOTES/one.md", label: "One" },
+      ...[5, 4, 3, 2, 1].map((n) => ({ path: `${n}.md`, label: `Notes ${n}` })),
+      {
+        path: "last.md",
+        get label(): string {
+          throw new Error("Read past the sixth match");
+        },
+      },
+    ];
+    render(<Harness fileCandidates={files} />);
+    await userEvent.type(screen.getByTestId("chats-composer"), "@notes");
+    expect(
+      screen.getAllByTestId("chats-file-mention-option").map((row) => row.dataset.path),
+    ).toEqual(["NOTES/one.md", "5.md", "4.md", "3.md", "2.md", "1.md"]);
+  });
+
+  it("uses the first matching attachment path when the candidate list changes", () => {
+    const local = { path: "pic.png", label: "Pic" };
+    const alias = { ...local, readPath: "shared/pic.png" };
+    const composer = (files: FileMentionCandidate[]) => (
+      <WorkspaceSessionProvider workspaceId="ws">
+        <Harness initial="@[pic.png]" fileCandidates={files} />
+      </WorkspaceSessionProvider>
+    );
+    const src = () => screen.getByAltText("pic.png").getAttribute("src");
+    const view = render(composer([local]));
+    expect(src()).toBe("dohc-file://ws/pic.png");
+    view.rerender(composer([alias, local]));
+    expect(src()).toBe("dohc-file://ws/shared/pic.png");
+    view.rerender(composer([local, alias]));
+    expect(src()).toBe("dohc-file://ws/pic.png");
+  });
+
   it("keeps the chosen agent when a slash command opens the file list before it", async () => {
     const user = userEvent.setup();
     const onRosterPick = vi.fn();
