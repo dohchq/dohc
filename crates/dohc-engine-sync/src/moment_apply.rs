@@ -3192,6 +3192,20 @@ fn require_version(
     workspace_id: &str,
     version_id: &str,
 ) -> Result<(), SyncError> {
+    require_version_with_reason(
+        tx,
+        workspace_id,
+        version_id,
+        "moment.append target version is missing",
+    )
+}
+
+pub(crate) fn require_version_with_reason(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    version_id: &str,
+    reason: &'static str,
+) -> Result<(), SyncError> {
     let exists: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM versions WHERE workspace_id=?1 AND version_id=?2)",
@@ -3204,9 +3218,7 @@ fn require_version(
     }
     // A cross-origin moment can arrive before its version.create. Refusing and
     // acking here would make that ordering race permanent instead of retryable.
-    Err(SyncError::RetryableState {
-        reason: "moment.append target version is missing",
-    })
+    Err(SyncError::RetryableState { reason })
 }
 
 fn validate_payload_sides(

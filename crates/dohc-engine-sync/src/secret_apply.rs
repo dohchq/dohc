@@ -156,27 +156,17 @@ fn validate_common(
         "secret version_id must be non-empty and bounded",
     )?;
     validate_canonical_secret_path(path)?;
-    if !matches!(
-        metadata.origin.as_str(),
-        "api" | "local-file" | "restore" | "sync" | "unknown"
-    ) {
+    if !crate::moment_apply::valid_replicated_origin(&metadata.origin) {
         return Err(SyncError::InvalidInput {
             reason: "secret metadata origin is invalid",
         });
     }
-    let version_exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM versions WHERE workspace_id=?1 AND version_id=?2)",
-            params![op.workspace_id, version_id],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    if !version_exists {
-        return Err(SyncError::RetryableState {
-            reason: "secret target version is missing",
-        });
-    }
-    Ok(())
+    crate::moment_apply::require_version_with_reason(
+        tx,
+        &op.workspace_id,
+        version_id,
+        "secret target version is missing",
+    )
 }
 
 fn validate_canonical_secret_path(path: &str) -> Result<(), SyncError> {
@@ -338,8 +328,15 @@ fn validate_fork_versions(
             reason: "secret fork source and destination must differ",
         });
     }
-    require_version(tx, &op.workspace_id, from_version_id)?;
-    require_version(tx, &op.workspace_id, to_version_id)
+    for version_id in [from_version_id, to_version_id] {
+        crate::moment_apply::require_version_with_reason(
+            tx,
+            &op.workspace_id,
+            version_id,
+            "secret fork version is missing",
+        )?;
+    }
+    Ok(())
 }
 
 fn validate_fork_rows(rows: &[SecretForkRow], total_rows: usize) -> Result<(), SyncError> {
@@ -648,26 +645,6 @@ fn finalize_fork(
             .then_with(|| left.operation.cmp(right.operation))
     });
     Ok(materialization_changes)
-}
-
-fn require_version(
-    tx: &Transaction<'_>,
-    workspace_id: &str,
-    version_id: &str,
-) -> Result<(), SyncError> {
-    let exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM versions WHERE workspace_id=?1 AND version_id=?2)",
-            params![workspace_id, version_id],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    if !exists {
-        return Err(SyncError::RetryableState {
-            reason: "secret fork version is missing",
-        });
-    }
-    Ok(())
 }
 
 fn validate_fork_row(row: &SecretForkRow) -> Result<(), SyncError> {
