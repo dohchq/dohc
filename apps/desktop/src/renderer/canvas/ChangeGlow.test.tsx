@@ -76,6 +76,7 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -447,7 +448,6 @@ it("waits while another widget or a dialog covers it, also one that came during 
   expect(lights).toHaveLength(2);
   finish();
   expect(seen.beat("a")).toBe(0);
-  vi.useRealTimers();
 });
 
 it("keeps its record to a size, and drops the widgets saved longest ago first", async () => {
@@ -480,8 +480,6 @@ it("keeps each account's record of a home apart, also after signing out and back
 });
 
 it("lights nothing until it is known who looks, and then compares what apps and lists said", async () => {
-  const read = (revision: number, answer: string) =>
-    ({ kind: "read", dataset: "d", read: "r", answer, revision }) as const;
   const known = seenCanvas("late", "c");
   known.app("a", read(1, "x"));
   known.show("a", "file", "1");
@@ -530,7 +528,6 @@ it("keeps an edit made elsewhere right after a light, if dohc closes before it c
   expect(canvas().beat("a")).toBeGreaterThan(0);
   vi.advanceTimersByTime(2_000);
   expect(seen.beat("a")).toBeGreaterThan(0);
-  vi.useRealTimers();
 });
 
 it("starts a widget over when the person points it at another source", async () => {
@@ -573,7 +570,6 @@ it("waits while the canvas is moved by hand or peeked, and does not repeat a lig
   view.rerender(at(true));
   finish();
   expect(seen.beat("a")).toBe(0);
-  vi.useRealTimers();
 });
 
 it("lights an outside edit once when its note opens again before its file is checked", () => {
@@ -598,7 +594,6 @@ it("lights an outside edit once when its note opens again before its file is che
   seen.file("a", "3".repeat(32));
   vi.advanceTimersByTime(5_000);
   expect(seen.beat("a")).toBeGreaterThan(0);
-  vi.useRealTimers();
 });
 
 it("saves nothing more for a home that is gone", async () => {
@@ -635,7 +630,6 @@ it("lights a note changed back to an earlier version by someone else", () => {
   end();
   seen.file("a", c, true);
   expect(seen.beat("a")).toBeGreaterThan(0);
-  vi.useRealTimers();
 });
 
 it("hears a read and a write that began before it was known who looks", () => {
@@ -680,17 +674,8 @@ it("takes an earlier revision for a restored Collection only in a home on this c
   const lit = (local: boolean) => {
     const seen = seenCanvas(`restored-${local}`, "c");
     seen.local = local;
-    const read = (revision: number, answer: string) =>
-      seen.app("a", {
-        kind: "read",
-        dataset: "d",
-        read: "r",
-        answer,
-        revision,
-        back: revision < 9,
-      });
-    read(9, "x");
-    read(4, "y");
+    seen.app("a", { ...read(9, "x"), back: false });
+    seen.app("a", { ...read(4, "y"), back: true });
     return seen.beat("a") > 0;
   };
   expect([lit(true), lit(false)]).toEqual([true, false]);
@@ -710,8 +695,7 @@ it("keeps what an unreadable record was over a restart", async () => {
 it("does not take its own write for a restored Collection when a read came while it was out", () => {
   const seen = seenCanvas("own-write", "c");
   seen.local = true;
-  const app = (revision: number, answer: string) =>
-    seen.app("a", { kind: "read", dataset: "d", read: "r", answer, revision });
+  const app = (revision: number, answer: string) => seen.app("a", read(revision, answer));
   app(4, "x");
   seen.app("a", { kind: "write", id: "w" });
   app(4, "x");
@@ -824,7 +808,7 @@ it.each([
     let seen = canvas();
     seen.local = true;
     const app = (revision: number, answer: string, back = false) =>
-      seen.app("a", { kind: "read", dataset: "d", read: "r", answer, revision, back });
+      seen.app("a", { ...read(revision, answer), back });
     app(4, "x");
     listed(seen, 4, "x");
     await act(async () => new Promise((done) => setTimeout(done, 300)));
@@ -876,8 +860,7 @@ it("keeps the other records when one is too large to keep", async () => {
 it("does not take an app's retry after a restart for a restored Collection", async () => {
   let seen = canvas();
   seen.local = true;
-  const app = (revision: number, answer: string) =>
-    seen.app("a", { kind: "read", dataset: "d", read: "r", answer, revision });
+  const app = (revision: number, answer: string) => seen.app("a", read(revision, answer));
   const wrote = (id: string, revision: number, replayed = false) => {
     seen.app("a", { kind: "write", id });
     seen.app("a", { kind: "wrote", id, saved: { dataset: "d", revision, replayed } });

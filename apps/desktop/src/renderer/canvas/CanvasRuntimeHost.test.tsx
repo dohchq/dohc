@@ -824,8 +824,31 @@ describe("CanvasRuntimeHost", () => {
     expect(notices.closest("[inert]")).toBeNull();
     act(() => emitMenuCommand("open-workspace"));
     await waitFor(() => expect(pickWorkspaceRoot).toHaveBeenCalledTimes(1));
-    fireEvent.click(cover.querySelectorAll("button")[1]!);
+    fireEvent.click(within(cover).getByRole("button", { name: "Open another workspace" }));
     await waitFor(() => expect(api.openWorkspaceManager).toHaveBeenCalledTimes(1));
+  });
+
+  it("offers an update check and another workspace when a newer build migrated the store", async () => {
+    const { api } = setupBridge({
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        historyCaptureFailed: true,
+        engineStoreRefused: "migrated-by-newer-build",
+      })),
+      checkForUpdates: vi.fn(async () => ({
+        checked: true,
+        state: { status: "available", message: "Update available", version: "2.0.0" },
+      })),
+    });
+    renderHost();
+    const cover = within(
+      await screen.findByRole("dialog", { name: "Update required to open workspace" }),
+    );
+    fireEvent.click(await cover.findByRole("button", { name: "Check for updates" }));
+    await cover.findByRole("button", { name: "Update" });
+    expect(api.checkForUpdates).toHaveBeenCalledTimes(1);
+    fireEvent.click(cover.getByRole("button", { name: "Open another workspace" }));
+    expect(api.openWorkspaceManager).toHaveBeenCalledTimes(1);
   });
 
   it("covers a workspace whose folder dohc can't open, and lifts the cover once it opens", async () => {
