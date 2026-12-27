@@ -519,7 +519,7 @@ export function DecisionStatus(props: {
                 void submitAnswer();
               }
             }}
-            className="field-sizing-content max-h-28 min-h-8 w-full resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle dohc-focus-input"
+            className="field-sizing-content max-h-28 min-h-8 w-full resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle"
           />
           {otherError ? (
             <FieldError id={otherErrorId} testId={`${props.testIdPrefix}-poll-other-error`}>

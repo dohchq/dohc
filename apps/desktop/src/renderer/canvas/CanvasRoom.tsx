@@ -481,7 +481,6 @@ const Room = memo(function Room({
   const picker = selected && (
     <button
       className="cv-room-agent"
-      data-selected="true"
       type="button"
       aria-label={`Remove ${selected.name} from this message`}
       onClick={() => setChoice("")}

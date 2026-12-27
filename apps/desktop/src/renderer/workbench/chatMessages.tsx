@@ -1420,7 +1420,7 @@ export function ChatComposer(props: {
               props.onEscape();
             }
           }}
-          className="field-sizing-content block max-h-40 min-h-[34px] w-full resize-none rounded-md border border-line bg-bg py-1.5 pl-2.5 pr-10 text-[13px] leading-6 text-ink placeholder:text-subtle dohc-focus-input"
+          className="field-sizing-content block max-h-40 min-h-[34px] w-full resize-none rounded-md border border-line bg-bg py-1.5 pl-2.5 pr-10 text-[13px] leading-6 text-ink placeholder:text-subtle"
         />
         <div className="absolute bottom-1.5 right-1.5 flex">
           <ComposerSendButton

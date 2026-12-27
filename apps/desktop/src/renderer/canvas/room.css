@@ -120,11 +120,9 @@
   & .cv-room-agent {
     max-width: 40%;
     color: var(--cv-ink);
-    &[data-selected="true"] {
-      background: color-mix(in srgb, var(--cv-accent) 10%, var(--cv-card));
-      font-weight: 600;
-      &:hover {background: color-mix(in srgb, var(--cv-accent) 16%, var(--cv-card))}
-    }
+    background: color-mix(in srgb, var(--cv-accent) 10%, var(--cv-card));
+    font-weight: 600;
+    &:hover {background: color-mix(in srgb, var(--cv-accent) 16%, var(--cv-card))}
   }
 
   & .canvas-model-picker {
@@ -195,22 +193,13 @@
   gap: 8px;
   color: var(--cv-muted);
   font-size: 13px;
-  & select, & pre {
+  & select {
     padding: 8px 10px;
     min-width: 0;
     color: var(--cv-ink);
     background: var(--cv-card);
     border: 1px solid var(--cv-line);
     border-radius: 8px;
-  }
-  & pre {
-    max-height: min(36vh, 280px);
-    overflow-y: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    font: inherit;
-    line-height: 1.5;
-    user-select: text;
   }
 }
 

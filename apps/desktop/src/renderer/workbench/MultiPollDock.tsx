@@ -778,7 +778,7 @@ export function MultiPollDock(props: {
           }
           value={currentDraft?.text ?? ""}
           onChange={(event) => props.onTextChange(currentId, event.target.value)}
-          className="field-sizing-content max-h-24 min-h-8 w-full shrink-0 resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle dohc-focus-input"
+          className="field-sizing-content max-h-24 min-h-8 w-full shrink-0 resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle"
         />
         {currentError ? (
           <FieldError id={errorId} testId={`${prefix}-multi-poll-error`}>

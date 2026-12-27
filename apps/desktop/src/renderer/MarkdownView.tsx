@@ -2069,7 +2069,7 @@ export function MarkdownView(props: {
         >
           {topMatter(false)}
           {/* The editor's own rules draw the body, so it replaces it in place. */}
-          <div ref={readDocumentRef} className="dohc-readable-text dohc-notion-editor">
+          <div ref={readDocumentRef} className="dohc-notion-editor">
             {renderedDocument}
           </div>
         </div>

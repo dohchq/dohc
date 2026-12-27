@@ -63,7 +63,6 @@
   --dohc-raised-line: var(--dohc-line);
   --dohc-duration-quick: 100ms;
   --dohc-duration-enter: 130ms;
-  --dohc-duration-exit: 120ms;
   --dohc-duration-move: 160ms;
   --dohc-ease-settle: cubic-bezier(0.2, 0.8, 0.3, 1);
   --dohc-ease-exit: cubic-bezier(0.4, 0, 1, 1);
@@ -420,14 +419,8 @@ table {
  * "Opening…"): blank for 150ms, so a quick load never flashes, then one fade.
  * `backwards` holds it blank only during the wait, so nothing stays on a layer
  * afterwards. Reduced motion (above) drops the fade and keeps the wait. */
-@keyframes dohc-reveal-if-slow {
-  from {
-    opacity: 0;
-  }
-}
-
 .dohc-reveal-if-slow {
-  animation: dohc-reveal-if-slow var(--dohc-duration-enter) var(--dohc-ease-settle) 150ms backwards;
+  animation: dohc-arrive var(--dohc-duration-enter) var(--dohc-ease-settle) 150ms backwards;
 }
 
 /* An indeterminate progress line: a segment that crosses its track. Reduced
@@ -475,21 +468,15 @@ table {
 /* Reduced motion turns the entrance into a 60ms fade with no movement. It
  * follows the global reduced-motion rule so it wins over it; :where keeps
  * it at no specificity, so a rule later in the page can still stop it. */
-@keyframes dohc-menu-fade {
-  from {
-    opacity: 0;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   :where(:root:not([data-system-reduced-motion='false']) .dohc-menu-in) {
-    animation-name: dohc-menu-fade !important;
+    animation-name: dohc-arrive !important;
     animation-duration: 60ms !important;
   }
 }
 
 :where(:root[data-system-reduced-motion='true'] .dohc-menu-in) {
-  animation-name: dohc-menu-fade !important;
+  animation-name: dohc-arrive !important;
   animation-duration: 60ms !important;
 }
 
@@ -661,7 +648,6 @@ body {
  * blocks, rendered slash-command components, and absolutely-positioned code
  * toolbar so every editable surface begins on the same left edge. */
 .dohc-tiptap-editor,
-.dohc-readable-text,
 .dohc-notion-editor {
   /* How far framed blocks (code, tables, callouts, mermaid previews) extend
    * past the text column on each side. Their inner horizontal padding equals
@@ -686,9 +672,7 @@ body {
   min-height: 0;
 }
 
-/* A document read without the editor (MarkdownView's read body, with
- * .dohc-readable-text) wears this class too, so every rule below draws its
- * blocks where the editor draws them. */
+/* MarkdownView uses the same class to align read-only blocks with the editor. */
 .dohc-notion-editor {
   position: relative;
   box-sizing: border-box;
@@ -828,7 +812,6 @@ body {
   cursor: text;
 }
 
-.dohc-readable-text,
 .dohc-code-editor,
 .dohc-code-editor .cm-content,
 .dohc-code-editor .cm-line,
@@ -1503,10 +1486,6 @@ body {
   cursor: default;
 }
 
-.dohc-code-language-select:focus {
-  box-shadow: none;
-}
-
 .dohc-code-wrap-btn {
   display: inline-grid;
   width: 24px;
@@ -1841,11 +1820,6 @@ body {
   color: var(--dohc-ink);
   font-family: var(--font-mono);
   font-size: 12.5px;
-  outline: none;
-}
-
-.dohc-link-menu__input:focus {
-  border-color: var(--dohc-muted);
 }
 
 .dohc-link-menu__button {
@@ -2067,10 +2041,6 @@ body {
 .dohc-table-node:hover .dohc-table-append,
 .dohc-table-node:focus-within .dohc-table-menu-btn,
 .dohc-table-node:focus-within .dohc-table-append,
-.dohc-table-grip.is-open,
-.dohc-table-grip.is-dragging,
-.dohc-table-grip.is-drop-target,
-[data-keyboard-nav] .dohc-table-grip:focus-visible,
 [data-keyboard-nav] .dohc-table-menu-btn:focus-visible,
 [data-keyboard-nav] .dohc-table-append:focus-visible {
   opacity: 1;
@@ -2123,7 +2093,6 @@ body {
   background: var(--dohc-line);
   color: var(--dohc-accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--dohc-accent) 28%, transparent);
-  transform: scale(1.08);
 }
 
 .dohc-table-grip--col.is-dragging {
@@ -2332,14 +2301,6 @@ body {
   top: 50%;
   left: -22px;
   transform: translateY(-50%);
-}
-
-/* The table menu (⋯) and the append strips reveal on table hover. */
-.dohc-table-node:hover .dohc-table-menu-btn,
-.dohc-table-node:hover .dohc-table-append,
-[data-keyboard-nav] .dohc-table-menu-btn:focus-visible,
-[data-keyboard-nav] .dohc-table-append:focus-visible {
-  opacity: 1;
 }
 
 /* Table menu chip: the top-left outer corner (the spreadsheet "select-all"
@@ -2799,11 +2760,6 @@ body {
   padding: 4px 8px;
   color: var(--dohc-ink);
   font-size: 13px;
-  outline: none;
-}
-
-.dohc-page-identity__picker-field:focus {
-  border-color: var(--dohc-ink);
 }
 
 .dohc-page-identity__picker-remove {
@@ -2844,19 +2800,19 @@ body {
   background: color-mix(in srgb, var(--dohc-callout-accent) 8%, var(--dohc-bg));
 }
 
-.dohc-callout[data-callout-type="tip"] {
+:is(.dohc-callout, .dohc-callout-type-option)[data-callout-type="tip"] {
   --dohc-callout-accent: var(--dohc-success);
 }
-.dohc-callout[data-callout-type="info"] {
+:is(.dohc-callout, .dohc-callout-type-option)[data-callout-type="info"] {
   --dohc-callout-accent: var(--dohc-accent);
 }
-.dohc-callout[data-callout-type="warning"] {
+:is(.dohc-callout, .dohc-callout-type-option)[data-callout-type="warning"] {
   --dohc-callout-accent: var(--dohc-warning);
 }
-.dohc-callout[data-callout-type="danger"] {
+:is(.dohc-callout, .dohc-callout-type-option)[data-callout-type="danger"] {
   --dohc-callout-accent: var(--dohc-danger);
 }
-.dohc-callout[data-callout-type="quote"] {
+:is(.dohc-callout, .dohc-callout-type-option)[data-callout-type="quote"] {
   --dohc-callout-accent: var(--dohc-muted);
 }
 
@@ -2986,6 +2942,7 @@ body {
   content-visibility: visible;
 }
 .dohc-callout-type-option {
+  --dohc-callout-accent: var(--dohc-subtle);
   display: flex;
   width: 100%;
   align-items: center;
@@ -3005,22 +2962,7 @@ body {
   width: 13px;
   height: 13px;
   flex: 0 0 auto;
-  color: var(--dohc-subtle);
-}
-.dohc-callout-type-option[data-callout-type="tip"] .dohc-callout-type-option-icon {
-  color: var(--dohc-success);
-}
-.dohc-callout-type-option[data-callout-type="info"] .dohc-callout-type-option-icon {
-  color: var(--dohc-accent);
-}
-.dohc-callout-type-option[data-callout-type="warning"] .dohc-callout-type-option-icon {
-  color: var(--dohc-warning);
-}
-.dohc-callout-type-option[data-callout-type="danger"] .dohc-callout-type-option-icon {
-  color: var(--dohc-danger);
-}
-.dohc-callout-type-option[data-callout-type="quote"] .dohc-callout-type-option-icon {
-  color: var(--dohc-muted);
+  color: var(--dohc-callout-accent);
 }
 .dohc-callout-type-option:hover {
   @apply bg-hover;
@@ -3054,13 +2996,9 @@ body {
   color: var(--dohc-subtle);
   font-weight: 500;
 }
-.dohc-callout-title-input:focus {
-  outline: none;
-}
 
 /* Highlight mark: soft warning-family tint with ink text (warm-paper
  * calibrated), legible in both themes. */
-mark.dohc-highlight,
 .dohc-highlight {
   background: color-mix(in srgb, var(--dohc-warning) 30%, transparent);
   color: var(--dohc-ink);
@@ -3199,21 +3137,18 @@ mark.dohc-highlight,
 
 /* Empty math (e.g. a freshly inserted `$$` block) shows a calm hint so it is
  * visible and clickable instead of collapsing to nothing. */
-.dohc-math--empty .dohc-math__preview::after,
 .dohc-math__preview.dohc-math--empty::after {
   content: 'Empty math. Click to edit.';
   color: var(--dohc-subtle);
   font-size: 12px;
   font-style: italic;
 }
-.dohc-math-inline.dohc-math--empty .dohc-math__preview::after,
 .dohc-math-inline .dohc-math__preview.dohc-math--empty::after {
   content: 'math';
 }
 
 /* Invalid TeX: KaTeX paints its own error text in --dohc-math-error-color;
  * this adds a subtle underline so the warning reads at a glance. */
-.dohc-math--error .dohc-math__preview,
 .dohc-math__preview.dohc-math--error {
   color: var(--dohc-math-error-color);
   text-decoration: underline wavy var(--dohc-math-error-color);
@@ -3238,10 +3173,6 @@ mark.dohc-highlight,
   padding: 2px 6px;
   box-sizing: border-box;
 }
-.dohc-math__source:focus {
-  outline: none;
-  border-color: var(--dohc-muted);
-}
 textarea.dohc-math__source {
   display: block;
   width: 100%;
@@ -3252,14 +3183,6 @@ textarea.dohc-math__source {
 }
 input.dohc-math__source {
   min-width: 8ch;
-}
-
-@utility dohc-focus-input {
-  &:focus {
-    outline: none;
-    border-color: var(--dohc-muted);
-    box-shadow: inset 0 -1px 0 var(--dohc-muted);
-  }
 }
 
 @utility dohc-section-label {
