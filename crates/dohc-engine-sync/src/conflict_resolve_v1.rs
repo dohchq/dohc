@@ -1087,62 +1087,12 @@ fn authors_value(author: Option<&AgentAuthorV1>) -> Value {
     json!([value])
 }
 
-fn delete_shadow(
-    payload: &ConflictResolveV1,
-    effect: &EffectV1,
-    effect_index: usize,
-) -> Result<Value, SyncError> {
-    let current = payload
-        .current
-        .present()
-        .ok_or_else(|| invalid("conflict.resolve delete effect requires a present current head"))?;
-    let created_at_ms = payload
-        .effect_context
-        .current_object_created_at_ms
-        .ok_or_else(|| invalid("conflict.resolve delete effect has no object creation time"))?;
-    let path = &payload.paths[current.path_ref];
-    Ok(json!({
-        "conflictId": payload.conflict_id,
-        "conflictEffectIndex": effect_index,
-        "momentId": effect.moment_id,
-        "versionId": payload.target_version_id,
-        "objectId": current.object_id,
-        "objectCreatedAtMs": created_at_ms,
-        "path": path,
-        "recordedAtMs": payload.effect_context.recorded_at_ms,
-        "operation": "delete",
-        "payloadBeforeBlobSha256": current.blob_sha256,
-        "payloadBeforePath": path,
-        "payloadAfterBlobSha256": current.blob_sha256,
-        "payloadAfterPath": path,
-        "payloadBeforeContentKind": current.content_kind.as_str(),
-        "payloadBeforeByteLength": current.byte_length,
-        "payloadAfterContentKind": current.content_kind.as_str(),
-        "payloadAfterByteLength": current.byte_length,
-        "metadata": metadata_value(&payload.effect_context.metadata),
-        "authors": authors_value(payload.effect_context.author.as_ref()),
-        "beforePresent": "present",
-        "beforeObjectId": current.object_id,
-        "beforeVersionId": payload.target_version_id,
-        "beforePath": path,
-        "beforeBlobSha256": current.blob_sha256,
-        "beforeContentKind": current.content_kind.as_str(),
-        "beforeByteLength": current.byte_length,
-        "beforeUpdatedAtMs": current.updated_at_ms,
-        "beforeLatestMomentId": current.latest_moment_id,
-        "beforeMetadata": Value::Null,
-    }))
-}
-
 fn effect_shadow(
     payload: &ConflictResolveV1,
     effect: &EffectV1,
     effect_index: usize,
 ) -> Result<Value, SyncError> {
-    let mut shadow = match effect.kind {
-        EffectKindV1::Delete => delete_shadow(payload, effect, effect_index)?,
-        EffectKindV1::Write => write_shadow(payload, effect, effect_index)?,
-    };
+    let mut shadow = local_effect_shadow(payload, effect, effect_index)?;
     if let Some(exported) = &payload.exported_before
         && shadow["objectId"].as_str()
             == payload
@@ -1163,7 +1113,6 @@ fn effect_shadow(
             exported
         };
         portable_head_before(payload, before).apply_to(&mut shadow);
-        shadow["beforeMetadata"] = Value::Null;
     }
     Ok(shadow)
 }
@@ -1185,19 +1134,38 @@ fn portable_head_before(
     crate::outbound::PortableBefore::published(&published)
 }
 
-fn write_shadow(
+fn local_effect_shadow(
     payload: &ConflictResolveV1,
     effect: &EffectV1,
     effect_index: usize,
 ) -> Result<Value, SyncError> {
-    let result = payload
-        .result
-        .present()
-        .ok_or_else(|| invalid("conflict.resolve write effect requires a present result head"))?;
-    let created_at_ms = payload
-        .effect_context
-        .result_object_created_at_ms
-        .ok_or_else(|| invalid("conflict.resolve write effect has no object creation time"))?;
+    // A deletion records its current head on both sides of the moment.
+    let (operation, result, created_at_ms) = match effect.kind {
+        EffectKindV1::Delete => (
+            "delete",
+            payload.current.present().ok_or_else(|| {
+                invalid("conflict.resolve delete effect requires a present current head")
+            })?,
+            payload
+                .effect_context
+                .current_object_created_at_ms
+                .ok_or_else(|| {
+                    invalid("conflict.resolve delete effect has no object creation time")
+                })?,
+        ),
+        EffectKindV1::Write => (
+            "write",
+            payload.result.present().ok_or_else(|| {
+                invalid("conflict.resolve write effect requires a present result head")
+            })?,
+            payload
+                .effect_context
+                .result_object_created_at_ms
+                .ok_or_else(|| {
+                    invalid("conflict.resolve write effect has no object creation time")
+                })?,
+        ),
+    };
     let path = &payload.paths[result.path_ref];
     let before = payload
         .current
@@ -1212,7 +1180,7 @@ fn write_shadow(
         "objectCreatedAtMs": created_at_ms,
         "path": path,
         "recordedAtMs": payload.effect_context.recorded_at_ms,
-        "operation": "write",
+        "operation": operation,
         "payloadBeforeBlobSha256": before.map(|head| head.blob_sha256.as_str()),
         "payloadBeforePath": before.map(|head| payload.paths[head.path_ref].as_str()),
         "payloadAfterBlobSha256": result.blob_sha256,
@@ -5776,11 +5744,8 @@ fn verify_local_result_in_tx(
             &expected.workspace_id,
             &effect.moment_id,
         )?;
-        let actual = tag_effect_shadow(actual, &expected.conflict_id, effect_index)?;
-        let shadow = match effect.kind {
-            EffectKindV1::Delete => delete_shadow(expected, effect, effect_index)?,
-            EffectKindV1::Write => write_shadow(expected, effect, effect_index)?,
-        };
+        let actual = tag_effect_shadow(actual, &expected.conflict_id, effect_index);
+        let shadow = local_effect_shadow(expected, effect, effect_index)?;
         if actual != shadow {
             return Err(corrupt_local(
                 "conflict.resolve durable effect does not match its preflight",
@@ -5844,21 +5809,14 @@ pub(crate) fn durable_effect_shadow_in_tx(
 ) -> Result<Value, SyncError> {
     let (shadow, _) =
         crate::outbound::published_moment_append_payload_in_tx(tx, workspace_id, moment_id)?;
-    tag_effect_shadow(shadow, conflict_id, effect_index)
+    Ok(tag_effect_shadow(shadow, conflict_id, effect_index))
 }
 
-fn tag_effect_shadow(
-    mut shadow: Value,
-    conflict_id: &str,
-    effect_index: usize,
-) -> Result<Value, SyncError> {
+fn tag_effect_shadow(mut shadow: Value, conflict_id: &str, effect_index: usize) -> Value {
     shadow["beforeMetadata"] = Value::Null;
-    let record = shadow
-        .as_object_mut()
-        .ok_or_else(|| corrupt_local("conflict.resolve durable effect is not a JSON object"))?;
-    record.insert("conflictId".to_owned(), json!(conflict_id));
-    record.insert("conflictEffectIndex".to_owned(), json!(effect_index));
-    Ok(shadow)
+    shadow["conflictId"] = json!(conflict_id);
+    shadow["conflictEffectIndex"] = json!(effect_index);
+    shadow
 }
 
 fn object_created_at_ms(
