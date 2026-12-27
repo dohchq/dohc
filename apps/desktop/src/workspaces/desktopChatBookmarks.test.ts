@@ -122,13 +122,11 @@ function fixture() {
     writeGeneratedTextFile: vi.fn(async (input: WriteInput) => ({
       path: input.path,
       objectId: "projection-object",
-      changed: true,
     })),
     archiveGeneratedTextFile: vi.fn(async (input: ArchiveInput) => ({
       fromPath: input.fromPath,
       path: input.toPath,
       objectId: "projection-object",
-      changed: true,
     })),
     checkGeneratedTextArchive: vi.fn(async (_path: string): Promise<void> => undefined),
     generatedTextArchiveMoved: vi.fn(async (_input: MovedInput): Promise<boolean> => false),
@@ -207,7 +205,7 @@ describe("desktop chat bookmarks", () => {
     const input = test.capture.writeGeneratedTextFile.mock.calls[0]![0];
     expect(input.text).toContain("Keep this reply");
     expect(input.text).toContain('source_channel_id: "channel"');
-    write.resolve({ path: input.path, objectId: "durable-id", changed: true });
+    write.resolve({ path: input.path, objectId: "durable-id" });
     await expect(projection).resolves.toMatchObject({
       projectionState: "ready",
       projectionObjectId: "durable-id",

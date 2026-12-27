@@ -83,6 +83,7 @@ afterEach(async () => {
 describe("WorkspaceEngineCapture generated Markdown", () => {
   it("recovers an unclaimed archive across a crash and restores with fresh ownership", async () => {
     const rootPath = await root();
+    const requests: Request[] = [];
     const capture = createWorkspaceEngineCapture({
       workspaceId: "generated-bookmark-archive-recovery-test",
       rootPath,
@@ -90,6 +91,7 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
         rootPath,
         workspaceId: "generated-bookmark-archive-recovery-test",
         loopback: new VersionedLoopbackEngine(),
+        requests,
       }),
     });
     const legacyBookmark = {
@@ -117,26 +119,36 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
       destinationPath: "Bookmarks/Chats/recover-archive.md",
     };
     const archivedPath = "Bookmarks/Chats/Archived/recover-archive.md";
-    const created = await writeChatBookmarkProjection({
-      bookmark,
-      text: bookmarkProjection(bookmark.bookmarkId, "Before archive"),
-      capture,
-    });
+    const text = bookmarkProjection(bookmark.bookmarkId, "Before archive");
+    const created = await writeChatBookmarkProjection({ bookmark, text, capture });
 
+    // Preserve the local edit in History before archiving the canonical projection.
+    const edited = bookmarkProjection(bookmark.bookmarkId, "Edited on disk");
+    await write(rootPath, bookmark.destinationPath, edited);
+    requests.length = 0;
     const archived = await archiveChatBookmarkProjection({
       bookmark,
       archivedPath,
       capture,
     });
     expect(archived.objectId).toBe(created.objectId);
+    expect(requests).toContainEqual(
+      expect.objectContaining({
+        method: VERSIONED_METHOD.textWrite,
+        params: expect.objectContaining({ path: bookmark.destinationPath, text: edited }),
+      }),
+    );
+    expect(await readFile(join(rootPath, archivedPath), "utf8")).toBe(text);
     // Simulate a crash after rename but before markBookmarkReady persisted the
     // recovered object id. Recovery must recognize the archived side.
+    requests.length = 0;
     const retried = await archiveChatBookmarkProjection({
       bookmark,
       archivedPath,
       capture,
     });
-    expect(retried).toMatchObject({ objectId: created.objectId, changed: false });
+    expect(retried.objectId).toBe(created.objectId);
+    expect(requests.some((request) => request.method === VERSIONED_METHOD.textRename)).toBe(false);
 
     // Reactivation clears the archived ownership in the store, so the active
     // path is a new projection while the archived object remains untouched.
@@ -181,18 +193,21 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
       "user content\n",
     );
 
-    const existing = await capture.writeGeneratedTextFile({
-      path: "Bookmarks/Chats/existing-identical.md",
-      text: "generated content\n",
-    });
+    const input = { path: "Bookmarks/Chats/tracked.md", text: "generated content\n" };
+    const existing = await capture.writeGeneratedTextFile(input);
+    expect(await capture.writeGeneratedTextFile(input)).toEqual(existing);
+    await expect(
+      capture.writeGeneratedTextFile({ ...input, text: "different content\n" }),
+    ).rejects.toThrow(/destination already exists/u);
     await expect(
       capture.writeGeneratedTextFile({
-        path: existing.path,
-        text: "generated content\n",
-        createOnly: true,
+        ...input,
+        expectedObjectId: existing.objectId,
+        recoverExistingText: () => true,
       }),
-    ).rejects.toThrow(/destination already exists/u);
+    ).rejects.toThrow(/cannot use both/u);
     expect(await capture.fileObjectIdForPath(existing.path)).toBe(existing.objectId);
+    expect(await readFile(join(rootPath, input.path), "utf8")).toBe(input.text);
     await capture.stop();
   });
 

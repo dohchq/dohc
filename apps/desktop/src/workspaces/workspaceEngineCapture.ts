@@ -438,14 +438,10 @@ export type RestoreOutcome = ({ kind: "restored" } & WorkspaceEngineRestoreResul
 export interface WorkspaceGeneratedTextWriteResult {
   path: string;
   objectId: string;
-  changed: boolean;
 }
 
-export interface WorkspaceGeneratedTextArchiveResult {
+export interface WorkspaceGeneratedTextArchiveResult extends WorkspaceGeneratedTextWriteResult {
   fromPath: string;
-  path: string;
-  objectId: string;
-  changed: boolean;
 }
 
 export type WorkspaceGeneratedTextIdentityValidator = (text: string) => boolean;
@@ -851,20 +847,17 @@ export interface WorkspaceEngineCapture {
   filePathForObjectId(objectId: string): Promise<string | null>;
   // Writes a generated Markdown artifact through this capture's canonical
   // VersionedTextStore and then materializes it to disk on the same serialized
-  // chain as capture/version work. `expectedObjectId` is the update authority:
-  // callers omit it only on first creation or an identical crash-retry.
+  // chain as capture/version work. An update requires a matching object ID
+  // or recovery marker. Without either, only creation or an identical retry
+  // is allowed.
   writeGeneratedTextFile(input: {
     path: string;
     text: string;
     expectedObjectId?: string;
-    // Strict first-create mode: any existing engine object or disk file is a
-    // collision, even when its bytes happen to equal the generated text.
-    createOnly?: true;
     // Marker-validated recovery for legacy or crash-interrupted generated
     // files whose stable object id was not persisted by the caller. Existing
     // engine and disk text must both pass inside the serialized write.
     recoverExistingText?: WorkspaceGeneratedTextIdentityValidator;
-    metadata?: ActorNeutralWriteMetadata;
   }): Promise<WorkspaceGeneratedTextWriteResult>;
   // Moves a generated Markdown artifact to another visible Markdown path,
   // preserving its stable engine object id. Repeating a completed archive is
@@ -876,7 +869,6 @@ export interface WorkspaceEngineCapture {
     // When expectedObjectId was not durably recorded, recover it atomically
     // from either the live source or an already-renamed archive destination.
     recoverExistingText?: WorkspaceGeneratedTextIdentityValidator;
-    metadata?: ActorNeutralWriteMetadata;
   }): Promise<WorkspaceGeneratedTextArchiveResult>;
   // Refuses to archive a page this computer owns live, before anything
   // changes. archiveGeneratedTextFile checks again.
@@ -1652,15 +1644,9 @@ async function absentHeadDiskState(rootPath: string, path: string): Promise<Abse
   return info.size === 0 ? "empty" : "content";
 }
 
-// Exported for direct tests of the typed host-unsafe rejection; production
-// callers omit `platform` so it defaults to the real host. This is a
-// materialize boundary (generated Markdown is written to the local disk), so
-// it opts into the host-unsafe-name check, gated to Windows.
-export function assertGeneratedMarkdownPath(
-  path: string,
-  platform: NodeJS.Platform = process.platform,
-): string {
-  const check = validateUserMaterializePath(path, { platform });
+// Generated Markdown lands on disk, so its name must work on this host.
+function assertGeneratedMarkdownPath(path: string): string {
+  const check = validateUserMaterializePath(path, { platform: process.platform });
   if (!check.ok && check.reason === "unsupported-name") {
     throw new UnsupportedWorkspacePathError(path);
   }
@@ -8996,16 +8982,10 @@ export function createWorkspaceEngineCapture(
         if (current?.contentKind === "binary") {
           throw new Error(`Generated Markdown cannot replace a binary file: ${path}`);
         }
-        if (
-          (input.createOnly && (input.expectedObjectId || input.recoverExistingText)) ||
-          (input.expectedObjectId && input.recoverExistingText)
-        ) {
+        if (input.expectedObjectId && input.recoverExistingText) {
           throw new Error(
-            "The document save request has conflicting options: createOnly, expectedObjectId, or recoverExistingText.",
+            "The document save request cannot use both expectedObjectId and recoverExistingText.",
           );
-        }
-        if (input.createOnly && current) {
-          throw new Error(`Generated Markdown destination already exists: ${path}`);
         }
         if (input.expectedObjectId) {
           if (!current || current.objectId !== input.expectedObjectId) {
@@ -9021,9 +9001,6 @@ export function createWorkspaceEngineCapture(
         }
 
         const disk = await readDiskTextState(rootPath, path);
-        if (input.createOnly && disk.kind !== "absent") {
-          throw new Error(`Generated Markdown destination already exists on disk: ${path}`);
-        }
         if (
           disk.kind === "binary" ||
           disk.kind === "untracked-content" ||
@@ -9043,7 +9020,7 @@ export function createWorkspaceEngineCapture(
           throw new Error(`Generated Markdown destination already exists on disk: ${path}`);
         }
 
-        const metadata: ActorNeutralWriteMetadata = input.metadata ?? {
+        const metadata: ActorNeutralWriteMetadata = {
           origin: "api",
           summary: `Updated generated ${pathBasename(path)}`,
           correlationId: `generated-write-${createId()}`,
@@ -9064,7 +9041,6 @@ export function createWorkspaceEngineCapture(
           current = await engine.readTextFile({ workspaceId, versionId, path });
         }
 
-        let changed = false;
         if (!current || current.text !== input.text) {
           const written = await engine.writeTextFile({
             workspaceId,
@@ -9076,14 +9052,10 @@ export function createWorkspaceEngineCapture(
           });
           requirePublishedWrite(path, written);
           current = written.snapshot;
-          changed = true;
-        }
-        if (!changed && (disk.kind !== "text" || disk.text !== input.text)) {
+        } else if (disk.kind !== "text" || disk.text !== input.text) {
           await materialize([{ kind: "write", path, text: input.text }], policy);
-          changed = true;
         }
-        if (!current) throw new Error(`Generated Markdown did not materialize: ${path}`);
-        return { path, objectId: current.objectId, changed };
+        return { path, objectId: current.objectId };
       });
     },
 
@@ -9222,7 +9194,7 @@ export function createWorkspaceEngineCapture(
               path: toPath,
               text: canonical,
               publish: true,
-              metadata: input.metadata ?? {
+              metadata: {
                 origin: "api",
                 summary: `Repaired archived ${pathBasename(toPath)}`,
               },
@@ -9240,12 +9212,7 @@ export function createWorkspaceEngineCapture(
             ],
             policy,
           );
-          return {
-            fromPath,
-            path: toPath,
-            objectId: destination.objectId,
-            changed: false,
-          };
+          return { fromPath, path: toPath, objectId: destination.objectId };
         }
 
         if (
@@ -9274,7 +9241,7 @@ export function createWorkspaceEngineCapture(
           throw new Error("Generated Markdown archive paths are not safe to replace.");
         }
 
-        const metadata: ActorNeutralWriteMetadata = input.metadata ?? {
+        const metadata: ActorNeutralWriteMetadata = {
           origin: "api",
           summary: `Archived ${pathBasename(fromPath)}`,
           correlationId: `generated-archive-${createId()}`,
@@ -9298,8 +9265,6 @@ export function createWorkspaceEngineCapture(
             },
           });
           requirePublishedWrite(fromPath, repaired);
-          source = await engine.readTextFile({ workspaceId, versionId, path: fromPath });
-          if (!source) throw new Error(`Generated Markdown disappeared: ${fromPath}`);
         }
         const renamed = await engine.renameTextFile({
           workspaceId,
@@ -9319,12 +9284,7 @@ export function createWorkspaceEngineCapture(
           ],
           policy,
         );
-        return {
-          fromPath,
-          path: toPath,
-          objectId: renamed.object.id,
-          changed: true,
-        };
+        return { fromPath, path: toPath, objectId: renamed.object.id };
       }
     },
 
