@@ -87,12 +87,20 @@ it("refuses a phone session by default, and only the phone-capable resolver acce
   const request = new Request("https://workspace.example/push", {
     headers: { authorization: "Bearer session-token" },
   });
-  await expect(createAccountSessionResolver(kindAuth("phone"))(request)).rejects.toMatchObject(
-    new UnauthorizedError(),
-  );
-  await expect(createAccountSessionResolver(kindAuth("desktop"))(request)).resolves.toMatchObject({
-    clientKind: "desktop",
+  const phone = createAccountSessionResolver(kindAuth("phone"))(request);
+  await expect(phone).rejects.toBeInstanceOf(UnauthorizedError);
+  await expect(phone).rejects.toMatchObject({
+    statusCode: 401,
+    code: "unauthorized",
+    message: "unauthorized",
   });
+  for (const clientKind of ["desktop", "browser"] as const)
+    await expect(createAccountSessionResolver(kindAuth(clientKind))(request)).resolves.toEqual({
+      userId: "account",
+      sessionId: "sign-in",
+      expiresAtMs: 5000,
+      clientKind,
+    });
   for (const kind of ["phone", "desktop", "browser"] as const)
     await expect(
       createPhoneCapableAccountSessionResolver(kindAuth(kind))(request),
