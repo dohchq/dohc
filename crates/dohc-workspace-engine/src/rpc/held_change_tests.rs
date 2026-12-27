@@ -1,6 +1,7 @@
 use crate::EngineService;
+use crate::rpc::tests::seed_text;
 use dohc_engine_collab::{ContentKind, DocKey, reader_resolver};
-use dohc_engine_domain::{VersionedTextStore, WriteText};
+use dohc_engine_domain::VersionedTextStore;
 use dohc_engine_protocol::{
     transport::RequestContext,
     wire::{Request, WorkspaceHandle},
@@ -75,25 +76,7 @@ async fn held_drop_rpc_preserves_history_and_undo_without_writing_the_file() {
             &NoFaults,
         )
         .unwrap();
-        VersionedTextStore::new(&mut store)
-            .write_text(
-                &WriteText {
-                    workspace_id: "drop-proof".into(),
-                    version_id: "main".into(),
-                    object_id: "note".into(),
-                    path: "note.md".into(),
-                    text: source.into(),
-                    moment_id: "source".into(),
-                    metadata_origin: "test".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 2,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
+        seed_text(&mut store, &key, "note.md", source, "source", 2);
         dohc_engine_collab::claim_base(
             &mut store,
             &key,
