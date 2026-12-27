@@ -17,16 +17,16 @@ import {
 import { stageReaderTestNode } from "../../tools/rust-engine-program/reader-test-node.mjs";
 import rustTestTimes from "./rust-test-times.json" with { type: "json" };
 
-export const RUST_SHARDS = 6;
+export const RUST_SHARDS = 8;
 // Default ubuntu-24.04 runners have 4 vCPUs, and nextest runs one test per CPU. An 8-vCPU
 // Blacksmith dispatch reserves too little. Every partition must compute the same plan, so this
 // stays a constant rather than a reading of the runner.
 export const RUST_TEST_THREADS = 4;
 export const RUST_READER_SHARD = 1;
-// The reader shard installs workspace packages (~35s extra setup) and runs the reader tests (~17s).
+// The reader shard installs workspace packages (~22s extra setup) and runs the reader tests (~18s).
 // Any Rust test that spawns Node with workspace packages (tsx, sync-relay) is pinned here so the
 // other shards skip pnpm install entirely.
-export const RUST_READER_SECONDS = 52;
+export const RUST_READER_SECONDS = 40;
 export const RUST_NODE_WORKSPACE_PREFIXES = [
   "dohc-workspace-engine::integration public_collection_recovery::",
 ];
