@@ -194,17 +194,24 @@ mod tests {
 
     #[tokio::test]
     async fn file_observation_rpc_runs_without_capture_and_drains_before_answering() {
-        observation_drain("none").await;
-    }
-    async fn observation_drain(mode: &str) {
         let root = dohc_engine_testkit::ScratchDir::new().unwrap();
         let supervisor = Box::leak(Box::new(WorkspaceSupervisor::new()));
         let service = EngineService::with_supervisor(supervisor);
         let ctx = RequestContext::unbounded();
-        let opened = service.workspace_open(&ctx, json!({ "rootDir": root.path(), "workspaceId": "observation-disabled", "captureMode": if mode == "none" { Some("none") } else { None } })).await.unwrap();
+        let opened = service
+            .workspace_open(
+                &ctx,
+                json!({
+                    "rootDir": root.path(),
+                    "workspaceId": "observation-disabled",
+                    "captureMode": "none"
+                }),
+            )
+            .await
+            .unwrap();
         let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
         let open = service.open(Some(&handle)).unwrap();
-        assert_eq!(crate::lock(&open.capture).is_none(), mode == "none");
+        assert!(crate::lock(&open.capture).is_none());
         let mut ready = open.observation.files.subscribe();
         let mut wake = open.observation.feed.subscribe();
         while !open.observation.changes_since(None).ready {

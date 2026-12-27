@@ -1307,16 +1307,37 @@ fn validate_discovery(result: &Value, id: u64, max_frame_bytes: u32) -> Result<(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod fixtures {
     use super::*;
 
-    fn config(roots: &[(&Path, &str)]) -> ConfiguredLiveHostConfig {
+    pub fn config(roots: &[(&Path, &str)]) -> ConfiguredLiveHostConfig {
         serde_json::from_value(json!({
             "version":1,"relayNamespace":"relay", "host":{"hostId":"host","hostEpoch":1,"instanceId":"instance","connectionId":"connection"},
             "workspaces": roots.iter().map(|(root,id)| json!({"root":root,"workspaceId":id,"maxRegistrations":4})).collect::<Vec<_>>(),
             "ingress":{"aggregateBytes":512*1024*1024,"applicationWorkingReserveBytes":8*1024*1024,"maxUploads":2,"uploadDeadlineMs":30_000}
         })).unwrap()
     }
+
+    pub fn attached_config(attached: &Path, private: Option<&Path>) -> ConfiguredLiveHostConfig {
+        let mut roots = vec![(attached, "attached")];
+        if let Some(private) = private {
+            roots.push((private, "private"));
+        }
+        let mut config = config(&roots);
+        config.workspaces[0].relay = Some(
+            serde_json::from_value(json!({
+                "baseUrl": "https://relay.example", "bearerToken": "actual-owner-credential"
+            }))
+            .unwrap(),
+        );
+        config
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::config;
+    use super::*;
 
     async fn close(service: &EngineService) {
         let handles: Vec<_> = lock(&service.handles).keys().cloned().collect();

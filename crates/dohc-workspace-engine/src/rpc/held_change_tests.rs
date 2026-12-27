@@ -45,8 +45,6 @@ async fn held_request(
         .result
 }
 
-// This case uses only pre-existing APIs and a wire method name, so the same
-// test can run against main without copying the implementation under test.
 #[tokio::test]
 async fn held_drop_rpc_preserves_history_and_undo_without_writing_the_file() {
     let scratch = ScratchDir::new().unwrap();
