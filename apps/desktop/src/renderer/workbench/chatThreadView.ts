@@ -190,11 +190,6 @@ interface Saved {
 
 const NO_SAVED: readonly Saved[] = [];
 
-const byAge = (
-  left: { createdAtMs: number; id: string },
-  right: { createdAtMs: number; id: string },
-) => left.createdAtMs - right.createdAtMs || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
-
 // An earlier post shows as a thread hanging from its first message.
 function postAsThread(messages: readonly ChatMessageRecord[]): ChatMessageRecord[] {
   const first = messages[0];
@@ -450,7 +445,7 @@ export function useChatThreadView(input: {
         desktop.listChannelThreads({ workspaceId, channelId, lane: "chat" }),
         withPosts ? desktop.listChannelThreads({ workspaceId, channelId, lane: "posts" }) : null,
       ]);
-      const lane = [...listed.threads].sort(byAge);
+      const lane = [...listed.threads].sort(compareMessageOrder);
       const laneIds = lane.map((each) => each.id);
       const laneKey = laneIds.join("|");
       const posts = listedPosts?.threads ?? [];

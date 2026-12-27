@@ -111,11 +111,3 @@ export function personalAgentName(agentId: string): string | null {
 export function personalAgentsVersion(): number {
   return personalVersion;
 }
-
-/** Forgets the settings read, as at startup. Only tests call it. */
-export function resetChosenColorsForTests(): void {
-  chosen = { human: null, agent: null, agents: null };
-  personal = null;
-  personalVersion += 1;
-  for (const listener of listeners) listener();
-}

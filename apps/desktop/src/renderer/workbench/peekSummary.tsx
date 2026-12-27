@@ -131,24 +131,19 @@ export function PeekUnavailable({ message }: { message: string }) {
   );
 }
 
-export function PeekReadError(props: {
-  message?: string;
-  retrying?: boolean;
-  onRetry: () => void;
-}) {
+export function PeekReadError({ retrying, onRetry }: { retrying: boolean; onRetry: () => void }) {
   usePeekCardInteractive(true);
-  const retrying = props.retrying === true;
   return (
     <span className="flex flex-col items-start gap-2" data-testid="peek-read-error">
       <span className="inline-flex items-start gap-1.5 text-[12px] leading-4 text-muted">
         <TriangleAlert size={12} aria-hidden className="mt-0.5 shrink-0 text-danger" />
-        <span>{props.message ?? "dohc could not load this preview."}</span>
+        <span>dohc could not load this preview.</span>
       </span>
       <SecondaryButton
         size="row"
         aria-disabled={retrying || undefined}
         onClick={() => {
-          if (!retrying) props.onRetry();
+          if (!retrying) onRetry();
         }}
       >
         {retrying ? "Trying again…" : "Try again"}

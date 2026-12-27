@@ -1,3 +1,4 @@
+import { selecting } from "../ui/selecting";
 import { useFocusReturn, useFocusSurface } from "../ui/focusReturn";
 import { middleClick } from "../ui/middleClick";
 import { modalReturnTarget } from "../modalFocus";
@@ -361,16 +362,6 @@ function UnreadMark(props: { unread: boolean; testId: string; className?: string
 // stop: a button named by the title, whose ::after covers the row, so a
 // press anywhere on the row, Enter and Space all open it.
 const ROW_OPEN = "[data-notice-open]";
-// A click that ends a drag selecting this text selects; it opens nothing.
-function selecting(element: Element): boolean {
-  const selection = window.getSelection();
-  return (
-    selection !== null &&
-    !selection.isCollapsed &&
-    selection.anchorNode !== null &&
-    element.contains(selection.anchorNode)
-  );
-}
 function RowTitle(props: {
   title: ReactNode;
   testId: string;

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { bridgeMock, channel, message, thread } from "./chatBridgeMock.testHarness";
 import { CollectionChangeCard } from "./CollectionChangeCard";
+import { ThreadMessages } from "./ChatPosts";
 import { RoomLane } from "./ChatLane.testHarness";
 import { emptyChatThreadReads } from "./chatThreadView";
 import { ipcErrorMessage } from "../ipcError";
@@ -68,6 +69,57 @@ beforeEach(() => {
   }));
   bridgeMock.listChatMessages.mockResolvedValue({ messages: [message({ body: "Old message" })] });
   bridgeMock.markChatThreadRead.mockResolvedValue(undefined);
+});
+
+it.each([
+  ["Run details", "chats-run-command"],
+  ["Add reaction", "chats-reaction-picker"],
+])("keeps Escape working after a click inside %s", async (name, inside) => {
+  const user = userEvent.setup();
+  const post = message();
+  render(
+    <ThreadMessages
+      workspaceId="workspace-a"
+      nav={{ level: "thread", channel: channel(), thread: thread() }}
+      channelLabel="#general"
+      messages={[post]}
+      messagesLoading={false}
+      threadLocked={false}
+      flashMessageId={null}
+      runRecords={{
+        [post.id]: {
+          runId: "run",
+          threadId: post.threadId,
+          triggerMessageId: post.id,
+          command: "example",
+          startedAtMs: post.createdAtMs,
+        },
+      }}
+      failedRun={null}
+      retryBusy={false}
+      waiting={null}
+      reactionsByMessage={new Map()}
+      decisionsByMessage={new Map()}
+      attachmentsByMessage={new Map()}
+      reactionControls={{ reactions: [], viewerAuthorId: "me", onToggle: vi.fn() }}
+      mentionCandidates={[]}
+      bookmarkFor={() => undefined}
+      bookmarkBusy={new Set()}
+      toggleBookmark={vi.fn()}
+      beginReply={vi.fn()}
+      beginResolve={vi.fn()}
+      scrollToMessage={vi.fn()}
+      setMessageNode={vi.fn()}
+    />,
+  );
+  const trigger = screen.getByRole("button", { name });
+  vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 20, 20));
+  await user.click(trigger);
+  await user.click(screen.getByTestId(inside));
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  await user.keyboard("{Escape}");
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(trigger);
 });
 
 describe("ChatLane", () => {

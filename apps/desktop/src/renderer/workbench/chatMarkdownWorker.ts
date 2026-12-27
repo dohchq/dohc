@@ -89,10 +89,7 @@ export function retainChatParser(): () => void {
   } catch {
     // Without workers, long bodies show as text.
   }
-  let released = false;
   return () => {
-    if (released) return;
-    released = true;
     panes--;
     if (panes === 0 && !running && queue.length === 0) stopWhenIdle();
   };
