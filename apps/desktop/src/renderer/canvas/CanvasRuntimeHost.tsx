@@ -1809,7 +1809,6 @@ export function CanvasRuntimeHost(props: {
           refusal={storeUpdateRefusal}
           detail={syncStatus?.engineStoreRefusedDetail}
           update={notices.desktopUpdate}
-          onRunUpdate={notices.desktopUpdate.run}
           onManageWorkspaces={manageWorkspaces}
         />
       ) : folderMissing || folderUnreadable ? (

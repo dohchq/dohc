@@ -8,7 +8,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { createRef, Profiler, useState, type ReactNode } from "react";
+import { createRef, Profiler, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
@@ -54,7 +54,7 @@ const stageDefaults = {
   renderBody: () => null,
 } satisfies Omit<StageProps, "placements">;
 
-function setup(overlay?: ReactNode, wheelZoom = true, zoom = initial.zoom) {
+function setup(wheelZoom = true, zoom = initial.zoom) {
   const ref = createRef<CanvasStageHandle>();
   const camera = { current: { ...initial, zoom } };
   const zoomLabel = { current: document.createElement("button") };
@@ -107,7 +107,6 @@ function setup(overlay?: ReactNode, wheelZoom = true, zoom = initial.zoom) {
               <>
                 <textarea data-canvas-room />
                 {inFocus && <button onClick={() => setFocus(false)}>Exit focus</button>}
-                {overlay}
               </>
             ) : (
               <webview data-cv-view="guest" src="about:blank" partition="test" />
@@ -117,7 +116,7 @@ function setup(overlay?: ReactNode, wheelZoom = true, zoom = initial.zoom) {
       </Profiler>
     );
   }
-  const { container, unmount } = render(<Surface />);
+  const { container } = render(<Surface />);
   const stage = screen.getByRole("region", { name: "Canvas" });
   stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
   const app = screen.getByRole("article", { name: "stock" });
@@ -141,7 +140,6 @@ function setup(overlay?: ReactNode, wheelZoom = true, zoom = initial.zoom) {
     stageCommits,
     camera,
     zoomLabel,
-    unmount,
   };
 }
 
@@ -515,7 +513,7 @@ it("ticks once when a guide engages and sounds every drop of a dragged widget", 
 });
 
 it("ticks once while a widget stays lined up with one just as wide, whichever edge is nearer", () => {
-  const { stage, grip } = setup(undefined, true, 0.9);
+  const { stage, grip } = setup(true, 0.9);
   const played = vi.mocked(playSound);
   played.mockClear();
   fireEvent.pointerDown(grip, press);
@@ -746,7 +744,7 @@ function editorOver(stage: HTMLElement) {
 
 it("gives the drawing editor its presses and panels, and keeps the wheel over the drawing", () => {
   vi.useFakeTimers();
-  const { stage, camera } = setup(undefined, false);
+  const { stage, camera } = setup(false);
   const { draw, paper, panel } = editorOver(stage);
   const heard = vi.fn();
   paper.addEventListener("wheel", heard);
@@ -803,7 +801,7 @@ it("adds the marks a dropped picture carries instead of opening it over the draw
 
 it("moves the ink layer with the plane on drag, wheel and restore", () => {
   vi.useFakeTimers();
-  const { stage, ref } = setup(undefined, false);
+  const { stage, ref } = setup(false);
   // Stand in for the ink layer CanvasInk renders as the stage's last child.
   const surface = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   surface.classList.add("cv-ink-surface");
@@ -859,13 +857,30 @@ it("resizes handles in quarter steps between 1x and 2.5x as the zoom changes", (
   expect(setProperty).not.toHaveBeenCalledWith("--cv-handle", expect.anything());
 });
 
-it("sizes edges from the plane's handle step without setting it on the plane", async () => {
+it("applies each handle step only to edges and selected cards", async () => {
   const css = (await import("./stage.css?raw")).default;
-  for (const step of ["1.25", "1.5", "1.75", "2", "2.25", "2.5"])
-    expect(css).toContain(
-      `.cv-plane[data-cv-handle="${step}"] :is(.cv-edge, [data-cv-selected]) {\n  --cv-handle: ${step};`,
-    );
-  expect(css).not.toMatch(/\.cv-plane\s*\{[^}]*--cv-handle/);
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(css);
+  const rules = Array.from(sheet.cssRules).filter(
+    (rule): rule is CSSStyleRule =>
+      rule instanceof CSSStyleRule && rule.style.getPropertyValue("--cv-handle") !== "",
+  );
+  const handles = (element: Element) =>
+    rules
+      .filter((rule) => element.matches(rule.selectorText))
+      .map((rule) => rule.style.getPropertyValue("--cv-handle"));
+  const { stage, app } = setup();
+  const plane = stage.querySelector(".cv-plane")!;
+  const edge = app.querySelector("[data-cv-edge=se]")!;
+  const selected = screen.getByRole("article", { name: "room" });
+  selected.setAttribute("data-cv-selected", "");
+  for (const step of ["1.25", "1.5", "1.75", "2", "2.25", "2.5"]) {
+    plane.setAttribute("data-cv-handle", step);
+    expect(handles(plane)).toEqual([]);
+    expect(handles(app)).toEqual([]);
+    expect(handles(edge)).toEqual([step]);
+    expect(handles(selected)).toEqual([step]);
+  }
 });
 
 it("offers no way to rearrange a stage without move, remove and drop handlers", () => {
