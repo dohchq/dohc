@@ -10,6 +10,42 @@
   text-align: center;
   padding: clamp(22px, 2.2vw, 42px) 20px clamp(95px, 9.5vw, 178px);
 }
+.ink-word { position: relative; }
+.ink-word svg {
+  position: absolute;
+  top: calc(50% + .39em);
+  left: -2.5%;
+  width: 105%;
+  overflow: visible;
+  pointer-events: none;
+  color: #ec532a;
+}
+[data-theme='dark'] .ink-word svg { color: #ffae63; }
+.pencil { display: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Match the pencil's travel to the stroke in the 320-unit viewBox. */
+  .ink-word { --sweep: .9s .42s cubic-bezier(.48,.08,.3,1) both; }
+  .ink-word .underline { animation: draw-line var(--sweep); }
+  .pencil { display: block; animation: draw-across var(--sweep); }
+  .pencil g { animation: lift-pencil 1.6s both; }
+  /* Keep the #demo scroll target still, even during the opening animation. */
+  .demo-section .cx-stage { animation: bring-canvas .8s .1s cubic-bezier(.2,.75,.22,1) backwards; }
+}
+@keyframes draw-line {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0); }
+}
+@keyframes draw-across { to { transform: translateX(320px); } }
+@keyframes lift-pencil {
+  0%, 10% { opacity: 0; transform: translate(-12px, -14px) rotate(-12deg); }
+  26% { opacity: 1; transform: translateY(17px); }
+  52% { transform: translateY(7px) rotate(8deg); }
+  82% { opacity: 1; transform: translateY(9px) rotate(4deg); }
+  100% { opacity: 0; transform: translate(18px, -24px) rotate(16deg); }
+}
+@keyframes bring-canvas { from { transform: translateY(38px); } }
+
 .valley {
   position: absolute;
   inset: calc(-1 * var(--nav-size)) 0 auto;
@@ -70,10 +106,10 @@
 /* Small signs of life in the valley. Positions are shares of the 640 by 400
    painting, so they stay on the chimney and the car at every width. */
 .sky-life { position: absolute; inset: 0 0 45%; overflow: clip; pointer-events: none; }
-.cloud { position: absolute; left: 0; width: 15vw; min-width: 110px; animation: drift 170s linear -40s infinite; }
+.cloud { position: absolute; left: 0; width: 15vw; min-width: 110px; animation: drift 92s linear -22s infinite; }
 .cloud:nth-of-type(1) { top: 15%; }
-.cloud:nth-of-type(2) { top: 47%; width: 10vw; animation-duration: 230s; animation-delay: -175s; }
-.cloud:nth-of-type(3) { top: 30%; width: 7vw; min-width: 70px; animation-duration: 290s; animation-delay: -120s; }
+.cloud:nth-of-type(2) { top: 47%; width: 10vw; animation-duration: 124s; animation-delay: -95s; }
+.cloud:nth-of-type(3) { top: 30%; width: 7vw; min-width: 70px; animation-duration: 150s; animation-delay: -61s; }
 .stars, .shooting, .headlight { display: none; }
 [data-theme='dark'] :is(.stars, .shooting, .headlight) { display: block; }
 .stars { position: absolute; top: 0; left: 0; width: 3px; height: 3px; color: #fff6dd; box-shadow: 8vw 9vw, 21vw 3vw, 33vw 13vw, 47vw 2vw, 61vw 7vw, 72vw 3vw, 91vw 11vw, 15vw 17vw; animation: twinkle 5s ease-in-out infinite; }
