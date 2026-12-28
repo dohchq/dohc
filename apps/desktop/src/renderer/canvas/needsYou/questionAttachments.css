@@ -1,0 +1,17 @@
+.cv-question-pictures {
+  flex:none;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;
+}
+.cv-question-picture {
+  min-width:0;overflow:hidden;border-radius:9px;border:1px solid var(--cv-line);
+  cursor:zoom-in;text-align:left;color:var(--cv-ink);
+  &:only-child {grid-column:1/-1}
+  &:hover {background:var(--cv-hover);border-color:var(--cv-accent)}
+  & > span:first-child {
+    display:flex;align-items:center;justify-content:center;height:clamp(88px,16vh,136px);background:var(--cv-paper);
+  }
+  & > span:last-child {
+    display:flex;align-items:center;justify-content:space-between;gap:6px;
+    padding:6px 8px;font-size:12px;font-weight:500;
+    & svg {flex:none;color:var(--cv-muted)}
+  }
+}
