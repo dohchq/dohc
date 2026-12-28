@@ -998,6 +998,10 @@ export function CollectionTable(props: {
   ): Promise<Context | null> => {
     if (!recovery) readingRow.current?.abort();
     const session = lists?.session;
+    let quietCreate =
+      quiet && adding.current?.tableId === chosen && adding.current?.session === session
+        ? adding.current
+        : null;
     reads.current?.abort();
     choosing.current = chosen;
     const controller = (reads.current = reading.current = new AbortController()),
@@ -1017,7 +1021,10 @@ export function CollectionTable(props: {
         () => pending() && readDenied(controller),
       )) as unknown as Described;
       if (!pending()) return null;
-      if (!validDescription(rules, collection.datasetId)) throw Error("Unavailable");
+      if (!validDescription(rules, collection.datasetId)) {
+        quietCreate = null;
+        throw Error("Unavailable");
+      }
       const picked = widget
         ? rules.tables.find((table) => table.tableId === widget.tableId)
         : (rules.tables.find((table) => table.tableId === chosen) ?? rules.tables[0]);
@@ -1062,11 +1069,9 @@ export function CollectionTable(props: {
         if (after) after = undefined;
         // A write-only table has no read context. Preserve its file input
         // while the unchanged description waits for the records response.
-        const keepCreate =
-          quiet &&
-          !prior &&
-          picked &&
-          sameCreateContext(adding.current, rules, picked.tableId, session);
+        if (prior || !picked || !sameCreateContext(quietCreate, rules, picked.tableId, session))
+          quietCreate = null;
+        const keepCreate = quietCreate && quietCreate === adding.current;
         setState((state) => (keepCreate && state === "no-read" ? state : "loading"));
       }
       if (crossed()) return interrupted();
@@ -1110,7 +1115,10 @@ export function CollectionTable(props: {
       if (!pending() || !page) return null;
       const refusal = observeRecords(page, rules, picked.tableId, controller);
       if (crossed()) return interrupted();
-      if (refusal === "history") throw Error("Unavailable");
+      if (refusal === "history") {
+        quietCreate = null;
+        throw Error("Unavailable");
+      }
       setUnfiltered(!queried && Object.keys(query).length > 0);
       setDescribed(rules);
       setTableId(picked.tableId);
@@ -1180,8 +1188,16 @@ export function CollectionTable(props: {
       setState("ready");
       return nextContext;
     } catch {
-      if (pending())
-        setState((state) => (quiet && usable.current && state === "ready" ? state : "failed"));
+      if (pending()) {
+        // A transient failure does not revoke a write-only form. A denial
+        // clears its context, and a restore or rules change invalidates it.
+        const keepCreate = quietCreate && quietCreate === adding.current;
+        setState((state) =>
+          quiet && ((usable.current && state === "ready") || (keepCreate && state === "no-read"))
+            ? state
+            : "failed",
+        );
+      }
       return null;
     } finally {
       observations.current.delete(controller);

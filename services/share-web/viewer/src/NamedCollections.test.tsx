@@ -1062,8 +1062,8 @@ it("keeps an invitation saved notice when a default record is followed by a deni
   expect(button("OK")).toBeDefined();
 });
 
-it.each(["readable", "write-only"])(
-  "keeps the next form's upload through an unchanged %s receipt refresh",
+it.each(["readable", "write-only", "failed records", "failed description", "denied", "restored"])(
+  "keeps the next upload only while the receipt refresh allows it (%s)",
   async (access) => {
     let refresh = () => {},
       records = () => {},
@@ -1089,6 +1089,7 @@ it.each(["readable", "write-only"])(
       const { operation } = JSON.parse(String(init?.body));
       if (operation === "collection") {
         if (found) await reading;
+        if (found && access === "failed description") return offline();
         return described({
           ...writable,
           createFields: [
@@ -1099,7 +1100,14 @@ it.each(["readable", "write-only"])(
       }
       if (operation === "collectionRecords") {
         if (found) await page;
-        if (access === "write-only")
+        if (found && access === "failed records") return jsonResponse({ ok: false }, 503);
+        if (found && access === "denied") return jsonResponse({ ok: false }, 404);
+        if (found && access === "restored")
+          return jsonResponse({
+            ok: true,
+            result: { status: "ready", rows: [], history: "b".repeat(64) },
+          });
+        if (access !== "readable")
           return jsonResponse({ ok: true, result: { status: "unavailable", reason: "no-read" } });
         return jsonResponse({ ok: true, result: { status: "ready", rows: [] } });
       }
@@ -1131,6 +1139,12 @@ it.each(["readable", "write-only"])(
     expect(input.isConnected).toBe(true);
     await act(async () => records());
     await act(async () => finish());
+    if (access === "denied" || access === "restored") {
+      expect(input.isConnected).toBe(false);
+      expect(host.textContent).toContain("Dinner");
+      expect(button("Save record")).toBeUndefined();
+      return;
+    }
     expect(control().value).toBe("Dinner");
     expect(host.textContent).toContain("receipt.pdf");
   },
