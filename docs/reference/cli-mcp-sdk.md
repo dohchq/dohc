@@ -431,16 +431,17 @@ Returns `{ ok: true, operationId, undo, path, trashed, trashPath?, withoutHistor
 
 ### `dohc_place_widget`
 
-Place a Markdown page, app, list or one live Data Collection record on a canvas in this home. A private Room run targets its own canvas. Other agents can pass `canvas` from dohc_list_canvases or omit it when the home has one canvas. Pass the reference from dohc_link for the Markdown file or the app or list folder. For one record, give dohc_link the typed recordId and tableId, then place its reference without view. Only lists take a view. Choose table, board or calendar. Pass field for board grouping or a calendar date. A list can have one widget per kind and field. Pass bounds in canvas coordinates to set position and size. Repeating a placement returns the existing widget unchanged with its bounds and revision. Placement grants no access. Put the returned link in your reply.
+Place a Markdown page, app, list or one live Data Collection record on a canvas in this home. A private Room run targets its own canvas. Other agents can pass `canvas` from dohc_list_canvases or omit it when the home has one canvas. Pass the reference from dohc_link for the Markdown file or the app or list folder. For one record, give dohc_link the typed recordId and tableId, then place its reference without view. Only lists take a view. Choose table, board or calendar. Pass field for board grouping or a calendar date. A list can have one widget per kind and field. Pass bounds in canvas coordinates to set position and size. Repeating a placement returns the existing widget unchanged with its bounds and revision. Placement grants no access. Put the returned work link in your reply. To compare two images from a private Room poll, pass decision instead of reference and view. Give the poll's threadId and messageId and two images, each with the exact option label and attached workspace path. This links the comparison to that same poll. Retry placement without posting again.
 
 Changes the workspace, so a shared view does not offer it.
 
-- `reference`: `string`. Required.
+- `reference`: `string`
+- `decision`: `{ threadId: string, messageId: string, images: ({ option: string, path: string })[] }`
 - `canvas`: `string`
 - `view`: `{ kind: "table" | "board" | "calendar", search?: string, filters?: ({ fieldId: UUID, value: string | number | boolean | null | (string | number | boolean | null)[] })[], sort?: { fieldId: UUID, direction: "asc" | "desc" } | null, field?: UUID }`
 - `bounds`: `{ x: number, y: number, width: number, height: number }`
 
-Returns `{ title, widgetId, status, bounds: { x, y, width, height }, revision, link }`.
+Returns `{ title, widgetId, status, bounds: { x, y, width, height }, revision, link? }`.
 
 ### `dohc_browser_open`
 
@@ -1521,18 +1522,19 @@ A private Room run targets its own canvas. External and owner agents can pass --
 #### `dohc canvas place`
 
 ```sh
-dohc canvas place <reference> [options]
+dohc canvas place [reference] [options]
 ```
 
-Place a Markdown page, app, list or record without granting access.
+Place a page, app, list, record or image comparison without granting access.
 
-Run dohc chat link --path <path> on the Markdown file or the app or list folder. For one Data Collection record, add --record <JSON ID> to that command, preserving the ID's type. Add --table if needed. Place the 43 characters inside the work link. Omit --view for a record. Repeating a placement returns the existing widget. A view is { kind: table|board|calendar, field, search, filters, sort }. A calendar needs a date field and a board needs a field to group by, using a field id from dataset describe. With --view, the same list can have one widget per kind and field.
+Run dohc chat link --path <path> on the Markdown file or the app or list folder. For one Data Collection record, add --record <JSON ID> to that command, preserving the ID's type. Add --table if needed. Place the 43 characters inside the work link. Omit --view for a record. Repeating a placement returns the existing widget. For a visual choice, first post one poll with two options and two attached images. Pass --decision with { threadId, messageId, images: [{ option, path }, { option, path }] }. Use the returned IDs, exact labels and attached workspace paths. Omit the reference and --view. Retry placement without reposting the poll. A view is { kind: table|board|calendar, field, search, filters, sort }. A calendar needs a date field and a board needs a field to group by, using a field id from dataset describe. With --view, the same list can have one widget per kind and field.
 
+- `--decision <json>`: Compare two images from a private Room poll instead of placing a reference.
 - `--view <json>`: Show a list in this view.
 - `--bounds <json>`: Place it at { x, y, width, height }.
 - `--canvas <folder>`: Target this canvas folder (defaults to the Room canvas or the only canvas).
 
-With `--json`, prints `{ schemaVersion, title, widgetId, status, bounds: { x, y, width, height }, revision, link }`.
+With `--json`, prints `{ schemaVersion, title, widgetId, status, bounds: { x, y, width, height }, revision, link? }`.
 
 #### `dohc canvas update`
 

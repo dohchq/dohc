@@ -9,6 +9,26 @@ it("distinguishes a partial Incoming listing from an empty one", () => {
   expect(renderCliResult("inboxList", { ...result, hasMore: false })).toBe("Incoming is empty.");
 });
 
+it("places a comparison instead of a work link and rejects mixed targets", () => {
+  const decision = {
+    threadId: "th_1",
+    messageId: "msg_2",
+    images: [
+      { option: "Day", path: "z.png" },
+      { option: "Night", path: "a.png" },
+    ],
+  };
+  const command = ["canvas", "place", "--decision", JSON.stringify(decision)];
+  const bounds = { x: 20, y: 40, width: 780, height: 510 };
+  expect(parseCliArguments([...command, "--bounds", JSON.stringify(bounds)], {})).toMatchObject({
+    verb: "canvasPlace",
+    decision,
+    bounds,
+  });
+  for (const extra of [["a".repeat(43)], ["--view", '{"kind":"table"}']])
+    expect(() => parseCliArguments([...command, ...extra], {})).toThrow();
+});
+
 it("parses Access refresh without operands", () => {
   expect(parseCliArguments(["access", "refresh"], {})).toMatchObject({ verb: "accessRefresh" });
   for (const extra of ["workspace", "sharing-open"])

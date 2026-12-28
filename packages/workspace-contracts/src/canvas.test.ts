@@ -1,6 +1,11 @@
 import { expect, it } from "vitest";
 import {
   ArrangeCanvas,
+  bindDecision,
+  decisionImages,
+  placeDecision,
+  isDecisionCard,
+  newCanvas,
   canvasBackground,
   CreateCanvas,
   isCanvasBackground,
@@ -390,4 +395,42 @@ it("drops a widget placed twice only when a newer dohc saved nothing more on it"
   expect(count({ tint: "red" }, { tint: "red" })).toBe(2);
   expect(count({}, { tint: "red" })).toBe(3);
   expect(count({ tint: "blue" }, { tint: "red" })).toBe(3);
+});
+
+it("links choices to tracked pictures regardless of sort order and keeps one placement per question", () => {
+  const key = { threadId: "thread", messageId: "message" };
+  const message = {
+    id: key.messageId,
+    threadId: key.threadId,
+    attachments: [
+      { ...key, pathHint: "a.png", attachmentId: "first" },
+      { ...key, pathHint: "z.png", attachmentId: "last" },
+    ],
+  };
+  const poll = { ...key, options: ["Light", "Dark"], state: "open" };
+  const input = {
+    ...key,
+    images: [
+      { option: "Dark", path: "a.png" },
+      { option: "Light", path: "z.png" },
+    ],
+  };
+  const decision = bindDecision(input, message, poll)!;
+  expect(decision.images.map((i) => i.attachmentId)).toEqual(["last", "first"]);
+  expect(
+    bindDecision({ ...input, images: [input.images[0]!, input.images[0]!] }, message, poll),
+  ).toBeUndefined();
+  expect(bindDecision(input, message, { ...poll, messageId: "other" })).toBeUndefined();
+  expect(
+    decisionImages(decision, message, { ...poll, state: "resolved" })?.map((i) => i.path),
+  ).toEqual(["z.png", "a.png"]);
+  expect(
+    decisionImages(decision, { ...message, attachments: message.attachments.slice(1) }, poll),
+  ).toBeUndefined();
+  const { layout, card } = placeDecision({ ...newCanvas("Film"), cards: [room] }, decision);
+  const saved = Layout.parse(JSON.parse(print(layout)));
+  expect(saved.cards.filter(isDecisionCard)).toEqual([card]);
+  expect(print(layout)).not.toContain("z.png");
+  expect(placeDecision(saved, decision, bounds).card).toEqual(card);
+  expect(workReferences(saved.cards)).toEqual([]);
 });

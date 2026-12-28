@@ -5438,13 +5438,59 @@
       "owner"
     ],
     "name": "dohc_place_widget",
-    "description": "Place a Markdown page, app, list or one live Data Collection record on a canvas in this home. A private Room run targets its own canvas. Other agents can pass `canvas` from dohc_list_canvases or omit it when the home has one canvas. Pass the reference from dohc_link for the Markdown file or the app or list folder. For one record, give dohc_link the typed recordId and tableId, then place its reference without view. Only lists take a view. Choose table, board or calendar. Pass field for board grouping or a calendar date. A list can have one widget per kind and field. Pass bounds in canvas coordinates to set position and size. Repeating a placement returns the existing widget unchanged with its bounds and revision. Placement grants no access. Put the returned link in your reply.",
+    "description": "Place a Markdown page, app, list or one live Data Collection record on a canvas in this home. A private Room run targets its own canvas. Other agents can pass `canvas` from dohc_list_canvases or omit it when the home has one canvas. Pass the reference from dohc_link for the Markdown file or the app or list folder. For one record, give dohc_link the typed recordId and tableId, then place its reference without view. Only lists take a view. Choose table, board or calendar. Pass field for board grouping or a calendar date. A list can have one widget per kind and field. Pass bounds in canvas coordinates to set position and size. Repeating a placement returns the existing widget unchanged with its bounds and revision. Placement grants no access. Put the returned work link in your reply. To compare two images from a private Room poll, pass decision instead of reference and view. Give the poll's threadId and messageId and two images, each with the exact option label and attached workspace path. This links the comparison to that same poll. Retry placement without posting again.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "reference": {
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]{43}$"
+        },
+        "decision": {
+          "type": "object",
+          "properties": {
+            "threadId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "messageId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "images": {
+              "minItems": 2,
+              "maxItems": 2,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "option": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  }
+                },
+                "required": [
+                  "option",
+                  "path"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "threadId",
+            "messageId",
+            "images"
+          ],
+          "additionalProperties": false
         },
         "canvas": {
           "type": "string",
@@ -5596,9 +5642,6 @@
           "additionalProperties": false
         }
       },
-      "required": [
-        "reference"
-      ],
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false
     },

@@ -49,6 +49,7 @@ import { WorkReferences, useWorkReferenceLinks } from "../workbench/workReferenc
 import { ChatLane } from "../workbench/ChatLane";
 import type { ChatThreadReads } from "../workbench/chatThreadView";
 import type { NeedsYouStore } from "./needsYou/NeedsYou";
+import type { DecisionCard } from "@dohc/workspace-contracts/canvas";
 import { trackRoomAnswer } from "./needsYou/trackRoomAnswer";
 import { createChatFileAdder } from "../workbench/chatAttachments";
 import {
@@ -349,6 +350,8 @@ export function useRoomQuestion({
 }
 
 type RoomProps = {
+  comparisons?: readonly DecisionCard[];
+  compare?: (decision: DecisionCard["decision"], inRoom?: boolean) => void;
   ctx: CanvasContext;
   reads: ChatThreadReads;
   questionStore?: NeedsYouStore;
@@ -377,6 +380,8 @@ export function CanvasRoom(props: RoomProps) {
       ctx={held.current}
       reads={props.reads}
       questionStore={props.questionStore}
+      comparisons={props.comparisons}
+      compare={props.compare}
       focusComposer={props.focusComposer}
       focusMessageId={props.focusMessageId}
       focusThreadId={props.focusThreadId}
@@ -394,6 +399,8 @@ const Room = memo(function Room({
   ctx,
   reads,
   questionStore,
+  comparisons,
+  compare,
   scope,
   focusComposer,
   focusMessageId,
@@ -523,6 +530,8 @@ const Room = memo(function Room({
       <WorkReferences.Provider value={links}>
         <ChatLane
           previewQuestionFiles={!shared}
+          comparisons={comparisons}
+          compare={shared ? undefined : compare}
           asking={!!question.panel}
           onAskAgent={(message, reveal) => {
             setChoice("");

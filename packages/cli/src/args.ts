@@ -1,7 +1,6 @@
 import { CANVAS_FLAG } from "@dohc/workspace-contracts/operation-declaration";
 import { DATASET_BATCH_ROWS } from "@dohc/security-contract/app-backend";
 import {
-  CanvasFolder,
   CanvasReadInput,
   CanvasRemoveInput,
   CanvasUpdateInput,
@@ -27,7 +26,6 @@ import {
   LinksInInput,
   LinksResolveInput,
   LinksWorkInput,
-  WorkReference,
   WorkRecordId,
 } from "@dohc/workspace-contracts/links";
 import { PlanUndoAgentRunInput } from "@dohc/workspace-contracts/agent-run-undo";
@@ -56,6 +54,8 @@ import {
   documentEditTextSchema,
   requestIdSchema,
   chatLinksGroupInputSchema,
+  canvasPlaceInput,
+  type CanvasPlaceInput,
   type CliLinkTarget,
   chatWorkReportSchema,
   LIVE_DOCUMENT_REASON_STEPS,
@@ -128,10 +128,7 @@ type CollectionVerb =
   | "collectionSetFields";
 
 type CliCommandBody =
-  | ({ verb: "canvasPlace"; reference: string } & Pick<
-      z.output<typeof CanvasUpdateInput>,
-      "canvas" | "view" | "bounds"
-    >)
+  | ({ verb: "canvasPlace" } & CanvasPlaceInput)
   | { verb: "link"; target: CliLinkTarget }
   | { [Verb in DeclaredVerb]: { verb: Verb } & DeclaredRequestInput<Verb> }[DeclaredVerb]
   | { verb: "stopSync"; agent?: string }
@@ -2931,34 +2928,36 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
       place: {
         verb: "canvasPlace",
         capabilityId: "canvas.widget.place",
-        summary: "Place a Markdown page, app, list or record without granting access.",
-        operands: "<reference>",
+        summary: "Place a page, app, list, record or image comparison without granting access.",
+        operands: "[reference]",
         flags: [
+          {
+            name: "--decision",
+            value: "json",
+            text: "Compare two images from a private Room poll instead of placing a reference.",
+          },
           { name: "--view", value: "json", text: "Show a list in this view." },
           { name: "--bounds", value: "json", text: "Place it at { x, y, width, height }." },
           CANVAS_FLAG,
         ],
         notes: [
           "Run dohc chat link --path <path> on the Markdown file or the app or list folder. For one Data Collection record, add --record <JSON ID> to that command, preserving the ID's type. Add --table if needed. Place the 43 characters inside the work link. Omit --view for a record. Repeating a placement returns the existing widget.",
+          "For a visual choice, first post one poll with two options and two attached images. Pass --decision with { threadId, messageId, images: [{ option, path }, { option, path }] }. Use the returned IDs, exact labels and attached workspace paths. Omit the reference and --view. Retry placement without reposting the poll.",
           "A view is { kind: table|board|calendar, field, search, filters, sort }. A calendar needs a date field and a board needs a field to group by, using a field id from dataset describe. With --view, the same list can have one widget per kind and field.",
         ],
         parse: (input) => {
           const [reference, ...extra] = input.operands;
           noExtraArgs(extra, "canvas place");
-          const parsed = WorkReference.safeParse(reference);
-          if (!parsed.success) return fail("Give the 43 characters inside the work link.");
-          const rawCanvas = lastValue(input, "--canvas");
-          if (rawCanvas !== undefined) {
-            const parsedCanvas = CanvasFolder.safeParse(rawCanvas);
-            if (!parsedCanvas.success) return fail("Give a canvas folder name (canvas-<uuid>).");
-            return {
-              verb: "canvasPlace",
-              reference: parsed.data,
-              canvas: parsedCanvas.data,
-              ...widgetChange(input),
-            };
-          }
-          return { verb: "canvasPlace", reference: parsed.data, ...widgetChange(input) };
+          return {
+            verb: "canvasPlace",
+            ...checkedInput(canvasPlaceInput, {
+              reference,
+              decision: jsonFlag(input, "--decision"),
+              canvas: lastValue(input, "--canvas"),
+              view: jsonFlag(input, "--view"),
+              bounds: jsonFlag(input, "--bounds"),
+            }),
+          };
         },
       },
       update: declaredWrite("canvasUpdate", (input) => {

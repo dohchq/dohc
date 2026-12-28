@@ -20,6 +20,7 @@ import { flushSync } from "react-dom";
 import {
   Archive,
   ArchiveRestore,
+  Images,
   ArrowUpRight,
   Check,
   ChevronDown,
@@ -151,7 +152,7 @@ import {
 } from "./needsYou/NeedsYou";
 import { QuestionGuide, type Visit } from "./needsYou/QuestionGuide";
 import { nextQuestion } from "./needsYou/questionDirections";
-import { RoomAnswer } from "./needsYou/NeedsYouCards";
+import { RoomAnswer, DecisionWidget } from "./needsYou/NeedsYouCards";
 import type { WaitingQuestion } from "./needsYou/needsYouStack";
 import { AgentLightsContext } from "./AgentLight";
 import { useSparks } from "./widgetSpark";
@@ -226,7 +227,14 @@ import {
   workReferences,
   type CanvasRecord,
 } from "./canvasStore";
-import { canvasBackground, starterTitle } from "@dohc/workspace-contracts/canvas";
+import {
+  canvasBackground,
+  starterTitle,
+  decisionOn,
+  isDecisionCard,
+  placeDecision,
+  type DecisionCard,
+} from "@dohc/workspace-contracts/canvas";
 import { browserCardSource, isMain, type Card } from "../../canvasLayout";
 import type {
   Bounds,
@@ -380,6 +388,7 @@ function settledWords({ working, waiting }: { working: boolean; waiting: boolean
   if (waiting) return "Canvas settled. An agent there is waiting for you.";
   return "Canvas settled.";
 }
+const desktopCard = (card: Card) => isKnownCard(card) || isDecisionCard(card);
 const blankCamera = { x: 0, y: 0, zoom: 1 };
 function starterLayout(records: CanvasRecord[], source?: Layout): Layout {
   const title = starterTitle(
@@ -390,7 +399,10 @@ function starterLayout(records: CanvasRecord[], source?: Layout): Layout {
     return {
       ...newCanvas("Canvas"),
       title,
-      cards: source.cards.map((card) => ({ ...card, id: crypto.randomUUID() })),
+      // Comparisons belong to the original Room. A duplicate starts its own.
+      cards: source.cards
+        .filter((c) => !isDecisionCard(c))
+        .map((card) => ({ ...card, id: crypto.randomUUID() })),
     };
   return { ...newCanvas(title), autoTitle: "available" };
 }
@@ -2376,7 +2388,7 @@ function Desk({
       change(
         canvas,
         (layout) => {
-          if (layout.cards.some((c) => !isKnownCard(c))) return layout;
+          if (layout.cards.some((c) => !desktopCard(c))) return layout;
           const all = [
             ...layout.cards,
             ...(localThreads ?? []).map(({ id, bounds }) => ({ id: "thread:" + id, bounds })),
@@ -2441,7 +2453,7 @@ function Desk({
       ...(canvas === id &&
       !expanded &&
       record.layout.cards.length + (localThreads?.length ?? 0) > 1 &&
-      record.layout.cards.every(isKnownCard)
+      record.layout.cards.every(desktopCard)
         ? [
             {
               id: "tidy",
@@ -2880,6 +2892,13 @@ function Desk({
     [recordsById, recordsByRoom],
   );
   const dismissReview = useRef<(() => void) | null>(null);
+  function showComparison(canvas: string, card: string, question?: WaitingQuestion) {
+    select(canvas, canvas === id && expanded === card ? card : null);
+    setActive(card);
+    setDrawing(undefined);
+    setRoomReveal({ canvas, card });
+    if (question) setQuestionFocus({ canvas, card, question: { ...question } });
+  }
   function guide(questions: readonly WaitingQuestion[]) {
     const question = nextQuestion(questions, questionFocus?.question.id);
     if (!question) return false;
@@ -2906,6 +2925,13 @@ function Desk({
             ? source.channelId
             : null;
       const room = channelId ? recordsByRoom.get(channelId) : undefined;
+      if (room && question.kind === "chat" && !agentOff(room.channel)) {
+        const target = decisionOn(room.layout.cards, question);
+        if (target) {
+          showComparison(room.layout.id, target.id, question);
+          return true;
+        }
+      }
       if (!room?.layout.cards.some((c) => c.reference === "room")) return false;
       const inline =
         question.kind === "thread" ||
@@ -3271,6 +3297,39 @@ function Desk({
     questionHome: needsYou.home,
     visit: (questions) => {
       if (guide(questions)) dismissReview.current?.();
+    },
+    compare: (canvas, decision, inRoom) => {
+      const record = recordsById.get(canvas);
+      if (!record || selected.current !== canvas || agentOff(record.channel)) return;
+      const existing = decisionOn(record.layout.cards, decision);
+      const question = needsYouStore.stack
+        .view()
+        .pending.find(
+          (q) =>
+            q.kind === "chat" &&
+            q.threadId === decision.threadId &&
+            q.messageId === decision.messageId &&
+            q.channelId === record.channel.id,
+        );
+      if (inRoom) {
+        const card = record.layout.cards.find((c) => c.reference === "room");
+        if (card && question)
+          setQuestionFocus({ canvas, card: card.id, question: { ...question }, inline: true });
+        else notice("This question is no longer waiting here. Check the latest reply in Room.");
+        return;
+      }
+      if (existing) return showComparison(canvas, existing.id, question);
+      let card: string | undefined;
+      const { changed, step } = change(canvas, (layout) => {
+        const placed = placeDecision(layout, decision);
+        card = placed.card.id;
+        placedHere.current.add(card);
+        return placed.layout;
+      });
+      if (changed && card) {
+        announce("Added comparison to canvas.", canvas, step);
+        showComparison(canvas, card, question);
+      }
     },
     closeQuestion: () => setQuestionFocus(null),
     recordsById,
@@ -4268,6 +4327,7 @@ interface LayerDeskBridge {
   questionStore: NeedsYouStore;
   questionHome: NeedsYouHome;
   visit: Visit;
+  compare: (canvas: string, decision: DecisionCard["decision"], inRoom?: boolean) => void;
   closeQuestion: () => void;
   recordsById: Map<string, CanvasRecord>;
   createFromSelection: (canvas: string, ids: readonly string[]) => void;
@@ -4456,7 +4516,14 @@ const CanvasLayer = memo(function CanvasLayer({
     (card: Card) => cardSource(card, resolved ?? sourcesRef.current),
     [resolved, sourcesRef],
   );
-  const cards = useMemo(() => record.layout.cards.filter(isKnownCard), [record.layout.cards]);
+  const cards = useMemo(() => record.layout.cards.filter(desktopCard), [record.layout.cards]);
+  const comparisons = useMemo(() => cards.filter(isDecisionCard), [cards]);
+  const compare = useCallback(
+    (decision: DecisionCard["decision"], inRoom?: boolean) =>
+      deskRef.current.compare(canvas, decision, inRoom),
+    [canvas, deskRef],
+  );
+  const privateRoom = !agentOff(record.channel);
   const seen = useSeenCanvas(standIn, seenIn, canvas, local);
   useEffect(() => {
     // Threads load on their own, and only for the canvas on screen.
@@ -4472,7 +4539,14 @@ const CanvasLayer = memo(function CanvasLayer({
   const placements = useMemo<Placement[]>(() => {
     const front = nextZ(record.layout.cards);
     const next: Placement[] = cards.map((c) => ({
-      ...placement(c, sourceFor(c)),
+      ...(isDecisionCard(c)
+        ? {
+            id: c.id,
+            bounds: c.bounds,
+            source: null,
+            decision: privateRoom ? c.decision : undefined,
+          }
+        : placement(c, sourceFor(c))),
       z: visible && c.id === activeId ? front : c.z,
       seenAs: seenAs(c.id, sourceFor(c), versionId),
     }));
@@ -4487,7 +4561,16 @@ const CanvasLayer = memo(function CanvasLayer({
       });
     }
     return next;
-  }, [record.layout.cards, cards, sourceFor, visible, activeId, localThreads, versionId]);
+  }, [
+    record.layout.cards,
+    cards,
+    sourceFor,
+    visible,
+    activeId,
+    localThreads,
+    versionId,
+    privateRoom,
+  ]);
   const root = useRef<HTMLDivElement>(null);
   useSparks(root, seen, workspaceId, placements, visible);
   const visit = useCallback<Visit>((questions) => deskRef.current.visit(questions), [deskRef]);
@@ -4687,6 +4770,13 @@ const CanvasLayer = memo(function CanvasLayer({
             <small>T3 Code</small>
           </span>
         );
+      if (p.decision || cards.some((c) => c.id === p.id && isDecisionCard(c)))
+        return (
+          <span className="cv-heading">
+            <Images size={15} />
+            <span>Comparison</span>
+          </span>
+        );
       const { source } = p;
       if (!source) {
         const card = cards.find((c) => c.id === p.id);
@@ -4759,9 +4849,23 @@ const CanvasLayer = memo(function CanvasLayer({
             questionStore={d.questionStore}
           />
         );
+      if (p.decision)
+        return visible && (!expandedId || expandedId === p.id) ? (
+          <DecisionWidget
+            key={JSON.stringify(p.decision)}
+            decision={p.decision}
+            channelId={roomId}
+            store={d.questionStore}
+            home={d.questionHome}
+            revision={contextForCard.revision}
+            focus={questionHere?.card === p.id ? questionHere.question : undefined}
+          />
+        ) : null;
       const { source } = p;
       if (!source) {
         const card = cards.find((c) => c.id === p.id);
+        if (card && isDecisionCard(card))
+          return <div className="cv-empty">This comparison belongs to a private Room.</div>;
         const unread = lookupError || (card && lookupUnread?.has(card.reference));
         const arriving = card && missingFiles.get(card.reference);
         return (
@@ -4841,6 +4945,8 @@ const CanvasLayer = memo(function CanvasLayer({
           <CanvasRoom
             ctx={contextForCard}
             reads={d.roomReads}
+            comparisons={comparisons}
+            compare={compare}
             questionStore={d.questionStore}
             focusComposer={focusRoomHere ? d.focused : undefined}
             focusMessageId={roomFocusHere?.messageId}
@@ -4968,6 +5074,9 @@ const CanvasLayer = memo(function CanvasLayer({
       expandedId,
       contextForCard,
       focusRoomHere,
+      comparisons,
+      compare,
+      roomId,
       roomFocusHere,
       questionHere,
       warmHere,

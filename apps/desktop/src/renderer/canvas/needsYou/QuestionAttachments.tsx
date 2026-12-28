@@ -1,13 +1,18 @@
 import { scanChatLinks } from "@dohc/workspace-contracts/chat-mentions";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
-import { Maximize2 } from "lucide-react";
+import { bindDecision, type DecisionCard } from "@dohc/workspace-contracts/canvas";
+import { Images, Maximize2 } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { ChatAttachmentRecord, ChatMessageRecord } from "../../../ipc/bridgeContract";
+import type {
+  ChatAttachmentRecord,
+  ChatMessageRecord,
+  ChatDecisionRecord,
+} from "../../../ipc/bridgeContract";
 import { assetUrl } from "../../editor/imageSrc";
 import { ChatImagePreview } from "../../workbench/ChatImagePreview";
 import { basenameOf } from "../../path";
-import { GhostButton } from "../../ui/controls";
+import { GhostButton, SecondaryButton } from "../../ui/controls";
 import { MiddleCutName } from "../../ui/MiddleCutName";
 import { Ref } from "../../ui/Ref";
 import {
@@ -165,5 +170,75 @@ function Pictures({ images }: { images: Picture[] }) {
         />
       )}
     </div>
+  );
+}
+
+// People can pull a two-picture poll out of Room too. Have them identify the
+// first picture explicitly. Attachment order says nothing about option order.
+export function CompareOnCanvas({
+  message,
+  poll,
+  placed,
+  compare,
+}: {
+  message: ChatMessageRecord;
+  poll: ChatDecisionRecord;
+  placed?: DecisionCard["decision"];
+  compare: (decision: DecisionCard["decision"]) => void;
+}) {
+  const [pairing, pair] = useState(false);
+  if (placed)
+    return (
+      <SecondaryButton size="compact" onClick={() => compare(placed)}>
+        <Images size={14} aria-hidden />
+        Compare on canvas
+      </SecondaryButton>
+    );
+  const options = poll.options,
+    files = message.attachments;
+  if (poll.state !== "open" || options?.length !== 2 || files?.length !== 2) return null;
+  const pairs = files.map((_, first) =>
+    bindDecision(
+      {
+        threadId: message.threadId,
+        messageId: message.id,
+        images: options.map((option, i) => ({
+          option,
+          path: files[(i + first) % 2]!.pathHint ?? "",
+        })),
+      },
+      message,
+      poll,
+    ),
+  );
+  if (!pairs[0] || !pairs[1]) return null;
+  return pairing ? (
+    <div className="flex flex-col items-start gap-1 text-xs">
+      <span>Which picture is “{options[0]}”?</span>
+      {files.map((file, i) => (
+        <SecondaryButton
+          size="compact"
+          key={file.attachmentId}
+          onClick={() => {
+            pair(false);
+            compare(pairs[i]!);
+          }}
+        >
+          <MiddleCutName
+            name={
+              basenameOf(files[0]!.pathHint!) === basenameOf(files[1]!.pathHint!)
+                ? file.pathHint!
+                : basenameOf(file.pathHint!)
+            }
+          />
+        </SecondaryButton>
+      ))}
+      <GhostButton onClick={() => pair(false)}>Cancel</GhostButton>
+    </div>
+  ) : (
+    <GhostButton onClick={() => pair(true)}>
+      <Images size={14} aria-hidden />
+      Compare on canvas
+    </GhostButton>
   );
 }

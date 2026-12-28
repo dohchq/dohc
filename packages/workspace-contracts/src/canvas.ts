@@ -1,3 +1,4 @@
+import { isSafeRelativePath } from "./workspacePaths";
 import { fileKindForPath } from "./kinds";
 import { z } from "zod";
 import { BROWSER_URL_MAX, cleanStartPageUrl, isWebAddress, parseUrl } from "./browserUrl";
@@ -285,9 +286,9 @@ export const CanvasReadResult = z.strictObject({
       .extend({ reference: WorkReference, revision: WidgetRevision.optional() })
       .strict(),
   ),
-  // Where the Room and web pages are, without a page's address.
+  // Space taken by other widgets, without addresses or question content.
   occupied: z
-    .array(z.strictObject({ kind: z.enum(["room", "browser"]), bounds: WidgetBounds }))
+    .array(z.strictObject({ kind: z.enum(["room", "browser", "decision"]), bounds: WidgetBounds }))
     .optional(),
   drawing: z.string().optional(),
 });
@@ -433,6 +434,157 @@ export const nextZ = (cards: readonly { z: number }[]) =>
 
 const key = z.string().min(1).max(256);
 const path = z.string().min(1).max(1024);
+// A comparison is a view of a Room poll. Clients without that view keep the
+// card opaque and answer in the Room. No path, reply or draft goes in the layout.
+const option = z.string().min(1).max(200);
+const question = { threadId: key, messageId: key };
+export const DecisionPlacement = z.strictObject({
+  ...question,
+  images: z.array(z.strictObject({ option, path })).length(2),
+});
+export type DecisionPlacement = z.infer<typeof DecisionPlacement>;
+export const DecisionCard = z.looseObject({
+  id: z.uuid(),
+  reference: z.literal("decision"),
+  ...placed,
+  decision: z.strictObject({
+    ...question,
+    images: z.array(z.strictObject({ option, attachmentId: key })).length(2),
+  }),
+});
+export type DecisionCard = z.infer<typeof DecisionCard>;
+export function isDecisionCard(card: Card): card is DecisionCard {
+  return card.reference === "decision" && DecisionCard.safeParse(card).success;
+}
+
+type PictureMessage = {
+  id: string;
+  threadId: string;
+  deletedAtMs?: number;
+  attachments?: readonly {
+    threadId: string;
+    messageId: string;
+    attachmentId: string;
+    pathHint?: string;
+    objectId?: string;
+    headingAnchor?: string;
+  }[];
+};
+type PicturePoll = {
+  threadId: string;
+  messageId: string;
+  state: string;
+  options?: readonly string[];
+};
+type Bound = DecisionCard["decision"];
+
+// Match a path only at placement time. From then on, follow the exact
+// attachment through renames and use the poll's own labels and order.
+function pictures(input: DecisionPlacement | Bound, message: PictureMessage, poll: PicturePoll) {
+  const { threadId, messageId, images } = input;
+  if (
+    message.deletedAtMs !== undefined ||
+    message.threadId !== threadId ||
+    message.id !== messageId ||
+    poll.threadId !== threadId ||
+    poll.messageId !== messageId ||
+    poll.options?.length !== 2 ||
+    poll.options[0] === poll.options[1] ||
+    images.length !== 2
+  )
+    return;
+  const frames = [];
+  for (const option of poll.options) {
+    const pick = images.find((i) => i.option === option);
+    if (!pick) return;
+    const matches = message.attachments?.filter(
+      (a) =>
+        a.threadId === threadId &&
+        a.messageId === messageId &&
+        ("path" in pick ? a.pathHint === pick.path : a.attachmentId === pick.attachmentId),
+    );
+    if (matches?.length !== 1) return;
+    const { attachmentId, pathHint: path, objectId, headingAnchor } = matches[0]!;
+    if (
+      !path ||
+      headingAnchor ||
+      !isSafeRelativePath(path) ||
+      fileKindForPath(path).displayKind !== "image"
+    )
+      return;
+    frames.push({ option, attachmentId, path, objectId });
+  }
+  if (frames[0]!.attachmentId === frames[1]!.attachmentId || frames[0]!.path === frames[1]!.path)
+    return;
+  return frames;
+}
+export function bindDecision(
+  input: DecisionPlacement,
+  message: PictureMessage,
+  poll: PicturePoll,
+): Bound | undefined {
+  if (poll.state !== "open") return;
+  const frames = pictures(input, message, poll);
+  if (frames)
+    return {
+      threadId: input.threadId,
+      messageId: input.messageId,
+      images: frames.map(({ option, attachmentId }) => ({ option, attachmentId })),
+    };
+}
+export function decisionImages(bound: Bound, message: PictureMessage, poll: PicturePoll) {
+  return pictures(bound, message, poll);
+}
+
+export function decisionOn(cards: readonly Card[], ask: Pick<Bound, "threadId" | "messageId">) {
+  return cards.find(
+    (c): c is DecisionCard =>
+      isDecisionCard(c) &&
+      c.decision.threadId === ask.threadId &&
+      c.decision.messageId === ask.messageId,
+  );
+}
+
+/** The next free spot beside the Room, below anything already placed there. */
+export function boundsBesideRoom(
+  cards: readonly Card[],
+  { width, height }: Pick<WidgetBounds, "width" | "height">,
+) {
+  const room = cards.find((c) => c.reference === "room")?.bounds;
+  const x = room ? room.x + room.width + 24 : 0;
+  let y = room?.y ?? 0;
+
+  for (const { bounds: b } of cards.toSorted((a, b) => a.bounds.y - b.bounds.y)) {
+    if (
+      b.x < x + width + 16 &&
+      x < b.x + b.width + 16 &&
+      b.y < y + height + 16 &&
+      y < b.y + b.height + 16
+    )
+      y = b.y + b.height + 24;
+  }
+  return { x, y, width, height };
+}
+
+export function placeDecision(layout: Layout, decision: Bound, bounds?: WidgetBounds) {
+  const { cards } = layout;
+  const existing = decisionOn(cards, decision);
+  if (existing) {
+    if (JSON.stringify(existing.decision.images) !== JSON.stringify(decision.images))
+      throw new LayoutConflict();
+    return { layout, card: existing, status: "already-present" as const };
+  }
+  bounds ??= boundsBesideRoom(cards, { width: 820, height: 560 });
+  const card = DecisionCard.parse({
+    id: crypto.randomUUID(),
+    reference: "decision",
+    decision,
+    bounds,
+    z: nextZ(cards),
+  });
+  return { layout: { ...layout, cards: [...cards, card] }, card, status: "placed" as const };
+}
+
 export const CanvasSource = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("room") }),
   z.strictObject({ kind: z.literal("file"), path, objectId: key }),

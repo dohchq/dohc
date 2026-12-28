@@ -12,7 +12,7 @@ import {
 import { popMark } from "../../reducedMotion";
 import { viewport } from "../stageGeometry";
 import type { CameraLink, Placement } from "../types";
-import type { NeedsYouStack, WaitingQuestion } from "./needsYouStack";
+import { chatQuestionId, type NeedsYouStack, type WaitingQuestion } from "./needsYouStack";
 import { direction, sides, type Side } from "./questionDirections";
 import "./questionGuide.css";
 
@@ -41,6 +41,12 @@ export function QuestionGuide(props: {
     const targets = new Map<string, Destination>();
     const room = placements.find((p) => p.source?.kind === "room");
     const widgets = new Map(placements.filter((p) => p.privateThread).map((p) => [p.id, p]));
+    const comparisons = new Map<string, Placement>();
+    for (const p of placements)
+      if (p.decision) {
+        const key = chatQuestionId(p.decision.threadId, p.decision.messageId);
+        if (!comparisons.has(key)) comparisons.set(key, p);
+      }
     for (const question of pending) {
       const source = question.kind === "thread" ? question.source : null;
       const placement =
@@ -49,7 +55,7 @@ export function QuestionGuide(props: {
             ? widgets.get("thread:" + source.linkId)
             : undefined
           : (question.kind === "chat" ? question.channelId : source?.channelId) === channel
-            ? room
+            ? (comparisons.get(question.id) ?? room)
             : undefined;
       if (!placement) continue;
       const target = targets.get(placement.id);
@@ -57,7 +63,11 @@ export function QuestionGuide(props: {
       else
         targets.set(placement.id, {
           placement,
-          name: question.kind === "thread" && placement.privateThread ? question.title : "Room",
+          name: placement.decision
+            ? "Comparison"
+            : question.kind === "thread" && placement.privateThread
+              ? question.title
+              : "Room",
           questions: [question],
         });
     }
