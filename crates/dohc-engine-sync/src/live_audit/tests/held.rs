@@ -25,38 +25,6 @@ fn apply(store: &mut EngineStore, op: &ReplicationEnvelope) -> String {
     }
 }
 
-fn copy_blobs(source: &EngineStore, target: &mut EngineStore) {
-    type Text = Vec<(String, i64, String)>;
-    let (binary, text): (Vec<Vec<u8>>, Text) = source
-        .read_with(|c| {
-            let binary = c
-                .prepare("SELECT bytes FROM binary_blobs")?
-                .query_map([], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            let text = c
-                .prepare("SELECT sha256,byte_length,text FROM blobs")?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<_, _>>()?;
-            Ok::<_, rusqlite::Error>((binary, text))
-        })
-        .unwrap();
-    target
-        .write_with(&NoFaults, |tx| {
-            for bytes in &binary {
-                put_binary_blob(tx, bytes)?;
-            }
-            for (sha, length, body) in &text {
-                tx.execute(
-                    "INSERT OR IGNORE INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)",
-                    params![sha, length, body],
-                )
-                .map_err(SyncError::persist)?;
-            }
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-}
-
 fn held(store: &EngineStore) -> Vec<(String, i64)> {
     store
         .read_with(|c| {
@@ -130,7 +98,7 @@ fn peer_edit(receiver: &mut EngineStore, seq: i64) -> ReplicationEnvelope {
     )
     .unwrap();
     write_other(&mut peer, "peer-edit", 400);
-    copy_blobs(&peer, receiver);
+    copy_blobs(&peer, receiver, TextInsert::IgnoreExisting);
     let mut op = crate::list_replication_ops(&peer, "ws", "peer", -1, 500)
         .unwrap()
         .into_iter()
