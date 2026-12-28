@@ -23,9 +23,6 @@ export interface OwnedWorkspaceReadPortInput {
 /** What a search over the owned workspace may read and return. */
 export interface OwnedWorkspaceSearchView {
   allowPath(path: string): boolean;
-  // null means every path belongs to the local workspace, so callers do not
-  // need an owner listing to filter a full-workspace search.
-  listing: WorkspacePathListing | null;
 }
 
 export interface OwnedWorkspaceLookup {
@@ -76,7 +73,10 @@ export function createOwnedWorkspaceReadPort(
       folders: (listed.folders ?? []).filter(allowed),
     });
     return {
-      listFiles: async (scope) => visible(await input.listFiles(scope)),
+      listFiles:
+        held.size === 0 && failedPrefixes.size === 0
+          ? input.listFiles
+          : async (scope) => visible(await input.listFiles(scope)),
       lookupFiles: async (paths) => visible(await input.lookupFiles(paths.filter(allowed))),
     };
   }
@@ -86,14 +86,11 @@ export function createOwnedWorkspaceReadPort(
     prepareLookup,
     async prepareSearch(): Promise<OwnedWorkspaceSearchView> {
       if (!input.hasShareState) {
-        return { listing: null, allowPath: () => true };
+        return { allowPath: () => true };
       }
       const listed = await (await prepareLookup()).listFiles();
       const allowed = new Set(listed.files.map((file) => workspacePathKey(file.path)));
-      return {
-        listing: listed,
-        allowPath: (path) => allowed.has(workspacePathKey(path)),
-      };
+      return { allowPath: (path) => allowed.has(workspacePathKey(path)) };
     },
   };
 }

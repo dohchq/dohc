@@ -51,7 +51,7 @@ const completedSearchActivity: WorkspaceSearchActivity = Object.freeze({
 
 export interface WorkspaceSearchOwnerDependencies<Workspace extends WorkspaceSearchWorkspace> {
   searchRegistry: Pick<SearchRegistry, "startSearch" | "cancel" | "disposeOwner" | "killAll">;
-  prepareOwnedSearch(workspace: Workspace): Promise<Pick<OwnedWorkspaceSearchView, "allowPath">>;
+  prepareOwnedSearch(workspace: Workspace): Promise<OwnedWorkspaceSearchView>;
   engineCaptureFor(workspaceId: string): Pick<WorkspaceEngineCapture, "flush"> | null;
   queryEngine(
     workspace: Workspace,
