@@ -3,27 +3,37 @@ import { createHash } from "node:crypto";
 import { constants, DatabaseSync } from "node:sqlite";
 import {
   datasetRevisionsPreserveAccess,
-  parseDatasetDefinition,
+  parseDatasetRevision,
   type DatasetDefinition,
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
 import { hasGeneratedDatasetRevision } from "@dohc/security-contract/dataset-authorization";
-import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import { verifyDatasetArtifacts } from "@dohc/security-contract/dataset-artifacts";
+import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import {
   earlierDatasetSchema,
   generateDatasetSchema,
 } from "@dohc/security-contract/dataset-schema";
+import type { DatasetHead } from "./journal.js";
 
-/** The worker has the approved files, without the host's revision metadata. */
-export function matchesGeneratedCollection(source: string, schemaSql: string): boolean {
-  const json = /^const definition = (\{.*\});\n/.exec(source)?.[1];
-  if (!json) return false;
+/** Approval hashes the original rules. The journal stores their compiled executable. */
+export function matchesGeneratedCollection(head: DatasetHead): boolean {
   try {
-    const definition = parseDatasetDefinition(JSON.parse(json));
-    return (
-      hasGeneratedDatasetOperations(source, definition) &&
-      generateDatasetSchema(definition) === schemaSql
-    );
+    const revision = parseDatasetRevision(JSON.parse(head.definitionJson));
+    const { definition } = revision;
+    if (
+      revision.revisionSha256 !== head.cursor.approvedRevisionHash ||
+      revision.datasetId !== head.cursor.datasetId ||
+      definition.operations.some((op) => op.kind === "action") ||
+      generateDatasetSchema(definition) !== head.schemaSql
+    )
+      return false;
+    verifyDatasetArtifacts({
+      revision,
+      schemaSql: head.schemaSql,
+      operationSource: generateDatasetOperations(definition),
+    });
+    return true;
   } catch {
     return false;
   }

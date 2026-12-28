@@ -181,6 +181,7 @@ export type PersistentCommand =
   | { kind: "open"; input: OpenRequest }
   | {
       kind: "prepare";
+      generatedBoardRead?: boolean;
       expected: DatasetCursor;
       profile?: "bulk";
       guest: Omit<GuestRequest, "limits" | "source"> & { source?: string };

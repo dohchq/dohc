@@ -34,8 +34,8 @@ export interface GuestOptions {
   persistentConnection?: boolean;
   /** Full schema inventory for connection metadata; grants remain request.tables. */
   schemaTables?: readonly string[];
-  /** Check the worker's approved schema and operation source only for a candidate Board read. */
-  isGeneratedBoardRead?: () => boolean;
+  /** The supervisor verified this Board read's generated rules and schema. */
+  generatedBoardRead?: boolean;
   /** Serves ctx.search. Only a persistent worker has indexes; paused gets the wall time spent building them. */
   search?: (args: unknown[], tables: readonly string[], paused: (ms: number) => void) => unknown[];
 }
@@ -65,7 +65,7 @@ function collectionPageSql(
   sql: string,
   params: readonly unknown[],
   indexes?: ReadonlySet<string>,
-  isGeneratedBoardRead?: () => boolean,
+  generatedBoardRead?: boolean,
 ): string {
   if (!sql.endsWith(" LIMIT ?")) return sql;
   if (params.length === 2 && indexes?.size) {
@@ -86,7 +86,7 @@ function collectionPageSql(
         group === column ||
         sql !== `${prefix}${group} IS ?${sort} LIMIT ?` ||
         !indexes.has(`${table} (${group},${id})`) ||
-        !isGeneratedBoardRead?.()
+        !generatedBoardRead
       )
         return sql;
       // Only try 512 sort-index lookups when the group has at least four times
@@ -872,7 +872,7 @@ function run(
             code: "invalid_input",
             message: `SQL parameter ${invalid + 1} must be text, a finite number, or null.`,
           });
-        if (!write) sql = collectionPageSql(sql, params, pageIndexes, options.isGeneratedBoardRead);
+        if (!write) sql = collectionPageSql(sql, params, pageIndexes, options.generatedBoardRead);
         const reuse = last?.sql === sql ? last : undefined;
         authState.writable = write && request.readOnly === false;
         authState.sessionIntrospection = false;

@@ -62,6 +62,7 @@ export type {
   MigrationPreviewReportPage,
 } from "./migration-preview-report.js";
 import { createWorkerTurns } from "./worker-turns.js";
+import { matchesGeneratedCollection } from "./dataset-sources.js";
 
 /** A batch stops taking rows at any of these, so other work waits about a second at most and one commit stays bounded. */
 const BATCH_MS = 1_000,
@@ -1090,6 +1091,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
             : options.journal.exportBlob({ ...range, record: canonical });
         });
         standing(input);
+        let generated: boolean | undefined;
         const runtime = await openPersistentAppBackend(
           {
             directory,
@@ -1108,7 +1110,13 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
             databaseBytes: current.capacityBytes,
             signal,
           },
-          options.runtime,
+          {
+            ...options.runtime,
+            // The journal verifies the checkpoint digest over these exact rules, schema
+            // and executable. A pinned or long-page source must not inherit its verdict.
+            isGeneratedSource: (source) =>
+              source === current.source && (generated ??= matchesGeneratedCollection(current)),
+          },
         );
         return {
           runtime,

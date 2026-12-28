@@ -1,9 +1,18 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
+import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { generateDatasetSchema } from "@dohc/security-contract/dataset-schema";
 import { expect, it, vi } from "vitest";
-import { matchesGeneratedCollection } from "./dataset-sources.ts";
+import { compileDatasetOperations } from "./dataset-compiler.ts";
+import { createDatasetHost } from "./dataset-host.ts";
+import { createDatasetJournal } from "./journal.ts";
+import { privateFolder } from "./private-folder.test-helper.ts";
+import { createDatasetSupervisor } from "./supervisor.ts";
+import { transactions } from "./transaction.test-helper.ts";
 import { evaluate } from "./guest.ts";
 import { DEFAULT_LIMITS, type RuntimeLimits } from "./protocol.ts";
 
@@ -46,21 +55,113 @@ const definition = parseDatasetDefinition({
 const source = generateDatasetOperations(definition);
 const schema = generateDatasetSchema(definition);
 
-it("requires the complete generated operations and schema before planning a sorted Board page", () => {
-  expect(matchesGeneratedCollection(source, schema)).toBe(true);
-  expect(matchesGeneratedCollection(source + "\n// edited", schema)).toBe(false);
-  expect(
-    matchesGeneratedCollection(
-      source,
-      schema.replace('"title" TEXT', '"title" TEXT COLLATE NOCASE'),
-    ),
-  ).toBe(false);
-  expect(
-    matchesGeneratedCollection(source, schema.replace("NOT NULL PRIMARY KEY", "PRIMARY KEY")),
-  ).toBe(false);
-});
+it.each([
+  ["js", source, schema, true],
+  ["ts", source, schema, true],
+  // The compiler strips this comment. Approval still distinguishes the edited source.
+  ["js", source + "\n// edited", schema, false],
+  ["ts", source, schema.replace('"title" TEXT', '"title" TEXT COLLATE NOCASE'), false],
+] as const)(
+  "checks approved %s rules before planning compiled Board reads (%#)",
+  async (ext, operationSource, schemaSql, generated) => {
+    const directory = await mkdtemp(join(tmpdir(), "dohc-board-"));
+    const entryPath = join(directory, "worker.mjs");
+    // Observe SQLite in the real worker without changing the guest's query or its metrics.
+    await writeFile(
+      entryPath,
+      `
+    import { DatabaseSync } from "node:sqlite";
+    import { appendFileSync } from "node:fs";
+    const prepare = DatabaseSync.prototype.prepare;
+    DatabaseSync.prototype.prepare = function(sql) {
+      if (sql.includes("NULLS FIRST")) appendFileSync("plans", sql.includes("dohc_plan") ? "bounded " : "original ");
+      return prepare.call(this, sql);
+    };
+    await import(${JSON.stringify(new URL("../dist/persistent-child.mjs", import.meta.url).href)});
+  `,
+    );
+    const db = new DatabaseSync(":memory:");
+    const transaction = transactions(db);
+    const journal = createDatasetJournal({ db, transaction });
+    const supervisor = await createDatasetSupervisor({
+      journal,
+      directory: privateFolder(join(directory, "workers")),
+      runtime: { entryPath },
+    });
+    try {
+      const host = createDatasetHost<string>({
+        db,
+        transaction,
+        journal,
+        supervisor,
+        compileOperations: compileDatasetOperations,
+        resolveAuthority: () => ({
+          principalKey: "owner",
+          caller: { kind: "owner", userId: "owner" },
+        }),
+      });
+      const scope = { workspaceId: "workspace", datasetId: definition.datasetId };
+      const revision = describeDatasetRevision({
+        definition: { ...definition, operationsPath: `operations.${ext}` },
+        revision: 1,
+        operationSource,
+        schemaSql,
+      });
+      await host.activate("owner", {
+        workspaceId: scope.workspaceId,
+        revision,
+        operationSource,
+        schemaSql,
+      });
+      const compiled = journal.head(scope, () => {}).source;
+      expect(compiled).not.toEqual(operationSource);
+      const input = {
+        limit: 50,
+        group: { fieldId: id(6), value: null },
+        sort: { fieldId: id(5), direction: "asc" },
+      };
+      const read = () =>
+        host.invoke("owner", {
+          ...scope,
+          revision: 1,
+          revisionSha256: revision.revisionSha256,
+          operationId: id(3),
+          input,
+          idempotencyKey: crypto.randomUUID(),
+        });
+      const first = await read();
+      expect(await read()).toEqual(first);
+      await supervisor.invoke({
+        scope,
+        tables: ["tickets"],
+        operation: "read",
+        input,
+        source: compiled + "\n// override",
+        caller: { kind: "owner" },
+        callerKey: "owner",
+        readOnly: true,
+        idempotencyKey: crypto.randomUUID(),
+        payloadSha256: "0".repeat(64),
+        authorize() {},
+      });
+      expect(await read()).toEqual(first);
+      const plan = generated ? "bounded" : "original";
+      expect((await readFile(join(directory, "plans"), "utf8")).trim().split(" ")).toEqual([
+        plan,
+        plan,
+        "original",
+        plan,
+      ]);
+    } finally {
+      await supervisor.close();
+      db.close();
+      await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
+    }
+  },
+);
 
 it("keeps the generated rows, cursor, limits and grants on both sorted Board plans", async () => {
+  const compiled = await compileDatasetOperations(source, definition.operationsPath);
   const db = new DatabaseSync(":memory:");
   try {
     // The null team fills the sorted prefix. Team 1.5 has enough rows but comes later.
@@ -81,7 +182,7 @@ it("keeps the generated rows, cursor, limits and grants on both sorted Board pla
         return await evaluate(
           db,
           {
-            source,
+            source: compiled,
             tables,
             operation: "read",
             callerJson: '{"kind":"owner"}',
@@ -96,7 +197,7 @@ it("keeps the generated rows, cursor, limits and grants on both sorted Board pla
           {
             persistentConnection: true,
             schemaTables: ["tickets"],
-            isGeneratedBoardRead: () => optimize,
+            generatedBoardRead: optimize,
           },
         );
       } finally {

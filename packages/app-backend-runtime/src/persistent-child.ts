@@ -16,7 +16,6 @@ import {
   migratedDatasetNumber,
 } from "@dohc/security-contract/dataset-conversion";
 import { authorize, evaluate, hasStatement, restoreIdleQuickJS, sqlTokens } from "./guest.js";
-import { matchesGeneratedCollection } from "./dataset-sources.js";
 import {
   AppBackendLimitError,
   appBackendLimit,
@@ -92,7 +91,6 @@ let sidecar: ReturnType<typeof createSearchSidecar> | undefined;
 let transaction = false;
 let queryOnly = false;
 let cachedSource: string | undefined;
-let generatedCollection: boolean | undefined;
 let busy = false;
 let lease: { close(): void } | undefined;
 const EMPTY_CHANGESET = new Uint8Array(0);
@@ -692,7 +690,6 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     expectCursor(command.expected);
     const source = command.guest.source ?? cachedSource;
     if (source === undefined) reject("invalid_input", "Missing operation source.");
-    if (source !== cachedSource) generatedCollection = undefined;
     cachedSource = source;
     const readOnly = command.guest.readOnly;
     if (readOnly) {
@@ -720,10 +717,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
           {
             persistentConnection: true,
             schemaTables: config.tables,
-            isGeneratedBoardRead: () =>
-              readOnly === true &&
-              (generatedCollection ??= matchesGeneratedCollection(source, config.schemaSql)) &&
-              Object.hasOwn(JSON.parse(command.guest.inputJson), "group"),
+            generatedBoardRead: command.generatedBoardRead,
             search: (args, tables, paused) =>
               sidecar!.search(args, tables, cursor, outsideAppCode, paused),
           },
