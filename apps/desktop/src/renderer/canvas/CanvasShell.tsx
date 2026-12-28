@@ -4995,29 +4995,33 @@ const CanvasLayer = memo(function CanvasLayer({
         const filePath = source.path;
         const ref = p.reference;
         return (
-          <AskInRoom value={canLink && ref && !openVersion ? (text) => onAskInRoom([ref], text) : null}>
-          <div
-            className="cv-file"
-            data-cv-markdown={fileKindForPath(filePath).displayKind === "markdown" ? "" : undefined}
+          <AskInRoom
+            value={canLink && ref && !openVersion ? (text) => onAskInRoom([ref], text) : null}
           >
-            <FileWidget
-              ctx={contextForCard}
-              path={filePath}
-              sync={largeFiles.get(filePath)}
-              revision={canvasChangedFiles[filePath] ?? 0}
-              {...(landingHere?.card === p.id && landingHere.heading
-                ? { headingTarget: landingHere.heading }
-                : {})}
-              {...(landingHere?.card === p.id && landingHere.match
-                ? { scrollTarget: landingHere.match, onScrollConsumed: d.matchLanded }
-                : {})}
-              onEditorReady={
-                visible && focusFileHere === p.id && activeId === p.id && !sheetOpenHere
-                  ? d.focusCreatedFile
-                  : undefined
+            <div
+              className="cv-file"
+              data-cv-markdown={
+                fileKindForPath(filePath).displayKind === "markdown" ? "" : undefined
               }
-            />
-          </div>
+            >
+              <FileWidget
+                ctx={contextForCard}
+                path={filePath}
+                sync={largeFiles.get(filePath)}
+                revision={canvasChangedFiles[filePath] ?? 0}
+                {...(landingHere?.card === p.id && landingHere.heading
+                  ? { headingTarget: landingHere.heading }
+                  : {})}
+                {...(landingHere?.card === p.id && landingHere.match
+                  ? { scrollTarget: landingHere.match, onScrollConsumed: d.matchLanded }
+                  : {})}
+                onEditorReady={
+                  visible && focusFileHere === p.id && activeId === p.id && !sheetOpenHere
+                    ? d.focusCreatedFile
+                    : undefined
+                }
+              />
+            </div>
           </AskInRoom>
         );
       }

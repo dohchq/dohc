@@ -557,11 +557,14 @@ function SelectionToolbar(props: {
         <RemoveFormatting size={14} aria-hidden />
       </BubbleButton>
       {ask && (
-        <BubbleButton label="Ask in Room" onClick={() => {
-          const { from, to } = editor.state.selection;
-          const text = editor.state.doc.textBetween(from, to, "\n");
-          if (text.trim()) ask(text);
-        }}>
+        <BubbleButton
+          label="Ask in Room"
+          onClick={() => {
+            const { from, to } = editor.state.selection;
+            const text = editor.state.doc.textBetween(from, to, "\n");
+            if (text.trim()) ask(text);
+          }}
+        >
           <MessagesSquare size={15} aria-hidden />
         </BubbleButton>
       )}
