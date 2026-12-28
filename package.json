@@ -39,7 +39,7 @@
     "lint": "oxlint",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
-    "test": "node scripts/verification/js-tests.mjs",
+    "test": "node scripts/verification/js-tests.mjs --supervise",
     "test:apps:e2e": "pnpm --filter @dohc/desktop run test:apps:e2e",
     "test:together": "pnpm --filter @dohc/desktop run test:together",
     "check:ui-rules": "node scripts/check-ui-rules.mjs",

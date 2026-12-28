@@ -583,6 +583,8 @@ Run a package's test steps with pnpm test --package <name>.
 Bare pnpm test runs the workspace and repository tests.`;
 
 async function runTests(args) {
+  const supervise = args[0] === "--supervise";
+  if (supervise) args = args.slice(1);
   if (args[0] === "--" && args.length > 1) args = args.slice(1);
   const { values, positionals } = parseArgs({
     args,
@@ -627,19 +629,18 @@ async function runTests(args) {
   }
   if (values.output === "" || values.package === "" || args.includes("--"))
     throw new Error("Missing test argument.");
-  // File runs use the package's own Vitest worker limit. Only a suite needs a slot here.
-  const { takeCheckSlot, admittedEnvironment } = await import("./heavy-check.mjs");
-  const slot = await takeCheckSlot("pnpm test", { cooperativeCancellation: true });
-  try {
-    await testWorkspace({
-      prepared: values.prepared,
-      output: values.output && resolve(values.output),
-      onlyPackage: values.package,
-      env: slot ? { ...process.env, ...admittedEnvironment(slot.dir) } : process.env,
-    });
-  } finally {
-    slot?.release();
+  // pnpm test keeps the suite's slot and process tree under the existing supervisor.
+  // Its child and the release workflow invoke this script directly without --supervise.
+  if (supervise) {
+    const { runHeld } = await import("./heavy-check.mjs");
+    process.exitCode = await runHeld(["node", import.meta.filename, ...args]);
+    return;
   }
+  return testWorkspace({
+    prepared: values.prepared,
+    output: values.output && resolve(values.output),
+    onlyPackage: values.package,
+  });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {

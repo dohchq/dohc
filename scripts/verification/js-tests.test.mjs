@@ -182,10 +182,6 @@ test("package scheduling bounds concurrency and serializes shared database consu
 
 function copyJsTestFixture(root) {
   copyFlakyFixture(root);
-  writeFileSync(
-    join(root, "scripts/verification/heavy-check.mjs"),
-    "export const takeCheckSlot = () => null;",
-  );
   for (const file of ["js-tests.mjs", "timing.mjs", "cancellation.mjs", "selection.mjs"])
     copyFileSync(new URL(file, import.meta.url), join(root, "scripts/verification", file));
 }
@@ -196,7 +192,7 @@ test("pnpm test runs one requested file and never widens a bad filter to a works
   copyJsTestFixture(root);
   writeFileSync(
     join(root, "scripts/verification/heavy-check.mjs"),
-    'export function takeCheckSlot() { throw new Error("A focused run tried to queue."); }',
+    "export function runHeld(args) { console.log(JSON.stringify(args)); return 0; }",
   );
   // Resolve js-yaml from the installed checkout, but discover packages in the fixture.
   writeFileSync(
@@ -215,11 +211,19 @@ test("pnpm test runs one requested file and never widens a bad filter to a works
   writeFileSync(join(root, "packages/core/package.json"), '{"name":"@example/core"}');
   writeFileSync(join(root, file), "");
   const invoke = (...args) =>
-    spawnSync(process.execPath, ["scripts/verification/js-tests.mjs", ...args], {
+    spawnSync(process.execPath, ["scripts/verification/js-tests.mjs", "--supervise", ...args], {
       cwd: root,
       encoding: "utf8",
       timeout: 10_000,
     });
+  const suite = invoke("--", "--package", "@example/core");
+  assert.equal(suite.status, 0, suite.stderr);
+  assert.deepEqual(JSON.parse(suite.stdout), [
+    "node",
+    join(root, "scripts/verification/js-tests.mjs"),
+    "--package",
+    "@example/core",
+  ]);
   const focused = invoke(file);
   assert.equal(focused.status, 0, focused.stdout + focused.stderr);
   const command = [
