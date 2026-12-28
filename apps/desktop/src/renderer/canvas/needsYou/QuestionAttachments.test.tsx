@@ -171,6 +171,32 @@ it("leaves inline files to ChatMarkdown, including trimmed targets, but keeps in
   expect(open).toHaveBeenCalledWith("Files/Brief.pdf");
 });
 
+it("keeps an inline image bound to the attached object on open and after failure", () => {
+  const open = vi.fn();
+  render(
+    card(
+      {
+        ...question,
+        body: "See @[Grid.jpg]",
+        attachments: [{ ...attachment("one", "Grid.jpg"), objectId: "grid" }],
+      },
+      "home",
+      open,
+    ),
+  );
+  const thumbnail = screen.getByRole("img");
+  fireEvent.click(screen.getByRole("button", { name: "Open Grid.jpg" }));
+  expect(open).not.toHaveBeenCalled();
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByRole("img").getAttribute("src")).toBe(
+    "dohc-file://home/Grid.jpg?objectId=grid",
+  );
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  fireEvent.error(thumbnail);
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.getByText("Grid.jpg")).toBeTruthy();
+});
+
 it("does not invent targets for unavailable files or preview attachments from another question", () => {
   render(
     card({

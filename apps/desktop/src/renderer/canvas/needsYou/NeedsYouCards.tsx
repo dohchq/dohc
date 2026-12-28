@@ -96,7 +96,9 @@ export function ChatQuestionCard({
   });
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.chat(id));
   const selected = draft.option;
-  const setText = (text: string) => drafts.setChat(id, (current) => ({ ...current, text }));
+  // A control resetting after a partial send must not erase words kept for recovery.
+  const setText = (text: string) =>
+    drafts.setChat(id, (current) => (current.posted ? current : { ...current, text }));
   function setNote(note: string) {
     if (selected === undefined) return;
     drafts.setChat(id, (current) => {

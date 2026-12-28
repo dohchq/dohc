@@ -747,6 +747,26 @@ it.each(["before sending", "during the send", "after the mark failed"])(
   },
 );
 
+it("recovers a custom draft if someone else answers while declining", async () => {
+  const home = stubHome([STOCK]);
+  show();
+  const list = await openList();
+  fireEvent.click(await list.findByTestId("needs-you-poll-other"));
+  fireEvent.change(list.getByTestId("needs-you-poll-other-input"), { target: { value: "30" } });
+  const sent = deferred<unknown>();
+  home.desktop.sendChatMessage.mockReturnValueOnce(sent.promise);
+  fireEvent.click(list.getByTestId("needs-you-poll-decline"));
+  await home.answeredElsewhere("stock", "20");
+  await act(async () =>
+    sent.resolve({
+      message: { id: "reply", threadId: "t" },
+      resolved: [{ messageId: "stock", resolvedByMessageId: "other" }],
+    }),
+  );
+  await list.findByText("Already answered: 20");
+  expect(list.getByText("30")).toBeTruthy();
+});
+
 it("leaves a note visible on Escape and keeps it out of a custom answer", async () => {
   const { desktop } = stubHome([STOCK]);
   show();

@@ -466,7 +466,10 @@ export function useBatchPolls(input: {
   const changeText = useCallback(
     (messageId: string, text: string) => {
       editDraft(messageId, (draft) => {
-        if (typeof draft.choice === "number") {
+        if (
+          typeof draft.choice === "number" &&
+          decisionsByMessage.get(messageId)?.options?.[draft.choice] !== undefined
+        ) {
           if (text) draft.notes[draft.choice] = text;
           else delete draft.notes[draft.choice];
         } else {
@@ -475,7 +478,7 @@ export function useBatchPolls(input: {
         }
       });
     },
-    [editDraft],
+    [decisionsByMessage, editDraft],
   );
 
   const clear = useCallback(() => {

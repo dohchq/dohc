@@ -1,14 +1,13 @@
 import { scanChatLinks } from "@dohc/workspace-contracts/chat-mentions";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
-import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2 } from "lucide-react";
+import { Maximize2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { ChatAttachmentRecord, ChatMessageRecord } from "../../../ipc/bridgeContract";
 import { assetUrl } from "../../editor/imageSrc";
-import { ImageView } from "../../ImageView";
-import { dialogPanel, Overlay, PortalOverlays } from "../../Overlay";
+import { ChatImagePreview } from "../../workbench/ChatImagePreview";
 import { basenameOf } from "../../path";
-import { GhostButton, IconButton } from "../../ui/controls";
+import { GhostButton } from "../../ui/controls";
 import { MiddleCutName } from "../../ui/MiddleCutName";
 import { Ref } from "../../ui/Ref";
 import {
@@ -159,68 +158,11 @@ function Pictures({ images }: { images: Picture[] }) {
         </GhostButton>
       )}
       {current && (
-        <PortalOverlays.Provider value>
-          <Overlay
-            onClose={close}
-            panelProps={{
-              ...dialogPanel(current.name),
-              className:
-                "dohc-elevated flex h-[84vh] w-[min(94vw,1440px)] flex-col overflow-hidden rounded-xl border border-line bg-bg text-ink",
-              onKeyDown: (event) => {
-                if (
-                  event.defaultPrevented ||
-                  event.altKey ||
-                  event.ctrlKey ||
-                  event.metaKey ||
-                  images.length < 2
-                )
-                  return;
-                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                // Leave horizontal scrolling to a zoomed-in image.
-                if (
-                  event.target instanceof HTMLElement &&
-                  event.target.scrollWidth > event.target.clientWidth
-                )
-                  return;
-                event.preventDefault();
-                event.currentTarget.focus({ preventScroll: true });
-                move(event.key === "ArrowLeft" ? -1 : 1);
-              },
-            }}
-          >
-            <div className="flex items-center gap-2 border-b border-line p-2">
-              <GhostButton size="toolbar" onClick={close}>
-                <ArrowLeft size={15} aria-hidden />
-                Back to question
-              </GhostButton>
-              <strong
-                aria-live="polite"
-                className="min-w-0 flex-1 truncate text-center text-sm"
-                title={current.path}
-              >
-                {current.path}
-              </strong>
-              {images.length > 1 && (
-                <>
-                  <IconButton
-                    aria-label="Previous image"
-                    className="size-8"
-                    onClick={() => move(-1)}
-                  >
-                    <ChevronLeft size={17} aria-hidden />
-                  </IconButton>
-                  <span className="text-xs tabular-nums text-muted">
-                    {index + 1} / {images.length}
-                  </span>
-                  <IconButton aria-label="Next image" className="size-8" onClick={() => move(1)}>
-                    <ChevronRight size={17} aria-hidden />
-                  </IconButton>
-                </>
-              )}
-            </div>
-            <ImageView key={current.src} url={current.src} path={current.path} />
-          </Overlay>
-        </PortalOverlays.Provider>
+        <ChatImagePreview
+          current={current}
+          close={close}
+          sequence={{ index, count: images.length, move }}
+        />
       )}
     </div>
   );

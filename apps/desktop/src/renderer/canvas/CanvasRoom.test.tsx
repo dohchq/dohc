@@ -524,38 +524,48 @@ it("keeps each choice's note and the custom answer separate through toggles, Esc
   expect(saved()).not.toMatch(/One per item|Pack together|Use envelopes/);
 });
 
-it("restores older drafts without treating an unavailable choice's note as a custom answer", async () => {
-  chat.addThread("shop-talk", "Shop");
-  for (const id of ["size", "colour", "material"]) {
-    chat.post("shop-talk", id, `Which ${id}?`);
-    chat.automate("shop-talk", id, null);
-    chat.ask("shop-talk", id, ["First", "Second"]);
-  }
-  localStorage.setItem(
-    'dohc:room:["home","Shop"]:answers',
-    JSON.stringify({
-      size: { text: "For prints", choice: 0 },
-      colour: { text: "Blue" },
-      material: { text: "For a missing option", choice: 2 },
-    }),
-  );
-  render(room("Shop"));
-  const dock = within(await screen.findByTestId("chats-lane-multi-poll"));
-  expect(dock.getByDisplayValue("For prints")).toBeTruthy();
-  fireEvent.click(dock.getByRole("button", { name: "Next question" }));
-  expect(dock.getByDisplayValue("Blue")).toBeTruthy();
-  fireEvent.click(dock.getByRole("button", { name: "Next question" }));
-  expect(dock.getByTestId<HTMLTextAreaElement>("chats-lane-multi-poll-note").value).toBe("");
-  fireEvent.click(dock.getByTestId("chats-lane-multi-poll-submit"));
-  await waitFor(() =>
-    expect(chat.calls("sendChatMessage")).toEqual([
-      expect.objectContaining({
-        body: "1. First\n   For prints\n\n2. Blue",
-        resolves: [{ messageId: "size", chosenOption: "First" }, { messageId: "colour" }],
+it.each(["", "Cotton"])(
+  "restores older drafts and sends only the current custom text %j for an unavailable choice",
+  async (custom) => {
+    chat.addThread("shop-talk", "Shop");
+    for (const id of ["size", "colour", "material"]) {
+      chat.post("shop-talk", id, `Which ${id}?`);
+      chat.automate("shop-talk", id, null);
+      chat.ask("shop-talk", id, ["First", "Second"]);
+    }
+    localStorage.setItem(
+      'dohc:room:["home","Shop"]:answers',
+      JSON.stringify({
+        size: { text: "For prints", choice: 0 },
+        colour: { text: "Blue" },
+        material: { text: "For a missing option", choice: 2 },
       }),
-    ]),
-  );
-});
+    );
+    render(room("Shop"));
+    const dock = within(await screen.findByTestId("chats-lane-multi-poll"));
+    expect(dock.getByDisplayValue("For prints")).toBeTruthy();
+    fireEvent.click(dock.getByRole("button", { name: "Next question" }));
+    expect(dock.getByDisplayValue("Blue")).toBeTruthy();
+    fireEvent.click(dock.getByRole("button", { name: "Next question" }));
+    const material = dock.getByTestId<HTMLTextAreaElement>("chats-lane-multi-poll-note");
+    expect(material.value).toBe("");
+    if (custom) fireEvent.change(material, { target: { value: custom } });
+    expect(material.value).toBe(custom);
+    fireEvent.click(dock.getByTestId("chats-lane-multi-poll-submit"));
+    await waitFor(() =>
+      expect(chat.calls("sendChatMessage")).toEqual([
+        expect.objectContaining({
+          body: "1. First\n   For prints\n\n2. Blue" + (custom ? "\n\n3. Cotton" : ""),
+          resolves: [
+            { messageId: "size", chosenOption: "First" },
+            { messageId: "colour" },
+            ...(custom ? [{ messageId: "material" }] : []),
+          ],
+        }),
+      ]),
+    );
+  },
+);
 
 it("keeps answers to several polls when their Room closes, and clears them once sent", async () => {
   chat.addThread("shop-talk", "Shop");
