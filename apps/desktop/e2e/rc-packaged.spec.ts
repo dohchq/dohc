@@ -1227,6 +1227,11 @@ test("22 lists refused partway all arrive once after a retry", async () => {
     .poll(() => storageWords(desk).catch(() => ""), { timeout: 300_000, intervals: [10_000] })
     .toContain("of 1,000,000,000 bytes");
 
+  // Usage can answer while the disposable server is still restarting.
+  for (let i = 0; i < 3; i += 1) {
+    await delay(10000);
+    expect(await storageWords(desk)).toContain("of 1,000,000,000 bytes");
+  }
   await sampleLoads(desk,"quota-raised");
   const before = JSON.parse(readFileSync(join(out, "quota-trace.json"), "utf8")) as {events:string[]};
   const alerts = before.events.filter(t => t.includes(" alerts ")).map(t => JSON.parse(t.split(" alerts ")[1]!) as {rules:string[];storage:boolean});
