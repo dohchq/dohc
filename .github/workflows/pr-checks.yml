@@ -354,6 +354,11 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        # Workers wait for this job's Postgres image and desktop. Let checkout
+        # retry a stalled fetch before they spend minutes waiting for both.
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '30'
         with:
           ref: ${{ github.sha }}
           fetch-depth: 2
