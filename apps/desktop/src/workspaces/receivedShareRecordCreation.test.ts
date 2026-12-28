@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ShareUnavailableError } from "@dohc/workspace-contracts/relay";
+import { CreateCollectionRecordPayload } from "../ipc/bridgeContract";
 import { createReceivedShareRecord, type LiveShareGrant } from "./receivedShareRecordCreation";
 import type {
   ShareViewFiles,
@@ -68,6 +69,10 @@ describe("received-share record drafts", () => {
   it.each([
     ["One", "One 2"],
     ["a".repeat(197) + "🌱b", "a".repeat(197) + " 2"],
+    ["界".repeat(84), "界".repeat(83) + " 2"],
+    ["🌱".repeat(63), "🌱".repeat(62) + " 2"],
+    // One grapheme fits the original filename but leaves no room for the suffix.
+    ["a" + "\u0301".repeat(125), "Untitled 2"],
   ])("resumes numbered %s after losing the create reply", async (name, numbered) => {
     const f = fixture();
     f.texts.set("trip/Tasks/" + name + ".md", "existing");
@@ -88,7 +93,11 @@ describe("received-share record drafts", () => {
     );
     if (!("kind" in partial)) throw Error("Expected a retry");
     const retry = await createReceivedShareRecord(
-      { ...input, recordId: partial.retry.recordId, name: partial.retryName ?? name },
+      CreateCollectionRecordPayload.parse({
+        ...input,
+        recordId: partial.retry.recordId,
+        name: partial.retryName,
+      }),
       f.host,
     );
     expect(retry).toMatchObject({
@@ -96,6 +105,21 @@ describe("received-share record drafts", () => {
       recordId: partial.retry.recordId,
     });
     expect(f.host.files.change).toHaveBeenCalledOnce();
+    expect(f.texts.get("trip/Tasks/" + name + ".md")).toBe("existing");
+  });
+
+  it("fits a numbered draft when the original path already takes 1,024 bytes", async () => {
+    const f = fixture();
+    const folder = "trip/" + Array(4).fill("d".repeat(249)).join("/");
+    f.host.collectionPath = folder;
+    f.texts.set(folder + "/collection.yaml", "name: Tasks\nfields: {}\n");
+    const name = "a".repeat(16);
+    f.texts.set(folder + "/" + name + ".md", "existing");
+    const result = await createReceivedShareRecord(
+      { ...input, collectionPath: folder, name, recordId: undefined },
+      f.host,
+    );
+    expect(result).toMatchObject({ path: folder + "/" + "a".repeat(14) + " 2.md" });
   });
 
   // A joined workspace's grant is the whole workspace, with no paths.
