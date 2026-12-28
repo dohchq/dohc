@@ -926,6 +926,32 @@ mod tests {
             let policy = policy(out, ignoring_case);
             assert_eq!(policy.admits_new_file(path), admitted, "{path}");
         }
+        // A rule that tracks some files never lets in more under another
+        // spelling than it does as written.
+        let only = "[[rule]]\npath = \"**\"\ntracked = false\n\
+                    [[rule]]\npath = \"Notes/**\"\ntracked = true\n";
+        assert!(policy(only, true).admits_new_file("Notes/a.md"));
+        assert!(!policy(only, true).admits_new_file("notes/a.md"));
+    }
+
+    #[test]
+    fn search_leaves_a_file_out_under_any_spelling() {
+        for (files, visibility) in [
+            ("searchable = false", None),
+            ("", Some("visibility = \"hidden\"")),
+        ] {
+            let rule = |line: &str| format!("[[rule]]\npath = \"docs/private/**\"\n{line}\n");
+            let policy = SearchPolicySnapshot {
+                files_policy: Some(parse_files_policy(&rule(files)).expect("files rule")),
+                visibility_policy: visibility
+                    .map(|line| parse_visibility_policy(&rule(line)).expect("rule")),
+                ..SearchPolicySnapshot::default()
+            };
+            assert!(path_is_search_indexed(&policy, "Docs/private/a.md"));
+            let policy = policy.ignoring_case();
+            assert!(!path_is_search_indexed(&policy, "Docs/private/a.md"));
+            assert!(path_is_search_indexed(&policy, "Docs/a.md"));
+        }
     }
 
     #[test]

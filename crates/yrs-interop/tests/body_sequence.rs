@@ -416,3 +416,12 @@ fn takes_a_stored_value_only_from_the_newest_item_when_it_holds_plain_values() {
     let level = AsRef::<Branch>::as_ref(&stored).stored_value("level");
     assert_eq!(level, Some(Any::from(2)));
 }
+
+#[test]
+fn reencodes_yjs_body() {
+    let doc = engine_doc();
+    apply_yjs(&doc, "seed");
+    let peer = engine_doc();
+    apply(&peer, &encode(&doc));
+    assert_body(&peer, 10, seed_chunks("heading"));
+}

@@ -4524,4 +4524,154 @@ mod owned_page_delete_tests {
         delete(&mut store, root, "a.md", None, false).unwrap();
         assert!(!head(&store, "a.md"));
     }
+
+    #[test]
+    fn path_clear_since_refuses_foreign_activity_after_watermark_even_with_clock_skew() {
+        let scratch = ScratchDir::new().unwrap();
+        let root = scratch.path();
+        let mut store =
+            EngineStore::open(&dohc_engine_testkit::engine_db_path(&scratch).unwrap(), 1).unwrap();
+        ensure_mutation_version_on_store(&mut store, "workspace", "main", 1, &NoFaults).unwrap();
+        let initial = versioned_text_write_with_publication_on_store(
+            &mut store,
+            &WriteText {
+                workspace_id: "workspace".into(),
+                version_id: "main".into(),
+                object_id: "obj-orig".into(),
+                path: "notes/raced.md".into(),
+                text: "Original\n".into(),
+                moment_id: "m-orig-1".into(),
+                request_id: Some("req-orig-1".into()),
+                metadata_origin: "local-file".into(),
+                metadata_summary: Some("Create".into()),
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 1_000,
+            },
+            Some(root),
+            None,
+            None,
+            None,
+            &NoFaults,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let deleted = versioned_text_delete_on_store(
+            &mut store,
+            &DeleteTextFile {
+                workspace_id: "workspace".into(),
+                version_id: "main".into(),
+                path: "notes/raced.md".into(),
+                moment_id: "m-orig-del".into(),
+                request_id: Some("req-orig-del".into()),
+                metadata_origin: "local-file".into(),
+                metadata_summary: Some("Delete".into()),
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 2_000,
+            },
+            None,
+            None,
+            None,
+            false,
+            root,
+            &(),
+            &NoFaults,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let watermark = deleted.moment.moment_order - 1;
+        // Another object is created and deleted at the same path with an earlier wall-clock
+        // timestamp and different casing.
+        versioned_text_write_with_publication_on_store(
+            &mut store,
+            &WriteText {
+                workspace_id: "workspace".into(),
+                version_id: "main".into(),
+                object_id: "obj-other".into(),
+                path: "notes/Raced.md".into(),
+                text: "Interloper\n".into(),
+                moment_id: "m-other-1".into(),
+                request_id: Some("req-other-1".into()),
+                metadata_origin: "local-file".into(),
+                metadata_summary: Some("Create other".into()),
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 500,
+            },
+            Some(root),
+            None,
+            None,
+            None,
+            &NoFaults,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        versioned_text_delete_on_store(
+            &mut store,
+            &DeleteTextFile {
+                workspace_id: "workspace".into(),
+                version_id: "main".into(),
+                path: "notes/Raced.md".into(),
+                moment_id: "m-other-del".into(),
+                request_id: Some("req-other-del".into()),
+                metadata_origin: "local-file".into(),
+                metadata_summary: Some("Delete other".into()),
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 600,
+            },
+            None,
+            None,
+            None,
+            false,
+            root,
+            &(),
+            &NoFaults,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+
+        let err = versioned_text_write_with_publication_on_store(
+            &mut store,
+            &WriteText {
+                workspace_id: "workspace".into(),
+                version_id: "main".into(),
+                object_id: initial.object.object_id.clone(),
+                path: "notes/raced.md".into(),
+                text: "Original\n".into(),
+                moment_id: "m-restore-refused".into(),
+                request_id: Some("req-restore-refused".into()),
+                metadata_origin: "restore".into(),
+                metadata_summary: Some("Restored notes/raced.md".into()),
+                metadata_correlation_id: Some("restore-agent-run-test".into()),
+                author_json: None,
+                now_ms: 3_000,
+            },
+            Some(root),
+            Some(&deleted.moment.moment_id),
+            Some(&WriteConditions {
+                create_only: true,
+                expected_sha256: None,
+                path_clear_since: Some(PathClearSince {
+                    after_moment_order: watermark,
+                    allowed_object_id: initial.object.object_id,
+                    expected_head_moment_id: Some(deleted.moment.moment_id.clone()),
+                }),
+            }),
+            None,
+            &NoFaults,
+            &CancellationToken::new(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                RuntimeError::Domain(DomainError::InvalidInput {
+                    reason: "restore-path-collision"
+                })
+            ),
+            "expected restore-path-collision, got {err:?}"
+        );
+    }
 }

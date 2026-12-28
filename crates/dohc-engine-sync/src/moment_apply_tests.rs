@@ -2703,3 +2703,5 @@ mod owner_retirement;
 mod carried_host_update;
 #[path = "moment_apply_tests/drained_admission.rs"]
 mod drained_admission;
+#[path = "moment_apply_tests/owner_capture_admission.rs"]
+mod owner_capture_admission;

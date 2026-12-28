@@ -4744,6 +4744,91 @@ mod capture_batch_retry_tests;
 mod live_session_deferral_tests;
 
 #[cfg(test)]
+mod stat_hint_seed_tests {
+    use super::{NARROWED_SEED_SENTINEL_SHA, seed_identity};
+    use crate::capture_stat_hints::{decode, encode, persistable_hints};
+    use dohc_engine_domain::{CaptureManifestSeedEntry, SECRET_SEED_SENTINEL_SHA};
+    use dohc_engine_files::StatHintEntry;
+    use sha2::{Digest, Sha256};
+
+    fn sha_hex(bytes: &[u8]) -> String {
+        dohc_engine_storage::hex(&Sha256::digest(bytes))
+    }
+
+    fn seed(path: &str, size: u64, sha256: &str) -> CaptureManifestSeedEntry {
+        CaptureManifestSeedEntry {
+            path: path.to_owned(),
+            size,
+            sha256: sha256.to_owned(),
+        }
+    }
+
+    fn hint(path: &str, size: u64, mtime_ms: i64, sha256: &str) -> StatHintEntry {
+        StatHintEntry {
+            path: path.to_owned(),
+            size,
+            mtime_ms,
+            sha256: sha256.to_owned(),
+            file_identity: None,
+        }
+    }
+
+    /// The seed pairs a hinted mtime only with its exact head, and never for
+    /// a narrowed path, a secret, or an entry the hints never paired.
+    #[test]
+    fn a_seed_entry_reuses_its_hint_only_for_its_exact_owned_head() {
+        let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
+        std::fs::create_dir_all(scratch.path().join(".dohc")).unwrap();
+        std::fs::write(
+            scratch.path().join(".dohc/files.toml"),
+            "[[rule]]\npath = \"private/**\"\ntracked = false\n",
+        )
+        .unwrap();
+        let policy =
+            dohc_engine_runtime::search::read_engine_search_policy(scratch.path()).files_policy;
+        assert!(policy.is_some());
+        let hello = sha_hex(b"hello");
+        // Persisting already drops the narrowed path; a file written by hand
+        // or by an older policy could still name it, so build the hints
+        // without that filter.
+        let hints = persistable_hints(
+            [
+                hint("note.md", 5, 1_111, &hello),
+                hint("private/journal.md", 5, 2_222, &hello),
+                hint("zero.md", 5, 0, &hello),
+            ],
+            |_| false,
+        );
+        let hints = decode(&encode("ws", &hints).unwrap(), "ws").unwrap();
+        let identity = |entry| seed_identity(&policy, Some(&hints), &entry);
+
+        assert_eq!(
+            identity(seed("note.md", 5, &hello)),
+            (5, hello.clone(), 1_111)
+        );
+        assert_eq!(
+            identity(seed("note.md", 5, &sha_hex(b"world"))),
+            (5, sha_hex(b"world"), 0)
+        );
+        assert_eq!(identity(seed("note.md", 6, &hello)), (6, hello.clone(), 0));
+        assert_eq!(identity(seed("zero.md", 5, &hello)), (5, hello.clone(), 0));
+        assert_eq!(
+            identity(seed("private/journal.md", 5, &hello)),
+            (5, NARROWED_SEED_SENTINEL_SHA.to_owned(), 0)
+        );
+        assert_eq!(
+            identity(seed(".env", 9, SECRET_SEED_SENTINEL_SHA)),
+            (9, SECRET_SEED_SENTINEL_SHA.to_owned(), 0)
+        );
+        // Without hints, as for an undo or a version switch, nothing pairs.
+        assert_eq!(
+            seed_identity(&policy, None, &seed("note.md", 5, &hello)),
+            (5, hello, 0)
+        );
+    }
+}
+
+#[cfg(test)]
 mod moment_recorded_payload_tests {
     use super::{MAX_EVENT_PATHS, moment_recorded_payload};
 

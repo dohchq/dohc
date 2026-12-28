@@ -2,6 +2,7 @@ use yrs::stored_items::{first_inexact_item, first_misplaced_item, has_skipped_cl
 use yrs::updates::decoder::Decode;
 use yrs::{
     ClientID, Doc, GetString, Map, MapPrelim, OffsetKind, Options, ReadTxn, Text, Transact, Update,
+    ID,
 };
 
 fn keeping(offset_kind: OffsetKind) -> Doc {
@@ -23,6 +24,16 @@ fn typed(client: u8, text: &str) -> Vec<u8> {
     let mut update = vec![1, 1, client, 0, 0x04, 1, 1, b't'];
     update.push(u8::try_from(text.len()).expect("a short text"));
     update.extend_from_slice(text.as_bytes());
+    update.push(0);
+    update
+}
+
+/// An emoji and a letter of client 1 at clock 0, placed before client 2's
+/// first item, so they wait until that item arrives.
+fn emoji_and_letter_waiting_for_client_two() -> Vec<u8> {
+    let mut update = vec![1, 1, 1, 0, 0x44, 2, 0];
+    update.push(5);
+    update.extend_from_slice("\u{1f600}x".as_bytes());
     update.push(0);
     update
 }
@@ -51,6 +62,28 @@ fn every_item_of_an_edited_document_holds_its_length() {
         assert_eq!(first_inexact_item(&txn), None, "{offset_kind:?}");
         assert!(!has_skipped_clocks(&txn));
     }
+}
+
+#[test]
+fn an_item_waiting_for_another_holds_its_length() {
+    let doc = keeping(OffsetKind::Utf16);
+    apply(&doc, &emoji_and_letter_waiting_for_client_two());
+    let txn = doc.transact();
+    assert_eq!(first_inexact_item(&txn), None);
+    assert!(!has_skipped_clocks(&txn));
+}
+
+#[test]
+fn an_item_cut_inside_a_surrogate_pair_does_not_hold_its_length() {
+    let doc = keeping(OffsetKind::Utf16);
+    apply(&doc, &emoji_and_letter_waiting_for_client_two());
+    // Client 2's item, and a collected block over the emoji's first clock.
+    // The waiting text is cut where that block ends, inside the pair.
+    let mut update = vec![2, 1, 2, 0, 0x04, 1, 1, b't', 1, b'b'];
+    update.extend_from_slice(&[1, 1, 0, 0, 1, 0]);
+    apply(&doc, &update);
+    let txn = doc.transact();
+    assert_eq!(first_inexact_item(&txn), Some(ID::new(ClientID::new(1), 1)));
 }
 
 #[test]
@@ -147,4 +180,17 @@ fn every_item_of_a_document_of_texts_and_keys_sits_with_its_neighbours() {
         second.remove_range(&mut txn, 1, 3);
     }
     assert_eq!(first_misplaced_item(&doc.transact()), None);
+}
+
+#[test]
+fn an_item_placed_between_two_collections_does_not_sit_with_its_neighbours() {
+    let doc = keeping(OffsetKind::Utf16);
+    // A value under the key `k` of the root `m`, and a letter under `t`.
+    let mut keyed_and_letter = vec![2, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
+    keyed_and_letter.extend_from_slice(&[1, 10, 0, 0x04, 1, 1, b't', 1, b'a', 0]);
+    apply(&doc, &keyed_and_letter);
+    assert_eq!(first_misplaced_item(&doc.transact()), None);
+    // A letter placed after that letter and before that value.
+    apply(&doc, &[1, 1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0]);
+    assert!(first_misplaced_item(&doc.transact()).is_some());
 }

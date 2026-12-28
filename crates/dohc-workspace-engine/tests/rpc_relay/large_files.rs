@@ -351,6 +351,11 @@ async fn a_large_file_in_a_version_moves_beside_another_devices_file() {
     another_device_takes_the_name_in_a_version(FILM).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_file_in_a_version_moves_beside_a_name_in_another_case() {
+    another_device_takes_the_name_in_a_version("Film.MOV").await;
+}
+
 /// This device has the film, and another has sent files with these names.
 async fn film_and_their_files(relay: &FakeRelay, theirs: &[&str]) -> Home {
     let mut here = unclaimed_device(relay).await;
