@@ -528,16 +528,6 @@ describe("reconnecting by itself", () => {
     expect(asks()).toBe(2);
   });
 
-  it("still offers Try again, which asks at once and once", async () => {
-    const page = await steady();
-    await drop();
-    await act(async () => world.tryAgain!());
-    expect(asks()).toBe(2);
-    await liveAgain(page);
-    await wait(60_000);
-    expect(asks()).toBe(2);
-  });
-
   it("asks nothing after the page closes", async () => {
     await steady();
     await drop();

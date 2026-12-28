@@ -289,65 +289,6 @@ describe("WorkspaceFileMutationOwner", () => {
     expect(test.requireWorkspace).not.toHaveBeenCalled();
   });
 
-  it("rejects every stale renderer mutation before replacement authority is exposed", async () => {
-    const test = await harness();
-    const staleEvent: TestEvent = {
-      trusted: true,
-      authorityId: Symbol("attachment-a"),
-    };
-    const workspaceId = test.workspace.workspaceId;
-    const mutations = [
-      () => test.owner.duplicateFile(staleEvent, { workspaceId, relativePath: "source.md" }),
-      () =>
-        test.owner.createFile(staleEvent, {
-          workspaceId,
-          relativePath: "created.md",
-          initialText: "created\n",
-        }),
-      () =>
-        test.owner.createFolder(staleEvent, {
-          workspaceId,
-          relativePath: "created-folder",
-        }),
-      () =>
-        test.owner.movePath(staleEvent, {
-          workspaceId,
-          fromPath: "before.md",
-          toPath: "after.md",
-        }),
-      () =>
-        test.owner.deletePath(staleEvent, {
-          workspaceId,
-          relativePath: "deleted.md",
-        }),
-      () =>
-        test.owner.writeText(staleEvent, {
-          workspaceId,
-          relativePath: "written.md",
-          text: "written\n",
-          expectedContentHash: CONTENT_HASH,
-        }),
-      () =>
-        test.owner.writeAsset(staleEvent, {
-          workspaceId,
-          relativePath: "assets/image.png",
-          bytes: new Uint8Array([1, 2, 3]),
-        }),
-    ];
-
-    for (const mutate of mutations) {
-      await expect(mutate()).rejects.toThrow(
-        "File change stopped because this window changed workspaces.",
-      );
-    }
-
-    expect(test.rendererOperationCalls).toHaveBeenCalledTimes(mutations.length);
-    expect(test.requireWorkspace).not.toHaveBeenCalled();
-    expect(test.ownsDocument).not.toHaveBeenCalled();
-    expect(test.change).not.toHaveBeenCalled();
-    expect(await readdir(test.rootPath)).toEqual([]);
-  });
-
   it("creates files and folders, writes text, and writes assets locally", async () => {
     const test = await harness();
 

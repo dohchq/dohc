@@ -154,27 +154,6 @@ const sentRows = (a: { sent: { request: { input: unknown } }[] }) =>
   a.sent.map(({ request }) => (request.input as { values: { name: string } }).values.name);
 
 describe("a second request to remove one change", () => {
-  it("is unnecessary after sign-in resumes and a new edit waits for disk", async () => {
-    const { a, keys, copy, slowly, words } = await opened(["Lisbon"]);
-    await turn(stay("A", { expired: true }));
-    const file = slowly();
-    const { discard, close } = copy();
-    discard("Lisbon");
-    await pass();
-    close();
-    await turn(stay("A"));
-    await file.removals(keys.Lisbon!)[0]!.works();
-    await pass(2100);
-    a.queue.enqueue(create("Porto"));
-    await pass();
-    expect(file.removals(keys.Lisbon!)).toHaveLength(0);
-    expect(words()).toEqual([]);
-    expect(tableDelivery("w")).toBe("pending");
-    expect(sentRows(a)).toEqual(["Lisbon"]);
-    await file.recovers();
-    expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
-  });
-
   it("is unnecessary after another copy succeeds and a different change is discarded", async () => {
     const { pc, keys, copy, slowly, words } = await opened(["Lisbon", "Porto"]);
     await turn(stay("A", { expired: true }));

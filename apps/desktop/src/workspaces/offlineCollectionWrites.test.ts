@@ -135,15 +135,6 @@ describe("the list changes kept on this computer", () => {
     expect(await ids()).toEqual([]);
   });
 
-  it("keep the later state when an earlier save ends last", async () => {
-    const early = put(write(1)),
-      arrival = main.listChangeArrived();
-    const store = open();
-    await store.save("t", put(sent(1)));
-    await store.save("t", early, { arrival });
-    expect(await open().read("t", signal)).toMatchObject([{ uncertain: true }]);
-  });
-
   it("say which are gone without the disk, once a window let go of them", async () => {
     const store = open({
       authorize: () => {

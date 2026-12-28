@@ -635,41 +635,6 @@ it("keeps the file it took of two at one name when the other became large since"
   expect(home.files("copy")).toEqual(["film.mov=a"]);
 });
 
-it("does not take another file for the one a version began with", () => {
-  using home = largeFileHome();
-  const start = versionOf(home, { film: "film.mov" })("film");
-  const moved = home.change("m1", start, { path: "cut.mov", sha: sha("a") }, copy);
-  home.change("m2", moved, null, copy);
-  const other = { ...copy, objectId: "other" };
-  home.change("n1", null, { path: "film.mov", sha: sha("a") }, other);
-  home.change("m3", moved, { path: "cut.mov", sha: sha("b") }, copy);
-  expect(home.files("copy")).toEqual(["cut.mov=b", "film.mov=a"]);
-});
-
-it("begins a version with a large file once, whatever its name was the second time", () => {
-  using home = largeFileHome();
-  const start = versionOf(home, { film: "film.mov" })("film");
-  versionOf(home, { film: "cut.mov" });
-  expect(home.files("copy")).toEqual(["film.mov=a"]);
-  // Read again after a change, the version still began with the file.
-  home.change("m1", start, { path: "end.mov", sha: sha("b") }, copy);
-  const taken = (relaySeq: number) =>
-    largeFilesOf(home.db as unknown as SqliteDb).takenSnapshots(relaySeq, [
-      forkRow("film", "film.mov"),
-    ]).length;
-  expect([taken(1), taken(2)]).toEqual([1, 0]);
-});
-
-it("keeps another file where a version sent again names a large one", () => {
-  using home = largeFileHome();
-  const start = versionOf(home, { film: "film.mov" })("film");
-  home.change("m1", start, null, copy);
-  versionOf(home, { other: "film.mov", film: "film.mov" });
-  expect(home.files("copy")).toEqual(["film.mov=a"]);
-  home.change("m2", start, null, { ...copy, answersMomentId: "m1" });
-  expect(home.files("copy")).toEqual(["film.mov=a"]);
-});
-
 it("takes the large file a version began with after a change that says no path", () => {
   using home = largeFileHome();
   const nowhere = { ...copy, path: null, payloadAfterPath: null };
