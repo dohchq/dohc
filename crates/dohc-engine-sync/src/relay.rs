@@ -5373,17 +5373,16 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     params![workspace_id, identity.replication_epoch, identity.stream_identity, bootstrap_complete],
                 )
                 .map_err(SyncError::persist)?;
-                // Direct-write marks name this origin's journal positions, which
-                // a recovered origin starts over.
-                for table in [
-                    "shared_channel_push_state",
-                    "share_proposal_push_state",
-                    "share_direct_write_state",
-                    "share_direct_write_marks",
-                    "share_direct_write_plan",
+                // Share progress and direct-write marks refer to journal positions
+                // that start over on the recovered origin.
+                for sql in [
+                    "DELETE FROM shared_channel_push_state WHERE workspace_id=?1",
+                    "DELETE FROM share_proposal_push_state WHERE workspace_id=?1",
+                    "DELETE FROM share_direct_write_state WHERE workspace_id=?1",
+                    "DELETE FROM share_direct_write_marks WHERE workspace_id=?1",
+                    "DELETE FROM share_direct_write_plan WHERE workspace_id=?1",
                 ] {
-                    tx.execute(&format!("DELETE FROM {table} WHERE workspace_id=?1"), [workspace_id])
-                        .map_err(SyncError::persist)?;
+                    tx.execute(sql, [workspace_id]).map_err(SyncError::persist)?;
                 }
                 usize::try_from(preserved_ops).map_err(|_| SyncError::CoordinateDiverged)
             }))?;
