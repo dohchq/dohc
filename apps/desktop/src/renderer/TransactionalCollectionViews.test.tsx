@@ -68,7 +68,9 @@ vi.mock("@dohc/collection-views", () => ({
       data-month={props.date ? `${props.date.getFullYear()}-${props.date.getMonth() + 1}` : ""}
     >
       <button onClick={() => props.onViewModeChange?.("week")}>Week</button>
-      <button onClick={() => props.onNavigate?.(new Date(2027, 0, 1))}>January</button>
+      <button onClick={() => props.onNavigate?.(new Date(new Date().getFullYear() + 1, 0, 1))}>
+        January
+      </button>
       {props.nearbyDates?.length ? <span>Nearby {props.nearbyDates.join(" ")}</span> : null}
       {props.records.map((record) => (
         <span key={record.id}>
@@ -1225,11 +1227,13 @@ it("tells a widget when it shows another month or search, and not when it only r
   });
   await waitFor(() => expect(month).toHaveBeenCalled());
   const calls = month.mock.calls.length;
+  await viewIdle("calendar");
   await pick("Refresh");
   await waitFor(() => expect(month.mock.calls.length).toBeGreaterThan(calls));
   expect(looks(month).size).toBe(1);
   expect(looks(month)).not.toContain(undefined);
-  fireEvent.click(await screen.findByRole("button", { name: "January" }));
+  await viewIdle("calendar");
+  fireEvent.click(screen.getByRole("button", { name: "January" }));
   await waitFor(() => expect(looks(month).size).toBe(2));
   cleanup();
   const search = telling(table, async () => ({ ...empty, rows: [rose] }));
