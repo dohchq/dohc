@@ -539,128 +539,66 @@ main img { image-rendering: pixelated; }
   --edge: max(4.5vw, (100vw - 1380px) / 2);
   /* What the workbench leaves for the words. */
   --room: calc(100vw - var(--tall) * 340 / 268 - var(--edge) - 1.5vw);
-  /* When the first cylinder fires, and how long each one takes. */
-  --lift: .45s;
-  --beat: .42s;
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--tall);
+  padding-left: var(--edge);
+  overflow: clip;
   color: var(--ink);
   background: #1f1527;
 }
-.garage-floor {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  height: var(--tall);
-  /* Clear of the rafters. */
-  padding: 24px 0 0 var(--edge);
-  overflow: clip;
-}
-.garage-floor > :is(.section-head, .rig) { position: relative; z-index: 1; width: var(--room); }
-.under h2 { font-size: min(var(--room) / 7.4, 80px); }
-.under .section-lede { margin-top: 16px; color: #ecd9cf; font-size: clamp(15px, 1.22vw, 20px); text-wrap: pretty; }
+.under .section-head { position: relative; z-index: 1; width: var(--room); }
+.under h2 { font-size: min(var(--room) / 5.7, 104px); }
+.under .section-lede { margin-top: 22px; color: #ecd9cf; font-size: clamp(19px, 1.7vw, 27px); line-height: 1.4; }
+.under .btn { min-height: 52px; margin: 30px 24px 0 0; padding-inline: 24px; border-color: transparent; font-size: 17px; color: #101f2b; background: #fff8ea; }
+.under .btn:hover { background: #fff; }
+.under .btn:focus-visible { outline: 3px solid #ffc98b; outline-offset: 3px; }
+.under .section-head > a { display: inline-block; margin-top: 30px; color: #fff8ea; }
 
-/* Code to try and break. */
-.rig { margin-top: 22px; padding: 16px 18px 18px; border: solid #17172b; border-width: 4px 4px 0; box-shadow: 0 4px #f09a45, 0 8px #17172b; background: #2b1c30; }
-.rig h3 { font: 700 21px/1.2 var(--font-display); letter-spacing: -.02em; }
-.rig p { margin-top: 4px; font-size: 14px; line-height: 1.4; color: #dcc6c4; text-wrap: pretty; }
-.rig button { min-height: 36px; padding: 6px 12px; border: 0; font: 650 14px/1.2 var(--font-sans); letter-spacing: -.01em; color: #2b1c30; background: #ffc98b; cursor: pointer; white-space: nowrap; }
-.rig button:hover { background: #ffdcb3; }
-.rig .verdict button { color: #ffc98b; background: none; box-shadow: inset 0 0 0 2px #ffc98b; }
-.rig .verdict button:hover { background: #ffc98b26; }
-.rig button:active { translate: 0 1px; }
-.rig :is(button, textarea):focus-visible { outline: 3px solid #fff8ea; outline-offset: 2px; }
-.tries { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.rig textarea, .verdict { display: block; width: 100%; padding: 12px 14px; background: #17121f; }
-.rig textarea { margin-top: 10px; border: 0; resize: none; font: 500 14px/1.55 ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace; color: #fff3df; }
-.verdict { display: flex; align-items: center; gap: 12px; min-height: 66px; border-top: 2px solid #2b1c30; }
-.verdict output { flex: 1; min-width: 0; font-size: 14px; line-height: 1.4; }
-.verdict b { display: block; font-weight: 600; }
-.verdict code { display: block; max-height: 4.2em; overflow: hidden; font: 500 12px/1.4 ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace; color: #ff9d8a; overflow-wrap: anywhere; }
-
-/* Six cylinders, six jobs. */
-.jobs { padding: 34px var(--edge) 40px; border-top: 4px solid #17172b; background: #2b1c30; }
-.jobs > * { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 24px; margin-inline: -10px; }
-.jobs ol { counter-reset: job; }
-.jobs li { display: grid; grid-template-columns: auto 1fr; column-gap: 14px; align-content: start; padding: 10px; font-size: 18px; line-height: 1.3; letter-spacing: -.015em; counter-increment: job; }
-.jobs li::before { content: counter(job); grid-row: span 3; align-self: start; width: 1.9em; font: 700 1.05em/1.9 var(--font-display); text-align: center; color: #2b1c30; background: #ffc98b; }
-.jobs b { font-weight: 650; }
-.jobs span { font-size: 15px; line-height: 1.4; letter-spacing: -.01em; color: #dcc6c4; text-wrap: pretty; }
-.jobs a { color: #ffc98b; text-underline-offset: 4px; }
-.jobs li a { justify-self: start; padding-block: 4px; font-size: 14px; letter-spacing: -.01em; }
-.jobs > div { margin-top: 20px; font-size: 15px; line-height: 1.5; }
-.jobs p { max-width: 74ch; padding-inline: 10px; color: #dcc6c4; text-wrap: pretty; }
-.jobs p:first-child { grid-column: span 2; }
-.jobs p a { display: table; margin-bottom: 6px; }
-
-.bench { position: absolute; inset: 0 0 0 auto; border: 0; background: none; text-align: center; }
-.engine-art { display: block; position: relative; height: 100%; aspect-ratio: 340 / 268; image-rendering: pixelated; }
+.engine-art { position: absolute; inset: 0 0 0 auto; height: 100%; aspect-ratio: 340 / 268; image-rendering: pixelated; cursor: pointer; }
 .engine-art::before { content: ''; position: absolute; inset: 0 calc(100% - 1px) 0 auto; width: 100vw; background: #1f1527 url('/garage-wall.png') right top / auto 100% repeat-x; }
 .engine-art > * { position: absolute; height: auto; }
 .engine-art .backdrop { inset: 0; width: 100%; height: 100%; }
 .engine-art :is(.block, .covers, .fire) { top: 27%; left: 23%; width: 54%; }
-.engine-art .covers { transition: transform .6s cubic-bezier(.2, .8, .2, 1); }
 .engine-art .fire { aspect-ratio: 248 / 218; background: url('/sparks.png') 0 0 / 600% 100%; opacity: 0; }
 .engine-art .cat { top: 75%; left: 78.82%; width: 7.65%; opacity: 0; }
-.under:is([data-ran], [data-running]) .cat { opacity: 1; }
-.under:is([data-ran], [data-running]) .covers { transform: translateY(-34%); }
-/* The third job stopped your code, so its cylinder stays lit. */
-.under[data-ran='3'] .fire { background-position: 40% 0; opacity: 1; }
-.under[data-ran='3'] .block { filter: brightness(.66); }
-.under[data-ran='3'] .jobs li:nth-child(3) { background: #ffc98b30; }
-.bench .btn { position: absolute; bottom: 5%; left: 50%; transform: translateX(-50%); min-height: 46px; border-color: transparent; color: #101f2b; background: #fff8ea; white-space: nowrap; }
-.bench:hover .btn { background: #fff; }
-.bench:focus-visible { outline: none; }
-.bench:focus-visible .btn { outline: 3px solid #ffc98b; outline-offset: 3px; }
-.under[data-ran='all'] .btn span:first-child, .under:not([data-ran='all']) .btn span:last-child { display: none; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .under[data-ran='all'] .fire { animation: cylinder calc(var(--beat) * 6) steps(6, jump-none) var(--lift) both, spark var(--beat) var(--lift) 6; }
-  .under[data-ran='all'] .block { animation: idle .14s steps(2) var(--lift) 18, dim calc(var(--beat) * 6) var(--lift); }
-  .under[data-ran='all'] .covers { animation: idle .14s steps(2) var(--lift) 18; }
-  .under[data-ran='all'] .jobs li { animation: job-done .3s calc(var(--lift) + var(--beat) * var(--n)) backwards; }
-  .under[data-ran='3'] .fire { animation: spark .16s .3s 3 backwards; }
-  .under[data-ran='3'] .jobs li:nth-child(3) { animation: job-done .3s .3s backwards; }
-  .under[data-running] :is(.block, .covers) { animation: idle .14s steps(2) infinite; }
-  .jobs li:nth-child(1) { --n: 0; }
-  .jobs li:nth-child(2) { --n: 1; }
-  .jobs li:nth-child(3) { --n: 2; }
-  .jobs li:nth-child(4) { --n: 3; }
-  .jobs li:nth-child(5) { --n: 4; }
-  .jobs li:nth-child(6) { --n: 5; }
+  /* The lights drop, the covers lift, and the engine turns over slowly before it catches. */
+  .under[data-ran] .backdrop, .under[data-ran] .engine-art::before { animation: lights-out 4.8s; }
+  .under[data-ran] .cat { animation: wake 4.8s, lights-out 4.8s; }
+  .under[data-ran] .covers { animation: lift 4.8s cubic-bezier(.2, .8, .2, 1), shake .14s .5s steps(2) 27; }
+  .under[data-ran] .block { animation: shake .14s .5s steps(2) 27; }
+  .under[data-ran] .fire { animation: firing-order 1.2s .5s step-end, firing-order .54s 1.7s step-end 5; }
 }
-@keyframes cylinder { to { background-position: 100% 0; } }
-/* The rest of the engine drops back so the firing cylinder reads. */
-@keyframes dim { 6%, 92% { filter: brightness(.66); } }
-@keyframes spark { 0%, 70% { opacity: 1; } }
-@keyframes job-done { from { opacity: .35; } 30% { background: #ffc98b40; } }
-@media (prefers-reduced-motion: no-preference) and (hover: hover) {
-  /* It idles when you come near. */
-  .under:not([data-ran]) .bench:hover .block { animation: idle .14s steps(2) infinite; }
-  .under:not([data-ran]) .bench:hover .covers { animation: idle .14s steps(2) -.07s infinite; }
+@keyframes lights-out { 10%, 88% { filter: brightness(.42); } }
+@keyframes wake { 0%, 99% { opacity: 1; } }
+@keyframes lift { 12%, 90% { transform: translateY(-34%); } }
+@keyframes shake { 50% { translate: 0 -2px; } }
+/* 1, 5, 3, 6, 2, 4, as in a real straight six. */
+@keyframes firing-order {
+  0% { opacity: 1; background-position: 0 0; }
+  16.67% { opacity: 1; background-position: 80% 0; }
+  33.33% { opacity: 1; background-position: 40% 0; }
+  50% { opacity: 1; background-position: 100% 0; }
+  66.67% { opacity: 1; background-position: 20% 0; }
+  83.33% { opacity: 1; background-position: 60% 0; }
 }
-@keyframes idle { 50% { translate: 0 -1.5px; } }
+@media (prefers-reduced-motion: reduce) {
+  .under[data-ran] .covers { transform: translateY(-34%); }
+  .under[data-ran] :is(.fire, .cat) { opacity: 1; }
+}
 @media (max-width: 1260px) {
-  .under { background: #251c31; }
-  .garage-floor { height: auto; padding: 0 0 48px; }
-  .garage-floor > :is(.section-head, .rig) { width: min(90%, 640px); margin-inline: 5%; }
-  .under .section-head { padding: clamp(62px, 9vw, 96px) 0 44px; }
-  .under h2 { font-size: clamp(38px, 9vw, 72px); }
-  .under .section-lede { font-size: clamp(16px, 2vw, 20px); }
-  .bench { position: relative; display: block; width: 100%; }
-  .engine-art { height: auto; width: 100%; }
+  .under { display: block; height: auto; padding: 0; background: #251c31; }
+  .under .section-head { width: auto; padding: clamp(62px, 9vw, 96px) 5% 48px; }
+  .under h2 { font-size: clamp(46px, 11.5vw, 104px); }
+  .under .section-lede { font-size: clamp(19px, 2.6vw, 27px); }
+  .engine-art { position: relative; height: auto; width: 100%; }
   .engine-art::before { display: none; }
-  .rig { margin-top: 36px; }
-  /* Phones zoom in on smaller type. */
-  .rig textarea { font-size: 16px; }
-  .jobs { padding: 28px 5% 48px; }
-  .jobs > * { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 720px) {
-  .jobs > * { grid-template-columns: 1fr; gap: 6px; }
-  .jobs > div { gap: 16px; }
-  .jobs p:first-child { grid-column: auto; }
-  .rig { padding-inline: 14px; }
-  .tries button { flex: 1; min-height: 44px; padding-inline: 8px; }
+  .engine-art { width: 130%; margin-left: -15%; }
 }
 
 /* ---------- the desk by the window ---------- */

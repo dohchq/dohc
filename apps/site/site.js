@@ -277,56 +277,25 @@ if (waitlist) {
 }
 
 const under = document.querySelector(".under");
-const rig = under?.querySelector(".rig");
-let sandbox;
-
-// Dropping the attribute for a frame restarts the run, so a second press fires again.
-function fire(cylinders) {
-  delete under.dataset.ran;
-  delete under.dataset.running;
-  under.getBoundingClientRect();
-  if (cylinders) under.dataset.ran = cylinders;
-}
-
-function report(plain, raw = "") {
-  const output = rig.querySelector("output");
-  const [line, code] = [document.createElement("b"), document.createElement("code")];
-  line.textContent = plain;
-  code.textContent = raw;
-  output.replaceChildren(line, code);
-}
-
-function attempt(code) {
-  const words = rig.querySelector("output").dataset;
-  sandbox?.terminate();
-  // Nothing loads until someone runs code.
-  sandbox = new Worker(new URL("./src/sandbox.worker.ts", import.meta.url), { type: "module" });
-  sandbox.onmessage = ({ data }) => {
-    sandbox.terminate();
-    fire(data?.reason && "3");
-    if (!data) report(words.failed);
-    else report(data.ok ? words.finished : (words[data.reason] ?? ""), data.text);
+if (under) {
+  const start = () => {
+    // Dropping the attribute for a frame restarts the run.
+    delete under.dataset.ran;
+    under.getBoundingClientRect();
+    under.dataset.ran = "";
   };
-  sandbox.onerror = () => sandbox.onmessage({ data: null });
-  fire();
-  under.dataset.running = "";
-  report(words.running);
-  sandbox.postMessage(code);
+  under.querySelector("button").addEventListener("click", start);
+  under.querySelector(".engine-art").addEventListener("click", start);
+  // It starts by itself the first time you reach it.
+  if (matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+    const arrival = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) return;
+        arrival.disconnect();
+        if (!("ran" in under.dataset)) start();
+      },
+      { threshold: 0.6 },
+    );
+    arrival.observe(under.querySelector(".engine-art"));
+  }
 }
-
-rig?.querySelector(".tries").addEventListener("click", ({ target }) => {
-  if (!target.value) return;
-  rig.querySelector("textarea").value = target.value;
-  attempt(target.value);
-});
-rig?.addEventListener("submit", (event) => {
-  event.preventDefault();
-  attempt(rig.querySelector("textarea").value);
-});
-
-under?.querySelector(".bench").addEventListener("click", () => {
-  fire("all");
-  const status = under.querySelector("[role=status]");
-  status.textContent = "";
-  setTimeout(() => (status.textContent = status.dataset.result), 100);
-});

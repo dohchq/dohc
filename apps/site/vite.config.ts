@@ -222,8 +222,6 @@ function dohcPagesPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [dohcPagesPlugin()],
-  // The sandbox worker loads its engine as a separate module.
-  worker: { format: "es" },
   build: {
     rolldownOptions: {
       input: ["index.html", "privacy.html", "404.html", "guides.css", "canvas.css"],
