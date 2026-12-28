@@ -64,6 +64,7 @@ import { CanvasInk, InkFailed, type InkProps } from "./CanvasInkLayer";
 import type { CameraLink } from "./types";
 import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
 import { playSound } from "../sound";
+import { QuestionEdges, QuestionPin } from "./needsYou/QuestionGuide";
 import "./stage.css";
 
 export type CanvasPosition = { center: Point; zoom: number };
@@ -73,7 +74,7 @@ export interface CanvasStageHandle {
   centerOn(bounds: Bounds): void;
   // Leave visible widgets in place. For a clipped widget, centre the frame or
   // pan just far enough to show the widget when placing it near other work.
-  reveal(bounds: Bounds, frame?: Bounds | "nearest"): void;
+  reveal(bounds: Bounds, frame?: Bounds | "nearest" | "read"): void;
   zoomBy(factor: number): void;
   reset(): void;
   fit(): void;
@@ -429,8 +430,17 @@ function CanvasStageInner(props: Props) {
     back: () => show(live.current, true),
     go(id) {
       const p = placements.find((item) => item.id === id);
-      if (p && active()) centerOn(p.bounds);
-      else show(live.current, true);
+      if (p && active()) {
+        glideTo(fitCamera(rect(), [p], Math.max(1, live.current.zoom), props.tabs));
+        const head = cardElements.current.get(id)?.querySelector(".cv-head");
+        if (head)
+          animate(
+            head,
+            [{ boxShadow: "0 0 0 2px var(--cv-accent)" }, { boxShadow: "0 0 0 6px transparent" }],
+            "move",
+            { duration: 440 },
+          );
+      } else show(live.current, true);
     },
     under(at) {
       const { x, y } = world(shown.current, local(at));
@@ -685,6 +695,11 @@ function CanvasStageInner(props: Props) {
       const { center: middle, width, height } = viewport(rect(), props.tabs);
       const c = live.current;
       const { zoom } = c;
+      // Jumping to work from an overview should make it legible again.
+      if (frame === "read") {
+        if (zoom < 0.85) return glideTo(fitCamera(rect(), [{ bounds }], 1, props.tabs));
+        frame = bounds;
+      }
       const mid = world(c, middle);
       const halfW = width / (2 * zoom),
         halfH = height / (2 * zoom);
@@ -1024,7 +1039,7 @@ function CanvasStageInner(props: Props) {
   function press(event: PointerEvent<HTMLDivElement>) {
     const target = event.target as Element;
     if (!event.currentTarget.contains(target) || gesture.current || !active()) return;
-    if (target.closest(".cv-selection")) return;
+    if (target.closest(".cv-selection, .cv-question-edges")) return;
     if (!target.closest('.cv-ink-tools, [role="menu"]')) halt();
     if (target.closest(".cv-ink-tools") || (!hand && target.closest(".cv-draw"))) return;
     const card = target.closest<HTMLElement>(".cv-card");
@@ -1646,37 +1661,40 @@ function CanvasStageInner(props: Props) {
               <WidgetFrame
                 actions={actions}
                 title={
-                  <div
-                    className="cv-grip"
-                    tabIndex={0}
-                    role="group"
-                    aria-labelledby={`cv-title-${p.id}`}
-                    aria-current={isSelected(p.id) || undefined}
-                    title={
-                      expanded
-                        ? "Double-click to restore"
-                        : onMove && props.onNewCanvas
-                          ? "Shift-click to select · Double-click to expand"
-                          : "Double-click to expand"
-                    }
-                    aria-description={
-                      expanded
-                        ? "Double-click or press Enter to restore"
-                        : onMove
-                          ? "Drag or use arrow keys to move. Alt plus arrow keys to resize. Shift plus Enter to select. Double-click or press Enter to expand."
-                          : "Double-click or press Enter to expand"
-                    }
-                    onDoubleClick={(event) => {
-                      // Shift and a click selects.
-                      if (event.shiftKey && onMove && !expanded) return;
-                      // Without moving, a grip press starts no gesture, so travel is the last pan's.
-                      if (expanded || !onMove || travel.current <= CLICK_PX) props.onExpand(p.id);
-                    }}
-                  >
-                    <div className="cv-title" id={`cv-title-${p.id}`}>
-                      {title}
+                  <>
+                    {(p.privateThread || p.source?.kind === "room") && <QuestionPin id={p.id} />}
+                    <div
+                      className="cv-grip"
+                      tabIndex={0}
+                      role="group"
+                      aria-labelledby={`cv-title-${p.id}`}
+                      aria-current={isSelected(p.id) || undefined}
+                      title={
+                        expanded
+                          ? "Double-click to restore"
+                          : onMove && props.onNewCanvas
+                            ? "Shift-click to select · Double-click to expand"
+                            : "Double-click to expand"
+                      }
+                      aria-description={
+                        expanded
+                          ? "Double-click or press Enter to restore"
+                          : onMove
+                            ? "Drag or use arrow keys to move. Alt plus arrow keys to resize. Shift plus Enter to select. Double-click or press Enter to expand."
+                            : "Double-click or press Enter to expand"
+                      }
+                      onDoubleClick={(event) => {
+                        // Shift and a click selects.
+                        if (event.shiftKey && onMove && !expanded) return;
+                        // Without moving, a grip press starts no gesture, so travel is the last pan's.
+                        if (expanded || !onMove || travel.current <= CLICK_PX) props.onExpand(p.id);
+                      }}
+                    >
+                      <div className="cv-title" id={`cv-title-${p.id}`}>
+                        {title}
+                      </div>
                     </div>
-                  </div>
+                  </>
                 }
                 onRestore={expanded ? () => props.onExpand(p.id) : undefined}
               >
@@ -1735,6 +1753,7 @@ function CanvasStageInner(props: Props) {
           />
         </ErrorBoundary>
       )}
+      {!expandedId && !props.ink?.active && <QuestionEdges camera={cameraLink} tabs={props.tabs} />}
       {props.onMove &&
         (["x", "y"] as const).map((axis) => (
           <div

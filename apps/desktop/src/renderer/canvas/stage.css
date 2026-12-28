@@ -441,7 +441,7 @@
 }
 
 @media (hover:hover) {
-  [data-cv-focus] .cv-card:not(:hover,[data-cv-lift],[data-cv-expanded]) > .cv-head:not(:focus-within,:has([aria-expanded=true],[data-cv-undo])) {
+  [data-cv-focus] .cv-card:not(:hover,[data-cv-lift],[data-cv-expanded]) > .cv-head:not(:focus-within,:has([aria-expanded=true],[data-cv-undo],.cv-question-pin)) {
     opacity:0;
     & button {pointer-events:none}
   }

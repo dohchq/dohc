@@ -143,7 +143,16 @@ import {
   type QuickSection,
   palette,
 } from "./CanvasFooter";
-import { NeedsYou, type NeedsYouHome, useNeedsYouStore } from "./needsYou/NeedsYou";
+import {
+  NeedsYou,
+  type NeedsYouStore,
+  type NeedsYouHome,
+  useNeedsYouStore,
+} from "./needsYou/NeedsYou";
+import { QuestionGuide, type Visit } from "./needsYou/QuestionGuide";
+import { nextQuestion } from "./needsYou/questionDirections";
+import { RoomAnswer } from "./needsYou/NeedsYouCards";
+import type { WaitingQuestion } from "./needsYou/needsYouStack";
 import { AgentLightsContext } from "./AgentLight";
 import { useSparks } from "./widgetSpark";
 import type { AgentLights } from "./agentLights";
@@ -2071,12 +2080,14 @@ function Desk({
     stage.current.reveal(b, enclosingBounds([room, b]));
   }, [current, expanded]);
   // A Room opened at a message comes into view once its canvas has restored its own view.
+  const [questionFocus, setQuestionFocus] = useState<QuestionFocus | null>(null);
   const [roomReveal, setRoomReveal] = useState<{ canvas: string; card: string } | null>(null);
   useLayoutEffect(() => {
     if (!roomReveal) return;
     setRoomReveal(null);
     const card = current?.layout.cards.find((c) => c.id === roomReveal.card);
-    if (roomReveal.canvas === id && card) stage.current?.reveal(card.bounds);
+    if (roomReveal.canvas === id && card && expanded !== card.id)
+      stage.current?.reveal(card.bounds, "read");
   }, [roomReveal, id, current]);
 
   // A thread widget opened from elsewhere comes into view once its canvas has read its threads.
@@ -2086,9 +2097,13 @@ function Desk({
     if (!threadReveal || (threadReveal.canvas === id && reading)) return;
     setThreadReveal(null);
     const link = localThreads?.find((each) => each.id === threadReveal.link);
-    if (threadReveal.canvas !== id || !link) return;
+    if (threadReveal.canvas !== id) return;
+    if (!link) {
+      notice("Couldn't find the thread here. Use Needs you on All canvases to review it.");
+      return;
+    }
     setActive("thread:" + link.id);
-    stage.current?.reveal(link.bounds);
+    if (expanded !== "thread:" + link.id) stage.current?.reveal(link.bounds, "read");
   }, [threadReveal, id, localThreads, threads.pending, threads.error]);
 
   // Only a tab switch resumes the expanded view. Links and search take you to their own target.
@@ -2110,6 +2125,9 @@ function Desk({
       if (card) expandedTabs.current.set(id, { id: card.id, reference: card.reference });
       else if (hasThread(expanded)) expandedTabs.current.set(id, { id: expanded, reference: null });
     }
+    setQuestionFocus(null);
+    setRoomFocus(null);
+    setThreadReveal(null);
     setPrefs((p) => ({ ...p, current: canvas }));
     setActive(resume);
     setFocusFile(undefined);
@@ -2861,7 +2879,47 @@ function Desk({
     },
     [recordsById, recordsByRoom],
   );
+  const dismissReview = useRef<(() => void) | null>(null);
+  function guide(questions: readonly WaitingQuestion[]) {
+    const question = nextQuestion(questions, questionFocus?.question.id);
+    if (!question) return false;
+    const source = question.kind === "thread" ? question.source : null;
+    if (question.kind === "thread" && source?.from === "widget") {
+      const card = "thread:" + source.linkId;
+      if (openThreadWidget({ canvas: source.canvasId, link: source.linkId })) return false;
+      setQuestionFocus({
+        canvas: source.canvasId,
+        card,
+        question,
+        thread: { childId: source.childId, title: question.title, requestId: question.requestId },
+      });
+    } else {
+      const channelId =
+        question.kind === "chat"
+          ? question.channelId
+          : source?.from === "room"
+            ? source.channelId
+            : null;
+      const room = channelId ? recordsByRoom.get(channelId) : undefined;
+      if (!room?.layout.cards.some((c) => c.reference === "room")) return false;
+      const inline =
+        question.kind === "thread" ||
+        needsYouStore.drafts.written(question.id) ||
+        needsYouStore.sends.of(question.id).sending;
+      const card = openChatTarget({
+        channelId,
+        ...(!inline && question.kind === "chat"
+          ? { threadId: question.threadId, messageId: question.messageId }
+          : {}),
+      });
+      if (!card) return false;
+      setQuestionFocus({ canvas: room.layout.id, card: card.id, question, inline });
+    }
+    setDrawing(undefined);
+    return true;
+  }
   const needsYou = {
+    dismiss: dismissReview,
     store: needsYouStore,
     behind: list,
     home: {
@@ -2869,6 +2927,8 @@ function Desk({
       report,
       notice,
       canvasOf,
+      guide,
+      onReview: () => setQuestionFocus(null),
       openChat: openChatTarget,
       openWidget: ({ canvasId, linkId }) => openThreadWidget({ canvas: canvasId, link: linkId }),
       openPath: (file) => runtime.openHomeFile(file),
@@ -2927,7 +2987,8 @@ function Desk({
       return unavailableIds.includes(target.canvas)
         ? "dohc can't read this thread's canvas right now."
         : "This thread's canvas is no longer on this computer.";
-    select(target.canvas);
+    const card = "thread:" + target.link;
+    select(target.canvas, id === target.canvas && expanded === card ? card : null);
     setThreadReveal({ canvas: target.canvas, link: target.link });
     return null;
   }
@@ -2942,7 +3003,10 @@ function Desk({
       : undefined;
     const roomCard = roomCanvas?.layout.cards.find((card) => card.reference === "room");
     if (roomCanvas && roomCard) {
-      select(roomCanvas.layout.id);
+      select(
+        roomCanvas.layout.id,
+        roomCanvas.layout.id === id && expanded === roomCard.id ? roomCard.id : null,
+      );
       setActive(roomCard.id);
       setRoomReveal({ canvas: roomCanvas.layout.id, card: roomCard.id });
       setRoomFocus(
@@ -3191,6 +3255,12 @@ function Desk({
   };
 
   const layerDesk: LayerDeskBridge = {
+    questionStore: needsYouStore,
+    questionHome: needsYou.home,
+    visit: (questions) => {
+      if (guide(questions)) dismissReview.current?.();
+    },
+    closeQuestion: () => setQuestionFocus(null),
     recordsById,
     createFromSelection,
     context,
@@ -3398,6 +3468,7 @@ function Desk({
             canCreate={visible && !creating && !pendingPlan}
             focusRoomHere={visible && focusRoom === canvas}
             roomFocusHere={visible && roomFocus?.canvasId === canvas ? roomFocus : null}
+            questionHere={visible && questionFocus?.canvas === canvas ? questionFocus : null}
             roomRunning={Boolean(runFor(record))}
             focusFileHere={visible ? focusFile : undefined}
             sheetOpenHere={visible ? !!sheet : false}
@@ -3792,14 +3863,11 @@ function Desk({
                 }
                 const record = records.find((r) => r.layout.roomId === room);
                 if (!record) return ctx.notice("This Room is no longer available.");
-                const card = flushSync(() =>
-                  openChatTarget({
-                    channelId: record.channel.id,
-                    threadId: thread,
-                    messageId: message,
-                  }),
-                );
-                if (card) stage.current?.centerOn(card.bounds);
+                openChatTarget({
+                  channelId: record.channel.id,
+                  threadId: thread,
+                  messageId: message,
+                });
               }}
               onOpenWidget={({ canvas, card, reference }, match) => {
                 const target = records
@@ -3814,7 +3882,7 @@ function Desk({
                   setActive(card);
                   if (match) setLanding({ card, match });
                 });
-                stage.current?.centerOn(target.bounds);
+                stage.current?.reveal(target.bounds, "read");
               }}
               deletedFolders={deletedFolders}
               onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
@@ -4177,7 +4245,18 @@ function Desk({
   );
 }
 
+type QuestionFocus = {
+  canvas: string;
+  card: string;
+  question: WaitingQuestion;
+  inline?: boolean;
+  thread?: { childId?: string; title: string; requestId: string | null };
+};
 interface LayerDeskBridge {
+  questionStore: NeedsYouStore;
+  questionHome: NeedsYouHome;
+  visit: Visit;
+  closeQuestion: () => void;
   recordsById: Map<string, CanvasRecord>;
   createFromSelection: (canvas: string, ids: readonly string[]) => void;
   context: (record: CanvasRecord) => CanvasContext;
@@ -4267,6 +4346,7 @@ type CanvasLayerProps = {
   canCreate: boolean;
   focusRoomHere: boolean;
   roomFocusHere: { canvasId: string; threadId?: string; messageId?: string } | null;
+  questionHere: QuestionFocus | null;
   roomRunning: boolean;
   focusFileHere: string | undefined;
   sheetOpenHere: boolean;
@@ -4323,6 +4403,7 @@ const CanvasLayer = memo(function CanvasLayer({
   canCreate,
   focusRoomHere,
   roomFocusHere,
+  questionHere,
   roomRunning,
   focusFileHere,
   sheetOpenHere,
@@ -4397,6 +4478,7 @@ const CanvasLayer = memo(function CanvasLayer({
   }, [record.layout.cards, cards, sourceFor, visible, activeId, localThreads, versionId]);
   const root = useRef<HTMLDivElement>(null);
   useSparks(root, seen, workspaceId, placements, visible);
+  const visit = useCallback<Visit>((questions) => deskRef.current.visit(questions), [deskRef]);
   const roomId = record.channel.id;
   const lightsHere = useMemo(
     () => ({ lights: agentLights, canvasId: canvas, roomId }),
@@ -4661,6 +4743,8 @@ const CanvasLayer = memo(function CanvasLayer({
             canvasId={canvas}
             link={thread}
             drafts={d.threadDrafts.current}
+            questionFocus={questionHere?.card === p.id ? questionHere.thread : null}
+            questionStore={d.questionStore}
           />
         );
       const { source } = p;
@@ -4724,6 +4808,21 @@ const CanvasLayer = memo(function CanvasLayer({
           </div>
         );
       }
+      if (
+        source.kind === "room" &&
+        questionHere?.card === p.id &&
+        questionHere.inline &&
+        (!expandedId || expandedId === p.id)
+      )
+        return (
+          <RoomAnswer
+            key={questionHere.question.id}
+            question={questionHere.question}
+            store={d.questionStore}
+            home={d.questionHome}
+            close={d.closeQuestion}
+          />
+        );
       if (source.kind === "room")
         return visible && !pendingPlanMatches && (!expandedId || expandedId === p.id) ? (
           <CanvasRoom
@@ -4856,6 +4955,7 @@ const CanvasLayer = memo(function CanvasLayer({
       contextForCard,
       focusRoomHere,
       roomFocusHere,
+      questionHere,
       warmHere,
       canvasChangedFiles,
       landingHere,
@@ -4901,38 +5001,48 @@ const CanvasLayer = memo(function CanvasLayer({
       data-current-canvas={visible ? canvas : undefined}
     >
       <AgentLightsContext value={lightsHere}>
-        <CanvasStage
-          ref={stageRef}
-          background={background}
+        <QuestionGuide
           visible={visible}
-          loading={loading}
-          seen={seen}
+          stack={deskRef.current.questionStore.stack}
+          canvas={canvas}
+          channel={roomId}
           placements={placements}
-          ink={ink}
-          camera={camera}
-          wheelZoom={wheelZoom}
-          activeId={activeId}
-          expandedId={expandedId}
-          onExitFocus={onExitFocus}
-          zoomLabel={zoomLabel}
-          onCamera={onCamera}
-          onFocus={onFocus}
-          onMove={onMove}
-          onReuse={onReuse}
-          onNewCanvas={canCreate ? onNewCanvas : undefined}
-          onExpand={onExpand}
-          onRemove={onRemove}
-          onAppAccess={onAppAccess}
-          onPublish={onPublish}
-          onShowRecords={onShowRecords}
-          onRoomSettings={contextForCard.openSettings}
-          onDropFiles={onDropFiles}
-          onNewNote={onNewNote}
-          onPaste={onPaste}
-          dropLabel={"Copy to " + record.layout.title}
-          renderTitle={renderTitle}
-          renderBody={renderBody}
-        />
+          visit={visit}
+          focus={questionHere?.question}
+        >
+          <CanvasStage
+            ref={stageRef}
+            background={background}
+            visible={visible}
+            loading={loading}
+            seen={seen}
+            placements={placements}
+            ink={ink}
+            camera={camera}
+            wheelZoom={wheelZoom}
+            activeId={activeId}
+            expandedId={expandedId}
+            onExitFocus={onExitFocus}
+            zoomLabel={zoomLabel}
+            onCamera={onCamera}
+            onFocus={onFocus}
+            onMove={onMove}
+            onReuse={onReuse}
+            onNewCanvas={canCreate ? onNewCanvas : undefined}
+            onExpand={onExpand}
+            onRemove={onRemove}
+            onAppAccess={onAppAccess}
+            onPublish={onPublish}
+            onShowRecords={onShowRecords}
+            onRoomSettings={contextForCard.openSettings}
+            onDropFiles={onDropFiles}
+            onNewNote={onNewNote}
+            onPaste={onPaste}
+            dropLabel={"Copy to " + record.layout.title}
+            renderTitle={renderTitle}
+            renderBody={renderBody}
+          />
+        </QuestionGuide>
       </AgentLightsContext>
       {visible && threadsError && (
         <button

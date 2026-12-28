@@ -55,6 +55,7 @@ export const CardBehind = createContext(false);
 
 type CardProps<Question> = {
   scopeId?: string;
+  inRoom?: boolean;
   question: Question;
   ended: boolean;
   home: NeedsYouHome;
@@ -68,6 +69,7 @@ type Answer = { chosenOption?: string; files?: ReturnType<typeof extractChatFile
 /** A message that asked for a decision, answered where the Room would answer it. */
 export function ChatQuestionCard({
   question,
+  inRoom,
   scopeId,
   chatRevision,
   ended,
@@ -228,8 +230,8 @@ export function ChatQuestionCard({
       from={canvas?.id === scopeId ? undefined : canvas?.title}
       askedAtMs={question.askedAtMs}
       who={asked && <Author message={asked.message} />}
-      open={change ? undefined : chat}
-      skip={answered ? undefined : () => stack.skip(id)}
+      open={change || inRoom ? undefined : chat}
+      skip={answered || inRoom ? undefined : () => stack.skip(id)}
       busy={sending}
       messageId={messageId}
     >
@@ -459,6 +461,7 @@ const endedWords = (decision: ChatDecisionRecord) =>
 /** A question box in T3 Code, answered there from here. dohc keeps no copy of it. */
 export function ThreadQuestionCard({
   question,
+  inRoom,
   scopeId,
   ended,
   home,
@@ -526,7 +529,7 @@ export function ThreadQuestionCard({
           : undefined
       }
       tool={requestId === null && !ended ? undefined : () => void openInTool()}
-      skip={over ? undefined : () => stack.skip(id)}
+      skip={over || inRoom ? undefined : () => stack.skip(id)}
       busy={sending}
     >
       {!over && source.from === "widget" && (
@@ -626,6 +629,64 @@ function JustBefore({
 }
 
 /** Also used when a badge changes the scope but leaves the same question mounted. */
+/** A Room already answers its own messages. Only a private agent request or
+ * an answer begun in quick review needs that same form inside the widget. */
+export function RoomAnswer({
+  question,
+  store,
+  home,
+  close,
+}: {
+  question: ChatQuestion | ThreadQuestion;
+  store: NeedsYouStore;
+  home: NeedsYouHome;
+  close: () => void;
+}) {
+  const { stack } = store;
+  const root = useRef<HTMLDivElement>(null);
+  const waiting = useSyncExternalStore(stack.subscribe, () =>
+    stack.view().pending.some((q) => q.id === question.id),
+  );
+  const holdsFocus = useCallback(() => document.activeElement === root.current, []);
+  useLayoutEffect(() => {
+    if (!waiting) return close();
+    root.current?.focus({ preventScroll: true });
+    if (root.current) focusAnswer(root.current);
+  }, [waiting, question]);
+  const props = {
+    home,
+    store,
+    holdsFocus,
+    ended: false,
+    inRoom: true,
+    scopeId:
+      question.kind === "chat" ? home.canvasOf({ channelId: question.channelId })?.id : undefined,
+  };
+  return (
+    <div
+      ref={root}
+      tabIndex={-1}
+      className="cv-room-answer"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented && !isComposingKey(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+          close();
+        }
+      }}
+    >
+      <GhostButton className="self-start" onClick={close}>
+        Back to Room
+      </GhostButton>
+      {question.kind === "chat" ? (
+        <ChatQuestionCard {...props} question={question} chatRevision={null} />
+      ) : (
+        <ThreadQuestionCard {...props} question={question} />
+      )}
+    </div>
+  );
+}
+
 export function focusAnswer(root: HTMLElement) {
   const first = (selector: string) => root.querySelector<HTMLElement>(selector);
   (

@@ -192,10 +192,12 @@ function List({
   behind = false,
   place,
   tabs,
+  guide,
 }: {
   behind?: boolean;
   place?: string;
   tabs?: boolean;
+  guide?: NeedsYouHome["guide"];
 }) {
   const store = useNeedsYouStore("home", report, stores);
   const home: NeedsYouHome = {
@@ -204,6 +206,7 @@ function List({
     notice: vi.fn(),
     canvasOf: () => ({ id: SHOP, title: "Shop" }),
     ...went,
+    guide,
   };
   return (
     <NeedsYou key={place} home={home} store={store} behind={behind}>
@@ -292,6 +295,27 @@ it("marks a T3 choice on input without replaying it on reopen", async () => {
     true,
   );
   expect(pop).toHaveBeenCalledTimes(1);
+});
+
+it("visits a placed question, leaving the home list closed and the questions waiting", async () => {
+  stubHome([STOCK], [branch]);
+  const guide = vi.fn(() => true);
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <List tabs guide={guide} />
+    </WorkspaceSessionProvider>,
+  );
+  const badge = await screen.findByRole("button", { name: "Shop · 2 questions need you" });
+  fireEvent.click(badge);
+  expect(guide).toHaveBeenCalledWith([
+    expect.objectContaining({ messageId: "stock" }),
+    expect.objectContaining({ requestId: "q-1" }),
+  ]);
+  expect(screen.queryByTestId("needs-you")).toBeNull();
+  await openList();
+  fireEvent.click(badge);
+  expect(screen.queryByTestId("needs-you")).toBeNull();
+  expect(badge.textContent).toBe("2");
 });
 
 it("shows nothing while nothing waits", async () => {
