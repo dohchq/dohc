@@ -59,7 +59,7 @@ import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { WorkStatus } from "./WorkCard";
 import { neutralPresentation } from "./actorPresentation";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
-import { type ChatThreadReads, useChatThreadView } from "./chatThreadView";
+import { type ChatThreadReads, type TrackAnswer, useChatThreadView } from "./chatThreadView";
 import { agentModelTool, ModelPicker, usePickedModel } from "./ModelPicker";
 
 const NO_IDS: readonly string[] = [];
@@ -128,6 +128,7 @@ export function ChatLane(props: {
     emptyLabel?: string;
     replyDraft: (messageId: string) => TextDraft;
   };
+  onAnswering?: TrackAnswer;
   // A message to land on once it loads, such as the reply a notice named.
   // One the lane does not hold leaves it at its end, and says so.
   focusMessageId?: string;
@@ -154,6 +155,7 @@ export function ChatLane(props: {
     retryWords: "dohc could not start your agent's run again.",
     onError,
     onAnswered: settle,
+    onAnswering: props.onAnswering,
   });
   const { show, refresh, stop, resume, retryRun, readAgain, answer } = view;
   const { loading, failed, gone, dispatch, firstUnreadMessageId } = view;
@@ -196,10 +198,10 @@ export function ChatLane(props: {
   );
   // Two polls can point to the same answer. Focus it on every jump, even
   // when the previous flash is still visible.
-  const [flash, setFlash] = useState<{ messageId: string } | null>(null);
-  const jumpToMessage = useCallback((messageId: string) => {
+  const [flash, setFlash] = useState<{ messageId: string; from?: Element | null } | null>(null);
+  const jumpToMessage = useCallback((messageId: string, from?: Element | null) => {
     if (!listRef.current?.scrollToMessage(messageId)) return false;
-    setFlash({ messageId });
+    setFlash({ messageId, from });
     return true;
   }, []);
   const landed = useRef<string | null>(null);
@@ -221,6 +223,10 @@ export function ChatLane(props: {
     };
   }, [channelId, workspaceId]);
 
+  const origin = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (focusMessageId) origin.current = document.activeElement;
+  }, [focusMessageId, channelId]);
   const judged = useRef(focusMessageId);
   useEffect(() => {
     const asked = focusMessageId !== judged.current;
@@ -241,7 +247,7 @@ export function ChatLane(props: {
     const key = `${channelId}:${focusMessageId}`;
     if (landed.current === key) return;
     const frame = requestAnimationFrame(() => {
-      if (landed.current === key || !jumpToMessage(focusMessageId)) return;
+      if (landed.current === key || !jumpToMessage(focusMessageId, origin.current)) return;
       landed.current = key;
       onFocusLanded.current?.(focusMessageId);
     });
@@ -250,7 +256,15 @@ export function ChatLane(props: {
   // A row the list mounts for the scroll paints a frame later.
   useEffect(() => {
     if (!flash) return;
-    const frame = requestAnimationFrame(() => focusMessage(document, flash.messageId));
+    const frame = requestAnimationFrame(() => {
+      // Loading a Room can take longer than moving on to another widget.
+      if (
+        flash.from === undefined ||
+        document.activeElement === flash.from ||
+        document.activeElement === document.body
+      )
+        focusMessage(document, flash.messageId);
+    });
     const timer = window.setTimeout(() => setFlash(null), TARGET_FLASH_MS);
     return () => {
       cancelAnimationFrame(frame);

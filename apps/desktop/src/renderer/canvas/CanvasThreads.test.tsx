@@ -615,6 +615,7 @@ it("keeps unsent words visible when a question ends elsewhere", async () => {
   expect(document.activeElement).toBe(close);
   fireEvent.click(close);
   expect(document.activeElement?.className).toBe("cv-thread");
+  expect(stack.view().unsent).toBe(0);
   expect(bridgeMock.answerCanvasThreadQuestion).not.toHaveBeenCalled();
 });
 

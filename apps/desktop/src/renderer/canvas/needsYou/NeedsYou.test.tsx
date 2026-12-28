@@ -19,6 +19,7 @@ import { WORKSPACE_ACTIVITY_REFRESH_MAX_WAIT_MS } from "../../workspaceActivityC
 import { IconPicker } from "../../IconPicker";
 import { RECHECK_MS } from "./needsYouStack";
 import { RoomAnswer } from "./NeedsYouCards";
+import { trackRoomAnswer } from "./trackRoomAnswer";
 import {
   NeedsYou,
   UNHEARD_MS,
@@ -319,6 +320,38 @@ it("visits a placed question, leaving the home list closed and the questions wai
   expect(badge.textContent).toBe("2");
 });
 
+it("carries a saved Room answer into review and blocks a second post", async () => {
+  const { desktop } = stubHome([STOCK]);
+  show();
+  await count();
+  const store = stores.get("home")!;
+  const question = store.stack.view().pending[0]!;
+  if (question.kind !== "chat") throw new Error("Expected Room question");
+  const { id, threadId, messageId } = question;
+  const track = trackRoomAnswer(store, vi.fn());
+  const send = { threadId, body: "20", resolves: [{ messageId, chosenOption: "20" }] };
+  const finish = track(send)!;
+  expect(store.sends.of(id).sending).toBe(true);
+  expect(track(send)).toBeNull();
+  act(() =>
+    finish({
+      message: { threadId, id: "saved" },
+      failure: "busy",
+      resolveFailures: [{ messageId, failure: "busy" }],
+    }),
+  );
+  expect(store.sends.of(id).sending).toBe(false);
+  expect(track(send)).toBeNull();
+  const list = await openList();
+  fireEvent.click(await list.findByTestId("needs-you-mark-again"));
+  await waitFor(() =>
+    expect(desktop.resolveChatDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ resolvedByMessageId: "saved", chosenOption: "20" }),
+    ),
+  );
+  expect(desktop.sendChatMessage).not.toHaveBeenCalled();
+});
+
 it("returns a saved reply to its widget and retries just the resolution", async () => {
   const { desktop } = stubHome([STOCK]);
   desktop.sendChatMessage.mockResolvedValueOnce({
@@ -398,6 +431,7 @@ it("keeps an unfinished Room answer on screen when the question ends elsewhere",
   expect(document.activeElement).toBe(done);
   fireEvent.click(done);
   expect(close).toHaveBeenCalledOnce();
+  expect(store.stack.view().unsent).toBe(0);
 });
 
 it("shows nothing while nothing waits", async () => {

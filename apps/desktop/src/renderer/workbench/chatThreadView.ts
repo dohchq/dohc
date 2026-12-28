@@ -60,6 +60,11 @@ export type ChatThreadAnswer = Omit<
   "workspaceId" | "messageId" | "sessionKey"
 >;
 
+// Captured at send time so a Room can keep a partial result after it unmounts.
+export type TrackAnswer = (
+  send: ChatThreadAnswer,
+) => ((result: SendChatMessageResult | null) => void) | null;
+
 // What an answer's notices say.
 export interface ChatThreadAnswerWords {
   // The reply saved and a question stayed open. Try again marks it answered
@@ -294,6 +299,7 @@ export function useChatThreadView(input: {
   onResolved?: (decision: ChatDecisionRecord) => void;
   // An answer sent from here, as it shows.
   onAnswered?: (messageId: string) => void;
+  onAnswering?: TrackAnswer;
 }): ChatThreadView {
   const { workspaceId, onError, scope } = input;
   const open = scope !== null;
@@ -314,6 +320,7 @@ export function useChatThreadView(input: {
     onThreadRead: input.onThreadRead,
     onResolved: input.onResolved,
     onAnswered: input.onAnswered,
+    onAnswering: input.onAnswering,
   };
   const latest = useRef(callbacks);
   latest.current = callbacks;
@@ -705,6 +712,8 @@ export function useChatThreadView(input: {
         owner.current !== null &&
         now.current.session === from.session &&
         now.current.key === from.key;
+      const finish = send.resolves?.length ? latest.current.onAnswering?.(send) : undefined;
+      if (finish === null) return false;
       let result: SendChatMessageResult;
       const sent = latest.current.widget;
       const end = sent?.writing();
@@ -714,12 +723,14 @@ export function useChatThreadView(input: {
         const resolved = send.resolves?.map((each) => each.messageId) ?? [];
         sent?.mine(result.message.id, ...resolved.filter((id) => !open.has(id)));
       } catch (error) {
+        finish?.(null);
         if (words.failed === undefined) throw error;
         if (here()) latest.current.onError(ipcErrorMessage(error, words.failed), error);
         return false;
       } finally {
         end?.([]);
       }
+      finish?.(result);
       if (!here()) return true;
       // Shows what saved, then tells the host each question it had shown open.
       const settle = (saved: ChatThreadSaved, resolved: readonly ChatDecisionRecord[]) => {

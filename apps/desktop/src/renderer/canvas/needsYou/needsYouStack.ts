@@ -288,9 +288,11 @@ export function createNeedsYouStack(options: {
       publish();
     },
     leave(id) {
-      if (top?.id !== id || !over.has(id)) return;
-      sent = null;
-      next();
+      if (!over.has(id)) return;
+      if (top?.id === id) {
+        sent = null;
+        next();
+      } else drop(id);
       publish();
     },
     unskip() {

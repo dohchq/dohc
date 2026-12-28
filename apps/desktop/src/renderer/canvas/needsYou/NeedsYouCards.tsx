@@ -657,7 +657,10 @@ export function RoomAnswer({
   const holdsFocus = useCallback(() => document.activeElement === root.current, []);
   const back = () => {
     const panel = root.current;
-    if (panel?.contains(document.activeElement))
+    if (
+      panel?.contains(document.activeElement) ||
+      (panel && document.activeElement === document.body)
+    )
       panel
         .closest(".cv-card")
         ?.querySelector<HTMLElement>(".cv-grip")
@@ -716,7 +719,10 @@ export function RoomAnswer({
               : [...store.drafts.thread(id).values()].map((a) => a.text.trim()).filter(Boolean)
           }
           unsure={failure !== null}
-          next={back}
+          next={() => {
+            stack.leave(id);
+            back();
+          }}
           label="Close"
         >
           This no longer waits for you.

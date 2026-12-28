@@ -30,6 +30,7 @@
     & > .cv-icon {margin-left:auto}
   }
   & article {display:flex;flex-direction:column;min-height:0;flex:1}
+  & > .cv-needs-ended {min-height:0;overflow:auto;overflow-wrap:anywhere}
   & article > footer {display:flex;align-items:center;gap:4px;padding:8px;border-top:1px solid var(--cv-line)}
 }
 .cv-room-answer {

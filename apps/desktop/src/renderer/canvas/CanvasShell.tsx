@@ -4841,6 +4841,7 @@ const CanvasLayer = memo(function CanvasLayer({
           <CanvasRoom
             ctx={contextForCard}
             reads={d.roomReads}
+            questionStore={d.questionStore}
             focusComposer={focusRoomHere ? d.focused : undefined}
             focusMessageId={roomFocusHere?.messageId}
             focusThreadId={roomFocusHere?.threadId}

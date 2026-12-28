@@ -464,7 +464,7 @@ export function CanvasThread(
       aria-label={view?.title ?? child?.title ?? link.title}
       onKeyDown={(event) => {
         if (
-          event.target !== root.current ||
+          (event.target !== root.current && event.target !== approval.current) ||
           !question ||
           event.key !== "Escape" ||
           event.defaultPrevented ||
@@ -473,6 +473,7 @@ export function CanvasThread(
           return;
         event.preventDefault();
         event.stopPropagation();
+        root.current?.focus({ preventScroll: true });
         answer(undefined);
       }}
       tabIndex={-1}
@@ -675,12 +676,26 @@ function ThreadQuestion(props: {
   const known = useRef(store?.stack.holds(id));
   const answers = useRequestSequence();
   const [taken, setTaken] = useState(false);
-  const over = taken || (known.current && !listed) || (!props.asked && !props.loading);
+  const endedInWidget = useRef(false);
+  useLayoutEffect(() => {
+    if (props.asked) endedInWidget.current = false;
+    else if (!props.failed && !props.loading) endedInWidget.current = true;
+  }, [props.asked, props.failed, props.loading]);
+  const over =
+    taken ||
+    (known.current && !listed) ||
+    (!props.asked && (endedInWidget.current || (!props.failed && !props.loading)));
   const words = [...drafts.values()].map((a) => a.text.trim()).filter(Boolean);
   const recover = over && !taken && focus && words.length > 0 && !send.sending;
   const retire = over && !recover && !send.sending;
-  const leave = () => {
+  const leave = (dismiss = false) => {
     root.current?.focus({ preventScroll: true });
+    if (dismiss && store) {
+      if (store.stack.holds(id)) {
+        store.stack.ended(id, view === "already-answered");
+        store.stack.leave(id);
+      } else store.drafts.clear(id);
+    }
     props.answer();
     void retry();
   };
@@ -735,7 +750,12 @@ function ThreadQuestion(props: {
           }
         }}
       >
-        <Ended label="Close" written={words} unsure={send.failure !== null} next={leave}>
+        <Ended
+          label="Close"
+          written={words}
+          unsure={send.failure !== null}
+          next={() => leave(true)}
+        >
           This no longer waits for you.
         </Ended>
       </div>
@@ -791,7 +811,7 @@ function ThreadQuestion(props: {
           failure={send.failure}
           holdsFocus={holdsFocus}
           onView={setView}
-          onLeave={leave}
+          onLeave={() => leave(view === "already-answered" || view === "closed")}
           onAnswering={(words) => {
             if (holdsFocus()) root.current?.focus({ preventScroll: true });
             const token = answers.next();
