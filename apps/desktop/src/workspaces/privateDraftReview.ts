@@ -3,7 +3,7 @@ import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { createPrivateDraftActions } from "./privateDraftActions";
-import { mayHaveDraftOwner } from "./privateDraftEnrollment";
+import { enrolledDraftStamps, mayHaveDraftOwner } from "./privateDraftEnrollment";
 import {
   type PrivateDraft,
   type PrivateDraftAction,
@@ -61,11 +61,12 @@ async function inspect(path: string, small: boolean) {
 
 // The engine may be closed or its index unreadable. This check can only
 // veto removal or rebuild. It can never grant access to a draft.
-export async function draftSnapshot(root: string, workspaceId?: string) {
+export async function draftSnapshot(root: string, workspaceId?: string, ownerDirectory?: string) {
   const physical = await folderIdentity(root);
   if (!physical) return refuse();
   const state = [folderIdentityKey(physical)];
   const versions: string[] = [];
+  const enrollments = new Map<string, Set<string>>();
   const snapshot = () => ({
     versions: versions.sort(),
     fingerprint: hash(Buffer.from(JSON.stringify(state.sort()))),
@@ -118,15 +119,31 @@ export async function draftSnapshot(root: string, workspaceId?: string) {
     state.push(witness.digest + ":" + [...phases].join(","));
     const done = ["returned", "settled", "discarded"].filter((p) => phases.has(p));
     if (done.length === 1 && !names.has(w.staged)) continue;
+    // An interrupted delete with a durable intent and no remaining
+    // original can finish after a rebuild, even if the old DB won't open.
+    if (!done.length && !names.has(w.staged) && phases.has("discarding") !== phases.has("settling"))
+      continue;
     if (
       done.length ||
       !names.delete(w.staged) ||
-      phases.has("discarding") ||
-      phases.has("settling")
+      ((phases.has("discarding") || phases.has("settling")) && !phases.has("kept"))
     )
       return refuse();
     const file = await inspect(join(dir, w.staged), false);
     if (file.size !== w.size || file.digest !== w.sha256) return refuse();
+    if (ownerDirectory) {
+      let stamps = enrollments.get(w.workspace);
+      if (!stamps) {
+        stamps = await enrolledDraftStamps(
+          ownerDirectory,
+          w.workspace,
+          folderIdentityKey(physical),
+          binding.digest,
+        );
+        enrollments.set(w.workspace, stamps);
+      }
+      if (!stamps.has(w.stamp)) return refuse();
+    }
     state.push(file.identity);
     versions.push(w.nonce + "." + witness.digest);
   }
@@ -144,6 +161,7 @@ export function createPrivateDraftReview<Window extends object>(options: {
   window(): Window | null;
   generation(): number;
   current(target: PrivateDraftTarget): boolean;
+  connected(target: PrivateDraftTarget): boolean;
 }) {
   const { actions } = options;
   const checks = new WeakMap<
@@ -163,8 +181,8 @@ export function createPrivateDraftReview<Window extends object>(options: {
       if (phase === "missing")
         return (await mayHaveDraftOwner(options.directory(), workspaceId)) ? unverified : empty;
       const generation = options.generation();
-      const disk = await draftSnapshot(rootPath, workspaceId);
       if (phase === "closed") {
+        const disk = await draftSnapshot(rootPath, workspaceId, options.directory());
         const prior = checks.get(target);
         return prior &&
           prior.fingerprint === disk.fingerprint &&
@@ -174,10 +192,17 @@ export function createPrivateDraftReview<Window extends object>(options: {
       }
       if (!options.current(target)) return unverified;
       const drafts: PrivateDraft[] = [];
-      if (disk.versions.length) {
-        const window = options.window();
-        if (!window) return unverified;
-        const found = await actions.inventory(window, workspaceId);
+      // Let the engine finish interrupted journal cleanup before comparing
+      // the files. A missing directory cannot disprove an outstanding row.
+      const enrolled =
+        options.connected(target) || (await mayHaveDraftOwner(options.directory(), workspaceId));
+      const window = options.window();
+      const found = enrolled && window ? await actions.inventory(window, workspaceId) : null;
+      const disk = await draftSnapshot(rootPath, workspaceId, options.directory());
+      if (enrolled && !window && !disk.versions.length) {
+        if ((await actions.recheck(workspaceId)).blocked) return unverified;
+      } else if (enrolled || disk.versions.length) {
+        if (!window || !found) return unverified;
         if (
           found.blocked ||
           JSON.stringify(found.drafts.map((d) => d.versionId).sort()) !==
@@ -206,8 +231,9 @@ export function createPrivateDraftReview<Window extends object>(options: {
       return actions.act(grant.window, target.workspaceId, grant.token, action);
     },
     async surviveRebuild(root: string) {
-      if (actions) await draftSnapshot(root);
-      return true;
+      return actions
+        ? (await draftSnapshot(root, undefined, options.directory())).fingerprint
+        : (true as const);
     },
   };
 }

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { draftSnapshot } from "./privateDraftReview";
 import { mkdir, rename, rm, writeFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -70,4 +72,37 @@ it("refuses a changed binding, a replaced folder and lost or corrupt proof", asy
   await rm(proofFile);
   expect(await read()).toBeNull();
   expect((await read("enroll"))?.stamp).not.toBe(first?.stamp);
+});
+
+it("requires independent owner evidence for rebuild and recognizes an interrupted discard", async () => {
+  const { session, read, directory, rootPath } = await setup();
+  const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+  const token = "e".repeat(64);
+  session.binding = digest(token);
+  const { stamp } = (await read("enroll"))!;
+  const nonce = "a".repeat(32);
+  const staged = Buffer.from("pull-original_" + stamp + "_" + nonce).toString("hex") + ".0";
+  const dir = join(rootPath, ".dohc", "engine", "private-pull");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "..", "ROOT_BINDING"), token);
+  const witness = JSON.stringify({
+    workspace: "w",
+    binding: session.binding,
+    nonce,
+    stamp,
+    staged,
+    sha256: digest("draft"),
+    size: 5,
+  });
+  await writeFile(join(dir, nonce + ".draft"), witness);
+  await writeFile(join(dir, nonce + ".kept"), digest(witness));
+  await writeFile(join(dir, staged), "draft");
+  const scan = () => draftSnapshot(rootPath, "w", directory);
+  expect((await scan()).versions).toEqual([nonce + "." + digest(witness)]);
+  await writeFile(join(dir, nonce + ".discarding"), digest(witness));
+  expect((await scan()).versions).toHaveLength(1);
+  await rm(join(directory, (await readdir(directory))[0]!));
+  await expect(scan()).rejects.toThrow();
+  await rm(join(dir, staged));
+  expect((await scan()).versions).toEqual([]);
 });

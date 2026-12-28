@@ -2889,6 +2889,20 @@ fn materialize_page_on_store(
             probe_page_target(store, probe.as_ref(), &change.path)?
         };
         let state = match state {
+            // A Windows pull keeps the original independently of History.
+            // A text file may have grown past its capture limit since the
+            // previous sync. Check the bounded raw bytes, as for binary files.
+            #[cfg(windows)]
+            ProjectionTargetState::UntrackedContent
+                if !secret && held.is_none() && pull.is_some_and(|p| p.keep_original) =>
+            {
+                dohc_engine_files::materialize::write_precondition_sha256(root_dir, &change.path)
+                    .ok()
+                    .flatten()
+                    .map_or(ProjectionTargetState::UntrackedContent, |sha256| {
+                        ProjectionTargetState::Binary { sha256 }
+                    })
+            }
             ProjectionTargetState::UntrackedContent if pull.is_some() && held.is_none() => {
                 probe_target(
                     probe.as_ref(),
@@ -3477,10 +3491,16 @@ pub(super) mod tests {
     /// refuses the page. It never deletes a file.
     #[test]
     fn approved_heads_write_only_over_the_file_the_caller_approved() {
-        let (scratch, _, mut store) = dohc_engine_testkit::open_store();
-        store
-            .bind_root_token("test-original-root", &NoFaults)
-            .unwrap();
+        // The shared test image is already initialized. Only a genuinely
+        // new store can bind the root before the first checked pull.
+        let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let path = dohc_engine_testkit::engine_db_path(&scratch).unwrap();
+        let mut store = dohc_engine_storage::EngineStore::open(&path, 1).unwrap();
+        assert!(
+            store
+                .bind_root_token("test-original-root", &NoFaults)
+                .unwrap()
+        );
         ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
         let sha = |text: &str| Preimage::Present(dohc_engine_storage::hex_sha256(text.as_bytes()));
         let paths = [

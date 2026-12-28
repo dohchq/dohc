@@ -32,6 +32,10 @@ const ENGINE_STORE_FILES = [
 type MoveOutcome = RebuildEngineStoreResult["outcome"];
 type EngineStoreFileName = (typeof ENGINE_STORE_FILES)[number];
 const engineStoreMoveManifestSchema = z.object({
+  privateDraftFingerprint: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   files: z.array(
     z.object({
       name: z.enum(ENGINE_STORE_FILES),
@@ -52,7 +56,7 @@ type EngineStoreMoveManifest = z.infer<typeof engineStoreMoveManifestSchema>;
 export type PrivateDraftsSurviveRebuild = (
   rootPath: string,
   step: "before-move" | "before-complete",
-) => Promise<boolean>;
+) => Promise<boolean | string>;
 
 type EngineStoreRecoveryDependencies = {
   privateDraftsSurvive?: PrivateDraftsSurviveRebuild;
@@ -216,14 +220,27 @@ async function completeManifestMove(
   onMoved?: () => void,
 ): Promise<void> {
   const engineDir = join(rootPath, ".dohc", "engine");
+  // Older manifests predate private drafts. Pin their first verified
+  // inventory before continuing. A resume must never reset a known one.
   const assertPrivateDraftsSurvive = async (step: "before-move" | "before-complete") => {
-    let survive: boolean;
+    let evidence: boolean | string;
     try {
-      survive = await privateDraftsSurvive(rootPath, step);
+      evidence = await privateDraftsSurvive(rootPath, step);
     } catch (error) {
       throw new EngineStorePrivateDraftsError(error);
     }
-    if (survive !== true) throw new EngineStorePrivateDraftsError();
+    if (
+      typeof evidence === "string" &&
+      !manifest.privateDraftFingerprint &&
+      step === "before-move"
+    ) {
+      if (!/^[a-f0-9]{64}$/u.test(evidence)) throw new EngineStorePrivateDraftsError();
+      manifest.privateDraftFingerprint = evidence;
+      await atomicWriteFile(inProgressMarker, JSON.stringify(manifest));
+      await syncDirectory(backupDir);
+    }
+    if (evidence !== (manifest.privateDraftFingerprint ?? true))
+      throw new EngineStorePrivateDraftsError();
   };
   await assertPrivateDraftsSurvive("before-move");
   await assertNoUnlistedStoreFiles(engineDir, manifest);

@@ -94,7 +94,7 @@ pub(super) fn materialize_with_kept_original(
     #[cfg(not(windows))]
     let identity = disk_identity(&guard).ok_or(MaterializeError::StaleTarget)?;
     #[cfg(not(windows))]
-    let dir = private_pull_dir(store.database_path(), &root, true)?;
+    let dir = checked_staging_dir(store.database_path(), &root, true)?;
     let tmp = temp_sibling(&target, &job.job_id);
     let write = job.operation == MaterializationOperation::Write;
     if write && !prepared.take(&job.job_id, &tmp, &target) {

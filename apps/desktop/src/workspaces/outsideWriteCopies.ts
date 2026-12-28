@@ -797,6 +797,18 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         if (moved && (!keepOriginal || !incoming))
           throw new Error(`Move the kept copy at ${moved.copy} before deleting ${path}.`);
         if (same) return { kept: false, useHead: plain, diskSha256 };
+        // Never fall back to a visible copy of a Windows pull original.
+        // A hard link or linked parent leaves the original in place.
+        if (process.platform === "win32" && !moved && privatePullLimit !== undefined) {
+          if (!plain || source.entry.nlink !== 1n)
+            throw new Error(
+              `Sync paused because ${path} has a link. Keep a single file here and try again.`,
+            );
+          if (source.entry.size > privatePullLimit)
+            throw new Error(
+              `Sync paused to protect ${path} (${source.entry.size} bytes). The private save limit is ${privatePullLimit} bytes.`,
+            );
+        }
         // No new shared path for an unobserved save, including on redelivery.
         // Keep existing move receipts on their original recovery path.
         if (

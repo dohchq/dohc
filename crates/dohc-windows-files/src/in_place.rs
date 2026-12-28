@@ -404,20 +404,25 @@ pub fn remove_if_unchanged(path: &Path, expected: &[u8]) -> io::Result<bool> {
     if bytes.as_slice() != expected {
         return Ok(false);
     }
-    discard_file(file)?;
+    discard_file(file, false)?;
     Ok(true)
 }
 
-pub(crate) fn discard_file(file: File) -> io::Result<()> {
+pub(crate) fn discard_file(file: File, private_original: bool) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
-        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FileDispositionInfoEx,
-        SetFileInformationByHandle,
+        FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+        FILE_DISPOSITION_INFO_EX, FileDispositionInfoEx, SetFileInformationByHandle,
     };
     let disposition = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_FLAG_DELETE
             | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
-            | FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
+            | FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK
+            | if private_original {
+                FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE
+            } else {
+                0
+            },
     };
     // SAFETY: Both the open file and the disposition struct outlive this
     // synchronous call. Windows does not retain the pointer.

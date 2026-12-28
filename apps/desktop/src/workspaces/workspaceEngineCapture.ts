@@ -190,6 +190,7 @@ import {
 import {
   MAX_ENGINE_CAPTURE_BINARY_BYTES,
   MAX_ENGINE_CAPTURE_TEXT_BYTES,
+  MAX_PRIVATE_PULL_BYTES,
   MAX_LARGE_CANVAS_FILE_BYTES,
   overHistoryLimitWords,
 } from "./workspaceEngineCaptureLimits";
@@ -3201,9 +3202,11 @@ export function createWorkspaceEngineCapture(
                 }
               : undefined,
             pull
-              ? operation.kind === "write"
-                ? MAX_ENGINE_CAPTURE_TEXT_BYTES
-                : MAX_ENGINE_CAPTURE_BINARY_BYTES
+              ? process.platform === "win32"
+                ? MAX_PRIVATE_PULL_BYTES
+                : operation.kind === "write"
+                  ? MAX_ENGINE_CAPTURE_TEXT_BYTES
+                  : MAX_ENGINE_CAPTURE_BINARY_BYTES
               : undefined,
             operation.kind === "delete"
               ? pull?.arrivals.get(pathCollisionKey(operation.path))

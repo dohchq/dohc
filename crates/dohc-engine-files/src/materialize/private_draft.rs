@@ -320,6 +320,7 @@ impl Incident {
         let w = &self.original;
         // A rebuilt store might no longer hold the earlier History entry.
         if w.rescue
+            || self.has("kept")?
             || (w.size != 0
                 && !store
                     .holds_whole_content(&w.sha256, w.size > MAX_ORDINARY_FILE_BYTES as u64)?)
@@ -367,8 +368,13 @@ pub(super) fn recover(
     }
     let staged = item.staged();
     let id = row.displacement_id;
-    let target = resolve_target(root, &w.path)?;
     if !entry_exists(&staged)? {
+        for state in ["returned", "settled", "discarded"] {
+            if item.has(state)? {
+                item.complete(store, id, now_ms, state)?;
+                return Ok(false);
+            }
+        }
         if item.has("settling")? || item.has("discarding")? {
             item.complete(
                 store,
@@ -385,10 +391,18 @@ pub(super) fn recover(
         if item.has("placing")? || item.has("kept")? {
             return Err(refuse());
         }
+        let target = resolve_target(root, &w.path)?;
         let _parent = pin(root, &target)?;
         let source = PullFile::open(&target).map_err(|_| refuse())?;
-        if source.identity() != w.file_id || digest(source.file())? != w.sha256 {
+        // Before the move a person may have saved again. Never restore old
+        // permissions onto a replacement or discard the user's newer bytes.
+        let same_file = source.identity() == w.file_id;
+        if item.has("returning")? && (!same_file || digest(source.file())? != w.sha256) {
             return Err(refuse());
+        }
+        if !same_file {
+            item.complete(store, id, now_ms, "returned")?;
+            return Ok(false);
         }
         // A crash can fall between restoration and the terminal marker.
         if source.dacl().map_err(|_| refuse())? != w.dacl {
@@ -398,6 +412,10 @@ pub(super) fn recover(
         item.complete(store, id, now_ms, "returned")?;
         return Ok(false);
     }
+    if row.state == DisplacementState::Kept {
+        // The exact file remains available for a fresh user decision.
+        return Ok(true);
+    }
     if item.has("discarding")?
         || item.has("discarded")?
         || item.has("returned")?
@@ -405,6 +423,7 @@ pub(super) fn recover(
     {
         return Err(refuse());
     }
+    let target = resolve_target(root, &w.path)?;
     let file = PullFile::open(&staged).map_err(|_| refuse())?;
     item.verify(&file)?;
     if !item.has("placing")? && !item.has("kept")? && !entry_exists(&target)? {
@@ -458,7 +477,9 @@ impl Incident {
     }
 
     fn locked(&self) -> Result<PullFile> {
-        if self.ended()? || self.has("discarding")? || self.has("settling")? {
+        // An interrupted deletion leaves the exact original recoverable.
+        // Opening it again does not authorize a retry of that deletion.
+        if self.ended()? {
             return Err(refuse());
         }
         let file = PullFile::open(&self.staged()).map_err(|_| refuse())?;
@@ -541,7 +562,30 @@ pub fn inventory(
             names.remove(&format!("{nonce}.{phase}"));
         }
         let present = names.remove(&w.staged);
-        pending.remove(&w.staged);
+        let journaled = pending.remove(&w.staged);
+        if !present
+            && !journaled
+            && !item.ended()?
+            && !item.has("placing")?
+            && !item.has("returning")?
+            && !item.has("kept")?
+            && !item.has("discarding")?
+            && !item.has("settling")?
+            && w.workspace == workspace
+            && w.binding == binding
+        {
+            // The independent witness may have flushed just before the journal
+            // opened. Only the intact, untouched source can settle this case.
+            let target = resolve_target(&root, &w.path)?;
+            let _parent = pin(&root, &target)?;
+            if let Ok(original) = PullFile::open(&target)
+                && original.identity() == w.file_id
+                && digest(original.file())? == w.sha256
+                && original.dacl().map_err(|_| refuse())? == w.dacl
+            {
+                item.record("returned")?;
+            }
+        }
         if !present && (item.has("discarding")? || item.has("settling")?) && !item.ended()? {
             item.record(if item.has("discarding")? {
                 "discarded"

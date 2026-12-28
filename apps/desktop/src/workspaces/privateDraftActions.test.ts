@@ -9,6 +9,7 @@ import {
   type PrivateDraftEngine,
 } from "./privateDraftActions";
 import { draftEnrollment, type DraftSession } from "./privateDraftEnrollment";
+import { createPrivateDraftReview } from "./privateDraftReview";
 import { createTestScratch } from "./testTemp";
 
 type Dependencies = PrivateDraftActionsDependencies<object>;
@@ -117,6 +118,24 @@ const nothingSent = (engine: Awaited<ReturnType<typeof setup>>["engine"]) => {
   );
   expect(engine.discardPrivateDraft).not.toHaveBeenCalled();
 };
+
+it("expires while the discard confirmation is open or an export is prepared", async () => {
+  const { act, clock, box, engine } = await setup();
+  box.mockImplementationOnce(async () => {
+    clock.now += PRIVATE_DRAFT_ACTION_MS;
+    return { response: 1 };
+  });
+  expect(await act("discard")).toBe("changed");
+  engine.preparePrivateDraft.mockImplementationOnce(async () => {
+    clock.now += PRIVATE_DRAFT_ACTION_MS;
+    return { ticket: "stale" };
+  });
+  expect(await act("saveAs")).toBe("changed");
+  nothingSent(engine);
+  expect(engine.finishPrivateDraft).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ ticket: "stale", commit: false }),
+  );
+});
 
 const SWITCHES = ["account", "sign-out", "attachment", "window", "closed window"];
 
@@ -417,4 +436,24 @@ it("lets a signed-out Forget through only when nothing is kept", async () => {
   expect(await actions.inventory(window, "w")).toMatchObject({ drafts: [], blocked: true });
   kept.drafts = [];
   expect(await actions.inventory(window, "w")).toMatchObject({ drafts: [], blocked: false });
+});
+
+it("requires an enrolled home's engine inventory even when its private folder is missing", async () => {
+  const { actions, session, window, dependencies, kept, rootPath } = await setup();
+  const target = { workspaceId: "w", rootPath, attachmentId: session.attachmentId };
+  const review = createPrivateDraftReview({
+    actions,
+    connected: () => false,
+    directory: dependencies.enrollmentDirectory,
+    window: () => window,
+    generation: () => session.generation,
+    current: () => true,
+  });
+  const check = () => review.list(target, "open");
+  expect(await check()).toEqual({ status: "unverified" });
+  kept.drafts = [];
+  kept.blocked = true;
+  expect(await check()).toEqual({ status: "unverified" });
+  kept.blocked = false;
+  expect(await check()).toEqual({ status: "verified", drafts: [] });
 });

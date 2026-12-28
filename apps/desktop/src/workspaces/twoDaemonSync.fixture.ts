@@ -344,6 +344,21 @@ export interface Device {
   reopen(): Promise<void>;
 }
 
+/** Windows keeps private saves out of the ordinary list. Other desktops
+ * still let the owner save the kept copy beside the original. */
+export async function expectPullOriginal(device: Device, path: string, bytes: Buffer) {
+  const { keptCopies } = await device.daemon.capture.listKeptCopies();
+  if (process.platform === "win32") {
+    expect(keptCopies).toEqual([]);
+    expect(await privateOriginals(device)).toEqual([bytes]);
+  } else {
+    expect(keptCopies.map((row) => row.path)).toEqual([path]);
+    const result = await device.daemon.capture.saveKeptCopy(keptCopies[0]!.id);
+    if (result.status !== "saved") throw new Error(result.status);
+    expect(await readFile(join(device.root, result.path))).toEqual(bytes);
+  }
+}
+
 /** Test-only view of files inaccessible to the ordinary kept-copy APIs. */
 export async function privateOriginals(device: Device) {
   const dir = join(device.root, ".dohc", "engine", "private-pull");

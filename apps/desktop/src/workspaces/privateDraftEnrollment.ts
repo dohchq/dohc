@@ -60,6 +60,31 @@ function ownerKey({ home, credentials, binding }: DraftSession, enroll: boolean)
   );
 }
 
+function proofFor(key: string, secret: string, physical: string, binding: string) {
+  return digest(JSON.stringify([key, secret, physical, binding]));
+}
+
+// An offline rebuild has no engine session or authenticated user. This
+// comparison can veto a rebuild but never returns an action proof.
+export async function enrolledDraftStamps(
+  directory: string,
+  workspaceId: string,
+  physical: string,
+  binding: string,
+) {
+  const prefix = digest(workspaceId) + ".";
+  const stamps = new Set<string>();
+  for (const name of await readdir(directory)) {
+    if (!name.startsWith(prefix)) continue;
+    const key = name.slice(prefix.length);
+    if (!/^[a-f0-9]{64}$/u.test(key)) continue;
+    const secret = await readFile(join(directory, name), "utf8");
+    if (/^[a-f0-9]{64}$/u.test(secret))
+      stamps.add(digest(proofFor(key, secret, physical, binding)).slice(0, 32));
+  }
+  return stamps;
+}
+
 /** Keep one independent proof per owner and attachment location, outside the
  * workspace. Only the digest of this proof belongs in a staged filename. */
 export async function draftEnrollment(
@@ -95,6 +120,8 @@ export async function draftEnrollment(
     secret = await read();
   }
   if (!secret || !/^[a-f0-9]{64}$/u.test(secret) || !stillCurrent()) return null;
-  const proof = digest(JSON.stringify([key, secret]));
+  const physical = folderIdentitySync(session.home.rootPath);
+  if (!physical || !stillCurrent()) return null;
+  const proof = proofFor(key, secret, folderIdentityKey(physical), session.binding);
   return { proof, stamp: digest(proof).slice(0, 32), stillCurrent };
 }

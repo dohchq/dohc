@@ -804,7 +804,7 @@ impl PullFile {
     /// Dispose of the verified private file through its locked handle.
     pub fn discard(self) -> io::Result<()> {
         self.check_private()?;
-        crate::in_place::discard_file(self.file)
+        crate::in_place::discard_file(self.file, true)
     }
 
     /// Move this exact file. The caller pins the destination's ancestors

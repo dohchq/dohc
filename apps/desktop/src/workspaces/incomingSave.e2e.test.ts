@@ -7,6 +7,7 @@ import * as outside from "./outsideWriteCopies";
 import {
   engine,
   privateOriginals,
+  expectPullOriginal,
   testDraftProof,
   pullCaptured,
   pushUntilDrained,
@@ -65,6 +66,10 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
         await pull(there);
         expect(saved).toBe(true);
         expect((await readFile(join(there.root, path))).equals(body)).toBe(true);
+        if (process.platform !== "win32") {
+          await expectPullOriginal(there, path, local);
+          return;
+        }
         expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
         expect(await privateOriginals(there)).toEqual([local]);
         if (process.platform === "win32") {
@@ -194,8 +199,7 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
         await pull(there);
         expect(saved).toBe(true);
         expect(await readFile(file, "utf8")).toBe("incoming\n");
-        expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
-        expect(await privateOriginals(there)).toEqual([Buffer.from("mine\n")]);
+        await expectPullOriginal(there, name, Buffer.from("mine\n"));
       },
     });
   }, 60000);
@@ -303,8 +307,7 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
         restore = () => writeFile(file, base);
         await pull(there);
         expect(await readFile(file)).toEqual(remote);
-        expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
-        expect(await privateOriginals(there)).toEqual([base]);
+        await expectPullOriginal(there, path, base);
       },
     });
   }, 60000);
@@ -405,7 +408,10 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
           // During shutdown the watcher can independently capture a new
           // file at the deleted path. A replay must respect that newer head.
           const kept = await privateOriginals(there);
-          const captured = interruption === "before placement" && kept.length === 0;
+          const captured =
+            interruption === "before placement" &&
+            kept.length === 0 &&
+            original.keptCopies.length === 0;
           const assertPlaced = async () => {
             if (captured) {
               expect(await readFile(file)).toEqual(local);
@@ -414,8 +420,10 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
             else await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
           };
           await assertPlaced();
-          expect(original.keptCopies).toEqual([]);
-          expect(kept).toEqual(captured ? [] : [local]);
+          if (process.platform === "win32") {
+            expect(original.keptCopies).toEqual([]);
+            expect(kept).toEqual(captured ? [] : [local]);
+          } else expect(original.keptCopies.map((row) => row.path)).toEqual(captured ? [] : [path]);
           expect(original.outsideWriteCopies).toEqual([]);
           await there.reopen();
           expect((await pull(there)).fetched).toBe(0);
@@ -439,7 +447,7 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
             return;
           }
           readLocalStateFrom(there.daemon.sessions);
-          expect(await privateOriginals(there)).toEqual([local]);
+          await expectPullOriginal(there, path, local);
           await assertPlaced();
           expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
         },

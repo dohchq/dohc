@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as outside from "./outsideWriteCopies";
 import {
   engine,
-  privateOriginals,
+  expectPullOriginal,
   pullCaptured,
   pushUntilDrained,
   twoDevices,
@@ -77,8 +77,7 @@ describe.skipIf(engine.missing)("a save after the desktop checks History", () =>
         expect(await readFile(file, "utf8")).toBe("incoming");
         const copies = await there.daemon.capture.listKeptCopies();
         expect(copies.outsideWriteCopies).toEqual([]);
-        expect(copies.keptCopies).toEqual([]);
-        expect(await privateOriginals(there)).toEqual([Buffer.from("last draft")]);
+        await expectPullOriginal(there, path, Buffer.from("last draft"));
       },
     });
   }, 60000);

@@ -8,6 +8,7 @@ import type {
   RelayMaterializedPath,
 } from "@dohc/workspace-contracts/relay";
 import { createHash } from "node:crypto";
+import { resolveEngineFileTargets } from "./resolveEngineFiles";
 import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 import { type PathLike } from "node:fs";
 import {
@@ -535,6 +536,17 @@ describe("workspaceEngineCapture relay sync materialization", () => {
         ]),
       );
       expect(onError).toHaveBeenCalledWith("arrival of film.mov", expect.any(Error));
+      if (process.platform === "win32") {
+        await expect(
+          engine.runRelaySync((page) => page([{ ...change, path: "film.mov" }])),
+        ).rejects.toThrow(/link/);
+        expect(requests.some((request) => request.method === "files.replace")).toBe(false);
+        expect(await readFile(join(root, "film.mov"), "utf8")).toBe("only here");
+        expect(await readFile(join(root, "linked.mov"), "utf8")).toBe("only here");
+        expect(film.equals(await readFile(join(root, "new.mov")))).toBe(true);
+        expect(await readdir(root)).not.toContain("film (kept copy).mov");
+        return;
+      }
       expect(await readFile(join(root, "film.mov"), "utf8")).toBe("a second edit");
       // Before the move, the original stayed under its own name.
       await expect(lstat(join(root, "film (kept copy).mov"))).rejects.toMatchObject({
@@ -608,6 +620,16 @@ describe("workspaceEngineCapture relay sync materialization", () => {
         const change = { versionId: "main", operation: "write", contentKind: "binary" } as const;
         const a = { ...change, path: large };
         const b = { ...change, path: small, placement: "arriving" } as const;
+        if (process.platform === "win32") {
+          await expect(engine.runRelaySync((page) => page(later ? [a] : [a, b]))).rejects.toThrow(
+            /link/,
+          );
+          await editor.write(" edit");
+          expect(await readFile(join(root, large), "utf8")).toBe("local edit");
+          expect(await readFile(join(root, "linked.mov"), "utf8")).toBe("local edit");
+          expect(await readdir(join(root, "real"))).toEqual(["film.mov"]);
+          return;
+        }
         if (later) {
           await engine.runRelaySync((page) => page([a]));
           await engine.runRelaySync((page) => page([b]));
@@ -774,6 +796,7 @@ describe("workspaceEngineCapture relay sync materialization", () => {
         }),
       ).toBe(false);
     } finally {
+      vi.mocked(lstat).mockReset();
       await engine.stop();
     }
   });
@@ -818,7 +841,25 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     const engine = liveCapture(root, loopback, { requests });
     try {
       await engine.runRelaySync((apply) => apply(page));
-      const batches = requests.filter((r) => r.method === "files.resolve").map((r) => r.params);
+      // A checked pull no longer needs a History lookup to keep a local
+      // save. Exercise the bounded resolver explicitly on the same page.
+      expect(requests.filter((r) => r.method === "files.resolve")).toEqual([]);
+      const batches: unknown[] = [];
+      await resolveEngineFileTargets(
+        {
+          resolveFiles: async ({ versionId, targets }) => {
+            batches.push({ versionId, targets });
+            return {
+              versionId: "main",
+              results: targets.map(() => ({ status: "invalid" as const })),
+            };
+          },
+        },
+        WORKSPACE_ID,
+        paths.map((path) => ({ path })),
+        undefined,
+        "main",
+      );
       expect(batches).toEqual([
         { versionId: "main", targets: paths.slice(0, -1).map((path) => ({ path })) },
         { versionId: "main", targets: [{ path: paths.at(-1) }] },

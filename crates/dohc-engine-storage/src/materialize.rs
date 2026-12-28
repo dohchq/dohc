@@ -209,10 +209,14 @@ pub fn is_pull_projection(id: &str) -> bool {
     projection_identity(id) != id
 }
 
-/// An original displaced by a checked pull is never a candidate for the
-/// ordinary "save beside the file" action, even after losing its job row.
-pub fn is_private_pull(id: &str) -> bool {
+pub fn is_checked_pull(id: &str) -> bool {
     id.starts_with("pull-original_") || is_pull_projection(id)
+}
+
+/// Only Windows has owner-bound private recovery. Other desktops still
+/// offer the original through the existing kept-copy action.
+pub fn is_private_pull(id: &str) -> bool {
+    cfg!(windows) && is_checked_pull(id)
 }
 
 /// Insert or refresh a durable projection intent. Active-version switching

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   deletedPaths,
+  privateOriginals,
   engine,
   pullCaptured,
   pushUntilDrained,
@@ -40,6 +41,16 @@ const twoInSync = (
   });
 
 afterEach(() => readLocalStateFrom(null));
+
+async function expectGrown(there: Device, copy: string, bytes: Buffer) {
+  if (process.platform === "win32") {
+    expect(await read(there, copy)).toBeUndefined();
+    expect(
+      (await privateOriginals(there)).some((file) => file.equals(bytes)),
+      copy,
+    ).toBe(true);
+  } else expect((await read(there, copy))?.equals(bytes), copy).toBe(true);
+}
 
 const LARGE = 11 * 1024 * 1024;
 const small = { "film.bin": Buffer.alloc(64, 0xff), "log.txt": Buffer.from("short\n") };
@@ -84,7 +95,7 @@ describe.skipIf(engine.missing)("a synced file that grows too large to sync", ()
       for (const path of paths) {
         expect(await read(there, path)).toBeUndefined();
         const saved = path.replace(".", " (kept copy).");
-        expect((await read(there, saved))?.equals(grown[path])).toBe(true);
+        await expectGrown(there, saved, grown[path]);
       }
     });
   }, 180000);
@@ -108,7 +119,7 @@ describe.skipIf(engine.missing)("a synced file that grows too large to sync", ()
         expect(await read(here, path), path).toEqual(edited);
         expect(await read(there, path), path).toEqual(edited);
         // Compared as a boolean: printing 11 MB on failure takes minutes.
-        expect((await read(there, copy))?.equals(grown[path]), copy).toBe(true);
+        await expectGrown(there, copy, grown[path]);
       }
       expect(await deletedPaths(there)).toEqual([]);
     });

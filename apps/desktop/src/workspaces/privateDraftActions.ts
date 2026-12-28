@@ -158,6 +158,7 @@ export function createPrivateDraftActions<Window extends object>(
 
   function stillAllowed(window: Window, grant: Grant): boolean {
     return (
+      grant.expiresAtMs > now() &&
       dependencies.windowAuthority(window, grant.workspaceId, grant.purpose) === grant.authority &&
       sessionStillIs(grant.workspaceId, grant)
     );
@@ -243,7 +244,7 @@ export function createPrivateDraftActions<Window extends object>(
     const grant = held?.get(token);
     if (!held || !grant || grant.workspaceId !== workspaceId) return null;
     held.delete(token);
-    return grant.expiresAtMs > now() && stillAllowed(window, grant) ? grant : null;
+    return stillAllowed(window, grant) ? grant : null;
   }
 
   /**

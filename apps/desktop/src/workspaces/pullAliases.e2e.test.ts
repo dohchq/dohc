@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   engine,
   privateOriginals,
+  expectPullOriginal,
   pullCaptured,
   pushUntilDrained,
   twoDevices,
@@ -64,9 +65,7 @@ describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform
             await rm(join(a.root, path));
             await send(a, b);
             expect(saved).toBe(true);
-            const copies = await b.daemon.capture.listKeptCopies();
-            expect(copies.keptCopies).toEqual([]);
-            expect(await privateOriginals(b)).toEqual([picture(3)]);
+            await expectPullOriginal(b, path, picture(3));
           },
         });
       } finally {
@@ -100,11 +99,18 @@ describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform
           await send(a, b);
           expect((await readFile(join(b.root, "Film.bin"))).equals(picture(1))).toBe(true);
           const kept = (await readdir(b.root)).filter((name) => name.includes("kept copy"));
-          expect(kept).toHaveLength(1);
-          expect((await readFile(join(b.root, kept[0]!))).equals(grown)).toBe(true);
+          if (process.platform === "win32") {
+            expect(kept).toEqual([]);
+            expect((await privateOriginals(b))[0]?.equals(grown)).toBe(true);
+          } else {
+            expect(kept).toHaveLength(1);
+            expect((await readFile(join(b.root, kept[0]!))).equals(grown)).toBe(true);
+          }
           await b.reopen();
           await send(a, b);
-          expect((await b.daemon.capture.listKeptCopies()).outsideWriteCopies).toHaveLength(1);
+          expect((await b.daemon.capture.listKeptCopies()).outsideWriteCopies).toHaveLength(
+            process.platform === "win32" ? 0 : 1,
+          );
         },
       });
     }, 120000);
@@ -125,8 +131,7 @@ describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform
             await writeFile(join(b.root, "photo.png"), picture(1));
           });
           expect(await readFile(join(b.root, "Photo.png"))).toEqual(picture(3));
-          expect((await b.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
-          expect(await privateOriginals(b)).toEqual([picture(1)]);
+          await expectPullOriginal(b, "Photo.png", picture(1));
         },
       });
     }, 120000);
@@ -160,8 +165,15 @@ describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform
                 expect(await readFile(join(b.root, "docs/photo.png"))).toEqual(picture(n));
                 if (release) expect(await readdir(b.root)).toContain("docs");
                 const copies = await b.daemon.capture.listKeptCopies();
-                expect(copies.keptCopies).toEqual([]);
-                expect(await privateOriginals(b)).toEqual(n === 3 && restored ? [picture(1)] : []);
+                if (process.platform === "win32") {
+                  expect(copies.keptCopies).toEqual([]);
+                  expect(await privateOriginals(b)).toEqual(
+                    n === 3 && restored ? [picture(1)] : [],
+                  );
+                } else
+                  expect(copies.keptCopies.map((row) => row.path)).toEqual(
+                    n === 3 && restored ? ["docs/photo.png"] : [],
+                  );
               }
             } finally {
               await release?.();

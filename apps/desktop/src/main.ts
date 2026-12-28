@@ -3196,6 +3196,37 @@ function exportDestination(path: string) {
     appFolders: () => [stateDir(), app.getPath("userData"), app.getPath("sessionData")],
   };
 }
+async function privatePullStamp(workspace: AttachedEngineWorkspace) {
+  const generation = credentialCacheGeneration;
+  const { binding } = await runEngineAdapter(requireEngineSessions(), workspace, (adapter) =>
+    adapter.privateDraftBinding(),
+  );
+  const enrollment = await draftEnrollment(
+    draftOwnersDirectory(),
+    () => {
+      const home = findWorkspace(workspace.workspaceId);
+      if (
+        !home ||
+        generation !== credentialCacheGeneration ||
+        !workspaceRootsMatch(home.rootPath, workspace.rootPath) ||
+        !workspaceAuthorities.isCurrentAttachment(workspace.workspaceId, workspace.attachmentId)
+      )
+        return null;
+      return {
+        home,
+        binding,
+        generation,
+        credentials: cachedCredentials,
+        attachmentId: workspace.attachmentId,
+      };
+    },
+    "enroll",
+  );
+  if (!enrollment?.stillCurrent())
+    throw new Error("Sign in to the account that syncs this folder to keep local saves safe.");
+  return enrollment.stamp;
+}
+
 const privateDraftActions =
   process.platform !== "win32"
     ? undefined
@@ -3317,6 +3348,10 @@ const keptTypingRemoval = createKeptTypingRemoval({
 
 const privateDraftOwner = createPrivateDraftReview({
   actions: privateDraftActions,
+  connected: ({ workspaceId }) => {
+    const home = findWorkspace(workspaceId);
+    return !!home && !shareViewIsPresent(home.shareView) && !!(home.remote || home.pausedRemote);
+  },
   directory: draftOwnersDirectory,
   generation: () => credentialCacheGeneration,
   window: () =>
@@ -4221,41 +4256,7 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
       requireEngineSessions(),
       {
         ...testSettleDebounce(),
-        draftStamp: async () => {
-          const generation = credentialCacheGeneration;
-          const { binding } = await runEngineAdapter(
-            requireEngineSessions(),
-            workspace,
-            (adapter) => adapter.privateDraftBinding(),
-          );
-          const enrollment = await draftEnrollment(
-            draftOwnersDirectory(),
-            () => {
-              const home = findWorkspace(workspace.workspaceId);
-              if (
-                !home ||
-                generation !== credentialCacheGeneration ||
-                !workspaceRootsMatch(home.rootPath, workspace.rootPath) ||
-                workspaceAuthorities.currentBinding(workspace.workspaceId).attachmentId !==
-                  workspace.attachmentId
-              )
-                return null;
-              return {
-                home,
-                binding,
-                generation,
-                credentials: cachedCredentials,
-                attachmentId: workspace.attachmentId,
-              };
-            },
-            "enroll",
-          );
-          if (!enrollment?.stillCurrent())
-            throw new Error(
-              "Sign in to the account that syncs this folder to keep local saves safe.",
-            );
-          return enrollment.stamp;
-        },
+        draftStamp: () => privatePullStamp(workspace),
         onOutsideChangeTaken: () => {
           ownerLive.ownerEditLanded(workspace.workspaceId);
           ownerLive.retryOwnerDelivery(workspace.workspaceId);
@@ -5229,6 +5230,7 @@ async function syncWorkspaceForDispatch(
               onHeldFiles: () => undefined,
             },
             requireEngineSessions(),
+            { draftStamp: () => privatePullStamp(workspace) },
           );
           if (!capture) return false;
           try {

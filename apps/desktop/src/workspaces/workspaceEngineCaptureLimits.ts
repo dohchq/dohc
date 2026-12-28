@@ -3,6 +3,10 @@ import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engin
 export const MAX_ENGINE_CAPTURE_TEXT_BYTES = 10 * 1024 * 1024;
 export const MAX_ENGINE_CAPTURE_BINARY_BYTES = MAX_VERSIONED_BINARY_FILE_BYTES;
 
+// Mirrors MAX_MATERIALIZE_BYTES. A file that outgrew ordinary History can
+// still be kept privately without placing a new file in the synced folder.
+export const MAX_PRIVATE_PULL_BYTES = 64 * 1024 * 1024;
+
 const BYTES_PER_KB = 1_024;
 const BYTES_PER_MB = 1_048_576;
 

@@ -102,6 +102,22 @@ describe("a rebuild with private drafts", () => {
       expect(await readFile(join(engineDir, name), "utf8")).toBe(content);
   }
 
+  it("refuses a different private inventory across an interrupted rebuild", async () => {
+    const original = "a".repeat(64);
+    const changed = "b".repeat(64);
+    await expect(
+      moveEngineStoreAside(root, {
+        privateDraftsSurvive: async (_root, step) => (step === "before-move" ? original : changed),
+      }),
+    ).rejects.toBeInstanceOf(EngineStorePrivateDraftsError);
+    expect(await readdir(backupDir)).toContain("engine.db");
+    await expect(resume(gate(), async () => changed)).rejects.toBeInstanceOf(
+      EngineStoreRecoveryFailedError,
+    );
+    await resume(gate(), async () => original);
+    expect(await readdir(backupDir)).toContain("MOVE_COMPLETE");
+    await expectKept();
+  });
   it("moves only the database, and asks before the first move and before it completes", async () => {
     const seen: Array<[string, boolean]> = [];
     const privateDraftsSurvive: PrivateDraftsSurviveRebuild = async (rootPath, step) => {
