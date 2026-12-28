@@ -227,8 +227,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             show_files_in_questions(store, faults, &files)?;
             let mut references = Vec::new();
             if !files.is_empty() {
-                for mapping in pending_work_references(store, workspace_id)
-                    .map_err(crate::relay::reference_error)?
+                for mapping in
+                    pending_work_references(store, workspace_id).map_err(crate::relay::domain)?
                 {
                     let WorkTarget::File {
                         version_id,

@@ -1472,7 +1472,7 @@ impl BaseRepairDecision {
                 Self::Unchanged => {}
                 Self::Base { version_id, object_id, lineage_claim_id, origin_id, origin_seq, relay_seq, candidates, recorded_at_ms } => {
                     let key = dohc_engine_collab::DocKey::new(workspace_id, version_id, object_id)
-                        .map_err(base_repair_collab_error)?;
+                        .map_err(crate::ydoc_apply::map_collab_hard_error)?;
                     let Some(relay_seq) = relay_seq else {
                         return crate::ydoc_apply::confirm_base_absent_in_tx(tx, &key, lineage_claim_id,
                             candidates, *recorded_at_ms);
@@ -1480,7 +1480,7 @@ impl BaseRepairDecision {
                     dohc_engine_collab::record_base_coordinate_in_tx(tx, dohc_engine_collab::BaseCoordinateRecord {
                         key: &key, lineage_claim_id, origin_id, origin_seq: *origin_seq,
                         relay_seq: Some(*relay_seq), now_ms: *recorded_at_ms,
-                    }).map_err(base_repair_collab_error)?;
+                    }).map_err(crate::ydoc_apply::map_collab_hard_error)?;
                     tx.execute("DELETE FROM ydoc_base_relay_candidates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
                         params![workspace_id, version_id, object_id]).map_err(SyncError::persist)?;
                 }
@@ -1891,13 +1891,6 @@ struct PreparedPushPage {
     sending: Option<usize>,
     /// The append itself went, not only what it needs first.
     appending: bool,
-}
-
-fn base_repair_collab_error(error: dohc_engine_collab::CollabError) -> SyncError {
-    match error {
-        dohc_engine_collab::CollabError::Storage(storage) => SyncError::Storage(storage),
-        hard => SyncError::Storage(StorageError::corrupt_public(hard)),
-    }
 }
 
 struct PendingBaseRelayRepair {
@@ -2642,7 +2635,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                                 now_ms: chosen.recorded_at_ms,
                             },
                         )
-                        .map_err(base_repair_collab_error)?;
+                        .map_err(crate::ydoc_apply::map_collab_hard_error)?;
                         tx.execute(
                             "DELETE FROM ydoc_base_relay_candidates
                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
@@ -2742,7 +2735,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             progress.work_references = Some(if hosted {
                 Vec::new()
             } else {
-                pending_work_references(store, workspace_id).map_err(reference_error)?
+                pending_work_references(store, workspace_id).map_err(domain)?
             });
         }
 
@@ -3168,7 +3161,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             for batch in
                 registered.chunks(dohc_engine_domain::work_references::WORK_REFERENCE_BATCH)
             {
-                acknowledge_work_references(store, workspace_id, batch).map_err(reference_error)?;
+                acknowledge_work_references(store, workspace_id, batch).map_err(domain)?;
             }
             let unregistered: Vec<_> = references
                 .iter()
@@ -3176,10 +3169,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 .map(|mapping| mapping.reference.clone())
                 .collect();
             defer_work_reference_registrations(store, workspace_id, &unregistered)
-                .map_err(reference_error)?;
+                .map_err(domain)?;
             resume_needed |= !registered.is_empty()
                 && !pending_work_references(store, workspace_id)
-                    .map_err(reference_error)?
+                    .map_err(domain)?
                     .is_empty();
         }
         if !hosted {
@@ -3352,7 +3345,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             &fetch.reference_page.0,
             fetch.reference_page.1.as_deref(),
         )
-        .map_err(reference_error)?;
+        .map_err(domain)?;
         let OrdinaryFetch {
             identity,
             ordered,
@@ -3675,7 +3668,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
         };
         let reference_after =
-            work_reference_page_after(store, workspace_id, "owner").map_err(reference_error)?;
+            work_reference_page_after(store, workspace_id, "owner").map_err(domain)?;
         let cached = self
             .continuation
             .5
@@ -5682,7 +5675,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         .map_err(local)?;
         let scope_id = format!("channel:{share_id}");
         let reference_after =
-            work_reference_page_after(store, workspace_id, &scope_id).map_err(reference_error)?;
+            work_reference_page_after(store, workspace_id, &scope_id).map_err(domain)?;
         let page = self.transport.shared_channel_pull(SharedChannelRequest {
             include_work_references: true,
             reference_after,
@@ -5797,7 +5790,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 &mappings,
                 page.next_reference_after.as_deref(),
             )
-            .map_err(reference_error)?;
+            .map_err(domain)?;
         }
         Ok(SharedChannelPullOutcome {
             fetched,
@@ -6705,7 +6698,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let read = log.open(store).map_err(local)?;
         let scope_id = format!("view:{share_id}");
         let reference_after =
-            work_reference_page_after(store, workspace_id, &scope_id).map_err(reference_error)?;
+            work_reference_page_after(store, workspace_id, &scope_id).map_err(domain)?;
         let starting_cursor = cursor;
         let mut pages_read = 0;
         let mut empty_page_before = None;
@@ -6961,7 +6954,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 &mappings,
                 page.next_reference_after.as_deref(),
             )
-            .map_err(reference_error)?;
+            .map_err(domain)?;
             if !page.reference_has_more {
                 back = log.at_end(store, read, cursor).map_err(local)?;
             }
@@ -8856,13 +8849,6 @@ pub(crate) fn validate_probe_response(response: &PushResponse) -> Result<(), Rel
     Ok(())
 }
 
-pub(crate) fn reference_error(error: DomainError) -> RelayError {
-    match error {
-        DomainError::Storage(StorageError::FileLocked) => RelayError::StoreBusy,
-        error => RelayError::Local(error.code().to_owned()),
-    }
-}
-
 fn register_reference_probe(
     transport: &impl RelayTransport,
     workspace_id: &str,
@@ -8896,7 +8882,7 @@ pub(crate) fn register_large_file_references(
     let mut registered = BTreeSet::new();
     confirm_reference_registration(references, &mut registered, &response)?;
     acknowledge_work_references(store, workspace_id, &response.registered_references)
-        .map_err(reference_error)
+        .map_err(domain)
 }
 
 fn received_work_reference_mappings(
@@ -9038,8 +9024,7 @@ fn references_for_batch(
                 target,
                 created_at_ms,
                 ..
-            } =
-                resolve_work_reference(store, workspace_id, reference).map_err(reference_error)?
+            } = resolve_work_reference(store, workspace_id, reference).map_err(domain)?
             {
                 required.insert(
                     reference.clone(),
@@ -11596,7 +11581,7 @@ fn string_field<'a>(value: &'a serde_json::Value, name: &str) -> Option<&'a str>
     value.get(name).and_then(serde_json::Value::as_str)
 }
 
-fn domain(error: DomainError) -> RelayError {
+pub(crate) fn domain(error: DomainError) -> RelayError {
     if matches!(error, DomainError::Storage(StorageError::FileLocked)) {
         return RelayError::StoreBusy;
     }
