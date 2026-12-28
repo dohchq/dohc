@@ -926,7 +926,7 @@ function ViewTabs(props: {
                       keyboard: false,
                     });
                   }}
-                  className={`flex h-8 items-center gap-2 rounded-md px-2 text-[13px] font-medium transition-colors duration-75 disabled:text-subtle ${
+                  className={`flex h-8 items-center gap-2 rounded-md px-2 text-[13px] font-medium transition-colors disabled:text-subtle ${
                     active
                       ? "text-hue-teal"
                       : "text-muted enabled:hover:bg-hover enabled:hover:text-ink"
@@ -1275,7 +1275,7 @@ function AddViewForm(props: {
                 setKind(entry.kind);
                 setProblem(null);
               }}
-              className="flex flex-col items-center gap-1 rounded-lg border border-line px-1 py-2 text-[12px] text-muted transition-colors duration-75 enabled:hover:bg-hover enabled:hover:text-ink disabled:text-subtle aria-checked:border-ink aria-checked:bg-selected aria-checked:text-ink"
+              className="flex flex-col items-center gap-1 rounded-lg border border-line px-1 py-2 text-[12px] text-muted transition-colors enabled:hover:bg-hover enabled:hover:text-ink disabled:text-subtle aria-checked:border-ink aria-checked:bg-selected aria-checked:text-ink"
             >
               <entry.icon size={18} strokeWidth={1.9} aria-hidden />
               {entry.name}
