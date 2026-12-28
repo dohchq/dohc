@@ -106,7 +106,7 @@ test("the package makes and runs an app outside this repository", async (t) => {
     ["src/App.tsx", "disabled={add.pending}", "disabled={add.waiting}"],
     ["src/App.tsx", '"deleteTask"', '"removeTask"'],
     ["src/App.tsx", 'field: "Title"', 'field: "Name"'],
-    ["src/App.tsx", "values: { Title: title }", "values: { Title: 1 }"],
+    ["src/App.tsx", "values: { Title: draft.title }", "values: { Title: 1 }"],
     ["src/App.tsx", "checked={values.Done}", "checked={values.Finished}"],
     ["src/App.tsx", 'import "./styles.css";', 'export * from "dohc/effects";'],
   ]) {
