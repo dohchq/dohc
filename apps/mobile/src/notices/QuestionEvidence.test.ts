@@ -253,6 +253,15 @@ const image = (id: number): Answer => ({
   headers: { etag: `"${id}"` },
 });
 
+it("shows numbered alternatives in filename order even when attachments come back reversed", async () => {
+  const { screen, show } = await mount("Which one?");
+  await show(1, "trip", undefined, [
+    { pathHint: "Ideas/10.png", objectId: null },
+    { pathHint: "Ideas/2.png", objectId: null },
+  ]);
+  expect(screen.textContent).toMatch(/2\.png.*10\.png/);
+});
+
 it("compares the actual Room attachments and zooms without replacing the poll draft", async () => {
   const { screen, server, show, answer, drafts, tap } = await mount("Which one?");
   const poll: NoticeAnswerView = {

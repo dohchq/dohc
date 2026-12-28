@@ -372,6 +372,28 @@ it("keeps reply drafts separate and does not route them to a top-level agent", a
   expect(chat.calls("sendChatMessage")[0]).not.toHaveProperty("targetAgentId");
 });
 
+it("shows the attached files next to a private Room question", async () => {
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "size", "Which size?");
+  chat.change("shop-talk", "size", {
+    attachments: [
+      {
+        attachmentId: "one",
+        threadId: "shop-talk",
+        messageId: "size",
+        targetKind: "file",
+        objectId: "photo",
+        pathHint: "Small.png",
+        createdAtMs: 1,
+      },
+    ],
+  });
+  chat.ask("shop-talk", "size", ["Small box", "Large box"]);
+  render(room("Shop"));
+  await screen.findByRole("button", { name: "Small box" });
+  expect(screen.getByRole("button", { name: "Preview Small.png" })).toBeTruthy();
+});
+
 it("keeps an unsent answer to a poll across Rooms, and only the person's part of it", async () => {
   for (const id of ["Shop", "Fair"]) {
     chat.addThread(`${id}-talk`, id);

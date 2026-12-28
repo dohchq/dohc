@@ -28,6 +28,7 @@ import {
   type ChatReactionControls,
 } from "./chatMessages";
 import { useSeenWidget } from "../canvas/seen";
+import { QuestionAttachments } from "../canvas/needsYou/QuestionAttachments";
 import { RetryRow } from "../ui/controls";
 import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./ChatThreadPanel";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
@@ -72,6 +73,8 @@ const NO_RUNS: Readonly<Record<string, ChatRunRecord>> = {};
 // message goes on in the oldest. The first message starts it. Any message can
 // start a thread, which opens beside the conversation.
 export function ChatLane(props: {
+  /** Only the private home can read question pictures from the local workspace. */
+  previewQuestionFiles?: boolean;
   workspaceId: string;
   channel: ChatChannelRecord;
   // The host's last reads, so an unchanged Room opened again reads nothing more.
@@ -733,6 +736,16 @@ export function ChatLane(props: {
           : {};
       return (
         <>
+          {props.previewQuestionFiles &&
+          decision?.state === "open" &&
+          changeFile === undefined &&
+          message.attachments?.length ? (
+            <QuestionAttachments
+              message={message}
+              workspaceId={workspaceId}
+              onOpenPath={props.onOpenPath}
+            />
+          ) : null}
           {changeFile !== undefined ? (
             <CollectionChangeCard
               key={`${workspaceId}:${message.id}:${asked}`}
@@ -807,6 +820,7 @@ export function ChatLane(props: {
     },
     [
       readOnly,
+      props.previewQuestionFiles,
       props.messageFooter,
       decisionsByMessage,
       messages,

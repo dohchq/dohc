@@ -44,6 +44,8 @@ function picturesOf(attachments: readonly ChatAttachment[]) {
     names.add(name);
     pictures.push({ path, objectId, name });
   }
+  // Files attached together can arrive in random ID order. Let authors name the sequence.
+  pictures.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   for (const picture of pictures) if (repeated.has(picture.name)) picture.name = picture.path;
   return pictures;
 }
