@@ -146,6 +146,7 @@ use std::time::Duration;
 
 mod prepared;
 mod pull;
+use dohc_engine_storage::materialize::is_pull_projection;
 pub use pull::{materialize_checked_pull, pull_target_held};
 #[cfg(windows)]
 mod readonly_link;
@@ -1155,6 +1156,16 @@ fn materialize_one_ordinary_with(
     prepared: &PreparedTemps,
 ) -> Result<JobOutcome, MaterializeError> {
     require_materialization_owner(store)?;
+    let exclusive;
+    let options = if is_pull_projection(&job.job_id) {
+        exclusive = MaterializeOptions {
+            replacer: &pull::Exclusive,
+            ..*options
+        };
+        &exclusive
+    } else {
+        options
+    };
     let result = materialize_one_inner(store, root, job, options, conflict_only, prepared);
     if matches!(&result, Ok(JobOutcome::Conflict))
         || matches!(&result, Err(error) if !matches!(error, MaterializeError::Storage(_)))
@@ -1706,7 +1717,12 @@ fn materialize_ordinary_write(
         if matches!(job.preimage, Preimage::Absent) {
             respelled = pending_respelled_delete(store, root, target, job, &sha)?;
         }
-        if sha == job.content_sha256 && respelled.is_none() && other_leaf_spelling(target).is_none()
+        if sha == job.content_sha256
+            && respelled.is_none()
+            && other_leaf_spelling(target).is_none()
+            && !(cfg!(unix)
+                && is_pull_projection(&job.job_id)
+                && crate::reconcile::stored_spelling_in(root, &job.target_path).is_some())
         {
             prepared.discard(&job.job_id);
             store.mark_materialization_complete(&job.job_id, now_ms)?;
@@ -1941,6 +1957,13 @@ fn record_write_conflict(
     if let Some(staging) = staging.filter(|_| job.job_id.starts_with("ydoc-mat_"))
         && keep_note_text(store, staging, tmp, job, options)?
     {
+        return Ok(JobOutcome::Conflict);
+    }
+    if is_pull_projection(&job.job_id) {
+        // The incoming version is in History. Leave the other writer's
+        // file in place for the next pull, without publishing a sibling.
+        std::fs::remove_file(tmp).map_err(|err| MaterializeError::io(tmp, &err))?;
+        store.mark_materialization_conflict(&job.job_id, now_ms)?;
         return Ok(JobOutcome::Conflict);
     }
     let conflict_path = conflict_sibling(target, &job.job_id);
@@ -2975,6 +2998,7 @@ fn swap_back(
         let conflict_path = conflict_sibling(target, &aside.job_id);
         let resolution = if !entry_exists(&aside.path)?
             || (!aside.job_id.starts_with("ydoc-mat_")
+                && !is_pull_projection(&aside.job_id)
                 && staged_dacl::leave(store, &aside.path, options.now_ms, || {
                     Ok(std::fs::rename(&aside.path, &conflict_path).is_ok())
                 })?) {
@@ -4512,7 +4536,9 @@ fn recover_displacement(
         return Err(MaterializeError::UnsafeTargetPath);
     }
     let exclusive;
-    let options = if displacement.job_id.starts_with("pull-original_") {
+    let options = if displacement.job_id.starts_with("pull-original_")
+        || is_pull_projection(&displacement.job_id)
+    {
         exclusive = MaterializeOptions {
             replacer: &pull::Exclusive,
             ..*options
@@ -6031,6 +6057,63 @@ fn move_exclusively(
     })
 }
 
+fn kept_target(
+    root: &Path,
+    rel: &str,
+    target: &Path,
+    name: String,
+) -> Result<PathBuf, MaterializeError> {
+    let owner_only = crate::policy::normalized_path_is_secret(rel);
+    // Keep a single sibling under the rules for this disk. An
+    // existing Unix filename can contain a colon.
+    let safe = if cfg!(windows) {
+        creation_segment_is_safe(&name)
+    } else {
+        !name.contains('/') && materialize_segment_is_safe(&name)
+    };
+    if !safe || owner_only {
+        return Err(MaterializeError::UnsafeTargetPath);
+    }
+    let copy = match rel.rsplit_once('/') {
+        Some((parent, _)) => format!("{parent}/{name}"),
+        None => name,
+    };
+    let kept = resolve_target(root, &copy)?;
+    if kept.parent() != target.parent() || crate::policy::normalized_path_is_secret(&copy) {
+        return Err(MaterializeError::UnsafeTargetPath);
+    }
+    Ok(kept)
+}
+
+/// A locally grown original has no replacement on a peer delete. Use the
+/// same checked move and receipt as a replacement, with no later unlink.
+pub fn keep_file_whole(
+    root: &Path,
+    rel: &str,
+    placement: WholeFileTarget,
+) -> Result<(), MaterializeError> {
+    let WholeFileTarget::Keep {
+        sha256,
+        identity,
+        name,
+        receipt_id: None,
+    } = placement
+    else {
+        return Err(MaterializeError::UnsafeTargetPath);
+    };
+    let target = resolve_target(root, rel)?;
+    ensure_target_symlink_free(root, &target)?;
+    let kept = kept_target(root, rel, &target, name)?;
+    move_exclusively(&target, &kept, Some((&sha256, &identity)))?;
+    #[cfg(unix)]
+    if let Some(parent) = target.parent() {
+        std::fs::File::open(parent)
+            .and_then(|folder| folder.sync_all())
+            .map_err(|err| MaterializeError::io(parent, &err))?;
+    }
+    Ok(())
+}
+
 /// Replace the file at `rel` whole with `content`, outside any job: a temp
 /// named `temp_name` beside it takes the file's access as a job's temp does,
 /// is flushed and renamed over it, then the folder is flushed. On macOS the
@@ -6076,26 +6159,7 @@ pub fn replace_file_whole(
                 name,
                 receipt_id,
             } => {
-                // Keep a single sibling under the rules for this disk. An
-                // existing Unix filename can contain a colon.
-                let safe = if cfg!(windows) {
-                    creation_segment_is_safe(&name)
-                } else {
-                    !name.contains('/') && materialize_segment_is_safe(&name)
-                };
-                if !safe || owner_only {
-                    return Err(MaterializeError::UnsafeTargetPath);
-                }
-                let copy = match rel.rsplit_once('/') {
-                    Some((parent, _)) => format!("{parent}/{name}"),
-                    None => name,
-                };
-                let kept = resolve_target(root, &copy)?;
-                if kept.parent() != target.parent()
-                    || crate::policy::normalized_path_is_secret(&copy)
-                {
-                    return Err(MaterializeError::UnsafeTargetPath);
-                }
+                let kept = kept_target(root, rel, &target, name)?;
                 if let Some(id) = receipt_id {
                     identify_arrival(root, &id, &identity, &file, content)?;
                 }
@@ -7178,8 +7242,9 @@ mod tests {
             let scratch = Scratch::new("pull-original");
             let target = scratch.root.join("save.bin");
             let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
-            enqueue_write_job(&mut store, "pull", "save.bin", b"incoming", 1);
-            let job = store.load_materialization_job("pull").unwrap().unwrap();
+            let id = "version-switch-mat_test-pull";
+            enqueue_write_job(&mut store, id, "save.bin", b"incoming", 1);
+            let job = store.load_materialization_job(id).unwrap().unwrap();
             // Empty bytes are recoverable work even if the store knows them.
             std::fs::write(&target, b"").unwrap();
             let stop = Stop(point);
@@ -7205,6 +7270,12 @@ mod tests {
             for _ in 0..2 {
                 recover_displacements(&store, &scratch.root, Some("ws"), &opts).unwrap();
             }
+            let pending = store.load_materialization_job(id).unwrap().unwrap();
+            let replay = materialize_one_ordinary(&store, &scratch.root, &pending, &opts).unwrap();
+            if point != Placed {
+                assert!(matches!(replay, JobOutcome::Conflict));
+            }
+            assert!(!conflict_sibling(&target, id).exists());
             let rows = store.list_kept_displacements("ws").unwrap();
             if occupant || point == Placed {
                 assert_eq!(rows.len(), 1);

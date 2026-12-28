@@ -957,8 +957,7 @@ export class EngineRelayClient {
               page.hasMore,
             );
             try {
-              if (page.skipped > 0) await materializePage(page.changedPaths, true);
-              else await materializePage(page.changedPaths);
+              await materializePage(page.changedPaths);
               for (const path of page.changedPaths) {
                 if (path.placement === "setAside") continue;
                 changed.set(`${path.versionId}\0${path.path}`, path);

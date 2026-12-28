@@ -1,4 +1,4 @@
-import { readdir, readFile, writeFile, rm } from "node:fs/promises";
+import { readdir, readFile, rename, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as outside from "./outsideWriteCopies";
@@ -28,6 +28,92 @@ afterEach(() => {
 });
 
 describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
+  it.each(["write", "delete"])(
+    "does not keep an untouched file when two changes end in %s",
+    async (operation) => {
+      await twoDevices({
+        seed: (here) => writeAndCapture(here.daemon, here.root, path, base),
+        work: async (here, there) => {
+          await pull(there);
+          await writeAndCapture(here.daemon, here.root, path, picture(4));
+          if (operation === "write") await writeAndCapture(here.daemon, here.root, path, remote);
+          else {
+            await rm(join(here.root, path));
+            await here.daemon.reconcileCapture();
+            await here.daemon.capture.flush();
+          }
+          expect((await pushUntilDrained(here.daemon.relay)).pushed).toBeGreaterThanOrEqual(2);
+          await pull(there);
+          const file = join(there.root, path);
+          if (operation === "write") expect(await readFile(file)).toEqual(remote);
+          else await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+          expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
+        },
+      });
+    },
+    60000,
+  );
+
+  it("preserves an older revision deliberately saved before disk inspection", async () => {
+    const create = outside.outsideWriteCopies;
+    let restore: (() => Promise<void>) | undefined;
+    vi.spyOn(outside, "outsideWriteCopies").mockImplementation((workspace) => {
+      const copies = create(workspace);
+      const check = copies.beforeWrite;
+      copies.beforeWrite = async (...args) => {
+        if (args[0] === path && restore) {
+          const run = restore;
+          restore = undefined;
+          await run();
+        }
+        return check(...args);
+      };
+      return copies;
+    });
+    await twoDevices({
+      seed: (here) => writeAndCapture(here.daemon, here.root, path, base),
+      work: async (here, there) => {
+        await pull(there);
+        await writeAndCapture(here.daemon, here.root, path, picture(4));
+        await pushUntilDrained(here.daemon.relay);
+        await pull(there);
+        const file = join(there.root, path);
+        expect(await readFile(file)).toEqual(picture(4));
+        await writeAndCapture(here.daemon, here.root, path, remote);
+        await pushUntilDrained(here.daemon.relay);
+        restore = () => writeFile(file, base);
+        await pull(there);
+        expect(await readFile(file)).toEqual(remote);
+        const { keptCopies } = await there.daemon.capture.listKeptCopies();
+        expect(keptCopies.map((row) => row.path)).toEqual([path]);
+        const saved = await there.daemon.capture.saveKeptCopy(keptCopies[0]!.id);
+        if (saved.status !== "saved") throw new Error(saved.status);
+        expect(await readFile(join(there.root, saved.path))).toEqual(base);
+      },
+    });
+  }, 60000);
+
+  it.runIf(process.platform === "win32" || process.platform === "darwin")(
+    "changes only the spelling of the incoming file",
+    async () => {
+      await twoDevices({
+        seed: (here) => writeAndCapture(here.daemon, here.root, path, base),
+        work: async (here, there) => {
+          await pull(there);
+          const renamed = "Photo.png";
+          await rename(join(here.root, path), join(here.root, renamed));
+          await here.daemon.reconcileCapture();
+          await here.daemon.capture.flush();
+          expect((await pushUntilDrained(here.daemon.relay)).pushed).toBeGreaterThan(0);
+          await pull(there);
+          expect(await readdir(there.root)).toContain(renamed);
+          expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
+        },
+      });
+    },
+    60000,
+  );
+
   it.each([
     ["write", "none"],
     ["delete", "none"],

@@ -323,7 +323,6 @@ pub struct PullTarget {
 pub(super) struct SwitchProjection {
     /// Only the current actor turn may move this exact original. A pending
     /// job on its own can only place into an empty name.
-    checked_pull: bool,
     keep_original: Option<String>,
     pub(super) spec: MaterializationJobSpec,
     pub(super) operation: MaterializationOperation,
@@ -738,8 +737,8 @@ fn run_relay_batch(
     let mut selected = HashSet::new();
     let mut originals = HashMap::new();
     for projection in batch {
-        if projection.checked_pull {
-            originals.insert(projection.spec.job_id.clone(), projection.keep_original);
+        if let Some(original) = projection.keep_original {
+            originals.insert(projection.spec.job_id.clone(), original);
         }
         if projection.operation == MaterializationOperation::Delete {
             deleted.push(projection.spec.target_path);
@@ -796,7 +795,6 @@ fn planned_projection(
     secret: bool,
 ) -> SwitchProjection {
     SwitchProjection {
-        checked_pull: false,
         keep_original: None,
         spec: MaterializationJobSpec {
             job_id: switch_projection_job_id(
@@ -2528,10 +2526,21 @@ fn materialize_page_on_store(
                     return Err(DomainError::ConflictStaleTarget.into());
                 }
                 if let Some(Preimage::Present(sha)) = &observed {
-                    if pull.keep_original || observed.as_ref() != Some(&approval.disk) {
+                    if observed.as_ref() != Some(&approval.disk)
+                        || (pull.keep_original
+                            && !dohc_engine_domain::last_placed_by_version(
+                                store,
+                                workspace_id,
+                                &active,
+                                &change.path,
+                                sha,
+                            )?)
+                    {
                         keep_original = Some(sha.clone());
                     }
-                } else if head.is_some() && observed.as_ref() != Some(&approval.disk) {
+                } else if (head.is_some() || observed.is_none())
+                    && observed.as_ref() != Some(&approval.disk)
+                {
                     return Err(DomainError::ConflictStaleTarget.into());
                 }
             } else {
@@ -2665,7 +2674,11 @@ fn materialize_page_on_store(
         let (operation, sha) = match head {
             Some(head)
                 if head.current(&state, secret)
-                    && !spelling_differs(probe.as_ref(), &spelling_aliases, &change.path) =>
+                    && !spelling_differs(probe.as_ref(), &spelling_aliases, &change.path)
+                    && !(pull.is_some()
+                        && probe
+                            .as_ref()
+                            .is_some_and(|p| p.stored_under_other_spelling(&change.path))) =>
             {
                 continue;
             }
@@ -2692,7 +2705,12 @@ fn materialize_page_on_store(
             now_ms,
             secret,
         );
-        projection.checked_pull = pull.is_some();
+        if pull.is_some() {
+            projection
+                .spec
+                .job_id
+                .push_str(dohc_engine_storage::materialize::PULL_SUFFIX);
+        }
         projection.keep_original = keep_original;
         projections.push(projection);
     }

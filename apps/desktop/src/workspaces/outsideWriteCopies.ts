@@ -731,20 +731,22 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
           throw new Error(
             `Move ${moved.copy} before trying again. dohc couldn't verify where this file came from.`,
           );
-        if (moved && !keepOriginal)
+        if (moved && (!keepOriginal || !incoming))
           throw new Error(`Move the kept copy at ${moved.copy} before deleting ${path}.`);
-        // History failures stop the write without suggesting a folder-access fix.
-        if (same || (!moved && (await isRecorded(path, diskSha256))))
-          return { kept: false, useHead: plain, diskSha256 };
+        if (same) return { kept: false, useHead: plain, diskSha256 };
         // No new shared path for an unobserved save, including on redelivery.
         // Keep existing move receipts on their original recovery path.
         if (
           plain &&
           !moved &&
           privatePullLimit !== undefined &&
+          source.entry.nlink === 1n &&
           source.entry.size <= privatePullLimit
         )
           return { kept: false, useHead: true, diskSha256, keepPrivately: true };
+        // History failures stop the write without suggesting a folder-access fix.
+        if (!moved && (await isRecorded(path, diskSha256)))
+          return { kept: false, useHead: plain, diskSha256 };
         return {
           kept: await keepCopy(
             path,

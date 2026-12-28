@@ -3014,7 +3014,6 @@ export function createWorkspaceEngineCapture(
     // Only sync passes this. It waits for a file it can't write, and names it.
     pull?: {
       versionId: string;
-      replayPossible: boolean;
       heads: Parameters<CaptureVersionedTextStore["materializeHeads"]>[0];
     },
     nameTaken = reserveCopyNames(operations),
@@ -3077,12 +3076,7 @@ export function createWorkspaceEngineCapture(
         } while (beforeMomentOrder !== undefined);
         return objects;
       })());
-    async function isRecorded(
-      operation: MaterializeOperation,
-      path: string,
-      sha256: string,
-      guarded: boolean,
-    ) {
+    async function isRecorded(operation: MaterializeOperation, path: string, sha256: string) {
       const objects = await (operation.kind === "delete"
         ? resolveDeleteObjects()
         : resolveWriteObjects());
@@ -3090,24 +3084,15 @@ export function createWorkspaceEngineCapture(
       if (objectId === undefined) return false;
       const { engine } = await lookupContext();
       let beforeMomentOrder: number | undefined;
-      let sawIncoming = false;
       do {
         const page = await engine.listMoments({
           workspaceId,
           objectId,
-          ...(guarded && pull && { versionId: pull.versionId }),
           limit: 100,
           beforeMomentOrder,
         });
         for (const row of page.moments) {
-          // A save can deliberately restore old bytes. Only the predecessor
-          // of this incoming change can explain the file we expected here.
-          if (guarded) {
-            if (row.path !== path) return false;
-            if (sawIncoming) return row.operation !== "delete" && row.sha256 === sha256;
-            sawIncoming = true;
-          } else if (row.path === path && row.operation !== "delete" && row.sha256 === sha256)
-            return true;
+          if (row.path === path && row.operation !== "delete" && row.sha256 === sha256) return true;
         }
         beforeMomentOrder = page.nextBeforeMomentOrder ?? undefined;
       } while (beforeMomentOrder !== undefined);
@@ -3173,8 +3158,7 @@ export function createWorkspaceEngineCapture(
           const guarded =
             !!pull &&
             (operation.kind === "delete" ||
-              (incoming instanceof Uint8Array &&
-                (operation.kind === "write-binary" || pull.replayPossible)));
+              (incoming instanceof Uint8Array && operation.kind === "write-binary"));
           const checked = await outsideCopies.beforeWrite(
             operation.path,
             incoming,
@@ -3182,9 +3166,8 @@ export function createWorkspaceEngineCapture(
               assertEngineWritablePath(path, policy, { fits: operation.fits });
               return !nameTaken(path);
             },
-            async (path, sha256) =>
-              copy === "unrecorded" && isRecorded(operation, path, sha256, guarded),
-            incoming
+            async (path, sha256) => copy === "unrecorded" && isRecorded(operation, path, sha256),
+            incoming || guarded
               ? async (diskSha256, keepAs, diskIdentity, moveReceiptId) => {
                   copied = true;
                   const keep = {
@@ -3195,17 +3178,15 @@ export function createWorkspaceEngineCapture(
                   };
                   await diskWriter.writeBinaryFile(
                     absolute,
-                    incoming instanceof Uint8Array
-                      ? { bytes: incoming, ...keep }
-                      : { ...incoming, ...keep },
+                    !incoming
+                      ? { keepOnly: true, ...keep }
+                      : incoming instanceof Uint8Array
+                        ? { bytes: incoming, ...keep }
+                        : { ...incoming, ...keep },
                   );
                 }
               : undefined,
-            guarded
-              ? operation.kind === "delete"
-                ? Infinity
-                : MAX_ENGINE_CAPTURE_BINARY_BYTES
-              : undefined,
+            guarded ? MAX_ENGINE_CAPTURE_BINARY_BYTES : undefined,
           );
           if (copied || checked.unchanged) continue;
           copied = checked.kept;
@@ -9393,10 +9374,7 @@ export function createWorkspaceEngineCapture(
         // versioned store. The incoming moments target `main`, so create that
         // version before the relay applies them.
         const engine = await engineStore();
-        const materializePage: MaterializeRelayPullPage = async (
-          changed,
-          replayPossible = false,
-        ) => {
+        const materializePage: MaterializeRelayPullPage = async (changed) => {
           if (changed.length === 0) return;
           // Policy and active-version reads only when there is disk work: a
           // quiescent relay tick does not need either one.
@@ -9452,7 +9430,7 @@ export function createWorkspaceEngineCapture(
               operations,
               policy,
               "unrecorded",
-              { versionId: activeVersionId, heads, replayPossible },
+              { versionId: activeVersionId, heads },
               nameTaken,
             );
             if (!heads.length) return;

@@ -73,6 +73,22 @@ describe.skipIf(engine.missing)("a synced file that grows too large to sync", ()
     });
   }, 180_000);
 
+  it("keeps grown files when the other computer removes them", async () => {
+    await twoInSync(small, async (here, there) => {
+      readLocalStateFrom(there.daemon.sessions);
+      for (const path of paths) {
+        await writeFile(join(there.root, path), grown[path]);
+        await rm(join(here.root, path));
+      }
+      await send(here, there);
+      for (const path of paths) {
+        expect(await read(there, path)).toBeUndefined();
+        const saved = path.replace(".", " (kept copy).");
+        expect((await read(there, saved))?.equals(grown[path])).toBe(true);
+      }
+    });
+  }, 180000);
+
   it("is kept as a copy when the other computer edits the older version", async () => {
     await twoInSync(small, async (here, there) => {
       // The computer that received the files is where they grow.

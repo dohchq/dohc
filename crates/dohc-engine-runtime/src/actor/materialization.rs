@@ -509,7 +509,7 @@ fn switch_projection_matches_active(
             &job.content_sha256,
             secret,
         );
-        if job.job_id != expected_job_id {
+        if dohc_engine_storage::materialize::projection_identity(&job.job_id) != expected_job_id {
             continue;
         }
         let matches = if secret {
@@ -593,7 +593,7 @@ impl MaterializationReplaySummary {
 
 #[derive(Clone, Copy)]
 pub(super) struct MaterializationReplayScope<'a> {
-    pub(super) pull_originals: Option<&'a std::collections::HashMap<String, Option<String>>>,
+    pub(super) pull_originals: Option<&'a std::collections::HashMap<String, String>>,
     pub(super) holds: Option<&'a dohc_engine_files::PlacementHolds>,
     pub(super) workspace_id: &'a str,
     pub(super) self_writes: Option<&'a dyn SelfWriteRecorder>,
@@ -1590,12 +1590,7 @@ fn replay_materializations(
                 .and_then(|originals| originals.get(&job.job_id))
             {
                 dohc_engine_files::materialize::materialize_checked_pull(
-                    store,
-                    root_dir,
-                    job,
-                    sha.as_deref(),
-                    &options,
-                    &prepared,
+                    store, root_dir, job, sha, &options, &prepared,
                 )
             } else {
                 dohc_engine_files::materialize::materialize_one_ordinary_prepared(

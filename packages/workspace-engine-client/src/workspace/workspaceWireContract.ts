@@ -526,6 +526,7 @@ export type WorkspaceMethodParamsMap = {
   /**
    * `temporary` is the `.dohc-write-<id>.tmp` name beside `path` that the write goes through.
    * `sha256` names content the engine holds, for a file too large for one message.
+   * keepOnly moves a checked original aside without placing new content.
    * Either form can keep the original under `keepAs`. Its digest and
    * `diskIdentity` (decimal device:inode from the move receipt) must match.
    * On a second move, `moveReceiptId` identifies the pending desktop receipt
@@ -538,7 +539,7 @@ export type WorkspaceMethodParamsMap = {
   } & (
       | { bytesBase64: string }
       | { sha256: string; diskSha256: null; keepAs: null }
-      | (({ bytesBase64: string } | { sha256: string }) & {
+      | (({ bytesBase64: string } | { sha256: string } | { keepOnly: true }) & {
           diskSha256: string;
           diskIdentity: string;
           moveReceiptId?: string;

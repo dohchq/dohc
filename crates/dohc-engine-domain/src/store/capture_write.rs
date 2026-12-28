@@ -1698,7 +1698,7 @@ fn last_look_candidates_in(
         // switch job from another's.
         let switch_wrote_head = job_in_workspace
             && generation == updated_at_ms
-            && job_id
+            && dohc_engine_storage::materialize::projection_identity(&job_id)
                 == switch_projection_job_id(
                     ws,
                     version,
@@ -1898,6 +1898,55 @@ const NEWEST_JOB_AT_ALIAS_SQL: &str = "(SELECT n.rowid FROM materialization_jobs
      WHERE n.workspace_id IN (a.workspace_id, '') AND n.target_path = a.path \
      ORDER BY n.created_at_ms DESC, n.rowid DESC LIMIT 1)";
 
+/// A peer can send several changes before the next pull, and a user can
+/// deliberately restore an older revision. Consult the newest local write
+/// or observation, never an arbitrary matching revision in History.
+pub fn last_placed_by_version(
+    store: &EngineStore,
+    workspace: &str,
+    version: &str,
+    path: &str,
+    sha: &str,
+) -> Result<bool, StorageError> {
+    store.read_with(|conn| {
+        let latest = conn
+            .prepare_cached(
+                "SELECT j.job_id, j.workspace_id = ?1 AND j.status = 'complete'
+                AND j.operation = 'write' AND j.content_sha256 = ?3,
+                EXISTS (SELECT 1 FROM moments m WHERE m.workspace_id = ?1 AND m.version_id = ?4
+                    AND m.moment_order = j.target_generation AND m.path = ?2
+                    AND COALESCE(m.after_binary_sha256, m.after_blob_sha256) = ?3)
+             FROM materialization_jobs j WHERE j.workspace_id IN (?1, '') AND j.target_path = ?2
+             ORDER BY j.created_at_ms DESC, j.rowid DESC LIMIT 1",
+            )
+            .map_err(StorageError::corrupt_public)?
+            .query_row(params![workspace, path, sha, version], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })
+            .optional()
+            .map_err(StorageError::corrupt_public)?;
+        let Some((id, true, matching_moment)) = latest else {
+            return Ok(false);
+        };
+        if matching_moment && HEAD_WRITE_JOBS.iter().any(|prefix| id.starts_with(prefix)) {
+            return Ok(true);
+        }
+        Ok(dohc_engine_storage::materialize::projection_identity(&id)
+            == switch_projection_job_id(
+                workspace,
+                version,
+                path,
+                MaterializationOperation::Write,
+                sha,
+                false,
+            ))
+    })
+}
+
 /// Record that dohc saw the head at `path` on disk holding `observed_sha256`,
 /// so [`head_on_disk_sql`] counts it until a job at the path is pending or
 /// newer. The caller read those bytes where the disk stores that path's file
@@ -2018,7 +2067,7 @@ fn unwritten_switch_writes(
         let job: String = row.get(0).map_err(DomainError::sql_corrupt)?;
         let path: String = row.get(1).map_err(DomainError::sql_corrupt)?;
         let sha: String = row.get(2).map_err(DomainError::sql_corrupt)?;
-        if job
+        if dohc_engine_storage::materialize::projection_identity(&job)
             == switch_projection_job_id(
                 workspace,
                 version,

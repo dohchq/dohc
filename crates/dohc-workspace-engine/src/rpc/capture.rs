@@ -99,6 +99,8 @@ struct CaptureMoveFileParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FilesReplaceParams {
+    #[serde(default)]
+    keep_only: bool,
     path: String,
     temporary: String,
     bytes_base64: Option<String>,
@@ -400,6 +402,19 @@ impl EngineService {
             (None, None, None, None) => WholeFileTarget::Replace,
             _ => return Err(invalid()),
         };
+        if params.keep_only {
+            if params.bytes_base64.is_some() || params.sha256.is_some() {
+                return Err(invalid());
+            }
+            let root = open.root.clone();
+            tokio::task::spawn_blocking(move || {
+                dohc_engine_files::materialize::keep_file_whole(&root, &params.path, approved)
+            })
+            .await
+            .map_err(|_| WireError::new(ErrorCode::Internal, "workspace operation failed"))?
+            .map_err(|err| map_runtime(dohc_engine_runtime::RuntimeError::Materialize(err)))?;
+            return Ok(json!({"replaced": true}));
+        }
         let bytes = match (params.bytes_base64, params.sha256) {
             (Some(bytes), None) => {
                 let bytes = base64::engine::general_purpose::STANDARD

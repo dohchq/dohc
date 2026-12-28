@@ -24,7 +24,7 @@ pub fn materialize_checked_pull(
     store: &EngineStore,
     root: &Path,
     job: &MaterializationJob,
-    original: Option<&str>,
+    original: &str,
     options: &MaterializeOptions<'_>,
     prepared: &PreparedTemps,
 ) -> Result<JobOutcome, MaterializeError> {
@@ -32,10 +32,7 @@ pub fn materialize_checked_pull(
         replacer: &Exclusive,
         ..*options
     };
-    match original {
-        Some(sha) => materialize_with_kept_original(store, root, job, sha, &exclusive, prepared),
-        None => materialize_one_ordinary_prepared(store, root, job, &exclusive, prepared),
-    }
+    materialize_with_kept_original(store, root, job, original, &exclusive, prepared)
 }
 
 /// Check both the spelling in the pull and the one the filesystem resolves.
