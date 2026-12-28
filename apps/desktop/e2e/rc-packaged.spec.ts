@@ -1157,9 +1157,9 @@ test("22 lists refused partway all arrive once after a retry", async () => {
   say("Storage row visible after scrolling: " + visible);
   const full = await settings.innerText();
   say("Storage row still explains limit: " + full.includes("storage limit"));
-  await within("account shows the larger storage limit", 300, async () =>
-    (await storageWords(desk).catch(() => "")).includes("of 1,000,000,000 bytes"),
-  );
+  await expect
+    .poll(() => storageWords(desk).catch(() => ""), { timeout: 300_000, intervals: [10_000] })
+    .toContain("of 1,000,000,000 bytes");
   let tries = 0;
   await expect
     .poll(
