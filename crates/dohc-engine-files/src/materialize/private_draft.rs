@@ -168,6 +168,31 @@ impl Incident {
     fn complete(&self, store: &EngineStore, row: i64, now_ms: i64, state: &str) -> Result<()> {
         self.record(state)?;
         store.resolve_displacement(row, DisplacementResolution::Discard, None, now_ms)?;
+        self.compact()
+    }
+
+    // Leave the terminal digest. Remove the name, permissions and intermediate
+    // markers only after both the outcome and index cleanup have committed.
+    fn compact(&self) -> Result<()> {
+        use dohc_windows_files::in_place::remove_if_unchanged;
+        if !self.ended()? || entry_exists(&self.staged())? {
+            return Err(refuse());
+        }
+        for phase in ["placing", "returning", "settling", "discarding", "kept"] {
+            if self.has(phase)?
+                && !remove_if_unchanged(&self.phase(phase), self.id.as_bytes())
+                    .map_err(|_| refuse())?
+            {
+                return Err(refuse());
+            }
+        }
+        let path = self.phase("draft");
+        let data = read(&path)?.ok_or_else(refuse)?;
+        if hex_sha256(&data) != self.id
+            || !remove_if_unchanged(&path, &data).map_err(|_| refuse())?
+        {
+            return Err(refuse());
+        }
         Ok(())
     }
 }
@@ -178,9 +203,7 @@ fn pin(root: &Path, entry: &Path) -> Result<SecretParentGuard> {
 }
 
 fn hold(dir: &Path) -> Result<std::fs::File> {
-    dohc_windows_files::hold_staging_dir(dir)
-        .map_err(|_| refuse())?
-        .ok_or_else(refuse)
+    dohc_windows_files::hold_private_draft_dir(dir).map_err(|_| refuse())
 }
 
 pub(super) fn stage(
@@ -364,13 +387,14 @@ pub(super) fn recover(
         }
         let _parent = pin(root, &target)?;
         let source = PullFile::open(&target).map_err(|_| refuse())?;
-        if source.identity() != w.file_id {
+        if source.identity() != w.file_id || digest(source.file())? != w.sha256 {
             return Err(refuse());
         }
-        if item.has("returning")? {
-            item.verify(&source)?;
+        // A crash can fall between restoration and the terminal marker.
+        if source.dacl().map_err(|_| refuse())? != w.dacl {
+            source.check_private().map_err(|_| refuse())?;
+            source.restore_at(&target, &w.dacl).map_err(|_| refuse())?;
         }
-        source.restore_at(&target, &w.dacl).map_err(|_| refuse())?;
         item.complete(store, id, now_ms, "returned")?;
         return Ok(false);
     }
@@ -530,6 +554,7 @@ pub fn inventory(
                 inventory.blocked = true;
             } else {
                 item.retire_rows(store, now)?;
+                item.compact()?;
             }
             continue;
         }
@@ -550,7 +575,14 @@ pub fn inventory(
             bytes: w.size,
         });
     }
-    inventory.blocked |= !names.is_empty() || !pending.is_empty();
+    // Compact terminal markers grant no authority. An extra staged file
+    // or a surviving row still blocks removal independently of a marker.
+    inventory.blocked |= !pending.is_empty()
+        || names.iter().any(|name| {
+            !name.split_once('.').is_some_and(|(nonce, phase)| {
+                is_hex(nonce, 32) && matches!(phase, "returned" | "discarded" | "settled")
+            })
+        });
     inventory.drafts.sort_by_key(|entry| entry.kept_at_ms);
     Ok(inventory)
 }
@@ -613,6 +645,7 @@ pub fn act(
             }
             item.record("discarded")?;
             item.retire_rows(store, now)?;
+            item.compact()?;
             Ok(None)
         }
     }

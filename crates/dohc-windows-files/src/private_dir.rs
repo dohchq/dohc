@@ -512,6 +512,22 @@ pub fn hold_staging_dir(path: &Path) -> io::Result<Option<File>> {
     }
 }
 
+/// Recheck the private directory under the same handle that pins it.
+pub fn hold_private_draft_dir(path: &Path) -> io::Result<File> {
+    let shown = "private-pull";
+    let folder = open_folder(path, shown, HOLD | READ_CONTROL)?;
+    let descriptor = PrivateDescriptor::get()?;
+    let security = Security::read(&folder, &System::REAL)?;
+    descriptor.check_owner(&security, path, shown, &System::REAL)?;
+    if !descriptor.is_private_folder(&security)?
+        || !keeps_dacl(&folder)?
+        || crate::file_id::local_filesystem(&folder)? != "NTFS"
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(folder)
+}
+
 fn refused(shown: &str, reason: NotPrivateReason) -> io::Error {
     io::Error::other(NotPrivate {
         path: shown.to_owned(),

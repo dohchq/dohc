@@ -21,7 +21,7 @@ pub use file_id::{keeps_file_ids, volume_and_file_id};
 #[cfg(windows)]
 pub use private_dir::{
     NotPrivate, NotPrivateReason, ensure_private_dir, ensure_private_dir_leaving,
-    ensure_private_staging_dir, hold_staging_dir, not_private,
+    ensure_private_staging_dir, hold_private_draft_dir, hold_staging_dir, not_private,
 };
 #[cfg(windows)]
 pub use staged::{

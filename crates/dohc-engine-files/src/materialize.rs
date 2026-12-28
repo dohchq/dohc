@@ -7300,6 +7300,79 @@ mod tests {
             .expect("enqueue materialization job");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn private_pull_retains_only_unresolved_originals_after_rebuild() {
+        let scratch = Scratch::new("pull-incident");
+        let root = &scratch.root;
+        let target = root.join("save.bin");
+        let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
+        let proof = "c".repeat(64);
+        let stamp = hex_sha256(proof.as_bytes())[..32].to_owned();
+        let opts = options(2, &StdReplacer);
+        let original = b"private";
+        for n in 0..66 {
+            let id = format!("version-switch-mat_incident{n}-pull");
+            enqueue_write_job(&mut store, &id, "save.bin", b"incoming", 1);
+            let job = store.load_materialization_job(&id).unwrap().unwrap();
+            let bytes: &[u8] = if n == 65 { original } else { b"" };
+            std::fs::write(&target, bytes).unwrap();
+            let before = PullOriginal {
+                sha256: hex_sha256(bytes),
+                rescue: n == 65,
+                stamp: Some(stamp.clone()),
+            };
+            materialize_checked_pull(
+                &store,
+                root,
+                &job,
+                &before,
+                &opts,
+                &PreparedTemps::default(),
+            )
+            .unwrap();
+        }
+        let dir = root.join(PRIVATE_PULL_DIR);
+        let files = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().extension() == Some(OsStr::new("draft")))
+            .count();
+        assert_eq!(files, 1);
+        let rows = store.list_kept_displacements("ws").unwrap();
+        assert_eq!(rows.len(), 1);
+        let staged = dir.join(&rows[0].displaced_name);
+        drop(store);
+        let rebuilt = EngineStore::open(&scratch.db().with_file_name("rebuilt.db"), 3).unwrap();
+        let list = || private_draft::inventory(&rebuilt, root, "ws", Some(&proof), 4).unwrap();
+        let found = list();
+        assert!(!found.blocked);
+        assert_eq!(found.drafts.len(), 1);
+        let id = &found.drafts[0].id;
+        let discard = || {
+            private_draft::act(
+                &rebuilt,
+                root,
+                "ws",
+                &proof,
+                id,
+                private_draft::Action::Discard(5),
+            )
+        };
+        let parked = dir.join("parked");
+        std::fs::rename(&staged, &parked).unwrap();
+        std::fs::write(&staged, original).unwrap();
+        assert!(discard().is_err());
+        assert!(list().blocked);
+        assert_eq!(std::fs::read(&staged).unwrap(), original);
+        std::fs::remove_file(&staged).unwrap();
+        std::fs::rename(parked, &staged).unwrap();
+        assert!(discard().is_ok());
+        assert!(!list().blocked);
+        assert!(list().drafts.is_empty());
+        assert_eq!(std::fs::read(&target).unwrap(), b"incoming");
+    }
+
     #[test]
     fn interrupted_pull_without_a_journal_never_republishes_the_local_file() {
         struct NoFallback;

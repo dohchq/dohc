@@ -3177,7 +3177,9 @@ function exportDestination(path:string) {
   return {
     path,
     // This includes unfinished joins. Share mounts live under their host.
-    workspaceRoots:()=>listWorkspaces().map(entry=>entry.rootPath),
+    workspaceRoots:()=>listWorkspaces().flatMap(entry=>[
+      entry.rootPath,...storedShareMounts(entry).map(mount=>mountRootFor(entry.rootPath,mount.label)),
+    ]),
     appFolders:()=>[stateDir(),app.getPath("userData"),app.getPath("sessionData")],
   };
 }

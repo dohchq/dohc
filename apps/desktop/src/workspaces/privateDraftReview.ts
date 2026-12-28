@@ -79,7 +79,11 @@ export async function draftSnapshot(root:string,workspaceId?:string){
     state.push(file.identity);
     versions.push(w.nonce+"."+witness.digest);
   }
-  if(names.size)return refuse();
+  // After the index is settled only a digest of the outcome remains.
+  for(const name of names){
+    if(!/^[0-9a-f]{32}\.(?:returned|settled|discarded)$/.test(name))return refuse();
+    state.push(name);
+  }
   return snapshot();
 }
 
