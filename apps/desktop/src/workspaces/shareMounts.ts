@@ -486,6 +486,9 @@ export function assertMountableSelector(
   }
 }
 
+const MOUNT_STORE_PREFIX = "share-mount-";
+const HOST_DIGEST_LENGTH = 16;
+
 // The store-scoping workspace id inside the mount's own nested engine.db.
 // Purely local and deterministic; it never leaves the machine.
 //
@@ -499,11 +502,20 @@ export function assertMountableSelector(
 // unambiguous: concatenating two opaque ids with a separator lets
 // ("host-a", "s") and ("host", "a-s") produce the same string.
 function hostDigest(hostWorkspaceId: string): string {
-  return createHash("sha256").update(hostWorkspaceId).digest("hex").slice(0, 16);
+  return createHash("sha256").update(hostWorkspaceId).digest("hex").slice(0, HOST_DIGEST_LENGTH);
 }
 
 export function mountStoreWorkspaceIdFor(hostWorkspaceId: string, shareId: string): string {
-  return `share-mount-${shareId}-${hostDigest(hostWorkspaceId)}`;
+  return `${MOUNT_STORE_PREFIX}${shareId}-${hostDigest(hostWorkspaceId)}`;
+}
+
+// A lookup hint only. Share IDs can contain dashes. Always verify the full
+// store ID for the host after checking the mount against its registry.
+export function mountStoreShareIdCandidate(workspaceId: string): string | undefined {
+  if (typeof workspaceId !== "string" || !workspaceId.startsWith(MOUNT_STORE_PREFIX)) return;
+  const separator = workspaceId.length - HOST_DIGEST_LENGTH - 1;
+  if (separator <= MOUNT_STORE_PREFIX.length || workspaceId[separator] !== "-") return;
+  return workspaceId.slice(MOUNT_STORE_PREFIX.length, separator);
 }
 
 /**

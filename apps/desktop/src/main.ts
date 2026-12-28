@@ -903,7 +903,6 @@ import {
   mountStoreWorkspaceIdFor,
   shareViewFilesMountProjection,
   updateShareMountRecords,
-  usableShareMountRecord,
 } from "./workspaces/shareMounts";
 import { createShareMountCommands } from "./workspaces/shareMountCommands";
 import { createShareSkipRecorder } from "./workspaces/shareSkipRecorder";
@@ -984,6 +983,7 @@ import {
   workspaceActivityPayload,
   type WorkspaceActivityScope,
 } from "./ipc/workspaceActivityBroadcast";
+import { resolveActivityScope } from "./workspaces/workspaceActivityScope";
 import { WorkspaceFileListingCache } from "./workspaces/workspaceFileListingCache";
 import {
   assertServerKeepsWorkspace,
@@ -1579,33 +1579,9 @@ function canUseCachedFileListing(workspaceId: string, attachmentId: symbol): boo
   });
 }
 
-function resolveActivityScope(scope?: WorkspaceActivityScope): WorkspaceActivityScope | undefined {
-  if (!scope) return undefined;
-  for (const workspace of listWorkspaces()) {
-    const mounts = storedShareMounts(workspace);
-    const mount = mounts.find(
-      (mount) =>
-        usableShareMountRecord(mounts, mount) &&
-        mountStoreWorkspaceIdFor(workspace.workspaceId, mount.shareId) === scope.workspaceId,
-    );
-    if (mount) {
-      return {
-        workspaceId: workspace.workspaceId,
-        ...(scope.summaryChanged ? { summaryChanged: true } : {}),
-        ...(scope.chatChanged ? { chatChanged: true } : {}),
-        ...(scope.pathSetChanged !== undefined ? { pathSetChanged: scope.pathSetChanged } : {}),
-        ...(scope.paths
-          ? { paths: scope.paths.map((path) => `shared-with-me/${mount.label}/${path}`) }
-          : {}),
-      };
-    }
-  }
-  return scope;
-}
-
 const notifyRendererCoalesced = coalesceWorkspaceActivity(sendRendererActivity);
 function notifyRenderer(scope?: WorkspaceActivityScope): void {
-  const resolved = resolveActivityScope(scope);
+  const resolved = resolveActivityScope(scope, listWorkspaces);
   const activityEvent = workspaceActivityPayload(resolved);
   workspaceFileListings.invalidate(activityEvent);
   if (activityAffectsFiles(activityEvent)) invalidateDatasetAddresses(activityEvent);
