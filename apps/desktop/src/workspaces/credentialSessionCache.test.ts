@@ -15,7 +15,7 @@ describe("CredentialSessionCache", () => {
     pending.reject(new Error("interrupted"));
     await expect(saving).rejects.toThrow("interrupted");
     await signOut;
-    expect(await adoption).toEqual({current:false});
+    expect(await adoption).toEqual({ current: false });
     expect(cache.snapshot().credentials).toBeNull();
   });
 

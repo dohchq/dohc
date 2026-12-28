@@ -125,7 +125,9 @@ it("lists drafts under its own ids, and never says that something else is kept",
   kept.blocked = true;
   const listed = await actions.list(window, "w");
   expect(listed).toEqual({
-    drafts: [{ ...draft, id: expect.stringMatching(/^[a-f0-9]{32}$/u) }],
+    drafts: [
+      { ...draft, version: expect.any(String), id: expect.stringMatching(/^[a-f0-9]{32}$/u) },
+    ],
   });
   // A refresh keeps the id that a click may already carry.
   expect(await actions.list(window, "w")).toEqual(listed);

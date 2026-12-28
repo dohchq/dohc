@@ -128,10 +128,10 @@ describe("Forget with private drafts", () => {
     expect(h.world.registered).toBeNull();
   });
 
-  it("accepts a save chosen from the Discard warning without asking twice",async ()=>{
-    const h=harness({drafts:[draft("a")]});
-    h.world.choices=["discard"];
-    h.world.results=["saved"];
+  it("accepts a save chosen from the Discard warning without asking twice", async () => {
+    const h = harness({ drafts: [draft("a")] });
+    h.world.choices = ["discard"];
+    h.world.results = ["saved"];
     await h.forget();
     expect(h.choose).toHaveBeenCalledTimes(1);
     expect(h.world.registered).toBeNull();

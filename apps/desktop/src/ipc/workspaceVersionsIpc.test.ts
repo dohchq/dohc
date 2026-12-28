@@ -134,13 +134,20 @@ describe("registered workspace version handlers", () => {
     const list = vi.fn<PrivateDraftsForTest["list"]>(async () => ({
       drafts: [
         // Anything main adds by mistake stops here.
-        { id: "draft-1", path: "a.md", keptAtMs: 1, bytes: 2, stagedName: "private" } as never,
+        {
+          id: "draft-1",
+          version: "opaque",
+          path: "a.md",
+          keptAtMs: 1,
+          bytes: 2,
+          stagedName: "private",
+        } as never,
       ],
     }));
     const act = vi.fn<PrivateDraftsForTest["act"]>(async () => ({ status: "saved" }));
     const h = harness({ window, privateDrafts: { list, act } });
     expect(await h.invoke(ops.listPrivateDrafts.channel, { workspaceId })).toEqual({
-      drafts: [{ id: "draft-1", path: "a.md", keptAtMs: 1, bytes: 2 }],
+      drafts: [{ id: "draft-1", version: "opaque", path: "a.md", keptAtMs: 1, bytes: 2 }],
     });
     expect(list).toHaveBeenCalledExactlyOnceWith(window, workspaceId);
     const request = { workspaceId, id: "draft-1", action: "saveAs" };

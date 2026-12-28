@@ -9537,7 +9537,11 @@ export function createWorkspaceEngineCapture(
               nameTaken,
             );
             if (!heads.length) return;
-            if (process.platform === "win32" && options.draftStamp && heads.some(head => head.pull)) {
+            if (
+              process.platform === "win32" &&
+              options.draftStamp &&
+              heads.some((head) => head.pull)
+            ) {
               const draftStamp = await options.draftStamp();
               for (const head of heads) if (head.pull) head.pull.draftStamp = draftStamp;
             }

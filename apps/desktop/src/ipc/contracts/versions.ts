@@ -190,6 +190,7 @@ export const DiscardProtectedCopyResult = z.object({
 // - uncertain: main cannot tell whether the last step finished. Never retried.
 export const PrivateDraft = z.object({
   id: OPAQUE_ID,
+  version: OPAQUE_ID,
   path: PATH_STRING,
   keptAtMs: z.number().int().nonnegative(),
   bytes: z.number().int().nonnegative(),

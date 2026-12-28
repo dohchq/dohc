@@ -43,14 +43,7 @@ const newScope = (workspaceId: string): Scope => ({
 });
 
 function byKey(drafts: readonly PrivateDraft[]): Map<string, PrivateDraft> {
-  const keyed = new Map<string, PrivateDraft>();
-  for (const draft of drafts) {
-    const facts = [draft.path, draft.keptAtMs, draft.bytes];
-    let copy = 0;
-    while (keyed.has(JSON.stringify([...facts, copy]))) copy += 1;
-    keyed.set(JSON.stringify([...facts, copy]), draft);
-  }
-  return keyed;
+  return new Map(drafts.map((draft) => [draft.version, draft]));
 }
 
 type Answer = { ok: true; drafts: readonly PrivateDraft[] } | { ok: false; error: unknown };
@@ -214,7 +207,7 @@ export function usePrivateDraftNotices(
         quiet,
         title: `Kept your version of ${draft.path}`,
         message:
-          "A change from another computer replaced or removed this file. Your version is only on this computer. Save a copy where you want it.",
+          "A change from another computer replaced or removed this file. Your version is here. Save it outside synced folders. dohc can’t detect every sync app.",
         rows: [`${formatDayClock(draft.keptAtMs)}, ${formatStorage(draft.bytes)}`],
         noDismiss: true,
         target: { to: "file", path: draft.path },

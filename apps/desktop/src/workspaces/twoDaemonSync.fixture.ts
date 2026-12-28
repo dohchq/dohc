@@ -96,7 +96,8 @@ export async function pushUntilDrained(relay: EngineRelayWorkspaceClient) {
 }
 
 export const testDraftProof = "a".repeat(64);
-const draftStamp = async () => createHash("sha256").update(testDraftProof).digest("hex").slice(0,32);
+const draftStamp = async () =>
+  createHash("sha256").update(testDraftProof).digest("hex").slice(0, 32);
 
 export async function openLiveDaemonCapture(input: {
   workspaceId: string;

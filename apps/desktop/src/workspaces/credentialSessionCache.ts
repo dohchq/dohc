@@ -16,19 +16,19 @@ export class CredentialSessionCache<Credentials> {
   // the cleanup that follows a sign-out must never hold this account.
   async withAccountHeld(work: () => Promise<void>): Promise<void> {
     while (this.publishing) await this.publishing;
-    const {promise,resolve}=Promise.withResolvers<void>();
-    this.publishing=promise;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.publishing = promise;
     try {
       await work();
     } finally {
-      this.publishing=null;
+      this.publishing = null;
       resolve();
     }
   }
 
   // Start synchronously in the common case. The caller invalidates the
   // outgoing session before its first await, so no later commit can start.
-  async afterPublication<T>(change:()=>Promise<T>):Promise<T> {
+  async afterPublication<T>(change: () => Promise<T>): Promise<T> {
     while (this.publishing) await this.publishing;
     return change();
   }

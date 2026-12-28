@@ -22,6 +22,7 @@ afterEach(() => {
 
 const draft = (id: string, path: string, keptAtMs = 1): PrivateDraft => ({
   id,
+  version: JSON.stringify([path, keptAtMs]),
   path,
   keptAtMs,
   bytes: 2048,
@@ -114,6 +115,19 @@ function harness(initial: PrivateDraft[]) {
 const settle = () => act(async () => await new Promise((done) => setTimeout(done, 20)));
 
 describe("usePrivateDraftNotices", () => {
+  it("never transfers a click to another draft with identical name, time and size", async () => {
+    const first = { ...draft("id-1", "notes/a.md"), version: "original" };
+    const replacement = { ...first, id: "id-2", version: "different" };
+    const h = harness([first]);
+    await h.shown(first.path);
+    h.kept.drafts = [replacement];
+    h.press(first.path, 1);
+    await waitFor(() =>
+      expect(h.errors().some((row) => row.message.includes("no longer listed"))).toBe(true),
+    );
+    expect(h.run).not.toHaveBeenCalled();
+  });
+
   it("saves in one press with a freshly listed id, keeps the row, and names the copy saved", async () => {
     const h = harness([draft("id-1", "notes/a.md")]);
     const row = await h.shown("notes/a.md");

@@ -25,10 +25,10 @@ export interface DraftSession {
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 /** A missing paired folder cannot be inventoried from the desktop alone. */
-export async function mayHaveDraftOwner(directory: string, workspaceId:string) {
+export async function mayHaveDraftOwner(directory: string, workspaceId: string) {
   try {
-    const prefix=digest(workspaceId)+".";
-    return (await readdir(directory)).some(name=>name.startsWith(prefix));
+    const prefix = digest(workspaceId) + ".";
+    return (await readdir(directory)).some((name) => name.startsWith(prefix));
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ENOENT";
   }

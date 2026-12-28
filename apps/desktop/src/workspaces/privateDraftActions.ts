@@ -433,7 +433,10 @@ export function createPrivateDraftActions<Window extends object>(
 
   return {
     /** For the renderer. It never says that something else is kept. */
-    async list(window: Window, workspaceId: string): Promise<{ drafts: PrivateDraft[] }> {
+    async list(
+      window: Window,
+      workspaceId: string,
+    ): Promise<{ drafts: (PrivateDraft & { version: string })[] }> {
       const authority = dependencies.windowAuthority(window, workspaceId, "notices") ?? null;
       if (authority === null) return { drafts: [] };
       const found = await read(workspaceId).catch(() => {
@@ -441,7 +444,14 @@ export function createPrivateDraftActions<Window extends object>(
       });
       if (!found || dependencies.windowAuthority(window, workspaceId, "notices") !== authority)
         return { drafts: [] };
-      return { drafts: issue(window, workspaceId, "notices", authority, found) };
+      // Keep the displayed version stable across token renewal. Neither
+      // the path nor a timestamp distinguishes two saves of the same size.
+      return {
+        drafts: issue(window, workspaceId, "notices", authority, found).map((draft, index) => ({
+          ...draft,
+          version: createHash("sha256").update(found.drafts[index]!.id).digest("hex"),
+        })),
+      };
     },
 
     /**
@@ -456,8 +466,9 @@ export function createPrivateDraftActions<Window extends object>(
       if (!found || dependencies.windowAuthority(window, workspaceId, "forget") !== authority)
         return failed;
       return {
-        drafts: issue(window, workspaceId, "forget", authority, found).map((draft,index)=>({
-          ...draft,versionId:found.drafts[index]!.id,
+        drafts: issue(window, workspaceId, "forget", authority, found).map((draft, index) => ({
+          ...draft,
+          versionId: found.drafts[index]!.id,
         })),
         blocked: found.blocked,
         fingerprint: fingerprintOf(found),

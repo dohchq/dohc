@@ -23,10 +23,10 @@ async function setup() {
 }
 it("matches the independent proof after a new session and never hands it to another owner", async () => {
   const { session, read, directory } = await setup();
-  expect(await mayHaveDraftOwner(directory,"w")).toBe(false);
+  expect(await mayHaveDraftOwner(directory, "w")).toBe(false);
   const [a, retry] = await Promise.all([read("enroll"), read("enroll")]);
-  expect(await mayHaveDraftOwner(directory,"w")).toBe(true);
-  expect(await mayHaveDraftOwner(directory,"elsewhere")).toBe(false);
+  expect(await mayHaveDraftOwner(directory, "w")).toBe(true);
+  expect(await mayHaveDraftOwner(directory, "elsewhere")).toBe(false);
   expect(a?.stamp).toMatch(/^[a-f0-9]{32}$/u);
   expect(retry?.proof).toEqual(a?.proof);
   const credentials = session.credentials!;
