@@ -3,6 +3,7 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; work="$RUNNER_TEMP/rc"; mkdir -p "$work/tls" "$work/routes"
 cd "$RUNNER_TEMP/bundle/dohc-release"
+jq -e --arg revision "$RC" '.revision == $revision and .dirty == false and .platform == "linux/amd64"' release.json >/dev/null
 docker image load -i services.tar > /dev/null
 id="$(jq -r .imageId release.json)"; image="dohc-self-host:$RC"
 [[ "$(docker image inspect "$image" --format '{{.Id}}')" == "$id" ]] || { echo "::error::The image is not the recorded one."; exit 1; }

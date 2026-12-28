@@ -88,23 +88,23 @@ jobs:
       - name: Rows added just before the app dies
         if: contains(matrix.parts, 'rows-server')
         continue-on-error: true
-        run: bash rc/client-test.sh rows "a server that fails"
+        run: bash rc/client-test.sh rows-server "a server that fails"
       - name: Rows added just as the connection goes
         if: contains(matrix.parts, 'rows-cut')
         continue-on-error: true
-        run: bash rc/client-test.sh rows "a lost connection"
+        run: bash rc/client-test.sh rows-cut "a lost connection"
       - name: End the app while it saves rows
         if: contains(matrix.parts, 'rows-saving')
         continue-on-error: true
-        run: bash rc/client-test.sh saving "ending while it saves"
+        run: bash rc/client-test.sh rows-saving "ending while it saves"
       - name: Enter rows quickly
         if: contains(matrix.parts, 'rows-speed')
         continue-on-error: true
-        run: bash rc/client-test.sh speed "entering rows quickly"
+        run: bash rc/client-test.sh rows-speed "entering rows quickly"
       - name: Discard while signed out
         if: contains(matrix.parts, 'signed-out')
         continue-on-error: true
-        run: bash rc/client-test.sh signedout "discarded while signed out"
+        run: bash rc/client-test.sh signed-out "discarded while signed out"
       - name: Trade edits with the phone
         if: contains(matrix.parts, 'phone')
         continue-on-error: true
@@ -128,4 +128,6 @@ jobs:
         with: { name: 'rc-result-${{ matrix.name }}', path: '${{ runner.temp }}/sealed' }
       - name: Results
         if: always()
-        run: node rc/results.mjs "$RUNNER_TEMP/out"
+        env:
+          RC_PARTS: ${{ toJSON(matrix.parts) }}
+        run: node rc/results.mjs "$RUNNER_TEMP/out" "$RC_PARTS"

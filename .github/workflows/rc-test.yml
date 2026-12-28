@@ -12,7 +12,7 @@ permissions:
 concurrency:
   group: rc-tests
 env:
-  RC: 8bdcefa54e9b96070a815b5b1985249764cd5160
+  RC: b086bd8e9a3bcfefd02b1126316ec05085791150
   GH_TOKEN: ${{ github.token }}
 jobs:
   plan:
@@ -28,7 +28,7 @@ jobs:
       - id: plan
         run: |
           echo "clients=$(jq -c .clients rc/run.json)" >> "$GITHUB_OUTPUT"
-          echo "server=$(jq -r '.serverRun // 51381570766' rc/run.json)" >> "$GITHUB_OUTPUT"
+          echo "server=$(jq -r '.serverRun // 52337542985' rc/run.json)" >> "$GITHUB_OUTPUT"
           echo "names=$(jq -r '[.clients[].name]|join(" ")' rc/run.json)" >> "$GITHUB_OUTPUT"
   server:
     needs: plan
@@ -85,7 +85,7 @@ jobs:
     if: needs.plan.outputs.clients != '[]'
     name: Packaged app on ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 100
+    timeout-minutes: 108
     strategy:
       fail-fast: false
       matrix:
@@ -129,26 +129,42 @@ jobs:
         if: contains(matrix.parts, 'sync')
         continue-on-error: true
         run: bash rc/client-test.sh sync "two computers and a browser"
-      - name: Rows added just before the app dies
-        if: contains(matrix.parts, 'rows')
+      - name: Eight lists, then sync
+        if: contains(matrix.parts, 'lists')
         continue-on-error: true
-        run: bash rc/client-test.sh rows "rows survive"
+        run: bash rc/client-test.sh lists "eight empty lists"
+      - name: Lists refused partway, then a retry
+        if: contains(matrix.parts, 'refused')
+        continue-on-error: true
+        run: bash rc/client-test.sh refused "22 lists refused partway"
+      - name: 22 lists with room
+        if: contains(matrix.parts, 'many')
+        continue-on-error: true
+        run: bash rc/client-test.sh many "22 lists start syncing"
       - name: Rows added just before the app dies
         if: contains(matrix.parts, 'rows-server')
         continue-on-error: true
-        run: bash rc/client-test.sh rows "a server that fails"
+        run: bash rc/client-test.sh rows-server "a server that fails"
       - name: Rows added just as the connection goes
         if: contains(matrix.parts, 'rows-cut')
         continue-on-error: true
-        run: bash rc/client-test.sh rows "a lost connection"
+        run: bash rc/client-test.sh rows-cut "a lost connection"
       - name: End the app while it saves rows
         if: contains(matrix.parts, 'rows-saving')
         continue-on-error: true
-        run: bash rc/client-test.sh saving "ending while it saves"
+        run: bash rc/client-test.sh rows-saving "ending while it saves"
       - name: Enter rows quickly
         if: contains(matrix.parts, 'rows-speed')
         continue-on-error: true
-        run: bash rc/client-test.sh speed "entering rows quickly"
+        run: bash rc/client-test.sh rows-speed "entering rows quickly"
+      - name: Discard while signed out
+        if: contains(matrix.parts, 'signed-out')
+        continue-on-error: true
+        run: bash rc/client-test.sh signed-out "discarded while signed out"
+      - name: Trade edits with the phone
+        if: contains(matrix.parts, 'phone')
+        continue-on-error: true
+        run: bash rc/client-test.sh phone "trade edits"
       - name: A full account
         if: contains(matrix.parts, 'full')
         continue-on-error: true
@@ -157,6 +173,10 @@ jobs:
         if: contains(matrix.parts, 'link')
         continue-on-error: true
         run: RC_LINK=1 bash rc/client-test.sh link "emailed invitation"
+      - name: Recover a private save after restart
+        if: contains(matrix.parts, 'rescue')
+        continue-on-error: true
+        run: bash rc/client-test.sh rescue "a local save is recoverable"
       - name: Seal the evidence
         if: always()
         run: |
@@ -168,4 +188,6 @@ jobs:
         with: { name: 'rc-result-${{ matrix.name }}', path: '${{ runner.temp }}/sealed' }
       - name: Results
         if: always()
-        run: node rc/results.mjs "$RUNNER_TEMP/out"
+        env:
+          RC_PARTS: ${{ toJSON(matrix.parts) }}
+        run: node rc/results.mjs "$RUNNER_TEMP/out" "$RC_PARTS"

@@ -813,14 +813,41 @@ test("a computer and the phone trade edits", async () => {
   await typeInto(pc, "Lisbon plan.md", " For the phone.");
   await closeHomeFile(pc.page);
   await shoot(pc.page, "phone-desk-ready");
-  const missing: string[] = [];
-  for (const text of ["From the phone.", "Phone offline.", "Phone reopened."])
-    await within(`"${text}" reached this computer`, 40 * 60, () => count(page(), text) === 1).catch(
-      () => missing.push(text),
+  const earlier = ["From the phone.", "Phone offline.", "Phone reopened."];
+  await within("all three phone edits reached disk once", 40 * 60, () =>
+    earlier.every((text) => count(page(), text) === 1),
+  );
+  const fromPath = "Lisbon plan.md", toPath = "Lisbon itinerary.md";
+  const renamed = () => read(home.rootPath, toPath);
+  const typed = "Phone after rename.";
+  const present = (texts: string[]) => {
+    const contents = renamed();
+    return !existsSync(join(home.rootPath, fromPath)) && texts.every((text) => count(contents, text) === 1);
+  };
+  await test.step("rename the confirmed phone save in dohc, then receive a phone edit under its new name", async () => {
+    await pc.page.evaluate(async (move) => {
+      await (window as unknown as Api).dohcDesktop.moveWorkspacePath(move);
+    }, { workspaceId: home.workspaceId, fromPath, toPath });
+    await within("the renamed file kept the phone text", 120, () => present(earlier));
+    await within("the phone edited the new name", 12 * 60, () => present([...earlier, typed]));
+  });
+  await test.step("restart the desktop and verify the next desktop edit on the phone", async () => {
+    await stop(pc);
+    expect(present([...earlier, typed])).toBe(true);
+    await launch(pc);
+    await ready(pc.page);
+    expect(present([...earlier, typed])).toBe(true);
+    const proof = randomBytes(4).toString("hex");
+    const sent = "Desktop after restart " + proof + ".";
+    await typeInto(pc, toPath, " " + sent);
+    await closeHomeFile(pc.page);
+    // The person testing on the phone reads the random code from the renamed page and echoes it.
+    await within("the phone read and echoed the new desktop edit", 12 * 60, () =>
+      present([...earlier, typed, sent, "Phone saw " + proof + "."]),
     );
-  say(`the page ends as: ${JSON.stringify(page())}`);
+  });
   await shoot(pc.page, "phone-desk-done");
-  expect(missing).toEqual([]);
+  expect(pc.errors).toEqual([]);
 });
 
 test("a full account still receives, and marks what it could not send", async () => {
@@ -1488,7 +1515,18 @@ test("an emailed invitation opens dohc from a real browser", async () => {
   const ben = person("Ben");
   const owner = computer("cleo-owner");
   const web = await (await browserFor()).newPage();
-  const { title } = await firstComputer(owner, ana, web);
+  const { title, home } = await firstComputer(owner, ana, web);
+  await createCanvasList(owner.page, "Stock");
+  await addRow(canvasWidget(owner.page, "Stock"), "Lanterns");
+  const readStock = () => savedTexts(owner.page, home.workspaceId, "Stock");
+  await expect.poll(readStock, { timeout: 60_000 }).toContain("Lanterns");
+  const stock = await owner.page.evaluate(async (workspaceId) => {
+    const result = await (window as unknown as Api).dohcDesktop.dataset({
+      action: "list", workspaceId, limit: 50,
+    });
+    if (result.kind !== "list") throw new Error("Could not list the owner's Collections");
+    return result.datasets.find((entry) => entry.name === "Stock")!;
+  }, home.workspaceId);
   await createCanvas(owner.page);
   await owner.page
     .getByRole("navigation", { name: "Open canvases" })
@@ -1497,6 +1535,11 @@ test("an emailed invitation opens dohc from a real browser", async () => {
   await owner.page.getByRole("menuitem", { name: "Share canvas…" }).click();
   const sheet = owner.page.getByTestId("share-dialog");
   await sheet.getByTestId("share-email").fill(ben.email);
+  await sheet.getByTestId("share-access").click();
+  await owner.page.getByTestId("share-access-edit").click();
+  await sheet.getByRole("button", { name: "Include Stock" }).click();
+  await sheet.getByTestId(`canvas-share-list-${stock.datasetId}`)
+    .getByRole("checkbox", { name: /^Edit record/ }).check();
   await sheet.getByTestId("share-create").click();
   await expect(sheet.getByTestId("share-invited")).toContainText(ben.email, { timeout: 60_000 });
   await shoot(owner.page, "owner-invited");
@@ -1570,6 +1613,29 @@ test("an emailed invitation opens dohc from a real browser", async () => {
     await shoot(guest.page, "guest-canvas");
     await expect.soft(guest.page.getByText("Opening Room…")).toHaveCount(0, { timeout: 45_000 });
     await shoot(guest.page, "guest-canvas-settled");
+  });
+  await test.step("a guest edits a shared list in Files and the owner receives the change", async () => {
+    const files = guest.page.getByRole("tab", { name: "Files", exact: true });
+    await files.click();
+    const file = guest.page.getByRole("navigation", { name: "Shared files" })
+      .getByRole("button", { name: stock.datasetPath, exact: true });
+    await file.click({ timeout: 60_000 });
+    const grid = guest.page.getByRole("grid");
+    const input = grid.locator("[data-cell-editor] input");
+    await expect.poll(async () => {
+      await grid.getByRole("gridcell").filter({ hasText: "Lanterns" }).click();
+      await guest.page.keyboard.press("F2");
+      return input.count();
+    }, { timeout: 60_000, intervals: [1_000] }).toBe(1);
+    await input.fill("Paper lanterns");
+    await input.press("Enter");
+    await expect(grid).toContainText("Paper lanterns");
+    await launch(owner);
+    await ready(owner.page);
+    await expect.poll(readStock, { timeout: 120_000 }).toEqual(["Paper lanterns"]);
+    await expect(files).toHaveAttribute("aria-selected", "true");
+    await expect(file).toHaveAttribute("aria-current", "true");
+    await shoot(guest.page, "guest-edited-stock-in-files");
   });
   expect([...owner.errors, ...guest.errors]).toEqual([]);
 });
@@ -1996,4 +2062,74 @@ test("a change discarded while signed out never comes back", async () => {
       .toEqual([]);
     expect.soft((result.saved as string[][])[0], "the server never got them").toEqual(["Before"]);
   });
+});
+test("a local save is recoverable in Notices after another computer replaces or removes a file", async () => {
+  test.skip(process.platform !== "win32");
+  const one = computer("writer");
+  const two = computer("receiver", APP_B);
+  const personHere = person("Lia");
+  const web = await (await browserFor()).newPage();
+  const {home} = await firstComputer(one, personHere, web);
+  const files = Array.from({length: 32}, (_,i) => ({
+    path: "Draft-" + String(i).padStart(2,"0") + ".bin", remove: i % 2 === 1,
+    old: randomBytes(48_000), local: randomBytes(49_000 + i), next: randomBytes(50_000),
+  }));
+  for(const file of files) writeFileSync(join(home.rootPath,file.path),file.old);
+  const other = await secondComputer(two, personHere, web);
+  const current = (path:string) => {
+    try { return readFileSync(join(other.rootPath,path)); } catch { return null; }
+  };
+  await within("all original files arrived",180,()=>files.every(f=>current(f.path)?.equals(f.old)));
+  await delay(4000);
+  network(two,false);
+  try {
+    for (const f of files) {
+      const path=join(home.rootPath,f.path);
+      if(f.remove) rmSync(path); else writeFileSync(path,f.next);
+    }
+    await delay(18000);
+  } finally { network(two,true); }
+  // A save in the same pull may occur between inspection and replacement.
+  // An ordinary conflict or an untouched original is not a successful test of rescue.
+  const written = new Set<string>();
+  const until = Date.now()+120000;
+  while(Date.now() < until && !written.size) {
+    if (files.some(f=>!current(f.path)?.equals(f.old))) {
+      for(const f of files) {
+        if(!current(f.path)?.equals(f.old)) continue;
+        try {writeFileSync(join(other.rootPath,f.path),f.local); written.add(f.path);} catch {}
+      }
+    }
+    await delay(20);
+  }
+  say("Completed local saves during the incoming batch: "+written.size);
+  const drafts = () => two.page.evaluate(async workspaceId =>
+    (await (window as unknown as Api).dohcDesktop.listPrivateDrafts({workspaceId})).drafts,
+    other.workspaceId);
+  const kept = async () => (await drafts()).filter(d=>files.some(f=>f.path===d.path&&written.has(f.path)&&f.local.length===d.bytes));
+  await within("a local save was rescued",100,async ()=>(await kept()).length>0);
+  const before=await kept();
+  say("Rescued "+before.map(d=>d.path).join(", "));
+  await stop(two);
+  await launch(two);
+  await ready(two.page);
+  await within("rescued saves remain after restart",90,async()=>{const after=await kept();return before.every(d=>after.some(a=>a.version===d.version && a.path===d.path));});
+  await two.page.getByTestId("notice-center-toggle").click();
+  const center = two.page.getByTestId("notice-center");
+  await expect(center).toBeVisible();
+  await shoot(two.page,"notices-after-restart");
+  for(const remove of [false,true]){
+    const f=files.find(f=>f.remove===remove&&before.some(d=>d.path===f.path));
+    if(!f){ say("Race not reached for "+(remove?"removal":"overwrite")); continue; }
+    if(remove) expect(existsSync(join(other.rootPath,f.path))).toBe(false);
+    else expect(current(f.path)?.equals(f.next)).toBe(true);
+    const row=center.locator("[data-notice-row]").filter({hasText:"Kept your version of "+f.path}).first();
+    await expect(row).toBeVisible();
+    const target=join(out,"Recovered-"+f.path);
+    await row.getByRole("button",{name:"Save As…"}).click();
+    execFileSync("powershell",["-NoProfile","-File",join(process.cwd(),"../../rc/save-dialog.ps1"),String(two.child!.pid),target],{timeout:30000});
+    await within("saved a byte-identical local copy outside the home",45,()=>existsSync(target)&&readFileSync(target).equals(f.local));
+    expect((await kept()).some(d=>d.path===f.path)).toBe(true);
+    say("Recovered "+(remove?"after removal":"after overwrite")+" from Notices after restart: "+f.path);
+  }
 });
