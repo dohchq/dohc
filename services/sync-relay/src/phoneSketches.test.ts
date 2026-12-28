@@ -106,6 +106,7 @@ describe("owner-only sketch ops inside /ops/*", () => {
     const { h, withServerCopy } = await setup();
     for (const [operation, args] of [
       ["readSketch", { path: "a.excalidraw", extra: 1 }],
+      ["readSketch", { path: "a.excalidraw", revision: "x".repeat(300) }],
       ["createSketch", { path: "a.md", requestId: "req-1" }],
       ["createSketch", { path: ".env", requestId: "req-1" }],
       ["createSketch", { path: "a.excalidraw", requestId: "" }],

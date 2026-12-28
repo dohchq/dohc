@@ -3,7 +3,13 @@ import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
-import { foldScene, insertElementRevision, type ElementSnapshot } from "@dohc/excalidraw-scene";
+import {
+  applySavedElements,
+  foldScene,
+  insertElementRevision,
+  putSceneAsset,
+  type ElementSnapshot,
+} from "@dohc/excalidraw-scene";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { openEngineYdocProviderSession } from "@dohc/workspace-engine-client";
 import * as Y from "yjs";
@@ -229,6 +235,45 @@ async function setupE2E() {
   };
 }
 
+type E2E = Awaited<ReturnType<typeof setupE2E>>;
+type ComputerSession = Awaited<ReturnType<typeof openEngineYdocProviderSession>>;
+
+/** The computer edits the sketch and sends the edit to the relay, once its file has it too unless `settle` is false. */
+async function editOnComputer(
+  owner: E2E["owner"],
+  path: string,
+  objectId: string,
+  key: string,
+  edit: (provider: ComputerSession) => void | Promise<void>,
+  settle = true,
+) {
+  const provider = await openEngineYdocProviderSession({
+    transport: owner.client,
+    workspace: owner.workspace,
+    versionId: owner.versionId,
+    path,
+    expectedObjectId: objectId,
+    contentKind: "scene",
+    seedAbsentLineage: false,
+    onRemoteUpdate: () => undefined,
+  });
+  try {
+    const before = Y.encodeStateVector(provider.doc);
+    await edit(provider);
+    await provider.applyLocalUpdate(Y.encodeStateAsUpdate(provider.doc, before), {
+      idempotencyKey: `desktop-${key}`,
+      attribution: { actorKind: "human" },
+      armSettle: false,
+    });
+    if (settle) await provider.settleNow({ summary: "Desktop edit" });
+    await provider.close({ settle: false });
+  } catch (error) {
+    await provider.evict().catch(() => undefined);
+    throw error;
+  }
+  await owner.sync();
+}
+
 it.skipIf(engine.missing)(
   "detects concurrent desktop edits on the same element against post-publication relay state",
   async () => {
@@ -249,33 +294,14 @@ it.skipIf(engine.missing)(
     await owner.sync();
 
     // Helper: desktop edits el-shared to a winning revision and pushes to relay.
-    const desktopEdit = async (el: ElementSnapshot) => {
-      const provider = await openEngineYdocProviderSession({
-        transport: owner.client,
-        workspace: owner.workspace,
-        versionId: owner.versionId,
-        path: "Race.excalidraw",
-        expectedObjectId: objectId,
-        contentKind: "scene",
-        seedAbsentLineage: false,
-        onRemoteUpdate: () => undefined,
-      });
-      try {
-        const before = Y.encodeStateVector(provider.doc);
-        insertElementRevision(provider.doc, el);
-        await provider.applyLocalUpdate(Y.encodeStateAsUpdate(provider.doc, before), {
-          idempotencyKey: `desktop-${el.version}-${el.versionNonce}`,
-          attribution: { actorKind: "human" },
-          armSettle: false,
-        });
-        await provider.settleNow({ summary: "Desktop edit" });
-        await provider.close({ settle: false });
-      } catch (error) {
-        await provider.evict().catch(() => undefined);
-        throw error;
-      }
-      await owner.sync();
-    };
+    const desktopEdit = (el: ElementSnapshot) =>
+      editOnComputer(
+        owner,
+        "Race.excalidraw",
+        objectId,
+        `${el.version}-${el.versionNonce}`,
+        ({ doc }) => void insertElementRevision(doc, el),
+      );
 
     // Mid-flight race: the pre-save sync passes first; then BEFORE the post-save sync publishes,
     // desktop pushes a higher-version revision of el-shared to the relay.
@@ -314,6 +340,146 @@ it.skipIf(engine.missing)(
     });
     expect(retried).toMatchObject({ ok: true, lostElementIds: [] });
     expect(retried.elements).toEqual([phoneRetry]);
+  },
+  120_000,
+);
+
+it.skipIf(engine.missing)(
+  "saves only on the scene the phone named, and answers with what that scene lacks",
+  async () => {
+    const { storage, owner, op, onNextCopySync } = await setupE2E();
+    const path = "Held.excalidraw";
+    const objectId = (await op("createSketch", { path, requestId: "req-held" })).objectId as string;
+    const save = (requestId: string, elements: ElementSnapshot[], revision?: unknown) =>
+      op("saveSketch", { path, objectId, requestId, elements, revision });
+    const read = () => op("readSketch", { path });
+    const edit = (key: string, elements: ElementSnapshot[], settle?: boolean) =>
+      editOnComputer(
+        owner,
+        path,
+        objectId,
+        key,
+        ({ doc }) => elements.forEach((e) => insertElementRevision(doc, e)),
+        settle,
+      );
+    /** Runs once the Save has been applied to the server's copy, before the copy syncs again. */
+    const duringSave = (run: () => Promise<void>) =>
+      onNextCopySync(async () => onNextCopySync(run));
+    const at = (id: string, version: number, index: string, extra = {}) =>
+      rect(id, version, version * 10, { index, ...extra });
+    /** The phone's scene after the answer, which must be the server's. */
+    const expectServers = async (
+      held: Record<string, unknown>,
+      sent: ElementSnapshot[],
+      answer: Record<string, unknown>,
+    ) => {
+      expect(answer).toMatchObject({ ok: true, base: held.revision });
+      expect(answer).not.toHaveProperty("files");
+      const now = await read();
+      expect(
+        applySavedElements(
+          held.elements as ElementSnapshot[],
+          sent,
+          answer.changed as ElementSnapshot[],
+          answer.removed as string[],
+        ),
+      ).toEqual(now.elements);
+      expect([answer.revision, answer.appState]).toEqual([now.revision, now.appState]);
+      return now;
+    };
+
+    const first = await save("req-first", [
+      at("deleted", 1, "a0"),
+      at("moved", 1, "a1"),
+      at("both", 1, "a2"),
+      at("mine", 1, "a3"),
+    ]);
+    // A phone that names no scene is given a whole one, as ever.
+    expect(first).toMatchObject({ files: {}, revision: (await read()).revision });
+    expect(await op("readSketch", { path, revision: first.revision })).toEqual({
+      ok: true,
+      unchanged: true,
+      revision: first.revision,
+    });
+
+    await owner.sync();
+    // Changed since: nothing is saved, and the phone reads what changed before it asks again.
+    await edit("before", [at("mine", 5, "a3")]);
+    const logCount = () =>
+      (storage as StorageContext).db
+        .prepare("SELECT COUNT(*) AS n FROM sync_relay_log WHERE workspace_id = ?")
+        .get(WORKSPACE)!.n;
+    const logged = logCount();
+    const over = [at("mine", 6, "a3", { x: 99 })];
+    expect(await save("req-stale", over, first.revision)).toMatchObject({
+      ok: false,
+      refusal: "stale",
+    });
+    expect(logCount()).toBe(logged);
+    let held = await read();
+    expect(held.elements).toContainEqual(at("mine", 5, "a3"));
+
+    // Someone moves, deletes and out-edits elements while the Save runs.
+    const sent = [...over, at("both", 2, "a2", { x: 50 }), at("new", 1, "a0V")];
+    duringSave(() =>
+      edit(
+        "during",
+        [at("deleted", 2, "a0", { isDeleted: true }), at("moved", 2, "a4"), at("both", 7, "a2")],
+        false,
+      ),
+    );
+    const raced = await save("req-raced", sent, held.revision);
+    expect(raced).toMatchObject({ lostElementIds: ["both"], lostVersions: { both: 7 } });
+    expect((raced.changed as ElementSnapshot[]).map((e) => e.id).sort()).toEqual(["both", "moved"]);
+    expect(raced.removed).toEqual(["deleted"]);
+    held = await expectServers(held, sent, raced);
+
+    // The answer was lost, so the phone sends the same Save again, for the scene it still holds.
+    const again = [at("new", 2, "a0V", { isDeleted: true }), at("later", 1, "a5")];
+    await save("req-again", again, held.revision);
+    const landed = logCount();
+    expect(await save("req-again", again, held.revision)).toMatchObject({ refusal: "stale" });
+    held = await read();
+    const repeated = await save("req-again", again, held.revision);
+    expect(repeated).toMatchObject({ changed: [], removed: [], lostElementIds: [] });
+    expect(logCount()).toBe(landed);
+    held = await expectServers(held, again, repeated);
+
+    // A picture's bytes come only with a whole scene.
+    const picture = at("picture", 1, "a6", {
+      type: "image",
+      fileId: "added",
+      status: "saved",
+      scale: [1, 1],
+    });
+    duringSave(() =>
+      editOnComputer(
+        owner,
+        path,
+        objectId,
+        "picture",
+        async (provider) => {
+          const put = await provider.putSceneAsset!({
+            id: "added",
+            mimeType: "image/png",
+            created: 1,
+            bytes: PNG_BYTES,
+            reservedBytes: 0,
+          });
+          if (put.status === "tooLarge") throw new Error("The picture is too large.");
+          putSceneAsset(provider.doc, put.asset);
+          insertElementRevision(provider.doc, picture);
+        },
+        false,
+      ),
+    );
+    const pictured = await save("req-picture", [at("later", 2, "a5")], held.revision);
+    held = await read();
+    expect(pictured).toEqual({ ...held, lostElementIds: [] });
+    expect(held).toMatchObject({ missingAssets: 0, files: { added: { dataURL: PNG_DATA_URL } } });
+
+    const beside = [at("later", 3, "a5")];
+    await expectServers(held, beside, await save("req-beside", beside, held.revision));
   },
   120_000,
 );

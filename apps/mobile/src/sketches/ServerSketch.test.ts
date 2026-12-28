@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createHash } from "node:crypto";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import {
   act,
@@ -212,6 +213,12 @@ let server: {
   lost: string[];
   saved: string[][];
   saving?: Promise<void>;
+  /** A server from before scenes had revisions. */
+  older?: boolean;
+  /** Takes the next Save, but its answer never arrives. */
+  drops?: boolean;
+  /** Whole scenes sent. */
+  scenes: number;
 };
 let shown: boolean;
 let screen: HTMLElement;
@@ -235,7 +242,15 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   disk = keptDisk();
-  server = { objectId: "sketch", reads: 0, scene: [], missingAssets: 0, lost: [], saved: [] };
+  server = {
+    objectId: "sketch",
+    reads: 0,
+    scene: [],
+    missingAssets: 0,
+    lost: [],
+    saved: [],
+    scenes: 0,
+  };
   world.objectId = undefined;
   world.path = "Plan.excalidraw";
   world.pages = [];
@@ -257,30 +272,65 @@ async function launch(load = true): Promise<Page> {
   listeners = new Set();
   const client = {
     async send(_method: string, url: string, read: (body: unknown) => unknown, body: unknown) {
-      const scene = () => ({
-        ok: true,
-        path: "Plan.excalidraw",
-        objectId: server.objectId,
-        elements: server.scene,
-        appState: {},
-        files: {},
-        missingAssets: server.missingAssets,
-        ...(server.readOnly ? { readOnly: true } : {}),
-      });
+      const { revision: held } = body as { revision?: string };
+      if (server.older && held !== undefined) throw new ServerError("refused", 400, "bad_request");
+      const revision = () =>
+        createHash("sha256")
+          .update(JSON.stringify([server.objectId, server.scene]))
+          .digest("base64url");
+      const scene = () => {
+        server.scenes += 1;
+        return {
+          ok: true,
+          path: "Plan.excalidraw",
+          objectId: server.objectId,
+          elements: server.scene,
+          appState: {},
+          files: {},
+          missingAssets: server.missingAssets,
+          ...(server.readOnly ? { readOnly: true } : {}),
+          ...(server.older || server.readOnly || server.missingAssets
+            ? {}
+            : { revision: revision() }),
+        };
+      };
       if (url.endsWith("/saveSketch")) {
         const { elements } = body as { elements: Stroke[] };
+        if (held !== undefined && held !== revision())
+          return read({ ok: true, result: { ok: false, refusal: "stale" } });
+        const before = server.scene;
         server.saved.push(elements.map((each) => each.id));
         await server.saving;
         const took = elements.filter((each) => !server.lost.includes(each.id));
         const ids = new Set(took.map((each) => each.id));
         server.scene = [...server.scene.filter((each) => !ids.has(each.id)), ...took];
-        return read({ ok: true, result: { ...scene(), lostElementIds: server.lost } });
+        if (server.drops) {
+          server.drops = false;
+          throw new ServerError("offline");
+        }
+        const after = new Set(server.scene.map((each) => each.id));
+        const now =
+          held === undefined
+            ? scene()
+            : {
+                ok: true,
+                base: held,
+                revision: revision(),
+                changed: server.scene.filter((each) => !took.includes(each)),
+                removed: before.map((each) => each.id).filter((id) => !after.has(id)),
+                appState: {},
+              };
+        return read({ ok: true, result: { ...now, lostElementIds: server.lost } });
       }
       if (!url.endsWith("/readSketch")) throw new Error(`Not in this test: ${url}`);
       server.reads += 1;
       await server.slow;
       if (server.down) throw new ServerError("offline");
-      const result = server.refusal ? { ok: false, refusal: server.refusal } : scene();
+      const result = server.refusal
+        ? { ok: false, refusal: server.refusal }
+        : held !== undefined && held === revision()
+          ? { ok: true, unchanged: true, revision: held }
+          : scene();
       return read({ ok: true, cursor: "0.1.0", result });
     },
   } as unknown as ServerClient;
@@ -545,21 +595,73 @@ it("gives a canvas under another screen no first answer either", async () => {
   expect(open.refreshed).toMatchObject({ fresh: true, elements: [{ id: "theirs", version: 8 }] });
 });
 
-it("says that someone changed the same element before a Save replaces their edit", async () => {
+const SERVERS = [
+  ["this", false],
+  ["an older", true],
+] as const;
+it.each(SERVERS)(
+  "says that someone changed the same element before a Save replaces their edit, on %s server",
+  async (_server, older) => {
+    server.older = older;
+    const open = await launch();
+    await draw(open, "shape");
+    // No feed answer has told the phone yet.
+    server.scene = [theirs("shape", 8)];
+    await save();
+    expect(server.saved).toEqual([]);
+    expect(screen.textContent).toContain(workspaceWords.sketchSaveConflict(1));
+    expect(kept()).toEqual([["sketch", ["shape"]]]);
+    // They change it again before the next tap.
+    server.scene = [theirs("shape", 9)];
+    await save();
+    expect(server.saved).toEqual([]);
+    await save();
+    expect(server.saved).toEqual([["shape"]]);
+  },
+);
+
+it.each(SERVERS)(
+  "saves once more, without a warning, when the answer to a Save was lost, on %s server",
+  async (_server, older) => {
+    server.older = older;
+    const open = await launch();
+    await draw(open, "stroke");
+    server.drops = true;
+    await save();
+    expect(kept()).toEqual([["sketch", ["stroke"]]]);
+    await save();
+    expect(server.saved).toEqual([["stroke"], ["stroke"]]);
+    expect(screen.textContent).toBe("");
+    expect(kept()).toEqual([]);
+  },
+);
+
+it("gets no whole scene for a Save unless the sketch changed elsewhere, and then one", async () => {
+  server.scene = [theirs("theirs", 1), theirs("deleted", 1)];
   const open = await launch();
-  await draw(open, "shape");
+  await draw(open, "one");
+  server.scenes = 0;
+  await save();
+  expect(server.scenes).toBe(0);
+  expect(open.handed?.elements.map((e) => e.id).sort()).toEqual(["deleted", "one", "theirs"]);
+  await draw(open, "two");
   // No feed answer has told the phone yet.
-  server.scene = [theirs("shape", 8)];
+  server.scene = [theirs("theirs", 2), ...server.scene.filter((e) => e.id === "one")];
   await save();
-  expect(server.saved).toEqual([]);
-  expect(screen.textContent).toContain(workspaceWords.sketchSaveConflict(1));
-  expect(kept()).toEqual([["sketch", ["shape"]]]);
-  // They change it again before the next tap.
-  server.scene = [theirs("shape", 9)];
+  expect(server.scenes).toBe(1);
+  expect(server.saved).toEqual([["one"], ["two"]]);
+  expect(open.handed?.elements).toHaveLength(3);
+  expect(open.handed?.elements).toEqual(expect.arrayContaining(server.scene));
+});
+
+it("saves as before on a server that went back to an older version", async () => {
+  const open = await launch();
+  await draw(open, "stroke");
+  server.older = true;
   await save();
-  expect(server.saved).toEqual([]);
-  await save();
-  expect(server.saved).toEqual([["shape"]]);
+  expect(server.saved).toEqual([["stroke"]]);
+  expect(kept()).toEqual([]);
+  expect(screen.textContent).toBe("");
 });
 
 it("can't discard changes that a Save is already sending", async () => {
@@ -570,7 +672,7 @@ it("can't discard changes that a Save is already sending", async () => {
   const strip = workspaceWords.sketchSaveConflict(1);
   expect(world.actions.get(strip)).toBeTypeOf("function");
   let answer = () => {};
-  server.slow = new Promise((resolve) => (answer = resolve));
+  server.saving = new Promise((resolve) => (answer = resolve));
   const discard = world.actions.get(strip);
   await live(() => {
     world.save?.();

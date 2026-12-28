@@ -33,6 +33,8 @@ import {
   preserveLostElements,
   readSketch,
   saveSketch,
+  type SketchReadResult,
+  type SketchSaveResult,
   type SketchScene,
 } from "../server/phoneSketches";
 import { views } from "../server/workspaceData";
@@ -55,6 +57,9 @@ const CLEAN_EDIT = {
   conflicts: [] as readonly string[],
   missingAssets: 0,
 };
+
+/** How many times a Save asks the server to refuse it if the sketch has changed, before it goes without. */
+const MAX_CHECKED_SAVES = 2;
 
 const NOT_KEPT = { draft: null as KeptSketch | null, keeps: false };
 
@@ -457,36 +462,41 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     try {
       const { elements, base } = await collectFromWeb();
       if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
+      const { objectId } = sceneRef.current;
+      const readNow = async () =>
+        (await readSketch(signIn.client, data.workspaceId, path, controller.signal)).value;
       // The server keeps the element with the higher version and can't say which edit that replaced. So the person hears
-      // first of any the canvas hasn't told them about.
-      const { value: now } = await readSketch(
-        signIn.client,
-        data.workspaceId,
-        path,
-        controller.signal,
-      );
-      if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
-      if (now.kind === "sketch" && now.objectId === sceneRef.current.objectId) {
-        const conflicts = changedElsewhere({ elements, base }, serverRevisions(now.elements));
-        if (conflicts.some((each) => !toldConflicts.includes(each))) {
-          setEdit((prev) => ({ ...prev, saving: false, conflicts }));
-          void data.refresh(sketchView);
-          return false;
+      // first of any the canvas hasn't told them about. The edits are checked against the scene here, and the server
+      // saves nothing if it holds another by then. Without a revision to name the scene by, it is read again first.
+      let now: SketchReadResult =
+        sceneRef.current.revision === undefined
+          ? await readNow()
+          : { ...sceneRef.current, kind: "sketch" };
+      let answer: SketchSaveResult;
+      for (let tries = 1; ; tries += 1) {
+        if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
+        if (now.kind === "sketch" && now.objectId === objectId) {
+          const conflicts = changedElsewhere({ elements, base }, serverRevisions(now.elements));
+          if (conflicts.some((each) => !toldConflicts.includes(each))) {
+            setEdit((prev) => ({ ...prev, saving: false, conflicts }));
+            void data.refresh(sketchView);
+            return false;
+          }
         }
+        const attemptState = nextSaveAttempt(saveAttemptRef.current, elements, Crypto.randomUUID);
+        saveAttemptRef.current = attemptState;
+        answer = await saveSketch(
+          signIn.client,
+          data.workspaceId,
+          { path, objectId, requestId: attemptState.requestId, elements },
+          controller.signal,
+          // A sketch that someone keeps changing is saved on the last read, as an older server saves every one.
+          now.kind === "sketch" && tries <= MAX_CHECKED_SAVES ? now : undefined,
+        );
+        if (answer.kind !== "stale") break;
+        if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
+        now = await readNow();
       }
-      const attemptState = nextSaveAttempt(saveAttemptRef.current, elements, Crypto.randomUUID);
-      saveAttemptRef.current = attemptState;
-      const answer = await saveSketch(
-        signIn.client,
-        data.workspaceId,
-        {
-          path,
-          objectId: sceneRef.current.objectId,
-          requestId: attemptState.requestId,
-          elements,
-        },
-        controller.signal,
-      );
       if (answer.kind === "saved" && signIn.isCurrent())
         sketchDrafts.onServer(signIn, data.workspaceId, answer.objectId, answer.elements, {
           elements: elements.filter((e) => !answer.lostElementIds.includes(e.id)),
