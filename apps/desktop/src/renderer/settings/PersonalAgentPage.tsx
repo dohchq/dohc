@@ -517,7 +517,6 @@ export function PersonalAgentPage(props: {
           <span className="ml-auto">
             <HueControl
               label={accountWords.agentColorLabel(agent.name)}
-              shape="agent"
               value={agent.hue}
               onChange={(hue) =>
                 void props.onChange({ kind: "hue", hue }, `change ${agent.name}'s color`)

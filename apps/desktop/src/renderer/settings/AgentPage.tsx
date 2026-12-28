@@ -1068,7 +1068,6 @@ export function AgentPage(props: {
           <span className="ml-auto">
             <HueControl
               label={`Color of ${agent.name}`}
-              shape="agent"
               value={agent.hue}
               onChange={(hue) => onChange((current) => ({ ...current, hue }))}
             />
