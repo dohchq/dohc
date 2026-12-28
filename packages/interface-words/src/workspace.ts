@@ -171,6 +171,11 @@ export const workspaceWords = {
       : "The phone could not copy them from the clipboard. Copy them again, then paste.",
   pastedPicturesFailed: (count: number) =>
     count === 1 ? "dohc could not paste a picture." : `dohc could not paste ${count} pictures.`,
+  /** The first picture a paste left out for its size: its own pixels, or the bytes of all the pictures being pasted. */
+  pastedPictureOverLimit: (unit: "pixels" | "bytes", actual: number, limit: number) =>
+    unit === "pixels"
+      ? `The picture has ${(Math.ceil(actual / 100_000) / 10).toFixed(1)} megapixels. Pictures like it can have up to ${(Math.floor(limit / 100_000) / 10).toFixed(1)}. Choose a smaller picture.`
+      : `The pictures being pasted are ${(Math.ceil((actual / 1_048_576) * 10) / 10).toFixed(1)} MiB together. They can be up to ${limit / 1_048_576} MiB. Paste fewer or smaller pictures.`,
   /** Phone only: the Add files menu. */
   photosAndVideos: "Photos and videos",
   chooseFiles: "Files",

@@ -8,8 +8,10 @@ enum PastedPicture {
   case file(Data)
   /// Only an image, from an app that gave no file.
   case image(UIImage)
-  /// A picture the pasteboard names but didn't give, or one past `maxHeldBytes`. It counts as failed.
+  /// A picture the pasteboard names but didn't give.
   case unreadable
+  /// One that would take the file data held past its limit.
+  case overLimit(PictureFile.OverLimit)
 
   /// The most file data pastes hold until it's saved: above ten pictures, as many as the photo picker takes, each at
   /// the 10 MiB a chat's file may have.
@@ -21,10 +23,10 @@ enum PastedPicture {
   static let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dohc-paste", isDirectory: true)
 
   /// The pasteboard's pictures in order, or nil when it has none. Asking for its types reads nothing.
-  static func read(_ pasteboard: UIPasteboard) -> [PastedPicture]? {
+  static func read(_ pasteboard: UIPasteboard, limit: Int = maxHeldBytes) -> [PastedPicture]? {
     let readable = Set(CGImageSourceCopyTypeIdentifiers() as? [String] ?? [])
     let bare = "com.apple.uikit.image"
-    var room = maxHeldBytes - heldBytes
+    var held = heldBytes
     var pictures: [PastedPicture] = []
     for (index, types) in (pasteboard.types(forItemSet: nil) ?? []).enumerated() {
       let files = types.filter { readable.contains($0) && UTType($0)?.conforms(to: .image) == true }
@@ -33,8 +35,13 @@ enum PastedPicture {
       guard type != nil || types.contains(bare) else { continue }
       let data = type.flatMap { pasteboard.data(forPasteboardType: $0, inItemSet: [index])?.first }
       if let data = data, !data.isEmpty {
-        pictures.append(data.count <= room ? .file(data) : .unreadable)
-        if data.count <= room { room -= data.count }
+        let total = held + data.count
+        if total <= limit {
+          held = total
+          pictures.append(.file(data))
+        } else {
+          pictures.append(.overLimit(.init(unit: "bytes", actual: total, limit: limit)))
+        }
       } else if types.contains(bare),
         let image = pasteboard.values(forPasteboardType: bare, inItemSet: [index])?.first as? UIImage {
         pictures.append(.image(image))
@@ -45,10 +52,12 @@ enum PastedPicture {
     return pictures.isEmpty ? pasteboard.images?.map { .image($0) } : pictures
   }
 
-  /// Saves `pictures` off the main thread, then reports their files, in order, and how many failed, back on it. If
-  /// nothing is `wanted` by then, it deletes the files and reports nothing.
+  /// Saves `pictures` off the main thread, then reports back on it: their files, in order, how many couldn't be read,
+  /// and the limit each of the others went over. If nothing is `wanted` by then, it deletes the files and reports
+  /// nothing.
   static func save(
-    _ pictures: [PastedPicture], wanted: @escaping () -> Bool, report: @escaping ([URL], Int) -> Void
+    _ pictures: [PastedPicture], wanted: @escaping () -> Bool,
+    report: @escaping ([URL], Int, [PictureFile.OverLimit]) -> Void
   ) {
     let size = pictures.reduce(0) { total, picture in
       if case .file(let data) = picture { return total + data.count }
@@ -57,29 +66,39 @@ enum PastedPicture {
     heldBytes += size
     queue.async {
       try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-      let files = pictures.compactMap { picture in autoreleasepool { picture.save() } }
-      DispatchQueue.main.async {
+      var files: [URL] = []
+      var tooLarge: [PictureFile.OverLimit] = []
+      for picture in pictures {
+        do {
+          if let file = try autoreleasepool(invoking: picture.save) { files.append(file) }
+        } catch {
+          if let over = error as? PictureFile.OverLimit { tooLarge.append(over) }
+        }
+      }
+      DispatchQueue.main.async { [files, tooLarge] in
         heldBytes -= size
         guard wanted() else {
           for file in files { try? FileManager.default.removeItem(at: file) }
           return
         }
-        report(files, pictures.count - files.count)
+        report(files, pictures.count - files.count - tooLarge.count, tooLarge)
       }
     }
   }
 
-  /// Writes the picture to a new file, without where it was taken, or returns nil. It can take a second.
-  private func save() -> URL? {
+  /// Writes the picture to a new file, without where it was taken, or returns nil if it can't be read. It throws if it
+  /// is over a limit. It can take a second.
+  private func save() throws -> URL? {
     let made: (data: Data, type: UTType)?
     switch self {
-    case .file(let data): made = PictureFile.withoutMetadata(data) ?? PictureFile.converted(data)
+    case .file(let data): made = try PictureFile.withoutMetadata(data) ?? PictureFile.converted(data)
     case .image(let image):
-      let fits = image.cgImage.map {
-        PictureFile.decodes(width: $0.width, height: $0.height, depth: $0.bitsPerComponent)
+      if let pixels = image.cgImage {
+        try PictureFile.checkSize(width: pixels.width, height: pixels.height, depth: pixels.bitsPerComponent)
       }
-      made = fits == false ? nil : image.pngData().map { ($0, .png) }
+      made = image.pngData().map { ($0, .png) }
     case .unreadable: made = nil
+    case .overLimit(let over): throw over
     }
     guard let made = made else { return nil }
     let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(14)

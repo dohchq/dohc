@@ -71,15 +71,17 @@ final class PastedPictureTests: XCTestCase {
     return chunk("RIFF", body)
   }
 
-  private func pasted() throws -> (files: [(name: String, data: Data)], failed: Int) {
+  private typealias Pasted = (files: [(name: String, data: Data)], failed: Int, tooLarge: [PictureFile.OverLimit])
+
+  private func pasted(limit: Int = PastedPicture.maxHeldBytes) throws -> Pasted {
     let done = expectation(description: "The pictures should be saved")
-    var saved: (files: [URL], failed: Int) = ([], 0)
-    PastedPicture.save(try XCTUnwrap(PastedPicture.read(pasteboard)), wanted: { true }) {
-      saved = ($0, $1)
+    var saved: (files: [URL], failed: Int, tooLarge: [PictureFile.OverLimit]) = ([], 0, [])
+    PastedPicture.save(try XCTUnwrap(PastedPicture.read(pasteboard, limit: limit)), wanted: { true }) {
+      saved = ($0, $1, $2)
       done.fulfill()
     }
     wait(for: [done], timeout: 60)
-    return (try saved.files.map { ($0.pathExtension, try Data(contentsOf: $0)) }, saved.failed)
+    return (try saved.files.map { ($0.pathExtension, try Data(contentsOf: $0)) }, saved.failed, saved.tooLarge)
   }
 
   func testAPhotoLosesItsPlaceAndKeepsItsPictureOrientationAndColors() throws {
@@ -107,7 +109,7 @@ final class PastedPictureTests: XCTestCase {
     XCTAssertEqual(try frames(copies[2].data), try frames(tagged(.png)))
   }
 
-  func testAPictureTooLargeToDecodeFails() throws {
+  func testAPictureOverALimitFailsAndSaysWhatItHad() throws {
     // One bit a pixel, so it's quick to make here, but 432 MB once decoded.
     let blank = try XCTUnwrap(CGDataProvider(data: Data(count: 1500 * 9000) as CFData))
     let image = try XCTUnwrap(CGImage(
@@ -121,14 +123,23 @@ final class PastedPictureTests: XCTestCase {
     pasteboard.setData(data as Data, forPasteboardType: UTType.tiff.identifier)
     let copies = try pasted()
     XCTAssertEqual(copies.files.count, 0)
-    XCTAssertEqual(copies.failed, 1)
+    XCTAssertEqual(copies.failed, 0)
+    XCTAssertEqual(copies.tooLarge, [.init(unit: "pixels", actual: 108_000_000, limit: 104_857_600)])
+
+    // The second doesn't fit beside the first.
+    let png = try tagged(.png)
+    pasteboard.items = [[UTType.png.identifier: png], [UTType.png.identifier: png]]
+    let limit = png.count * 2 - 1
+    let some = try pasted(limit: limit)
+    XCTAssertEqual(some.files.count, 1)
+    XCTAssertEqual(some.tooLarge, [.init(unit: "bytes", actual: png.count * 2, limit: limit)])
   }
 
   func testAPasteLeavesNoFileOnceItsComposerHasGone() throws {
     let left = { try FileManager.default.contentsOfDirectory(atPath: PastedPicture.folder.path).count }
     pasteboard.setData(try tagged(.jpeg), forPasteboardType: UTType.jpeg.identifier)
     let pictures = try XCTUnwrap(PastedPicture.read(pasteboard))
-    PastedPicture.save(pictures, wanted: { XCTAssertNotEqual(try? left(), 0); return false }) { _, _ in
+    PastedPicture.save(pictures, wanted: { XCTAssertNotEqual(try? left(), 0); return false }) { _, _, _ in
       XCTFail("Nothing should hear of the pictures")
     }
     // The next paste is saved after it.

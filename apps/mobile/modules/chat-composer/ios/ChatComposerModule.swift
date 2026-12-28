@@ -62,7 +62,7 @@ final class ComposerTextView: UITextView {
   var onMarkedText: (() -> Void)?
   /// Paste takes pictures as files, for a chat that takes them, and hands their copies to `onPastePictures`.
   var acceptsPictures = false
-  var onPastePictures: (([String], Int) -> Void)?
+  var onPastePictures: (([String], Int, [PictureFile.OverLimit]) -> Void)?
   var onPasteStarted: (() -> Void)?
 
   /// Only asks whether the pasteboard has pictures: reading them here would show iOS's paste prompt on every menu.
@@ -80,8 +80,8 @@ final class ComposerTextView: UITextView {
     onPasteStarted?()
     // React Native takes the composer out of its parent when the chat closes, and UIKit can keep either view a while.
     let shown = { [weak self] in self?.superview?.superview != nil }
-    PastedPicture.save(pictures, wanted: shown) { [weak self] files, failed in
-      self?.onPastePictures?(files.map(\.absoluteString), failed)
+    PastedPicture.save(pictures, wanted: shown) { [weak self] files, failed, tooLarge in
+      self?.onPastePictures?(files.map(\.absoluteString), failed, tooLarge)
     }
   }
 
@@ -142,8 +142,9 @@ final class ChatComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizerD
     // A status-bar tap scrolls the conversation, as React Native's own text view leaves it to.
     textView.scrollsToTop = false
     textView.delegate = self
-    textView.onPastePictures = { [weak self] uris, failed in
-      self?.onPastePictures(["uris": uris, "failed": failed])
+    textView.onPastePictures = { [weak self] uris, failed, tooLarge in
+      let sizes = tooLarge.map { ["unit": $0.unit, "actual": $0.actual, "limit": $0.limit] as [String: Any] }
+      self?.onPastePictures(["uris": uris, "failed": failed, "tooLarge": sizes])
     }
     textView.onPasteStarted = { [weak self] in self?.onPasteStarted() }
     textView.onMarkedText = { [weak self] in

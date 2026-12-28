@@ -9,6 +9,13 @@ import UniformTypeIdentifiers
 /// JPEG's picture, such as an HDR photo's second image with its own metadata. So each format here is copied part by
 /// part, only the parts that draw the picture, and a file with anything unexpected in it returns nil, to be converted.
 enum PictureFile {
+  /// Why a picture failed for its size: what it had and what it may have, in "pixels" or "bytes".
+  struct OverLimit: Error, Equatable {
+    let unit: String
+    let actual: Int
+    let limit: Int
+  }
+
   /// The types every reader of a chat draws. Anything else is converted.
   static let kept: Set<String> = Set([UTType.jpeg, .png, .gif, .webP].map(\.identifier))
 
@@ -17,9 +24,13 @@ enum PictureFile {
   /// size is copied without being decoded.
   static let maxDecodedBytes = 400 * 1024 * 1024
 
-  /// Whether a picture that says it has this size may be decoded. A few bytes can say any size.
-  static func decodes(width: Int, height: Int, depth: Int) -> Bool {
-    Double(width) * Double(height) * 4 * (Double(max(depth, 8)) / 8).rounded(.up) <= Double(maxDecodedBytes)
+  /// Throws if a picture that says it has this size is too large to decode. A few bytes can say any size.
+  static func checkSize(width: Int, height: Int, depth: Int) throws {
+    let limit = maxDecodedBytes / (4 * ((max(depth, 8) + 7) / 8))
+    let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+    if overflow || pixels > limit {
+      throw OverLimit(unit: "pixels", actual: overflow ? .max : pixels, limit: limit)
+    }
   }
 
   /// The same compressed picture without its metadata, or nil if it isn't one of the `kept` types or doesn't parse.
@@ -43,16 +54,16 @@ enum PictureFile {
   }
 
   /// The picture decoded and encoded again: as a PNG if it has transparency or was lossless, or else as a JPEG. Nil if
-  /// it can't be read or is too large to decode.
-  static func converted(_ data: Data) -> (data: Data, type: UTType)? {
+  /// it can't be read.
+  static func converted(_ data: Data) throws -> (data: Data, type: UTType)? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
     let index = CGImageSourceGetPrimaryImageIndex(source)
     let says = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
     guard let width = says?[kCGImagePropertyPixelWidth] as? Int,
-      let height = says?[kCGImagePropertyPixelHeight] as? Int,
-      decodes(width: width, height: height, depth: says?[kCGImagePropertyDepth] as? Int ?? 8),
-      let image = CGImageSourceCreateImageAtIndex(source, index, nil)
+      let height = says?[kCGImagePropertyPixelHeight] as? Int
     else { return nil }
+    try checkSize(width: width, height: height, depth: says?[kCGImagePropertyDepth] as? Int ?? 8)
+    guard let image = CGImageSourceCreateImageAtIndex(source, index, nil) else { return nil }
     let from = (CGImageSourceGetType(source) as String?).flatMap { UTType($0) }
     let opaque = [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
     let lossless = from.map { [UTType.png, .tiff, .bmp, .gif].contains($0) } ?? false

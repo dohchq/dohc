@@ -64,6 +64,13 @@ export interface FieldChange {
   readonly replaced?: ReplaceAnswer;
 }
 
+/** The limit a pasted picture went over, and what it had: its own pixels, or the bytes of every paste still being saved. */
+export interface PictureOverLimit {
+  readonly unit: "pixels" | "bytes";
+  readonly actual: number;
+  readonly limit: number;
+}
+
 type ChatComposerFieldProps = {
   placeholder: string;
   /** The field's accessible name, which stays when the placeholder goes. */
@@ -87,8 +94,10 @@ type ChatComposerFieldProps = {
   acceptsPictures?: boolean;
   /** A paste of pictures started, and their copies are on their way. */
   onPasteStarted?: () => void;
-  /** `failed` counts the pictures the field couldn't copy. */
-  onPastePictures?: (event: { nativeEvent: { uris: string[]; failed: number } }) => void;
+  /** `failed` counts the pictures the field couldn't copy. `tooLarge`, iOS only, has each one over a limit. */
+  onPastePictures?: (event: {
+    nativeEvent: { uris: string[]; failed: number; tooLarge?: readonly PictureOverLimit[] };
+  }) => void;
   style?: StyleProp<ViewStyle>;
 };
 
