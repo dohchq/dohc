@@ -661,3 +661,178 @@ mod tests {
         assert_eq!(read_staged(scratch.path()).expect("folder"), None);
     }
 }
+
+/// The original held from observation through its exclusive rename. All
+/// checks, changes to permissions, and moves operate on this same file.
+pub struct PullFile {
+    file: File,
+    identity: String,
+}
+
+impl PullFile {
+    /// The caller holds the real ancestors of the canonical path open.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_DATA, SYNCHRONIZE,
+        };
+        let file = File::options()
+            .access_mode(
+                FILE_READ_DATA
+                    | FILE_READ_ATTRIBUTES
+                    | READ_CONTROL
+                    | WRITE_DAC
+                    | DELETE
+                    | SYNCHRONIZE,
+            )
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        let (file, _) = crate::in_place::in_place(file, path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file()
+            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || crate::file_id::local_filesystem(&file)? != "NTFS"
+            || !keeps_dacl(&file)?
+        {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let security = Security::read(&file, &System::REAL)?;
+        if left_reason(
+            &file,
+            path,
+            &security,
+            PrivateDescriptor::get()?,
+            &System::REAL,
+        )?
+        .is_some()
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let identity = file_id(&file)?;
+        Ok(Self { file, identity })
+    }
+
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+    pub fn identity(&self) -> &str {
+        &self.identity
+    }
+    pub fn dacl(&self) -> io::Result<String> {
+        dacl_sddl(&self.file)
+    }
+
+    pub fn check_private(&self) -> io::Result<()> {
+        let security = Security::read(&self.file, &System::REAL)?;
+        if links(&self.file)? == 1
+            && security.protected()?
+            && security.allows_only(&PrivateDescriptor::get()?.sids(), |flags| flags == 0)?
+        {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    /// Only after the original descriptor is durable.
+    pub fn restrict(&self) -> io::Result<()> {
+        let user = current_user()?;
+        set_dacl(
+            &self.file,
+            &format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{user})"),
+        )?;
+        self.check_private()
+    }
+
+    /// Restore permissions only on a verified return at the original path.
+    pub fn restore_at(&self, original: &Path, dacl: &str) -> io::Result<()> {
+        crate::in_place::in_place(self.file.try_clone()?, original)?;
+        if links(&self.file)? != 1 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        set_dacl(&self.file, dacl)
+    }
+
+    /// Move this exact file. The caller pins the destination's ancestors
+    /// and supplies a canonical absolute path with a single new leaf.
+    pub fn move_to(&self, destination: &Path) -> io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle,
+        };
+        self.check_private()?;
+        let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
+        if !destination.is_absolute() || name.contains(&0) || name.len() > 32767 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        // Word alignment covers the embedded HANDLE. Zeroing leaves
+        // ReplaceIfExists false, RootDirectory null and a trailing NUL.
+        let bytes = size_of::<FILE_RENAME_INFO>() + name.len() * 2;
+        let mut buffer = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+        // SAFETY: The aligned, zeroed allocation has the entire header
+        // plus space for every UTF-16 unit, disjoint from name. Windows
+        // borrows the open handle and buffer only during this call.
+        #[allow(unsafe_code)]
+        let ok = unsafe {
+            (*info).FileNameLength = (name.len() * 2) as u32;
+            let out = buffer
+                .as_mut_ptr()
+                .cast::<u8>()
+                .add(std::mem::offset_of!(FILE_RENAME_INFO, FileName))
+                .cast::<u16>();
+            std::ptr::copy_nonoverlapping(name.as_ptr(), out, name.len());
+            SetFileInformationByHandle(
+                self.file.as_raw_handle(),
+                FileRenameInfo,
+                info.cast(),
+                bytes as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pinned_pull_excludes_writers_links_and_replacements() {
+    let scratch = dohc_test_scratch::ScratchDir::new_named("pinned-pull").unwrap();
+    let root = crate::in_place::root(scratch.path()).unwrap();
+    let source = root.join("file.txt");
+    let kept = root.join("kept");
+    std::fs::write(&source, b"draft").unwrap();
+    std::fs::write(&kept, b"other").unwrap();
+    let writer = File::options().write(true).open(&source).unwrap();
+    assert!(PullFile::open(&source).is_err());
+    drop(writer);
+    let link = root.join("link");
+    std::fs::hard_link(&source, &link).unwrap();
+    assert!(PullFile::open(&source).is_err());
+    std::fs::remove_file(&link).unwrap();
+    let held = PullFile::open(&source).unwrap();
+    let original = held.dacl().unwrap();
+    let id = held.identity().to_owned();
+    assert!(File::options().write(true).open(&source).is_err());
+    assert!(std::fs::rename(&source, &link).is_err());
+    held.restrict().unwrap();
+    assert!(held.move_to(&kept).is_err());
+    assert_eq!(std::fs::read(&kept).unwrap(), b"other");
+    std::fs::remove_file(&kept).unwrap();
+    held.move_to(&kept).unwrap();
+    assert!(held.restore_at(&source, &original).is_err());
+    held.check_private().unwrap();
+    assert!(!source.exists());
+    drop(held);
+    let returned = PullFile::open(&kept).unwrap();
+    assert_eq!(returned.identity(), id);
+    returned.check_private().unwrap();
+    returned.move_to(&source).unwrap();
+    returned.restore_at(&source, &original).unwrap();
+    assert_eq!(returned.dacl().unwrap(), original);
+    drop(returned);
+    assert_eq!(std::fs::read(&source).unwrap(), b"draft");
+}

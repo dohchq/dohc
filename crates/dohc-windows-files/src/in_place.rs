@@ -71,7 +71,7 @@ fn final_path(file: &File) -> io::Result<PathBuf> {
 /// name may differ, and only in ASCII case, as a case-insensitive folder
 /// finds it. Any other difference, or a path Windows can't name, refuses it
 /// with an error that isn't "not found", so the walk keeps what it saw there.
-fn in_place(file: File, path: &Path) -> io::Result<(File, PathBuf)> {
+pub(crate) fn in_place(file: File, path: &Path) -> io::Result<(File, PathBuf)> {
     match final_path(&file) {
         Ok(found)
             if found == path

@@ -21,7 +21,7 @@ pub use private_dir::{
 };
 #[cfg(windows)]
 pub use staged::{
-    LeftReason, Restricted, StagedFile, make_staged_private, read_staged, restore_dacl,
+    LeftReason, PullFile, Restricted, StagedFile, make_staged_private, read_staged, restore_dacl,
 };
 
 #[cfg(windows)]
