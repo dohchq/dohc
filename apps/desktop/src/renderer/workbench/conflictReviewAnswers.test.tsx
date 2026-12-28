@@ -113,15 +113,15 @@ it("keeps hand-combined text on Finish later unless the person discards it", asy
   expect(bridge.resolveWorkspaceVersionConflict).not.toHaveBeenCalled();
 });
 
-it("closes immediately after undoing the only change to a combined copy", async () => {
+it("closes immediately after undoing the only change to a CRLF copy", async () => {
   const close = vi.fn();
-  const conflict = asked("first");
+  const conflict = asked("first", { incomingText: "Print 36.\r\n" });
   lists(conflict);
   await show(close);
   press("combine");
   const input = screen.getByRole("textbox", { name: "Combined copy" });
   fireEvent.change(input, { target: { value: "Print 66." } });
-  fireEvent.change(input, { target: { value: conflict.incomingText } });
+  fireEvent.change(input, { target: { value: "Print 36.\n" } });
   fireEvent.click(screen.getByRole("button", { name: "Finish later" }));
   expect(close).toHaveBeenCalledTimes(1);
 });
@@ -177,8 +177,11 @@ it("sends a combined copy for the copies it was started from until it is refused
   changed();
   expect(await screen.findByText(/Print 42/)).toBeTruthy();
   refuses();
+  const finish = screen.getByRole("button", { name: "Finish later" }) as HTMLButtonElement;
   press("apply-combined");
+  expect(finish.disabled).toBe(true);
   expect(await screen.findByText(CHANGED)).toBeTruthy();
+  expect(finish.disabled).toBe(false);
 
   press("apply-combined");
   await waitFor(() => expect(sent()).toEqual(["first", "second"]));
@@ -230,6 +233,7 @@ it("keeps what a person wrote when the question closes by itself", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
   expect(close).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Discard edits" })).toBeTruthy();
+  expect(screen.queryByText(/review unresolved files again/)).toBeNull();
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByRole("button", { name: "Discard edits" })).toBeNull();
   expect(screen.getByDisplayValue(/Print 66/)).toBeTruthy();

@@ -34,6 +34,8 @@ const shownPath = (path: string) =>
   `${path.slice(0, path.lastIndexOf("/") + 1)}${fileDisplayName(path)}`;
 
 type OpenHistory = (path: string) => void;
+type CombinedDraft = { conflict: WorkspaceVersionConflict; applying: boolean };
+type OnDraft = (conflictId: string, draft: CombinedDraft | null) => void;
 
 type ConflictPage = Awaited<ReturnType<ReturnType<typeof bridge>["listWorkspaceVersionConflicts"]>>;
 
@@ -206,7 +208,7 @@ function ConflictResolver(props: {
   /// The question closed while the person was writing a combined copy.
   closed: boolean;
   onToggle: () => void;
-  onDraft: (conflictId: string, draft: WorkspaceVersionConflict | null) => void;
+  onDraft: OnDraft;
   onResolved: (remaining: ResolveWorkspaceVersionConflictResult) => void;
   onStale?: () => void;
   onOpenHistory?: OpenHistory;
@@ -222,12 +224,14 @@ function ConflictResolver(props: {
   const [error, setError] = useState<string | null>(null);
   const [combined, setCombined] = useState<string | null>(null);
   const [combineStart, setCombineStart] = useState("");
+  // A textarea reports LF even for a CRLF file. Undo should restore the original bytes.
+  const startInBox = useMemo(() => combineStart.replace(/\r\n?/g, "\n"), [combineStart]);
   // This card holds the only copy of what the person wrote.
   const { conflictId } = conflict;
   const hasDraft = combined !== null && combined !== combineStart;
   useEffect(() => {
-    onDraft(conflictId, hasDraft ? conflict : null);
-  }, [conflict, conflictId, hasDraft, onDraft]);
+    onDraft(conflictId, hasDraft ? { conflict, applying: busy } : null);
+  }, [busy, conflict, conflictId, hasDraft, onDraft]);
   useEffect(() => () => onDraft(conflictId, null), [conflictId, onDraft]);
   // A combined copy answers the copies it was started from. After a refusal
   // told the person that the file changed, it answers the newer copies they
@@ -303,7 +307,7 @@ function ConflictResolver(props: {
       return;
     }
     setRefusedBytes(null);
-    setCombined(change.text);
+    setCombined(change.text === startInBox ? combineStart : change.text);
   }
 
   async function resolve(
@@ -605,7 +609,7 @@ export function ConflictList(props: {
   // of their questions are known to be closed.
   unlistedDrafts: WorkspaceVersionConflict[];
   closedIds: readonly string[];
-  onDraft: (conflictId: string, draft: WorkspaceVersionConflict | null) => void;
+  onDraft: OnDraft;
   hasMore: boolean;
   onLoadMore: () => Promise<void>;
   namesFor: (conflict: WorkspaceVersionConflict) => readonly [source: string, target: string];
@@ -949,18 +953,18 @@ export function ConflictReviewDialog(props: {
     };
   }, [workspaceId, rereadQuery.retry]);
 
-  const [drafts, setDrafts] = useState<readonly WorkspaceVersionConflict[]>([]);
-  const onDraft = useCallback((conflictId: string, draft: WorkspaceVersionConflict | null) => {
+  const [drafts, setDrafts] = useState<readonly CombinedDraft[]>([]);
+  const onDraft = useCallback<OnDraft>((conflictId, draft) => {
     setDrafts((current) => {
-      const others = current.filter((held) => held.conflictId !== conflictId);
+      const others = current.filter((held) => held.conflict.conflictId !== conflictId);
       if (draft !== null) return [...others, draft];
       return others.length === current.length ? current : others;
     });
   }, []);
   const conflicts = state.status === "ready" ? state.conflicts : [];
-  const unlistedDrafts = drafts.filter(
-    (draft) => !conflicts.some((conflict) => conflict.conflictId === draft.conflictId),
-  );
+  const unlistedDrafts = drafts
+    .map((draft) => draft.conflict)
+    .filter((draft) => !conflicts.some((conflict) => conflict.conflictId === draft.conflictId));
   const hasMoreConflicts = state.status === "ready" && state.nextAfterConflictId !== null;
   // An answer or a reread can leave a file the person is writing about on a
   // later page. Read on until the list shows it, or ends without it. Once it
@@ -972,7 +976,7 @@ export function ConflictReviewDialog(props: {
     const ended = state.nextAfterConflictId === null;
     setEndedWithout((current) =>
       drafts
-        .map((draft) => draft.conflictId)
+        .map((draft) => draft.conflict.conflictId)
         .filter((id) => !listed.has(id) && (ended || current.includes(id))),
     );
   }, [state, drafts]);
@@ -1063,6 +1067,7 @@ export function ConflictReviewDialog(props: {
         <footer className="flex justify-end gap-2 border-t border-line px-6 py-4">
           <SecondaryButton
             data-testid="conflict-review-done"
+            disabled={drafts.some((draft) => draft.applying)}
             onClick={() => (drafts.length ? setConfirmDiscard(true) : props.onClose())}
           >
             {anyOpen ? "Finish later" : "Done"}
@@ -1087,8 +1092,8 @@ export function ConflictReviewDialog(props: {
           cancelTestId="conflict-review-discard-cancel"
           confirmTestId="conflict-review-discard-confirm"
         >
-          You can review unresolved files again. The text you combined here isn't saved in History
-          and can't be recovered.
+          {anyOpen ? "You can review unresolved files again. " : null}
+          The text you combined here isn't saved in History and can't be recovered.
         </ConfirmDialog>
       ) : null}
     </>
