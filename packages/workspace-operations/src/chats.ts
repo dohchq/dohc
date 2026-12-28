@@ -779,6 +779,7 @@ export async function listFileChats(
 export async function readChat(
   host: ChatsHost,
   args: Args<"chat">,
+  audience: "cli" | "phone" = "cli",
 ): Promise<CliResultByVerb["chat"]> {
   if ("group" in args) {
     const { group, before, limit } = args;
@@ -804,7 +805,7 @@ export async function readChat(
           ...page,
           items: page.items.map(({ message, decision, reactions, ...item }) => ({
             ...item,
-            message: rawChatMessage(message, decision, reactions),
+            message: rawChatMessage(message, decision, reactions, audience),
           })),
         },
       };
@@ -876,6 +877,7 @@ export async function readChat(
           message,
           decisionByMessage.get(message.id),
           reactionsByMessage.get(message.id) ?? [],
+          audience,
         ),
       ),
       projection: {
