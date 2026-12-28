@@ -1,16 +1,15 @@
-# Packages Windows from the tracking exclusion fix with the release workflow's own packaging steps,
-# unsigned. This file lives only on the drive/release-candidate branch and never merges. It publishes nothing
-# and holds no secrets.
-name: Tracking exclusion desktop build
-on:
+name: Storage recovery desktop
+'on':
   push:
-    branches: [drive/release-candidate]
-    paths: ['.github/workflows/rc-fix-desktop.yml']
+    branches:
+      - drive/release-candidate
+    paths:
+      - .github/workflows/rc-fix-desktop.yml
 permissions:
   contents: read
 env:
-  RC: b14f8cc4a7f04cec76d9c055c378b685baab87be
-  VERSION: 0.4.1-nightly.20261228.214.1
+  RC: 016de7659571dab4412a7663ac631cdf1f28c4bf
+  VERSION: 0.4.1-nightly.20261228.7316.1
 jobs:
   build:
     name: Package ${{ matrix.label }}
@@ -19,69 +18,56 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{"label": "Windows x64", "os": "Windows", "artifact_platform": "win", "runner": "windows-2025", "arch": "x64", "target": "x86_64-pc-windows-msvc", "require_signing": "1"}]
+        include:
+          - label: Windows x64
+            os: Windows
+            artifact_platform: win
+            runner: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+            require_signing: '1'
     steps:
       - name: Checkout
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           ref: ${{ env.RC }}
           persist-credentials: false
       - name: Verify pinned checkout
         shell: bash
         run: test "$(git rev-parse HEAD)" = "$RC" && git rev-parse HEAD
-
       - name: Setup Node
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Setup pnpm
         shell: bash
         run: |
           corepack enable
           corepack prepare pnpm@11.20.0 --activate
-
-      # GitHub's images carry only the newest stable Rust, and the build checks
-      # rust-toolchain.toml's version without installing it.
       - name: Rust toolchain
         shell: bash
         run: |
           set -euo pipefail
           rustup show active-toolchain || rustup toolchain install
           cargo --version
-
-      # GitHub's Windows image sets TEMP to a short 8.3 path (RUNNER~1), and
-      # tests compare it with the long path dohc resolves it to.
       - name: Use the runner's temp folder
         if: runner.os == 'Windows'
         shell: bash
         run: |
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-
       - name: Install
         run: pnpm install --frozen-lockfile
-
       - name: Stamp desktop package version
         env:
           DESKTOP_VERSION: ${{ env.VERSION }}
         run: node scripts/update-desktop-package-version.mjs
-
-      # The PostHog project is a repository variable, not a secret: the key
-      # ships inside the app. A dry run builds an app that sends nothing.
       - name: Build desktop
         env:
           DOHC_POSTHOG_KEY: ''
           DOHC_POSTHOG_HOST: ''
           DOHC_DESKTOP_DIST: ${{ matrix.artifact_platform }}-${{ matrix.arch }}
         run: pnpm build:desktop
-
-      # Error reports name frames in the minified files. This step writes a
-      # chunk ID into each file and uploads its source map, which the
-      # installer leaves out, so PostHog can show the original lines. The
-      # package ships the files with those IDs. A build with a PostHog key
-      # fails here if the upload cannot run. A dry run only installs and runs
-      # the CLI.
       - name: Upload source maps
         env:
           DOHC_SOURCE_MAPS_DRY_RUN: true
@@ -89,16 +75,14 @@ jobs:
           DOHC_DESKTOP_DIST: ${{ matrix.artifact_platform }}-${{ matrix.arch }}
           DESKTOP_VERSION: ${{ env.VERSION }}
           POSTHOG_CLI_API_KEY: ''
-          POSTHOG_CLI_PROJECT_ID: 
-          POSTHOG_CLI_HOST: 
+          POSTHOG_CLI_PROJECT_ID: null
+          POSTHOG_CLI_HOST: null
         run: node scripts/upload-desktop-source-maps.mjs
-
       - name: Build workspace engine
         shell: bash
         run: |
           rustup target add "${{ matrix.target }}"
           pnpm --filter @dohc/desktop run build:engine --target "${{ matrix.target }}"
-
       - id: signing
         name: Resolve signing mode
         shell: bash
@@ -130,18 +114,15 @@ jobs:
           fi
 
           echo "require=$require" >> "$GITHUB_OUTPUT"
-
       - name: Package smoke
         env:
           DOHC_REQUIRE_SIGNING: ${{ steps.signing.outputs.require }}
           WIN_CSC_LINK: ''
         run: pnpm smoke:package:desktop
-
       - name: Install rpmbuild
         if: runner.os == 'Linux'
         shell: bash
         run: command -v rpmbuild || { sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm; }
-
       - name: Package desktop
         shell: bash
         env:
@@ -156,7 +137,6 @@ jobs:
             export CSC_IDENTITY_AUTO_DISCOVERY=false
           fi
           pnpm --filter @dohc/desktop exec electron-builder "${builder_args[@]}"
-
       - name: Verify release artifacts
         shell: bash
         run: |
@@ -166,16 +146,11 @@ jobs:
             --arch "${{ matrix.arch }}" \
             --version "${{ env.VERSION }}" \
             --channel "nightly"
-
       - name: Fuse smoke
         if: runner.os == 'Linux'
         env:
-          DOHC_E2E_NO_CHROMIUM_SANDBOX: "1"
+          DOHC_E2E_NO_CHROMIUM_SANDBOX: '1'
         run: xvfb-run -a pnpm smoke:fuses:desktop
-
-      # A workspace the newest published nightly wrote must open under this
-      # package's engine with its files and history intact. It runs on every
-      # nightly, so a new engine migration never ships unchecked.
       - id: previous-nightly
         name: Choose the previous nightly
         if: runner.os == 'Linux'
@@ -187,7 +162,6 @@ jobs:
           gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
             --jq '.[] | {tag_name, draft, published_at, assets: [.assets[] | {name}]}' > "${RUNNER_TEMP}/nightly-history.jsonl"
           node scripts/select-upgrade-nightly.mjs --releases "${RUNNER_TEMP}/nightly-history.jsonl" --github-output
-
       - name: Engine upgrade check
         if: runner.os == 'Linux' && steps.previous-nightly.outputs.tag != ''
         shell: bash
@@ -195,7 +169,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PREVIOUS_NIGHTLY: ${{ steps.previous-nightly.outputs.tag }}
           DOHC_TEST_ENGINE_BINARY: ${{ github.workspace }}/apps/desktop/release/linux-unpacked/resources/workspace-engine/dohc-workspace-engine
-          DOHC_REQUIRE_UPGRADE_E2E: "1"
+          DOHC_REQUIRE_UPGRADE_E2E: '1'
         run: |
           set -euo pipefail
           # Outside apps/desktop/release, so the upload never includes it.
@@ -214,7 +188,6 @@ jobs:
           fi
           echo "Opening a workspace from ${PREVIOUS_NIGHTLY} with this package's engine."
           pnpm --filter @dohc/desktop exec vitest run src/workspaces/engineUpgrade.e2e.test.ts
-
       - name: Windows packaged smoke
         if: runner.os == 'Windows'
         shell: pwsh
@@ -224,12 +197,100 @@ jobs:
             --package-commit '${{ env.RC }}' `
             --output .agent-artifacts/release-package-smoke `
             --label candidate --runs 1 --scenario canvas-smoke --keystrokes 5
-
       - name: Upload packaged artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: desktop-${{ matrix.os }}-${{ matrix.arch }}
           path: apps/desktop/release/**
           if-no-files-found: error
           retention-days: 7
-
+  sync:
+    name: Sync
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          ref: ${{ env.RC }}
+      - name: Verify pinned checkout
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$RC" && git rev-parse HEAD
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Setup pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.20.0 --activate
+      - name: Download the package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: desktop-Windows-x64
+          path: ${{ runner.temp }}/packaged
+      - name: Record the package's SHA-256
+        run: |
+          mkdir "$RUNNER_TEMP/tested"
+          cd "$RUNNER_TEMP/packaged"
+          shopt -s nullglob
+          files=(dohc-*-win-x64.exe dohc-*-linux-x86_64.AppImage dohc-*-mac-arm64.zip)
+          (( ${#files[@]} == 1 )) || { echo "::error::Expected one package, found ${#files[@]}."; exit 1; }
+          if command -v sha256sum > /dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+          "${sum[@]}" < "${files[0]}" | cut -d' ' -f1 | sed "s/\$/  ${files[0]}/" | tee "$RUNNER_TEMP/tested/${files[0]}.sha256"
+      - name: Download the previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          case "$RUNNER_OS" in
+            Windows) export ending='-win-x64.exe' ;;
+            macOS) export ending='-mac-arm64.zip' ;;
+            Linux) export ending='-linux-x86_64.AppImage' ;;
+          esac
+          tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq \
+            '.[] | select((.draft or .prerelease) | not) | select(any(.assets[].name; endswith(env.ending))) | .published_at + " " + .tag_name')"
+          tag="$(sort <<< "$tags" | tail -n 1 | cut -d' ' -f2)"
+          [[ -n "$tag" ]] || { echo "::error::No stable release has a file that ends in $ending."; exit 1; }
+          echo "Updating from $tag."
+          gh release download "$tag" --pattern "dohc-*$ending" --dir "$RUNNER_TEMP/previous"
+      - name: Install the server and the test driver
+        run: pnpm install --frozen-lockfile --filter "@dohc/desktop..." --filter "@dohc/workspace-api..." --filter "@dohc/sync-relay..." --filter "@dohc/share-web..."
+      - name: Build the server
+        run: |
+          pnpm --filter @dohc/app-backend-runtime build
+          pnpm --filter @dohc/workspace-api build
+          pnpm --filter @dohc/sync-relay build
+          pnpm --filter @dohc/share-web build
+      - name: Install a keyring and a display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libnss3-tools gnome-keyring xvfb dbus-x11 > /dev/null
+      - name: Prepare this machine
+        run: bash tools/release-sync/setup.sh "$RUNNER_TEMP/packaged" "$RUNNER_TEMP/release-sync" release-sync.test "$RUNNER_TEMP/previous"
+      - name: Sync the packaged app
+        run: bash tools/release-sync/run.sh
+      - name: Upload what was tested
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tested-desktop-Windows-x64
+          path: ${{ runner.temp }}/tested/*.sha256
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload screenshots of a failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sync-failure-desktop-Windows-x64
+          path: ${{ runner.temp }}/release-sync/evidence/*.png
+          overwrite: true
+          if-no-files-found: ignore
+          retention-days: 7
+    needs: build
+run-name: rc-fix-desktop dry run for 016de7659571dab4412a7663ac631cdf1f28c4bf

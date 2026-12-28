@@ -1,4 +1,4 @@
-name: Release candidate server bundle
+name: Storage recovery server
 'on':
   push:
     branches:
@@ -8,14 +8,14 @@ name: Release candidate server bundle
 permissions:
   contents: read
 env:
-  RC: 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
+  RC: 016de7659571dab4412a7663ac631cdf1f28c4bf
 jobs:
   server:
     name: Server bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      IMAGE: dohc-self-host:6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
+      IMAGE: dohc-self-host:016de7659571dab4412a7663ac631cdf1f28c4bf
       ORIGIN: https://self-host-smoke.localhost
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -71,4 +71,4 @@ jobs:
           path: ${{ runner.temp }}/out
           include-hidden-files: true
           if-no-files-found: error
-run-name: rc-fix-server dry run for 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
+run-name: rc-fix-server dry run for 016de7659571dab4412a7663ac631cdf1f28c4bf
