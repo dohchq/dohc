@@ -33,11 +33,10 @@ use super::{
 };
 use crate::collection_rules::{self, DESCRIPTOR as DATASET_SCHEMA_FILE, RuleSources};
 use crate::journal::read_sync_identity;
-use crate::{RelayError, SyncError};
+use crate::{RelayError, SyncError, share::MAIN_VERSION_ID};
 
 const COLLECTION_SCHEMA_FILE: &str = "collection.yaml";
 const COLLECTION_AUTOMATIONS_FILE: &str = "automations.yaml";
-const MAIN_VERSION_ID: &str = "main";
 /// The relay's bounds on one direct write
 /// (`services/sync-relay/src/shareFilter.ts`).
 const MAX_NEW_COLLECTION_RECORDS: usize = 500;
@@ -577,13 +576,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             let response = match sent {
                 Ok(response) => response,
                 Err(error) => {
-                    // A relay that does not take these writes, or no longer
-                    // takes them from this grant, will not answer later
-                    // either, whether it says so to the upload or to the
-                    // write. Dropping the plan lets Send changes offer the
-                    // files it still carries.
                     if relay_refuses_the_lane(&error) {
-                        abandon_direct_write_plan(store, workspace_id, share_id, faults)?;
+                        // Keep answered marks. Passing the minimum position leaves
+                        // the scan where it was so unanswered files can be proposed.
+                        finish_direct_write_plan(store, workspace_id, share_id, -1, faults)?;
                     }
                     return Err(error);
                 }
@@ -596,34 +592,28 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             .ok_or(RelayError::InvalidResponse)?;
         let mut reports = Vec::with_capacity(finished.writes.len());
         for write in finished.writes {
-            let recovered_draft_path = if matches!(
-                write.result,
-                Some(DirectWriteResult::Stale { .. })
-            ) && write.request.changes.len() == 1
+            let result = write.result.ok_or(RelayError::InvalidResponse)?;
+            let recovered_draft_path = if matches!(result, DirectWriteResult::Stale { .. })
+                && let [change] = write.request.changes.as_slice()
+                && let Some(path) = change.after_path.as_deref()
             {
-                let change = &write.request.changes[0];
-                if let Some(path) = change.after_path.as_deref() {
-                    let identity = hex_sha256(
-                        format!("{workspace_id}\0{}\0{path}", write.request.submit_id).as_bytes(),
-                    );
-                    store
-                        .read_with(|conn| {
-                            conn.query_row(
-                                "SELECT path FROM snapshots WHERE workspace_id=?1 AND version_id='main' AND object_id=?2",
-                                params![workspace_id, format!("refused-record-{identity}")],
-                                |row| row.get(0),
-                            )
-                            .optional()
-                            .map_err(SyncError::corrupt)
-                        })
-                        .map_err(local)?
-                } else {
-                    None
-                }
+                let (object_id, _) =
+                    refused_draft_ids(workspace_id, &write.request.submit_id, path);
+                store
+                    .read_with(|conn| {
+                        conn.query_row(
+                            "SELECT path FROM snapshots \
+                             WHERE workspace_id=?1 AND version_id='main' AND object_id=?2",
+                            params![workspace_id, object_id],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(SyncError::corrupt)
+                    })
+                    .map_err(local)?
             } else {
                 None
             };
-            let result = write.result.ok_or(RelayError::InvalidResponse)?;
             reports.push(DirectWriteReport {
                 paths: request_paths(&write.request),
                 result,
@@ -921,9 +911,9 @@ fn plan_direct_writes<'a>(
                     COLLECTION_AUTOMATIONS_FILE => {
                         folder_holds_schema(store, workspace_id, folder)?
                     }
-                    _ if is_markdown(name) && net.change.based_on_path.is_none() => {
-                        folder_holds_document_schema(store, workspace_id, folder)?
-                    }
+                    _ if is_markdown(name) && net.change.based_on_path.is_none() => store
+                        .read_with(|conn| folder_holds_document_schema(conn, workspace_id, folder))
+                        .map_err(local)?,
                     _ => false,
                 },
                 _ => false,
@@ -1140,17 +1130,16 @@ fn folder_holds_schema(
 }
 
 fn folder_holds_document_schema(
-    store: &EngineStore,
+    conn: &rusqlite::Connection,
     workspace_id: &str,
     folder: &str,
-) -> Result<bool, RelayError> {
-    store.read_with(|conn| {
-        conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND path=?3)",
-            params![workspace_id, MAIN_VERSION_ID, format!("{folder}/{COLLECTION_SCHEMA_FILE}")],
-            |row| row.get(0),
-        ).map_err(SyncError::corrupt)
-    }).map_err(local)
+) -> Result<bool, SyncError> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND path=?3)",
+        params![workspace_id, MAIN_VERSION_ID, format!("{folder}/{COLLECTION_SCHEMA_FILE}")],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)
 }
 
 fn byte_length(store: &EngineStore, change: &ShareProposalChange) -> Result<i64, RelayError> {
@@ -1524,14 +1513,12 @@ fn is_page_write(
     let Some((folder, _)) = path.rsplit_once('/') else {
         return Ok(true);
     };
-    let schema: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND path=?3)",
-            params![workspace_id, MAIN_VERSION_ID, format!("{folder}/{COLLECTION_SCHEMA_FILE}")],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    Ok(!schema)
+    Ok(!folder_holds_document_schema(tx, workspace_id, folder)?)
+}
+
+fn refused_draft_ids(workspace_id: &str, submit_id: &str, path: &str) -> (String, String) {
+    let digest = hex_sha256(format!("{workspace_id}\0{submit_id}\0{path}").as_bytes());
+    (format!("refused-record-{digest}"), digest)
 }
 
 // A refused creation can be replaced by the winner during the next pull.
@@ -1569,14 +1556,6 @@ fn preserve_refused_record_drafts(
             .optional()
             .map_err(SyncError::corrupt)?;
         let Some(submitted) = submitted else { continue };
-        let record_id = |text: &str| {
-            dohc_engine_domain::collections::markdown_frontmatter_json(text).and_then(|fields| {
-                fields
-                    .get("id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-            })
-        };
         let text = if page {
             snapshot.unwrap_or(submitted)
         } else {
@@ -1599,9 +1578,8 @@ fn preserve_refused_record_drafts(
             )
         };
         let now_ms = change.recorded_at_ms;
-        let identity =
-            hex_sha256(format!("{workspace_id}\0{}\0{path}", write.request.submit_id).as_bytes());
-        let moment_id = format!("moment-refused-record-{identity}");
+        let (object_id, digest) = refused_draft_ids(workspace_id, &write.request.submit_id, path);
+        let moment_id = format!("moment-{object_id}");
         let exists: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND moment_id=?2)",
@@ -1620,7 +1598,7 @@ fn preserve_refused_record_drafts(
         };
         let mut ordinal = 1_u64;
         let recovered_path = loop {
-            let candidate = format!("{prefix}{label} {}-{ordinal}.txt", &identity[..12]);
+            let candidate = format!("{prefix}{label} {}-{ordinal}.txt", &digest[..12]);
             let occupied: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM path_aliases WHERE workspace_id=?1 AND version_id='main' AND path=?2)",
                 params![workspace_id,candidate], |row| row.get(0),
@@ -1637,7 +1615,7 @@ fn preserve_refused_record_drafts(
             &dohc_engine_domain::WriteText {
                 workspace_id: workspace_id.to_owned(),
                 version_id: MAIN_VERSION_ID.to_owned(),
-                object_id: format!("refused-record-{identity}"),
+                object_id,
                 path: recovered_path,
                 text,
                 moment_id,
@@ -1661,32 +1639,7 @@ fn preserve_refused_record_drafts(
     Ok(())
 }
 
-/// The relay will not answer the rest of the plan: drop it without moving the
-/// position. Writes it answered keep their marks; the rest go back to being
-/// changes, and the next push plans them again.
-fn abandon_direct_write_plan(
-    store: &mut EngineStore,
-    workspace_id: &str,
-    share_id: &str,
-    faults: &dyn FaultInjector,
-) -> Result<(), RelayError> {
-    super::committed(store.write_with(faults, |tx| {
-        tx.execute(
-            "DELETE FROM share_direct_write_plan WHERE workspace_id=?1 AND share_id=?2",
-            params![workspace_id, share_id],
-        )
-        .map_err(SyncError::persist)?;
-        tx.execute(
-            "UPDATE share_direct_write_state SET plan_seq=NULL,plan_more_pending=0 \
-                 WHERE workspace_id=?1 AND share_id=?2",
-            params![workspace_id, share_id],
-        )
-        .map_err(SyncError::persist)?;
-        Ok::<(), SyncError>(())
-    }))
-}
-
-/// Every write is answered: drop the plan and move the position.
+/// Drop the plan and advance the scan only through a completed position.
 fn finish_direct_write_plan(
     store: &mut EngineStore,
     workspace_id: &str,
