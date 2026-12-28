@@ -489,6 +489,74 @@ it("leaves an unconfirmed new record hidden on Continue until its account return
   ).toHaveLength(1);
 });
 
+it.each(["refusal", "Continue", "sign-in"])(
+  "ignores an old %s account reply after someone else signs in",
+  async (source) => {
+    const state = {
+      user: "alice" as string | null,
+      refusal: () => jsonResponse({ ok: false }, 404),
+      edits: [],
+    };
+    const answer = listInvitation(state);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let hold = false,
+      asked = false;
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = init?.body && JSON.parse(String(init.body));
+      if (body?.operation === "collectionCreate") {
+        sent.push(body.args.idempotencyKey);
+        return state.refusal();
+      }
+      const response = await answer(input, init);
+      if (hold && String(input) === "/api/account/session") {
+        hold = false;
+        asked = true;
+        await held;
+      }
+      return response;
+    });
+    await render();
+    await click("Trip budget");
+    await click("New record");
+    const draft = () => container.querySelector<HTMLTextAreaElement>(".named-create-form textarea");
+    setControlValue(draft()!, "Lunch");
+    hold = source === "refusal";
+    if (!hold) state.user = null;
+    await click("Save record");
+    if (source !== "refusal") {
+      await settle(() => alertText() !== undefined);
+      hold = true;
+      if (source === "sign-in") {
+        setControlValue(container.querySelector('input[name="email"]')!, "alice@example.test");
+        setControlValue(container.querySelector('input[name="password"]')!, "secret");
+        await act(async () => named("Sign in")!.click());
+      } else {
+        state.user = "alice";
+        await act(async () => named("Continue")!.click());
+      }
+    }
+    await settle(() => asked);
+    state.user = "bob";
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"));
+      window.dispatchEvent(new Event("pageshow"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    if (source === "refusal") await click("Keep reviewing");
+    await act(async () => release());
+    expect(container.querySelector("main.layout")?.hasAttribute("hidden")).toBe(true);
+    expect(draft()).toBeNull();
+    expect(sent).toHaveLength(1);
+    state.user = "alice";
+    await click("Continue");
+    expect(draft()?.value).toBe("Lunch");
+    await click("Try again");
+    expect(sent).toEqual([expect.any(String), sent[0]]);
+  },
+);
+
 it.each(["alice", "bob", "another tab"])(
   "only resumes an invitation picker for the draft owner after signing in as %s",
   async (user) => {
