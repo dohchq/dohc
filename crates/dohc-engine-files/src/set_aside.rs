@@ -9,7 +9,7 @@ use crate::search_policy::{SearchPolicySnapshot, resolve_effective_policy};
 pub enum SetAsideReason {
     /// The disk can't use the file's name, or that of a folder it is in.
     Name,
-    /// This computer's `.dohc/files.toml` leaves the path out.
+    /// This computer's file rules or protected storage policy leave it out.
     Rules,
 }
 
@@ -41,6 +41,13 @@ pub fn set_aside_reason(
 ) -> Option<SetAsideReason> {
     if !name_fits(root, path) {
         return Some(SetAsideReason::Name);
+    }
+    // An unavailable volume capability is a local placement rule, never
+    // permission to fall back to a plaintext sibling. Re-evaluate on each
+    // pass so moving to a supported disk can bring the file back.
+    #[cfg(windows)]
+    if secret && !dohc_windows_files::in_place::supports_protected_pulls(root).unwrap_or(false) {
+        return Some(SetAsideReason::Rules);
     }
     let tracked = secret
         || is_access_marker(path)
@@ -219,6 +226,19 @@ mod tests {
         let reason = |path| set_aside_reason(root, path, false, &broken);
         assert_eq!(reason("renders/a.png"), None);
         assert_eq!(reason(&long), Some(SetAsideReason::Name));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unknown_storage_leaves_only_protected_files_out() {
+        let scratch = dohc_engine_testkit::ScratchDir::new().expect("scratch");
+        let root = scratch.path().join("unavailable");
+        let policy = crate::search_policy::read_engine_search_policy(&root);
+        assert_eq!(
+            set_aside_reason(&root, "config.env", true, &policy),
+            Some(SetAsideReason::Rules)
+        );
+        assert_eq!(set_aside_reason(&root, "notes.txt", false, &policy), None);
     }
 
     #[cfg(windows)]

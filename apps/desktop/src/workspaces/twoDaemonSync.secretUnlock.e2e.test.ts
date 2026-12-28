@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { NO_PASSPHRASE_YET } from "@dohc/security-contract/secret-passphrase";
@@ -77,6 +77,7 @@ it.skipIf(engine.missing)(
       await pullAndExpect(other, rootB, "notes.md", "before secrets\n");
 
       await writeAndCapture(owner, rootA, ".env", "TOKEN=after-join\n");
+      await writeAndCapture(owner, rootA, ".env.removed", "SAMPLE=temporary\n");
       await writeAndCapture(owner, rootA, ".env.local", "TOKEN=owner-local\n");
       await writeAndCapture(owner, rootA, "notes.md", "after secrets\n");
       expect(await readWorkspaceSecretState(owner.workspace, owner.sessions)).toBe(
@@ -94,6 +95,13 @@ it.skipIf(engine.missing)(
         "protected-key-missing",
       );
       expect(await protectedFilesNeed(other)).toBe("locked");
+      await rm(join(rootA, ".env.removed"));
+      await owner.reconcileCapture();
+      await owner.capture.flush();
+      await writeAndCapture(owner, rootA, "notes.md", "after removal\n");
+      expect((await pushUntilDrained(owner.relay)).pushed).toBeGreaterThan(0);
+      await pullAndExpect(other, rootB, "notes.md", "after removal\n");
+      await expect(readFile(join(rootB, ".env.removed"))).rejects.toMatchObject({ code: "ENOENT" });
       await writeFile(join(rootB, ".env.local"), "TOKEN=made-while-locked\n");
 
       await expect(enrollLikeSettings(other, PASSPHRASE)).rejects.toThrow(NO_PASSPHRASE_YET);

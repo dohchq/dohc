@@ -1,4 +1,4 @@
-import { readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -25,6 +25,46 @@ afterEach(() => {
 describe.skipIf(engine.missing || process.platform !== "win32")(
   "a save after the desktop checks History",
   () => {
+    it("places a protected file over an empty folder tree", async () => {
+      await twoDevices({
+        passphrase: "disposable fixture only",
+        seed: (here) => writeAndCapture(here.daemon, here.root, "config.env", "SAMPLE=first\n"),
+        prepare: async (root) => {
+          await mkdir(join(root, "config.env", "empty"), { recursive: true });
+        },
+        work: async (_here, there) => {
+          await pull(there);
+          expect(
+            (await readFile(join(there.root, "config.env"), "utf8")) === "SAMPLE=first\n",
+          ).toBe(true);
+        },
+      });
+    }, 60000);
+
+    it("sets aside an independent protected file with a non-ASCII case collision", async () => {
+      const path = "\u00e9cole.env";
+      const alias = "\u00c9cole.env";
+      await twoDevices({
+        passphrase: "disposable fixture only",
+        seed: (here) => writeAndCapture(here.daemon, here.root, path, "SAMPLE=next\n"),
+        work: async (_here, there) => {
+          const { daemon, root } = there;
+          await writeAndCapture(daemon, root, alias, "SAMPLE=before\n");
+          await pull(there);
+          expect(await readdir(root)).toContain(alias);
+          expect((await readFile(join(root, alias), "utf8")) === "SAMPLE=before\n").toBe(true);
+          const status = await daemon.sessions.run(
+            daemon.workspace,
+            async ({ client, workspace: handle }) =>
+              new VersionedLiveAdapter(client, handle, {
+                workspaceId: daemon.workspace.workspaceId,
+              }).watcherStatus(),
+          );
+          expect(status.setAsideFiles).toContainEqual({ reason: "name", count: 1, paths: [path] });
+        },
+      });
+    }, 60000);
+
     it("still sends an intentional deletion after receiving a protected update", async () => {
       await twoDevices({
         passphrase: "disposable fixture only",
@@ -61,6 +101,7 @@ describe.skipIf(engine.missing || process.platform !== "win32")(
           let attempted = false;
           vi.spyOn(VersionedLiveAdapter.prototype, "placeProtectedPull").mockImplementation(
             async function (this: VersionedLiveAdapter, input) {
+              if (!input.copyId) return original.call(this, input);
               const folder = join(there.root, ".dohc/local/protected-copies");
               const names = await readdir(folder);
               expect(names).toHaveLength(1);
@@ -78,36 +119,83 @@ describe.skipIf(engine.missing || process.platform !== "win32")(
       });
     }, 60000);
 
-    it("leaves a new file alone when a finished deletion arrives again", async () => {
-      await twoDevices({
-        passphrase: "disposable fixture only",
-        seed: (here) => writeAndCapture(here.daemon, here.root, ".env", "SAMPLE=initial\n"),
-        work: async (here, there) => {
-          await pull(there);
-          await rm(join(here.root, ".env"));
-          await here.daemon.reconcileCapture();
-          await here.daemon.capture.flush();
-          await pushUntilDrained(here.daemon.relay);
-          const file = join(there.root, ".env");
-          await expect(
-            there.daemon.relay.pull((apply) =>
-              there.daemon.capture.runRelaySync((materialize) =>
-                apply(async (paths) => {
-                  await materialize(paths);
-                  await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
-                  throw new Error("stopped before cursor commit");
-                }),
+    it.each([
+      { from: ".env", to: ".ENV", edited: false },
+      { from: ".env", to: ".ENV", edited: true },
+      { from: "\u00c9cole.env", to: "\u00e9cole.env", edited: false },
+      { from: "\u00c9cole.env", to: "\u00e9cole.env", edited: true },
+    ])(
+      "keeps a changed protected alias once, $from, local edit $edited",
+      async ({ from, to, edited }) => {
+        await twoDevices({
+          passphrase: "disposable fixture only",
+          seed: (here) => writeAndCapture(here.daemon, here.root, from, "SAMPLE=initial\n"),
+          work: async (here, there) => {
+            await pull(there);
+            await rm(join(here.root, from));
+            await here.daemon.reconcileCapture();
+            await here.daemon.capture.flush();
+            await writeAndCapture(here.daemon, here.root, to, "SAMPLE=next\n");
+            await pushUntilDrained(here.daemon.relay);
+            if (edited) {
+              const original = VersionedLiveAdapter.prototype.placeProtectedPull;
+              vi.spyOn(VersionedLiveAdapter.prototype, "placeProtectedPull").mockImplementationOnce(
+                async function (this: VersionedLiveAdapter, input) {
+                  await writeFile(join(there.root, from), "SAMPLE=mine\n");
+                  return original.call(this, input);
+                },
+              );
+            }
+            await pull(there);
+            expect(await readdir(there.root)).toContain(to);
+            expect((await readFile(join(there.root, to), "utf8")) === "SAMPLE=next\n").toBe(true);
+            const copies = await there.daemon.capture.listKeptCopies();
+            expect(copies.protectedCopies?.map(([path]) => path)).toEqual(edited ? [to] : []);
+            if (edited) {
+              await there.daemon.capture.restoreProtectedCopy(copies.protectedCopies![0]![1]);
+              expect((await readFile(join(there.root, to), "utf8")) === "SAMPLE=mine\n").toBe(true);
+            }
+          },
+        });
+      },
+      60000,
+    );
+
+    it.each(["restored", "new", "reopened"])(
+      "leaves a %s file alone when a finished deletion arrives again",
+      async (phase) => {
+        await twoDevices({
+          passphrase: "disposable fixture only",
+          seed: (here) => writeAndCapture(here.daemon, here.root, ".env", "SAMPLE=initial\n"),
+          work: async (here, there) => {
+            await pull(there);
+            await rm(join(here.root, ".env"));
+            await here.daemon.reconcileCapture();
+            await here.daemon.capture.flush();
+            await pushUntilDrained(here.daemon.relay);
+            const file = join(there.root, ".env");
+            await expect(
+              there.daemon.relay.pull((apply) =>
+                there.daemon.capture.runRelaySync((materialize) =>
+                  apply(async (paths) => {
+                    await materialize(paths);
+                    await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+                    throw new Error("stopped before cursor commit");
+                  }),
+                ),
               ),
-            ),
-          ).rejects.toThrow("stopped before cursor commit");
-          const local = "SAMPLE=new\n";
-          await writeFile(file, local);
-          await there.reopen();
-          await pull(there);
-          expect((await readFile(file, "utf8")) === local).toBe(true);
-        },
-      });
-    }, 60000);
+            ).rejects.toThrow("stopped before cursor commit");
+            const local = phase === "restored" ? "SAMPLE=initial\n" : "SAMPLE=new\n";
+            await writeFile(file, local);
+            if (phase === "reopened") await there.reopen();
+            await pull(there);
+            expect((await readFile(file, "utf8")) === local).toBe(true);
+            expect((await there.daemon.capture.listKeptCopies()).protectedCopies).toEqual([]);
+          },
+        });
+      },
+      60000,
+    );
 
     it.each(["vacant", "occupied", "placed"])(
       "resumes a protected update after stopping with the name %s",
@@ -127,7 +215,7 @@ describe.skipIf(engine.missing || process.platform !== "win32")(
             vi.spyOn(VersionedLiveAdapter.prototype, "placeProtectedPull").mockImplementationOnce(
               async function (this: VersionedLiveAdapter, input) {
                 if (phase === "placed") {
-                  expect(await original.call(this, input)).toBe(true);
+                  expect(await original.call(this, input)).toBe("done");
                 } else {
                   // Reproduce the disk boundary after removing a recorded
                   // original and before placing the flushed private temp.
@@ -183,16 +271,15 @@ describe.skipIf(engine.missing || process.platform !== "win32")(
               await here.daemon.capture.flush();
             }
             expect((await pushUntilDrained(here.daemon.relay)).pushed).toBeGreaterThan(0);
-            const original = VersionedLiveAdapter.prototype.secretTextRecorded;
+            const original = VersionedLiveAdapter.prototype.placeProtectedPull;
             let saved = false;
-            vi.spyOn(VersionedLiveAdapter.prototype, "secretTextRecorded").mockImplementation(
+            vi.spyOn(VersionedLiveAdapter.prototype, "placeProtectedPull").mockImplementation(
               async function (this: VersionedLiveAdapter, input) {
-                const recorded = await original.call(this, input);
-                if (!saved && input.path === path && input.text === first && recorded) {
+                if (!saved && input.path === path && input.observed === first) {
                   await writeFile(file, local);
                   saved = true;
                 }
-                return recorded;
+                return original.call(this, input);
               },
             );
             await pull(there);

@@ -950,6 +950,13 @@ impl AliasHeads {
 }
 
 #[cfg(windows)]
+pub enum ProtectedPlacement {
+    Done,
+    Changed,
+    Keep,
+}
+
+#[cfg(windows)]
 pub struct ProtectedPull {
     pub now_ms: i64,
     pub version: String,
@@ -977,7 +984,7 @@ impl ActorHandle {
         root: PathBuf,
         pull: ProtectedPull,
         key: SecretDataKey,
-    ) -> Result<bool, RuntimeError> {
+    ) -> Result<ProtectedPlacement, RuntimeError> {
         let ProtectedPull {
             now_ms,
             version,
@@ -989,6 +996,7 @@ impl ActorHandle {
         use dohc_engine_crypto::SecretPlaintext;
         use dohc_engine_files::materialize::{place_protected_pull, pull_target_held};
         self.run(move |store, _cache| {
+            let holds = PlacementHolds::load(store, &workspace)?;
             if store.is_passive()
                 || VersionedTextStore::new(store)
                     .get_active_version(&workspace)?
@@ -999,13 +1007,7 @@ impl ActorHandle {
                 || observed
                     .as_ref()
                     .is_some_and(|s| s.len() > dohc_engine_domain::MAX_SECRET_FILE_BYTES)
-                || pull_target_held(
-                    store,
-                    &root,
-                    &workspace,
-                    &path,
-                    &PlacementHolds::load(store, &workspace)?,
-                )?
+                || pull_target_held(store, &root, &workspace, &path, &holds)?
             {
                 return Err(DomainError::ConflictStaleTarget.into());
             }
@@ -1033,16 +1035,21 @@ impl ActorHandle {
                             .owners(&root, &path)
                             .is_empty())
                 {
-                    return Ok(true);
+                    return Ok(ProtectedPlacement::Done);
                 }
                 None
             } else {
                 // A local capture already owns this tip. Vacating it, even
                 // briefly, could turn an interrupted replacement into a delete.
                 if owned == Some(true) {
-                    return Ok(true);
+                    return Ok(ProtectedPlacement::Done);
                 }
-                if owned != Some(false) || has_head(store, &workspace, &version, &path, false)? {
+                if owned != Some(false)
+                    || has_head(store, &workspace, &version, &path, false)?
+                    || super::set_aside::protected_name_taken(
+                        store, &workspace, &version, &root, &path,
+                    )?
+                {
                     return Err(DomainError::ConflictStaleTarget.into());
                 }
                 Some(
@@ -1051,22 +1058,40 @@ impl ActorHandle {
                         .ok_or(DomainError::ConflictStaleTarget)?,
                 )
             };
-            let copy = if let Some(disk) = &observed
+            // Decide whether the pull still applies before asking desktop
+            // to keep anything. Revalidate when it returns with the copy.
+            let mut copy = None;
+            if let Some(disk) = &observed
                 && Some(disk) != incoming.as_ref()
-                && !SecretFileStore::new(store, &key).secret_text_recorded(
-                    &workspace,
-                    &path,
-                    disk.as_bytes(),
-                )? {
-                Some((
-                    version.as_str(),
-                    copy_id
-                        .as_deref()
-                        .ok_or(dohc_engine_files::MaterializeError::RecoveryUnavailable)?,
-                ))
-            } else {
-                None
-            };
+            {
+                let secrets = SecretFileStore::new(store, &key);
+                let mut recorded =
+                    secrets.secret_text_recorded(&workspace, &path, disk.as_bytes())?;
+                if !recorded
+                    && let Ok(Some(stored)) =
+                        dohc_engine_files::reconcile::disk_spelling(&root, &path)
+                    && stored != path
+                    && path_collision_key(&stored) == path_collision_key(&path)
+                    && dohc_engine_domain::validate_secret_path(&stored).is_ok()
+                {
+                    recorded =
+                        secrets.secret_text_recorded(&workspace, &stored, disk.as_bytes())?;
+                }
+                if !recorded {
+                    let Some(id) = copy_id.as_deref() else {
+                        return Ok(ProtectedPlacement::Keep);
+                    };
+                    copy = Some((version.as_str(), id));
+                }
+            }
+            if observed.is_none() && is_folder(&root, &path) {
+                if delete {
+                    return Ok(ProtectedPlacement::Done);
+                }
+                if super::materialization::empty_tree_stays(store, &root, &holds, &path) {
+                    return Err(DomainError::ConflictStaleTarget.into());
+                }
+            }
             match place_protected_pull(
                 &root,
                 &path,
@@ -1086,10 +1111,28 @@ impl ActorHandle {
                             now_ms,
                             &dohc_engine_storage::NoFaults,
                         )?;
+                    } else {
+                        // A later file may block the page before cursor
+                        // commit. This deletion has already been spent.
+                        let outcome = store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+                            dohc_engine_storage::pulled_removals::clear_in(
+                                tx,
+                                &workspace,
+                                &version,
+                                &path,
+                                &path_collision_key(&path),
+                            )?;
+                            Ok::<_, DomainError>(())
+                        })?;
+                        if matches!(outcome, TxnOutcome::Crashed { .. }) {
+                            return Err(RuntimeError::OperationCrashed);
+                        }
                     }
-                    Ok(true)
+                    Ok(ProtectedPlacement::Done)
                 }
-                Err(dohc_engine_files::MaterializeError::StaleTarget) => Ok(false),
+                Err(dohc_engine_files::MaterializeError::StaleTarget) => {
+                    Ok(ProtectedPlacement::Changed)
+                }
                 Err(error) => Err(error.into()),
             }
         })
@@ -2794,6 +2837,18 @@ fn materialize_page_on_store(
         }
         let secret = change.content_kind == "secret";
         let held = holds.get(&change.path);
+        let approval = approved.and_then(|files| files.get(&change.path));
+        let pull = approval.and_then(|file| file.pull.as_ref());
+        // A folder can give way only to a checked write. Probe again after
+        // clearing it so a save in the vacancy gets its own recovery copy.
+        if held.is_none()
+            && pull.is_some_and(|p| p.head.is_some())
+            && approval.is_some_and(|a| a.disk == Preimage::Absent)
+            && is_folder(root_dir, &change.path)
+            && super::materialization::empty_tree_stays(store, root_dir, &holds, &change.path)
+        {
+            return Err(DomainError::ConflictStaleTarget.into());
+        }
         let state = if held.is_some() {
             ProjectionTargetState::UntrackedContent
         } else if secret {
@@ -2801,8 +2856,6 @@ fn materialize_page_on_store(
         } else {
             probe_page_target(store, probe.as_ref(), &change.path)?
         };
-        let approval = approved.and_then(|files| files.get(&change.path));
-        let pull = approval.and_then(|file| file.pull.as_ref());
         let state = match state {
             ProjectionTargetState::UntrackedContent if pull.is_some() && held.is_none() => {
                 probe_target(

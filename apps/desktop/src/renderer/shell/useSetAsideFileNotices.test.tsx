@@ -48,6 +48,8 @@ it("names the files missing from this computer and why, until they arrive", () =
   rerender({ files: [{ ...rules, count: 4 }] });
   expect(row("Not on this computer")).toBeUndefined();
   expect(row("4 files")).toBeDefined();
+  rerender({ files: [{ reason: "storage", paths: [".env"], count: 1 }] });
+  expect(row("Not on this computer: .env")?.message).toContain("local NTFS drive");
   rerender({ files: [] });
   expect(result.current.shellErrors).toEqual([]);
 });

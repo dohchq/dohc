@@ -108,19 +108,29 @@ impl ActorHandle {
             let (names, rules): (Vec<_>, Vec<_>) = still
                 .into_iter()
                 .partition(|file| file.reason == SetAsideReason::Name.as_str());
-            Ok([("name", names), ("rules", rules), ("waiting", fits)]
+            // Protected paths never follow files.toml. The only rule
+            // keeping them out is this disk's private storage capability.
+            let (storage, rules): (Vec<_>, Vec<_>) = rules
                 .into_iter()
-                .filter(|(_, files)| !files.is_empty())
-                .map(|(reason, files)| SetAsideGroup {
-                    reason,
-                    count: files.len(),
-                    paths: files
-                        .into_iter()
-                        .take(NAMED_FILES)
-                        .map(|file| file.path)
-                        .collect(),
-                })
-                .collect())
+                .partition(|file| file.content_kind == FileContentKind::Secret);
+            Ok([
+                ("name", names),
+                ("rules", rules),
+                ("storage", storage),
+                ("waiting", fits),
+            ]
+            .into_iter()
+            .filter(|(_, files)| !files.is_empty())
+            .map(|(reason, files)| SetAsideGroup {
+                reason,
+                count: files.len(),
+                paths: files
+                    .into_iter()
+                    .take(NAMED_FILES)
+                    .map(|file| file.path)
+                    .collect(),
+            })
+            .collect())
         })
         .await
     }
@@ -136,6 +146,42 @@ fn active_version(
         Err(DomainError::WorkspaceNotFound) => Ok(None),
         Err(error) => Err(error.into()),
     }
+}
+
+/// A case-only rename retires the old head. If both heads still exist,
+/// the file already in the folder belongs to the other one.
+pub(super) fn protected_name_taken(
+    store: &EngineStore,
+    workspace: &str,
+    version: &str,
+    root: &Path,
+    path: &str,
+) -> Result<bool, RuntimeError> {
+    if cfg!(windows)
+        && let Ok(Some(stored)) = dohc_engine_files::reconcile::disk_spelling(root, path)
+        && stored != path
+        && path_collision_key(&stored) == path_collision_key(path)
+        && may_share_entry(root, path, &stored)
+    {
+        return super::versions::has_head(store, workspace, version, &stored, true);
+    }
+    Ok(false)
+}
+
+fn placement_reason(
+    store: &EngineStore,
+    workspace: &str,
+    version: &str,
+    root: &Path,
+    path: &str,
+    secret: bool,
+    policy: &dohc_engine_files::search_policy::SearchPolicySnapshot,
+) -> Result<Option<SetAsideReason>, RuntimeError> {
+    let reason = set_aside_reason(root, path, secret, policy);
+    if reason.is_none() && secret && protected_name_taken(store, workspace, version, root, path)? {
+        return Ok(Some(SetAsideReason::Name));
+    }
+    Ok(reason)
 }
 
 /// [`ActorHandle::place_pulled_page`] on the writer's store.
@@ -163,7 +209,15 @@ pub(super) fn place_page_on_store(
     let policy = read_engine_search_policy(root_dir);
     let reason = |change: &MomentMaterializationChange| {
         let secret = change.content_kind == "secret";
-        set_aside_reason(root_dir, &change.path, secret, &policy)
+        placement_reason(
+            store,
+            workspace_id,
+            &active,
+            root_dir,
+            &change.path,
+            secret,
+            &policy,
+        )
     };
     let (earlier, rows) = store.read_with(|conn| {
         Ok::<_, DomainError>((
@@ -182,7 +236,7 @@ pub(super) fn place_page_on_store(
         let was_aside = rows.contains(&change.path);
         let placement = if change.version_id != active {
             None
-        } else if let Some(reason) = reason(&change) {
+        } else if let Some(reason) = reason(&change)? {
             aside.push((change.path.clone(), reason));
             Some(Placement::SetAside)
         } else if was_aside && change.operation == "write" && !policy.is_degraded() {
@@ -200,17 +254,21 @@ pub(super) fn place_page_on_store(
         placed.push(PlacedChange { change, placement });
     }
     if !policy.is_degraded() {
-        let mut arriving: Vec<_> = earlier
+        let mut arriving = Vec::new();
+        for file in earlier
             .into_iter()
             .filter(|file| !in_page.contains(&file.path))
-            .map(|file| MomentMaterializationChange {
+        {
+            let change = MomentMaterializationChange {
                 version_id: active.clone(),
                 path: file.path,
                 operation: "write",
                 content_kind: file.content_kind.as_str(),
-            })
-            .filter(|change| reason(change).is_none())
-            .collect();
+            };
+            if reason(&change)?.is_none() {
+                arriving.push(change);
+            }
+        }
         // Each page starts at another one, so files that can't be written
         // never keep the others waiting.
         if !arriving.is_empty() {
@@ -439,7 +497,17 @@ pub(super) fn sets_aside_write(
         if job.job_id.starts_with("version-switch-") {
             let policy = read_engine_search_policy(root_dir);
             let secret = job.job_id.starts_with("version-switch-secret-mat_");
-            if !policy.is_degraded() && set_aside_reason(root_dir, path, secret, &policy).is_none()
+            if !policy.is_degraded()
+                && placement_reason(
+                    store,
+                    workspace_id,
+                    &active,
+                    root_dir,
+                    path,
+                    secret,
+                    &policy,
+                )?
+                .is_none()
             {
                 return Ok(QueuedWrite::Arrives);
             }
@@ -613,7 +681,15 @@ pub(super) fn set_aside_now(
         let secret = file.content_kind == FileContentKind::Secret;
         if policy.is_degraded() {
             now.still.push(file);
-        } else if let Some(reason) = set_aside_reason(root_dir, &file.path, secret, &policy) {
+        } else if let Some(reason) = placement_reason(
+            store,
+            workspace_id,
+            version_id,
+            root_dir,
+            &file.path,
+            secret,
+            &policy,
+        )? {
             file.reason = reason.as_str().to_owned();
             now.still.push(file);
         } else {

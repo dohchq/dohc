@@ -1,6 +1,7 @@
-import { readdir, readFile, rename, writeFile, rm, utimes } from "node:fs/promises";
+import { mkdir, readdir, rmdir, readFile, rename, writeFile, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import * as outside from "./outsideWriteCopies";
 import {
   engine,
@@ -28,6 +29,64 @@ afterEach(() => {
 });
 
 describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
+  it("places a file over a tree of empty directories", async () => {
+    const name = "report.txt";
+    await twoDevices({
+      seed: (here) => writeAndCapture(here.daemon, here.root, name, "incoming\n"),
+      prepare: async (root) => {
+        await mkdir(join(root, name, "empty"), { recursive: true });
+      },
+      work: async (_here, there) => {
+        await pull(there);
+        expect(await readFile(join(there.root, name), "utf8")).toBe("incoming\n");
+        expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
+      },
+    });
+  }, 60000);
+
+  it("protects a save when an empty directory gives way to a file", async () => {
+    const name = "report.txt";
+    await twoDevices({
+      seed: (here) => writeAndCapture(here.daemon, here.root, name, "incoming\n"),
+      prepare: async (root) => {
+        await mkdir(join(root, name));
+      },
+      work: async (_here, there) => {
+        const file = join(there.root, name);
+        const replace = VersionedLiveAdapter.prototype.replaceFile;
+        const heads = VersionedLiveAdapter.prototype.materializeHeads;
+        let saved = false;
+        const save = async () => {
+          if (saved) return;
+          await rmdir(file).catch((err: NodeJS.ErrnoException) => {
+            if (err.code !== "ENOENT") throw err;
+          });
+          await writeFile(file, "mine\n");
+          saved = true;
+        };
+        vi.spyOn(VersionedLiveAdapter.prototype, "replaceFile").mockImplementation(async function (
+          this: VersionedLiveAdapter,
+          input,
+        ) {
+          if (input.path === name) await save();
+          return replace.call(this, input);
+        });
+        vi.spyOn(VersionedLiveAdapter.prototype, "materializeHeads").mockImplementation(
+          async function (this: VersionedLiveAdapter, input) {
+            if (input.some((item) => item.path === name)) await save();
+            return heads.call(this, input);
+          },
+        );
+        await pull(there);
+        expect(saved).toBe(true);
+        expect(await readFile(file, "utf8")).toBe("incoming\n");
+        expect(
+          (await there.daemon.capture.listKeptCopies()).keptCopies.map((row) => row.path),
+        ).toEqual([name]);
+      },
+    });
+  }, 60000);
+
   it.each(["write", "delete"])(
     "does not keep an untouched file when two changes end in %s",
     async (operation) => {

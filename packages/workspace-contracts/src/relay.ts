@@ -26,7 +26,7 @@ export interface RelayMaterializedPath {
 // can't use their names, this computer's rules leave them out, or they fit now
 // and wait for the next sync. `paths` names the first few.
 export interface SetAsideFiles {
-  reason: "name" | "rules" | "waiting";
+  reason: "name" | "rules" | "storage" | "waiting";
   count: number;
   paths: string[];
 }

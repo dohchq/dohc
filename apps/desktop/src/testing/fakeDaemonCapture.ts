@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { resolveEffectivePolicy } from "@dohc/security-contract/effective-policy";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
@@ -153,7 +153,7 @@ export async function materializeHeadsOnScratchDisk(
   const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
   for (const file of files) {
     const target = join(rootPath, file.path);
-    const disk = await scratchDigest(target);
+    let disk = await scratchDigest(target);
     const head = await ask(VERSIONED_METHOD.textRead, { versionId, path: file.path });
     if (file.pull && file.pull.versionId !== versionId) throw new Error("conflict-stale-target");
     if (file.pull?.target === "delete") {
@@ -168,6 +168,17 @@ export async function materializeHeadsOnScratchDisk(
         : head?.text;
     if (typeof content !== "string" && !content) throw new Error("conflict-stale-target");
     if (disk === sha256(content)) continue;
+    if (
+      file.pull &&
+      file.diskSha256 === null &&
+      disk === "not-a-file" &&
+      (await lstat(target)).isDirectory()
+    ) {
+      if ((await realpath(dirname(target))) !== join(await realpath(rootPath), dirname(file.path)))
+        throw new Error("symlink-target");
+      await rmdir(target);
+      disk = await scratchDigest(target);
+    }
     if (disk !== file.diskSha256) throw new Error("conflict-stale-target");
     await mkdir(dirname(target), { recursive: true });
     if ((await realpath(dirname(target))) !== join(await realpath(rootPath), dirname(file.path)))

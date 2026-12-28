@@ -285,7 +285,13 @@ impl EngineService {
             )
             .await
             .map_err(map_runtime)?;
-        Ok(json!({"placed":placed}))
+        use dohc_engine_runtime::actor::ProtectedPlacement;
+        let status = match placed {
+            ProtectedPlacement::Done => "done",
+            ProtectedPlacement::Changed => "changed",
+            ProtectedPlacement::Keep => "keep",
+        };
+        Ok(json!({"status":status}))
     }
 
     pub(super) async fn secrets_list(

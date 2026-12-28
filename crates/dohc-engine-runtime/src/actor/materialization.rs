@@ -869,6 +869,15 @@ fn switch_folder_stays(
         return false;
     }
     let folder = job.target_path.as_str();
+    empty_tree_stays(store, root_dir, holds, folder)
+}
+
+pub(super) fn empty_tree_stays(
+    store: &EngineStore,
+    root_dir: &std::path::Path,
+    holds: &dohc_engine_files::PlacementHolds,
+    folder: &str,
+) -> bool {
     holds_inside(holds, folder)
         || !(folder_tree_clears(store, root_dir, folder, &|_| false, false)
             && folder_tree_clears(store, root_dir, folder, &|_| false, true))

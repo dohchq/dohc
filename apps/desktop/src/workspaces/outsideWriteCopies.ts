@@ -393,7 +393,9 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       throw error;
     });
     const unlinked = await sameParents(path, relative);
-    const plain = unlinked && (entry === null || entry.isFile());
+    // A directory can become a file between inspection and placement.
+    // Keep it on the checked path with an absent file preimage.
+    const plain = unlinked && (entry === null || entry.isFile() || entry.isDirectory());
     if (!entry?.isFile() || entry.isSymbolicLink()) return { plain, unlinked, source: null };
     return { plain, unlinked, source: { absolute, entry, sha256: await digest(absolute) } };
   }

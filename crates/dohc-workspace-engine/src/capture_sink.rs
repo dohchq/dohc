@@ -1334,7 +1334,17 @@ impl StoreCaptureSink {
                     Containment::Escaped => return Err(ESCAPES_ROOT),
                 }
                 match std::fs::symlink_metadata(&absolute) {
-                    Ok(metadata) if metadata.file_type().is_file() => Err(RETIRE_RACED),
+                    Ok(metadata) if metadata.file_type().is_file() => {
+                        // A pull can already have replaced the old spelling.
+                        // Drop only the stale scan entry, never a live head.
+                        if let Some(stored) = stored_spelling(&self.shadow_root, path)
+                            && self.file_head(path, true)?.is_none()
+                            && self.file_head(&stored, true)?.is_some()
+                        {
+                            return Ok(RetireOutcome::Retired);
+                        }
+                        Err(RETIRE_RACED)
+                    }
                     Ok(_) => self.retire_secret(path),
                     Err(err) if absent_error(&err) => self.retire_secret(path),
                     Err(_) => Err(SECRET_RETIRE_FAILED),

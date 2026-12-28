@@ -1810,8 +1810,8 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
 
   async placeProtectedPull(
     input: WorkspaceMethodParamsMap[typeof WORKSPACE_METHOD.secretsPlacePull],
-  ): Promise<boolean> {
-    return (await this.workspaceRequest(WORKSPACE_METHOD.secretsPlacePull, input)).placed;
+  ) {
+    return (await this.workspaceRequest(WORKSPACE_METHOD.secretsPlacePull, input)).status;
   }
 
   async secretTextRecorded(input: {

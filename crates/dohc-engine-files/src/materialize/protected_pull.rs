@@ -160,7 +160,14 @@ pub fn place_protected_pull(
     }
     if let Some(expected) = observed {
         retry_while_locked(&target, &target, &StdBackoff, MAX_REPLACE_ATTEMPTS, || {
-            match dohc_windows_files::in_place::remove_if_unchanged(&target, expected) {
+            // Open the actual leaf, including non-ASCII case variants.
+            // The parent is pinned, and the handle still has to match
+            // both this name and the bytes we retained.
+            let stored = other_leaf_spelling(&target).map(|name| target.with_file_name(name));
+            match dohc_windows_files::in_place::remove_if_unchanged(
+                stored.as_deref().unwrap_or(&target),
+                expected,
+            ) {
                 Ok(true) => Ok(Attempt::Done(())),
                 Ok(false) => Err(MaterializeError::StaleTarget),
                 Err(e) if is_transient_lock(&e) => Ok(Attempt::Locked(e)),

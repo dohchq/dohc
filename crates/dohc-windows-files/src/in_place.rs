@@ -362,6 +362,15 @@ fn system_time(steps: i64) -> Option<SystemTime> {
     }
 }
 
+/// A protected pull needs both a private ACL and local NTFS disposition.
+pub fn supports_protected_pulls(root: &Path) -> io::Result<bool> {
+    let root = folder(root)?;
+    Ok(
+        crate::file_id::local_filesystem(&root)? == "NTFS"
+            && crate::private_dir::keeps_dacl(&root)?,
+    )
+}
+
 /// Remove only a regular file whose bytes still match the saved copy.
 /// Deny other writers and renames from the first read through disposition.
 /// The caller keeps all parent directories pinned for this operation.

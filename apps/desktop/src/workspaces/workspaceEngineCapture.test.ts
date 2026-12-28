@@ -393,14 +393,15 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     const remove = vi.spyOn(diskWriter, "deletePath").mockRejectedValue(new Error("blocked"));
     const engine = liveCapture(root, new VersionedLoopbackEngine(), { diskWriter });
     try {
-      for (const path of ["real", "link/missing.bin"]) {
-        await expect(
-          engine.runRelaySync((page) =>
-            page([{ versionId: "main", path, operation: "delete", contentKind: "binary" }]),
-          ),
-        ).rejects.toThrow("blocked");
-        expect(remove).toHaveBeenCalledWith(join(root, path));
-      }
+      const receiveDelete = (path: string) =>
+        engine.runRelaySync((page) =>
+          page([{ versionId: "main", path, operation: "delete", contentKind: "binary" }]),
+        );
+      await receiveDelete("real");
+      expect(remove).not.toHaveBeenCalled();
+      expect((await lstat(join(root, "real"))).isDirectory()).toBe(true);
+      await expect(receiveDelete("link/missing.bin")).rejects.toThrow("blocked");
+      expect(remove).toHaveBeenCalledWith(join(root, "link/missing.bin"));
     } finally {
       await engine.stop();
     }

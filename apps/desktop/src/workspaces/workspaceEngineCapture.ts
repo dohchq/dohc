@@ -3100,16 +3100,12 @@ export function createWorkspaceEngineCapture(
       } while (beforeMomentOrder !== undefined);
       return false;
     }
-    // Before a protected file is replaced, keep its text on this computer
-    // when protected History lacks it. Return its id for native verification.
-    // "skip" leaves content the store cannot hold as it is, as a version
-    // switch does.
-    async function keepProtectedChange(
+    async function inspectProtectedChange(
       operation: Extract<MaterializeOperation, { kind: "write" | "delete" }>,
       disk: Awaited<ReturnType<typeof readContainedSecretState>>,
-    ): Promise<false | "skip" | { id: string; created: boolean }> {
+    ): Promise<"skip" | "check"> {
       const { path } = operation;
-      if (disk.kind === "absent") return false;
+      if (disk.kind === "absent") return "check";
       if (disk.kind === "unreadable") {
         throw await OutsideWriteCopyError.from(
           path,
@@ -3118,26 +3114,21 @@ export function createWorkspaceEngineCapture(
           PROTECTED_COPIES_PATH,
         );
       }
-      if (disk.kind === "untracked-content") return disk.reason === "non-file" ? false : "skip";
-      if (operation.kind === "write" && disk.text === operation.text) return false;
-      // History holds nothing larger, so Restore could not bring it back.
-      if (Buffer.byteLength(disk.text) > MAX_PROTECTED_HISTORY_BYTES) return "skip";
-      if (await secretStoreFor().secretTextRecorded({ workspaceId, path, text: disk.text }))
-        return false;
-      const { versionId } = await lookupContext();
-      return await protectedCopies
-        .preserve(path, disk.text, versionId)
-        .catch(async (error: unknown) => {
-          // Every failure here names paths only; this guards the notice anyway.
-          const named =
-            error instanceof Error && disk.text !== "" && !error.message.includes(disk.text);
-          throw await OutsideWriteCopyError.from(
-            path,
-            named ? error : new Error("Could not write the kept copy."),
-            rootPath,
-            PROTECTED_COPIES_PATH,
-          );
-        });
+      if (disk.kind === "untracked-content") return disk.reason === "non-file" ? "check" : "skip";
+      return Buffer.byteLength(disk.text) > MAX_PROTECTED_HISTORY_BYTES ? "skip" : "check";
+    }
+
+    async function saveProtectedText(path: string, text: string, versionId: string) {
+      return await protectedCopies.preserve(path, text, versionId).catch(async (error: unknown) => {
+        // Every failure here names paths only; this guards the notice anyway.
+        const named = error instanceof Error && text !== "" && !error.message.includes(text);
+        throw await OutsideWriteCopyError.from(
+          path,
+          named ? error : new Error("Could not write the kept copy."),
+          rootPath,
+          PROTECTED_COPIES_PATH,
+        );
+      });
     }
     for (const operation of operations) {
       assertEngineWritablePath(operation.path, policy, {
@@ -3265,23 +3256,21 @@ export function createWorkspaceEngineCapture(
             await diskWriter.clearTemporary(absolute);
             for (let attempt = 0; ; attempt++) {
               const disk = await readContainedSecretState(rootPath, operation.path);
-              const kept = await keepProtectedChange(operation, disk);
-              if (kept === "skip") break;
-              keptProtected ||= kept && kept.created;
-              if (disk.kind !== "absent" && disk.kind !== "text")
-                throw new Error("The protected file could not be checked.");
-              if (operation.kind === "delete")
-                cancel = registerExpectedEngineEvents([{ path: operation.path }]);
-              if (
-                await engine.placeProtectedPull({
-                  versionId: pull.versionId,
-                  path: operation.path,
-                  delete: operation.kind === "delete",
-                  observed: disk.kind === "text" ? disk.text : null,
-                  ...(kept && { copyId: kept.id }),
-                })
-              )
-                break;
+              if ((await inspectProtectedChange(operation, disk)) === "skip") break;
+              const request = {
+                versionId: pull.versionId,
+                path: operation.path,
+                delete: operation.kind === "delete",
+                observed: disk.kind === "text" ? disk.text : null,
+              };
+              if (request.delete) cancel = registerExpectedEngineEvents([{ path: operation.path }]);
+              let status = await engine.placeProtectedPull(request);
+              if (status === "keep" && disk.kind === "text") {
+                const kept = await saveProtectedText(operation.path, disk.text, pull.versionId);
+                keptProtected ||= kept.created;
+                status = await engine.placeProtectedPull({ ...request, copyId: kept.id });
+              }
+              if (status === "done") break;
               cancel?.();
               cancel = undefined;
               if (attempt >= 4)
@@ -3289,12 +3278,20 @@ export function createWorkspaceEngineCapture(
             }
             continue;
           }
-          const kept = await keepProtectedChange(
-            operation,
-            await readContainedSecretState(rootPath, operation.path),
-          );
-          if (kept === "skip") continue;
-          keptProtected = kept && kept.created;
+          const disk = await readContainedSecretState(rootPath, operation.path);
+          if ((await inspectProtectedChange(operation, disk)) === "skip") continue;
+          if (
+            disk.kind === "text" &&
+            !(operation.kind === "write" && operation.text === disk.text) &&
+            !(await secretStoreFor().secretTextRecorded({
+              workspaceId,
+              path: operation.path,
+              text: disk.text,
+            }))
+          ) {
+            const { versionId } = await lookupContext();
+            keptProtected = (await saveProtectedText(operation.path, disk.text, versionId)).created;
+          }
         }
         if (operation.kind === "write") {
           await diskWriter.writeTextFile(absolute, operation.text);
@@ -9468,6 +9465,12 @@ export function createWorkspaceEngineCapture(
             if (change.versionId !== activeVersionId) return null;
             const { path } = change;
             const target = { path, fits: change.placement !== undefined };
+            // A locked computer has no authority to change a protected
+            // file, including one the owner removed on another device.
+            if (change.contentKind === "secret") {
+              locked ??= !(await secretKeyFileExists());
+              if (locked) return null;
+            }
             if (change.operation === "delete") {
               return {
                 ...target,
@@ -9476,8 +9479,6 @@ export function createWorkspaceEngineCapture(
               };
             }
             if (change.contentKind === "secret") {
-              locked ??= !(await secretKeyFileExists());
-              if (locked) return null;
               const materialized = await secretStoreFor().materializeSecretFile({
                 workspaceId,
                 versionId: change.versionId,

@@ -1438,7 +1438,7 @@ const WorkspaceResultSchemas = {
     setAsideFiles: Schema.mutable(
       Schema.Array(
         mutableStruct({
-          reason: Schema.Literals(["name", "rules", "waiting"]),
+          reason: Schema.Literals(["name", "rules", "storage", "waiting"]),
           count: NonNegativeIntSchema,
           paths: Schema.mutable(Schema.Array(Schema.NonEmptyString)),
         }),
@@ -1577,7 +1577,9 @@ const WorkspaceResultSchemas = {
   ]),
   [WORKSPACE_METHOD.filesReplace]: mutableStruct({ replaced: Schema.Literal(true) }),
   [WORKSPACE_METHOD.filesObserveRename]: mutableStruct({ checked: Schema.Literal(true) }),
-  [WORKSPACE_METHOD.secretsPlacePull]: mutableStruct({ placed: Schema.Boolean }),
+  [WORKSPACE_METHOD.secretsPlacePull]: mutableStruct({
+    status: Schema.Literals(["done", "changed", "keep"]),
+  }),
   [WORKSPACE_METHOD.filesMaterializeHeads]: Schema.Union([
     mutableStruct({
       materialized: Schema.Literal(true),
