@@ -74,12 +74,14 @@ function cloud(
   status: CloudStatusResult | null,
   overrides: Partial<CloudSettings> = {},
 ): CloudSettings {
+  const onError = overrides.onError ?? vi.fn();
   return {
     status,
     unreadable: false,
     onChanged: vi.fn(),
     onConnect: vi.fn(),
-    onError: vi.fn(),
+    onError,
+    beginEnableSync: () => onError,
     onAccountError: vi.fn(),
     onDeleteAccount: vi.fn(),
     ...overrides,

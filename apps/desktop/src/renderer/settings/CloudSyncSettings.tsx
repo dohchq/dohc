@@ -95,6 +95,9 @@ export type CloudSettings = {
   onSignInAgain?: () => void;
   // The same guard as onChanged applies.
   onError: (error: ConnectionErrorReport) => void;
+  // Retires the previous setup notice and returns this attempt's failure
+  // reporter. The shell keeps track even if Settings closes and opens again.
+  beginEnableSync: () => (error: ConnectionErrorReport) => void;
   // A failure that reaches every workspace, such as Disconnect's. It goes to
   // whichever workspace is open when it arrives, with no workspace guard.
   onAccountError: (error: ConnectionErrorReport) => void;
@@ -253,6 +256,7 @@ export function CloudSyncSettings(props: {
     // before main answers, and the result still matters: the shell's status
     // and its notices hear it, for this workspace only.
     const cloud = props.cloud;
+    const reportEnableFailure = cloud.beginEnableSync();
     const here = () => requests.isCurrent(request) && signOuts.current === signOutsAtStart;
     const purpose = passphrasePurpose;
     setSyncBusy("enable");
@@ -319,7 +323,7 @@ export function CloudSyncSettings(props: {
         // Some Collections may already be on the server even though sync stayed off.
         setLastFailedEnable(request);
       }
-      cloud.onError({
+      reportEnableFailure({
         message: words,
         cause,
         serverUrl: null,
