@@ -193,6 +193,7 @@ import {
   type CanvasStageHandle,
 } from "./CanvasStage";
 import { CanvasZoom } from "./CanvasZoom";
+import { CanvasUpdates } from "./CanvasUpdates";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
 import { IntakeDeliveryMonitor } from "./intakeDeliveryMonitor";
@@ -1307,6 +1308,7 @@ function Desk({
     new Map<string, { latest: CanvasActions | null; stable: CanvasActions }>(),
   );
   const stage = useRef<CanvasStageHandle | null>(null);
+  const [updateSlot, setUpdateSlot] = useState<HTMLSpanElement | null>(null);
   // A canvas belongs to the version it was started in, so only that one resumes it.
   const versionId = initial.version.id;
   const pendingKey = localKey + ":pending" + (isMain(versionId) ? "" : ":" + versionId);
@@ -3567,6 +3569,7 @@ function Desk({
             homeContext={homeContext}
             openingAppHere={openingAppHere}
             stageRef={visible ? stage : null}
+            updateSlot={visible ? updateSlot : null}
             zoomLabel={visible ? zoomLabel : undefined}
             actions={stableActionsFor(record.layout.id)}
             deskRef={layerDeskRef}
@@ -3695,6 +3698,7 @@ function Desk({
           )}
         </span>
         <div className="cv-tools">
+          <span className="cv-update-slot" ref={setUpdateSlot} />
           {runtime.statusBar}
           {!(ctx && id) && <NeedsYou {...needsYou} />}
           {!id && (
@@ -4446,6 +4450,7 @@ type CanvasLayerProps = {
   homeContext: HomeContext;
   openingAppHere: OpenAppRequest | undefined;
   stageRef: RefObject<CanvasStageHandle | null> | null;
+  updateSlot: HTMLSpanElement | null;
   zoomLabel: RefObject<HTMLButtonElement | null> | undefined;
   actions: CanvasActions;
   deskRef: RefObject<LayerDeskBridge>;
@@ -4503,6 +4508,7 @@ const CanvasLayer = memo(function CanvasLayer({
   homeContext,
   openingAppHere,
   stageRef,
+  updateSlot,
   zoomLabel,
   actions,
   deskRef,
@@ -5138,6 +5144,25 @@ const CanvasLayer = memo(function CanvasLayer({
       aria-label={record.layout.title}
       data-current-canvas={visible ? canvas : undefined}
     >
+      {updateSlot && stageRef && seenIn && (
+        <CanvasUpdates
+          key={JSON.stringify([seenIn, versionId])}
+          slot={updateSlot}
+          hidden={!!expandedId || drawingHere}
+          seen={seen}
+          placements={placements}
+          stage={stageRef}
+          position={deskRef.current.position}
+          active={activeId}
+          focus={(id) => (id === null ? deskRef.current.setActive(null) : onFocus(id))}
+          title={(p) => {
+            const key = appKey(canvas, p.id);
+            return p.source
+              ? cardHeading(p.source, runningKeys.has(key), canvasNames[key])
+              : (threadsByKey?.get(p.id)?.title ?? "Widget");
+          }}
+        />
+      )}
       <AgentLightsContext value={lightsHere}>
         <QuestionGuide
           visible={visible}

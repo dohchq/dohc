@@ -1,0 +1,12 @@
+.cv-update-slot {display:contents}
+.cv-updates {
+  display:flex;align-items:center;gap:1px;
+  font-size:13px;font-variant-numeric:tabular-nums;
+  & .cv-btn {gap:6px;padding:0 9px;min-height:34px;background:color-mix(in srgb,var(--cv-accent) 10%, transparent);color:var(--cv-ink)}
+  & .cv-btn svg {color:var(--cv-accent)}
+}
+@media(max-width:870px) { .cv-updates-word {display:none} }
+@media(prefers-reduced-motion:no-preference) {
+  .cv-updates .cv-btn:hover svg:last-child {translate:2px 0}
+  .cv-updates svg {transition:translate 120ms ease}
+}
