@@ -17,10 +17,10 @@ import {
   CloudLoginPollResult,
   CloudStatusPayload,
   CloudStatusResult,
-  SyncStatusResult,
   type WindowAccountAnswer,
-  WorkspaceSummary,
-} from "./bridgeContract";
+} from "./contracts/accounts";
+import { SyncStatusResult } from "./contracts/capture";
+import { WorkspaceSummary } from "./contracts/workspaces";
 import {
   adoptCompletedCloudLoginSession,
   runCloudLogoutTransition,

@@ -1,6 +1,6 @@
 import { VISUAL_PREVIEW_LIMITS, type VisualPreviewHost } from "../security/visualPreviewHost";
 import type { WorkspaceTextReadResult } from "../workspaces/workspaceAssets";
-import { loadsFromWeb, type visualPreviewOperations } from "./bridgeContract";
+import { loadsFromWeb, type visualPreviewOperations } from "./contracts/appViews";
 import type { OperationHandlers } from "./operationTable";
 
 // Opens and closes this window's visual snapshots. A file is read the way its

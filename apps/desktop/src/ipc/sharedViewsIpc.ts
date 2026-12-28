@@ -10,9 +10,9 @@ import {
   RefreshSharedViewResult,
   sharedViewAccessOperations,
   SHARE_EDITING_NOT_READY_MESSAGE,
-  type CheckSharedViewAccessResult,
   UPDATING_ACCESS_MESSAGE,
-} from "./bridgeContract";
+  type CheckSharedViewAccessResult,
+} from "./contracts/sharedViews";
 import { registerOperations } from "./operationTable";
 import type { LinkedRoom } from "../workspaces/linkedRoom";
 import type { MoveWidgets } from "@dohc/workspace-contracts/canvas";

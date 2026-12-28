@@ -21,17 +21,21 @@ import {
   type SaveOwnerLiveRecoveryCopyResult,
   type ListOwnerLiveRecoveryPackagesResult,
   type StopOwnerLiveDocumentResult,
-  ListRelaySharesResult,
-  RelayShareReceivedRow,
-  RelayShareSelector,
-  RelayShareRevokeResponse,
-  RelayShareUndoResponse,
+} from "./contracts/liveRecovery";
+import {
   RelayShareDiscussionAppendResponse,
   RelayShareDiscussionActivityResponse,
   RelayShareDiscussionBlockResponse,
   RelayShareDiscussionDeleteResponse,
   RelayShareDiscussionPageResponse,
   RelayShareDiscussionPauseResponse,
+} from "./contracts/shareDiscussions";
+import {
+  ListRelaySharesResult,
+  RelayShareReceivedRow,
+  RelayShareSelector,
+  RelayShareRevokeResponse,
+  RelayShareUndoResponse,
   RelayShareGrantPromotionResponse,
   RelayShareLeaveResponse,
   RelayShareLinkCreateResponse,
@@ -42,7 +46,7 @@ import {
   RelayShareLinkRetuneNarrowResponse,
   RelayShareLinkRetuneWidenResponse,
   RelayShareInvitationResendResponse,
-} from "./bridgeContract";
+} from "./contracts/shares";
 import { z } from "zod";
 import { createRelayShareGrantActions } from "./relayShareGrantActions";
 import {

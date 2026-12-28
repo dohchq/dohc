@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { WORKSPACE_ID } from "./bridgeContract";
+import { WORKSPACE_ID } from "./contracts/fields";
 import type { OperationTable } from "./operationTable";
 
 const FOLDER = z.string().min(1).max(4096);

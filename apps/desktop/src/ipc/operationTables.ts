@@ -18,52 +18,62 @@ import {
 } from "./shareOperations";
 import { datasetOperations } from "./datasetOperations";
 import { chatOperations } from "./chatOperations";
+import { workspaceSyncOperations } from "./contracts/accounts";
+import { privateAskOperations } from "./contracts/agentRuns";
 import {
-  databaseImportOperations,
-  workspaceSyncOperations,
+  agentsListeningOperations,
+  agentSecretOperations,
+  personalAgentsOperations,
+} from "./contracts/agents";
+import { agentThreadOperations } from "./contracts/agentThreads";
+import {
+  appViewOperations,
+  browserViewOperations,
+  appPreviewOperations,
+  visualPreviewOperations,
+} from "./contracts/appViews";
+import {
+  automationPlaceOperations,
+  stopAndRestoreRecoveryOperations,
+} from "./contracts/automations";
+import { captureRecoveryOperations, fileObservationOperations } from "./contracts/capture";
+import { databaseImportOperations } from "./contracts/databases";
+import {
   workspaceFolderNameOperations,
   systemMotionOperations,
   systemPrivacySettingsOperations,
   serverAccountOperations,
   endedCopyOperations,
   connectServerOperations,
-  chatDispatchNoticeOperations,
-  phoneAppOperations,
-  updateOperations,
-  chatDispatchPauseOperations,
-  agentThreadOperations,
-  agentsListeningOperations,
-  agentSecretOperations,
-  personalAgentsOperations,
+} from "./contracts/device";
+import {
   crashReportOperations,
   collectionCopiesLeftOperations,
-  automationPlaceOperations,
-  engineYDocAdmissionOperations,
-  liveDraftRecoveryOperations,
-  setAsideDraftOperations,
-  stopAndRestoreRecoveryOperations,
-  engineYDocImageOperations,
-  engineYDocSaveOperations,
-  captureRecoveryOperations,
-  fileObservationOperations,
-  noticeOperations,
   reportingOperations,
-  scheduleHostOperations,
-  sharedViewAccessOperations,
-  shareDirectWriteDeliveryOperations,
   usageRecordOperations,
   oldWindowOperations,
-  workLinkOperations,
-  workspaceSearchOperations,
-  workspaceVersionOperations,
-  historyOperations,
-  privateAskOperations,
-  appViewOperations,
-  browserViewOperations,
-  appPreviewOperations,
-  visualPreviewOperations,
-  windowEvents,
-} from "./bridgeContract";
+} from "./contracts/diagnostics";
+import { liveDraftRecoveryOperations, setAsideDraftOperations } from "./contracts/drafts";
+import { windowEvents } from "./contracts/events";
+import { historyOperations } from "./contracts/history";
+import { workLinkOperations } from "./contracts/links";
+import {
+  engineYDocAdmissionOperations,
+  engineYDocImageOperations,
+  engineYDocSaveOperations,
+} from "./contracts/liveEditing";
+import {
+  chatDispatchNoticeOperations,
+  phoneAppOperations,
+  chatDispatchPauseOperations,
+  noticeOperations,
+} from "./contracts/notices";
+import { scheduleHostOperations } from "./contracts/schedules";
+import { workspaceSearchOperations } from "./contracts/search";
+import { updateOperations } from "./contracts/settings";
+import { shareDirectWriteDeliveryOperations } from "./contracts/shareChanges";
+import { sharedViewAccessOperations } from "./contracts/sharedViews";
+import { workspaceVersionOperations } from "./contracts/versions";
 import { settingsOperations } from "./settingsOperations";
 import {
   agentRunUndoOperations,

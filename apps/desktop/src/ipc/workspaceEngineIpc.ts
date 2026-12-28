@@ -8,28 +8,34 @@ import type {
   EngineWorkspaceSessions,
 } from "@dohc/workspace-engine-client/daemon";
 import {
-  historyOperations,
   captureRecoveryOperations,
   fileObservationOperations,
+  SyncStatusResult,
+  RebuildEngineStoreResult,
+} from "./contracts/capture";
+import {
   ListCollectionsPayload,
   ListCollectionsResult,
   GetCollectionPayload,
   GetCollectionResult,
   QueryCollectionRecordsPayload,
   QueryCollectionRecordsResult,
+} from "./contracts/collections";
+import {
+  historyOperations,
   ListEngineMomentsPayload,
   ReadEngineMomentPayload,
   ReadEngineMomentResult,
   HistoryPolicyUnreadableResult,
   RestoreEngineMomentFilePayload,
   RestoreEngineMomentFileResult,
-  RetryCloudSyncPayload,
-  SyncStatusResult,
-  RebuildEngineStoreResult,
+} from "./contracts/history";
+import {
   engineYDocAdmissionOperations,
   engineYDocImageOperations,
   engineYDocSaveOperations,
-} from "./bridgeContract";
+} from "./contracts/liveEditing";
+import { RetryCloudSyncPayload } from "./contracts/workspaces";
 import { registerOperations } from "./operationTable";
 import { CHANNELS } from "./channels";
 import {

@@ -1,4 +1,4 @@
-import { WORKSPACE_ID } from "./bridgeContract";
+import { WORKSPACE_ID } from "./contracts/fields";
 import { declaredRows, declaredWriteRows, type OperationTable } from "./operationTable";
 
 export const inboxReadOperations = declaredRows("inbox", WORKSPACE_ID) satisfies OperationTable;

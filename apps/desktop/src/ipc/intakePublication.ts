@@ -4,12 +4,8 @@ import { z } from "zod";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { OwnerAppPublicationResult } from "./ownerAppPublicationContract";
-import {
-  RelayShareLinkEndResponse,
-  RelayShareLinkListResponse,
-  type IntakeRequest,
-  type IntakeResult,
-} from "./bridgeContract";
+import type { IntakeRequest, IntakeResult } from "./contracts/appViews";
+import { RelayShareLinkEndResponse, RelayShareLinkListResponse } from "./contracts/shares";
 import type { createOwnerAppPublicationHandler } from "./ownerAppPublicationIpc";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { PhysicalWorkspace } from "../workspaces/workspaceAuthorityOwner";

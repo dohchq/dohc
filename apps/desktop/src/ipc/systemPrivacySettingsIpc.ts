@@ -1,4 +1,4 @@
-import { systemPrivacySettingsOperations } from "./bridgeContract";
+import { systemPrivacySettingsOperations } from "./contracts/device";
 import { registerOperations, type OperationBoundary } from "./operationTable";
 
 const FILES_AND_FOLDERS =

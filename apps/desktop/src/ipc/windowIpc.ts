@@ -1,15 +1,14 @@
 import type { BrowserWindow as ElectronWindow } from "electron";
+import { OpenExternalUrlPayload } from "./contracts/accounts";
+import { DesktopMarksResult, LaunchMarksResult } from "./contracts/device";
 import {
-  DesktopMarksResult,
   EditHistoryCommand,
   ExitRoundAnswerPayload,
-  LaunchMarksResult,
-  OpenExternalUrlPayload,
-  ReloadRendererRequestPayload,
   SetTitlebarThemePayload,
   JoinVersionRoundsPayload,
   VersionRoundAnswerPayload,
-} from "./bridgeContract";
+} from "./contracts/settings";
+import { ReloadRendererRequestPayload } from "./contracts/workspaces";
 import { CHANNELS } from "./channels";
 import { isSafeExternalUrl } from "../security/electronSecurity";
 import type { createExitRounds, createQuitGuard } from "../quitGuard";

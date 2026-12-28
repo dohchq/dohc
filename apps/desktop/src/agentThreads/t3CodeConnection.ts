@@ -2,7 +2,7 @@ import type {
   AgentThreadQuestionBox,
   AgentThreadAnswers,
   T3CodeAccess,
-} from "../ipc/bridgeContract";
+} from "../ipc/contracts/agentThreads";
 import type { AgentThreadTool } from "./forwarding";
 import {
   T3CodeError,

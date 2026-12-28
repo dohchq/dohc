@@ -1,11 +1,13 @@
+import { AGENT_QUESTION_LIMITS as limits } from "../ipc/agentQuestionLimits";
 import type {
+  agentThreadOperations,
   AgentThreadQuestionBox,
   AgentThreadAnswers,
   T3CodeAccess,
   T3CodeProjectList,
   T3CodeThreadPage,
   T3CodeModelList,
-} from "../ipc/bridgeContract";
+} from "../ipc/contracts/agentThreads";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -924,11 +926,10 @@ export async function readT3CodeRun(
 
 // The limits of what dohc shows from a question box. A box past them is one
 // the person answers in T3 Code.
-const MAX_ID_CHARS = 512;
 const MAX_BOX_CHARS = 200_000;
 const QuestionIds = z.object({ requestIds: z.array(z.string().min(1)) });
 const QuestionRead = z.object({
-  requestId: z.string().min(1).max(MAX_ID_CHARS),
+  requestId: z.string().min(1).max(limits.requestIdChars),
   questions: z
     .array(
       z.object({
@@ -938,26 +939,26 @@ const QuestionRead = z.object({
         id: z
           .string()
           .min(1)
-          .max(20_000)
+          .max(limits.questionChars)
           .refine((id) => id !== "__proto__"),
         header: z.string().max(500),
-        question: z.string().max(20_000),
+        question: z.string().max(limits.questionChars),
         options: z
           .array(
             z.object({
-              label: z.string().max(2_000),
+              label: z.string().max(limits.entryChars),
               description: z.string().max(10_000),
-              value: z.string().max(2_000).optional(),
+              value: z.string().max(limits.entryChars).optional(),
             }),
           )
-          .max(50),
+          .max(limits.options),
         multiSelect: z.boolean().optional(),
         allowCustomAnswer: z.boolean().optional(),
         required: z.boolean().optional(),
       }),
     )
     .min(1)
-    .max(20),
+    .max(limits.questions),
 });
 
 // A question that no longer takes an answer. T3 Code refuses a read and an
@@ -1024,7 +1025,9 @@ export async function readT3CodeQuestion(
 }
 
 /** What became of an answer. A question that is `closed` can come back, as when an approval hid it. */
-export type T3CodeAnswered = "answered" | "already-answered" | "closed";
+export type T3CodeAnswered = z.infer<
+  typeof agentThreadOperations.answerAgentThreadQuestion.result
+>["status"];
 
 /**
  * Answers a thread's question box. T3 Code lets this call answer a question
@@ -1093,7 +1096,7 @@ export async function readT3CodeThread(
   const questionId =
     first !== undefined &&
     questions.length === thread.pendingRequestCount &&
-    first.length <= MAX_ID_CHARS
+    first.length <= limits.requestIdChars
       ? first
       : null;
   const waiting = items.filter((item) => item.status === "waiting");

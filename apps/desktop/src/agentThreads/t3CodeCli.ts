@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { killChildTreeWin32, resolveSpawnCommand } from "../process/windowsSpawn";
-import type { T3CodeAccess } from "../ipc/bridgeContract";
+import type { T3CodeAccess } from "../ipc/contracts/agentThreads";
 import { T3CodeError } from "./t3Code";
 
 // T3 Code's own command-line program, which the desktop app writes into its

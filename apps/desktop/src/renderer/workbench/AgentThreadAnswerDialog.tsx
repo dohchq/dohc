@@ -1,10 +1,11 @@
 import { ExternalLink, TriangleAlert } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { AGENT_QUESTION_LIMITS as limits } from "../../ipc/agentQuestionLimits";
 import type {
   AgentThreadAnswers,
   AgentThreadQuestion,
   AgentThreadQuestionBox,
-} from "../../ipc/bridgeContract";
+} from "../../ipc/contracts/agentThreads";
 import { noticesWords } from "@dohc/interface-words/notices";
 import { withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
@@ -19,10 +20,6 @@ import { useWorkspaceSession } from "../workspace/workspaceSession";
 const FIELD =
   "w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle aria-invalid:border-danger aria-invalid:focus:border-danger! aria-invalid:focus:shadow-[inset_0_-1px_0_var(--dohc-danger)]!";
 const OPTION_ROW = "flex items-start gap-2 rounded-md px-2 py-1 text-[13px] text-ink";
-// The contract's limits: an answer that is the person's own text, and their
-// own text as one entry among a multi-select question's options.
-const OWN_TEXT_MAX = 20_000;
-const OWN_ENTRY_MAX = 2_000;
 
 // What the person marked and typed for one question. `picked` holds the
 // positions of the options they marked, and `own` says their own answer is
@@ -561,7 +558,7 @@ function Question(props: {
                 <input
                   data-testid="agent-thread-answer-own"
                   value={draft.text}
-                  maxLength={multi ? OWN_ENTRY_MAX : OWN_TEXT_MAX}
+                  maxLength={multi ? limits.entryChars : limits.answerChars}
                   autoComplete="off"
                   aria-labelledby={`${id}-own`}
                   aria-invalid={ownMissing || undefined}
@@ -584,7 +581,7 @@ function Question(props: {
           data-testid="agent-thread-answer-own"
           value={draft.text}
           rows={3}
-          maxLength={OWN_TEXT_MAX}
+          maxLength={limits.answerChars}
           aria-labelledby={`${id}-label`}
           aria-required={question.required}
           aria-invalid={ownMissing || undefined}

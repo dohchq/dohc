@@ -4,7 +4,7 @@ import { z } from "zod";
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import type { TokenCipher } from "../workspaces/cloudCredentialStore";
 import type { T3CodeSignIn } from "./t3Code";
-import { T3CodeAccess } from "../ipc/bridgeContract";
+import { T3CodeAccess } from "../ipc/contracts/agentThreads";
 
 // dohc's sign-in to T3 Code on this computer. It can drive every thread the
 // person has there, so it is kept only encrypted with the system's credential

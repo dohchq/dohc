@@ -1,4 +1,5 @@
-import { scheduleHostOperations, type ScheduleHostResult } from "./bridgeContract";
+import { scheduleHostOperations } from "./contracts/schedules";
+import type { ScheduleHostResult } from "@dohc/workspace-contracts/relay";
 import type { OperationHandlers } from "./operationTable";
 
 export function scheduleHostHandlers<Sender, Event extends { sender: Sender }>(dependencies: {

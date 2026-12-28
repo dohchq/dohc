@@ -1,9 +1,9 @@
+import { updateOperations } from "./contracts/settings";
 import {
   UpdateActionResult,
   type UpdateCheckResult,
-  updateOperations,
   type UpdateStateEvent,
-} from "./bridgeContract";
+} from "@dohc/workspace-contracts/desktop-update";
 import { CHANNELS } from "./channels";
 import { registerOperations, type OperationBoundary } from "./operationTable";
 import type { AutoUpdateController } from "../updates/electronUpdater";

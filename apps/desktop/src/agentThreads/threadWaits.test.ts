@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { WaitingAgentQuestions, type WaitingAgentQuestion } from "../ipc/bridgeContract";
+import { WaitingAgentQuestions, type WaitingAgentQuestion } from "../ipc/contracts/agentThreads";
 import { agentNotices } from "../notices/agentNotices";
 import { createNoticeStore } from "../notices/noticeStore";
 import { sentNoticeTarget } from "../notices/noticeTarget";
