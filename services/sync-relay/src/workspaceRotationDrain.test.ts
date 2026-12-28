@@ -77,11 +77,11 @@ async function setup(
 
 async function setupDrain({
   stop,
-  afterReconcile,
+  afterSocketsClosed,
   ...options
 }: Pick<HandlerOverrides, "resolveActor" | "liveRooms"> & {
   stop: AccountFileWriteLiveHost["stop"];
-  afterReconcile?: () => void;
+  afterSocketsClosed?: () => void;
 }) {
   const host: AccountFileWriteLiveHost = {
     stop,
@@ -91,7 +91,6 @@ async function setupDrain({
         objectId: "note-1",
         nowMs: Date.now(),
       });
-      afterReconcile?.();
     },
   };
   let releaseSocket: (() => void) | undefined;
@@ -100,7 +99,9 @@ async function setupDrain({
     liveHost: () => host,
     liveSockets: () => ({
       stopWorkspace(workspaceId) {
-        if (workspaceId === "ws-1") releaseSocket?.();
+        if (workspaceId !== "ws-1") return;
+        releaseSocket?.();
+        afterSocketsClosed?.();
       },
     }),
   });
@@ -295,32 +296,69 @@ describe("workspace identity rotation auto-drain", () => {
     }
   });
 
-  it("rechecks authorization after waiting on drain and refuses if the session was revoked", async () => {
-    let revoked = false;
+  it("rechecks the owner before closing sockets when only a retired note awaits release", async () => {
+    const resolveActor = vi.fn(resolveTestActor);
+    const stop = vi.fn();
+    const { storage, call } = await setupDrain({ stop, resolveActor });
+    storage.setServiceHostEnrollmentEnabled({
+      workspaceId: "ws-1",
+      path: "notes/hello.md",
+      ownerUserId: "owner",
+      enabled: false,
+      retire: true,
+      nowMs: Date.now(),
+      guard() {},
+    });
+    const rotate = () =>
+      call("owner", "/sync/ws-1/epoch", { replicationEpoch: EPOCH_2, streamIdentity: STREAM_2 });
 
-    const { storage, call } = await setupDrain({
-      async stop(_document, fence) {
-        const row = await fence();
-        revoked = true;
-        return row;
-      },
-      resolveActor(request, workspaceId) {
-        return revoked
-          ? { userId: "other-user", workspaceId }
-          : resolveTestActor(request, workspaceId);
-      },
+    resolveActor.mockImplementationOnce(resolveTestActor).mockReturnValueOnce({
+      userId: "other-user",
+      workspaceId: "ws-1",
     });
+    expect((await rotate()).status).toBe(404);
+    expect(liveEditors(storage).liveObjects("ws-1").size).toBe(1);
+    expect(storage.workspaceHasLiveNote("ws-1")).toBe(true);
 
-    const res = await call("owner", "/sync/ws-1/epoch", {
-      replicationEpoch: EPOCH_2,
-      streamIdentity: STREAM_2,
-    });
-    expect(res.status).toBe(404);
-    expect(storage.getWorkspaceIdentity("ws-1")).toEqual({
-      replicationEpoch: EPOCH_1,
-      streamIdentity: STREAM_1,
-    });
+    expect((await rotate()).status).toBe(200);
+    expect(liveEditors(storage).liveObjects("ws-1").size).toBe(0);
+    expect(storage.workspaceHasLiveNote("ws-1")).toBe(false);
+    expect(stop).not.toHaveBeenCalled();
   });
+
+  it.each(["before", "after"])(
+    "refuses rotation if the session is revoked %s sockets close",
+    async (when) => {
+      let revoked = false;
+
+      const { storage, call } = await setupDrain({
+        async stop(_document, fence) {
+          const row = await fence();
+          if (when === "before") revoked = true;
+          return row;
+        },
+        afterSocketsClosed() {
+          revoked = true;
+        },
+        resolveActor(request, workspaceId) {
+          return revoked
+            ? { userId: "other-user", workspaceId }
+            : resolveTestActor(request, workspaceId);
+        },
+      });
+
+      const res = await call("owner", "/sync/ws-1/epoch", {
+        replicationEpoch: EPOCH_2,
+        streamIdentity: STREAM_2,
+      });
+      expect(res.status).toBe(404);
+      expect(liveEditors(storage).liveObjects("ws-1").size).toBe(when === "before" ? 1 : 0);
+      expect(storage.getWorkspaceIdentity("ws-1")).toEqual({
+        replicationEpoch: EPOCH_1,
+        streamIdentity: STREAM_1,
+      });
+    },
+  );
 
   it("rejects overlapping concurrent rotations so newly settled edits cannot be hidden behind epoch_log_floor", async () => {
     const resumeReauth = Promise.withResolvers<void>();
@@ -336,7 +374,7 @@ describe("workspace identity rotation auto-drain", () => {
         });
         return fence();
       },
-      afterReconcile() {
+      afterSocketsClosed() {
         holdNextReauth = true;
       },
       resolveActor(request, workspaceId) {

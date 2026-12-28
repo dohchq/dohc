@@ -845,7 +845,6 @@ async function drainWorkspaceLiveNotesForRotation(input: {
       signal.throwIfAborted();
       if (reauthenticate) await reauthenticate();
       guard();
-      if (row.retired) continue;
       if (!host) throw relayError("edits-pending", STOP_LIVE_FIRST_MSG);
       const stopped = await stopAndRetireLiveNote(
         { storage, host, rooms },
@@ -886,6 +885,10 @@ async function drainWorkspaceLiveNotesForRotation(input: {
       throw relayError("edits-pending", STOP_LIVE_FIRST_MSG);
     throw error;
   }
+  // Retired notes can still have open sockets after the last active note stops.
+  signal.throwIfAborted();
+  if (reauthenticate) await reauthenticate();
+  guard();
   sockets?.stopWorkspace(workspaceId);
   host?.reconcile();
   await waitForWorkspaceDrain(storage, workspaceId, signal);
