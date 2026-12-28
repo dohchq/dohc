@@ -618,10 +618,17 @@ Run `pnpm qa:prepare`. Then run this from `apps/desktop`:
 
 ```powershell
 $env:DOHC_PROFILE_OUTPUT = '<new directory>'
-node scripts/run-playwright.mjs --config e2e/profiling/playwright.config.ts e2e/profiling/large-note-typing-profile.spec.ts --workers=1 --output <new directory>/playwright
+node scripts/run-playwright.mjs --config e2e/profiling/playwright.config.ts e2e/profiling/large-note-typing-profile.spec.ts --workers=1 --output "$env:DOHC_PROFILE_OUTPUT/playwright"
 ```
 
-Read `large-note-typing.json` in the output directory.
+Read `large-note-typing.json` in the output directory. Reports, CPU profiles and traces use
+the exact directory you set. If a file already exists, the run fails and leaves that file
+and any earlier results in place. Set `DOHC_PROFILE_OUTPUT` to a fresh directory and rerun.
+Keep Playwright's `--output` in its own subdirectory because Playwright clears it on startup.
+To recover files overwritten by an older run, restore them from a backup or file history.
+
+Without `DOHC_PROFILE_OUTPUT`, reports and CPU profiles are only attached to the test.
+The `open` and `timeline` trace modes require an output directory.
 
 | Variable | Default | Effect |
 | --- | --- | --- |

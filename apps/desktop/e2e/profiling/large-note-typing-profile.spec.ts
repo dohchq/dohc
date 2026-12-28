@@ -2,11 +2,11 @@ import { sampleStats } from "./inputSample";
 import { expect, test, type Page } from "@playwright/test";
 import type { CDPSession, ElectronApplication } from "playwright";
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { cpus, freemem, totalmem } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { largeNoteOutput } from "../../../../tools/perf-profiling/large-note-output.ts";
 import { launchDesktopApp } from "../helpers/desktopApp";
 import { LINE_END } from "../helpers/keys";
 import { LARGE_NOTE_SECTIONS, largeNote, type LargeNoteKind } from "../helpers/largeNotes";
@@ -215,10 +215,12 @@ async function settle(page: Page, quietMs: number): Promise<number> {
 test("@large-note-typing times keystrokes in small, plain and block-heavy notes", async ({}, testInfo) => {
   test.setTimeout(30 * 60_000);
   const cpuProfile = TRACE === "1";
-  const openDir = TRACE === "open" ? profileOutputDir() : undefined;
-  const timelineDir = TRACE === "timeline" ? profileOutputDir() : undefined;
   // A passing test's attachments are not kept on disk, so results also go to the output folder.
-  const output = openDir ?? timelineDir ?? process.env.DOHC_PROFILE_OUTPUT?.trim();
+  const output = await largeNoteOutput(
+    TRACE === "open" || TRACE === "timeline" ? profileOutputDir() : process.env.DOHC_PROFILE_OUTPUT,
+  );
+  const openTrace = TRACE === "open" ? output : undefined;
+  const timeline = TRACE === "timeline" ? output : undefined;
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   let sampling = true;
@@ -259,11 +261,10 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
     if (EXTRA_CSS) await page.addStyleTag({ content: EXTRA_CSS });
     const rounds: Array<Record<string, unknown> & { kind: Kind; samples: InputTiming[] }> = [];
     const testStartedAt = performance.now();
-    if (output) await mkdir(output, { recursive: true });
     const keep = async (name: string, value: unknown) => {
       const body = JSON.stringify(value);
       await testInfo.attach(name, { body, contentType: "application/json" });
-      if (output) await writeFile(join(output, name), body);
+      await output?.write(name, body);
     };
     const step = (text: string) =>
       console.log(
@@ -296,7 +297,7 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
       const headings = kind === "small" ? 12 : LARGE_NOTE_SECTIONS;
       // From before the open: main keeps working long after the note is editable.
       const stopMainProfile = cpuProfile ? await startMainProfile(desktop.app) : null;
-      if (openDir)
+      if (openTrace)
         await desktop.app.evaluate(({ contentTracing }) =>
           contentTracing.startRecording({
             included_categories: ["toplevel", "accessibility", "ipc", "mojom", "devtools.timeline"],
@@ -335,18 +336,18 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
       step(
         `caret placed after ${Math.round(clickToCaretMs)} ms, accessibility [${await accessibilityFeatures()}]`,
       );
-      if (openDir) {
+      if (openTrace) {
         const recorded = await desktop.app.evaluate(({ contentTracing }) =>
           contentTracing.stopRecording(),
         );
-        await copyFile(recorded, join(openDir, `${kind}-${rounds.length + 1}-open-trace.json`));
+        await openTrace.copy(`${kind}-${rounds.length + 1}-open-trace.json`, recorded);
       }
       // The profile covers the warm-ups too: the first keys after an open are the slowest.
       const capture = cpuProfile ? await startCdpCapture(desktop.app, page) : null;
       const warmups = await typeKeys(keyboard, page, WARMUPS);
       step(`warm-ups ${warmups.map((sample) => Math.round(sample.totalMs)).join(", ")} ms`);
       const before = await processes(appPid);
-      if (timelineDir)
+      if (timeline)
         await desktop.app.evaluate(({ contentTracing }) =>
           contentTracing.startRecording({
             included_categories: [
@@ -361,11 +362,11 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
       const samples = await typeKeys(keyboard, page, SAMPLES);
       const typingMs = performance.now() - typingStartedAt;
       step(`typed ${SAMPLES} keys in ${Math.round(typingMs)} ms`);
-      if (timelineDir) {
+      if (timeline) {
         const recorded = await desktop.app.evaluate(({ contentTracing }) =>
           contentTracing.stopRecording(),
         );
-        await copyFile(recorded, join(timelineDir, `${kind}-${rounds.length + 1}-timeline.json`));
+        await timeline.copy(`${kind}-${rounds.length + 1}-timeline.json`, recorded);
       }
       const captured = capture ? await capture.stop() : null;
       const afterTyping = await processes(appPid);
@@ -411,7 +412,7 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
       samplesPerRound: SAMPLES,
       method: "key event timestamp to changed input, to the first frame, and to the second frame",
       keyIntervalMs: KEY_INTERVAL_MS,
-      profiling: cpuProfile || !!timelineDir || !!openDir,
+      profiling: cpuProfile || !!timeline || !!openTrace,
       spellcheck: SPELLCHECK,
       switches: SWITCHES,
       disabledFeatures: DISABLED_FEATURES,

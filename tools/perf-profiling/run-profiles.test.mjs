@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { largeNoteOutput } from "./large-note-output.ts";
 import { runProfilingScenarios } from "./run-profiles.mjs";
 import { seedProfilingWorkspaces } from "./seed-workspaces.mjs";
 
@@ -32,4 +33,20 @@ test("a failed profile leaves unrelated workspaces and later results intact", as
     /already exists/,
   );
   assert.equal(await readFile(join(output, "second.json"), "utf8"), "{}");
+});
+
+test("large note reports and traces keep earlier files in the exact output directory", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "dohc-large-note-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, "results\u00a0");
+  const output = await largeNoteOutput(directory);
+  const recorded = join(root, "recorded.json");
+  await writeFile(recorded, "new trace");
+  await output.write("report.json", "original report");
+  await output.write("trace.json", "original trace");
+
+  await assert.rejects(output.write("report.json", "new report"), { code: "EEXIST" });
+  await assert.rejects(output.copy("trace.json", recorded), { code: "EEXIST" });
+  assert.equal(await readFile(join(directory, "report.json"), "utf8"), "original report");
+  assert.equal(await readFile(join(directory, "trace.json"), "utf8"), "original trace");
 });
