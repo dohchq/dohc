@@ -56,8 +56,15 @@ vi.mock("../icons", () => ({
 }));
 vi.mock("../theme", () => ({ useTheme: () => ({}) }));
 vi.mock("../RipplePressable", () => ({
-  RipplePressable: ({ children, onPress }: { children: ReactNode; onPress(): void }) =>
-    h("button", { onClick: onPress }, children),
+  RipplePressable: ({
+    children,
+    onPress,
+    accessibilityLabel,
+  }: {
+    children: ReactNode;
+    onPress(): void;
+    accessibilityLabel?: string;
+  }) => h("button", { onClick: onPress, "aria-label": accessibilityLabel }, children),
 }));
 const account = vi.hoisted(() => ({ signIn: {} }));
 vi.mock("../account/AccountProvider", () => ({ useSignIn: () => account.signIn }));
@@ -322,8 +329,11 @@ it("inspects a bound Room pair without changing the staged choice, note or singl
   const note = screen.querySelector("textarea");
   expect(note?.value).toBe("Keep the type from A");
   await showRoom(true);
+  expect(screen.textContent).toContain("Compare pictures");
+  expect(screen.querySelector('[aria-label="Preview B. Light/Plan.png"]')).not.toBeNull();
   expect(server.calls.map((call) => call.path)).toEqual([dark, light]);
   await tap("B" + a.pathHint);
+  expect(screen.querySelector('[aria-label="Close preview of B. Light/Plan.png"]')).not.toBeNull();
   expect(screen.querySelector("img[alt]")?.getAttribute("src")).toContain("/1/");
   await tap("A" + b.pathHint);
   expect(screen.querySelector("img[alt]")?.getAttribute("src")).toContain("/2/");
@@ -360,6 +370,8 @@ it("switches between the actual Room pictures inline without replacing the poll 
   expect(screen.textContent).not.toContain(a.pathHint);
   const field = screen.querySelector("textarea");
   await show(1, "trip", poll, [a, b]);
+  expect(screen.textContent).toContain("Compare pictures");
+  expect(screen.querySelector('[aria-label="Preview Light/Plan.png"]')).not.toBeNull();
   expect(server.calls.map((c) => c.path)).toEqual([light, dark]);
   expect(screen.querySelectorAll("img")).toHaveLength(2);
   await tap(a.pathHint);
@@ -400,6 +412,7 @@ it("keeps an unbound or missing alternative neutral and never reads a bare path"
   await tap(a.pathHint);
   expect(screen.querySelector("img[alt]")?.getAttribute("alt")).toBe(a.pathHint);
   await show(2, "trip", poll, [a]);
+  expect(screen.textContent).not.toContain("Compare pictures");
   expect(screen.querySelector("img[alt]")).toBeNull();
   await tap("Plan.png");
   expect(screen.querySelector("img[alt]")?.getAttribute("alt")).toBe("Plan.png");

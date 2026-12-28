@@ -1,7 +1,7 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { sharingWords } from "@dohc/interface-words/sharing";
-import { canvasWords, workspaceWords } from "@dohc/interface-words/workspace";
+import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { decisionImages } from "@dohc/workspace-contracts/canvas";
 import {
   meetsEnginePathBounds,
@@ -182,7 +182,9 @@ function Thumbnail({
           accessibilityLabel={
             expanded === undefined
               ? workspaceWords.openFile(name)
-              : `${expanded ? canvasWords.zoomOut : canvasWords.zoomIn}. ${pictureTitle(picture)}`
+              : expanded
+                ? chatWords.closePicturePreview(pictureTitle(picture))
+                : chatWords.previewPicture(pictureTitle(picture))
           }
           accessibilityState={{ expanded }}
           android_ripple={ripple(theme)}
@@ -288,6 +290,11 @@ function PicturePair({ scope, pictures }: { scope: EvidenceScope; pictures: read
   }, [read?.uri]);
   return (
     <>
+      {pictures.length === 2 ? (
+        <Text accessibilityRole="header" style={[styles.heading, { color: theme.muted }]}>
+          {chatWords.comparePictures}
+        </Text>
+      ) : null}
       {active && read ? (
         <View style={[styles.inspector, { backgroundColor: theme.panel }]}>
           <View style={styles.preview}>
@@ -379,6 +386,7 @@ export function QuestionPictures({
 }
 
 const styles = StyleSheet.create({
+  heading: { fontSize: 15, fontWeight: "600" },
   inspector: { borderRadius: 12, overflow: "hidden" },
   preview: { width: "100%", aspectRatio: 1, maxHeight: 420, justifyContent: "center" },
   previewName: { fontSize: 15, textAlign: "center", padding: 8 },
