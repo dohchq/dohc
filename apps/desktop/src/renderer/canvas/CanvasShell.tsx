@@ -96,6 +96,7 @@ import {
   keepSeenCanvases,
   seenAs,
   seenHome,
+  seenCanvas,
   seenOrStandIn,
   useSeenCanvas,
   useStandIns,
@@ -138,6 +139,7 @@ import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/work
 import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost";
 import {
   CanvasFooter,
+  CanvasActivity,
   CanvasStyle,
   createMarkdown,
   pasteOnCanvas,
@@ -1327,7 +1329,7 @@ function Desk({
   selected.current = id;
   // Keep the last answer while chat activity rereads, so Running doesn't flicker away.
   const status = useWorkspaceQuery(session, {
-    key: "runs",
+    key: `runs:${workspace.sync}:${account.revision}`,
     load: async (signal) => {
       try {
         const answer = await bridge().listChatUnread({ workspaceId });
@@ -1349,19 +1351,19 @@ function Desk({
         sources: () => sources.current.values(),
         readRooms: () => void readRooms.current(),
       }),
-    [workspaceId],
+    [workspaceId, workspace.sync, account.revision],
   );
   useEffect(() => agentWatch.start(), [agentWatch]);
   useRevisionChange(revision, () => {
     void status.retry();
   });
   const runs = useMemo(() => {
-    const byChannel = new Map<string, boolean | undefined>();
+    const byChannel = new Map<string, { activeRun?: boolean | undefined; unreadCount: number }>();
     for (const chat of status.value?.chats ?? [])
-      if (!byChannel.has(chat.channelId)) byChannel.set(chat.channelId, chat.activeRun);
+      if (!byChannel.has(chat.channelId)) byChannel.set(chat.channelId, chat);
     return byChannel;
   }, [status.value]);
-  const runFor = (r: CanvasRecord) => runs.get(r.channel.id);
+  const runFor = (r: CanvasRecord) => runs.get(r.channel.id)?.activeRun;
   const previous = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!pending || creatingPlan.current !== pending) return;
@@ -2543,6 +2545,16 @@ function Desk({
       record,
       id: record.layout.id,
       title: record.layout.title,
+      activity:
+        seenIn !== null && !agentOff(record.channel)
+          ? {
+              watch: agentWatch,
+              canvas: record.layout.id,
+              room: record.channel.id,
+              unread: !status.error && !!runs.get(record.channel.id)?.unreadCount,
+              seen: isMain(initial.version.id) ? seenCanvas(seenIn, record.layout.id) : undefined,
+            }
+          : undefined,
       actions: () => canvasActions(record),
       archive: record.layout.deleted
         ? "Deleted"
@@ -3091,7 +3103,7 @@ function Desk({
       </div>
       {/* Each opening starts unfiltered, and typing re-renders only the list. */}
       <CanvasListFilter key={`${archive ?? "all"}:${listOpenKey}`} group={group}>
-        {({ record: r, pinned }) => {
+        {({ record: r, pinned, activity }) => {
           const { layout } = r;
           if (layout.deleted)
             return (
@@ -3116,7 +3128,7 @@ function Desk({
               <button className="cv-row" onClick={() => selectTab(layout.id)}>
                 {pinned ? <Pin size={14} /> : <span className="cv-disc" />}
                 <span>{layout.title}</span>
-                {runFor(r) && <small>Running</small>}
+                <CanvasActivity activity={activity} />
                 {id === layout.id && <Check size={14} />}
               </button>
               {archive ? (

@@ -14,7 +14,15 @@ import {
   SquareKanban,
   Table2,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentPropsWithRef,
+  type ReactNode,
+} from "react";
 import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 import { bridge } from "../bridge";
@@ -25,11 +33,64 @@ import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
 import { importCanvasFiles } from "./canvasImport";
 import type { QuestionControls } from "./needsYou/NeedsYou";
+import type { createAgentWatch } from "./agentWatch";
+import type { SeenCanvas } from "./seen";
 import { useTabDrag } from "./tabDrag";
 import { holdTypeAhead, refuseTypeAhead, renameTypeAhead } from "./typeAhead";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 import type { CanvasContext, Point } from "./types";
 import { CanvasPicture } from "./CanvasBackground";
+
+type Activity = {
+  watch: ReturnType<typeof createAgentWatch>;
+  canvas: string;
+  room: string;
+  unread: boolean;
+  seen: SeenCanvas | undefined;
+};
+
+const quiet = () => () => {};
+const unchanged = () => false;
+
+function useActivity(activity: Activity | undefined) {
+  const doing = useSyncExternalStore(activity?.watch.subscribe ?? quiet, () => {
+    const state = activity?.watch.doing(activity.canvas, activity.room);
+    return state?.waiting ? "waiting" : state?.working ? "working" : undefined;
+  });
+  const changed = useSyncExternalStore(
+    activity?.seen?.onChange ?? quiet,
+    activity?.seen?.changed ?? unchanged,
+  );
+  const words = [
+    doing === "waiting" ? "Agent waiting" : doing === "working" ? "Agent working" : "",
+    activity?.unread ? "Unread in Room" : changed ? "Changed widgets" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return { words, mark: doing ?? (words ? "changed" : undefined) };
+}
+
+export function CanvasActivity({ activity }: { activity: Activity | undefined }) {
+  const { words } = useActivity(activity);
+  return words ? <small>{words}</small> : null;
+}
+
+// Keep the tab name stable for keyboard navigation. Descriptions carry the
+// extra context, and a status change never changes the size of a drag target.
+function CanvasTab({
+  activity,
+  ...button
+}: ComponentPropsWithRef<"button"> & { activity: Activity | undefined }) {
+  const { words, mark } = useActivity(activity);
+  return (
+    <button
+      {...button}
+      data-activity={mark}
+      title={words ? button.title + " · " + words : button.title}
+      aria-description={[words, button["aria-description"]].filter(Boolean).join(". ") || undefined}
+    />
+  );
+}
 
 export const palette = ["Paper", "Mint", "Dusk", "Lakeside"] as const;
 type Style = (typeof palette)[number];
@@ -210,6 +271,7 @@ export function CanvasFooter({
     id: string;
     title: string;
     style?: Style | "Custom";
+    activity?: Activity | undefined;
     pinned: boolean;
     actions: () => MenuEntry[];
   }[];
@@ -310,7 +372,8 @@ export function CanvasFooter({
               tabs[index - 1]?.pinned === tab.pinned || tabs[index + 1]?.pinned === tab.pinned;
             return (
               <div className="cv-tab-slot" key={tab.id} data-cv-slot={tab.id}>
-                <button
+                <CanvasTab
+                  activity={tab.id === id ? undefined : tab.activity}
                   data-cv-tab={tab.id}
                   ref={tab.id === id ? current : undefined}
                   aria-current={tab.id === id ? "page" : undefined}
@@ -378,7 +441,7 @@ export function CanvasFooter({
                   <span>{tab.title}</span>
                   {tab.pinned && <Pin size={12} aria-hidden />}
                   {focusMode && tab.id === id && <ChevronDown className="cv-more-tabs" size={13} />}
-                </button>
+                </CanvasTab>
                 {needsYou?.badge({ id: tab.id, title: tab.title })}
               </div>
             );

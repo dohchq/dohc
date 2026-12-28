@@ -171,7 +171,10 @@ export function CanvasUpdates(props: {
           {progress ?? stops.length}
           {!visit && <span className="cv-updates-word"> changed</span>}
           {visit && (
-            <span className="sr-only"> · {current ? title(current) : "Widget removed"}</span>
+            <span className="cv-update-title">
+              {" "}
+              · {current ? title(current) : "Widget removed"}
+            </span>
           )}
         </span>
         {visit && (next ? <ArrowRight size={15} /> : <CornerUpLeft size={15} />)}

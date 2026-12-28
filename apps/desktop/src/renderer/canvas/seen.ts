@@ -109,6 +109,9 @@ export const SHOWN_MS = 300;
 export const hash = (text: string) => textHash(text).toString(36);
 
 const PREFIX = "dohc:seen:";
+// Reserved alongside the widget UUIDs and thread: ids. One bit lets a cold
+// Main tab point back here without loading any widgets or source fingerprints.
+const RETURN = "$return";
 let beats = 0;
 
 /** The widgets of one canvas. A damaged, full or unavailable store leaves marks working from memory. */
@@ -117,6 +120,31 @@ export class SeenCanvas {
   private readonly widgets = new Map<string, Widget>();
   private readonly listeners = new Map<string, Set<() => void>>();
   private closed = false;
+  private readonly pending = new Set<string>();
+  private readonly changes = new Set<() => void>();
+  private returning = false;
+  private savingReturn = false;
+
+  changed = () => this.returning || this.pending.size > 0;
+  onChange = (listener: () => void) => {
+    this.changes.add(listener);
+    return () => void this.changes.delete(listener);
+  };
+
+  private changedSince(before: boolean) {
+    if (this.closed || this.early || before === this.changed()) return;
+    if (!this.savingReturn) {
+      this.savingReturn = true;
+      queueMicrotask(() => {
+        this.savingReturn = false;
+        if (this.closed) return;
+        const key = this.prefix + RETURN;
+        if (this.changed()) keepEntry(key, "1");
+        else dropEntry(key);
+      });
+    }
+    for (const listener of this.changes) listener();
+  }
   // What lists and apps said before it was known whose record this is.
   private early: { say: (seen: SeenCanvas) => void; keep: boolean }[] | null;
   private heir?: SeenCanvas;
@@ -132,6 +160,11 @@ export class SeenCanvas {
   constructor(home: string | null, canvas: string) {
     this.prefix = `${PREFIX}${home}:${canvas}:`;
     this.early = home === null ? [] : null;
+    try {
+      this.returning = !this.early && localStorage.getItem(this.prefix + RETURN) === "1";
+    } catch {
+      // In memory only.
+    }
   }
 
   /**
@@ -582,8 +615,21 @@ export class SeenCanvas {
   keep(ids: ReadonlySet<string>, version?: string): void {
     const gone = (id: string) =>
       !ids.has(id) && (isMain(version) ? !id.includes("@") : id.endsWith(inVersion(version!)));
-    for (const id of this.widgets.keys()) if (gone(id)) this.widgets.delete(id);
-    forget((key) => key.startsWith(this.prefix) && gone(key.slice(this.prefix.length)));
+    const before = this.changed();
+    // Once visibly back, only actual differences count. Returning never acknowledges a widget.
+    if (isMain(version)) this.returning = false;
+    for (const id of this.widgets.keys())
+      if (gone(id)) {
+        this.widgets.delete(id);
+        this.pending.delete(id);
+      }
+    this.changedSince(before);
+    forget(
+      (key) =>
+        key.startsWith(this.prefix) &&
+        key !== this.prefix + RETURN &&
+        gone(key.slice(this.prefix.length)),
+    );
   }
 
   /** The canvas is gone. What is still open on it saves nothing more. */
@@ -624,6 +670,7 @@ export class SeenCanvas {
         listTops: kept?.list ? [{ at: 0, revision: listTop(kept.list) }] : [],
       };
       this.widgets.set(id, widget);
+      if (widget.beat && !id.includes("@")) this.pending.add(id);
     }
     return widget;
   }
@@ -642,6 +689,12 @@ export class SeenCanvas {
   }
 
   private tell(id: string) {
+    if (!id.includes("@")) {
+      const before = this.changed();
+      if (this.widgets.get(id)?.beat) this.pending.add(id);
+      else this.pending.delete(id);
+      this.changedSince(before);
+    }
     for (const listener of this.listeners.get(id) ?? []) listener();
   }
 
@@ -720,13 +773,18 @@ function keepEntry(key: string, text: string) {
   }
 }
 
+function dropEntry(key: string) {
+  try {
+    localStorage.removeItem(key);
+    sizes?.delete(key);
+  } catch {
+    // In memory only.
+  }
+}
+
 function forget(gone: (key: string) => boolean) {
   try {
-    for (const key of Object.keys(localStorage))
-      if (gone(key)) {
-        localStorage.removeItem(key);
-        sizes?.delete(key);
-      }
+    for (const key of Object.keys(localStorage)) if (gone(key)) dropEntry(key);
   } catch {
     // Nothing kept, nothing to drop.
   }
