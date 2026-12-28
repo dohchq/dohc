@@ -3,10 +3,13 @@ import {
   PHONE_OPEN_QUESTIONS_MAX,
   type OpenQuestions,
 } from "@dohc/workspace-contracts/phone-reads";
+import { visibleSharePath, type ShareFileScope } from "@dohc/security-contract/share-selector";
 import { asRecord } from "@dohc/workspace-core";
+import { sha256Hex } from "@dohc/workspace-core/hash";
+import { isCanvasLayoutPath } from "../canvasPaths";
 import { isOwnAgentMessage } from "../chatMessageInterest";
 import { isOwnerLogOrigin } from "../relayLogInputs";
-import { decisionApplies } from "../shareFilter";
+import { decisionApplies, MAIN_VERSION_ID } from "../shareFilter";
 import { shownThreadPaths, threadPathsInTransaction } from "./accountFeed";
 import type { StorageContext } from "./context";
 import { earliestAppend } from "./objectIndex";
@@ -25,6 +28,10 @@ export const OPEN_QUESTION_LOOKUPS = 1_000;
 const MESSAGE_BYTES = 16_384;
 /** The allowance for one question's alert or one page of Room history, counted the same way. */
 export const QUESTION_DECISIONS = 1_000;
+// A local MCP question can attach 32 files. Bound the work separately from decisions
+// so a page of attachments cannot crowd out the answer to a question.
+const QUESTION_FILES = 32;
+export const PAGE_ATTACHMENTS = 4 * QUESTION_FILES;
 
 const cost = (json: unknown, bytes: number) => 1 + Math.floor(String(json).length / bytes);
 
@@ -37,6 +44,10 @@ export function initializeOpenQuestionIndex(db: SqliteDb): void {
     ON sync_relay_log(workspace_id, json_extract(payload_json, '$.messageId'),
       json_extract(payload_json, '$.threadId'), relay_seq)
     WHERE op_kind = 'chat.decision.set' AND json_valid(payload_json)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_relay_question_files
+    ON sync_relay_log(workspace_id, origin_id, json_extract(payload_json, '$.messageId'),
+      json_extract(payload_json, '$.threadId'), relay_seq)
+    WHERE op_kind = 'chat.attachment.add' AND json_valid(payload_json)`);
 }
 
 export interface Decision {
@@ -155,12 +166,128 @@ function standingQuestion(
   return { ...standing, payload: parsed(winner.payload_json)! };
 }
 
+type RoomQuestion = {
+  workspaceId: string;
+  threadId: string;
+  messageId: string;
+  relaySeq: number;
+  createdAtMs: number;
+  files: ShareFileScope;
+};
+
+// Match apply_attachment and attachment_id_for. A section has a different identity,
+// but only its file can be followed to a current revision.
+function attachedObject(p: Record<string, unknown> | null, q: RoomQuestion) {
+  if (
+    !p ||
+    !q.messageId ||
+    !q.threadId ||
+    p.messageId !== q.messageId ||
+    p.threadId !== q.threadId ||
+    p.targetKind !== "file" ||
+    p.createdAtMs !== q.createdAtMs
+  )
+    return;
+  const { objectId, pathHint, headingText, headingAnchor, headingOccurrence } = p;
+  if (
+    typeof objectId !== "string" ||
+    !objectId ||
+    objectId.length > 200 ||
+    !objectId.isWellFormed()
+  )
+    return;
+  if (
+    pathHint != null &&
+    (typeof pathHint !== "string" || visibleSharePath(q.files, pathHint) !== pathHint)
+  )
+    return;
+  let key = q.messageId + "file" + objectId;
+  if (headingText != null || headingAnchor != null || headingOccurrence != null) {
+    const heading = (value: unknown, max: number): value is string =>
+      typeof value === "string" &&
+      value.length > 0 &&
+      value.length <= max &&
+      value.isWellFormed() &&
+      !/[\u0000-\u001f\u007f]/u.test(value);
+    if (
+      !heading(headingText, 300) ||
+      !heading(headingAnchor, 400) ||
+      typeof headingOccurrence !== "number" ||
+      !Number.isSafeInteger(headingOccurrence) ||
+      headingOccurrence < 0
+    )
+      return;
+    key = [q.messageId, "file", objectId, headingAnchor, headingOccurrence].join("\0");
+  }
+  return sha256Hex(key) === p.attachmentId ? objectId : undefined;
+}
+
+function questionFiles(
+  storage: StorageContext,
+  q: RoomQuestion,
+  originId: string,
+  epochLogFloor: number,
+  budget: { attachments: number },
+) {
+  if (budget.attachments <= 0) return;
+  const { workspaceId, messageId, threadId } = q;
+  const objects = new Set<string>();
+  // The engine journals attachments with their message, from the same device.
+  // Other writers' rows must not affect either the result or its budget.
+  let count = 0;
+  for (const row of storage.db
+    .prepare(
+      `SELECT CASE WHEN relay_admission IS NULL AND (settlement_admission_json IS NULL OR
+              json_extract(settlement_admission_json, '$.status') IS NOT 'refused') THEN payload_json END AS payload_json
+       FROM sync_relay_log INDEXED BY idx_sync_relay_question_files
+       WHERE workspace_id = ? AND origin_id = ? AND op_kind = 'chat.attachment.add' AND json_valid(payload_json)
+         AND json_extract(payload_json, '$.messageId') = ? AND json_extract(payload_json, '$.threadId') = ?
+         AND relay_seq > ? ORDER BY relay_seq LIMIT ?`,
+    )
+    .iterate(workspaceId, originId, messageId, threadId, epochLogFloor, QUESTION_FILES + 1)) {
+    budget.attachments -= cost(row.payload_json, DECISION_BYTES);
+    if (budget.attachments < 0 || ++count > QUESTION_FILES) return;
+    const objectId = attachedObject(parsed(row.payload_json), q);
+    if (objectId) objects.add(objectId);
+  }
+  const files = [];
+  for (const objectId of objects) {
+    // Bound the raw history too. currentObjectFile skips refused changes before
+    // counting its 32 moments, and a long run of refusals can hide the last known file.
+    const earlier = storage.db
+      .prepare(
+        `SELECT relay_seq FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
+       WHERE workspace_id = ? AND version_id = ? AND object_id = ? AND relay_seq > ?
+       ORDER BY relay_seq DESC LIMIT 1 OFFSET 32`,
+      )
+      .get(workspaceId, MAIN_VERSION_ID, objectId, epochLogFloor);
+    const current = storage.currentObjectFile({
+      workspaceId,
+      versionId: MAIN_VERSION_ID,
+      objectId,
+      inPlace: true,
+      epochLogFloor: earlier ? Number(earlier.relay_seq) : epochLogFloor,
+    });
+    if (!current || current === "reset") continue;
+    const { path, blobSha256 } = current;
+    if (
+      visibleSharePath(q.files, path) !== path ||
+      isCanvasLayoutPath(path) ||
+      storage.isLayoutRevision(workspaceId, objectId, blobSha256)
+    )
+      continue;
+    if (storage.missingBlobs(workspaceId, [blobSha256]).length) continue;
+    files.push({ path, blobSha256 });
+  }
+  return files.length ? files : undefined;
+}
+
 // Only for an already readable owner message in a private Room. A message ID can reappear
 // after restore, so bind both ends to the current log, including the exact sequence to read.
 export function roomDecision(
   storage: StorageContext,
-  message: { workspaceId: string; threadId: string; messageId: string; relaySeq: number },
-  budget: { remaining: number },
+  message: RoomQuestion,
+  budget: { remaining: number; attachments: number },
 ) {
   const { workspaceId, threadId, messageId, relaySeq } = message;
   const floor = getEpochLogFloor(storage, workspaceId);
@@ -184,6 +311,7 @@ export function roomDecision(
   if (question?.relaySeq !== relaySeq || !isOwnerLogOrigin(question.originId)) return null;
   const { options, chosenOption, resolvedByMessageId } = decision.payload;
   return {
+    currentFiles: questionFiles(storage, message, question.originId, floor, budget),
     decisionState: decision.open ? ("open" as const) : ("resolved" as const),
     options: Array.isArray(options) ? (options as string[]) : [],
     chosenOption: typeof chosenOption === "string" ? chosenOption : undefined,

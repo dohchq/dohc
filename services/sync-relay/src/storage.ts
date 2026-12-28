@@ -1455,7 +1455,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return listOpenQuestions(this, userId);
   }
 
-  roomDecision(message: Parameters<typeof roomDecision>[1], budget: { remaining: number }) {
+  roomDecision(
+    message: Parameters<typeof roomDecision>[1],
+    budget: Parameters<typeof roomDecision>[2],
+  ) {
     return roomDecision(this, message, budget);
   }
 

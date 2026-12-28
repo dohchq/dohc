@@ -1202,6 +1202,12 @@ orders decisions across all writers before checking the winning writer and threa
 choice unless the exact reply is still visible in the same thread after the last restore. Match
 `resolvedByMessageId` and `resolvedByRelaySeq` to the reply and keep its full conditions. If the
 question or reply is unavailable, leave work that depends on it alone. A decision grants no access.
+
+The question's optional `currentFiles` lists readable attachments by current Main path and digest.
+The relay follows the tracked object, never a saved path hint. It can omit files, including when a
+lookup or response reaches its limit. The list says nothing about the contents at decision time.
+Read with `dohc_read_file` by `blobSha256`, then reread the same question and verify the path and
+digest still match. A copy can keep an old digest readable after the attached file changes.
 See the [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
 
 ## An agent stays out of a shared Room on this computer
