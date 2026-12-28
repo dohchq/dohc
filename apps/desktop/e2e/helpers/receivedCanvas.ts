@@ -384,7 +384,10 @@ export async function withReceivedCanvas(
       profileAt: async (level) => {
         if ((await profile()).args.at(-1) !== level) {
           await cli("share", "level", shared.shareId, grantId, level);
-          await recipient!.page.getByRole("button", { name: "Refresh", exact: true }).click();
+          const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+          await refresh.click();
+          // The profile can show the new level while Refresh still replaces the file session.
+          await expect(refresh).toBeEnabled({ timeout: 30_000 });
         }
         await expect
           .poll(async () => (await profile()).args.at(-1), { timeout: 30_000 })
