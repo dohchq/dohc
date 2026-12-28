@@ -36,7 +36,14 @@ import { appendDrawingDraft } from "./CanvasRoom";
 import type { DrawingEditorHandle, DrawingEditorProps } from "./DrawingEditor";
 import type { Bounds, CameraLink, CanvasContext, Placement } from "./types";
 import { inkScene, intersects, liveInk, type LiveInk } from "./canvasInk";
-import { concealed, detached, followWidgets, pictureRuns, suggestionOf } from "./drawingScene";
+import {
+  canvasMark,
+  concealed,
+  detached,
+  followWidgets,
+  pictureRuns,
+  suggestionOf,
+} from "./drawingScene";
 import { useInkFiles, type InkFiles } from "./useInkFiles";
 import "./ink.css";
 
@@ -100,8 +107,29 @@ function useStableInkPlacements(placements: readonly Placement[]) {
     stable.current = placements;
   return stable.current;
 }
+
+// The editor can snap to any widget. Projecting existing marks only depends on
+// the widgets they name, including ones that may return to the canvas later.
+function useBoundPlacements(
+  snapshots: readonly ElementSnapshot[],
+  placements: readonly Placement[],
+  folder: string,
+) {
+  const bound = useMemo(() => {
+    const ids = new Set<string>();
+    for (const e of snapshots) {
+      const mark = canvasMark(e, folder);
+      if (mark?.start) ids.add(mark.start.id);
+      if (mark?.end) ids.add(mark.end.id);
+    }
+    return ids;
+  }, [snapshots, folder]);
+  const cards = useMemo(() => placements.filter((p) => bound.has(p.id)), [placements, bound]);
+  return useStableInkPlacements(cards);
+}
+
 const sameElements = (a: readonly ElementSnapshot[], b: readonly ElementSnapshot[]) =>
-  a.length === b.length && a.every((e, i) => e === b[i]);
+  a === b || (a.length === b.length && a.every((e, i) => e === b[i]));
 // Retains the previous array while it holds the same elements.
 function useStableElements(elements: ElementSnapshot[]) {
   const stable = useRef(elements);
@@ -237,16 +265,14 @@ export function CanvasInk(props: Props) {
   // From here on it is a drawing like any other, and can close and open again.
   if (session && (creation === "created" || creation === "failed")) setCreation("opened");
   const scene = useSyncExternalStore(session?.subscribe ?? empty, session?.current ?? noScene);
-  const drafted = (creation !== "opened" && first) || NONE;
-  const inkCards = useStableInkPlacements(placements);
+  const snapshots = scene ?? ((creation !== "opened" && first) || NONE);
+  const editorCards = useStableInkPlacements(placements);
+  const inkCards = useBoundPlacements(snapshots, editorCards, folder);
   const elements = useMemo(
-    () => followWidgets(scene ?? drafted, inkCards, folder),
-    [scene, drafted, inkCards, folder],
+    () => followWidgets(snapshots, inkCards, folder),
+    [snapshots, inkCards, folder],
   );
-  const marks = useMemo(
-    () => inkScene(scene ?? drafted, inkCards, folder),
-    [scene, drafted, inkCards, folder],
-  );
+  const marks = useMemo(() => inkScene(snapshots, inkCards, folder), [snapshots, inkCards, folder]);
   const images = useInkFiles(session, scene ?? NONE, engine.readArtifactAsset);
   const { readArtifactAsset, addImage, flushPendingLocalUpdates } = engine;
   const store = useMemo(
@@ -428,8 +454,11 @@ export function CanvasInk(props: Props) {
     };
   }, [opened, active, visible, session, workspaceId, path]);
 
-  const batch = marks.find((m) => m.proposal)?.proposal;
-  const proposals = batch ? marks.filter((m) => m.proposal === batch) : [];
+  const batch = useMemo(() => marks.find((m) => m.proposal)?.proposal, [marks]);
+  const proposals = useMemo(
+    () => (batch ? marks.filter((m) => m.proposal === batch) : []),
+    [marks, batch],
+  );
   const drawn = useStableElements(
     useMemo(
       () =>
@@ -448,7 +477,7 @@ export function CanvasInk(props: Props) {
       [elements, folder, batch],
     ),
   );
-  const count = drawn.filter((e) => !e.isDeleted).length;
+  const count = useMemo(() => drawn.filter((e) => !e.isDeleted).length, [drawn]);
 
   const tools = useRef<HTMLDivElement>(null);
   // The drawing covers the canvas, so its tools shake, or Add once they are gone.
@@ -688,7 +717,7 @@ export function CanvasInk(props: Props) {
             files={images.files}
             onFirst={firstMarks}
             folder={folder}
-            placements={inkCards}
+            placements={editorCards}
             camera={camera}
             theme={theme}
             active={active}
