@@ -633,6 +633,61 @@ fn bounded_reconciliation_event_sequences_preserve_collection_invariants() {
 }
 
 #[test]
+fn relation_cleanup_only_counts_unindexed_markdown_directly_in_the_target_folder() {
+    let (_scratch, _, mut store) = open_main_store(WORKSPACE_ID, 1);
+    write_text_for_object(
+        &mut store,
+        "records/collection.yaml",
+        "fields:\n  Peers:\n    type: relation\n    collection: Projects/项目\n    many: true\n",
+        "model-schema-object",
+        "model-schema-moment",
+        2,
+    );
+    write_text_for_object(
+        &mut store,
+        SOURCE_PATH,
+        &format!("---\nid: {SOURCE_ID}\nPeers: [{TARGET_ID}, {CHANGED_TARGET_ID}]\n---\n"),
+        SOURCE_OBJECT,
+        "model-source-moment",
+        3,
+    );
+    // No target schema: only the direct Markdown file should prevent cleanup.
+    for (index, (path, id)) in [
+        ("Projects/项目/direct.MD", TARGET_ID),
+        ("Projects/项目/nested/copy.md", CHANGED_TARGET_ID),
+        ("Projects/项目0/sibling.md", CHANGED_TARGET_ID),
+        ("projects/项目/case.md", CHANGED_TARGET_ID),
+        ("Projects/项目/other.txt", CHANGED_TARGET_ID),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write_text_for_object(
+            &mut store,
+            path,
+            &record_text(id, "Peer"),
+            &format!("peer-object-{index}"),
+            &format!("peer-moment-{index}"),
+            4,
+        );
+    }
+
+    let result = store
+        .write_with(&NoFaults, |tx| {
+            reconcile_collections_in_tx(tx, WORKSPACE_ID, VERSION_ID)
+        })
+        .expect("reconcile unindexed targets");
+    let TxnOutcome::Committed(result) = result else {
+        panic!("relation reconciliation crashed");
+    };
+    assert_eq!(result.relation_cleanups.len(), 1);
+    assert_eq!(
+        result.relation_cleanups[0].target_record_id,
+        CHANGED_TARGET_ID
+    );
+}
+
+#[test]
 fn replacing_an_adopted_path_keeps_the_departed_objects_id_and_remints_the_replacement() {
     let (_scratch, _, mut store) = open_main_store(WORKSPACE_ID, 1);
     write_text_for_object(
