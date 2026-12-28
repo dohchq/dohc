@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { cancellationScope } from "./cancellation.mjs";
 import { pnpm, repoRoot, run } from "./process.mjs";
 import { startTiming, timed } from "./timing.mjs";
@@ -15,7 +16,12 @@ import {
   slowest,
   testRecordReporter,
 } from "./flaky.mjs";
-import { affectedPackages, packageReferences, scriptCommand } from "./selection.mjs";
+import {
+  affectedPackages,
+  packageReferences,
+  readWorkspacePackages,
+  scriptCommand,
+} from "./selection.mjs";
 
 const databasePackages = new Set([
   "@dohc/workspace-postgres",
@@ -570,16 +576,61 @@ export async function testWorkspace({
   }
 }
 
+const usage = `Run one workspace Vitest file from the repository root:
+  pnpm test packages/workspace-core/src/paths.test.ts
+  pnpm --filter @dohc/workspace-core exec vitest run src/paths.test.ts -t "reserves the top-level"
+Run a package's test steps with pnpm test --package <name>.
+Bare pnpm test runs the workspace and repository tests.`;
+
+async function runTests(args) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      help: { type: "boolean", short: "h" },
+      prepared: { type: "boolean" },
+      package: { type: "string" },
+      output: { type: "string" },
+    },
+  });
+  if (values.help) return console.log(usage);
+  if (positionals.length) {
+    if (positionals.length !== 1 || Object.keys(values).length)
+      throw new Error("Supply one test file without workspace options.");
+    const file = resolve(repoRoot, positionals[0]);
+    const path = relative(repoRoot, file).replaceAll("\\", "/");
+    if (
+      !/\.test\.(?:tsx?|js|mts)$/u.test(path) ||
+      !statSync(file, { throwIfNoEntry: false })?.isFile()
+    )
+      throw new Error(`Expected an existing Vitest file, got ${positionals[0]}.`);
+    const packages = readWorkspacePackages(repoRoot);
+    const owner = packages
+      .filter((pkg) => path.startsWith(pkg.path + "/"))
+      .sort((a, b) => b.path.length - a.path.length)[0];
+    if (!owner) throw new Error(`No workspace package owns ${path}.`);
+    // Some packages import the runtime's built exports even during test collection.
+    const runtime = packages.find((pkg) => pkg.name === "@dohc/app-backend-runtime");
+    if (
+      runtime &&
+      affectedPackages([runtime.path + "/package.json"], packages).includes(owner.name)
+    )
+      await run(...pnpm(["--filter", runtime.name, "build"]));
+    return run(...pnpm(["--filter", owner.name, "exec", "vitest", "run", file]));
+  }
+  if (values.output === "" || values.package === "" || args.includes("--"))
+    throw new Error("Missing test argument.");
+  return testWorkspace({
+    prepared: values.prepared,
+    output: values.output && resolve(values.output),
+    onlyPackage: values.package,
+  });
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
-  const args = process.argv.slice(2);
-  const outputIndex = args.indexOf("--output");
-  const packageIndex = args.indexOf("--package");
-  testWorkspace({
-    prepared: args.includes("--prepared"),
-    ...(outputIndex >= 0 ? { output: resolve(args[outputIndex + 1]) } : {}),
-    ...(packageIndex >= 0 ? { onlyPackage: args[packageIndex + 1] ?? "" } : {}),
-  }).catch((error) => {
+  runTests(process.argv.slice(2)).catch((error) => {
     console.error(error.message);
+    if (!error.commandExitFailure) console.error(usage);
     process.exitCode ??= 1;
   });
 }

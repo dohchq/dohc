@@ -186,6 +186,69 @@ function copyJsTestFixture(root) {
     copyFileSync(new URL(file, import.meta.url), join(root, "scripts/verification", file));
 }
 
+test("pnpm test runs one requested file and never widens a bad filter to a workspace run", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "dohc-focused-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyJsTestFixture(root);
+  // Resolve js-yaml from the installed checkout, but discover packages in the fixture.
+  writeFileSync(
+    join(root, "scripts/verification/selection.mjs"),
+    `export * from ${JSON.stringify(new URL("./selection.mjs", import.meta.url).href)};`,
+  );
+  writeFileSync(
+    join(root, "scripts/verification/process.mjs"),
+    `export const repoRoot = ${JSON.stringify(root)};
+     export const pnpm = args => ["pnpm", args];
+     export async function run(command, args) { console.log(JSON.stringify([command, ...args])); }`,
+  );
+  writeFileSync(join(root, "pnpm-workspace.yaml"), "packages: ['packages/*']");
+  const file = "packages/core/src/a.test.ts";
+  mkdirSync(dirname(join(root, file)), { recursive: true });
+  writeFileSync(join(root, "packages/core/package.json"), '{"name":"@example/core"}');
+  writeFileSync(join(root, file), "");
+  const invoke = (...args) =>
+    spawnSync(process.execPath, ["scripts/verification/js-tests.mjs", ...args], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+  const focused = invoke(file);
+  assert.equal(focused.status, 0, focused.stdout + focused.stderr);
+  const command = ["pnpm", "--filter", "@example/core", "exec", "vitest", "run", join(root, file)];
+  assert.deepEqual(JSON.parse(focused.stdout), command);
+  mkdirSync(join(root, "packages/runtime"));
+  writeFileSync(
+    join(root, "packages/runtime/package.json"),
+    '{"name":"@dohc/app-backend-runtime"}',
+  );
+  writeFileSync(
+    join(root, "packages/core/package.json"),
+    '{"name":"@example/core","dependencies":{"@dohc/app-backend-runtime":"workspace:*"}}',
+  );
+  const dependent = invoke("--", file);
+  assert.equal(dependent.status, 0, dependent.stderr);
+  assert.deepEqual(dependent.stdout.trim().split("\n").map(JSON.parse), [
+    ["pnpm", "--filter", "@dohc/app-backend-runtime", "build"],
+    command,
+  ]);
+  for (const args of [
+    ["--filter", "core"],
+    ["--package"],
+    [file, "--prepared"],
+    [file + "x"],
+    [file, file],
+  ]) {
+    const invalid = invoke(...args);
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /pnpm test/);
+    assert.equal(invalid.stdout, "");
+  }
+  const help = invoke("--help");
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /pnpm test/);
+  assert.equal(existsSync(join(root, ".agent-artifacts")), false);
+});
+
 test("a node:test step that failed only in its tests runs once more and records them as flaky, or as failed when the retry fails too", (t) => {
   const root = mkdtempSync(join(tmpdir(), "dohc-js-rerun-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
