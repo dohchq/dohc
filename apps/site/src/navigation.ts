@@ -3,8 +3,12 @@ export {};
 const root = document.documentElement;
 const themeToggle = document.querySelector<HTMLButtonElement>(".theme-toggle");
 
+// How long a new theme takes to reach the far corner of the window.
+const SPREAD_MS = 700;
+
+let dark = root.dataset.theme === "dark";
+
 function syncTheme() {
-  const dark = root.dataset.theme === "dark";
   const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
   if (icon) icon.href = dark ? "/favicon-dark.png" : "/favicon.png";
   if (!themeToggle) return;
@@ -13,24 +17,104 @@ function syncTheme() {
   themeToggle.setAttribute("aria-label", themeToggle.title);
 }
 
-themeToggle?.addEventListener("click", () => {
-  const next = root.dataset.theme === "dark" ? "light" : "dark";
+const showTheme = () => {
+  root.dataset.theme = dark ? "dark" : "light";
+};
+
+// When each wave left the button. Undefined while no theme is spreading.
+let waves: number[] | undefined;
+
+// The browser holds a picture of the old theme under the new one. Each wave is
+// a circle cut into the new theme, and every second circle shows the old theme
+// again. So any number of clicks can ripple out during one transition.
+function spreadTheme(button: HTMLElement) {
+  const { left, top, width, height } = button.getBoundingClientRect();
+  const x = left + width / 2;
+  const y = top + height / 2;
+  const reach = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  const sent = [performance.now()];
+  waves = sent;
+  const settle = () => {
+    // A newer spread may have started since.
+    if (waves !== sent) return;
+    waves = undefined;
+    root.style.cursor = "";
+    showTheme();
+  };
+  if (button.matches(":hover")) root.style.cursor = "pointer";
+  const transition = document.startViewTransition(showTheme);
+  transition.finished.then(settle, settle);
+  transition.ready.then(
+    () => {
+      // Taking the pictures delays every wave by the same amount.
+      const delay = performance.now() - sent[0]!;
+      const clip = root.animate(
+        { clipPath: ["circle(0)", "circle(0)"] },
+        {
+          duration: 1000,
+          iterations: Infinity,
+          pseudoElement: "::view-transition-new(root)",
+        },
+      );
+      const draw = () => {
+        if (waves !== sent) return clip.cancel();
+        const now = performance.now() - delay;
+        const radii = sent.map((time) => Math.max(0, ((now - time) / SPREAD_MS) * reach));
+        if (radii.at(-1)! >= reach) {
+          settle();
+          return clip.cancel();
+        }
+        // Two waves that have left the window cancel out.
+        while (radii[1]! >= reach) {
+          radii.splice(0, 2);
+          sent.splice(0, 2);
+        }
+        const circles = radii.map(
+          (r) => `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0z`,
+        );
+        const shape = `path(evenodd, "${circles.join("")}")`;
+        (clip.effect as KeyframeEffect).setKeyframes({ clipPath: [shape, shape] });
+        requestAnimationFrame(draw);
+      };
+      draw();
+    },
+    // The browser skips the animation in a hidden tab. `settle` still runs.
+    () => {},
+  );
+}
+
+function toggleTheme(button: HTMLElement) {
+  dark = !dark;
   try {
-    localStorage.setItem("dohc-theme", next);
+    localStorage.setItem("dohc-theme", dark ? "dark" : "light");
   } catch {
     // Privacy modes can disable storage; the visual and accessible state must
     // still follow the theme selected for this page view.
   }
-  const change = () => {
-    root.dataset.theme = next;
-    syncTheme();
+  syncTheme();
+  if (waves) waves.push(performance.now());
+  else if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches)
+    showTheme();
+  else spreadTheme(button);
+}
+
+if (themeToggle) {
+  themeToggle.addEventListener("click", () => toggleTheme(themeToggle));
+  // While a theme spreads, the browser sends every click to the root element.
+  const landsOnToggle = (event: MouseEvent) => {
+    if (event.target !== root) return false;
+    const { left, right, top, bottom } = themeToggle.getBoundingClientRect();
+    const { clientX: x, clientY: y } = event;
+    return x >= left && x <= right && y >= top && y <= bottom;
   };
-  if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches)
-    return change();
-  const { left, top, width, height } = themeToggle.getBoundingClientRect();
-  root.style.setProperty("--sun", `${left + width / 2}px ${top + height / 2}px`);
-  document.startViewTransition(change);
-});
+  document.addEventListener("click", (event) => {
+    if (landsOnToggle(event)) toggleTheme(themeToggle);
+  });
+  // Pressing on the root would take the focus off the button.
+  document.addEventListener("mousedown", (event) => {
+    if (landsOnToggle(event)) event.preventDefault();
+  });
+}
 
 syncTheme();
 

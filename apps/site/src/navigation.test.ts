@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { resolve } from "node:path";
 import { GENERATED_PAGES, renderGeneratedPage } from "../pages";
 
@@ -49,4 +49,37 @@ it("opens the site and guide menus independently and returns focus on Escape", a
   expect(localStorage.getItem("dohc-theme")).toBe("dark");
   theme.click();
   expect(icon.getAttribute("href")).toBe("/favicon.png");
+
+  // Quick clicks share one transition. The browser sends the later ones to the root.
+  const root = document.documentElement;
+  const frames: FrameRequestCallback[] = [];
+  let transitions = 0;
+  Object.assign(document, {
+    startViewTransition(change: () => void) {
+      transitions += 1;
+      change();
+      return { ready: Promise.resolve(), finished: new Promise(() => {}) };
+    },
+  });
+  let shape = "";
+  const effect = { setKeyframes: (frame: { clipPath: string[] }) => (shape = frame.clipPath[0]!) };
+  root.animate = () => ({ effect, cancel() {} }) as unknown as Animation;
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  vi.stubGlobal("requestAnimationFrame", (draw: FrameRequestCallback) => frames.push(draw));
+  const drawAt = (time: number) => {
+    now = time;
+    frames.shift()!(time);
+  };
+  theme.click();
+  await Promise.resolve();
+  now = 100;
+  root.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(theme.title).toBe("Switch to dark theme");
+  drawAt(200);
+  expect(shape.match(/M/g)).toHaveLength(2);
+  drawAt(5000);
+  expect(transitions).toBe(1);
+  expect(root.dataset.theme).toBe("light");
+  expect(localStorage.getItem("dohc-theme")).toBe("light");
 });

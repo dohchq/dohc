@@ -91,6 +91,8 @@
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
+/* Quick taps on the theme button shouldn't zoom the page. */
+html { touch-action: manipulation; }
 html { scroll-behavior: smooth; scroll-padding-top: calc(var(--nav-size) + 12px); }
 html:has(.demo-section:focus-within) { scroll-behavior: auto; }
 body {
@@ -287,14 +289,10 @@ h1 {
     }
     .cards[data-kind='projects'] > li:nth-child(even) { --deal-tilt: 2deg; }
   }
-  /* A new theme spreads across the page from the sun or moon in the header. */
-  ::view-transition-old(root) { animation: none; }
-  ::view-transition-new(root) { animation: spread .75s steps(30, end); }
 }
-@keyframes spread {
-  from { clip-path: circle(0 at var(--sun)); }
-  to { clip-path: circle(150vmax at var(--sun)); }
-}
+/* A new theme spreads from the sun or moon in the header. `navigation.ts` draws
+   the waves. */
+::view-transition-old(root), ::view-transition-new(root) { animation: none; }
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
