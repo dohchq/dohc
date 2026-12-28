@@ -699,6 +699,7 @@ describe("an account's change feed", () => {
       ["POST", "/sync/trip/ops/documentRead"],
       ["POST", "/sync/trip/ops/chatContext"],
       ["POST", "/sync/trip/ops/searchWorkspace"],
+      ["POST", "/sync/trip/ops/collectionRecordsById"],
       ["GET", "/sync/notices?scope=phone"],
       ["GET", "/sync/account/workspaces"],
       ["GET", "/sync/trip/ops/changes?since=0.0.0&hold=0"],

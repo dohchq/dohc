@@ -81,6 +81,8 @@ export interface HistoryStamp {
 
 export interface CollectionDescription extends PhoneCollection, RulesStamp, HistoryStamp {
   readonly supportsDeleteHistory: boolean;
+  /** Its records can be read several at once by ID. Absent from an older server and a shared list. */
+  readonly readsRecordsById?: true;
   readonly tables: readonly CollectionTable[];
 }
 
@@ -334,6 +336,7 @@ export function readDescription(result: unknown, datasetId: string): CollectionD
         revisionSha256,
         tables,
         supportsDeleteHistory: supportsDeleteHistory(result),
+        ...(result.readsRecordsById === true ? { readsRecordsById: true as const } : {}),
       }
     : null;
 }
@@ -545,6 +548,31 @@ export function collectionOperations(
           if (record && record.id !== id) return null;
           return {
             record: record ?? null,
+            files: page.files,
+            relations: page.relations,
+            ...(page.history ? { history: page.history } : {}),
+          };
+        },
+      ),
+
+    /**
+     * Several of a table's records by their keys, at most `PHONE_RECORD_BATCH`. One missing from both `records` and
+     * `unread` is gone, or can't be read. The server had no room, time or allowance left for `unread`.
+     */
+    recordsById: (datasetId: string, table: CollectionTable, ids: readonly RecordId[]) =>
+      run(
+        "collectionRecordsById",
+        { datasetId, tableId: table.tableId, recordIds: ids },
+        (result) => {
+          const page = readPage(result, table);
+          if (page?.status === "refused") throw new ServerError("refused");
+          const unread = isFields(result)
+            ? each(result.unread, (id) => (recordId(id) ? id : null))
+            : null;
+          if (page?.status !== "ready" || !unread) return null;
+          return {
+            records: new Map(page.rows.map((row) => [row.id, row])),
+            unread: new Set(unread),
             files: page.files,
             relations: page.relations,
             ...(page.history ? { history: page.history } : {}),

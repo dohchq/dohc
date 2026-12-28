@@ -20,6 +20,7 @@ import {
   type DatasetDefinition,
   type DatasetDescription,
 } from "@dohc/security-contract/dataset";
+import { TokenBucketLimiter } from "@dohc/service-http";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import type { RelayDatasetHost } from "./datasetHost";
 import { owner, pushFile } from "./datasetTestFixture";
@@ -318,7 +319,10 @@ const resolveAccountSession: ResolveAccountSession = async (request) => {
 };
 
 /** The owner's workspace `w` with Registrations and its records, behind the account route on a server with no copies. */
-async function phone(keys = KEYS.slice(0, 2), { empty = false } = {}) {
+async function phone(
+  keys = KEYS.slice(0, 2),
+  { empty = false, limiter }: { empty?: boolean; limiter?: TokenBucketLimiter } = {},
+) {
   revoked.clear();
   const { base, host, directory, close } = await datasetHostFixture("phone-collections-");
   cleanups.push(() => close({ maxRetries: 8, retryDelay: 25 }));
@@ -392,6 +396,7 @@ async function phone(keys = KEYS.slice(0, 2), { empty = false } = {}) {
     copies: () => undefined,
     nowMs: () => 2_000,
     phoneCollections,
+    ...(limiter ? { limiter } : {}),
   });
   async function opRaw(operation: string, args: unknown, as = "owner:phone-1:phone") {
     return await route(
@@ -497,6 +502,7 @@ it("lists, describes, and reads a Collection's records a page at a time", async 
       revisionSha256: revision.revisionSha256,
       history: expect.stringMatching(/^[0-9a-f]{64}$/),
       supportsDeleteHistory: true,
+      readsRecordsById: true,
       tables: [
         {
           tableId: PEOPLE,
@@ -651,21 +657,113 @@ it("keeps zero and ordered multi-select values in the same read", async () => {
 
 it("refuses another account, Show on phone off, a revoked sign-in and a fenced account", async () => {
   const f = await phone();
-  for (const operation of ["collections", "collection", "collectionRecords"]) {
-    const args = { datasetId: DATASET, tableId: PEOPLE };
+  const byId = { datasetId: DATASET, tableId: PEOPLE, recordIds: ["r00", "r01"] };
+  for (const operation of [
+    "collections",
+    "collection",
+    "collectionRecords",
+    "collectionRecordsById",
+  ]) {
+    const args =
+      operation === "collectionRecordsById" ? byId : { datasetId: DATASET, tableId: PEOPLE };
     const only =
       operation === "collections" ? {} : operation === "collection" ? { datasetId: DATASET } : args;
     expect(await f.op(operation, only, "intruder:phone-2:phone")).toEqual(notFound);
   }
   f.showOnPhone(false);
   expect(await f.records()).toEqual(notFound);
+  expect(await f.op("collectionRecordsById", byId)).toEqual(notFound);
   f.showOnPhone(true);
   revoked.add("phone-1");
   expect((await f.records()).status).toBe(401);
+  expect((await f.op("collectionRecordsById", byId)).status).toBe(401);
   revoked.clear();
   initializeAccountDeletion(f.storage, "k".repeat(32));
   fenceAccount(f.storage, "k".repeat(32), "owner", "owner@dohc.test");
   expect(await f.records()).toEqual(notFound);
+  expect(await f.op("collectionRecordsById", byId)).toEqual(notFound);
+});
+
+const byId = (f: Awaited<ReturnType<typeof phone>>, recordIds: unknown, tableId = PEOPLE) =>
+  f.op("collectionRecordsById", { datasetId: DATASET, tableId, recordIds });
+
+it("reads records by ID as one at a time does, and one bad record leaves the others", async () => {
+  const f = await phone(KEYS.slice(0, 3));
+  const one = async (recordId: string | number) =>
+    f.op("collectionRecords", { datasetId: DATASET, tableId: PEOPLE, recordId });
+  const [r00, r01] = await Promise.all(
+    ["r00", "r01"].map(async (key) => ((await one(key)).body.result as { rows: object[] }).rows[0]),
+  );
+  const history = await historyOf(f);
+  const answer = {
+    status: "ready",
+    history,
+    rows: [r01, r00],
+    nextCursor: null,
+    unread: [],
+    files: {},
+    relations: {},
+  };
+  // Missing, or an ID of the wrong type: both are left out, and neither says which.
+  expect(await byId(f, ["r01", "gone", 1, "r00", "r01"])).toEqual(ok(answer));
+  expect((await byId(f, ["n1"], NOTES)).body.result).toEqual({
+    status: "refused",
+    reason: "no-read",
+  });
+  expect(await byId(f, KEYS)).toMatchObject({
+    status: 400,
+    body: { error: "This asks for 51 records, and one request reads at most 50." },
+  });
+  const stalled = new PersistentRuntimeError("worker_deadline", "Too slow.");
+  let runs = 0;
+  // The host runs `during` before and after each lookup.
+  f.during(() => {
+    if (++runs === 3) throw stalled;
+  });
+  expect(await byId(f, ["r01", "r02", "r00"])).toEqual(ok(answer));
+  f.during(() => {
+    throw stalled;
+  });
+  expect((await byId(f, ["r01", "r00"])).status).toBe(503);
+  // Access or the list's history lost partway takes back what was already read.
+  runs = 0;
+  f.during(() => {
+    if (++runs === 3) f.showOnPhone(false);
+  });
+  expect(await byId(f, ["r01", "r00"])).toEqual(notFound);
+  f.showOnPhone(true);
+  let restored = false;
+  f.restoring((real) => (restored ? "restored" : real));
+  runs = 0;
+  f.during(() => {
+    if (++runs === 3) restored = true;
+  });
+  expect(await byId(f, ["r01", "r00"])).toEqual(notFound);
+});
+
+it("charges a batch by its size, and names the records it had no allowance or room for", async () => {
+  const f = await phone(KEYS.slice(0, 35), { limiter: new TokenBucketLimiter(3, 0.001, 10) });
+  const first = await byId(f, KEYS.slice(0, 35));
+  expect(rowKeys(first)).toEqual(KEYS.slice(0, 30));
+  expect(first.body.result).toMatchObject({ unread: KEYS.slice(30, 35) });
+  expect((await byId(f, KEYS.slice(30, 35))).status).toBe(503);
+
+  const large = await phone([]);
+  const long = ["a", "b", "c", "d", "e"];
+  for (const key of long)
+    await large.host.invoke(owner, {
+      ...scope,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationId: CREATE,
+      input: {
+        values: { [KEY]: key, [NAME]: key.repeat(60_000), [PAID]: false, [EMAIL]: null },
+      },
+      idempotencyKey: key,
+    });
+  const answer = await byId(large, long);
+  expect(rowKeys(answer)).toEqual(long.slice(0, 4));
+  expect(answer.body.result).toMatchObject({ unread: ["e"] });
 });
 
 /** One field's change to record `r01`, as the phone sends it. */
@@ -1752,6 +1850,9 @@ it("resolves cross-dataset relation labels and enforces visibility on the target
   const ownerPage = await f.records();
   expect((ownerPage.body.result as { relations: unknown }).relations).toEqual({
     [NAME]: { '"Person r00"': "Globex Corp" },
+  });
+  expect((await byId(f, ["r00"])).body.result).toMatchObject({
+    relations: { [NAME]: { '"Person r00"': "Globex Corp" } },
   });
   expect(
     await f.op("collectionRelationOptions", { datasetId: DATASET, tableId: PEOPLE, fieldId: NAME }),

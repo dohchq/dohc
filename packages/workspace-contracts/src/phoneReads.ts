@@ -140,6 +140,9 @@ const ChatMessage = z
 /** The most work references one phone read resolves. */
 export const PHONE_WORK_REFERENCE_BATCH = 64;
 
+/** The most records of one table that one phone read looks up by ID. */
+export const PHONE_RECORD_BATCH = 50;
+
 /**
  * Who made a file's latest change, as the server recorded it. `yours` is an agent working for the reader. An agent or
  * automation whose name wasn't recorded has none.

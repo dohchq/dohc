@@ -110,12 +110,13 @@ const decision = {
 };
 const describePath = "/sync/ws-1/ops/collection";
 const rowsPath = "/sync/ws-1/ops/collectionRecords";
+const byIdPath = "/sync/ws-1/ops/collectionRecordsById";
 const history = "1".repeat(64);
 const result = (value: object): Answer => ({
   status: 200,
   body: { ok: true, result: { history, ...value } },
 });
-const decisions = (canRead = true) => {
+const decisions = (canRead = true, more: object = {}) => {
   const table = {
     tableId: "decisions",
     name: "Decisions",
@@ -139,6 +140,7 @@ const decisions = (canRead = true) => {
     revision: 3,
     revisionSha256: "a".repeat(64),
     tables: [{ ...table, tableId: "other", name: "Other" }, table],
+    ...more,
   });
 };
 const row = (id: string | number, status = "Proposed", version = 1) => ({
@@ -341,6 +343,66 @@ it("loads duplicate placements once and keeps numeric and text IDs separate", as
   await s.open("two");
   expect(s.collections.view()?.opened?.record.id).toBe("1");
   close();
+});
+
+it("reads a table's records in one request where the server can, tries a refused one again, and asks for what it left", async () => {
+  const ids = [1, "1", 2, 3];
+  const s = setup(ids.map((_, n) => ({ id: String(n), reference: ref(n) })));
+  s.server.on(
+    "POST",
+    path,
+    reply(Object.fromEntries(ids.map((recordId, n) => [ref(n), { ...decision, recordId }]))),
+  );
+  s.server.on("POST", describePath, decisions(true, { readsRecordsById: true }));
+  const named = (id: string | number) => {
+    const record = row(id);
+    return { ...record, values: { ...record.values, title: typeof id + id } };
+  };
+  const some = (rows: object[], unread: unknown[], more: object = {}) =>
+    result({ status: "ready", rows, unread, nextCursor: null, files: {}, relations: {}, ...more });
+  const busy = { status: 503, body: { ok: false, code: "server_busy" } };
+  const shows = () =>
+    ids.map((_, n) => {
+      const source = s.source(String(n));
+      return source.kind === "record" ? source.name : source.kind;
+    });
+  const asked = () =>
+    s.server.calls.splice(0).flatMap((c) => (c.path === byIdPath ? [c.body] : []));
+  const batch = (...recordIds: unknown[]) => ({
+    datasetId: "design",
+    tableId: "decisions",
+    recordIds,
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    // Record 2 is gone, which costs the others nothing.
+    s.server.on("POST", byIdPath, busy, some([named("1"), named(1)], [3]), some([named(3)], []));
+    const close = s.actionsStart();
+    let reading = s.refresh();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(shows()).toEqual(Array(4).fill("loading"));
+    await vi.advanceTimersByTimeAsync(1);
+    await reading;
+    expect(shows()).toEqual(["number1", "string1", "unavailable", "number3"]);
+    expect(s.server.calls.some((c) => c.path === rowsPath)).toBe(false);
+    expect(asked()).toEqual([batch(...ids), batch(...ids), batch(3)]);
+    // Refused twice, or answered from another history or with nothing read, it shows no old value and stops asking.
+    for (const answer of [
+      busy,
+      some(ids.map(named), [], { history: "2".repeat(64) }),
+      some([], ids),
+    ]) {
+      s.server.on("POST", byIdPath, answer);
+      reading = s.refresh();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await reading;
+      expect(shows()).toEqual(Array(4).fill("unavailable"));
+      expect(asked()).toHaveLength(answer === busy ? 2 : 1);
+    }
+    close();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each([

@@ -169,6 +169,7 @@ const COMPRESSIBLE_READ_OPS: ReadonlySet<string> = new Set([
   "collections",
   "collection",
   "collectionRecords",
+  "collectionRecordsById",
   "collectionRelationOptions",
   "documentCollections",
   "documentCollectionRecords",
@@ -697,6 +698,7 @@ export function createAccountOperationRoute(options: {
         operation: route.operation,
         args,
         authorize,
+        spend: () => limiter.allow(caller.sessionId, options.nowMs()),
         signal: request.signal,
       });
     if (isPhoneDocumentCollectionReadOperation(route.operation)) {
