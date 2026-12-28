@@ -4797,10 +4797,6 @@
     ]
    },
    {
-    "markdown": " ",
-    "reading": []
-   },
-   {
     "markdown": "![p](https://e.example/p.png \"t\")a😀![alt](x.png)'b____![",
     "reading": [
      {
@@ -7221,19 +7217,6 @@
       "c": [
        {
         "x": "a"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "_",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "_"
        }
       ]
      }
@@ -10209,19 +10192,6 @@
     ]
    },
    {
-    "markdown": "_",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "_"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "[b](u \"t\")[`c`](u)[`c`](u)\na.&lt;]",
     "reading": [
      {
@@ -12216,24 +12186,6 @@
     ]
    },
    {
-    "markdown": "![p](https://e.example/p.png \"t\")",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "t": "image",
-        "a": {
-         "src": "https://e.example/p.png",
-         "alt": "p",
-         "title": "t"
-        }
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "é[**c**](x.md)&amp;x_y_z*em*é__-[b](u \"t\")_",
     "reading": [
      {
@@ -12541,19 +12493,6 @@
        },
        {
         "x": "#[!__s__é.?-日本?`\"]"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "**",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "**"
        }
       ]
      }
@@ -14040,19 +13979,6 @@
     ]
    },
    {
-    "markdown": "word",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "word"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "1.word-[*`~~日本[a](https://e.example)",
     "reading": [
      {
@@ -14183,22 +14109,6 @@
        },
        {
         "x": "word#é*``\""
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "*em*",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "em",
-        "m": {
-         "italic": {}
-        }
        }
       ]
      }
@@ -14754,19 +14664,6 @@
     ]
    },
    {
-    "markdown": "'",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "'"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "``",
     "reading": [
      {
@@ -15132,24 +15029,6 @@
        },
        {
         "x": "\n!"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "*",
-    "reading": [
-     {
-      "t": "bulletList",
-      "c": [
-       {
-        "t": "listItem",
-        "c": [
-         {
-          "t": "paragraph"
-         }
-        ]
        }
       ]
      }
@@ -16667,19 +16546,6 @@
     ]
    },
    {
-    "markdown": "**",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "**"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "# __&gt;`(",
     "reading": [
      {
@@ -16753,28 +16619,6 @@
        },
        {
         "x": " "
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "[a](https://e.example)",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "a",
-        "m": {
-         "link": {
-          "href": "https://e.example",
-          "target": "_blank",
-          "rel": "noopener noreferrer nofollow",
-          "class": null,
-          "title": null
-         }
-        }
        }
       ]
      }
@@ -16996,19 +16840,6 @@
         "m": {
          "bold": {}
         }
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "'",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "'"
        }
       ]
      }
@@ -18121,19 +17952,6 @@
     ]
    },
    {
-    "markdown": "_",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "_"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "![alt](x.png)**?\néwordbé",
     "reading": [
      {
@@ -18222,19 +18040,6 @@
        },
        {
         "x": " a!"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "**",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "**"
        }
       ]
      }
@@ -21784,19 +21589,6 @@
     ]
    },
    {
-    "markdown": "'",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "'"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "# &amp; ",
     "reading": [
      {
@@ -23065,19 +22857,6 @@
     ]
    },
    {
-    "markdown": "_",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "_"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "[~~del~~😀~~del~~)*em*x_y_z__s__`code`](_u_",
     "reading": [
      {
@@ -24279,24 +24058,6 @@
     ]
    },
    {
-    "markdown": "![p](https://e.example/p.png \"t\")",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "t": "image",
-        "a": {
-         "src": "https://e.example/p.png",
-         "alt": "p",
-         "title": "t"
-        }
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "# -😀日本&lt;* x_y_z_~~del~~![x_y_z*&lt;)[**c**](x.md)  ](",
     "reading": [
      {
@@ -25304,17 +25065,6 @@
     ]
    },
    {
-    "markdown": "#",
-    "reading": [
-     {
-      "t": "heading",
-      "a": {
-       "level": 1
-      }
-     }
-    ]
-   },
-   {
     "markdown": "# *a*b~~del~~)1.#",
     "reading": [
      {
@@ -25340,35 +25090,6 @@
        },
        {
         "x": ")1.#"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "__s__",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "s",
-        "m": {
-         "bold": {}
-        }
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "``",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "``"
        }
       ]
      }
@@ -26361,19 +26082,6 @@
     ]
    },
    {
-    "markdown": "x_y_z",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "x_y_z"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "`x_y_z&gt;[b](u \"t\")",
     "reading": [
      {
@@ -27005,25 +26713,6 @@
     ]
    },
    {
-    "markdown": "# `code`",
-    "reading": [
-     {
-      "t": "heading",
-      "a": {
-       "level": 1
-      },
-      "c": [
-       {
-        "x": "code",
-        "m": {
-         "code": {}
-        }
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "é**strong**",
     "reading": [
      {
@@ -27338,24 +27027,6 @@
     ]
    },
    {
-    "markdown": "*",
-    "reading": [
-     {
-      "t": "bulletList",
-      "c": [
-       {
-        "t": "listItem",
-        "c": [
-         {
-          "t": "paragraph"
-         }
-        ]
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "# ]b [",
     "reading": [
      {
@@ -27484,22 +27155,6 @@
        },
        {
         "x": "![é"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "_u_",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "u",
-        "m": {
-         "italic": {}
-        }
        }
       ]
      }
@@ -29525,19 +29180,6 @@
     ]
    },
    {
-    "markdown": "'",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "'"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "*em*![alt](x.png)[`c`](u)&amp;![ ?word1.!",
     "reading": [
      {
@@ -30432,22 +30074,6 @@
         "m": {
          "italic": {}
         }
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "# *",
-    "reading": [
-     {
-      "t": "heading",
-      "a": {
-       "level": 1
-      },
-      "c": [
-       {
-        "x": "*"
        }
       ]
      }
@@ -33239,24 +32865,6 @@
     ]
    },
    {
-    "markdown": "*",
-    "reading": [
-     {
-      "t": "bulletList",
-      "c": [
-       {
-        "t": "listItem",
-        "c": [
-         {
-          "t": "paragraph"
-         }
-        ]
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "*em*![p](https://e.example/p.png \"t\")#*em*![*a*b&gt; ",
     "reading": [
      {
@@ -33461,32 +33069,6 @@
         "m": {
          "italic": {}
         }
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "~",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "~"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "![",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "!["
        }
       ]
      }
@@ -36338,19 +35920,6 @@
     ]
    },
    {
-    "markdown": ")",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": ")"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "# ~-``\"-'é`code`",
     "reading": [
      {
@@ -37694,19 +37263,6 @@
     ]
    },
    {
-    "markdown": ".",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "."
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "[`c`](u)é![alt](x.png),,*",
     "reading": [
      {
@@ -38915,24 +38471,6 @@
           "title": null
          }
         }
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "*",
-    "reading": [
-     {
-      "t": "bulletList",
-      "c": [
-       {
-        "t": "listItem",
-        "c": [
-         {
-          "t": "paragraph"
-         }
-        ]
        }
       ]
      }
@@ -40201,19 +39739,6 @@
     ]
    },
    {
-    "markdown": "[",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "["
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "1.\"!~'bé[a `b` c](https://e.example)word,*em*#",
     "reading": [
      {
@@ -40384,32 +39909,6 @@
         "x": "s",
         "m": {
          "bold": {}
-        }
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "][`c`](u)",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "]"
-       },
-       {
-        "x": "c",
-        "m": {
-         "link": {
-          "href": "u",
-          "target": "_blank",
-          "rel": "noopener noreferrer nofollow",
-          "class": null,
-          "title": null
-         },
-         "code": {}
         }
        }
       ]
@@ -41002,23 +40501,6 @@
     ]
    },
    {
-    "markdown": "![alt](x.png)",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "t": "image",
-        "a": {
-         "src": "x.png",
-         "alt": "alt"
-        }
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "&amp;``![alt](x.png)😀_![p](https://e.example/p.png \"t\"). ",
     "reading": [
      {
@@ -41436,17 +40918,6 @@
         ]
        }
       ]
-     }
-    ]
-   },
-   {
-    "markdown": "#  ",
-    "reading": [
-     {
-      "t": "heading",
-      "a": {
-       "level": 1
-      }
      }
     ]
    },
@@ -43495,19 +42966,6 @@
     ]
    },
    {
-    "markdown": "``",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "``"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "[b](u \"t\")]日本*[[`c`](u)*em**",
     "reading": [
      {
@@ -43788,25 +43246,6 @@
        },
        {
         "x": "*"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "# `code`",
-    "reading": [
-     {
-      "t": "heading",
-      "a": {
-       "level": 1
-      },
-      "c": [
-       {
-        "x": "code",
-        "m": {
-         "code": {}
-        }
        }
       ]
      }
@@ -44716,19 +44155,6 @@
     ]
    },
    {
-    "markdown": "_",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "_"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "\"a~~]&amp;*",
     "reading": [
      {
@@ -44898,22 +44324,6 @@
       "c": [
        {
         "x": "-b#"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "*em*",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "em",
-        "m": {
-         "italic": {}
-        }
        }
       ]
      }
@@ -45273,19 +44683,6 @@
        },
        {
         "x": "_"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "~",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "~"
        }
       ]
      }
@@ -45729,10 +45126,6 @@
     ]
    },
    {
-    "markdown": " ",
-    "reading": []
-   },
-   {
     "markdown": "# ~~1.?](日本-#_`code`x_y_z~~b-()1.éb\n*```,.`😀**strong***-~~[a](https://e.example)[`c`](u)\"a[`c`](u)``[a](https://e.example)x_y_z",
     "reading": [
      {
@@ -45831,19 +45224,6 @@
           "title": null
          }
         }
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "](",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "]("
        }
       ]
      }
@@ -46283,10 +45663,6 @@
     ]
    },
    {
-    "markdown": " ",
-    "reading": []
-   },
-   {
     "markdown": "1.[`c`](u)``*em*__`]*",
     "reading": [
      {
@@ -46535,32 +45911,6 @@
     ]
    },
    {
-    "markdown": "![",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "!["
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "__",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "__"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "[`c`](u)x_y_z, *a*b~~del~~😀[`c`](u)[`c`](u) a![",
     "reading": [
      {
@@ -46615,23 +45965,6 @@
        },
        {
         "x": " a!["
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "![alt](x.png)",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "t": "image",
-        "a": {
-         "src": "x.png",
-         "alt": "alt"
-        }
        }
       ]
      }
@@ -47469,22 +46802,6 @@
     ]
    },
    {
-    "markdown": "*em*",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "em",
-        "m": {
-         "italic": {}
-        }
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "# \n~~del~~__s__-x_y_z1.*[**c**](x.md)' [",
     "reading": [
      {
@@ -47880,19 +47197,6 @@
     ]
    },
    {
-    "markdown": "](",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "]("
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "# *em*__![alt](x.png)日本1.__s__]!____é``x_y_z😀![p](https://e.example/p.png \"t\")__[b](u \"t\")日本[a `b` c](https://e.example)&amp;![alt](x.png)#~~del~~&lt;``code`*1.#b &amp;&amp; _[**c**](x.md)b",
     "reading": [
      {
@@ -48068,19 +47372,6 @@
        },
        {
         "x": "😀<"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "&lt;",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "<"
        }
       ]
      }
@@ -49045,23 +48336,6 @@
     ]
    },
    {
-    "markdown": "![alt](x.png)",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "t": "image",
-        "a": {
-         "src": "x.png",
-         "alt": "alt"
-        }
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "# *![*?日本_,`*a`__s__[word,x_y_z'``!`*a",
     "reading": [
      {
@@ -49093,28 +48367,6 @@
        },
        {
         "x": "[word,x_y_z'``!`*a"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "[a](https://e.example)",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "a",
-        "m": {
-         "link": {
-          "href": "https://e.example",
-          "target": "_blank",
-          "rel": "noopener noreferrer nofollow",
-          "class": null,
-          "title": null
-         }
-        }
        }
       ]
      }
@@ -49244,25 +48496,6 @@
       "c": [
        {
         "x": ",&word😀😀>"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "*a*b",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "a",
-        "m": {
-         "italic": {}
-        }
-       },
-       {
-        "x": "b"
        }
       ]
      }
@@ -49926,19 +49159,6 @@
     ]
    },
    {
-    "markdown": "](",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "]("
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "~~",
     "reading": [
      {
@@ -50088,10 +49308,6 @@
     ]
    },
    {
-    "markdown": " ",
-    "reading": []
-   },
-   {
     "markdown": "# (][`x_y_z1._u__u_",
     "reading": [
      {
@@ -50133,19 +49349,6 @@
        },
        {
         "x": "``"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": ")",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": ")"
        }
       ]
      }
@@ -50509,24 +49712,6 @@
     "reading": []
    },
    {
-    "markdown": "*",
-    "reading": [
-     {
-      "t": "bulletList",
-      "c": [
-       {
-        "t": "listItem",
-        "c": [
-         {
-          "t": "paragraph"
-         }
-        ]
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "*em*.\n日本&amp;x_y_z__),?",
     "reading": [
      {
@@ -50874,25 +50059,6 @@
     ]
    },
    {
-    "markdown": "*a*b",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "a",
-        "m": {
-         "italic": {}
-        }
-       },
-       {
-        "x": "b"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "&amp;.*a*b*?))``_![alt](x.png)__s__!",
     "reading": [
      {
@@ -51060,10 +50226,6 @@
     ]
    },
    {
-    "markdown": " ",
-    "reading": []
-   },
-   {
     "markdown": "# ~~del~~]&lt;日本\n~.![p](https://e.example/p.png \"t\")[b](u \"t\")-word!!*em*&amp;)(]~(]-~~'![p](https://e.example/p.png \"t\"))[a](https://e.example)",
     "reading": [
      {
@@ -51130,19 +50292,6 @@
       "c": [
        {
         "x": " #日本\"["
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": ",",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": ","
        }
       ]
      }
@@ -51241,19 +50390,6 @@
        },
        {
         "x": "*"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "a",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "a"
        }
       ]
      }
@@ -51408,19 +50544,6 @@
        },
        {
         "x": " '"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "`",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "`"
        }
       ]
      }
@@ -51786,25 +50909,6 @@
        },
        {
         "x": "**😀"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "*a*b",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "a",
-        "m": {
-         "italic": {}
-        }
-       },
-       {
-        "x": "b"
        }
       ]
      }
@@ -53093,19 +52197,6 @@
     ]
    },
    {
-    "markdown": "![",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "!["
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "**strong***a*b![p](https://e.example/p.png \"t\"),",
     "reading": [
      {
@@ -53943,19 +53034,6 @@
     ]
    },
    {
-    "markdown": "?",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "?"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "__s__*",
     "reading": [
      {
@@ -54074,19 +53152,6 @@
          "src": "x.png",
          "alt": "alt"
         }
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "'",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "'"
        }
       ]
      }
@@ -54459,32 +53524,6 @@
        },
        {
         "x": "b `__"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "__",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "__"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "**",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "**"
        }
       ]
      }
@@ -55055,19 +54094,6 @@
     ]
    },
    {
-    "markdown": "é",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "é"
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "&amp;x_y_z~b_u_[",
     "reading": [
      {
@@ -55597,19 +54623,6 @@
     ]
    },
    {
-    "markdown": "![",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "!["
-       }
-      ]
-     }
-    ]
-   },
-   {
     "markdown": "# ~~!~-![p](https://e.example/p.png \"t\")] [a](https://e.example) ``~~del~~日本",
     "reading": [
      {
@@ -55688,19 +54701,6 @@
       "c": [
        {
         "x": "b.?"
-       }
-      ]
-     }
-    ]
-   },
-   {
-    "markdown": "word",
-    "reading": [
-     {
-      "t": "paragraph",
-      "c": [
-       {
-        "x": "word"
        }
       ]
      }

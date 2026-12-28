@@ -1038,13 +1038,12 @@ pub(super) mod tests {
         include_str!("../../../../packages/ydoc-projection/src/fixtures/body-sequence-edited.json");
 
     #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
+    #[serde(deny_unknown_fields)]
     struct Note {
         name: String,
         update: String,
         document: Value,
-        markdown: Option<String>,
-        markdown_not_compared: Option<String>,
+        markdown: String,
     }
 
     #[derive(serde::Deserialize)]
@@ -1247,20 +1246,14 @@ pub(super) mod tests {
                 }
                 Err(error) => differences.push(format!("{}: {error}", note.name)),
             }
-            let written = doc.project(ContentKind::Richdoc);
-            match (&note.markdown, &note.markdown_not_compared, written) {
-                (Some(recorded), None, Ok(written)) if written.content == *recorded => {}
-                (Some(recorded), None, Ok(written)) => {
-                    let (recorded, here) = (lines(recorded), lines(&written.content));
+            match doc.project(ContentKind::Richdoc) {
+                Ok(written) if written.content == note.markdown => {}
+                Ok(written) => {
+                    let (recorded, here) = (lines(&note.markdown), lines(&written.content));
                     let lines = differing(&recorded, &here, same_line);
                     differences.push(difference(note, "lines of the Markdown", &lines));
                 }
-                (None, Some(_), Ok(_)) => {}
-                (_, _, Err(error)) => differences.push(format!("{}: {error}", note.name)),
-                _ => differences.push(format!(
-                    "{}: records its Markdown or why it is not compared, never both",
-                    note.name
-                )),
+                Err(error) => differences.push(format!("{}: {error}", note.name)),
             }
         }
         assert!(differences.is_empty(), "{}", differences.join("\n\n"));

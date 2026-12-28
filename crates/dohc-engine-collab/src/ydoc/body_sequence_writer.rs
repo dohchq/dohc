@@ -611,7 +611,7 @@ mod tests {
     #[test]
     fn writes_each_note_the_typescript_writer_wrote_so_it_reads_and_projects_the_same() {
         let notes = written_notes();
-        assert_eq!(notes.len(), 25);
+        assert_eq!(notes.len(), 27);
         for note in notes {
             let stored = opened(&note.update);
             let body = read(&stored);

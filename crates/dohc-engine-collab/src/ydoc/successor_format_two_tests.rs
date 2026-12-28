@@ -80,7 +80,7 @@ fn each_shared_note_a_successor_takes_gives_the_pinned_bytes() {
     #[derive(serde::Deserialize)]
     struct Note {
         name: String,
-        markdown: Option<String>,
+        markdown: String,
     }
     use serde::Deserialize as _;
     let mut json = serde_json::Deserializer::from_str(WRITTEN_NOTES);
@@ -88,7 +88,7 @@ fn each_shared_note_a_successor_takes_gives_the_pinned_bytes() {
     let notes = Vec::<Note>::deserialize(&mut json).unwrap();
     let markdown: Vec<(&str, &str)> = notes
         .iter()
-        .filter_map(|note| Some((note.name.as_str(), note.markdown.as_deref()?)))
+        .map(|note| (note.name.as_str(), note.markdown.as_str()))
         .chain([
             ("a plain link and a titled link", LINKS),
             ("frontmatter with a comment", KEPT_FRONTMATTER),
@@ -109,11 +109,11 @@ fn each_shared_note_a_successor_takes_gives_the_pinned_bytes() {
         }
         updates.extend(first.update);
     }
-    assert_eq!(markdown.len(), 26);
+    assert_eq!(markdown.len(), 28);
     assert_eq!(
         (crate::hex_sha256(&updates), not_format_two),
         (
-            "379891a43e5ee985e6cfc424ae17d6df40b5341d18389e54c68acacb66401ace".to_owned(),
+            "26b94657575c78e0d106ce018f94af9886877b90f936f652b66cd1e00915de30".to_owned(),
             [
                 "lists, a to-do, a callout and an uneven table",
                 "values and paths a reader must repair",

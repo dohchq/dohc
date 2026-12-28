@@ -147,12 +147,12 @@ function expectNoteRoundTrip(markdown: string): string {
   return written;
 }
 
-type Fixture = { name: string } & ({ markdown: string } | { markdownNotCompared: string });
+type Fixture = { name: string; markdown: string };
 const fixtures = (
   JSON.parse(
     readFileSync(new URL("./fixtures/body-sequence.json", import.meta.url), "utf8"),
   ) as Fixture[]
-).flatMap((fixture) => ("markdown" in fixture ? [[fixture.name, fixture.markdown] as const] : []));
+).map(({ name, markdown }) => [name, markdown] as const);
 
 const NOT_GIVEN_BACK: Record<string, string> = {
   "every block that holds no blocks":
@@ -220,6 +220,20 @@ describe("the notes made in format 2 from each fixture's Markdown", () => {
 describe("the Markdown each stored fixture note is written as, read into a format-2 note", () => {
   it.each(fixtures)("%s: round-trips through Markdown and registers", (name, markdown) => {
     const written = expectNoteRoundTrip(markdown);
+    if (
+      name === "a tableCell that holds several blocks" ||
+      name === "a tableHeader that holds several blocks"
+    ) {
+      // On reimport the quote and callout markers are text. Escaping them widens each affected row.
+      const escaped = markdown.replace(/^\| (.*) \|\n\| -+ \|$/gmu, (_, cell: string) => {
+        const text = cell.replaceAll("<br>> ", "<br>&gt; ");
+        return `| ${text} |\n| ${"-".repeat(text.length)} |`;
+      });
+      expect(escaped).not.toBe(markdown);
+      expect(written).toBe(escaped);
+      expect(expectNoteRoundTrip(written)).toBe(written);
+      return;
+    }
     if (!Object.hasOwn(NOT_GIVEN_BACK, name)) expect(written).toBe(markdown);
     else expect(written).not.toBe(markdown);
   });
