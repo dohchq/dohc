@@ -43,6 +43,7 @@
       font-weight: 540;
       cursor: pointer;
       &:hover { color: var(--dohc-ink); background: var(--dohc-hover); }
+      &:active { background: var(--dohc-selected); }
     }
     & button:first-child { min-width: 0; margin-right: auto; }
     & button:last-child { flex-shrink: 0; }

@@ -22,15 +22,22 @@
 .cv-compare-choice {
   display:grid;grid-row:span 2;grid-template-rows:subgrid;min-width:0;
   text-align:left;border:1px solid var(--cv-line);border-radius:14px;
-  overflow:hidden;transition:border-color 120ms,box-shadow 120ms;
+  overflow:hidden;outline-offset:2px;
+  @media (prefers-reduced-motion:no-preference) {
+    transition:background-color 120ms,border-color 120ms,box-shadow 120ms;
+  }
   &[aria-disabled=false] {
     cursor:pointer;
-    &:hover {border-color:var(--cv-accent)}
+    &[aria-pressed=false]:hover {
+      background:var(--cv-hover);
+      box-shadow:0 2px 6px -3px var(--cv-depth);
+    }
+    &[aria-pressed=false]:active {box-shadow:none}
   }
   &[aria-pressed=true] {
-    border-color:var(--cv-accent);box-shadow:0 0 0 2px var(--cv-accent);
+    border-color:color-mix(in srgb,var(--cv-accent) 48%,var(--cv-line));
+    background:color-mix(in srgb,var(--cv-accent) 10%,transparent);
     & .cv-compare-mark {background:var(--cv-accent);color:var(--cv-card)}
-    & .cv-compare-label {background:color-mix(in srgb,var(--cv-accent) 7%,transparent)}
   }
 }
 .cv-compare-image {
@@ -50,8 +57,9 @@
 .cv-compare-inspect {
   position:absolute;bottom:15px;right:10px;display:grid;place-items:center;width:32px;height:32px;
   border-radius:9px;cursor:zoom-in;color:var(--cv-ink);background:var(--cv-card);
-  box-shadow:0 1px 6px #18121824,0 0 0 1px var(--cv-line);
-  &:hover {color:var(--cv-accent)}
+  box-shadow:0 1px 4px -1px var(--cv-depth),0 0 0 1px var(--cv-line);
+  &:hover {background:color-mix(in srgb,var(--cv-ink) 5%,var(--cv-card))}
+  &:active {background:var(--cv-line);box-shadow:none}
 }
 .cv-compare-answer {
   display:flex;align-items:center;gap:12px;flex-wrap:wrap;
