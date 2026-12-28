@@ -1090,12 +1090,24 @@ export function CollectionTable(props: {
       setUnfiltered(!queried && Object.keys(query).length > 0);
       setDescribed(rules);
       setTableId(picked.tableId);
-      setAddContext(
-        picked.canCreate &&
-          !observationsDuringRead.some((event) => !keepsCreate(rules, picked.tableId, event))
-          ? { rules, tableId: picked.tableId, session }
-          : null,
-      );
+      setAddContext((active) => {
+        if (
+          !picked.canCreate ||
+          observationsDuringRead.some((event) => !keepsCreate(rules, picked.tableId, event))
+        )
+          return null;
+        // An unchanged background read must not detach a picker or upload
+        // already open in the next form.
+        if (
+          active &&
+          active.session === session &&
+          active.tableId === picked.tableId &&
+          active.rules.history === rules.history &&
+          keepsCreate(active.rules, picked.tableId, { description: rules })
+        )
+          return active;
+        return { rules, tableId: picked.tableId, session };
+      });
       if (refusal === "no-read" || page.status !== "ready") {
         invalidate("denied");
         setState("no-read");

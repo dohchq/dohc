@@ -80,12 +80,15 @@ export function NewRecordSheet(props: {
     [setField],
   );
   const upload = useAttachmentUpload({ store: collections, tableId: table.tableId, onUploaded });
+  // After OK fails to remove the local copy, its saved line stays in the list.
+  // Allow closing the sheet, but never submit the confirmed record again.
+  const saved = kept?.state === "saved";
   const cannotClose =
     saving ||
     kept?.state === "checking" ||
-    kept?.state === "saved" ||
+    (saved && kept.why?.kind !== "notDiscarded") ||
     upload.uploadingField !== null;
-  const locked = cannotClose || failed || kept?.waiting === true;
+  const locked = cannotClose || saved || failed || kept?.waiting === true;
   const { pick: pickAttachment, clearField: clearAttachment } = upload;
   // One set of handlers per field, kept across renders, so typing in one field leaves the others' memoized inputs be.
   const handlers = useMemo(

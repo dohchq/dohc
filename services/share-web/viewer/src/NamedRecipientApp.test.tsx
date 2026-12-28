@@ -254,6 +254,11 @@ function listInvitation(state: {
             tableId: "records",
             name: "Trip budget",
             canDelete: true,
+            canCreate: true,
+            createFields: [
+              { fieldId: "item", name: "Item", type: "text" },
+              { fieldId: "receipt", name: "Receipt", type: "attachment" },
+            ],
             fields: [
               {
                 fieldId: AMOUNT,
@@ -448,3 +453,95 @@ it("warns before an unsaved List edit goes when another account signs in, and se
   expect(cell()?.value).toBe("1010");
   expect(state.edits).toHaveLength(0);
 });
+
+it("leaves an unconfirmed new record hidden on Continue until its account returns", async () => {
+  const state = {
+    user: "alice" as string | null,
+    refusal: () => jsonResponse({ ok: false }, 404),
+    edits: [],
+  };
+  const answer = listInvitation(state);
+  vi.stubGlobal("fetch", answer);
+  await render();
+  await click("Trip budget");
+  await click("New record");
+  const draft = () => container.querySelector<HTMLTextAreaElement>(".named-create-form textarea");
+  setControlValue(draft()!, "Lunch");
+  state.user = null;
+  await click("Save record");
+  await settle(() => alertText() !== undefined);
+  state.user = "bob";
+  await click("Continue");
+  await click("Keep reviewing");
+  expect(container.querySelector("main.layout")?.hasAttribute("hidden")).toBe(true);
+  expect(draft()).toBeNull();
+  state.user = "alice";
+  await click("Continue");
+  expect(draft()?.value).toBe("Lunch");
+  expect(named("Try again")).toBeDefined();
+  expect(
+    answer.mock.calls.filter(
+      ([, init]) => init?.body && JSON.parse(String(init.body)).operation === "collectionCreate",
+    ),
+  ).toHaveLength(1);
+});
+
+it.each(["alice", "bob"])(
+  "only resumes an invitation picker for the draft owner after signing in as %s",
+  async (user) => {
+    const state = {
+      user: "alice" as string | null,
+      refusal: () => jsonResponse({ ok: false }, 404),
+      edits: [],
+    };
+    const answer = listInvitation(state);
+    const uploads: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/collection-attachment/upload")) {
+        uploads.push(state.user);
+        return jsonResponse({
+          ok: true,
+          result: {
+            file: { fileId: "file_9999999999999999", name: "receipt.pdf" },
+            replayed: false,
+          },
+        });
+      }
+      return answer(input, init);
+    });
+    await render();
+    await click("Trip budget");
+    await click("New record");
+    const draft = () => container.querySelector<HTMLTextAreaElement>(".named-create-form textarea");
+    setControlValue(draft()!, "Lunch");
+    const picker = container.querySelector<HTMLInputElement>("input[type=file]")!;
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    Object.defineProperty(picker, "files", {
+      value: [new File(["data"], "receipt.pdf", { type: "application/pdf" })],
+    });
+    await act(async () => {
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    state.user = null;
+    await act(async () => {
+      window.dispatchEvent(new Event("pageshow"));
+    });
+    await settle(() => alertText() !== undefined);
+    expect(draft()).toBeNull();
+    expect(uploads).toEqual([]);
+    await signInAs(user + "@example.test");
+    if (user === "bob") {
+      expect(container.querySelector("dialog")).not.toBeNull();
+      await click("Keep reviewing");
+      expect(uploads).toEqual([]);
+      expect(draft()).toBeNull();
+      expect(container.querySelector("main.layout")?.hasAttribute("hidden")).toBe(true);
+      await signInAs("alice@example.test");
+    }
+    expect(draft()?.value).toBe("Lunch");
+    expect(uploads).toEqual(["alice"]);
+    expect(container.textContent).toContain("receipt.pdf");
+  },
+);
