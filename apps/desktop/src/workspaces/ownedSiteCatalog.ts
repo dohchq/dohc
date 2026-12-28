@@ -25,17 +25,13 @@ export interface OwnedSiteCatalog<Workspace> {
 export function createOwnedSiteCatalog<
   Workspace extends { rootPath: string; shareView?: unknown },
 >(input: { reads(workspace: Workspace): OwnedWorkspaceReadPort }): OwnedSiteCatalog<Workspace> {
-  const listOwnedPackages = async (workspace: Workspace) => {
-    const reads = input.reads(workspace);
-    const searchView = await reads.prepareSearch();
-    const listed = searchView.listing ?? (await reads.listFiles());
-    return listSitePackages(workspace.rootPath, listed, {
-      skipDeclaredCollections: shareViewIsPresent(workspace.shareView),
-    });
-  };
-
   return {
-    list: listOwnedPackages,
+    async list(workspace) {
+      const lookup = await input.reads(workspace).prepareLookup();
+      return listSitePackages(workspace.rootPath, await lookup.listFiles(), {
+        skipDeclaredCollections: shareViewIsPresent(workspace.shareView),
+      });
+    },
     async get(workspace, path, options) {
       const lookup = await input.reads(workspace).prepareLookup();
       const roots = new Set(["."]);

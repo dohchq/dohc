@@ -66,10 +66,10 @@ describe("createOwnedWorkspaceReadPort", () => {
     });
 
     const lookup = await port.prepareLookup();
+    expect(await lookup.listFiles()).toEqual(listing(visible));
     expect(await lookup.lookupFiles(paths)).toEqual(listing(visible));
     expect(lookupFiles).toHaveBeenCalledWith(visible);
     const search = await port.prepareSearch();
-    expect(search.listing).toEqual(listing(visible));
     expect(search.allowPath("team/drop/sub/file.md")).toBe(false);
     expect(search.allowPath("healthy/Held.md")).toBe(process.platform === "win32");
   });
@@ -120,19 +120,7 @@ describe("createOwnedWorkspaceReadPort", () => {
       onSearchSourceFailure: (source) => failures.push(shareId(source.target)),
     });
     const prepared = await port.prepareSearch();
-    expect(prepared.listing?.files).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ path: "notes/ordinary.md" }),
-        expect.objectContaining({ path: "shared-with-me/healthy/missing.md" }),
-      ]),
-    );
-    expect(prepared.listing?.files).not.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          path: "shared-with-me/damaged/recipient-only.md",
-        }),
-      ]),
-    );
+    expect(prepared.allowPath("notes/ordinary.md")).toBe(true);
     expect(prepared.allowPath("shared-with-me/healthy/missing.md")).toBe(true);
     expect(prepared.allowPath("shared-with-me/damaged/recipient-only.md")).toBe(false);
     expect(repaired).toEqual([HEALTHY_SHARE_ID, DAMAGED_SHARE_ID]);
