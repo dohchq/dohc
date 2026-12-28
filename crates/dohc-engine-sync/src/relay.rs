@@ -1720,16 +1720,21 @@ pub struct PushWorkspaceProgress {
     writer_cache_reset_required: bool,
 }
 
-/// The identity that may write to the relay as this workspace.
-pub(crate) fn push_identity(
-    store: &EngineStore,
-    workspace_id: &str,
-) -> Result<crate::SyncIdentity, RelayError> {
+fn refuse_passive(store: &EngineStore) -> Result<(), RelayError> {
     if store.is_passive() {
         return Err(local(SyncError::InvalidInput {
             reason: "passive store cannot write to the relay",
         }));
     }
+    Ok(())
+}
+
+/// The identity that may write to the relay as this workspace.
+pub(crate) fn push_identity(
+    store: &EngineStore,
+    workspace_id: &str,
+) -> Result<crate::SyncIdentity, RelayError> {
+    refuse_passive(store)?;
     let identity = read_sync_identity(store, workspace_id)
         .map_err(local)?
         .ok_or(RelayError::IdentityRequired)?;
@@ -5291,11 +5296,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         account_id: Option<&str>,
         faults: &dyn FaultInjector,
     ) -> Result<ClaimResponse, RelayError> {
-        if store.is_passive() {
-            return Err(local(SyncError::InvalidInput {
-                reason: "passive store cannot write to the relay",
-            }));
-        }
+        refuse_passive(store)?;
         validate_identity_request(
             &req.workspace_id,
             &req.replication_epoch,
@@ -5951,11 +5952,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         scope: SharedPushScope<'_>,
         faults: &dyn FaultInjector,
     ) -> Result<SharedChannelPushOutcome, RelayError> {
-        if store.is_passive() {
-            return Err(local(SyncError::InvalidInput {
-                reason: "passive store cannot write to the relay",
-            }));
-        }
+        refuse_passive(store)?;
         let mut state = read_shared_push_state(store, workspace_id, share_id)?;
         let mut pushed = 0_usize;
         let mut set_aside = 0_usize;
@@ -6510,11 +6507,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         faults: &dyn FaultInjector,
         max_read_bytes: usize,
     ) -> Result<ShareProposalSubmitOutcome, RelayError> {
-        if store.is_passive() {
-            return Err(local(SyncError::InvalidInput {
-                reason: "passive store cannot write to the relay",
-            }));
-        }
+        refuse_passive(store)?;
         // The PINNED level is read here rather than trusted from the relay's
         // own refusal. A recipient offers nothing it was not granted, so a
         // View or Comment share never contacts the relay at all. A membership
@@ -9584,11 +9577,7 @@ fn set_unsent_shared_chat_aside(
     reason: &str,
     faults: &dyn FaultInjector,
 ) -> Result<SharedChannelPushOutcome, RelayError> {
-    if store.is_passive() {
-        return Err(local(SyncError::InvalidInput {
-            reason: "passive store cannot write to the relay",
-        }));
-    }
+    refuse_passive(store)?;
     let state = read_shared_push_state(store, workspace_id, share_id)?;
     let dense_seq = match state.dense_seq {
         Some(dense_seq) => dense_seq,

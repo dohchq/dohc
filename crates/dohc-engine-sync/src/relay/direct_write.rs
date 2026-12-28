@@ -523,11 +523,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         faults: &dyn FaultInjector,
         max_read_bytes: usize,
     ) -> Result<DirectWritePushOutcome, RelayError> {
-        if store.is_passive() {
-            return Err(super::local(SyncError::InvalidInput {
-                reason: "passive store cannot write to the relay",
-            }));
-        }
+        super::refuse_passive(store)?;
         // Edit somewhere opens the lane. Each write's path was checked when it
         // was made, and the relay checks it again.
         if granted.highest() != Some(crate::ShareAccess::Edit) || granted.version_id.is_some() {
