@@ -2,6 +2,7 @@ import { rgPath } from "@vscode/ripgrep";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { SEARCH_EVENT_MAX_PREVIEW_CHARS } from "../ipc/channels";
 import {
   buildRipgrepArgs,
   createSearchRegistry,
@@ -11,6 +12,30 @@ import {
   type SearchBatch,
 } from "./workspaceSearch";
 import { createTestScratch } from "./testTemp";
+
+describe("toSearchEntries byte offsets", () => {
+  it("keeps split code points and out-of-order offsets from shifting later matches", () => {
+    const entries = toSearchEntries({
+      path: { text: "note.md" },
+      lines: { text: "a📝éZ\r\n" },
+      line_number: 1,
+      submatches: [
+        { start: 1, end: 3 }, // A partial emoji decodes as one replacement character.
+        { start: 5, end: 7 },
+        { start: 1, end: 5 },
+        { start: 7, end: 10 }, // Clamp to the line without CRLF.
+      ],
+    });
+    expect(
+      entries.map(({ column, matchStart, matchEnd }) => [column, matchStart, matchEnd]),
+    ).toEqual([
+      [2, 1, 2],
+      [4, 3, 4],
+      [2, 1, 3],
+      [5, 4, 5],
+    ]);
+  });
+});
 
 describe("toSearchEntries secret floor backstop", () => {
   it("drops matches on secret-classified paths even if globs were out-voted", () => {
@@ -65,6 +90,32 @@ describe("startRipgrepSearch (real rg)", () => {
       });
     });
   }
+
+  it("windows repeated Unicode hits on a mounted CRLF line and skips invalid UTF-8", async () => {
+    const root = await createTestScratch("dohc-search-");
+    const mount = join(root, "shared-with-me", "Sprint");
+    await mkdir(mount, { recursive: true });
+    const unit = "進捗 📝 café ";
+    const line = unit.repeat(80);
+    await writeFile(
+      join(mount, "tasks.md"),
+      Buffer.concat([Buffer.from([0xff]), Buffer.from(`📝\r\n${line}\r\n`)]),
+    );
+
+    const batches = await runSearch(root, { query: "📝", includeGlob: "shared-with-me/**" });
+    const entries = batches.flatMap((batch) => batch.entries);
+    expect(entries).toHaveLength(80);
+    for (const [index, entry] of entries.entries()) {
+      const start = index * unit.length + unit.indexOf("📝");
+      expect(entry.line).toBe(2);
+      expect(entry.column).toBe(start + 1);
+      expect(entry.preview.slice(entry.matchStart, entry.matchEnd)).toBe("📝");
+      const windowStart = start - entry.matchStart;
+      expect(entry.preview).toBe(
+        line.slice(windowStart, windowStart + SEARCH_EVENT_MAX_PREVIEW_CHARS),
+      );
+    }
+  });
 
   it("distinguishes an unavailable search tool from a search with no matches", async () => {
     const realRoot = await createTestScratch("dohc-search-");
