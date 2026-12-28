@@ -70,8 +70,6 @@ export const WORKER_SILENCE_MS = 30_000;
 export const WORKER_COMMAND_CAP_MS = 600_000;
 export const CHECK_SILENCE_CAP_MS = 180_000;
 export interface PersistentRuntimeOptions {
-  /** Set by the supervisor for the executable verified with this worker's checkpoint. */
-  isGeneratedSource?: (source: string) => boolean;
   launch?: AppRuntimeLauncher;
   entryPath?: string;
   silenceMs?: number;
@@ -474,28 +472,22 @@ export async function openPersistentAppBackend(
         reject("invalid_input", "Operation tables exceed Collection access.");
       if (!validOperationFiles(files)) reject("invalid_input", "Invalid operation files.");
       // Serialize before admission: invalid JSON and oversized inputs never consume queue slots.
-      const input = parseAppBackendJson(operation.input, limits.inputBytes, operation.profile);
-      const inputJson = JSON.stringify(input);
+      const inputJson = JSON.stringify(
+        parseAppBackendJson(operation.input, limits.inputBytes, operation.profile),
+      );
       const callerJson = boundedText(
         JSON.stringify(operation.caller),
         config.limits.inputBytes,
         "Caller",
       );
-      const source = boundedText(operation.source, config.limits.sourceBytes, "Operation source");
       const wire = (await send({
         kind: "prepare",
-        generatedBoardRead:
-          readOnly &&
-          !!input &&
-          typeof input === "object" &&
-          Object.hasOwn(input, "group") &&
-          Object.hasOwn(input, "sort") &&
-          options.isGeneratedSource?.(source),
+        generatedBoardRead: operation.generatedBoardRead,
         expected: { ...operation.expected },
         profile: operation.profile,
         guest: {
           tables,
-          source,
+          source: boundedText(operation.source, config.limits.sourceBytes, "Operation source"),
           operation: operation.operation,
           inputJson,
           callerJson,

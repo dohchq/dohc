@@ -287,12 +287,35 @@ export interface DatasetSupervisorOptions {
 }
 type Worker = {
   runtime: PersistentAppBackend;
+  /** Unchecked until the first sorted Board read. Null means custom rules or schema. */
+  generatedSource?: string | null;
   directory: string;
   cursor: DatasetCursor;
   tables: string[];
   /** When it was ready to serve, after any replay, on the `performance.now()` clock. */
   readyAt: number;
 };
+function isGeneratedBoardRead(
+  worker: Worker,
+  head: DatasetHead,
+  request: DatasetInvocation,
+): boolean {
+  const { readOnly, input, source = head.source } = request;
+  if (
+    !readOnly ||
+    !input ||
+    typeof input !== "object" ||
+    !Object.hasOwn(input, "group") ||
+    !Object.hasOwn(input, "sort") ||
+    source !== head.source
+  )
+    return false;
+  // The journal verifies the checkpoint digest over the rules, schema and executable.
+  // Cache only the executable for this worker, never its opening request or journal head.
+  if (worker.generatedSource === undefined)
+    worker.generatedSource = matchesGeneratedCollection(head) ? head.source : null;
+  return worker.generatedSource === source;
+}
 type Job = {
   bytes: number;
   deadline: number;
@@ -1091,7 +1114,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
             : options.journal.exportBlob({ ...range, record: canonical });
         });
         standing(input);
-        let generated: boolean | undefined;
         const runtime = await openPersistentAppBackend(
           {
             directory,
@@ -1110,13 +1132,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
             databaseBytes: current.capacityBytes,
             signal,
           },
-          {
-            ...options.runtime,
-            // The journal verifies the checkpoint digest over these exact rules, schema
-            // and executable. A pinned or long-page source must not inherit its verdict.
-            isGeneratedSource: (source) =>
-              source === current.source && (generated ??= matchesGeneratedCollection(current)),
-          },
+          options.runtime,
         );
         return {
           runtime,
@@ -1321,6 +1337,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       if (refusedInput !== null) throw new AppBackendRuntimeError(refusedInput);
       const prepared = await worker.runtime.prepare({
         expected: worker.cursor,
+        generatedBoardRead: isGeneratedBoardRead(worker, captured, input),
         source: input.source ?? captured.source,
         operation: input.operation,
         profile: input.profile,

@@ -144,6 +144,8 @@ function collectionPageSql(
       if (
         !group ||
         group === column ||
+        // SQLite can resolve even quoted TRUE/FALSE as literals in a compound query.
+        /"(?:true|false)"/i.test(select) ||
         sql !== `${prefix}${group} IS ?${sort} LIMIT ?` ||
         !indexes.has(`${table} (${group},${id})`)
       )
