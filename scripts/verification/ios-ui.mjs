@@ -2,7 +2,7 @@
 // Usage, from the repository root:
 //   node scripts/verification/ios-ui.mjs classes
 //   node scripts/verification/ios-ui.mjs exclusions
-//   node scripts/verification/ios-ui.mjs run <light|dark> <simulator UDID>   (on a Mac, after build-for-testing)
+//   node scripts/verification/ios-ui.mjs run <light|dark> <simulator UDID> <group>   (on a Mac, after build-for-testing)
 //   node scripts/verification/ios-ui.mjs flag <plain JS bundle> <name> <on|off>
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, closeSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,27 +11,34 @@ import { pathToFileURL } from "node:url";
 
 export const IOS_UI_TARGET = "dohcUITests";
 
-// PageAccessibilityTests needs VoiceOver and ServerRoundTests needs a development server.
-export const IOS_UI_CLASSES = [
-  "CaptureTests",
-  "ConversationComposerTests",
-  "ConversationOutboxTests",
-  "ConversationActionsTests",
-  "ConversationDecisionTests",
-  "ConversationWakeTests",
-  "NoticesAnswerTests",
-  "NeedsYouTests",
-  "AgentCardTests",
-  "AgentStatesTests",
-  "NoticesActionsTests",
-  "NoticesAccessibilityTests",
-  "NoticesScrollTests",
-  "PageEditingTests",
-  "PageLinkTests",
-  "PageMissingTests",
-  "SharingBandTests",
-  "CanvasChangesTests",
+// The classes each test job runs, in groups that take about as long as each other: 16 minutes each in light in December
+// 2026. PageAccessibilityTests needs VoiceOver and ServerRoundTests needs a development server.
+export const IOS_UI_SHARDS = [
+  [
+    "ConversationComposerTests",
+    "ConversationOutboxTests",
+    "ConversationActionsTests",
+    "ConversationWakeTests",
+    "NoticesScrollTests",
+    "PageEditingTests",
+  ],
+  [
+    "CaptureTests",
+    "ConversationDecisionTests",
+    "NoticesAnswerTests",
+    "NeedsYouTests",
+    "AgentCardTests",
+    "AgentStatesTests",
+    "NoticesActionsTests",
+    "NoticesAccessibilityTests",
+    "PageLinkTests",
+    "PageMissingTests",
+    "SharingBandTests",
+    "CanvasChangesTests",
+  ],
 ];
+
+export const IOS_UI_CLASSES = IOS_UI_SHARDS.flat();
 
 // Tests that need the Mac, skipped by name so they report no result.
 export const IOS_UI_EXCLUSIONS = {
@@ -190,8 +197,8 @@ function xcodebuild(args, logPath) {
   }).finally(() => closeSync(log));
 }
 
-/** Runs every class in one appearance, and once more those that failed because of the simulator. */
-async function runAppearance(appearance, udid) {
+/** Runs one group's classes in one appearance, and once more those that failed because of the simulator. */
+async function runShard(appearance, udid, group) {
   const { DD: derivedData, OUT: out, RUNNER_TEMP: temp, XCTESTRUN: xctestrun } = process.env;
   const say = (line) => {
     console.log(line);
@@ -205,7 +212,7 @@ async function runAppearance(appearance, udid) {
       throw new Error(`The simulator did not switch to ${appearance}: ${worn}`);
   };
   const sources = Object.fromEntries(
-    IOS_UI_CLASSES.map((name) => [name, readFileSync(`apps/mobile/uitests/${name}.swift`, "utf8")]),
+    group.map((name) => [name, readFileSync(`apps/mobile/uitests/${name}.swift`, "utf8")]),
   );
   const once = async (names, label) => {
     const bundle = join(temp, "dohc-results", `${label}.xcresult`);
@@ -232,7 +239,7 @@ async function runAppearance(appearance, udid) {
 
   const started = Date.now();
   wear();
-  let { classes, problems } = await once(IOS_UI_CLASSES, appearance);
+  let { classes, problems } = await once(group, appearance);
   const lost = classes.filter((one) => one.lost).map((one) => one.name);
   if (lost.length) {
     say(
@@ -294,8 +301,10 @@ async function main([command, ...args]) {
     console.log("ServerRoundTests: needs the development server round");
     return 0;
   }
-  if (command === "run" && ["light", "dark"].includes(args[0]) && args.length === 2)
-    return runAppearance(...args);
+  if (command === "run" && ["light", "dark"].includes(args[0]) && args.length === 3) {
+    const group = IOS_UI_SHARDS[Number(args[2]) - 1];
+    if (group) return runShard(args[0], args[1], group);
+  }
   if (command === "flag") {
     const [path, name, wanted] = args;
     const { state, hit } = flagReading(readFileSync(path, "utf8"), name);
@@ -303,7 +312,7 @@ async function main([command, ...args]) {
     return state === wanted ? 0 : 1;
   }
   console.error(
-    "Usage: ios-ui.mjs classes | exclusions | run <light|dark> <simulator UDID> | flag <bundle> <name> <on|off>",
+    "Usage: ios-ui.mjs classes | exclusions | run <light|dark> <simulator UDID> <group> | flag <bundle> <name> <on|off>",
   );
   return 2;
 }

@@ -24,7 +24,7 @@ import {
   packPostgresImage,
   receivePostgresImage,
 } from "./postgres-image.mjs";
-import { checkRun, IOS_UI_CLASSES, xcodebuildArguments } from "./ios-ui.mjs";
+import { checkRun, IOS_UI_CLASSES, IOS_UI_SHARDS, xcodebuildArguments } from "./ios-ui.mjs";
 import { KEPT_CACHES, pruneCaches, supersededCaches } from "./prune-caches.mjs";
 import { selectedGates, selectsRepositoryTests } from "./selection.mjs";
 import { repoRoot } from "./process.mjs";
@@ -1379,6 +1379,17 @@ test("each kind of cache that gets deleted is one the workflows save", () => {
     read("scripts/verification/android-app.mjs"),
   ].join("\n");
   for (const prefix of Object.keys(KEPT_CACHES)) assert.ok(sources.includes(prefix), prefix);
+});
+
+test("the iOS workflow runs every group of classes in light and in dark", () => {
+  const workflow = load(readFileSync(join(repoRoot, ".github/workflows/ios-ui.yml"), "utf8"));
+  assert.deepEqual(workflow.jobs.test.strategy.matrix, {
+    appearance: ["light", "dark"],
+    shard: IOS_UI_SHARDS.map((_, index) => index + 1),
+  });
+  const script = join(repoRoot, "scripts/verification/ios-ui.mjs");
+  const args = [script, "run", "light", "U", String(IOS_UI_SHARDS.length + 1)];
+  assert.equal(spawnSync(process.execPath, args).status, 2);
 });
 
 test("the iOS build step's flag command reads a build flag from the bundle", () => {

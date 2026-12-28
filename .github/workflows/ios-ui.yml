@@ -1,6 +1,7 @@
 # Builds the phone app's sample and runs its iOS UI tests, advisory: no merge
-# waits on this workflow, and PR checks doesn't read it. A newer push cancels
-# the running job. Like PR checks, drafts and forks start nothing.
+# waits on this workflow, and PR checks doesn't read it. One job builds, and four
+# run a share of the tests each. A newer push cancels them. Like PR checks, drafts
+# and forks start nothing.
 name: iOS sample UI tests
 
 on:
@@ -32,29 +33,31 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CI: '1'
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  IOS_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
+  IOS_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17
+  PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
 jobs:
   # xcode-27 is GitHub's free standard runner for public repositories; never use a larger, xlarge, Blacksmith, or
   # custom runner, which bill. VoiceOver, Dynamic Type, Reduce Motion, the emoji keyboard, a development server, and
   # devices stay with the Mac rounds.
-  ios:
-    name: iOS sample UI tests
+  build:
+    name: Build the iOS sample app
     if: >-
       github.event.repository.private == false &&
       (github.event_name == 'workflow_dispatch' ||
       (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: xcode-27
-    timeout-minutes: 150
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
     env:
-      CI: '1'
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       EXPO_NO_TELEMETRY: '1'
       COCOAPODS_DISABLE_STATS: '1'
-      IOS_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
-      IOS_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17
-      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       # A PR tests its merge commit; a manual run tests the dispatched ref's commit.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -70,11 +73,8 @@ jobs:
           echo "Tested merge $GITHUB_SHA, PR head $PR_HEAD_SHA, image ${ImageOS:-unknown} ${ImageVersion:-unknown}"
           xcodebuild -version
           xcodebuild -version | grep -qx 'Xcode 27.2' || { echo '::error::Xcode 27.2 is not at DEVELOPER_DIR.'; exit 1; }
-          xcrun simctl list runtimes
-          xcrun simctl list runtimes | grep -F "$IOS_RUNTIME" | grep -vq unavailable || { echo "::error::$IOS_RUNTIME is not available."; exit 1; }
-          xcrun simctl list devicetypes | grep -qF "($IOS_DEVICE_TYPE)" || { echo "::error::$IOS_DEVICE_TYPE is not available."; exit 1; }
           df -h "$RUNNER_TEMP"
-          mkdir -p "$RUNNER_TEMP/dohc-ios/logs" "$RUNNER_TEMP/dohc-ios/results" "$RUNNER_TEMP/dohc-results"
+          mkdir -p "$RUNNER_TEMP/dohc-ios/logs"
           {
             echo "CP_CACHE_DIR=$RUNNER_TEMP/dohc-pod-cache"
             echo "DD=$RUNNER_TEMP/dohc-dd"
@@ -152,23 +152,23 @@ jobs:
           shopt -s nullglob
           runs=("$DD"/Build/Products/*.xctestrun)
           (( ${#runs[@]} == 1 )) && [[ -d $products/dohcUITests-Runner.app ]] || { echo '::error::The build has no single .xctestrun and dohcUITests-Runner.app.'; exit 1; }
-          echo "XCTESTRUN=${runs[0]}" >> "$GITHUB_ENV"
           LC_ALL=C grep -aqF 'Lisbon trip' "$products/dohc.app/main.jsbundle" || { echo '::error::The bundle holds no sample data.'; exit 1; }
           node ../../../scripts/verification/ios-ui.mjs flag "$products/main.jsbundle" sampleBuild on
           df -h "$RUNNER_TEMP"
-      # One simulator, light then dark, with one xcodebuild for all the classes in each. A failed class doesn't stop the
-      # others, and only a class that failed because of the simulator runs once more.
-      - name: Run the UI tests in light, then dark
-        timeout-minutes: 100
+      # The .xctestrun finds the apps beside it, so the folder runs from any path. tar keeps the apps' links and modes.
+      # The artifact's name stays the same between attempts, so one failed test job can run again without a new build.
+      - name: Pack the built apps for the test jobs
         run: |
-          udid=$(xcrun simctl create "dohc-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$IOS_DEVICE_TYPE" "$IOS_RUNTIME")
-          [[ $udid =~ ^[0-9A-F-]{36}$ ]] || { echo "::error::simctl create returned $udid."; exit 1; }
-          echo "IOS_UDID=$udid" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$udid" -b
-          status=0
-          node scripts/verification/ios-ui.mjs run light "$udid" || status=1
-          node scripts/verification/ios-ui.mjs run dark "$udid" || status=1
-          exit $status
+          tar -czf "$RUNNER_TEMP/ios-ui-products.tgz" -C "$DD/Build/Products" .
+          ls -lh "$RUNNER_TEMP/ios-ui-products.tgz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ios-ui-products
+          path: ${{ runner.temp }}/ios-ui-products.tgz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
       - name: Measure the caches to save
         id: cache-size
         if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && inputs.cache != 'cold' && vars.IOS_CACHE_SAVES_ENABLED == 'true'
@@ -190,11 +190,78 @@ jobs:
             ${{ runner.temp }}/dohc-dd/Build
             ${{ runner.temp }}/dohc-dd/ModuleCache.noindex
           key: ios-derived-${{ steps.native.outputs.native }}-${{ steps.native.outputs.source }}
+      # The build log and Podfile.lock only.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ios-ui-build-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dohc-ios
+          if-no-files-found: warn
+          retention-days: 7
+
+  test:
+    name: iOS sample UI tests (${{ matrix.appearance }}, ${{ matrix.shard }} of 2)
+    needs: build
+    runs-on: xcode-27
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        appearance: [light, dark]
+        # Each number is a group in IOS_UI_SHARDS, in scripts/verification/ios-ui.mjs.
+        shard: [1, 2]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check the simulator runtime
+        timeout-minutes: 5
+        run: |
+          xcodebuild -version | grep -qx 'Xcode 27.2' || { echo '::error::Xcode 27.2 is not at DEVELOPER_DIR.'; exit 1; }
+          xcrun simctl list runtimes
+          xcrun simctl list runtimes | grep -F "$IOS_RUNTIME" | grep -vq unavailable || { echo "::error::$IOS_RUNTIME is not available."; exit 1; }
+          xcrun simctl list devicetypes | grep -qF "($IOS_DEVICE_TYPE)" || { echo "::error::$IOS_DEVICE_TYPE is not available."; exit 1; }
+          mkdir -p "$RUNNER_TEMP/dohc-ios/logs" "$RUNNER_TEMP/dohc-ios/results" "$RUNNER_TEMP/dohc-results"
+          {
+            echo "DD=$RUNNER_TEMP/dohc-dd"
+            echo "OUT=$RUNNER_TEMP/dohc-ios"
+          } >> "$GITHUB_ENV"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ios-ui-products
+          path: ${{ runner.temp }}
+      - name: Unpack the built apps
+        timeout-minutes: 5
+        run: |
+          mkdir -p "$DD/Build/Products"
+          tar -xzf "$RUNNER_TEMP/ios-ui-products.tgz" -C "$DD/Build/Products"
+          shopt -s nullglob
+          runs=("$DD"/Build/Products/*.xctestrun)
+          (( ${#runs[@]} == 1 )) || { echo '::error::The build has no single .xctestrun.'; exit 1; }
+          echo "XCTESTRUN=${runs[0]}" >> "$GITHUB_ENV"
+      # One simulator and one xcodebuild for the group's classes. A failed class doesn't stop the others, and only a class
+      # that failed because of the simulator runs once more.
+      - name: Run the UI tests
+        timeout-minutes: 45
+        run: |
+          udid=$(xcrun simctl create "dohc-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$IOS_DEVICE_TYPE" "$IOS_RUNTIME")
+          [[ $udid =~ ^[0-9A-F-]{36}$ ]] || { echo "::error::simctl create returned $udid."; exit 1; }
+          echo "IOS_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$udid" -b
+          node scripts/verification/ios-ui.mjs run ${{ matrix.appearance }} "$udid" ${{ matrix.shard }}
       - name: Summarize the run
         if: always()
         run: |
           {
-            echo '### iOS sample UI tests'
+            echo '### iOS sample UI tests (${{ matrix.appearance }}, ${{ matrix.shard }} of 2)'
             echo "Tested merge \`$GITHUB_SHA\`, PR head \`$PR_HEAD_SHA\`, $(xcodebuild -version | tr '\n' ' '), image ${ImageVersion:-unknown}, cache ${{ inputs.cache || 'warm' }}."
             echo
             echo "Skipped: $(node scripts/verification/ios-ui.mjs exclusions | paste -sd ';' -)"
@@ -207,7 +274,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: ios-ui-tests-${{ github.run_attempt }}
+          name: ios-ui-tests-${{ matrix.appearance }}-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dohc-ios
           if-no-files-found: warn
           retention-days: 7
