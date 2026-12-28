@@ -260,6 +260,10 @@ fn generated_ts_share_access_rule_matches_the_rust_twin() {
         ],
         "the accepted level set must be the same three levels, in the same order, on both sides"
     );
+    assert!(
+        typescript_levels_as_rust_variants.is_sorted(),
+        "Rust must rank access levels in the order the relay lists them"
+    );
     for vector in fixture.share_access.vectors {
         assert_eq!(
             ShareAccess::parse(&vector.value).is_some(),
