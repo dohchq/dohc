@@ -2,9 +2,8 @@ use super::chunks::{ChunkReader, ChunkWriter, Manifest};
 use super::*;
 use dohc_engine_collab::live_update_application::{
     AdmittedLiveUpdateMetadata, ApplicationHostCoordinate, LiveAuthorEntry,
-    LiveCheckpointAuthorCoverage, LiveUpdateReceipt, LiveUpdateStructRange,
-    RelayAcceptedLiveUpdate, RetainedPrefixBody, ServerDerivedLiveUpdateAuthority, one_author,
-    validate_checkpoint_coverage,
+    LiveCheckpointAuthorCoverage, LiveUpdateStructRange, RelayAcceptedLiveUpdate,
+    ServerDerivedLiveUpdateAuthority, one_author, validate_checkpoint_coverage,
 };
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use std::cell::RefCell;
@@ -60,10 +59,12 @@ struct ParsedMetadata {
     coverage_names_personal_agent: bool,
 }
 
-/// Where the lineage's audited history stood before an event: the endpoint
-/// of the event before, and that event's restore generation.
+/// The base supplies the initial evidence and generation. Only prior events
+/// have a journal cursor and canonical version.
 struct Preceding {
-    endpoint: RetainedPrefixBody,
+    evidence_digest: String,
+    journal_cursor: Option<i64>,
+    canonical_version: Option<u8>,
     generation: i64,
 }
 
@@ -107,39 +108,33 @@ fn preceding(conn: &Connection, p: [&str; 5], count: i64) -> Result<Preceding, S
         let base = base(conn, p)?;
         return Ok(Preceding {
             generation: base.checkpoint.binding.restore_fence_generation,
-            endpoint: RetainedPrefixBody {
-                terminal_receipt: None,
-                event_count: 0,
-                history_evidence_digest: base.checkpoint.evidence_digest,
-            },
+            evidence_digest: base.checkpoint.evidence_digest,
+            journal_cursor: None,
+            canonical_version: None,
         });
     }
-    type Event = (String, i64, String, i64, Option<i64>, String);
-    let event: Event = conn
+    let (evidence_digest, journal_cursor, generation, canonical_version) = conn
         .query_row(
-            &format!("SELECT evidence_digest,journal_cursor,delivery_id,accepting_host_epoch,restore_generation,update_sha256 FROM live_audit_events e JOIN live_audit_record_manifests m ON m.record_digest=e.record_digest WHERE {SCOPE} AND event_count=?6"),
+            &format!(
+                "SELECT e.evidence_digest,e.journal_cursor,e.restore_generation,e.canonical_version
+                 FROM live_audit_events e
+                 JOIN live_audit_record_manifests m ON m.record_digest=e.record_digest
+                 WHERE {SCOPE} AND e.event_count=?6"
+            ),
             params![p[0], p[1], p[2], p[3], p[4], count - 1],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<i64>>(2)?, r.get(3)?)),
         )
         .optional()
         .map_err(SyncError::corrupt)?
         .ok_or(SyncError::RetryableState {
             reason: "preceding live audit event is unavailable",
         })?;
-    let (evidence, journal_cursor, delivery_id, accepting_host_epoch, generation, update) = event;
     Ok(Preceding {
         generation: generation
             .ok_or_else(|| invalid("preceding live audit event keeps no generation"))?,
-        endpoint: RetainedPrefixBody {
-            terminal_receipt: Some(LiveUpdateReceipt {
-                delivery_id,
-                update_digest: update,
-                journal_cursor,
-                accepting_host_epoch,
-            }),
-            event_count: count - 1,
-            history_evidence_digest: evidence,
-        },
+        evidence_digest,
+        journal_cursor: Some(journal_cursor),
+        canonical_version: Some(canonical_version),
     })
 }
 
@@ -295,9 +290,9 @@ impl<'de> Visitor<'de> for MetadataSeed<'_> {
             self.header.event_count,
         )
         .map_err(|error| decode_failure(error, self.storage_failure))?;
-        let previous = &preceding.endpoint.history_evidence_digest;
-        if let Some(terminal) = &preceding.endpoint.terminal_receipt
-            && accepted.receipt.journal_cursor <= terminal.journal_cursor
+        let previous = &preceding.evidence_digest;
+        if let Some(cursor) = preceding.journal_cursor
+            && accepted.receipt.journal_cursor <= cursor
         {
             return Err(serde::de::Error::custom(
                 "live audit cursor did not advance",
@@ -397,15 +392,10 @@ impl<'de> Visitor<'de> for MetadataSeed<'_> {
                 end_fields(&mut map)?;
             }
         }
-        if self.header.event_count > 1 {
-            let p = scope(&self.header.relay_database_namespace, &accepted.binding);
-            let prior: u8 = self.conn.query_row(&format!("SELECT canonical_version FROM live_audit_events WHERE {SCOPE} AND event_count=?6"),
-                params![p[0],p[1],p[2],p[3],p[4],self.header.event_count-1], |row|row.get(0)).map_err(SyncError::corrupt).map_err(|error| decode_failure(error, self.storage_failure))?;
-            if prior == 2 && version == 1 {
-                return Err(serde::de::Error::custom(
-                    "accepted history version downgrade",
-                ));
-            }
+        if preceding.canonical_version == Some(2) && version == 1 {
+            return Err(serde::de::Error::custom(
+                "accepted history version downgrade",
+            ));
         }
         self.canonical.update(b"}");
         chain.update(b"}]");
