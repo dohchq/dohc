@@ -19,7 +19,7 @@ function isOutsideRoot(rootRealPath, targetRealPath) {
   return isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../");
 }
 
-async function resolveServablePath(root, requestUrl = "/") {
+export async function resolveServablePath(root, requestUrl = "/") {
   const rootRealPath = await realpath(root);
   let pathname;
   try {

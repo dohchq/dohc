@@ -29,6 +29,12 @@ it("places a comparison instead of a work link and rejects mixed targets", () =>
     expect(() => parseCliArguments([...command, ...extra], {})).toThrow();
 });
 
+it("parses Access refresh without operands", () => {
+  expect(parseCliArguments(["access", "refresh"], {})).toMatchObject({ verb: "accessRefresh" });
+  for (const extra of ["workspace", "sharing-open"])
+    expect(() => parseCliArguments(["access", "refresh", extra], {})).toThrow();
+});
+
 describe("parseCliArguments", () => {
   it("requires the reviewed token before dropping or undoing a held change", () => {
     expect(

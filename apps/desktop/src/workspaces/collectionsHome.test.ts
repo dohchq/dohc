@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { collectionsServer, createServerHomeData } from "./collectionsHome";
+import { followDelayMs } from "./ownerDatasetCopy";
 import { id, startTestRelay, unanswered } from "./serverCollectionsTestRelay";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -68,6 +69,16 @@ it("offline, lists and reads what this computer kept, and refuses a change at on
     copy: { offline: false },
   });
 }, 60_000);
+
+it("asks less often the longer nothing changes, then leaves an open list to its own reads", () => {
+  expect([0, 29_999, 30_000, 599_999, 600_000].map(followDelayMs)).toEqual([
+    2_000,
+    2_000,
+    5_000,
+    5_000,
+    null,
+  ]);
+});
 
 it("stops asking for a list left open and quiet, until its workspace changes", async () => {
   const relay = await relayWithCollection();

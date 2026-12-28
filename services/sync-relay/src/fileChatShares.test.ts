@@ -312,6 +312,42 @@ describe("chat over a file share", () => {
     expect(served.map((op) => op.payload.messageId)).not.toContain("m-view");
   });
 
+  // A share of one version carries its files as they were saved and no
+  // comments, with or without paths: comments follow the live files.
+  it("serves no chat at all through a version share, at any level", async () => {
+    const storage = await testStorage();
+    const h = handler(storage);
+    await seedWorkspace(h);
+
+    const created = await json(
+      await h(
+        request(
+          GRANTER,
+          `/sync/${WORKSPACE}/shares`,
+          jsonBody({ recipientUserId: RECIPIENT, versionId: "v1", access: "comment" }),
+        ),
+      ),
+    );
+    const shareId = created.shareId as string;
+    const body = await (
+      await h(request(RECIPIENT, `/sync/shares/${shareId}/log?since=0&limit=500`))
+    ).text();
+
+    expect(
+      chatOps(JSON.parse(body).ops),
+      "a version share must carry no conversation about any file",
+    ).toHaveLength(0);
+    for (const sentinel of ["thread-in", "About the shared file", "docs/in.md"]) {
+      expect(body, sentinel).not.toContain(sentinel);
+    }
+
+    // And it accepts none either: chat is the only thing that is appendable,
+    // so a version share is not appendable at all.
+    const push = await pushOps(h, shareId, []);
+    expect(push.status).toBe(403);
+    expect((await json(push)).code).toBe("share_read_only");
+  });
+
   // Comments follow the live files, so a share of one version that names paths
   // carries none of them, whenever they were written, and no Notice reaches
   // through it. A share of main carries them all.

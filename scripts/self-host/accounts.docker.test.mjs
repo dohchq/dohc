@@ -554,7 +554,6 @@ test(
     } finally {
       await pool.end();
     }
-    await configure("fsync", "off");
     const unsafe = /fsync off/;
     assert.equal(run(paired, [entry, "check-accounts"], unsafe), "unsafe");
     for (const file of [migrate, accounts, relay]) run(paired, [file], unsafe);

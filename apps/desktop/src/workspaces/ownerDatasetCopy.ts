@@ -53,7 +53,7 @@ const RETRY_MS = 10_000;
  * `quietMs`. A Collection's changes wake no other wait. Null leaves the page
  * to its own read every 10 s.
  */
-function followDelayMs(quietMs: number): number | null {
+export function followDelayMs(quietMs: number): number | null {
   if (quietMs < 30_000) return 2_000;
   return quietMs < 10 * 60_000 ? 5_000 : null;
 }
