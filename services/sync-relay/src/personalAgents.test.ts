@@ -1181,6 +1181,10 @@ describe("a personal agent in a canvas Room", () => {
       }),
       moment(pathHint, "# Replacement", { objectId: "other" }),
     ]);
+    // An attachment from another writer cannot add the replacement to this question.
+    await appendLog(f.h, OWNER, WS_A, sequenced([attach("other", pathHint)]), {
+      originId: "another-computer",
+    });
     expect(await files()).toEqual([{ path, blobSha256 }]);
     expect(
       await (await tool(f, agent, "blob", { workspaceId: WS_A, sha256: blobSha256 })).text(),

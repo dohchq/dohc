@@ -34,8 +34,6 @@ const QUESTION_FILES = 32;
 export const PAGE_ATTACHMENTS = 4 * QUESTION_FILES;
 
 const cost = (json: unknown, bytes: number) => 1 + Math.floor(String(json).length / bytes);
-const admittedAttachment = `op_kind = 'chat.attachment.add' AND json_valid(payload_json) AND relay_admission IS NULL
-  AND (settlement_admission_json IS NULL OR json_extract(settlement_admission_json, '$.status') IS NOT 'refused')`;
 
 /** A workspace's decisions, newest first. Without it, each read would walk the workspace's whole log. */
 export function initializeOpenQuestionIndex(db: SqliteDb): void {
@@ -49,7 +47,7 @@ export function initializeOpenQuestionIndex(db: SqliteDb): void {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_relay_question_files
     ON sync_relay_log(workspace_id, origin_id, json_extract(payload_json, '$.messageId'),
       json_extract(payload_json, '$.threadId'), relay_seq)
-    WHERE ${admittedAttachment}`);
+    WHERE op_kind = 'chat.attachment.add' AND json_valid(payload_json)`);
 }
 
 export interface Decision {
@@ -239,8 +237,10 @@ function questionFiles(
   let count = 0;
   for (const row of storage.db
     .prepare(
-      `SELECT payload_json FROM sync_relay_log INDEXED BY idx_sync_relay_question_files
-       WHERE workspace_id = ? AND origin_id = ? AND ${admittedAttachment}
+      `SELECT CASE WHEN relay_admission IS NULL AND (settlement_admission_json IS NULL OR
+              json_extract(settlement_admission_json, '$.status') IS NOT 'refused') THEN payload_json END AS payload_json
+       FROM sync_relay_log INDEXED BY idx_sync_relay_question_files
+       WHERE workspace_id = ? AND origin_id = ? AND op_kind = 'chat.attachment.add' AND json_valid(payload_json)
          AND json_extract(payload_json, '$.messageId') = ? AND json_extract(payload_json, '$.threadId') = ?
          AND relay_seq > ? ORDER BY relay_seq LIMIT ?`,
     )
@@ -251,9 +251,23 @@ function questionFiles(
     if (objectId) objects.add(objectId);
   }
   const files = [];
-  const scope = { workspaceId, versionId: MAIN_VERSION_ID, epochLogFloor };
   for (const objectId of objects) {
-    const current = storage.currentObjectFile({ ...scope, objectId, inPlace: true });
+    // Bound the raw history too. currentObjectFile skips refused changes before
+    // counting its 32 moments, and a long run of refusals can hide the last known file.
+    const earlier = storage.db
+      .prepare(
+        `SELECT relay_seq FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
+       WHERE workspace_id = ? AND version_id = ? AND object_id = ? AND relay_seq > ?
+       ORDER BY relay_seq DESC LIMIT 1 OFFSET 32`,
+      )
+      .get(workspaceId, MAIN_VERSION_ID, objectId, epochLogFloor);
+    const current = storage.currentObjectFile({
+      workspaceId,
+      versionId: MAIN_VERSION_ID,
+      objectId,
+      inPlace: true,
+      epochLogFloor: earlier ? Number(earlier.relay_seq) : epochLogFloor,
+    });
     if (!current || current === "reset") continue;
     const { path, blobSha256 } = current;
     if (
@@ -262,15 +276,7 @@ function questionFiles(
       storage.isLayoutRevision(workspaceId, objectId, blobSha256)
     )
       continue;
-    if (
-      storage.currentFileBlobByteLength({
-        ...scope,
-        selectorPaths: [path],
-        sha256: blobSha256,
-        visible: (candidate) => candidate === path,
-      }) === null
-    )
-      continue;
+    if (storage.missingBlobs(workspaceId, [blobSha256]).length) continue;
     files.push({ path, blobSha256 });
   }
   return files.length ? files : undefined;

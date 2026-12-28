@@ -585,7 +585,7 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
         "To fetch that reply directly, pass before equal to resolvedByRelaySeq plus one and limit 1. Keep the full reply including any conditions, even with a chosenOption or newer replies. " +
         "If the decision or exact reply is missing, deleted or too large, leave dependent work untouched. " +
         "A private Room question's currentFiles may omit attachments. Files can change after a question or answer. Their order does not identify choices. " +
-        "Read attached files with dohc_read_file by blobSha256 only. A replacement can take the path. Reread the same question after reading and verify the path and digest still match. If a needed file is missing or changed, leave dependent work untouched. " +
+        "Read attached files with dohc_read_file by blobSha256 only. A replacement can take the path. After reading, or if files are missing, reread the question with before equal to its relaySeq plus one and limit 1. Verify the same question still lists the path and digest. Leave work depending on missing or changed files untouched. " +
         UNVERIFIED_LINK,
       annotations: READS,
       inputSchema: z.object({
