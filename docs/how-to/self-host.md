@@ -160,7 +160,7 @@ Without a data disk, the relay deployment stays in the Docker volumes on its ori
 
 ## Connect the desktop app
 
-Signing in to your server turns on sync. Sync uploads your whole home to your server: every canvas and Room, your lists, and your files with their History.
+Turning on sync uploads your whole home to your server. This includes every canvas and Room, your lists and your files with their History. You choose separately who can see them.
 To keep some work off the server, keep it in a separate home that doesn't sync.
 
 1. On a canvas, open **dohc → Settings → Sync and sharing** and select **Use your own server**.

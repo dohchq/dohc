@@ -14,9 +14,10 @@ it("keeps every guide reachable through the navigation, search and Markdown", ()
     expect(missingRepoTargets).toEqual([]);
     expect(html).toContain(`href="/${def.markdownPath}"`);
     expect(search.filter((entry) => entry.url === def.route)).toHaveLength(1);
-    expect(markdown + html).not.toMatch(/\{\{(plain-)?(canvases|apps)\}\}/);
-    // The gallery and the canvas pages have no sidebar.
-    if (def.route !== "/examples" && !kitRoutes.has(def.route))
+    expect(markdown + html).not.toMatch(/\{\{(plain-)?(canvases|projects|apps)\}\}/);
+    if (def.section === "examples" && def.route !== "/examples") {
+      expect(html).toContain('href="/examples">Examples</a> / <span aria-current="page">');
+    } else if (def.section === "docs")
       expect(html).toContain(`href="${def.route}" aria-current="page"`);
     for (const { route, fragment } of internalLinks) {
       if (route === "/" || route === "/llms.txt" || exampleArchives.has(route)) continue;
@@ -49,6 +50,21 @@ it("finds instructions in everyday questions and exact tools in the command refe
   expect(matches(index, "dohc_read_document")[0]?.url).toBe("/docs/cli-mcp-sdk#dohc_read_document");
 });
 
+it("starts each canvas with the widget that creates its list", () => {
+  for (const [slug, widget] of [
+    ["my-corner", "Nightstand"],
+    ["wayfarer", "Wayfarer"],
+    ["shortlist", "Shortlist"],
+    ["little-shop", "Print shelf"],
+    ["family-supper", "Seating plan"],
+  ]) {
+    const page = routes.get(`/examples/${slug}`)!;
+    expect(page.markdown).toContain(`Search the Library for **${widget}**`);
+    expect(page.markdown).toContain("App access");
+    expect(page.html).toContain(`href="/${slug}.png"`);
+  }
+});
+
 it("pairs every example with its own download and setup steps", () => {
   const gallery = routes.get("/examples")!.html;
   for (const path of exampleArchives.keys()) {
@@ -75,6 +91,8 @@ it("gives every example canvas a preview, its files and prompts that name it", (
     const [setup, adapt] = [...markdown.matchAll(/```text\r?\n([\s\S]*?)```/g)].map((m) => m[1]!);
     expect(setup).toContain(`my dohc canvas named “${canvas.name}”`);
     expect(setup).toContain(`Read ${slug}/canvas.json`);
+    expect(setup).toContain("dohc_list_canvases");
+    expect(setup).toContain("dohc_read_canvas");
     expect(adapt).toContain(`“${canvas.name}” canvas`);
   }
 });

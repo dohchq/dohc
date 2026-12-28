@@ -12,7 +12,12 @@ memory until they reload the page.
 | `content.ts` | The sample canvases, lists and wording |
 | `view.ts` | The functions that draw a canvas as HTML, in the build and in the browser |
 | `canvas.ts` | Moving, adding and removing widgets, drawing and switching canvases |
-| `store.ts` | The guest and stock lists that every widget on the page shares |
+| `store.ts` | The guest list, print stock and sales book shared by the widgets |
+
+Print fair and Shop share the stock and sales book. The scripted agent question changes
+the cover of the same catalogue. The prints are WebP previews of the artwork in
+`examples/little-shop/catalogue`. The Shortlist example updates a decision beside the
+Kyoto itinerary, leaving the route alone.
 
 When the desktop canvas changes, check that the demo still matches it.
 
@@ -87,5 +92,5 @@ Search loads a local index of the rendered sections when someone opens it.
 The examples gallery and the setup steps share the app names, folder names and descriptions
 in `pages.ts`. Each walkthrough continues in `content/examples/`.
 
-The Vite plugin uses Git to package each app folder from the current commit with the repository
+The Vite plugin uses Git to package each app folder from the current commit with the examples’ MIT
 license. Build from a Git checkout. Uncommitted example edits stay out of the downloads.

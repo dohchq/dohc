@@ -19,6 +19,8 @@ export interface List {
   rows: Cell[][];
   /** A small picture for each row. */
   art?: readonly string[];
+  /** The print chosen to lead the catalogue. */
+  cover?: number;
   /** Its calendars leave out rows with this choice. */
   skip?: string;
 }
@@ -115,17 +117,97 @@ const lists: Lists = {
       { name: "Left", type: "number", step: true },
     ],
     rows: [
-      ["Night swim", 25, 8],
-      ["Blue hour", 30, 4],
-      ["Last tram", 20, 6],
-      ["Fig tree", 25, 2],
-      ["Low tide", 30, 5],
+      ["Last Ferry", 28, 1],
+      ["Lemon Season", 24, 5],
+      ["Night Watch", 32, 2],
     ],
-    art: ["night-small", "observatory", "tram", "trail", "coast"],
+    art: ["ferry", "lemons", "night"],
+    cover: 0,
+  },
+  Sales: {
+    fields: [
+      { name: "Print", type: "text" },
+      { name: "Amount", type: "number", money: true },
+      { name: "Sale", type: "text" },
+    ],
+    rows: [],
   },
 };
 
 const canvases: Canvas[] = [
+  {
+    id: "fair",
+    name: "Print fair",
+    paper: "Paper",
+    arrows: [["shelf", "catalogue"]],
+    room: [],
+    widgets: [
+      {
+        id: "shelf",
+        kind: "app",
+        app: "print-shelf",
+        title: "Print shelf",
+        box: [0, 0, 610, 482],
+        phone: [0, 0, 264, 322],
+      },
+      {
+        id: "catalogue",
+        kind: "app",
+        app: "catalogue",
+        title: "Customer catalogue",
+        box: [700, 0, 430, 482],
+        phone: [0, 330, 264, 150],
+      },
+    ],
+  },
+  {
+    id: "shop",
+    name: "Shop",
+    paper: "Mint",
+    arrows: [],
+    room: [],
+    widgets: [
+      {
+        id: "stock",
+        kind: "list",
+        list: "Stock",
+        title: "Stock",
+        view: "table",
+        box: [0, 0, 486, 228],
+        phone: [0, 0, 264, 224],
+      },
+      {
+        id: "sales",
+        kind: "list",
+        list: "Sales",
+        title: "Sales",
+        view: "table",
+        box: [0, 250, 486, 228],
+        phone: [0, 240, 264, 220],
+      },
+      {
+        id: "restock",
+        kind: "note",
+        title: "Packing list",
+        box: [532, 0, 306, 224],
+        phone: [304, 0, 288, 224],
+        lines: [
+          "Saturday at the old mill",
+          "Table 12, by the windows",
+          "Pack the small frames",
+          "Borrow Jo’s card reader",
+        ],
+      },
+      {
+        id: "window",
+        kind: "photo",
+        title: "Last summer",
+        box: [532, 250, 306, 228],
+        phone: [304, 240, 288, 220],
+        image: { src: "/coast.png", alt: "A terrace above Positano at sunset" },
+      },
+    ],
+  },
   {
     id: "trip",
     name: "Lisbon trip",
@@ -204,75 +286,6 @@ const canvases: Canvas[] = [
         title: "Room",
         box: [890, 0, 296, 618],
         phone: [0, 0, 272, 462],
-      },
-    ],
-  },
-  {
-    id: "shop",
-    name: "Shop",
-    paper: "Mint",
-    arrows: [],
-    room: [],
-    widgets: [
-      {
-        id: "restock",
-        kind: "note",
-        title: "Print fair",
-        box: [40, 30, 290, 230],
-        phone: [0, 262, 290, 200],
-        lines: [
-          "Saturday at the old mill",
-          "Table 12, by the windows",
-          "Pack the small frames",
-          "Borrow Jo's card reader",
-        ],
-      },
-      {
-        id: "stock",
-        kind: "list",
-        list: "Stock",
-        title: "Stock",
-        view: "table",
-        box: [390, 0, 500, 312],
-        phone: [312, 0, 300, 462],
-      },
-      {
-        id: "window",
-        kind: "photo",
-        title: "window.png",
-        box: [60, 306, 270, 214],
-        phone: [0, 0, 290, 238],
-        image: { src: "/coast.png", alt: "A terrace above Positano at sunset" },
-      },
-    ],
-  },
-  {
-    id: "weekend",
-    name: "Weekend",
-    paper: "Lakeside",
-    arrows: [],
-    room: [],
-    widgets: [
-      {
-        id: "walk",
-        kind: "note",
-        title: "Lake day",
-        box: [60, 20, 300, 236],
-        phone: [0, 262, 290, 200],
-        lines: [
-          "Sunday at the lake",
-          "Meet at the jetty at 9",
-          "Sam's bringing the canoe",
-          "Pack lunch and dry socks",
-        ],
-      },
-      {
-        id: "trail",
-        kind: "photo",
-        title: "Last summer",
-        box: [430, 0, 320, 250],
-        phone: [0, 0, 290, 238],
-        image: { src: "/trail.png", alt: "A trail through pines" },
       },
     ],
   },

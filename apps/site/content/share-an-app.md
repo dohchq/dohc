@@ -8,7 +8,7 @@ Give someone a link to use your app in a browser. They don't need to install doh
 
 For a local form with text fields, you can [collect responses without syncing your folder](/docs/self-host#publish-apps).
 
-> **Before you sign in:** connecting the desktop app turns on sync. It uploads your whole home, including other canvases, Rooms, lists and file history. Keep private work you don't want on the server in a separate home that doesn't sync.
+> **Before you turn on sync**, check the folder. Sync uploads your whole home, including other canvases, Rooms, lists and file history. Keep private work you don't want on the server in a separate home that doesn't sync.
 
 For other apps, [connect the desktop app](/docs/self-host#connect-the-desktop-app). Choose **+ → Apps** to add the app to your canvas.
 

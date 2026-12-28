@@ -1,0 +1,126 @@
+/* A Shortlist vote and the same decision on a travel canvas. */
+.kyoto-demo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(76px, 10vw, 144px) minmax(0, 1fr);
+  align-items: center;
+  max-width: 1080px;
+  margin: clamp(32px, 4vw, 58px) auto 0;
+  line-height: 1.4;
+  letter-spacing: -.02em;
+}
+.kyoto-demo > .link-arrow { width: 100%; padding: 10%; translate: 0 60px; }
+.kyoto-canvas {
+  display: grid;
+  gap: 16px;
+  padding: clamp(16px, 2.4vw, 32px);
+  border-radius: 28px;
+  background: var(--cx-dots) 0 0 / 19px 19px var(--cx-paper);
+  box-shadow: 0 0 0 1px var(--cx-line), 0 30px 60px -34px var(--cx-depth);
+  color: var(--cx-ink);
+}
+.kyoto-tab {
+  width: fit-content;
+  margin: 2px auto 0;
+  padding: 8px 14px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  font-weight: 600;
+  border-radius: 16px;
+  background: var(--cx-glass);
+  box-shadow: 0 0 0 1px var(--cx-line), 0 7px 18px -8px var(--cx-depth);
+}
+.kyoto-demo .w-body { min-width: 0; padding: 0; }
+.kyoto-scene {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border-radius: 19px 19px 0 0;
+  padding: 16px 0 0 20px;
+  color: #163452;
+  background: #daecfb;
+}
+.kyoto-scene p, .kyoto-decision p { font-size: 13px; font-weight: 600; }
+.kyoto-scene h3 {
+  margin: 4px 0 16px;
+  font: bold clamp(26px, 2.4vw, 36px)/1 Georgia, serif;
+  letter-spacing: -.045em;
+}
+.kyoto-scene svg { width: 35%; flex: none; align-self: end; }
+.kyoto-vote svg { width: 26%; margin-right: 4%; padding-bottom: 10px; }
+.kyoto-vote fieldset { min-width: 0; border: 0; margin: 16px 18px; }
+.kyoto-vote legend { font-size: 15px; }
+.kyoto-vote label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 13px;
+  margin-top: 10px;
+  border: 1px solid var(--cx-line);
+  border-radius: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.kyoto-vote label:has(:checked) {
+  background: color-mix(in srgb, var(--cx-accent) 9%, transparent);
+  border-color: var(--cx-accent);
+}
+.kyoto-vote fieldset:disabled label { cursor: default; }
+.kyoto-vote input { width: 18px; height: 18px; flex: none; accent-color: var(--cx-accent); cursor: inherit; }
+.kyoto-vote small { display: block; margin-top: 2px; color: var(--cx-muted); font-weight: 450; font-size: 14px; }
+.kyoto-vote button {
+  display: block;
+  width: calc(100% - 36px);
+  min-height: 44px;
+  margin: 0 18px 18px;
+  border: 0;
+  border-radius: 12px;
+  color: var(--cx-card);
+  background: var(--cx-ink);
+  font-size: 15px;
+  font-weight: 600;
+}
+.kyoto-vote button:hover { background: var(--cx-accent); }
+.kyoto-vote button:active { scale: .98; }
+.kyoto-day .kyoto-scene { background: #f6f0de; }
+.kyoto-day ol { padding: 12px 20px; list-style: none; }
+.kyoto-day li { display: flex; align-items: center; min-height: 32px; font-size: 15px; font-weight: 530; }
+.kyoto-day time { width: 4.8em; position: relative; margin-right: 16px; font-variant-numeric: tabular-nums; color: var(--cx-muted); }
+.kyoto-day time::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: calc(50% - 5px);
+  width: 10px;
+  height: 10px;
+  background: var(--cx-ink);
+  border-radius: 50%;
+}
+.kyoto-day li + li time::before {
+  content: '';
+  position: absolute;
+  right: 4px;
+  bottom: 50%;
+  height: 32px;
+  border-left: 2px dotted var(--cx-muted);
+}
+.kyoto-demo .kyoto-decision { padding: 16px 20px; }
+.kyoto-decision p, .kyoto-decision span { color: var(--cx-muted); }
+.kyoto-decision output { display: block; font-size: 15px; scroll-margin-bottom: 90px; }
+.kyoto-decision strong { display: block; margin: 4px 0; font-size: 21px; line-height: 1.2; letter-spacing: -.045em; }
+.kyoto-decision [data-decided] { animation: kyoto-arrive .38s cubic-bezier(.22, 1.5, .36, 1); }
+@keyframes kyoto-arrive { from { opacity: 0; transform: translateY(6px); } }
+.kyoto-decision:has([data-decided]) { box-shadow: 0 0 0 2px var(--cx-accent), 0 10px 26px -10px var(--cx-depth); }
+
+@media (max-width: 760px) {
+  .kyoto-demo { max-width: 470px; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .kyoto-demo > .link-arrow { display: none; }
+  .kyoto-canvas { gap: 12px; padding: 12px; }
+  .kyoto-tab { order: -2; margin: 0; }
+  .kyoto-decision { order: -1; }
+  .kyoto-decision output { scroll-margin-bottom: 24px; }
+  .kyoto-vote fieldset { margin: 12px; }
+  .kyoto-vote button { width: calc(100% - 24px); margin: 0 12px 12px; }
+}

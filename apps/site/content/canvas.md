@@ -38,7 +38,19 @@ To add a field, choose **… → Fields and names**. Add a date field for a cale
 
 You should see **Passport** back in **To do**. Each canvas keeps its own layout. Both show the same record.
 
-Choose **… → Remove from canvas** to remove just that view. The list stays in your Library.
+If you no longer need a view, choose **… → Remove from canvas**. The list stays in your Library.
+
+## Keep one record in sight
+
+Put your passport reminder beside your flight confirmation so you can check both without opening the whole list.
+
+1. Switch to the canvas with the table. Right-click **Passport** and choose **Add to canvas**. That row becomes a card.
+2. Change its status on the card. Choose **Open list** to see the change in the table.
+3. Add the confirmation from **+ → Files**, or use a note for practice. Hold **Shift** and click the titles of both widgets. Choose **New private canvas**.
+
+The new canvas has its own Room. The original messages, drawings and private threads stay behind. **Edits to the card or file still change the original.** Anyone who already has access to that work can see those edits.
+
+To use an existing canvas, drag the card's title onto its tab. Try this with [a group vote in Shortlist](/examples/shortlist) and [a route in Wayfarer](/examples/wayfarer#bring-in-a-decision-from-friends). When you choose a meeting point in Shortlist, the card beside your route shows it too. You decide whether to change the route.
 
 ## Draw on the canvas
 
@@ -50,26 +62,38 @@ If the canvas is unshared and sync is off, use **Select** to draw a box around y
 
 Each canvas has its own group chat, called a Room. Open it with **+ → Room**. If you remove the Room widget, add it again to resume the conversation.
 
-To ask privately about a message in your own Room, [connect your agent](/docs/build-with-agents) and choose **Ask my agent**. You can add the answer to a draft and decide what to send.
+In an unshared Room, [connect your agent](/docs/build-with-agents) and use **Add to message** to ask it for help. To ask privately about a message in a Room you own, choose **Ask my agent**. Review what your agent can read before you ask. You can add its answer to a draft and decide what to send.
+
+## Needs you
+
+Click the number on a canvas tab to answer a question without leaving your current canvas. Click the tab name to open the canvas. The number on **All canvases** brings together questions from across your home.
+
+Suppose your agent asks in the Room which print to feature at the fair. Open the attached images to compare them. If the question links to a record, choose **Details** to check the stock. Pick a print, add a note if needed and choose **Send answer**. Choose **Skip** to leave the question open.
+
+To work with **T3 Code**, choose **+ → Link thread** or **New thread**. Use **Answer** to send a reply back to the thread. For approvals and private prompts, choose **Open in T3 Code**. The thread runs with its project's permissions and can work outside the canvas. Its widget stays on this computer. Removing it leaves the thread in T3 Code.
+
+The [phone app](https://github.com/dohchq/dohc/tree/main/apps/mobile) is in development. On a phone connected to a compatible server, open **Notices** and tap the question count to review chat questions. Unsent drafts in **Needs you** stay on that phone.
 
 ## Invite someone
 
-> **Before you sign in:** sync starts automatically and uploads your whole home to your server. This includes every canvas and Room, your lists and your files with their History. Keep anything you want to leave off the server in a separate home that doesn't sync.
+> **Sync uploads your whole home.** When you turn it on, the server receives every canvas and Room, your lists and your files with their History. Your lists stay on the server even if you turn sync off. Keep anything you want to leave off the server in a separate home that doesn't sync.
 
 [Connect to your own server](/docs/self-host#connect-the-desktop-app). [dohc Drive](/#drive) is paused. Connecting your home doesn't invite anyone.
 
 Choose how to share.
 
 - **A person you invite** gets the synced files in the canvas folder, the entire Room conversation and the lists you include.
-- **Anyone with a canvas link** gets the files and layout without an account. The link excludes the Room and lists.
+- **A canvas link** shares the files and layout. It excludes the Room and lists.
 - **People who only need the app** can use a [published app link](/docs/share-an-app). Check which files its folder contains before you publish.
 
 ### Invite by email
 
 1. Right-click the canvas tab and choose **Share canvas…**.
 2. Enter their email address and choose **Can view**, **Can comment** or **Can edit**.
-3. To share a list, choose **Include** under **Lists on this canvas**. Check which actions they can use.
-4. Review the canvas folder and Room history before you choose **Share**. They'll get the whole conversation and every synced file in the folder, even files you haven't placed on the canvas.
+3. To share a list, choose **Include** under **Lists on this canvas**. Check which actions they can use. A filter on your table doesn't restrict which records they can read.
+4. Review **What this invitation includes** before you choose **Share**. Check for private details in earlier messages and in files you haven't placed on the canvas. New files you sync to this canvas folder will also be shared.
+
+The invitation leaves out individual record cards, browser widgets and T3 Code threads. Putting a file from another folder on this canvas doesn't share the file.
 
 To include an app you built, open the person's access menu and choose **Manage apps…**. Choose **Review**, check the actions, then choose **Include app**. The app can only use list actions you've shared with that person.
 
@@ -82,6 +106,8 @@ To include an app you built, open the person's access menu and choose **Manage a
 ## Change the look
 
 Choose **Canvas style** and pick **Paper**, **Mint**, **Dusk** or **Lakeside** for each canvas.
+
+For your own background, put a picture named `canvas.background.png` in the canvas folder. Choose **Custom** if you already picked another style. Anyone with access to that folder can see the picture.
 
 ## Focus on your work
 

@@ -1,13 +1,40 @@
-import type { List } from "./content.ts";
+import type { Lists } from "./content.ts";
 import { esc } from "./view.ts";
 
-/** The stock list with a Sell button on each print. */
-export function standHtml({ rows, art }: List, place: string): string {
-  return rows
-    .slice(0, 2)
+// This small version of Little Shop runs entirely on the visitor's page.
+// It uses the prints and starting quantities in examples/little-shop/stock.
+export function shelf({ Stock, Sales }: Lists, place: string) {
+  const sale = Sales!.rows.find((row) => row[2] === "Sold");
+  const prints = Stock!.rows
+    .map(([title, price, left], i) => {
+      const name = esc(String(title));
+      return `<div class="stall-print">
+      <img src="/${Stock!.art![i]}-print.webp" width="160" height="200" decoding="async" alt="" draggable="false">
+      <div><strong>${name}</strong><span>$${price} · ${left} left</span></div>
+      <button type="button" data-key="${place}-sell-${i}" data-sell="${i}" aria-label="${left ? "Sell one" : "Sold out"} · ${name}"${left ? "" : " disabled"}>${left ? "Sell one" : "Sold out"}</button>
+    </div>`;
+    })
+    .join("");
+  const remaining = Stock!.rows.reduce((sum, row) => sum + Number(row[2]), 0);
+  return `<div class="stall">${prints}</div>
+    <div class="receipt">${
+      sale
+        ? `<span>${esc(String(sale[0]))} · <b>$${sale[1]}</b></span><button type="button" data-key="${place}-undo" data-undo-sale>Undo sale</button>`
+        : `<span>${remaining} prints left</span><span>Sample shop</span>`
+    }</div>`;
+}
+
+export function catalogue({ Stock }: Lists) {
+  const { rows, art, cover = 0 } = Stock!;
+  const prints = rows
     .map(
-      ([name, price, left], i) =>
-        `<li><img src="/${art![i]}.png" width="56" height="42" alt="" loading="lazy" decoding="async"><p><strong>${esc(String(name))}</strong><span>$${price}</span></p><output><b>${left}</b> left</output><button type="button" data-sell="${i}" data-key="${place}-${i}" aria-label="Sell ${esc(String(name))}"${left ? "" : " disabled"}>Sell</button></li>`,
+      ([name, price, left]) =>
+        `<div${left ? "" : " data-out"}><span>${esc(String(name))}</span><b>${left ? "$" + price : "Sold out"}</b></div>`,
     )
     .join("");
+  return `<div class="lookbook">
+    <h3>Low Tide Prints</h3>
+    <img src="/${art![cover]}-print.webp" alt="${esc(String(rows[cover]![0]))} cover" width="176" height="220" draggable="false" decoding="async">
+    <div class="price-list">${prints}</div>
+  </div>`;
 }

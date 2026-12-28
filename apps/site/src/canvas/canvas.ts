@@ -11,7 +11,17 @@ import {
   type WidgetKind,
 } from "./content.ts";
 import { fitCanvas } from "./fit.ts";
-import { cellAt, lists, loadLists, onListChange, repaint, resetLists, step } from "./store.ts";
+import {
+  cellAt,
+  lists,
+  loadLists,
+  onListChange,
+  repaint,
+  resetLists,
+  sellPrint,
+  step,
+  undoSale,
+} from "./store.ts";
 import {
   arrowPath,
   askHtml,
@@ -121,7 +131,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       -22,
       ...[...plane().querySelectorAll<HTMLElement>(".cx-card")].map((card) => {
         const [x, , w] = boxOf(card, PHONE);
-        return x + w;
+        return x + (phone() ? Math.max(w, card.offsetWidth) : w);
       }),
     );
   function place(card: HTMLElement, [x, y, w, h]: readonly [number, number, number, number]) {
@@ -159,11 +169,11 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
   }
   const raise = (card: HTMLElement) => (card.style.zIndex = String(++front));
 
-  onListChange((name) => {
+  onListChange((names) => {
     for (const [id, element] of planes) {
       const owner = canvases.find((c) => c.id === id);
       for (const widget of owner?.widgets ?? []) {
-        if (widget.list !== name && !widget.app) continue;
+        if (!widget.app && (!widget.list || !names.includes(widget.list))) continue;
         const body = element.querySelector(`[data-widget="${widget.id}"] .cx-body`);
         if (body) repaint(body, bodyHtml(widget, owner!, lists));
       }
@@ -195,7 +205,15 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
 
   function addWidget(kind: WidgetKind, title: string, extra: Partial<Widget> = {}) {
     const [w, h] =
-      kind === "list" ? [500, 312] : kind === "room" ? [288, canvas().ask ? 460 : 300] : [270, 220];
+      extra.app === "print-shelf"
+        ? [610, 482]
+        : extra.app === "catalogue"
+          ? [430, 482]
+          : kind === "list"
+            ? [500, 312]
+            : kind === "room"
+              ? [288, canvas().ask ? 460 : 300]
+              : [270, 220];
     const [x, y, zoom] = camera();
     const shift = (made++ % 5) * 26;
     const widget: Widget = {
@@ -211,7 +229,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       phone: [
         phoneRight() + 22,
         0,
-        kind === "room" ? 272 : 300,
+        kind === "room" || extra.app === "print-shelf" || extra.app === "catalogue" ? 272 : 300,
         kind === "note" || kind === "photo" ? 238 : 462,
       ],
       ...extra,
@@ -225,6 +243,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     say(words.added.replace("{name}", title));
     const first = card.querySelector<HTMLElement>(kind === "note" ? ".cx-note" : ".cx-grip");
     first?.focus({ preventScroll: true });
+    return card;
   }
 
   function removeWidget(card: HTMLElement) {
@@ -344,6 +363,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     if (stage.firstElementChild !== next) stage.prepend(next);
     shell.dataset.open = id;
     setPaper(canvas().paper);
+
     for (const tab of tabs.querySelectorAll<HTMLElement>("[data-tab]"))
       if (tab.dataset.tab === id) {
         tab.setAttribute("aria-current", "true");
@@ -386,7 +406,10 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     toast.replaceChildren();
     stopDrawing();
     show(open);
+    const status = shell.querySelector("[data-sale-status]");
+    if (status) status.textContent = "";
     resetLists();
+    shell.dispatchEvent(new Event("canvas-reset"));
   }
 
   // Popover ----------------------------------------------------------------
@@ -634,12 +657,47 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     if (!undoing()) toast.replaceChildren();
   });
 
+  const prompt = shell.querySelector<HTMLElement>(".fair-hint");
+
+  if (prompt)
+    onListChange((names) => {
+      if (!names.includes("Stock")) return;
+      const last = lists.Sales!.rows.find((r) => r[2] === "Sold");
+      const remaining = Number(lists.Stock!.rows[0]![2]);
+      prompt.toggleAttribute("data-shop", Boolean(last) || !remaining);
+
+      prompt.textContent = last
+        ? `${last[0]} sold · See sale in Shop →`
+        : remaining
+          ? remaining === 1
+            ? "Sell the last ferry print →"
+            : "Sell a ferry print →"
+          : "Check stock in Shop →";
+    });
+
+  function sell(index: number) {
+    const sale = sellPrint(index);
+    if (sale)
+      shell.querySelector("[data-sale-status]")!.textContent =
+        `${sale[0]} sold for $${sale[1]}. See the sale on Shop.`;
+  }
+
   shell.addEventListener("click", (event) => {
     const button = (event.target as Element).closest<HTMLElement>("button");
     if (!button) return;
     const { tab, do: action, view, add, look: paper, cell, by } = button.dataset;
     if (tab) show(tab);
-    else if (cell) step(cell, Number(by));
+    else if (button.classList.contains("fair-hint")) {
+      if (button.hasAttribute("data-shop")) {
+        show("shop");
+        tabs.querySelector<HTMLElement>('[data-tab="shop"]')!.focus({ preventScroll: true });
+      } else sell(0);
+    } else if (button.dataset.sell !== undefined) sell(Number(button.dataset.sell));
+    else if (button.hasAttribute("data-undo-sale")) {
+      const sale = undoSale();
+      if (sale)
+        shell.querySelector("[data-sale-status]")!.textContent = `${sale[0]} sale cancelled.`;
+    } else if (cell) step(cell, Number(by));
     else if ("ask" in button.dataset) askAgent();
     else if ("more" in button.dataset) widgetMenu(button);
     else if (view) {
@@ -753,6 +811,23 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     for (const element of planes.values()) delete element.dataset.camera;
     fitCanvas(shell);
   }).observe(shell);
+
+  return {
+    showApp(canvasId: string, app: string) {
+      show(canvasId);
+      const existing = canvas().widgets.find((widget) => widget.app === app);
+      const source = seed.canvases
+        .find((c) => c.id === canvasId)!
+        .widgets.find((widget) => widget.app === app)!;
+      const card = existing
+        ? plane().querySelector<HTMLElement>(`[data-widget="${existing.id}"]`)!
+        : addWidget("app", source.title, { app });
+      raise(card);
+      reveal(card, card);
+      card.querySelector<HTMLElement>(".cx-grip")!.focus({ preventScroll: true });
+      mark(card);
+    },
+  };
 }
 
 function smooth(points: readonly (readonly [number, number])[]): string {

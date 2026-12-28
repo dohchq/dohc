@@ -100,10 +100,12 @@ function table(list: List, id: string, place: string) {
     const mark = people(list)
       ? face(name)
       : list.art
-        ? `<img src="/${list.art[r]}.png" width="44" height="28" alt="" loading="lazy" decoding="async">`
+        ? `<img src="/${list.art[r]}-print.webp" width="44" height="28" alt="" loading="lazy" decoding="async">`
         : "";
     return `<tr><th scope="row">${mark}${esc(name)}</th>${rest.map((field, i) => cellHtml(field, row[i + 1]!, name, `${id}/${r}/${i + 1}`, place)).join("")}</tr>`;
   });
+  if (id === "Sales" && !rows.length)
+    return `<p class="cx-no-rows">No sales yet. Sell a print on the Print fair canvas.</p>`;
   return `<table class="cx-table"${people(list) ? " data-people" : ""}><thead><tr>${list.fields.map((field) => `<th scope="col">${esc(field.name)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }
 
@@ -258,7 +260,7 @@ export function shellHtml({ canvases, lists }: Seed): string {
     `<button type="button" class="cx-icon" data-do="${action}" aria-label="${label}" title="${label}">${icon(name)}</button>`;
   return `<div class="cx" data-paper="${first.paper}" data-open="${first.id}">
 <div class="cx-stage">${planeHtml(first, lists)}<div class="cx-empty"><strong>${esc(words.emptyTitle)}</strong><span>${esc(words.emptyBody)}</span></div></div>
-<div class="cx-top"><span class="cx-brand"><svg viewBox="0 0 96 104" aria-hidden="true"><use href="#dohc-mark"/></svg>dohc</span><div class="cx-glass cx-tools">${tool("look", "Canvas style", "look")}${tool("reset", words.reset, "reset")}</div></div>
+<div class="cx-top"><span class="cx-brand"><svg viewBox="0 0 96 104" aria-hidden="true"><use href="#dohc-mark"/></svg>dohc</span>${first.id === "fair" ? '<span class="visually-hidden" role="status" data-sale-status></span><button type="button" class="fair-hint">Sell the last ferry print →</button>' : ""}<div class="cx-glass cx-tools">${tool("look", "Canvas style", "look")}${tool("reset", words.reset, "reset")}</div></div>
 <div class="cx-foot"><div class="cx-glass cx-strip"><div class="cx-tabs" role="group" aria-label="Canvases">${canvases.map((c, i) => tabHtml(c, i === 0)).join("")}</div><button type="button" class="cx-icon" data-do="new" aria-label="New canvas" title="New canvas">${icon("plus")}</button></div>
 <div class="cx-actions"><div class="cx-glass cx-dock">${tool("draw", "Draw on canvas", "pen")}<span class="cx-zoom">${tool("out", "Zoom out", "minus")}<output>100%</output>${tool("in", "Zoom in", "plus")}${tool("fit", "Fit to canvas", "fit")}</span></div><button type="button" class="cx-add" data-do="add" aria-expanded="false" aria-label="${esc(words.library)}" title="${esc(words.library)}">${icon("plus", 21)}</button></div></div>
 <div class="cx-pop cx-glass" hidden></div><p class="cx-toast" role="status"></p></div>`;

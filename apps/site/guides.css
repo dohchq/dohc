@@ -201,6 +201,30 @@ article > .doc-meta { display: none; }
 .cards > li > p > a:focus-visible { outline: none; }
 .cards > li > p > a:focus-visible::after { outline: 2px solid var(--link); outline-offset: 4px; }
 .cards > li:hover > p > a { color: var(--link); }
+.cards[data-kind='projects'] > li > img {
+  image-rendering: auto;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  margin: 0;
+}
+/* Put the two views of the Kyoto trip side by side. */
+@media (min-width: 901px) {
+  .cards[data-kind='projects'] { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .cards[data-kind='projects'] > li { grid-column: span 2; }
+  .cards[data-kind='projects'] > li:nth-child(-n+2) { grid-column: span 3; }
+  .cards[data-kind='projects'] > li:nth-child(-n+2) > p:first-of-type { font-size: 30px; }
+}
+@media (min-width: 601px) and (max-width: 900px) {
+  .cards[data-kind='projects'] > li:last-child {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template: 1fr 1fr / 1fr 1fr;
+    gap: 0 24px;
+    padding: 9px;
+  }
+  .cards[data-kind='projects'] > li:last-child img { grid-row: 1 / -1; }
+  .cards[data-kind='projects'] > li:last-child p:first-of-type { align-self: end; }
+}
 .cards[data-kind='plain'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .cards[data-kind='plain'] > li > p:first-of-type { font-size: 21px; }
 .cards[data-kind='apps'] { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 18px; }
@@ -219,6 +243,31 @@ article > .doc-meta { display: none; }
 .kit-head > p { display: flex; flex-wrap: wrap; justify-content: end; gap: 10px; flex: none; margin: 0; }
 .kit .btn-ghost { background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
 .kit .btn-ghost:hover { background: var(--panel-2); }
+.project-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 36px; margin: 30px 0 28px; }
+.project-head h1 { font-size: clamp(38px, 5vw, 64px); }
+.project-head p:first-of-type { max-width: 58ch; }
+.project-head p:has(> a[download]) { grid-column: 2; grid-row: 1 / 3; align-self: end; }
+.project-shot {
+  display: block;
+  position: relative;
+  border-radius: clamp(12px, 2vw, 24px);
+  box-shadow: 0 0 0 1px var(--line), 0 24px 52px -30px rgba(var(--shadow-color), .46);
+  cursor: zoom-in;
+}
+.project-shot img { display: block; width: 100%; height: auto; border-radius: inherit; }
+.project-shot span {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  color: var(--bg);
+  background: var(--ink);
+  font-size: 13px;
+  font-weight: 560;
+  padding: 6px 12px;
+  border-radius: 10px;
+  transition: translate .18s ease-out;
+}
+.project-shot:is(:hover, :focus-visible) span { translate: 0 -2px; }
 .kit-canvas { height: clamp(560px, 84svh, 860px); overflow: hidden; border-radius: 24px; box-shadow: 0 0 0 1px var(--line), 0 0 0 8px color-mix(in srgb, var(--panel) 60%, transparent), 0 40px 80px -30px rgba(var(--shadow-color), .5); }
 .kit-guide { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; gap: 26px; margin-top: 44px; outline: none; }
 .kit-guide > section { padding: clamp(22px, 3vw, 42px); border-radius: 26px; background: var(--panel); box-shadow: 0 0 0 1px var(--line), var(--shadow-paper); }
@@ -243,6 +292,7 @@ article > .doc-meta { display: none; }
   .kit { width: 94%; }
   .kit-head { flex-direction: column; align-items: start; }
   .kit-head > p { justify-content: start; }
+  .project-head { display: block; }
   .kit-guide { grid-template-columns: 1fr; }
   .kit-guide > section:first-child { position: static; }
 }
@@ -287,7 +337,10 @@ article > .doc-meta { display: none; }
   .gallery-head button { width: 100%; }
   .kit { width: calc(100% - 24px); margin-top: 14px; }
   .kit-top button { width: auto; }
-  .kit-head { margin: 22px 6px; }
+  .kit-head, .project-head { margin: 22px 6px; }
+  .project-shot { text-align: right; text-decoration: none; }
+  .project-shot span { top: auto; right: 0; bottom: -30px; color: var(--link); background: none; padding: 4px; text-decoration: underline; }
+  .project-shot + .kit-guide { margin-top: 46px; }
   .kit-canvas { height: 610px; border-radius: 20px; }
   .kit-guide { margin-top: 26px; }
   .app-art { aspect-ratio: 1.95; }

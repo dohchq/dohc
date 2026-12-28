@@ -4,7 +4,7 @@ Your agent can build a checkout app for a print fair using the stock list you al
 
 ## Follow one sale
 
-Try **Sell** in the [print shop demo](/#lists). Both counts drop because the shop and the fair use one list. Here's how to build an app that works that way.
+Choose **Sell one** beside *Last Ferry* in the [print fair demo](/#demo). The catalogue shows **Sold out**. Switch to **Shop** to see the sale and the updated stock list. Here's how to build an app that works that way.
 
 1. **Start with the list.** Give each print a name, a price and a quantity. In dohc, the records behind a list are called a **Collection**.
 2. **Define the sale.** Ask your agent to write a rule that checks stock before it subtracts one. Put the check and the update in the same operation so two buyers can't take the last print.
@@ -20,7 +20,7 @@ The agent writes the interface and the rules for your work. The runtime already 
 | You want to… | Start here |
 | --- | --- |
 | Collect names with a form | [Make a form on a list](/docs/app-backend#create-the-collection-first) |
-| Ask an agent to build an app | [Build the trip planner](/docs/build-with-agents#build-a-guest-list) |
+| Ask an agent to build an app | [Make a seating plan](/docs/build-with-agents#give-guests-a-seating-plan) |
 | Write your own interface | [Start with the app kit](/docs/app-kit#minimal-example) |
 | Add a rule like “never oversell” | [Write custom rules](/docs/app-backend#write-custom-rules) |
 | Let an app use those rules | [Connect a custom app](/docs/app-backend#connect-a-custom-app) |

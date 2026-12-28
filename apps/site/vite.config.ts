@@ -13,7 +13,7 @@ import {
 } from "./pages.ts";
 import { kits, liveHtml, stillHtml } from "./kits.ts";
 import { home } from "./src/canvas/content.ts";
-import { standHtml } from "./src/canvas/stand.ts";
+import { shortlistHtml } from "./src/shortlist.ts";
 import { prefersMarkdown } from "./src/worker.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
@@ -35,8 +35,8 @@ function exampleZip(folders: readonly string[]) {
       "core.autocrlf=false",
       "archive",
       "--format=zip",
-      "--add-file=LICENSE",
       "HEAD:examples",
+      "LICENSE",
       ...folders,
     ],
     { cwd: REPO_ROOT },
@@ -47,8 +47,7 @@ function exampleZip(folders: readonly string[]) {
 function renderHomeCanvas(html: string): string {
   return html
     .replace("<!-- canvas-demo -->", () => liveHtml(home))
-    .replace("<!-- stand-shop -->", () => standHtml(home.lists.Stock!, "shop"))
-    .replace("<!-- stand-fair -->", () => standHtml(home.lists.Stock!, "fair"))
+    .replace("<!-- shortlist-demo -->", shortlistHtml)
     .replace(/<!-- still-([\w-]+) -->/g, (_, slug) =>
       stillHtml(kits.find((kit) => kit.slug === slug)!),
     );

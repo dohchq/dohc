@@ -3,8 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { salesByPrint } from "../../../../examples/print-shop/sales-dashboard/sales.ts";
 import { settleUp } from "../../../../examples/trip/trip-planner/settle.ts";
 import page from "../../index.html?raw";
+import { shortlistHtml } from "../shortlist.ts";
 import { home } from "./content.ts";
-import { standHtml } from "./stand.ts";
 import { repaint } from "./store.ts";
 import { shellHtml } from "./view.ts";
 
@@ -15,6 +15,7 @@ const get = <T extends Element = HTMLElement>(selector: string) => {
 };
 const click = (selector: string) => get(selector).click();
 const { canvases, lists } = home;
+const trip = canvases.find((c) => c.id === "trip")!;
 const guests = lists.Guests!.rows;
 const stock = lists.Stock!;
 const card = (id: string) => `.cx [data-widget="${id}"]`;
@@ -45,8 +46,7 @@ beforeEach(async () => {
   const built = new DOMParser().parseFromString(
     page
       .replace("<!-- canvas-demo -->", shellHtml(home))
-      .replace("<!-- stand-shop -->", standHtml(stock, "shop"))
-      .replace("<!-- stand-fair -->", standHtml(stock, "fair")),
+      .replace("<!-- shortlist-demo -->", shortlistHtml),
     "text/html",
   );
   document.body.innerHTML = built.body.innerHTML;
@@ -73,6 +73,7 @@ it("keeps what someone did before the canvas first reports its size", () => {
 });
 
 it("updates the guest list when the planner marks a deposit as paid", () => {
+  click('[data-tab="trip"]');
   const leo = guests.findIndex(([name]) => name === "Leo");
   expect(get(card("planner")).textContent).toContain("2 of 4");
   click(`${card("planner")} [data-cell="Guests/${leo}/3"]`);
@@ -83,6 +84,7 @@ it("updates the guest list when the planner marks a deposit as paid", () => {
 });
 
 it("leaves someone who can't come out of every calendar", () => {
+  click('[data-tab="trip"]');
   click(`${card("guests")} [data-more]`);
   click('.cx-pop [data-view="calendar"]');
   for (const id of ["guests", "arrivals"]) {
@@ -136,15 +138,31 @@ it("keeps focus on the widget when a change removes its own button", () => {
   expect(document.activeElement).toBe(body.querySelector(".cx-grip"));
 });
 
-it("changes the stock everywhere it shows when a print sells", () => {
-  const left = Number(stock.rows[0]![2]);
+it("sells the last print, shares stock across canvases and reverses the sale", () => {
+  const shelf = card("shelf");
+  const first = () => get<HTMLButtonElement>(shelf + ' [data-sell="0"]');
+  first().focus();
+  first().click();
+  expect(first().disabled).toBe(true);
+  expect(first().getAttribute("aria-label")).toContain("Sold out");
+  expect(get("[data-sale-status]").textContent).toContain("Last Ferry sold for $28");
+  expect(get(card("catalogue")).textContent).toContain("Sold out");
+  expect(get(shelf).textContent).toContain("$28");
+  expect(document.activeElement).toBe(get(shelf + " [data-undo-sale]"));
   click('[data-tab="shop"]');
-  click('[data-stand="fair"] [data-sell="0"]');
-  expect(get('[data-stand="shop"] output').textContent).toBe(`${left - 1} left`);
-  expect(get(`${card("stock")} output`).textContent).toBe(String(left - 1));
+  expect(get(card("stock") + " output").textContent).toBe("0");
+  expect(get(card("sales")).textContent).toContain("Last Ferry");
+  click('[data-tab="fair"]');
+  click(shelf + " [data-undo-sale]");
+  expect(first().disabled).toBe(false);
+  expect(get("[data-sale-status]").textContent).toContain("Last Ferry sale cancelled");
+  expect(get(card("catalogue")).textContent).not.toContain("Sold out");
+  expect(get(card("sales")).textContent).toContain("Cancelled");
+  expect(get(card("stock") + " output").textContent).toBe(String(stock.rows[0]![2]));
 });
 
 it("makes room on a phone for a wider view, even for a widget Undo brings back", () => {
+  click('[data-tab="trip"]');
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
   const content = vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(1245);
   const at = (id: string, name: string) => Number(get(card(id)).style.getPropertyValue(name));
@@ -161,6 +179,7 @@ it("makes room on a phone for a wider view, even for a widget Undo brings back",
 });
 
 it("puts a removed widget back with Undo", () => {
+  click('[data-tab="trip"]');
   click(`${card("guests")} [data-more]`);
   click(".cx-pop [data-remove]");
   expect(document.querySelector(card("guests"))).toBeNull();
@@ -170,6 +189,7 @@ it("puts a removed widget back with Undo", () => {
 });
 
 it("redraws an arrow when Undo brings its widget back after the other end moved", () => {
+  click('[data-tab="trip"]');
   const grip = () => get(`${card("guests")} .cx-grip`);
   const arrow = () => get(".cx-plane:not([hidden]) path[data-from]").getAttribute("d");
   const before = arrow();
@@ -183,6 +203,7 @@ it("redraws an arrow when Undo brings its widget back after the other end moved"
 });
 
 it("moves a guest and a widget with the arrow keys and keeps focus", () => {
+  click('[data-tab="trip"]');
   const press = (key: string) =>
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
   click(`${card("guests")} [data-more]`);
@@ -201,19 +222,22 @@ it("moves a guest and a widget with the arrow keys and keeps focus", () => {
 });
 
 it("shows a Room message as text and clears everything on reset", () => {
+  click('[data-tab="trip"]');
   const input = get<HTMLInputElement>(`${card("room")} input`);
   input.value = "<img src=x>";
   input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   expect(get(`${card("room")} li:last-child`).textContent).toContain("<img src=x>");
   click('[data-do="new"]');
   click('[data-do="reset"]');
+  click('[data-tab="trip"]');
   expect(document.querySelectorAll(".cx [data-tab]")).toHaveLength(canvases.length);
   expect(get(card("room")).textContent).not.toContain("<img");
 });
 
 it("lets the agent change the guest list and the trip plan", () => {
+  click('[data-tab="trip"]');
   vi.useFakeTimers();
-  const { ask } = canvases[0]!;
+  const { ask } = trip;
   const going = () => get<HTMLSelectElement>(`${card("guests")} [data-cell="${ask!.cell}"]`).value;
   get("[data-ask]").focus();
   click("[data-ask]");
@@ -227,8 +251,9 @@ it("lets the agent change the guest list and the trip plan", () => {
 });
 
 it("doesn't say the agent changed a note that's gone", () => {
+  click('[data-tab="trip"]');
   vi.useFakeTimers();
-  const { ask } = canvases[0]!;
+  const { ask } = trip;
   click("[data-ask]");
   click(`${card("plan")} [data-more]`);
   click(".cx-pop [data-remove]");
@@ -239,6 +264,7 @@ it("doesn't say the agent changed a note that's gone", () => {
 });
 
 it("leaves Undo and someone typing alone when the agent finishes on a phone", () => {
+  click('[data-tab="trip"]');
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
   vi.useFakeTimers();
   const { camera } = get(".cx-plane").dataset;
@@ -247,22 +273,69 @@ it("leaves Undo and someone typing alone when the agent finishes on a phone", ()
   click(".cx-pop [data-remove]");
   get(`${card("room")} input`).focus();
   vi.advanceTimersByTime(3200);
-  expect(get(".cx-answer").textContent).toBe(canvases[0]!.ask!.answerWithoutNote);
+  expect(get(".cx-answer").textContent).toBe(trip.ask!.answerWithoutNote);
   expect(get(".cx-plane").dataset.camera).toBe(camera);
   click(".cx-toast button");
   expect(get(card("plan"))).toBeTruthy();
 });
 
 it("stops the agent when the demo is reset", () => {
+  click('[data-tab="trip"]');
   vi.useFakeTimers();
   click("[data-ask]");
   vi.advanceTimersByTime(1500);
   expect(get(card("planner")).textContent).toContain("2 of 5");
   click('[data-do="reset"]');
+  click('[data-tab="trip"]');
   vi.runAllTimers();
   expect(get(card("planner")).textContent).toContain("2 of 4");
-  expect(get(card("plan")).textContent).not.toContain(canvases[0]!.ask!.line);
+  expect(get(card("plan")).textContent).not.toContain(trip.ask!.line);
   expect(get("[data-ask]").textContent).toBe("Ask");
+});
+
+it("keeps the agent reply local, shows the chosen cover in the shop and clears it on reset", () => {
+  const cover = () => get<HTMLImageElement>(card("catalogue") + " img").alt;
+  const review = ".cover-review";
+  click('[data-tab="trip"]');
+  click(review + ' [value="2"]');
+  const note = get<HTMLInputElement>(review + " input[type=text]");
+  note.value = "<b>Keep the type</b>";
+  click(review + " [type=submit]");
+  expect(get(".answer-note").textContent).toBe(note.value);
+  expect(get(".answer-note").children).toHaveLength(0);
+  get(".answer-receipt a").addEventListener("click", (e) => e.preventDefault());
+  click(".answer-receipt a");
+  expect(get(".cx").dataset.open).toBe("fair");
+  expect(cover()).toBe("Night Watch cover");
+  click('[data-do="reset"]');
+  expect(cover()).toBe("Last Ferry cover");
+  expect(note.value).toBe("");
+  expect(get(".answer-receipt").hidden).toBe(true);
+});
+
+it("can show the chosen cover after the visitor took the catalogue off the canvas", () => {
+  click(card("catalogue") + " [data-more]");
+  click(".cx-pop [data-remove]");
+  click('.cover-review [value="1"]');
+  click(".cover-review [type=submit]");
+  get(".answer-receipt a").addEventListener("click", (e) => e.preventDefault());
+  click(".answer-receipt a");
+  expect(get<HTMLImageElement>(".cx .lookbook img").alt).toBe("Lemon Season cover");
+});
+
+it("confirms either choice beside the same itinerary without editing the route", () => {
+  const plan = get(".kyoto-day").textContent;
+  const answer = get(".kyoto-decision output");
+  const initial = answer.textContent;
+  answer.scrollIntoView = vi.fn();
+  for (const place of ["Kyoto Railway Museum", "Nishiki Market"]) {
+    click(`.kyoto-vote input[value="${place}"]`);
+    click(".kyoto-vote button");
+    expect(answer.textContent).toContain(place);
+    expect(get(".kyoto-day").textContent).toBe(plan);
+    click(".kyoto-vote button");
+    expect(answer.textContent).toBe(initial);
+  }
 });
 
 it("says what each level of sharing allows", () => {

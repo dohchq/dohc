@@ -7,6 +7,7 @@ import {
 } from "../../../../examples/print-shop/sales-dashboard/sales.ts";
 import { euros, settleUp } from "../../../../examples/trip/trip-planner/settle.ts";
 import type { Cell, List, Lists } from "./content.ts";
+import { catalogue, shelf } from "./stand.ts";
 import { esc } from "./view.ts";
 
 type Row = { at: number; cell: (field: string) => Cell; path: (field: string) => string };
@@ -84,7 +85,9 @@ function salesDashboard(lists: Lists, place: string) {
 
 const APPS: Record<string, (lists: Lists, place: string) => string> = {
   "trip-planner": tripPlanner,
+  "print-shelf": shelf,
+  catalogue,
   "sales-dashboard": salesDashboard,
 };
 export const appHtml = (app: string, lists: Lists, place: string) =>
-  `<div class="cx-app">${APPS[app]!(lists, place)}</div>`;
+  `<div class="cx-app" data-app="${app}">${APPS[app]!(lists, place)}</div>`;

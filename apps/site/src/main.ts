@@ -1,26 +1,49 @@
 import { startCanvas } from "./canvas/canvas.ts";
 import { home } from "./canvas/content.ts";
-import { lists, onListChange, repaint, step } from "./canvas/store.ts";
-import { standHtml } from "./canvas/stand.ts";
+import { chooseCover, lists } from "./canvas/store.ts";
+import { startShortlist } from "./shortlist.ts";
 
 const shell = document.querySelector<HTMLElement>(".cx");
-if (shell) startCanvas(shell, home);
+const canvas = shell && startCanvas(shell, home);
+const shortlist = document.querySelector<HTMLElement>("#lists");
+if (shortlist) startShortlist(shortlist);
 
-// The Shop and Print fair canvases side by side. Both draw the one stock list,
-// which the demo's Shop canvas shows too.
-const stands = document.querySelectorAll<HTMLElement>("[data-stand]");
-onListChange((name) => {
-  if (name !== "Stock") return;
-  for (const stand of stands) repaint(stand, standHtml(lists.Stock!, stand.dataset.stand!));
-});
-for (const stand of stands)
-  stand.addEventListener("click", (event) => {
-    const button = (event.target as Element).closest<HTMLElement>("[data-sell]");
-    if (!button) return;
-    const index = Number(button.dataset.sell);
-    step(`Stock/${index}/2`, -1);
-    for (const each of stands) each.children[index]?.toggleAttribute("data-sold", true);
+const review = document.querySelector<HTMLFormElement>(".cover-review");
+if (shell && canvas && review) {
+  const receipt = review.querySelector<HTMLElement>(".answer-receipt")!;
+  const note = review.querySelector<HTMLInputElement>("input[type=text]")!;
+  const title = review.querySelector<HTMLElement>("[data-review-title]")!;
+
+  const reviewing = (editing: boolean) => {
+    title.textContent = editing ? "Needs you" : "Answered";
+    review.toggleAttribute("data-answered", !editing);
+    receipt.hidden = editing;
+    review.querySelector("fieldset")!.disabled = !editing;
+  };
+  review.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled = false;
+  review.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const checked = review.querySelector<HTMLInputElement>("input:checked");
+    if (!checked) return;
+    const index = Number(checked.value);
+    chooseCover(index);
+    reviewing(false);
+    receipt.querySelector('[role="status"]')!.textContent =
+      `${lists.Stock!.rows[index]![0]} is on the cover.`;
+    receipt.querySelector(".answer-note")!.textContent = note.value.trim();
+    receipt.querySelector("a")!.focus({ preventScroll: true });
   });
+  receipt.querySelector("a")!.addEventListener("click", () => canvas.showApp("fair", "catalogue"));
+  receipt.querySelector("button")!.addEventListener("click", () => {
+    reviewing(true);
+    review.querySelector<HTMLInputElement>("input:checked")?.focus();
+  });
+  shell.addEventListener("canvas-reset", () => {
+    review.reset();
+    reviewing(true);
+    receipt.querySelector(".answer-note")!.textContent = "";
+  });
+}
 
 // Widgets on the page can be picked up by their title and moved, as on a canvas.
 let front = 1;
@@ -60,7 +83,6 @@ function choices(root: HTMLElement | null) {
     root.querySelector('[role="status"]')!.textContent = choice.dataset.says!;
   });
 }
-choices(document.querySelector<HTMLElement>(".thread"));
 choices(document.querySelector<HTMLElement>(".levels"));
 
 // The canvas tabs along the bottom show which part of the page you are in.

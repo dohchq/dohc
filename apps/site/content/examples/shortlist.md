@@ -12,6 +12,8 @@ Add **Pick together** from the Library. Review **App access** and open it. Use *
 
 Add **Decisions** from **Shortlist plans** in the Library. Right-click the plan and choose **Add to canvas**. Change **Private follow-up** on the card. Shortlist shows the new reminder. Pick together only shows the choice and message after you decide.
 
+Put [the same decision beside your Kyoto route](/examples/wayfarer#bring-in-a-decision-from-friends). The card updates when the group decides. You choose what to change in the itinerary.
+
 ## Give friends the ballot
 
 To try it on this computer, open **App access → Open in browser** on Pick together. For a [live link](/docs/share-an-app), share only `shortlist/guest` at View and publish that app separately. Anyone with the link can forward it or vote more than once. Keep the host, plans and private notes outside the shared folder.
