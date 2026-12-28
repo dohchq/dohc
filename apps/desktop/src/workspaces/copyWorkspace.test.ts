@@ -2,11 +2,11 @@ import { lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs
 import { dirname, join } from "node:path";
 import { Layout, newCanvas } from "@dohc/workspace-contracts/canvas";
 import type { WorkReferenceResolution } from "@dohc/workspace-engine-client/daemon";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { copyWorkspace, type WorkspaceCopyHost } from "./copyWorkspace";
 import type { CollectionStart, KeptCollection } from "./copyWorkspaceCollections";
 import type { CreatedWorkspace } from "./createWorkspaceFolder";
-import { collectionFiles } from "../testing/collectionFiles";
+import { collectionFiles, kept } from "../testing/collectionFiles";
 import { createTestScratch } from "./testTemp";
 
 const reference = (letter: string) => letter.repeat(43);
@@ -101,9 +101,12 @@ beforeEach(async () => {
   await mkdir(from);
   await put(from, "notes/a.md", "# A\n");
 });
-afterEach(async () => {
-  await rm(scratch, { recursive: true, force: true });
-});
+
+const keptWithRecords = (revision: KeptCollection["revision"], recordsSavedAtMs = 5) =>
+  kept(revision, {
+    savedAtMs: 5,
+    records: async () => ({ bytes: new Uint8Array([1]), savedAtMs: recordsSavedAtMs }),
+  });
 
 const copy = (value: WorkspaceCopyHost) =>
   copyWorkspace(value, { rootPath: from, destination: to });
@@ -167,13 +170,12 @@ describe("copyWorkspace", () => {
       [reference("a")]: target(orders.revision.datasetId),
       [reference("b")]: target(stock.revision.datasetId),
     });
-    value.collections.kept.mockImplementation(async (datasetId) => ({
-      revision: [orders, stock].find((one) => one.revision.datasetId === datasetId)!.revision,
-      savedAtMs: 5,
-      archived: false,
-      unsent: 0,
-      records: async () => ({ bytes: new Uint8Array([1]), savedAtMs: 6 }),
-    }));
+    value.collections.kept.mockImplementation(async (datasetId) =>
+      keptWithRecords(
+        [orders, stock].find((one) => one.revision.datasetId === datasetId)!.revision,
+        6,
+      ),
+    );
     engine.startCollection.mockImplementation(async ({ revision }) => {
       if (revision.datasetId === stock.revision.datasetId) throw new Error("Too large.");
       return undefined;
@@ -197,13 +199,7 @@ describe("copyWorkspace", () => {
     const { value, engine, register } = host();
     value.collections.kept.mockImplementation(async () => {
       await put(from, "Orders/operations.js", "globalThis.operations={};");
-      return {
-        revision,
-        savedAtMs: 5,
-        archived: false,
-        unsent: 0,
-        records: async () => ({ bytes: new Uint8Array([1]), savedAtMs: 5 }),
-      };
+      return keptWithRecords(revision);
     });
     await expect(copy(value)).rejects.toThrow("Orders/operations.js changed");
     expect(engine.startCollection).not.toHaveBeenCalled();
@@ -214,13 +210,7 @@ describe("copyWorkspace", () => {
     const { files, revision } = collectionFiles("Orders", 1);
     for (const [path, text] of Object.entries(files)) await put(from, path, text);
     const { value, engine, register } = host();
-    value.collections.kept.mockImplementation(async () => ({
-      revision,
-      savedAtMs: 5,
-      archived: false,
-      unsent: 0,
-      records: async () => ({ bytes: new Uint8Array([1]), savedAtMs: 5 }),
-    }));
+    value.collections.kept.mockImplementation(async () => keptWithRecords(revision));
     engine.startCollection.mockImplementation(async () => {
       await put(to, "Orders/schema.sql", "someone's own");
       throw new Error("Too large.");
@@ -240,13 +230,7 @@ describe("copyWorkspace", () => {
     for (const [path, text] of Object.entries(files)) await put(from, path, text);
     const before = await contents(from);
     const { value, engine, register } = host();
-    value.collections.kept.mockImplementation(async () => ({
-      revision,
-      savedAtMs: 5,
-      archived: false,
-      unsent: 0,
-      records: async () => ({ bytes: new Uint8Array([1]), savedAtMs: 5 }),
-    }));
+    value.collections.kept.mockImplementation(async () => keptWithRecords(revision));
     engine.startCollection.mockImplementation(async () => {
       await rm(join(to, "Orders"), { recursive: true });
       await symlink(join(from, "Orders"), join(to, "Orders"), "junction");
@@ -317,13 +301,9 @@ describe("copyWorkspace", () => {
       const before = await contents(from);
       const setUp = () => {
         const made = host({ [reference("a")]: found("notes/a.md") });
-        made.value.collections.kept.mockImplementation(async () => ({
-          revision: orders.revision,
-          savedAtMs: 5,
-          archived: false,
-          unsent: 0,
-          records: async () => ({ bytes: new Uint8Array([1]), savedAtMs: 5 }),
-        }));
+        made.value.collections.kept.mockImplementation(async () =>
+          keptWithRecords(orders.revision),
+        );
         return made;
       };
       const stopped = setUp();

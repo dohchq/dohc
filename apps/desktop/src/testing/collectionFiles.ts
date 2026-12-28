@@ -1,7 +1,20 @@
 import type { DatasetDefinition, DatasetRevision } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import type { KeptCollection } from "../workspaces/copyWorkspaceCollections";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+export const kept = (
+  revision: KeptCollection["revision"],
+  over: Partial<KeptCollection> = {},
+): KeptCollection => ({
+  revision,
+  savedAtMs: 1,
+  archived: false,
+  unsent: 0,
+  records: async () => ({ bytes: new Uint8Array(), savedAtMs: 1 }),
+  ...over,
+});
 
 /** A Collection's three files in `folder`, with one text field, and the rules they make at `revision`. */
 export function collectionFiles(

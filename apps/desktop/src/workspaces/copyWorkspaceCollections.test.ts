@@ -1,20 +1,16 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { compileDatasetOperations } from "../../../../services/sync-relay/src/datasetCompiler";
 import { fixture, limits } from "../../../../services/sync-relay/src/datasetTestFixture";
 import { createSyncRelayHandler } from "../../../../services/sync-relay/src/server";
 import { readDatasetResponse } from "../ipc/readDatasetResponse";
-import { collectionFiles } from "../testing/collectionFiles";
+import { collectionFiles, kept } from "../testing/collectionFiles";
 import { unguardedCollections } from "../testing/collectionsHolder";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sendCollectionsUp } from "./collectionMove";
-import {
-  planCollections,
-  type CollectionSource,
-  type KeptCollection,
-} from "./copyWorkspaceCollections";
+import { planCollections, type CollectionSource } from "./copyWorkspaceCollections";
 import { createLocalDatasetHost } from "./localDatasetHost";
 import { createOwnerDatasetCopy } from "./ownerDatasetCopy";
 import type { OwnerDatasetData } from "./remoteDataset";
@@ -31,17 +27,6 @@ const put = async (files: Record<string, string>) => {
   }
   return Object.keys(files);
 };
-const kept = (
-  revision: KeptCollection["revision"],
-  over: Partial<KeptCollection> = {},
-): KeptCollection => ({
-  revision,
-  savedAtMs: 1,
-  archived: false,
-  unsent: 0,
-  records: async () => ({ bytes: new Uint8Array(), savedAtMs: 1 }),
-  ...over,
-});
 const source = (answer: Awaited<ReturnType<CollectionSource["kept"]>>): CollectionSource => ({
   notMoved: async () => new Set(),
   kept: async () => answer,
@@ -54,7 +39,6 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   for (const close of closing.splice(0).reverse()) await close();
-  await rm(scratch, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
 });
 
 it("names each Collection that stays, and leaves only its own files", async () => {

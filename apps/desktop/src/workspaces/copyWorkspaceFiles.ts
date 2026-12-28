@@ -241,12 +241,7 @@ export function automationsSwitchedOff(text: string): string | null {
   );
   if (entries.length !== parsed.entries.length) return null;
   const written = writeAutomationsFile(entries);
-  if (written.status !== "ok") return null;
-  const again = parseAutomationsFile(written.text);
-  return again.status === "read" &&
-    again.entries.every((entry) => entry.status === "valid" && !entry.automation.enabled)
-    ? written.text
-    : null;
+  return written.status === "ok" ? written.text : null;
 }
 
 /**
