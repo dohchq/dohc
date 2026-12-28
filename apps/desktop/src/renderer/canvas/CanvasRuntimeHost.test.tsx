@@ -820,7 +820,7 @@ describe("CanvasRuntimeHost", () => {
     const inertWrapper = screen.getByTestId("canvas-body").parentElement;
     expect(inertWrapper?.hasAttribute("inert")).toBe(true);
     expect(inertWrapper?.className).toContain("isolate");
-    expect(closeSheets).toHaveBeenCalled();
+    await waitFor(() => expect(closeSheets).toHaveBeenCalled());
     const notices = screen.getByTestId("workspace-notices");
     expect(notices.closest("[inert]")).toBeNull();
     act(() => emitMenuCommand("open-workspace"));
