@@ -17,16 +17,16 @@ import {
 import { stageReaderTestNode } from "../../tools/rust-engine-program/reader-test-node.mjs";
 import rustTestTimes from "./rust-test-times.json" with { type: "json" };
 
-export const RUST_SHARDS = 3;
+export const RUST_SHARDS = 8;
 // Default ubuntu-24.04 runners have 4 vCPUs, and nextest runs one test per CPU. An 8-vCPU
 // Blacksmith dispatch reserves too little. Every partition must compute the same plan, so this
 // stays a constant rather than a reading of the runner.
 export const RUST_TEST_THREADS = 4;
 export const RUST_READER_SHARD = 1;
-// The reader shard installs pnpm/node_modules (~25s extra setup) and runs the reader tests (~47s).
+// The reader shard installs workspace packages (~22s extra setup) and runs the reader tests (~18s).
 // Any Rust test that spawns Node with workspace packages (tsx, sync-relay) is pinned here so the
 // other shards skip pnpm install entirely.
-export const RUST_READER_SECONDS = 72;
+export const RUST_READER_SECONDS = 40;
 export const RUST_NODE_WORKSPACE_PREFIXES = [
   "dohc-workspace-engine::integration public_collection_recovery::",
 ];
@@ -199,24 +199,24 @@ export async function cloudRust(part, index = 0) {
       mkdirSync(scratch);
       writeFileSync(join(scratch, SCRATCH_SENTINEL), "cloud");
       if (reusedRun) report.reusedRun = reusedRun;
-      // Main's archive is checked and used as the test jobs use it, without compiling.
+      // Compile these two local crates without LLVM optimization in the cloud test
+      // archive. Assertions, overflow checks and the shipping profile stay unchanged.
       const source = reusedRun
         ? ["--archive-file", archive, "--workspace-remap", repoRoot]
-        : ["--locked", "--workspace"];
+        : [
+            "--locked",
+            "--workspace",
+            "--config",
+            "profile.test.package.dohc-engine-files.opt-level=0",
+            "--config",
+            "profile.test.package.dohc-engine-collab.opt-level=0",
+          ];
       await withBuildBudget(async (env) => {
         if (!reusedRun)
           await step(
             "archive",
             "cargo",
-            [
-              "nextest",
-              "archive",
-              "--locked",
-              "--workspace",
-              "--archive-file",
-              archive,
-              "--zstd-level=3",
-            ],
+            ["nextest", "archive", ...source, "--archive-file", archive, "--zstd-level=3"],
             { env },
           );
         const listed = await step(
