@@ -140,7 +140,8 @@ export function RewritePreview({
               spellCheck={false}
               dir="auto"
               rows={3}
-              className="block w-full resize-none rounded-md border border-line bg-bg px-2 py-1.5 text-ink focus:border-accent"
+              data-framed-input=""
+              className="block w-full resize-none rounded-md border border-line bg-bg px-2 py-1.5 text-ink"
               value={after}
               placeholder="Write or paste a replacement"
               onChange={(event) => setAfter(event.currentTarget.value)}

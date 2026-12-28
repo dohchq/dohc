@@ -3,6 +3,7 @@ import { SecondaryButton } from "../ui/controls";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import type { ComponentProps, ReactNode } from "react";
 import type { SentencePart } from "./automationSentence";
+import { fieldControlClass } from "./FieldForm";
 
 /** How a schedule's next run reads, in this computer's time. */
 export const RUN_TIME: Intl.DateTimeFormatOptions = {
@@ -75,10 +76,8 @@ export function ReformatDialog({ save, onClose }: { save: () => void; onClose: (
   );
 }
 
-export const inputClass =
-  "w-full rounded-md border border-line bg-bg px-2 py-1 text-[13px] text-ink placeholder:text-subtle focus:border-ink";
-export const selectClass =
-  "w-full rounded-md border border-line bg-bg px-1.5 py-1 text-[13px] text-ink focus:border-ink";
+export const inputClass = `${fieldControlClass} w-full px-2 py-1 placeholder:text-subtle`;
+export const selectClass = `${fieldControlClass} w-full px-1.5 py-1`;
 export const formulaClass = `${inputClass} font-mono text-[12px]`;
 
 /** Why a part cannot be saved yet, and the id of the text its control points to. */
