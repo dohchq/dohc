@@ -33,19 +33,26 @@ const GARDEN = "<!doctype html>\n<title>Garden</title>\n";
 type Seen = { id: string; on: boolean }[];
 type Recording = Window & { dohcLights?: Seen };
 
-async function recordLights(page: Page): Promise<void> {
-  await page.evaluate(() => {
+/** The line that lands on a widget as an agent's change to it is saved. */
+const SAVED = ".cv-glow[data-cv-saved]";
+
+async function recordLights(page: Page, lights = ".cv-light"): Promise<void> {
+  await page.evaluate((lights) => {
     const seen: Seen = ((window as Recording).dohcLights = []);
     const look = () => {
       const lit = new Set<string>();
-      for (const light of document.querySelectorAll(".cv-light"))
+      for (const light of document.querySelectorAll(lights))
         lit.add(light.closest<HTMLElement>(".cv-card")!.dataset.cvId!);
       for (const light of seen) if (light.on && !lit.delete(light.id)) light.on = false;
       for (const id of lit) seen.push({ id, on: true });
     };
-    new MutationObserver(look).observe(document.body, { childList: true, subtree: true });
+    new MutationObserver(look).observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["data-cv-saved"],
+    });
     look();
-  });
+  }, lights);
 }
 const idOf = async (card: Locator) => (await card.getAttribute("data-cv-id"))!;
 /** How many times this widget has been lit since the recording began. */
@@ -100,7 +107,7 @@ const turnOf = (light: Locator) =>
 
 const otherTab = (page: Page) => page.locator(".cv-tabs button:not([aria-current])").first();
 
-test("an agent's change lights every kind of widget that shows it, and a person's lights none", async () => {
+test("an agent's save lands on every kind of widget that shows it, and a person's on none", async () => {
   test.setTimeout(180_000);
   const temp = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
@@ -134,7 +141,10 @@ test("an agent's change lights every kind of widget that shows it, and a person'
     const list = await createCanvasList(page, "Sales");
     const sales = await idOf(list);
 
-    await recordLights(page);
+    // Only a widget in view shows it.
+    await page.getByRole("button", { name: "Fit to canvas", exact: true }).click();
+    await cameraStill(page);
+    await recordLights(page, SAVED);
     // The person's own work comes first, so its light would have shown by the end.
     await createRecord(list, "Tea");
     await page.keyboard.press("Escape");
@@ -193,7 +203,7 @@ test("an agent's change lights every kind of widget that shows it, and a person'
       await expect.poll(() => timesLit(page, id), { message: kind, timeout: 15_000 }).toBe(1);
     expect(await timesLit(page, mine)).toBe(0);
     // Nothing stays lit once the work is over.
-    await expect(page.locator(".cv-light")).toHaveCount(0, { timeout: 15_000 });
+    await expect(page.locator(`${SAVED}, .cv-light`)).toHaveCount(0, { timeout: 15_000 });
     expect(await timesLit(page, mine)).toBe(0);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

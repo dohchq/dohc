@@ -174,6 +174,8 @@ import { CanvasBrowser } from "./CanvasBrowser";
 import { cleanStartPageUrl } from "./browserUrl";
 import {
   addAnswerToRoom,
+  appendWorkToRoom,
+  canLinkInRoom,
   agentOff,
   CanvasRoom,
   EarlierChats,
@@ -193,6 +195,8 @@ import {
   type CanvasStageHandle,
 } from "./CanvasStage";
 import { CanvasZoom } from "./CanvasZoom";
+import { CanvasUpdates } from "./CanvasUpdates";
+import { AskInRoom } from "../editor/askInRoom";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
 import { IntakeDeliveryMonitor } from "./intakeDeliveryMonitor";
@@ -1307,6 +1311,7 @@ function Desk({
     new Map<string, { latest: CanvasActions | null; stable: CanvasActions }>(),
   );
   const stage = useRef<CanvasStageHandle | null>(null);
+  const [updateSlot, setUpdateSlot] = useState<HTMLSpanElement | null>(null);
   // A canvas belongs to the version it was started in, so only that one resumes it.
   const versionId = initial.version.id;
   const pendingKey = localKey + ":pending" + (isMain(versionId) ? "" : ":" + versionId);
@@ -3567,6 +3572,7 @@ function Desk({
             homeContext={homeContext}
             openingAppHere={openingAppHere}
             stageRef={visible ? stage : null}
+            updateSlot={visible ? updateSlot : null}
             zoomLabel={visible ? zoomLabel : undefined}
             actions={stableActionsFor(record.layout.id)}
             deskRef={layerDeskRef}
@@ -3695,6 +3701,7 @@ function Desk({
           )}
         </span>
         <div className="cv-tools">
+          <span className="cv-update-slot" ref={setUpdateSlot} />
           {runtime.statusBar}
           {!(ctx && id) && <NeedsYou {...needsYou} />}
           {!id && (
@@ -4446,6 +4453,7 @@ type CanvasLayerProps = {
   homeContext: HomeContext;
   openingAppHere: OpenAppRequest | undefined;
   stageRef: RefObject<CanvasStageHandle | null> | null;
+  updateSlot: HTMLSpanElement | null;
   zoomLabel: RefObject<HTMLButtonElement | null> | undefined;
   actions: CanvasActions;
   deskRef: RefObject<LayerDeskBridge>;
@@ -4503,6 +4511,7 @@ const CanvasLayer = memo(function CanvasLayer({
   homeContext,
   openingAppHere,
   stageRef,
+  updateSlot,
   zoomLabel,
   actions,
   deskRef,
@@ -4680,6 +4689,14 @@ const CanvasLayer = memo(function CanvasLayer({
   const onNewCanvas = useCallback(
     (ids: readonly string[]) => deskRef.current.createFromSelection(canvas, ids),
     [canvas, deskRef],
+  );
+  const canLink = visible && drawHere && !pendingPlanMatches && canLinkInRoom(record.channel);
+  const onAskInRoom = useCallback(
+    (references: readonly string[], passage?: string) => {
+      deskRef.current.closeQuestion();
+      appendWorkToRoom(contextForCard, references, passage);
+    },
+    [contextForCard, deskRef],
   );
   const onReuse = useCallback(
     async (key: string, target: string) => {
@@ -4976,29 +4993,36 @@ const CanvasLayer = memo(function CanvasLayer({
         // A hidden canvas keeps no HTML running: its scripts and timers stop.
         if (!warmHere || (!visible && isHtmlPath(source.path))) return null;
         const filePath = source.path;
+        const ref = p.reference;
         return (
-          <div
-            className="cv-file"
-            data-cv-markdown={fileKindForPath(filePath).displayKind === "markdown" ? "" : undefined}
+          <AskInRoom
+            value={canLink && ref && !openVersion ? (text) => onAskInRoom([ref], text) : null}
           >
-            <FileWidget
-              ctx={contextForCard}
-              path={filePath}
-              sync={largeFiles.get(filePath)}
-              revision={canvasChangedFiles[filePath] ?? 0}
-              {...(landingHere?.card === p.id && landingHere.heading
-                ? { headingTarget: landingHere.heading }
-                : {})}
-              {...(landingHere?.card === p.id && landingHere.match
-                ? { scrollTarget: landingHere.match, onScrollConsumed: d.matchLanded }
-                : {})}
-              onEditorReady={
-                visible && focusFileHere === p.id && activeId === p.id && !sheetOpenHere
-                  ? d.focusCreatedFile
-                  : undefined
+            <div
+              className="cv-file"
+              data-cv-markdown={
+                fileKindForPath(filePath).displayKind === "markdown" ? "" : undefined
               }
-            />
-          </div>
+            >
+              <FileWidget
+                ctx={contextForCard}
+                path={filePath}
+                sync={largeFiles.get(filePath)}
+                revision={canvasChangedFiles[filePath] ?? 0}
+                {...(landingHere?.card === p.id && landingHere.heading
+                  ? { headingTarget: landingHere.heading }
+                  : {})}
+                {...(landingHere?.card === p.id && landingHere.match
+                  ? { scrollTarget: landingHere.match, onScrollConsumed: d.matchLanded }
+                  : {})}
+                onEditorReady={
+                  visible && focusFileHere === p.id && activeId === p.id && !sheetOpenHere
+                    ? d.focusCreatedFile
+                    : undefined
+                }
+              />
+            </div>
+          </AskInRoom>
         );
       }
       if (!d.namesFor.current.has(key))
@@ -5084,6 +5108,8 @@ const CanvasLayer = memo(function CanvasLayer({
       missingFiles,
       visible,
       pendingPlanMatches,
+      canLink,
+      onAskInRoom,
       offerHistory,
       expandedId,
       contextForCard,
@@ -5138,6 +5164,25 @@ const CanvasLayer = memo(function CanvasLayer({
       aria-label={record.layout.title}
       data-current-canvas={visible ? canvas : undefined}
     >
+      {updateSlot && stageRef && seenIn && (
+        <CanvasUpdates
+          key={JSON.stringify([seenIn, versionId])}
+          slot={updateSlot}
+          hidden={!!expandedId || drawingHere}
+          seen={seen}
+          placements={placements}
+          stage={stageRef}
+          position={deskRef.current.position}
+          active={activeId}
+          focus={(id) => (id === null ? deskRef.current.setActive(null) : onFocus(id))}
+          title={(p) => {
+            const key = appKey(canvas, p.id);
+            return p.source
+              ? cardHeading(p.source, runningKeys.has(key), canvasNames[key])
+              : (threadsByKey?.get(p.id)?.title ?? "Widget");
+          }}
+        />
+      )}
       <AgentLightsContext value={lightsHere}>
         <QuestionGuide
           visible={visible}
@@ -5167,6 +5212,7 @@ const CanvasLayer = memo(function CanvasLayer({
             onMove={onMove}
             onReuse={onReuse}
             onNewCanvas={canCreate ? onNewCanvas : undefined}
+            onAskInRoom={canLink ? onAskInRoom : undefined}
             onExpand={onExpand}
             onRemove={onRemove}
             onAppAccess={onAppAccess}

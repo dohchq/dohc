@@ -11,8 +11,8 @@ const RETRY_MS = [1_000, 2_000, 4_000, 10_000, 10_000, 10_000, 10_000, 10_000, 1
 type Api = Pick<ReturnType<typeof bridge>, "listEngineMoments" | "dataset">;
 
 /**
- * Finds the changes an agent made to files and lists, for the light around the
- * widgets that show them. A change event says that something changed and not
+ * Finds the changes an agent saved to files and lists, for the widgets that
+ * show them. A change event says that something changed and not
  * who changed it, so each event leads to one read of History. Only a change
  * made since this began, and made just now, counts: anything older, such as a
  * late sync, is not an agent at work.
@@ -22,7 +22,7 @@ export function createAgentChanges(deps: {
   workspaceId: string;
   /** Where a list on a canvas is, or undefined for one that is on none. */
   listPath(datasetId: string): string | undefined;
-  onFile(path: string): void;
+  onFile(path: string, deleted: boolean): void;
   onList(datasetId: string, tableId: string): void;
 }) {
   const { api, workspaceId } = deps;
@@ -78,10 +78,11 @@ export function createAgentChanges(deps: {
       const page = await api.listEngineMoments({ workspaceId, limit: 50, cursor });
       if (stopped) return true;
       if ("status" in page) return page.status !== "updating";
-      for (const { id, path, authors, recordedAtMs } of page.moments) {
+      for (const { id, path, operation, authors, recordedAtMs } of page.moments) {
         if (seen.has(id) || !counts(recordedAtMs)) continue;
         seen.set(id, recordedAtMs);
-        if (authors?.some(({ kind }) => kind === "agent")) deps.onFile(path);
+        if (authors?.some(({ kind }) => kind === "agent"))
+          deps.onFile(path, operation === "delete");
       }
       const last = page.moments.at(-1);
       cursor =

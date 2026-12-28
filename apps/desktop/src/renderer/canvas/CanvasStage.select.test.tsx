@@ -56,6 +56,59 @@ const shift = { shiftKey: true };
 const selectAll = { key: "a", code: "KeyA", ctrlKey: true };
 const newCanvas = () => screen.queryByRole("button", { name: "New private canvas" });
 
+it("previews a private Room draft, skips unsupported widgets and keeps the two shortcuts distinct", () => {
+  const onAskInRoom = vi.fn();
+  const onNewCanvas = vi.fn();
+  const reference = "a".repeat(43);
+  const second = "d".repeat(43);
+  const placements = [
+    { ...a, reference },
+    { ...b, reference },
+    { ...card("d", 15), reference: second, source: { kind: "file" as const, path: "Decision.md" } },
+    { ...c, source: { kind: "room" as const } },
+    {
+      ...card("web", 20),
+      source: {
+        kind: "browser" as const,
+        profile: "incognito" as const,
+        url: "https://example.org",
+      },
+    },
+    { ...card("thread", 30), privateThread: true, source: null },
+    { ...card("gone", 40), reference: "g".repeat(43), source: null },
+  ];
+  const { stage, selected, show } = setup({ placements, onAskInRoom, onNewCanvas });
+  fireEvent.keyDown(stage, selectAll);
+  const ask = screen.getByRole("button", { name: "Ask in Room" });
+  expect(ask.textContent).toContain("2 links");
+  for (const skipped of ["Room history", "web pages", "private threads", "unavailable"])
+    expect(ask.textContent).toContain(skipped);
+  const shortcut = { key: "Enter", ctrlKey: true, shiftKey: true };
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "In a" }), shortcut);
+  fireEvent.keyDown(stage, { ...shortcut, repeat: true });
+  expect(onAskInRoom).not.toHaveBeenCalled();
+  fireEvent.keyDown(stage, shortcut);
+  expect(onAskInRoom).toHaveBeenCalledExactlyOnceWith([reference, second]);
+  expect(onNewCanvas).not.toHaveBeenCalled();
+  expect(selected()).toEqual([]);
+  fireEvent.keyDown(stage, selectAll);
+  show({ onAskInRoom: undefined });
+  expect(screen.queryByRole("button", { name: "Ask in Room" })).toBeNull();
+  fireEvent.keyDown(stage, shortcut);
+  expect(onAskInRoom).toHaveBeenCalledOnce();
+  expect(onNewCanvas).not.toHaveBeenCalled();
+  expect(newCanvas()).toBeTruthy();
+});
+
+it("adds one widget from its menu without a Shift key", () => {
+  const onAskInRoom = vi.fn();
+  const reference = "a".repeat(43);
+  setup({ placements: [{ ...a, reference }], onAskInRoom });
+  fireEvent.click(screen.getByRole("button", { name: "Widget settings" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Ask in Room", hidden: true }));
+  expect(onAskInRoom).toHaveBeenCalledExactlyOnceWith([reference]);
+});
+
 it("offers the action after a box lands, without starting a pan or clearing the selection", async () => {
   const onNewCanvas = vi.fn();
   const { stage, drag, selected, props } = setup({ onNewCanvas });

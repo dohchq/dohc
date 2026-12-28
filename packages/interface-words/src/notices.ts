@@ -376,6 +376,9 @@ export const chatWords = {
   yourOwnAnswer: "Your own answer",
   addAnswerNote: "Add a note",
   answerNote: "Note for this choice",
+  comparePictures: "Compare pictures",
+  previewPicture: (name: string) => `Preview ${name}`,
+  closePicturePreview: (name: string) => `Close preview of ${name}`,
   /** Placeholder for the free-form poll answer field. */
   writeYourOwnAnswer: "Write your own answer",
   /** Submits a picked poll choice or typed poll answer. */

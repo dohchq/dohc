@@ -99,6 +99,11 @@ const unmocked = {
   createChatChannel: desk.createChatChannel,
 };
 const home = "home";
+it("keeps the saved file identity on the way to the engine", async () => {
+  const source = { kind: "file", path: "Plan.md", expectedObjectId: "plan-id" } as const;
+  await referenceFor(home, source);
+  expect(desk.makeWorkReference).toHaveBeenCalledWith({ workspaceId: home, target: source });
+});
 it.each(["0", 0])(
   "keeps the record ID %j on the reference, separate from the layout",
   async (recordId) => {

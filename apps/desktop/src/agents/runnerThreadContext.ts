@@ -136,6 +136,7 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     (decision) => decision.state === "open" && (readableIds?.has(decision.messageId) ?? true),
   ).length;
   let messages = newestMessages;
+  let history = readable ?? newestMessages;
   // A request asked in a thread of a conversation reads that thread: the
   // message it hangs from and every reply, wherever they sit in the stream.
   let inThread = false;
@@ -144,6 +145,7 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     const all = readable ?? (await read(null, Number.POSITIVE_INFINITY));
     const branch = thread.lane === "chat" ? threadBranch(all, input.askingMessageId) : null;
     inThread = branch !== null;
+    history = branch ?? all;
     messages =
       branch ??
       all.slice(
@@ -152,6 +154,48 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
           all.findIndex((message) => message.id === input.askingMessageId),
         ),
       );
+  }
+  // One run can absorb several requests. Only a visible request claimed by
+  // this run can bring its original question back into the context window.
+  const requests = new Set(
+    messages
+      .filter(
+        (message) =>
+          message.id === input.askingMessageId ||
+          message.agentRequests?.some(
+            (request) => request.runId === input.runId && request.state === "running",
+          ),
+      )
+      .map((message) => message.id),
+  );
+  const questions = new Map<string, string>();
+  const visibleIds = inThread ? new Set(messages.map((message) => message.id)) : readableIds;
+  for (const { messageId, state, resolvedByMessageId } of decisions) {
+    if (state !== "resolved" || !resolvedByMessageId || !requests.has(resolvedByMessageId))
+      continue;
+    if (visibleIds && !visibleIds.has(messageId)) continue;
+    questions.set(messageId, resolvedByMessageId);
+  }
+  // Without a visibility filter we normally read just the tail. An answer
+  // can refer to a much older poll even when it has no parent message.
+  if (
+    !readable &&
+    history === newestMessages &&
+    total > messages.length &&
+    [...questions.keys()].some((id) => !messages.some((message) => message.id === id))
+  ) {
+    const missing = await read(
+      null,
+      Number.POSITIVE_INFINITY,
+      (message) =>
+        questions.has(message.id) && !messages.some((recent) => recent.id === message.id),
+      KEPT_SCAN_PAGE,
+    );
+    messages = [...missing, ...messages];
+  }
+  if (questions.size && history.length > messages.length) {
+    const earlier = history.slice(0, history.length - messages.length);
+    messages = [...earlier.filter((message) => questions.has(message.id)), ...messages];
   }
   const decisionByMessage = new Map(
     decisions.map((decision) => [
@@ -203,30 +247,40 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     // The note goes under the thread's header, before its first message.
     return markdown.replace("\n\n", `\n${note}\n\n`);
   };
-  // A thread keeps the message it hangs from; its oldest replies go first.
+  // Keep the root and the requests. Trim unrelated context before questions.
   const kept = inThread ? 1 : 0;
+  const firstRequest = messages.findIndex((message) => requests.has(message.id));
+  let before = firstRequest < 0 ? messages.length - 1 : firstRequest;
   let markdown = render(messages);
   while (
-    markdown.length > RUNNER_CONTEXT_CHARS &&
-    messages.length > kept + 1 &&
-    messages[kept]?.id !== input.askingMessageId
+    before > kept &&
+    (markdown.length > RUNNER_CONTEXT_CHARS ||
+      (!inThread && messages.length > RUNNER_CONTEXT_MESSAGES))
   ) {
-    messages = [...messages.slice(0, kept), ...messages.slice(kept + 1)];
+    const drop = messages.findIndex(
+      (message, index) => index >= kept && index < before && !questions.has(message.id),
+    );
+    messages.splice(drop < 0 ? kept : drop, 1);
+    before--;
     markdown = render(messages);
   }
-  // One run can absorb several requests. Only name visible messages claimed by this run.
-  const requests = messages
-    .filter(
-      (message) =>
-        message.id === input.askingMessageId ||
-        message.agentRequests?.some(
-          (request) => request.runId === input.runId && request.state === "running",
-        ),
-    )
-    .map((message) => formatMessageHandle(message.id));
-  const scope = requests.length
-    ? `Requests for this run: ${requests.join(", ")}\nUse other messages as context only.`
+  const scope = requests.size
+    ? `Requests for this run: ${[...requests].map(formatMessageHandle).join(", ")}\nUse other messages as context only.`
     : "The request is unavailable. Do not act on other messages.";
+  for (const message of messages) questions.delete(message.id);
+  if (questions.size) {
+    // A question can exceed the prompt budget on its own. MCP reads return
+    // engine IDs, while chat show prints handles in the rendered thread.
+    const markers = [...new Set(questions.values())].map((id) =>
+      input.readEarlier === "dohc_read_chat"
+        ? `resolvedByMessageId: ${id}`
+        : `answer in ${formatMessageHandle(id)}`,
+    );
+    const instruction = input.readEarlier
+      ? `Before acting, read the omitted questions and their work links with \`${input.readEarlier}\`. Match ${markers.join(", ")}. If unavailable, leave dependent work untouched.`
+      : "The original question is unavailable. Leave dependent work untouched.";
+    return `${scope}\n${instruction}\n\n${markdown}`;
+  }
   return `${scope}\n\n${markdown}`;
 }
 

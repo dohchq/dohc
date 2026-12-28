@@ -88,6 +88,11 @@
   border-radius: inherit;
   opacity: 0;
   pointer-events: none;
+
+  /* An agent's change to it was just saved. */
+  &[data-cv-saved] {
+    border-color: var(--dohc-agent);
+  }
 }
 
 .cv-card:is([data-cv-kind="table"], [data-cv-kind="room"]),
@@ -289,6 +294,18 @@
   padding: 4px;
   box-sizing: border-box;
   border-radius: 17px;
+  &:has(.cv-ask-room) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    max-width: min(510px, 100% - 24px);
+    & .cv-btn {flex: 1 1 216px}
+    & .cv-ask-room {
+      flex-basis: 154px;
+      background: color-mix(in srgb, var(--cv-accent) 9%, transparent);
+      &:hover {background: color-mix(in srgb, var(--cv-accent) 16%, transparent)}
+    }
+  }
   & .cv-btn {
     gap: 10px;
     text-align: left;

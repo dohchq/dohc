@@ -41,7 +41,13 @@ export function encodeTransactionalRecordKey(recordId: unknown): string | undefi
 }
 
 export const CurrentWorkTarget = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("file"), path: SAFE_RELATIVE_PATH }).strict(),
+  z
+    .object({
+      kind: z.literal("file"),
+      path: SAFE_RELATIVE_PATH,
+      expectedObjectId: OPAQUE_ID.optional(),
+    })
+    .strict(),
   z.object({ kind: z.literal("app"), path: SAFE_RELATIVE_PATH }).strict(),
   z
     .object({

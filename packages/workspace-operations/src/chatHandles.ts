@@ -11,6 +11,7 @@ import type {
   ChatStreamItem,
   ChatThread,
 } from "@dohc/workspace-contracts/engine";
+import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 
 export { cliMessageId, cliThreadId, swapEnginePrefix as engineIdForHandle };
 
@@ -79,7 +80,15 @@ export function rawChatMessage(
   message: ChatMessage,
   decision: ChatStreamItem["decision"],
   reactions: readonly ChatReaction[],
+  audience: "cli" | "phone",
 ) {
+  // A phone matches a comparison saved on the canvas by attachment ID, never by list order.
+  const picturePoll =
+    audience === "phone" &&
+    message.deletedAtMs === undefined &&
+    decision?.threadId === message.threadId &&
+    decision.messageId === message.id &&
+    decision.options?.length === 2;
   return {
     id: message.id,
     threadId: message.threadId,
@@ -93,10 +102,22 @@ export function rawChatMessage(
     body: message.body,
     createdAtMs: message.createdAtMs,
     ...(message.parentMessageId ? { parentMessageId: message.parentMessageId } : {}),
-    attachments: message.attachments.map(({ objectId, pathHint }) => ({
-      ...(objectId ? { objectId } : {}),
-      ...(pathHint ? { pathHint } : {}),
-    })),
+    attachments: message.attachments.map((attachment) => {
+      const { objectId, pathHint } = attachment;
+      const picture =
+        picturePoll &&
+        attachment.threadId === message.threadId &&
+        attachment.messageId === message.id &&
+        attachment.headingAnchor === undefined &&
+        objectId &&
+        pathHint &&
+        fileKindForPath(pathHint).displayKind === "image";
+      return {
+        ...(objectId ? { objectId } : {}),
+        ...(pathHint ? { pathHint } : {}),
+        ...(picture ? { attachmentId: attachment.attachmentId } : {}),
+      };
+    }),
     needsDecision: decision !== undefined,
     ...(decision
       ? {

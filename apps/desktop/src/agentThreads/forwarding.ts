@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ChatAgentReader, LinkedChatStore } from "@dohc/workspace-contracts/engine";
-import { cliThreadId } from "@dohc/workspace-operations/chats";
+import { cliMessageId, cliThreadId } from "@dohc/workspace-operations/chats";
 import { forwardedMessageText, type CliForThread } from "./forwardedText";
 import type { AgentRooms } from "../workspaces/sharedRoomRequests";
 
@@ -243,6 +243,7 @@ export function createForwarding(dependencies: ForwardingDependencies) {
                 : { kind: "agent", name: channel.name }
               : { kind: "group", name: channel.name },
         thread: { id: cliThreadId(request.threadId), title: thread.title },
+        messageId: cliMessageId(request.messageId),
         author: request.author.displayName,
         body: request.body,
         note: agent.note,

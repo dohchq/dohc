@@ -84,6 +84,21 @@ export function captureFeedback(
   const id = `capture:${kind}:${seq}`;
   const home =
     list.status === "ready" && list.workspaces.find((w) => w.workspaceId === workspaceId);
+  const action =
+    here && event.kind === "saved" && open
+      ? { label: workspaceWords.captureOpen, onPress: () => open(event) }
+      : undefined;
+  if (event.kind === "saved" && event.canvas && !event.canvas.placed) {
+    const { title } = event;
+    const body = workspaceWords.captureUnconfirmed(event.canvas.title);
+    return {
+      ...(here ? { toast: { id, workspaceId, tone: "failure", title, body, action } } : {}),
+      notice: {
+        ...failureNotice(id, title, body),
+        ...(home ? { folder: workspaceName(home) } : {}),
+      },
+    };
+  }
   if (event.kind !== "refused") {
     const waits =
       event.kind === "queued" && event.forPhotos
@@ -115,13 +130,18 @@ export function captureFeedback(
           ? {
               title: event.title,
               titleLines: 2,
-              body: workspaceWords.captureSaved,
+              body: event.canvas
+                ? workspaceWords.capturePlaced(event.canvas.title)
+                : workspaceWords.captureSaved,
               landed: true,
-              ...(open
-                ? { action: { label: workspaceWords.captureOpen, onPress: () => open(event) } }
-                : {}),
+              action,
             }
-          : { title: workspaceWords.captureQueued, body: waits }),
+          : {
+              title: event.canvasTitle
+                ? workspaceWords.captureQueuedToCanvas(event.canvasTitle)
+                : workspaceWords.captureQueued,
+              body: waits,
+            }),
       },
     };
   }

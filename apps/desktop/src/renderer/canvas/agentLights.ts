@@ -3,13 +3,14 @@ import {
   documentCollectionFolder,
 } from "@dohc/workspace-contracts/collection";
 
-/** How long a widget stays lit after a change an agent made, in ms. */
+/** How long a widget stays lit after an agent's post, or its edit that is not saved yet, in ms. */
 export const HOLD_MS = 4000;
 /** How far a change's own time may be from now and still count as just made. */
 export const FRESH_MS = 60_000;
 
 export type Light = { lit: boolean; succeeded: boolean };
 const DARK: Light = { lit: false, succeeded: false };
+type SaveListener = (key: string, deleted: boolean) => void;
 
 type Entry = {
   /** What is at work there now, such as `run` or `forward`. */
@@ -27,6 +28,7 @@ type Entry = {
 export function createAgentLights() {
   const entries = new Map<string, Entry>();
   const listeners = new Set<() => void>();
+  const savers = new Set<SaveListener>();
 
   function entry(key: string): Entry {
     const known = entries.get(key);
@@ -69,6 +71,23 @@ export function createAgentLights() {
       }, HOLD_MS);
       settle(key, it, false);
     },
+    /**
+     * History has an agent's change to it, so what it showed of that work ends. Nothing is kept of a
+     * save: a widget that is not there to hear it has only its seen record to tell it later.
+     */
+    saved(key: string, deleted = false): void {
+      const known = entries.get(key);
+      if (known) {
+        clearTimeout(known.hold);
+        known.hold = undefined;
+        settle(key, known, false);
+      }
+      for (const saver of [...savers]) saver(key, deleted);
+    },
+    onSaved(listener: SaveListener): () => void {
+      savers.add(listener);
+      return () => savers.delete(listener);
+    },
     get: (key: string): Light => entries.get(key)?.light ?? DARK,
     /** The light of any key that matches and is lit. */
     find(matches: (key: string) => boolean): Light {
@@ -83,6 +102,7 @@ export function createAgentLights() {
       for (const it of entries.values()) clearTimeout(it.hold);
       entries.clear();
       listeners.clear();
+      savers.clear();
     },
   };
 }

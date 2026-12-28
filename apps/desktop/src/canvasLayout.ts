@@ -33,7 +33,7 @@ export type Source =
       view?: CanvasView;
       name?: string;
     }
-  | { kind: "file"; path: string }
+  | { kind: "file"; path: string; expectedObjectId?: string }
   | { kind: "room" }
   | { kind: "browser"; url: string; title?: string; profile: "default" | "incognito" };
 

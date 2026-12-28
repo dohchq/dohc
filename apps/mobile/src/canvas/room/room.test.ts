@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatGroup } from "../../server/workspaceReads";
-import { currentHome, roomGroup, roomLanes } from "./room";
+import { currentHome, roomGroup, roomLanes, roomPictures } from "./room";
 
 const room = {
   workspaceId: "home",
@@ -24,6 +24,41 @@ const group: ChatGroup = {
 };
 
 describe("a connected canvas Room", () => {
+  it("ties each picture to the exact poll by attachment ID even when names and order disagree", () => {
+    const card = {
+      id: "867839c8-a89e-4f31-9917-5d9c72673c86",
+      reference: "decision",
+      z: 0,
+      bounds: { x: 0, y: 0, width: 500, height: 400 },
+      decision: {
+        threadId: "thread",
+        messageId: "question",
+        images: [
+          { option: "B", attachmentId: "one" },
+          { option: "A", attachmentId: "two" },
+        ],
+      },
+    };
+    const a = { attachmentId: "one", objectId: "first", pathHint: "A.png" };
+    const b = { attachmentId: "two", objectId: "second", pathHint: "B.png" };
+    const ask = { threadId: "thread", id: "question", attachments: [a, b] };
+    const options = ["A", "B"];
+    expect(roomPictures([card], ask, options)).toMatchObject([
+      { option: "A", path: "B.png", objectId: "second" },
+      { option: "B", path: "A.png", objectId: "first" },
+    ]);
+    for (const change of [
+      { threadId: "elsewhere" },
+      { id: "other" },
+      { attachments: [a, a, b] },
+      { attachments: [a, { ...b, objectId: null }] },
+      { attachments: [a, { ...b, attachmentId: undefined }] },
+    ])
+      expect(roomPictures([card], { ...ask, ...change }, options)).toBeUndefined();
+    expect(roomPictures([card], ask, ["A", "Changed"])).toBeUndefined();
+    expect(roomPictures([card, card], ask, options)).toBeUndefined();
+    expect(roomPictures([], ask, options)).toBeUndefined();
+  });
   it("belongs to one open sign-in and owner workspace activation", () => {
     const signIn = { isCurrent: () => true };
     const home = { workspaceId: "home", instance: 3, isOpen: () => true };

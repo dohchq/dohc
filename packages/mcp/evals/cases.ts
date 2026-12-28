@@ -4,49 +4,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { creationPartialMessage, type CreationPartial } from "@dohc/cli/creation";
 import type { EvalCase } from "./case";
+import { AT, message, posted, thread, threadRead } from "./chat";
+import { LAUNCH_CASES } from "./launch";
 import { workspaceVerbs, writeText } from "./desktop";
 
 type Args = Record<string, unknown>;
-
-const AT = 1_760_000_000_000;
-
-function thread(id: string, title: string, linkedPathHint?: string) {
-  return {
-    id,
-    title,
-    createdAtMs: AT,
-    updatedAtMs: AT,
-    ...(linkedPathHint ? { linkedPathHint } : {}),
-  };
-}
-
-function message(id: string, threadId: string, body: string, more: Args = {}) {
-  return {
-    id,
-    threadId,
-    authorKind: "human",
-    authorDisplayName: "Dana",
-    body,
-    createdAtMs: AT,
-    attachments: [],
-    needsDecision: false,
-    ...more,
-  };
-}
-
-function threadRead(read: ReturnType<typeof thread>, messages: ReturnType<typeof message>[]) {
-  return {
-    ok: true,
-    thread: read,
-    dispatch: { paused: null, lastRun: null },
-    messages,
-    projection: {
-      path: `chats/${read.id}.md`,
-      readOnly: true,
-      text: messages.map((each) => `${each.authorDisplayName}: ${each.body}`).join("\n"),
-    },
-  };
-}
 
 function group(
   id: string,
@@ -73,17 +35,6 @@ const GROUPS = {
     group("channel-dana", "Dana", "dm"),
   ],
 };
-
-/** What the dohc app answers when a post starts a thread. The MCP server turns these handles into engine ids. */
-function posted(args: Args) {
-  const name = String(args.group).replace(/^#/, "");
-  return {
-    group: { id: "ch_posted", name, slug: name.toLowerCase(), kind: "group" },
-    threadId: "th_posted",
-    messageId: "msg_posted",
-    title: "",
-  };
-}
 
 const NO_DOHC_WORK = { notCalls: ["dohc_*", "Edit", "Write"] };
 
@@ -159,6 +110,7 @@ let edits = 0;
 const keyedEdits = new Map<string, unknown>();
 
 export const CASES: readonly EvalCase[] = [
+  ...LAUNCH_CASES,
   {
     id: "file-comment-starts-file-chat",
     kind: "bad",

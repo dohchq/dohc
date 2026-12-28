@@ -62,8 +62,16 @@ export const workspaceWords = {
   showAll: (count: number) => `Show all (${count})`,
   fileActions: (name: string) => `Actions for ${name}`,
   quickCapture: "Add to Incoming",
+  captureWithPhoto: "Note, link or photo",
   captureShortcut: "Note or link",
   captureDestination: "To Incoming",
+  captureQueuedToCanvas: (canvas: string) => `Waiting to add to ${canvas} and Incoming`,
+  captureCanvasLost:
+    "This phone could not read the canvas destination. You can still save to Incoming.",
+  captureToCanvas: (canvas: string, home: string) => `To ${canvas} and Incoming in ${home}`,
+  capturePlaced: (canvas: string) => `Added to ${canvas} and saved to Incoming`,
+  captureUnconfirmed: (canvas: string) =>
+    `Saved to Incoming. Check ${canvas} to see if the page was added.`,
   captureRecovery: "Open All work to edit and try again.",
   captureUnavailable: "You can’t add to this home right now. Copy your text before closing.",
   captureSave: "Add",

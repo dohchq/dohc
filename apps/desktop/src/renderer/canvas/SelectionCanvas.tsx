@@ -1,22 +1,32 @@
-import { ArrowUpRight, LockKeyhole } from "lucide-react";
+import { ArrowUpRight, LockKeyhole, MessageCirclePlus } from "lucide-react";
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import { cleanStartPageUrl } from "./browserUrl";
 import { enclosingBounds, footerRoom } from "./stageGeometry";
 import type { CameraLink, Placement } from "./types";
 
+// Room links point to the source, never a browser's address or a widget's contents.
+export function roomLink({ source, reference, privateThread, decision }: Placement) {
+  if (privateThread || decision) return;
+  return source && source.kind !== "room" && source.kind !== "browser" ? reference : undefined;
+}
+
 // Follow the selection at screen size, even when the camera moves without a React render.
 export function SelectionCanvas({
   action,
+  askAction,
+  onAsk,
   selected,
   camera,
   ink,
   onCreate,
 }: {
   action: RefObject<HTMLButtonElement | null>;
+  askAction: RefObject<HTMLButtonElement | null>;
+  onAsk?: (references: readonly string[]) => void;
   selected: readonly Placement[];
   camera: CameraLink;
   ink: boolean;
-  onCreate(ids: readonly string[]): void;
+  onCreate?: (ids: readonly string[]) => void;
 }) {
   const element = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -75,6 +85,20 @@ export function SelectionCanvas({
     .filter(Boolean)
     .join(" · ");
   const mac = window.dohcDesktop?.platform === "darwin";
+  const links = [...new Set(selected.map(roomLink).filter((link): link is string => !!link))];
+  const omitted = [
+    room && "Room history",
+    selected.some((p) => p.source?.kind === "browser") && "web pages",
+    threads && "private threads",
+    comparisons && "comparisons",
+    selected.some((p) => !p.source && !p.privateThread && !p.decision) && "unavailable widgets",
+    ink && "ink",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const summary = `Draft with ${links.length} link${links.length === 1 ? "" : "s"}${omitted ? " · Skips " + omitted : ""}`;
+  const askHelp =
+    "Add links to your private Room draft, then mention an agent. Nothing is sent yet.";
   const help = [
     "Start with a fresh Room. Access stays the same.",
     linked && "Edits to linked work appear on both canvases.",
@@ -85,7 +109,23 @@ export function SelectionCanvas({
     .join(" ");
   return (
     <div className="cv-selection cv-glass" ref={element}>
-      {useful ? (
+      {onAsk && links.length > 0 && (
+        <button
+          ref={askAction}
+          className="cv-btn cv-ask-room"
+          aria-label="Ask in Room"
+          aria-description={summary + ". " + askHelp}
+          aria-keyshortcuts={mac ? "Meta+Shift+Enter" : "Control+Shift+Enter"}
+          title={askHelp + (mac ? " (⌘ ⇧ Enter)" : " (Ctrl+Shift+Enter)")}
+          onClick={() => onAsk(links)}
+        >
+          <MessageCirclePlus size={16} />
+          <span>
+            Ask in Room<small>{summary}</small>
+          </span>
+        </button>
+      )}
+      {onCreate && useful ? (
         <button
           ref={action}
           className="cv-btn"
@@ -101,8 +141,11 @@ export function SelectionCanvas({
           </span>
           <ArrowUpRight size={16} />
         </button>
-      ) : (
+      ) : onCreate ? (
         <span role="status">{details}</span>
+      ) : null}
+      {onAsk && !links.length && useful && omitted && (
+        <span role="status">Room skips {omitted}.</span>
       )}
     </div>
   );

@@ -50,6 +50,7 @@ import {
   Italic,
   Link as LinkIcon,
   MessageSquarePlus,
+  MessagesSquare,
   RemoveFormatting,
   Strikethrough,
   Underline as UnderlineIcon,
@@ -79,6 +80,7 @@ import { UrlPasteOffer } from "./UrlPasteOffer";
 import { bridge } from "../bridge";
 import { useSeenWidget } from "../canvas/seen";
 import { FindReplaceBar } from "./FindReplaceBar";
+import { RewritePreview } from "./RewritePreview";
 import { findReplaceExtension, runFindCommand } from "./findReplace";
 import { onEditorMenuCommand } from "./editorMenuCommands";
 import { makeInlineAtomPlugin } from "./inlineAtomPlugin";
@@ -165,8 +167,10 @@ import { RedoKeys } from "./redoKeys";
 import { SafeTrailingNode } from "./safeTrailingNode";
 import { hasFormattableSelection, selectionFormat } from "./selectionFormat";
 import { documentChange } from "./pmHelpers";
+import { AskInRoom } from "./askInRoom";
 import { findQuote, quoteForSelection } from "./commentAnchors";
 import { makeCommentHighlightPlugin, setCommentAnchors } from "./commentHighlights";
+import { makeIncomingTextPlugin } from "./incomingText";
 import { makeChangeMarksPlugin, setChangeMarks, type ChangeMarkOpenRequest } from "./changeMarks";
 import type { BlockChangeMark } from "./changeMarksModel";
 import { ChangeMarkPopover, type ChangeMarkPopoverState } from "./ChangeMarkPopover";
@@ -198,7 +202,8 @@ import {
   parseMarkdownListClipboard,
 } from "@dohc/ydoc-projection/outline-editing";
 import { useCopy } from "../ui/CopyButton";
-import { clipboardText } from "./clipboardText";
+import { GhostButton } from "../ui/controls";
+import { clipboardText, leafText } from "./clipboardText";
 import { CanvasTopLayer } from "../ui/CanvasTopLayer";
 import { PendingState } from "../ui/PendingState";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
@@ -422,6 +427,7 @@ function SelectionToolbar(props: {
   editor: Editor;
   history: Y.UndoManager | null;
   onOpenLink: () => void;
+  onRewrite?: () => void;
   onComment?: () => void;
 }) {
   const { editor } = props;
@@ -430,10 +436,19 @@ function SelectionToolbar(props: {
     selector: ({ editor: current }) => selectionFormat(current.state),
   });
   const outline = active.outline;
+  const ask = useContext(AskInRoom);
   const run = (action: OutlineAction) => applyOutline(editor.view, action, props.history);
   return (
     <>
       <TurnIntoMenu editor={editor} activeId={active.block} />
+      {props.onRewrite && active.canRewrite ? (
+        <GhostButton
+          title={`Try rewrite (${shortcutText("editor-rewrite", window.dohcDesktop?.platform)})`}
+          onClick={props.onRewrite}
+        >
+          Try rewrite
+        </GhostButton>
+      ) : null}
       {outline && (outline.moveUp || outline.moveDown || outline.checked !== null) ? (
         <>
           <span className="dohc-bubble-menu__divider" aria-hidden="true" />
@@ -541,6 +556,18 @@ function SelectionToolbar(props: {
       >
         <RemoveFormatting size={14} aria-hidden />
       </BubbleButton>
+      {ask && (
+        <BubbleButton
+          label="Ask in Room"
+          onClick={() => {
+            const { from, to } = editor.state.selection;
+            const text = editor.state.doc.textBetween(from, to, "\n", leafText);
+            if (text.trim()) ask(text);
+          }}
+        >
+          <MessagesSquare size={15} aria-hidden />
+        </BubbleButton>
+      )}
       {props.onComment ? (
         <>
           <span className="dohc-bubble-menu__divider" aria-hidden="true" />
@@ -706,6 +733,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     const [slashState, setSlashState] = useState<SlashCommandState>(CLOSED_SLASH_COMMAND_STATE);
     const [blockMenuState, setBlockMenuState] = useState<BlockMenuState>(CLOSED_BLOCK_MENU_STATE);
     const [chromeReady, setChromeReady] = useState(false);
+    const [rewrite, setRewrite] = useState<TextSelection | null>(null);
     const [linkMenuState, setLinkMenuState] = useState<LinkMenuState>(CLOSED_LINK_MENU_STATE);
     const linkMenuStateRef = useRef<LinkMenuState>(linkMenuState);
     linkMenuStateRef.current = linkMenuState;
@@ -862,6 +890,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
               makeEmojiPlugin(setEmojiState),
               wikilinkClickPlugin,
               makeHeadingFlashPlugin(),
+              ...(positions ? [makeIncomingTextPlugin(positions)] : []),
               makeCommentHighlightPlugin({
                 anchors: () => anchorsRef.current,
                 onOpen: (threadIds) => {
@@ -970,6 +999,19 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     ]);
 
     const collabActive = Boolean(collab?.ydoc && collaborationExtensions);
+    const startRewrite = (view: EditorView) => {
+      const { selection } = view.state;
+      if (
+        !collaborationHistory ||
+        !view.editable ||
+        view.composing ||
+        !(selection instanceof TextSelection) ||
+        !selectionFormat(view.state).canRewrite
+      )
+        return false;
+      setRewrite((open) => open ?? selection);
+      return true;
+    };
     const editor = useEditor(
       {
         extensions,
@@ -1016,6 +1058,14 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
             ) {
               const action = outlineShortcut(event);
               if (action && applyOutline(view, action, collaborationHistory)) return true;
+              if (
+                event.altKey &&
+                !event.isComposing &&
+                event.keyCode !== 229 &&
+                matchesShortcut(event, "editor-rewrite", window.dohcDesktop?.platform)
+              ) {
+                return startRewrite(view);
+              }
             }
             return urlPasteOfferKeyDown(view, event, () =>
               urlOfferRowRef.current?.querySelector("button")?.focus(),
@@ -1056,6 +1106,10 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       },
       [extensions, collabActive],
     );
+
+    useLayoutEffect(() => {
+      setRewrite(null);
+    }, [editor, workspaceId, path, readOnly]);
 
     // Picking or writing an image can outlast this editor, even when the
     // next note opens in the same pane and reuses the same path.
@@ -1454,17 +1508,31 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
           <EditorContent editor={editor} className="dohc-editor-content" />
           <OutlinePanel editor={editor} containerRef={containerRef} headingTarget={headingTarget} />
         </div>
+        {editor && rewrite && collaborationHistory && !readOnly ? (
+          <RewritePreview
+            editor={editor}
+            selection={rewrite}
+            history={collaborationHistory}
+            onClose={() => setRewrite(null)}
+          />
+        ) : null}
         {editor && chromeReady ? (
           <BubbleMenu
             editor={editor}
             className={`dohc-bubble-menu dohc-popover${linkMenuState.open ? " hidden" : ""}`}
+            style={rewrite ? { display: "none" } : undefined}
             shouldShow={({ editor: instance }) =>
-              !linkMenuStateRef.current.open && hasFormattableSelection(instance.state.selection)
+              !rewrite &&
+              !linkMenuStateRef.current.open &&
+              hasFormattableSelection(instance.state.selection)
             }
           >
             <SelectionToolbar
               editor={editor}
               history={collaborationHistory}
+              onRewrite={
+                collaborationHistory && !readOnly ? () => startRewrite(editor.view) : undefined
+              }
               onOpenLink={() =>
                 setLinkMenuState(computeLinkMenuState(editor.view, undefined, positions))
               }

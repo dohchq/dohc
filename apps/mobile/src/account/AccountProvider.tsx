@@ -216,11 +216,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       store: kept,
       digest: (text) => digestStringAsync(CryptoDigestAlgorithm.SHA256, text),
       held: outbox.holding,
-      onSaved: (workspaceId) => {
+      onSaved: (workspaceId, canvas) => {
         const active = openRef.current?.state().data;
         if (active && active.workspaceId === workspaceId && active.isOpen()) {
           active.invalidate(views.files);
           active.invalidate(views.documentCollections);
+          if (canvas) active.invalidate(views.canvas(canvas.id, canvas.objectId));
         }
       },
     }),

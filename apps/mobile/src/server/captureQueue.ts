@@ -1,5 +1,6 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { defaultInboxCaptureTitle, MAX_INBOX_IMAGE_BYTES } from "@dohc/workspace-contracts/inbox";
+import { CaptureCanvas, placeCapture } from "../canvas/connected/capture";
 import type { AccountState, SignIn } from "./account";
 import { isFields, okAnswer, segment, text } from "./api";
 import { ServerError } from "./client";
@@ -26,6 +27,7 @@ export interface QueuedPhoto {
 
 export interface CaptureDraft {
   readonly workspaceId: string;
+  readonly canvas?: CaptureCanvas;
   readonly title?: string;
   readonly body?: string;
   readonly url?: string;
@@ -49,12 +51,13 @@ export interface QueuedCapture extends CaptureDraft {
 /** What became of a capture. `path` and `objectId` are where the server saved it. */
 type CaptureOutcome =
   /** `forPhotos`: its home's server hasn't said it takes photos, so being online isn't enough. */
-  | { readonly kind: "queued"; readonly forPhotos?: boolean }
+  | { readonly kind: "queued"; readonly forPhotos?: boolean; readonly canvasTitle?: string }
   | {
       readonly kind: "saved";
       readonly title: string;
       readonly path: string;
       readonly objectId: string;
+      readonly canvas?: { readonly title: string; readonly placed: boolean };
     }
   | { readonly kind: "refused"; readonly title: string; readonly reason: string };
 export type CaptureEvent = CaptureOutcome & { readonly workspaceId: string; readonly seq: number };
@@ -171,6 +174,7 @@ function decodeRow(row: Row): QueuedCapture | null {
     return null;
   try {
     const d = JSON.parse(row.payload) as Record<string, unknown>;
+    const canvas = d.canvas === undefined ? undefined : CaptureCanvas.safeParse(d.canvas);
     // Details that can't be read match no photo, so the capture is refused rather than sent without it.
     const photo =
       d.photo === undefined && !row.has_photo
@@ -186,8 +190,14 @@ function decodeRow(row: Row): QueuedCapture | null {
       ...(typeof d.body === "string" ? { body: d.body } : {}),
       ...(typeof d.url === "string" && d.url ? { url: d.url } : {}),
       kind: d.kind === "link" ? "link" : "note",
-      stage: row.stage,
-      reason: typeof row.reason === "string" ? row.reason : null,
+      stage: canvas?.success === false ? "refused" : row.stage,
+      reason:
+        canvas?.success === false
+          ? workspaceWords.captureCanvasLost
+          : typeof row.reason === "string"
+            ? row.reason
+            : null,
+      ...(canvas?.success && { canvas: canvas.data }),
       ...(photo && { photo }),
     };
   } catch {
@@ -207,7 +217,7 @@ export function createCaptureQueue(options: {
   readonly store: KeptStore;
   readonly held?: () => boolean;
   readonly retryMs?: (failures: number, photo: boolean) => number;
-  readonly onSaved?: (workspaceId: string) => void;
+  readonly onSaved?: (workspaceId: string, canvas?: CaptureCanvas) => void;
   /** SHA-256 of a string's UTF-8, in hex. The phone's native one is quicker over a whole photo. */
   readonly digest?: (text: string) => Promise<string>;
 }): CaptureQueue {
@@ -408,11 +418,14 @@ export function createCaptureQueue(options: {
       }
       return true;
     };
-    /** Deletes a saved capture's rows, which can already have gone in a commit that reported a failure. */
-    const finish = async (
-      cur: QueuedCapture,
-      { path, objectId }: { path: string; objectId: string },
-    ) => {
+    // Incoming already has the page. Never resend it or replay an uncertain Add just because placement failed.
+    const finish = async (cur: QueuedCapture, page: { path: string; objectId: string }) => {
+      const placed = cur.canvas
+        ? await placeCapture(signIn, workspaceId, cur.canvas, requestId, page, abort.signal).catch(
+            () => null,
+          )
+        : null;
+      if (!live()) return;
       const deletes = rowDeletes(requestId, cur.origin, cur.accountId);
       for (let tries = 1; !(await mutateDb(at, ...deletes).catch(() => false)); tries += 1) {
         // The next sign-in to this account carries on from here.
@@ -420,8 +433,18 @@ export function createCaptureQueue(options: {
         await pause(retryMs(tries, false), abort.signal);
       }
       settle(requestId);
-      onSaved?.(cur.workspaceId);
-      emit({ workspaceId, kind: "saved", title: captureTitle(cur), path, objectId });
+      if (!live()) return changed();
+      onSaved?.(cur.workspaceId, cur.canvas);
+      emit({
+        workspaceId,
+        kind: "saved",
+        title: captureTitle(cur),
+        path: page.path,
+        objectId: page.objectId,
+        ...(cur.canvas && {
+          canvas: { title: placed ?? cur.canvas.title, placed: placed !== null },
+        }),
+      });
     };
     /** Waits before another try. False for a photo, which rests without the lane, so another can go meanwhile. */
     const again = async (): Promise<boolean> => {
@@ -485,7 +508,7 @@ export function createCaptureQueue(options: {
             if (notified.has(requestId)) changed();
             else {
               notified.add(requestId);
-              emit({ workspaceId, kind: "queued" });
+              emit({ workspaceId, kind: "queued", canvasTitle: cur.canvas?.title });
             }
           }
           if (isNotFound(error)) {
@@ -530,7 +553,7 @@ export function createCaptureQueue(options: {
       if (!signIn?.isCurrent() || isHeld())
         return Promise.reject(new Error("Capture queue is unavailable."));
       const requestId = input.requestId ?? newFileRequestId();
-      const fields = captureFields(input);
+      const fields = { ...captureFields(input), ...(input.canvas && { canvas: input.canvas }) };
       const { photo } = input;
       // The JPEG signature, in base64.
       if (photo !== undefined && (!photo.startsWith("/9j/") || !photoFits(photo)))
@@ -665,7 +688,12 @@ export function createCaptureQueue(options: {
           // Nothing tries to send it yet, so nothing else says it waits.
           if (photo && !photoHomes.has(input.workspaceId)) {
             notified.add(requestId);
-            emit({ workspaceId: input.workspaceId, kind: "queued", forPhotos: true });
+            emit({
+              workspaceId: input.workspaceId,
+              kind: "queued",
+              forPhotos: true,
+              canvasTitle: item.canvas?.title,
+            });
           } else changed();
           pump();
         }
@@ -778,12 +806,14 @@ export function createCaptureQueue(options: {
         const cur = account.state();
         const next = cur.status === "signed-in" ? cur.signIn : null;
         if (next === session) return;
+        // A change of account can replace a session directly, even while a canvas read is in flight.
+        abortAll();
         session = next;
         photoHomes = new Set();
         changed();
-        if (next) lastAccount = { origin: next.origin, userId: next.userId };
-        if (!next) abortAll();
-        else if (status === "loading" || status === "failed") void load();
+        if (!next) return;
+        lastAccount = { origin: next.origin, userId: next.userId };
+        if (status === "loading" || status === "failed") void load();
         else wake();
       };
       void load();

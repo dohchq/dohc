@@ -223,6 +223,7 @@ export function engineMomentForIpc(
 ): EngineMomentRecord {
   return {
     ...engineMomentBaseForIpc(moment, names),
+    ...(!moment.protected && moment.objectId ? { objectId: moment.objectId } : {}),
     momentOrder: moment.momentOrder,
     // Only stamped for protected (secret-backed) moments, so ordinary rows
     // carry no `protected` field.

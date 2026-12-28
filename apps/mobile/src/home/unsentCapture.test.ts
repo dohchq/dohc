@@ -16,7 +16,17 @@ const typed: UnsentCapture = {
   title: "",
   link: "",
   photo: null,
-  home: { id: "shop", name: "Print shop" },
+  home: {
+    id: "shop",
+    name: "Print shop",
+    canvas: {
+      id: crypto.randomUUID(),
+      objectId: "marker",
+      roomId: "room",
+      channelName: "Fair",
+      title: "Fair",
+    },
+  },
   request: "r-1",
 };
 

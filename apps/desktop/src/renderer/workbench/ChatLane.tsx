@@ -34,6 +34,7 @@ import { RetryRow } from "../ui/controls";
 import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./ChatThreadPanel";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { ThreadedChat } from "./ThreadedChat";
+import { RunFiles, useRunFiles } from "./RunFiles";
 import { useMessageDelete } from "./messageDelete";
 import {
   MentionComposer,
@@ -86,7 +87,7 @@ export function ChatLane(props: {
   mentionCandidates: readonly MentionCandidate[];
   fileCandidates?: readonly FileMentionCandidate[];
   onAddFiles?: AddMessageFiles;
-  onOpenPath?: (path: string, headingAnchor?: string) => void;
+  onOpenPath?: (path: string, headingAnchor?: string, expectedObjectId?: string) => void;
   onError: (message: string, cause?: unknown, retry?: () => void) => void;
   // What a change card's Apply or Undo did, when it finishes after the chat closed.
   onNotice?: (message: string) => void;
@@ -183,7 +184,7 @@ export function ChatLane(props: {
   const focusComposer = room.focusComposer;
   useLayoutEffect(() => {
     if (!focusComposer) return;
-    if (!hasBlockingModal()) composerHandle.current?.focus({ preventScroll: true });
+    if (!hasBlockingModal()) composerHandle.current?.focusEnd({ preventScroll: true });
     focusComposer();
   }, [focusComposer]);
   // The model control shows beside the agent picker, for an agent dohc starts.
@@ -703,6 +704,18 @@ export function ChatLane(props: {
     () => (failedRun ? failedRunEnd(failedRun, runs, messages) : null),
     [failedRun, messages, runs],
   );
+  const runFiles = useRunFiles(
+    workspaceId,
+    channelId,
+    shownMessages,
+    runs,
+    props.onOpenPath &&
+      !readOnly &&
+      !props.channel.roomShared &&
+      props.channel.fileLinks?.kind === "any"
+      ? props.fileCandidates
+      : undefined,
+  );
   // A failed run's ask-again readies this composer; it never sends.
   const askAgain = useCallback((agentId: string, mention: boolean) => {
     if (mention) composerHandle.current?.mention(agentMentionId(agentId));
@@ -716,6 +729,7 @@ export function ChatLane(props: {
       revealStream?: () => void,
     ) => {
       const decision = decisionsByMessage.get(message.id);
+      const saved = runFiles?.get(message.id);
       const asked = decision ? changeFileOf(message) : undefined;
       const appliedBy =
         decision?.state === "resolved"
@@ -862,6 +876,9 @@ export function ChatLane(props: {
             </button>
           ) : null}
           {message.work ? <WorkStatus testIdPrefix="chats-lane" work={message.work} /> : null}
+          {saved && props.onOpenPath && (
+            <RunFiles workspaceId={workspaceId} paths={saved} open={props.onOpenPath} />
+          )}
           {failedRun && message.id === failedEnd ? (
             <FailedRunLine
               testIdPrefix="chats-lane"
@@ -905,6 +922,7 @@ export function ChatLane(props: {
       comparisonFor,
       postThreadIds,
       props.messageFooter,
+      runFiles,
       decisionsByMessage,
       messages,
       shownMessages,
@@ -962,6 +980,7 @@ export function ChatLane(props: {
         key={`${workspaceId}:${channelId}`}
         deleteAction={messageDelete.action}
         asking={props.asking}
+        revealComposer={!!focusComposer && !props.asking}
         onAskAgent={props.asking ? undefined : props.onAskAgent}
         canAskAgent={props.canAskAgent}
         replyNotice={

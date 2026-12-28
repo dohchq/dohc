@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { createServerClient } from "../server/client";
 import { MAX_WORKSPACE_UPLOAD_BYTES } from "../server/binaryFiles";
+import { DecisionCard, RoomEvidence } from "../conversation/DecisionCard";
 import { createPollDraftStore, PollDrafts } from "../conversation/pollDrafts";
 import { deferred, testServer, type Answer } from "../server/testServer";
 import type { ChatAttachment } from "../server/workspaceReads";
@@ -50,11 +51,20 @@ vi.mock("../icons", () => ({
   Link2: () => null,
   ChevronDown: () => null,
   ChevronRight: () => null,
+  ZoomIn: () => null,
+  ZoomOut: () => null,
 }));
 vi.mock("../theme", () => ({ useTheme: () => ({}) }));
 vi.mock("../RipplePressable", () => ({
-  RipplePressable: ({ children, onPress }: { children: ReactNode; onPress(): void }) =>
-    h("button", { onClick: onPress }, children),
+  RipplePressable: ({
+    children,
+    onPress,
+    accessibilityLabel,
+  }: {
+    children: ReactNode;
+    onPress(): void;
+    accessibilityLabel?: string;
+  }) => h("button", { onClick: onPress, "aria-label": accessibilityLabel }, children),
 }));
 const account = vi.hoisted(() => ({ signIn: {} }));
 vi.mock("../account/AccountProvider", () => ({ useSignIn: () => account.signIn }));
@@ -201,7 +211,7 @@ async function mount(body = `Keep ${token(tea)} or ${token(dinner)}?`) {
   server.on("POST", work, targets);
   server.on("POST", table, description);
   await show(1);
-  return { server, screen, tap, show, session, answer, drafts };
+  return { root, server, screen, tap, show, session, answer, drafts };
 }
 
 it("keeps the same custom poll input without Send while verifying the thread again", async () => {
@@ -253,6 +263,90 @@ const image = (id: number): Answer => ({
   headers: { etag: `"${id}"` },
 });
 
+it("inspects a bound Room pair without changing the staged choice, note or single send", async () => {
+  const { root, server, screen, drafts, tap } = await mount("Which one?");
+  const message = {
+    id: "ask",
+    threadId: "room",
+    author: { id: "nova", name: "Nova", kind: "agent" as const },
+    body: [],
+    at: "",
+    minute: 0,
+    attachments: [
+      { ...a, attachmentId: "one" },
+      { ...b, attachmentId: "two" },
+    ],
+  };
+  const card = {
+    id: "867839c8-a89e-4f31-9917-5d9c72673c86",
+    reference: "decision",
+    z: 0,
+    bounds: { x: 0, y: 0, width: 500, height: 400 },
+    decision: {
+      threadId: "room",
+      messageId: "ask",
+      images: [
+        { option: "B", attachmentId: "one" },
+        { option: "A", attachmentId: "two" },
+      ],
+    },
+  };
+  const choose = vi.fn();
+  drafts.set("ask", {
+    selection: { kind: "option", option: "B" },
+    notes: [{ option: "B", text: "Keep the type from A" }],
+    otherText: "",
+  });
+  const showRoom = (confirmed: boolean) =>
+    act(async () =>
+      root.render(
+        h(
+          PollDrafts,
+          { value: drafts },
+          h(
+            RoomEvidence,
+            { value: confirmed ? { workspaceId: "trip", asOf: 1, cards: [card] } : null },
+            h(DecisionCard, {
+              message,
+              decision: { options: ["A", "B"], details: [], state: { kind: "open" } },
+              answers: {
+                blocked: false,
+                problems: new Map(),
+                choose,
+                answer: vi.fn(),
+                answerFreeForm: vi.fn(),
+                decline: vi.fn(),
+              },
+            }),
+          ),
+        ),
+      ),
+    );
+  server.on("GET", light, image(1));
+  server.on("GET", dark, image(2));
+  await showRoom(false);
+  expect(server.calls).toHaveLength(0);
+  const note = screen.querySelector("textarea");
+  expect(note?.value).toBe("Keep the type from A");
+  await showRoom(true);
+  expect(screen.textContent).toContain("Compare pictures");
+  expect(screen.querySelector('[aria-label="Preview B. Light/Plan.png"]')).not.toBeNull();
+  expect(server.calls.map((call) => call.path)).toEqual([dark, light]);
+  await tap("B" + a.pathHint);
+  expect(screen.querySelector('[aria-label="Close preview of B. Light/Plan.png"]')).not.toBeNull();
+  expect(screen.querySelector("img[alt]")?.getAttribute("src")).toContain("/1/");
+  await tap("A" + b.pathHint);
+  expect(screen.querySelector("img[alt]")?.getAttribute("src")).toContain("/2/");
+  expect(screen.querySelector("textarea")).toBe(note);
+  expect(choose).not.toHaveBeenCalled();
+  await showRoom(false);
+  expect(screen.querySelector("img")).toBeNull();
+  expect(removed).toHaveBeenCalledTimes(2);
+  expect(screen.querySelector("textarea")).toBe(note);
+  await tap("Send answer");
+  expect(choose).toHaveBeenCalledExactlyOnceWith(message, "B", "B\n\nKeep the type from A");
+});
+
 it("shows numbered alternatives in filename order even when attachments come back reversed", async () => {
   const { screen, show } = await mount("Which one?");
   await show(1, "trip", undefined, [
@@ -262,7 +356,7 @@ it("shows numbered alternatives in filename order even when attachments come bac
   expect(screen.textContent).toMatch(/2\.png.*10\.png/);
 });
 
-it("compares the actual Room attachments and zooms without replacing the poll draft", async () => {
+it("switches between the actual Room pictures inline without replacing the poll draft", async () => {
   const { screen, server, show, answer, drafts, tap } = await mount("Which one?");
   const poll: NoticeAnswerView = {
     ...answer,
@@ -276,17 +370,24 @@ it("compares the actual Room attachments and zooms without replacing the poll dr
   expect(screen.textContent).not.toContain(a.pathHint);
   const field = screen.querySelector("textarea");
   await show(1, "trip", poll, [a, b]);
+  expect(screen.textContent).toContain("Compare pictures");
+  expect(screen.querySelector('[aria-label="Preview Light/Plan.png"]')).not.toBeNull();
   expect(server.calls.map((c) => c.path)).toEqual([light, dark]);
   expect(screen.querySelectorAll("img")).toHaveLength(2);
   await tap(a.pathHint);
-  expect(screen.querySelector("dialog img")?.getAttribute("src")).toContain("/1/");
-  await tap("Close");
   expect(screen.querySelector("dialog")).toBeNull();
+  expect(screen.querySelector("img[alt]")?.getAttribute("src")).toContain("/1/");
   await tap(b.pathHint);
-  expect(screen.querySelector("dialog img")?.getAttribute("src")).toContain("/2/");
+  expect(screen.querySelector("img[alt]")?.getAttribute("src")).toContain("/2/");
+  expect(screen.querySelector("img[alt]")?.getAttribute("alt")).toBe(b.pathHint);
+  expect(server.calls).toHaveLength(2);
+  expect(screen.querySelector("textarea")).toBe(field);
+  await tap(b.pathHint);
+  expect(screen.querySelector("img[alt]")).toBeNull();
+  await tap(b.pathHint);
   await show(2, "trip", poll, [a, b]);
   expect(server.calls[2]?.headers["if-none-match"]).toBe('"1"');
-  expect(screen.querySelector("dialog")).toBeNull();
+  expect(screen.querySelector("img[alt]")).toBeNull();
   expect(screen.querySelectorAll("img")).toHaveLength(1);
   expect(screen.textContent).toContain("Unavailable");
   await show(0, "trip", poll, [a, b]);
@@ -296,6 +397,27 @@ it("compares the actual Room attachments and zooms without replacing the poll dr
   expect(field?.value).toBe("Another plan");
   expect(answer.submit).not.toHaveBeenCalled();
   expect(answer.cancel).not.toHaveBeenCalled();
+});
+
+it("keeps an unbound or missing alternative neutral and never reads a bare path", async () => {
+  const { screen, server, show, answer, tap } = await mount("Which one?");
+  const poll: NoticeAnswerView = {
+    ...answer,
+    decision: { state: { kind: "open" }, options: ["Light", "Dark"], details: [] },
+  };
+  server.on("GET", light, image(1), image(2));
+  await show(1, "trip", poll, [{ ...b, objectId: null }, a]);
+  expect(server.calls.map((c) => c.path)).toEqual([light]);
+  expect(screen.textContent).toContain("Unavailable");
+  await tap(a.pathHint);
+  expect(screen.querySelector("img[alt]")?.getAttribute("alt")).toBe(a.pathHint);
+  await show(2, "trip", poll, [a]);
+  expect(screen.textContent).not.toContain("Compare pictures");
+  expect(screen.querySelector("img[alt]")).toBeNull();
+  await tap("Plan.png");
+  expect(screen.querySelector("img[alt]")?.getAttribute("alt")).toBe("Plan.png");
+  expect(screen.querySelector("dialog")).toBeNull();
+  expect(answer.submit).not.toHaveBeenCalled();
 });
 
 it("reads just the visible pair, never an unbound path, a mention in the text or a non-picture", async () => {

@@ -32,8 +32,6 @@ import {
   applyMentionCompletion,
   extractChatFileReferences,
   formatChatFileReferenceToken,
-  formatChatWorkReferenceToken,
-  extractChatWorkReferenceTokens,
   matchMentionCandidates,
   type MentionCandidate,
 } from "@dohc/workspace-contracts/chat-mentions";
@@ -50,6 +48,7 @@ import {
 } from "../../ipc/bridgeContract";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { useDraftHasTarget } from "./workReferences";
+import { withWorkLinks } from "./textDraft";
 import { AgentOffer } from "./AgentOffer";
 import { ChatAvatar } from "./ChatAvatar";
 import { neutralPresentation, ownAgentPresentation } from "./actorPresentation";
@@ -98,7 +97,7 @@ import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts
 export interface MentionComposerHandle {
   focus(options?: FocusOptions): void;
   // Focuses with the caret after the draft, to carry on writing it.
-  focusEnd(): void;
+  focusEnd(options?: FocusOptions): void;
   // Adds @handle for a candidate to the end of the draft, as if picked from
   // the @ menu, and puts the caret after it.
   mention(candidateId: string): void;
@@ -398,10 +397,10 @@ export function MentionComposer(props: {
   // When we complete a mention we must reposition the caret after React commits
   // the new value; this holds the pending caret target for the layout effect.
   const pendingCaret = useRef<number | null>(null);
-  const focusEnd = () => {
+  const focusEnd = (options?: FocusOptions) => {
     const node = textareaRef.current;
     if (!node) return;
-    node.focus();
+    node.focus(options);
     node.setSelectionRange(node.value.length, node.value.length);
     setCaret(node.value.length);
   };
@@ -687,15 +686,8 @@ export function MentionComposer(props: {
       const reference = await work.make();
       if (request !== workRequest.current) return;
       const { value, onChange } = latest.current;
-      if (!extractChatWorkReferenceTokens(value).some((token) => token.reference === reference)) {
-        const current = splitComposerDraft(value);
-        onChange(
-          joinComposerDraft(current.text, [
-            ...current.files,
-            { text: formatChatWorkReferenceToken(reference) },
-          ]),
-        );
-      }
+      const next = withWorkLinks(value, [reference]);
+      if (next !== value) onChange(next);
       textareaRef.current?.focus();
     } catch (error) {
       if (request === workRequest.current)
