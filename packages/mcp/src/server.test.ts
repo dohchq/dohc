@@ -230,6 +230,18 @@ describe("share-level tool profiles", () => {
     );
   });
 
+  it.each([
+    ["dohc_publish_app", "verifyFrontend"],
+    ["dohc_write_file", "preserve intervening edits"],
+    ["dohc_read_drawing", "dohc_read_drawing"],
+    ["dohc_create_document", "dohc://guides/skill"],
+  ])("keeps relevant guidance for %s alone", async (tool, expected) => {
+    const { client } = await connectedToolNames(parseArgs(["--tool", tool]));
+    const instructions = client.getInstructions()!;
+    expect(instructions).toContain(expected);
+    expect(new Set(instructions.match(/dohc_[a-z_]+/g))).toEqual(new Set([tool]));
+  });
+
   it("offers only the tools named with --tool", async () => {
     const ctx = parseArgs(["--workspace", "/w", "--home", "/h", "--tool", "dohc_reply_to_chat"]);
     const { names, client } = await connectedToolNames(ctx);

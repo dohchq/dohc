@@ -556,8 +556,12 @@ function buildRunnerPrompt(
   ];
   const response = [
     reply,
-    "Your final text is not shown anywhere. Use this thread for questions too, never your host's question box.",
-    "Lead with the result in the person's language. Keep quick answers short. For changes, name what you saved, what you verified and anything still blocked or awaiting review. Omit tool logs and follow-up menus.",
+    "Your final text is not shown anywhere.",
+    !automation &&
+      "Use the originating dohc chat for questions too, never your host's question box.",
+    "Lead with the result in the person's language. Keep quick answers short. Omit tool logs and follow-up menus.",
+    !automation &&
+      "For changes, name what you saved, what you verified and anything still blocked or awaiting review.",
     !automation && "Use `@[path]` for files, relative to the workspace root.",
     !automation &&
       mcp &&
@@ -565,8 +569,11 @@ function buildRunnerPrompt(
     !automation &&
       "Post a progress update only when work takes minutes and the person would otherwise see nothing.",
     !automation && chatDecision(form),
+    !automation && !mcp && "For a work link, use `dohc chat link --path <path>`.",
     !automation &&
-      "After posting a question, finish any associated placement and end the run without polling.",
+      (room === "build"
+        ? "After asking, finish any associated placement and end the run without polling."
+        : "After asking, end the run without polling."),
     automation &&
       mcp &&
       "If there is nothing to report, call the same tool with only `threadId`, `runId` and `nothingToReport: true`. Omit `body`.",
@@ -1520,6 +1527,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         workspaceId: workspace.workspaceId,
         threadId: claim.run.threadId,
         askingMessageId: claim.run.triggerMessageId,
+        runId: claim.run.runId,
         ...(room ? { keep: ownRoomMessage(roomHome) } : {}),
         ...(replyFormFor(profile?.tool) === "argument"
           ? { readEarlier: `dohc chat show ${claim.run.threadId} --peek` }

@@ -33,6 +33,7 @@ interface RunnerThreadContextInput {
   workspaceId: WorkspaceId;
   threadId: ChatThreadId;
   askingMessageId: string;
+  runId: string;
   /** How this run reads what was left out, when it can. */
   readEarlier?: string;
   /**
@@ -213,9 +214,20 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     messages = [...messages.slice(0, kept), ...messages.slice(kept + 1)];
     markdown = render(messages);
   }
-  // Only point to a request the run can actually see, using the same handle as the transcript.
-  if (!messages.some((message) => message.id === input.askingMessageId)) return markdown;
-  return `Request starts at ${formatMessageHandle(input.askingMessageId)}. Use prior messages as context and include later requests to you.\n\n${markdown}`;
+  // One run can absorb several requests. Only name visible messages claimed by this run.
+  const requests = messages
+    .filter(
+      (message) =>
+        message.id === input.askingMessageId ||
+        message.agentRequests?.some(
+          (request) => request.runId === input.runId && request.state === "running",
+        ),
+    )
+    .map((message) => formatMessageHandle(message.id));
+  const scope = requests.length
+    ? `Requests for this run: ${requests.join(", ")}\nUse other messages as context only.`
+    : "The request is unavailable. Do not act on other messages.";
+  return `${scope}\n\n${markdown}`;
 }
 
 // The thread a reply sits in: the message it hangs from, then every reply

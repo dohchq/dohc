@@ -142,7 +142,7 @@ const ASK_THERE = [
   "The person may see only dohc. Reply and ask in that chat thread, never with your own question tool.",
   chatWork,
   chatDecision("argument"),
-  "Use --peek for missing context. Skip routine progress updates.",
+  "When an answer arrives, read that chat with --peek before applying it. Skip routine progress updates.",
 ].join(" ");
 
 // The reply's text goes in on stdin, so no shell reads it.

@@ -61,7 +61,7 @@ function thread(
     getThreadDispatchPauseState: async () => null,
     latestRunForThread: async () => null,
   } as unknown as AwaitableAgentDispatchStore;
-  const read = async () =>
+  const read = async (allAuthors = false) =>
     buildRunnerThreadContext({
       store: store as never,
       source: (await store.getThread()) as never,
@@ -69,7 +69,8 @@ function thread(
       workspaceId: "w" as never,
       threadId: "t" as never,
       askingMessageId: `m${count - 1 - ((count - 1) % 2)}`,
-      keep: (message) => message.authorUserId === "owner",
+      runId: "current",
+      keep: (message) => allAuthors || message.authorUserId === "owner",
     });
   return { pages, read, messages };
 }
@@ -102,14 +103,22 @@ describe("a run that may read only some of a thread", () => {
     ]);
     const text = await read();
     expect(text).toContain("answer in m2");
-    expect(text).toContain("Request starts at m4");
-    expect(text).not.toContain("Request starts at m2");
+    expect(text).toContain("Requests for this run: m4\n");
+  });
+
+  it("treats a collaborator's later request and another run's messages as context", async () => {
+    const { messages, read } = thread(4);
+    messages[0]!.agentRequests = [{ agentId: "other", state: "running", runId: "other" }];
+    messages[3]!.body = "Change the draft instead";
+    const text = await read(true);
+    expect(text).toContain("Change the draft instead");
+    expect(text).toContain("Requests for this run: m2\n");
   });
 
   it("does not identify a trigger hidden by Room filtering", async () => {
     const { read, messages } = thread(3);
     messages[2]!.authorUserId = "ana";
-    expect(await read()).not.toMatch(/Request starts at|m2/);
+    expect(await read()).not.toMatch(/Requests for this run|m2/);
   });
 
   it("leaves out the choice someone else's answer made", async () => {

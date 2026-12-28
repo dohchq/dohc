@@ -9,9 +9,9 @@ export function chatDecision(form: "argument" | "mcp"): string {
       : 'Use --needs-decision. Repeat --option "<choice>" for choices and --attach <path> for tracked files.';
   return [
     "Ask only for a choice the person wants to make or a decision you need. Finish independent work first.",
-    "Ask once in this thread with the evidence, your recommendation and why.",
+    "Ask once in the originating dohc chat with the evidence, your recommendation and why.",
     fields,
-    "For comparisons, match each choice to its filename. Keep choices out of the body.",
+    "For file comparisons, match each choice to its filename. Keep choices out of the body.",
     "On a resolved question follow `answer in` to the exact reply. Honor the whole answer, including conditions. If unavailable, leave dependent work untouched. Never infer permission beyond the question.",
   ].join(" ");
 }
