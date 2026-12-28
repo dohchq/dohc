@@ -32,6 +32,7 @@ import {
   assertTaskCoverage,
   javascriptGroups,
   javascriptTasks,
+  needsPostgres,
   partitionJavascript,
   replacesRuntime,
 } from "./shards.mjs";
@@ -330,7 +331,8 @@ export async function runJavascript(
     groups.filter((group) => !runtime.includes(group)),
     execute,
     2,
-    availability?.changed,
+    // A third command can run once shared preparation has ended.
+    availability?.prepared,
     availability,
   );
   for (const group of runtime) await execute(group);
@@ -480,31 +482,30 @@ export async function cloudJavascript(part, index = 0) {
             if (failure) throw failure.reason;
             nativeReady = true;
           });
-      // Observe preparation failure immediately, including while PostgreSQL starts.
+      // Observe preparation failure immediately.
       preparation.catch(() => {});
+      // Groups that need no database run while it starts.
+      const databaseStart = shard.some(needsPostgres)
+        ? step("postgres", async () => {
+            await postgresImage;
+            database = await postgres(output);
+            process.env.POSTGRES_URL = database.url;
+          })
+        : Promise.resolve();
+      databaseStart.catch(() => {});
       let workFailure;
       try {
-        if (
-          shard.some(
-            (group) =>
-              group.resource === "postgres" ||
-              ["desktop", "accounts", "self-host-native"].includes(group.kind),
-          )
-        ) {
-          database = await step("postgres", async () => {
-            await postgresImage;
-            return postgres(output);
-          });
-          process.env.POSTGRES_URL = database.url;
-        }
         await runJavascript(shard, record, save, {
-          changed: preparation,
-          canRun: (group) => !group.native || nativeReady,
+          prepared: preparation,
+          changed: [preparation, databaseStart],
+          canRun: (group) =>
+            (!group.native || nativeReady) && (!needsPostgres(group) || database !== undefined),
         });
       } catch (error) {
         workFailure = error;
       }
-      const [prepared] = await Promise.allSettled([preparation, postgresImage]);
+      // Wait for the database even after a failure, so the cleanup below can stop it.
+      const [prepared] = await Promise.allSettled([preparation, databaseStart, postgresImage]);
       if (workFailure) throw workFailure;
       if (prepared.status === "rejected") throw prepared.reason;
     }

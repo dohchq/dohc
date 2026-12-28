@@ -18,6 +18,7 @@ import { SCRATCH_SENTINEL, inspectScratchRun, testScratchParent } from "./scratc
 import { clippy, fmtCheck, nextest } from "./gate-commands.mjs";
 import { readGit } from "./git-read.mjs";
 import { readerTestNode, stagesReaderNode } from "./reader-test-node.mjs";
+import { runDownloading } from "./run-downloading.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "../..");
@@ -94,12 +95,12 @@ if (stagesReaderNode()) process.env.DOHC_READER_TEST_NODE = readerTestNode();
 function run(cmd) {
   // shell:true so `cargo`/`cargo.exe` resolve identically under PowerShell,
   // Git Bash, and a Linux/WSL shell. stdio inherited so output streams live.
+  return timedResult(() => spawnSync(cmd, { cwd: repoRoot, shell: true, stdio: "inherit" }));
+}
+
+function timedResult(spawn) {
   const startedAt = Date.now();
-  const res = spawnSync(cmd, {
-    cwd: repoRoot,
-    shell: true,
-    stdio: "inherit",
-  });
+  const res = spawn();
   const durationMs = Date.now() - startedAt;
   if (res.error) return { ok: false, code: null, error: res.error, durationMs };
   return { ok: res.status === 0, code: res.status, durationMs };
@@ -168,10 +169,10 @@ const required = [
 // seconds on a warm target dir. It runs first and unconditionally: a guard
 // behind a flag no call site passes is not a guard.
 
-// Optional supply-chain checks: run only when the tool is installed.
+// Optional supply-chain checks: run only when the tool is installed. Both download the advisory database.
 const optional = [
-  { name: "cargo-deny", probe: "cargo deny --version", cmd: "cargo deny check" },
-  { name: "cargo-audit", probe: "cargo audit --version", cmd: "cargo audit" },
+  { name: "cargo-deny", probe: "cargo deny --version", args: ["deny", "check"] },
+  { name: "cargo-audit", probe: "cargo audit --version", args: ["audit"] },
 ];
 
 const results = [];
@@ -279,7 +280,7 @@ for (const step of native.ok ? optional : []) {
     results.push({ name: step.name, status: "SKIP" });
     continue;
   }
-  const r = run(step.cmd);
+  const r = timedResult(() => runDownloading("cargo", step.args, { cwd: repoRoot }));
   readTreeAfter(step.name);
   if (!r.ok) failed = true;
   results.push({
@@ -287,6 +288,7 @@ for (const step of native.ok ? optional : []) {
     status: r.ok ? "PASS" : "FAIL",
     durationMs: r.durationMs,
   });
+  if (r.error) console.error(`  (spawn error: ${r.error.message})`);
 }
 
 console.log(`\n--- scratch leak ---`);

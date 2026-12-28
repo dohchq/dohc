@@ -147,6 +147,37 @@ test("a ready browser proof gets the next two slots before smaller tasks refill 
   assert.equal(plan.steps.find((step) => step.id === "browser").startedAt, 6);
 });
 
+test("tasks start as the database and shared preparation each become ready", async () => {
+  const database = Promise.withResolvers(),
+    prepared = Promise.withResolvers();
+  const ready = new Set(),
+    started = [];
+  const run = runBounded(
+    [
+      { id: "native", needs: ["database", "prepared"] },
+      { id: "database", needs: ["database"] },
+      { id: "plain", needs: [] },
+    ],
+    async ({ id }) => void started.push(id),
+    2,
+    undefined,
+    {
+      changed: [prepared.promise, database.promise],
+      canRun: (task) => task.needs.every((need) => ready.has(need)),
+    },
+  );
+  await new Promise(setImmediate);
+  assert.deepEqual(started, ["plain"]);
+  ready.add("database");
+  database.resolve();
+  await new Promise(setImmediate);
+  assert.deepEqual(started, ["plain", "database"]);
+  ready.add("prepared");
+  prepared.resolve();
+  await run;
+  assert.deepEqual(started, ["plain", "database", "native"]);
+});
+
 test("package scheduling bounds concurrency and serializes shared database consumers", async () => {
   const tasks = [
     { name: "db-one", resource: "postgres" },

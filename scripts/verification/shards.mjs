@@ -103,6 +103,10 @@ export function javascriptGroups(tasks) {
   return groups;
 }
 
+/** Groups that start only once PostgreSQL accepts connections. */
+export const needsPostgres = (group) =>
+  group.resource === "postgres" || ["desktop", "accounts", "self-host-native"].includes(group.kind);
+
 // These tests replace the packaged runtime. Its readers finish first.
 export const replacesRuntime = (group) =>
   group.tasks?.some((task) =>
@@ -125,17 +129,11 @@ export function simulateJavascript(
   const pending = ordered.filter((group) => !runtime.includes(group));
   const active = [],
     steps = [];
-  let seconds =
-    inventory +
-    (groups.some(
-      (group) =>
-        group.resource === "postgres" ||
-        ["desktop", "accounts", "self-host-native"].includes(group.kind),
-    )
-      ? postgres
-      : 0);
+  let seconds = inventory;
+  // The database starts once the plan is known, while other groups already run.
+  const postgresReady = groups.some(needsPostgres) ? inventory + postgres : 0;
   while (pending.length || active.length) {
-    // cloud.mjs passes preparation as both availability.changed and runBounded's more.
+    // cloud.mjs passes shared preparation as runBounded's more.
     const limit = seconds >= nativeReady ? 3 : 2;
     let slots = active.reduce((sum, work) => sum + (work.group.slots ?? 1), 0);
     while (slots < limit) {
@@ -143,6 +141,7 @@ export function simulateJavascript(
         pending,
         (group) =>
           (!group.native || seconds >= nativeReady) &&
+          (!needsPostgres(group) || seconds >= postgresReady) &&
           (!group.resource || !active.some((work) => work.group.resource === group.resource)),
         active.length,
         slots,
@@ -160,7 +159,7 @@ export function simulateJavascript(
     for (const work of active) work.finishedAt = seconds + work.remaining * slowdown;
     const next = Math.min(
       ...active.map((work) => work.finishedAt),
-      ...(seconds < nativeReady ? [nativeReady] : []),
+      ...[nativeReady, postgresReady].filter((ready) => seconds < ready),
     );
     for (let index = active.length - 1; index >= 0; index--) {
       const work = active[index];
@@ -378,6 +377,57 @@ export function manifestTasks(
   });
 }
 
+/** One task per test of the long self-host proof, and one per other proof file. */
+async function selfHostNativeTasks(createVitest) {
+  const tasks = [];
+  const ctx = await createVitest("test", {
+    root: resolve(repoRoot, "services/share-web"),
+    config: "vitest.self-host-native.config.ts",
+    watch: false,
+    run: true,
+  });
+  try {
+    // Only the long proof splits into one task per test. Every shard plans, so the
+    // other files run whole and are listed without importing them.
+    const specifications = await ctx.globTestSpecifications();
+    const split = specifications.filter((spec) => fileId(spec.moduleId) === splitNativeFile);
+    const result = await ctx.collectTests(split);
+    if (
+      split.length !== 1 ||
+      result.unhandledErrors.length ||
+      result.testModules.length !== 1 ||
+      result.testModules[0].errors().length
+    )
+      throw new Error("Cannot collect the self-host native proofs.");
+    const cases = [...result.testModules[0].children.allTests()];
+    if (!cases.length) throw new Error("No self-host native proofs.");
+    for (const test of cases)
+      tasks.push({
+        id: `self-host-native:${test.fullName}`,
+        kind: "self-host-native",
+        name: test.fullName,
+        file: splitNativeFile,
+        requiresChromium: test.tags.includes("chromium"),
+        native: true,
+        weight: 15,
+      });
+    for (const spec of specifications) {
+      const file = fileId(spec.moduleId);
+      if (file !== splitNativeFile)
+        tasks.push({
+          id: `self-host-native:${file}`,
+          kind: "self-host-native",
+          file,
+          native: true,
+          weight: 15,
+        });
+    }
+  } finally {
+    await ctx.close();
+  }
+  return tasks;
+}
+
 export async function javascriptTasks({
   changed = null,
   repositoryTests = "test:repo",
@@ -388,6 +438,10 @@ export async function javascriptTasks({
   process.env.NODE_ENV ??= "test";
   try {
     const { createVitest, parseCLI } = await import("vitest/node");
+    // Listing the self-host proofs mostly waits for their imports, so the rest is planned meanwhile.
+    const selfHostProofs = proofs ? selfHostNativeTasks(createVitest) : [];
+    // A failure is thrown where the list is used below.
+    if (proofs) selfHostProofs.catch(() => {});
     const packages = readWorkspacePackages(repoRoot);
     const selected =
       changed && affectedPackages(changed, packages, packageReferences(repoRoot, packages));
@@ -460,51 +514,7 @@ export async function javascriptTasks({
         }),
       );
     if (proofs) {
-      const ctx = await createVitest("test", {
-        root: resolve(repoRoot, "services/share-web"),
-        config: "vitest.self-host-native.config.ts",
-        watch: false,
-        run: true,
-      });
-      try {
-        // Only the long proof splits into one task per test. Every shard plans, so the
-        // other files run whole and are listed without importing them.
-        const specifications = await ctx.globTestSpecifications();
-        const split = specifications.filter((spec) => fileId(spec.moduleId) === splitNativeFile);
-        const result = await ctx.collectTests(split);
-        if (
-          split.length !== 1 ||
-          result.unhandledErrors.length ||
-          result.testModules.length !== 1 ||
-          result.testModules[0].errors().length
-        )
-          throw new Error("Cannot collect the self-host native proofs.");
-        const cases = [...result.testModules[0].children.allTests()];
-        if (!cases.length) throw new Error("No self-host native proofs.");
-        for (const test of cases)
-          tasks.push({
-            id: `self-host-native:${test.fullName}`,
-            kind: "self-host-native",
-            name: test.fullName,
-            file: splitNativeFile,
-            requiresChromium: test.tags.includes("chromium"),
-            native: true,
-            weight: 15,
-          });
-        for (const spec of specifications) {
-          const file = fileId(spec.moduleId);
-          if (file !== splitNativeFile)
-            tasks.push({
-              id: `self-host-native:${file}`,
-              kind: "self-host-native",
-              file,
-              native: true,
-              weight: 15,
-            });
-        }
-      } finally {
-        await ctx.close();
-      }
+      tasks.push(...(await selfHostProofs));
       for (const tag of desktopProofTags().required) {
         // A proof whose tests sit in several spec files runs one file per task, so its files
         // can go to different workers instead of adding up on one.
