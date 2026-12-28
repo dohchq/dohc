@@ -975,6 +975,89 @@ const listsOf = (page: Page, workspaceId: string) =>
       after = answer.nextCursor;
     }
   }, workspaceId);
+// Observe only. No app reload, notice actions or programmatic retries of a list read.
+async function observeListLoads(desk: Page) {
+  await desk.evaluate(() => {
+    const watch = {
+      start: performance.timeOrigin,
+      began: performance.now(),
+      phase: "connecting",
+      events: [] as string[],
+      affected: [] as string[],
+    };
+    Object.assign(window, { quotaWatch: watch });
+    const last = new Map<string, string>();
+    function sample() {
+      const alerts = Array.from(
+        document.querySelectorAll('[role="alert"]'),
+        (node) => node.textContent ?? "",
+      );
+      const note = (key: string, state: string) => {
+        if (last.get(key) === state) return;
+        last.set(key, state);
+        watch.events.push(
+          [Math.round(performance.now() - watch.began), watch.phase, key, state].join(" "),
+        );
+      };
+      for (const alert of alerts) {
+        if (!alert.includes("rules changed")) continue;
+        const name = /could not load (List \d+)\./.exec(alert)?.[1];
+        if (name && !watch.affected.includes(name)) watch.affected.push(name);
+      }
+      note(
+        "alerts",
+        JSON.stringify({
+          rules: alerts
+            .filter((t) => t.includes("rules changed"))
+            .map((t) => t.match(/List \d+/)?.[0] ?? "other"),
+          storage: alerts.some((t) => t.includes("storage limit")),
+        }),
+      );
+      for (const article of document.querySelectorAll("article.cv-card")) {
+        const name = document
+          .getElementById(article.getAttribute("aria-labelledby") ?? "")
+          ?.textContent?.trim();
+        if (!name || !/^List \d+$/.test(name)) continue;
+        const rules = article.textContent?.includes("rules changed");
+        if (rules && !watch.affected.includes(name)) watch.affected.push(name);
+        const add = article.querySelector<HTMLButtonElement>('button[aria-label="New record"]');
+        note(
+          name,
+          [
+            rules ? "rules" : "-",
+            article.textContent?.includes("Try again") ? "retry" : "-",
+            add ? (add.disabled ? "disabled" : "enabled") : "absent",
+          ].join("/"),
+        );
+      }
+    }
+    sample();
+    setInterval(sample, 200);
+  });
+}
+async function sampleLoads(desk: Page, phase: string) {
+  const trace = await desk.evaluate((phase) => {
+    const watch = (
+      window as unknown as {
+        quotaWatch: {
+          start: number;
+          began: number;
+          phase: string;
+          events: string[];
+          affected: string[];
+        };
+      }
+    ).quotaWatch;
+    if (!watch || watch.start !== performance.timeOrigin) throw Error("Window reloaded");
+    watch.phase = phase;
+    watch.events.push(Math.round(performance.now() - watch.began) + " " + phase);
+    return watch;
+  }, phase);
+  writeFileSync(join(out, "quota-trace.json"), JSON.stringify(trace, null, 2));
+  say("Phase " + phase + "; affected " + JSON.stringify(trace.affected));
+  return trace.affected;
+}
+
 /** A home with 22 empty lists and no account signs in, which starts sending everything. */
 async function manyLists(pc: Computer, who: ReturnType<typeof person>, web: Page) {
   const desk = await launch(pc);
@@ -987,6 +1070,7 @@ async function manyLists(pc: Computer, who: ReturnType<typeof person>, web: Page
   const names = await listsOf(desk, home.workspaceId);
   expect(names).toHaveLength(LISTS);
   say(`made ${LISTS} empty lists with no account`);
+  if (process.env.RC_PART === "refused") await observeListLoads(desk);
   await openCanvasSyncSettings(desk);
   await desk.getByTestId("settings-cloud-connect").click();
   await connect(pc, who, web, true);
@@ -1034,6 +1118,7 @@ async function allListsArrive(
   await delay(5_000);
   say(await storageWords(two.page));
   expect([...pc.errors, ...two.errors]).toEqual([]);
+  return two;
 }
 
 test("22 lists refused partway all arrive once after a retry", async () => {
@@ -1053,11 +1138,25 @@ test("22 lists refused partway all arrive once after a retry", async () => {
   const settings = desk.getByTestId("settings-row-sync-workspace");
   await settings.scrollIntoViewIfNeeded();
   const message = await settings.innerText();
-  say("Settings explains storage limit: "+message.includes("storage limit"));
-  say("Alert reports rules changed: "+words.some(text=>text.includes("rules changed")));
-  await shoot(desk,"lists-refused-settings");
+  say("Settings explains storage limit: " + message.includes("storage limit"));
+  say("Alert reports rules changed: " + words.some((text) => text.includes("rules changed")));
+  await shoot(desk, "lists-refused-settings");
   for (const alert of words) say(`the app says: ${alert.replaceAll("\n", " | ")}`);
   expect(await listsOf(desk, home.workspaceId)).toEqual(names);
+  await sampleLoads(desk, "waiting-without-input");
+  await delay(20_000);
+  await sampleLoads(desk, "before-sync-retry");
+  const visible = await settings.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return (
+      box.top < innerHeight &&
+      box.bottom > 0 &&
+      el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+    );
+  });
+  say("Storage row visible after scrolling: " + visible);
+  const full = await settings.innerText();
+  say("Storage row still explains limit: " + full.includes("storage limit"));
   let tries = 0;
   await expect
     .poll(
@@ -1073,6 +1172,7 @@ test("22 lists refused partway all arrive once after a retry", async () => {
           (await control.isEnabled())
         ) {
           tries += 1;
+          await sampleLoads(desk, "sync-retry-" + tries);
           await control.click();
         }
         return false;
@@ -1082,7 +1182,38 @@ test("22 lists refused partway all arrive once after a retry", async () => {
     .toBe(true);
   say(`sync turned on after ${tries} more tries`);
   expect(tries).toBeGreaterThan(0);
-  await allListsArrive(pc, who, web, home.workspaceId, names);
+  await sampleLoads(desk, "sync-on");
+  await delay(6_000);
+  await sampleLoads(desk, "before-close-settings");
+  const second = await allListsArrive(pc, who, web, home.workspaceId, names);
+  const again = await sampleLoads(desk, "before-edit");
+  const targets = again.length ? again : ["List 19"];
+  await desk.getByRole("button", { name: "Fit to canvas", exact: true }).click();
+  await delay(1200);
+  await shoot(desk, "after-retry-canvas");
+  const blocked: string[] = [];
+  for (const name of targets) {
+    const list = canvasWidget(desk, name);
+    const add = list.getByRole("button", { name: "New record", exact: true }).first();
+    const inlineRetry = await list.getByRole("button", { name: "Try again", exact: true }).count();
+    const enabled = (await add.isVisible()) && (await add.isEnabled());
+    say(name + " after sync: New record enabled=" + enabled + " inline retries=" + inlineRetry);
+    if (!enabled || inlineRetry) {
+      blocked.push(name);
+      continue;
+    }
+    const marker = "After storage " + name;
+    await addRow(list, marker);
+    await within(name + " saved on both computers once without a reload", 70, async () => {
+      const rows = await savedTexts(desk, home.workspaceId, name).catch(() => []);
+      const remote = await savedTexts(second.page, home.workspaceId, name).catch(() => []);
+      return [rows, remote].every((values) => values.filter((t) => t === marker).length === 1);
+    });
+    await sampleLoads(desk, "saved-" + name);
+  }
+  say("Unrecovered: " + JSON.stringify(blocked));
+  expect(blocked).toEqual([]);
+  expect(visible).toBe(true);
   expect(message).toContain("storage limit");
 });
 
