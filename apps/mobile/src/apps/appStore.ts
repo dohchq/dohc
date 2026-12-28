@@ -32,6 +32,8 @@ export interface AppScope {
   readonly signIn: object;
   readonly workspaceId: string;
   readonly publicationId: string;
+  /** One tap on Open, shared by all the sessions that follow it. */
+  readonly opening: object;
 }
 
 export interface RunningApp extends AppScope, AppLaunch {
@@ -51,10 +53,14 @@ export interface AppRunner {
   /** Ends the running app, and any launch on its way, that `match` names, or every one. */
   end(match?: (scope: AppScope) => boolean): void;
   /** Starts a launch for `scope`, ending the last. Its signal aborts when the launch ends. Resolves whether it showed. */
-  start(scope: LaunchScope, launch: (ended: AbortSignal) => Promise<AppLaunch>): Promise<boolean>;
-  /** Ends the running app because its web process died. Its review says so until the next launch, or until `end` names it. */
-  stop(): void;
-  /** The app `stop` ended, or null. */
+  start(
+    scope: LaunchScope,
+    leaving: AbortSignal,
+    launch: (ended: AbortSignal) => Promise<AppLaunch>,
+  ): Promise<boolean>;
+  /** Ends this launch if it is still running. */
+  stop(app: RunningApp): void;
+  /** The app that stopped or failed to reopen, until the next launch or until `end` names it. */
   stopped(): AppScope | null;
 }
 
@@ -100,7 +106,8 @@ export function createAppRunner(): AppRunner {
       return () => void listeners.delete(listener);
     },
     end,
-    async start(scope, launch) {
+    async start(scope, leaving, launch) {
+      const reopening = running?.opening === scope.opening;
       stopped = null;
       end();
       const key = ++launches;
@@ -113,6 +120,8 @@ export function createAppRunner(): AppRunner {
       } catch (error) {
         if (pending?.key !== key) return false;
         pending = null;
+        // The old WebView has already gone. Report a failed renewal before its screen leaves.
+        if (reopening && !leaving.aborted) stopped = scope;
         notify();
         throw error;
       }
@@ -121,7 +130,8 @@ export function createAppRunner(): AppRunner {
       set({ ...scope, ...answer, key, startedAtMs: Date.now() });
       return true;
     },
-    stop() {
+    stop(app) {
+      if (running !== app) return;
       stopped = running;
       set(null);
     },
@@ -207,7 +217,7 @@ export interface WorkspaceApps {
    * Opens the app in the runner. Resolves whether it showed. Once `leaving` aborts, the launch ends and never shows.
    */
   open(
-    app: PhoneApp & { readonly name: string },
+    app: PhoneApp & { readonly name: string; readonly opening?: object },
     leaving: AbortSignal,
     approved?: boolean,
   ): Promise<boolean>;
@@ -430,11 +440,12 @@ export function createWorkspaceApps(options: {
         signIn,
         workspaceId,
         publicationId: app.publicationId,
+        opening: app.opening ?? {},
         name: app.name,
         appRoot: app.audience === "owner" ? app.appRoot : null,
         approved,
       };
-      const shown = await runner.start(scope, (ended) =>
+      const shown = await runner.start(scope, leaving, (ended) =>
         withScopedSignals([signal, leaving, ended], (own) =>
           operations.launch(options.fetch, app, own),
         ),

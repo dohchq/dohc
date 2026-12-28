@@ -53,13 +53,12 @@ export function useAppRequests(app: RunningApp, leaving: AbortSignal, onShown: O
             : catalog.find((each) => each.publicationId === app.publicationId);
           // Otherwise the app stops, and its review says so.
           if (listed?.approved && Date.now() - app.startedAtMs >= REOPEN_AFTER_MS) {
-            try {
-              const shown = await apps.open({ ...listed, name: app.name }, leaving);
-              if (!shown && current()) runner.stop();
-            } catch {
-              if (current()) runner.stop();
-            }
-          } else runner.stop();
+            const shown = await apps.open(
+              { ...listed, name: app.name, opening: app.opening },
+              leaving,
+            );
+            if (!shown) runner.stop(app);
+          } else runner.stop(app);
           return;
         }
         if (!asked || !collections) return;

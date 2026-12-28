@@ -5,7 +5,7 @@ import { ServerError, shownProblem } from "../server/client";
 import { currentApp } from "../home/homeModel";
 import type { PhoneApp } from "../server/phoneApps";
 import { useFailureReport, useProblemText } from "../workspace/useView";
-import type { AppRunner, AppScope, WorkspaceApps } from "./appStore";
+import type { AppRunner, WorkspaceApps } from "./appStore";
 
 /**
  * Home's tap on an app: an approved one opens, one launch at a time, and any other opens its review. Leaving Home ends
@@ -29,7 +29,6 @@ export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
   );
   const busy = useRef(false);
   const opened = useRef<{
-    readonly app: AppScope | null;
     readonly source: PhoneApp;
     readonly name: string;
   } | null>(null);
@@ -60,9 +59,10 @@ export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
     clear(idOf(app.publicationId));
     const here = () => !leaving.signal.aborted && apps.isLive();
     try {
-      const opening = apps.open({ ...app, name }, leaving.signal);
+      const opening = { source: app, name };
+      const launch = apps.open({ ...app, name, opening }, leaving.signal);
       if (here()) router.push("/app-run");
-      if (await opening) opened.current = { app: runner.state(), source: app, name };
+      if (await launch) opened.current = opening;
     } catch (error) {
       const problem = shownProblem(error);
       if (!here() || problem === null) return;
@@ -85,7 +85,7 @@ export function useOpenApp(apps: WorkspaceApps | null, runner: AppRunner) {
   const stopped = useSyncExternalStore(runner.subscribe, runner.stopped);
   useEffect(() => {
     const home = opened.current;
-    if (!stopped || stopped !== home?.app) return;
+    if (!home || stopped?.opening !== home) return;
     opened.current = null;
     if (!leaving.signal.aborted && apps?.isLive()) fail(home.source, home.name, appWords.stopped);
   }, [stopped]);
