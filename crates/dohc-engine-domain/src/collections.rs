@@ -4086,6 +4086,8 @@ const COLLECTION_SNAPSHOTS_SQL: &str = "WITH schemas(path,object_id,blob_sha256,
      ) \
      SELECT s.path,s.object_id,b.sha256,s.latest_moment_id FROM collection_snapshots s \
      JOIN blobs b ON b.sha256=s.blob_sha256 \
+     WHERE NOT EXISTS (SELECT 1 FROM set_aside_files f \
+       WHERE f.workspace_id=?1 AND f.version_id=?2 AND f.path=s.path AND f.reason='rules') \
      ORDER BY s.path,s.object_id";
 
 fn load_collection_snapshot_metadata(

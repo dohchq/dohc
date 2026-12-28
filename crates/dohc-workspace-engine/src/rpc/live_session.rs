@@ -62,6 +62,30 @@ use tokio::sync::OwnedSemaphorePermit;
 
 const AUTHOR_SETTLEMENT_RETRY_DELAY: Duration = Duration::from_secs(5);
 
+/// A lease can outlive a change to files.toml. Refuse before appending to
+/// either shared lineage or an owner draft, even before capture sees the rule.
+async fn require_live_file(open: &OpenWorkspace, path: &str) -> Result<(), WireError> {
+    let root = open.root.clone();
+    let policy = tokio::task::spawn_blocking(move || {
+        dohc_engine_files::search_policy::read_engine_file_rules(&root)
+    })
+    .await
+    .map_err(|_| WireError::new(ErrorCode::Internal, "file rules unavailable"))?;
+    if policy.holds_file_capture() {
+        return Err(WireError::new(
+            ErrorCode::InvalidParams,
+            "ydoc-file-rules-unavailable",
+        ));
+    }
+    if capture_driver::policy_excludes(&policy.files_policy, path) {
+        return Err(WireError::new(
+            ErrorCode::InvalidParams,
+            "ydoc-file-excluded",
+        ));
+    }
+    Ok(())
+}
+
 /// Every live session the engine serves, by session id. The map is private to
 /// this module: a caller reads sessions through a closure, so it cannot hold
 /// the lock across an await, and each change to a session is a named
@@ -551,6 +575,7 @@ impl EngineService {
     ) -> Result<Opened, WireError> {
         let cancellation = OperationCancellation::new(ctx);
         let open = Arc::clone(&turn.open);
+        require_live_file(&open, &params.path).await?;
         // The lightweight pre-lease probe derives the key, head presence, and
         // pre-lease conflict/hold checks without reconstructing the Y.Doc. The
         // lease is then taken on that key and the full state is read under it,
@@ -899,6 +924,7 @@ impl EngineService {
         cancellation: &OperationCancellation,
     ) -> Result<YdocPutSceneAsset, WireError> {
         let (open, session) = self.ydoc_session(Some(&turn.handle), &params.session_id)?;
+        require_live_file(&open, &session.path).await?;
         if params.expected_lineage_claim_id != session.lineage_claim_id {
             return Err(map_runtime(RuntimeError::Collab(
                 CollabError::LineageWriteStale {
@@ -968,6 +994,7 @@ impl EngineService {
         cancellation: &OperationCancellation,
     ) -> Result<Recorded, WireError> {
         let (open, session) = self.ydoc_session(Some(&turn.handle), &params.session_id)?;
+        require_live_file(&open, &session.path).await?;
         // A resync moves the session to a replacement claim before its reply
         // reaches the client. An edit made on the earlier claim's document
         // must not enter the replacement, so the client's claim decides.

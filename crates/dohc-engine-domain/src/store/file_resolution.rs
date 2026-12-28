@@ -87,7 +87,16 @@ impl VersionedTextStore<'_> {
                                 reason: "file snapshot and path alias disagree",
                             });
                         }
-                        results.push(FileResolution::Found { object_id, path });
+                        if super::excluded_by_rules_in(
+                            conn,
+                            workspace_id,
+                            &version.version_id,
+                            &path,
+                        )? {
+                            results.push(FileResolution::Absent);
+                        } else {
+                            results.push(FileResolution::Found { object_id, path });
+                        }
                     }
                     None if matches!(target, FileResolveTarget::Path(_)) => {
                         return Err(DomainError::StateCorrupt {

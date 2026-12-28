@@ -308,11 +308,9 @@ mod capture_file_hold_tests {
             capture_retire_on_store(
                 store,
                 &retire,
-                None,
+                &CaptureRetireCause::Missing(None),
                 scratch.path(),
                 &Root,
-                true,
-                None,
                 &(),
                 &LeaseRegistry::new(),
                 &NoFaults,
@@ -436,6 +434,16 @@ pub(super) fn validate_workspace_root(
         root_guard.validate(root_dir)?;
     }
     Ok(())
+}
+
+/// Why capture no longer owns the file at this path. Only a missing
+/// file needs the second absence check on the writer thread.
+#[derive(Clone)]
+pub enum CaptureRetireCause {
+    Missing(Option<String>),
+    Replaced,
+    Respelled { to: String, sha256: String },
+    Excluded,
 }
 
 enum CaptureIndexing {
@@ -1236,33 +1244,29 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         root_guard: Arc<dyn WorkspaceRootGuard>,
     ) -> Result<CaptureRetireResult, RuntimeError> {
-        self.run_blocking(move |store, cache| {
-            with_local_file_mutation_cache_reset(cache, || {
-                capture_retire_on_store(
-                    store,
-                    &input,
-                    None,
-                    &root_dir,
-                    root_guard.as_ref(),
-                    confirm_absent,
-                    seen_sha256.as_deref(),
-                    self_writes.as_ref(),
-                    &leases,
-                    faults.as_ref(),
-                )
-            })
-        })
+        let cause = if confirm_absent {
+            CaptureRetireCause::Missing(seen_sha256)
+        } else {
+            CaptureRetireCause::Replaced
+        };
+        self.capture_retire_blocking_guarded(
+            input,
+            cause,
+            root_dir,
+            self_writes,
+            leases,
+            faults,
+            root_guard,
+        )
     }
 
-    /// Retire `input.path`, whose file the disk shows stored under `to`, another
-    /// spelling of it, with the bytes `to_sha256`. See
-    /// [`dohc_engine_domain::capture_retire_respelled_in_tx`].
+    /// Apply a capture retirement without confusing a local rule with a
+    /// change to the shared file.
     #[allow(clippy::too_many_arguments)]
-    pub fn capture_retire_respelled_blocking_guarded(
+    pub fn capture_retire_blocking_guarded(
         &self,
         input: CaptureRetire,
-        to: String,
-        to_sha256: String,
+        cause: CaptureRetireCause,
         root_dir: PathBuf,
         self_writes: Arc<dyn SelfWriteRecorder>,
         leases: LeaseRegistry,
@@ -1274,11 +1278,9 @@ impl ActorHandle {
                 capture_retire_on_store(
                     store,
                     &input,
-                    Some((&to, &to_sha256)),
+                    &cause,
                     &root_dir,
                     root_guard.as_ref(),
-                    false,
-                    None,
                     self_writes.as_ref(),
                     &leases,
                     faults.as_ref(),
@@ -3001,11 +3003,9 @@ pub(super) fn confirm_absent_on_disk(
 fn capture_retire_on_store(
     store: &mut EngineStore,
     input: &CaptureRetire,
-    respelled_to: Option<(&str, &str)>,
+    cause: &CaptureRetireCause,
     root_dir: &std::path::Path,
     root_guard: &dyn WorkspaceRootGuard,
-    confirm_absent: bool,
-    seen_sha256: Option<&str>,
     self_writes: &dyn SelfWriteRecorder,
     leases: &LeaseRegistry,
     faults: &dyn FaultInjector,
@@ -3028,7 +3028,7 @@ fn capture_retire_on_store(
         input.now_ms,
         faults,
     )?;
-    if confirm_absent {
+    if matches!(cause, CaptureRetireCause::Missing(_)) {
         confirm_absent_on_disk(
             store,
             root_dir,
@@ -3038,6 +3038,7 @@ fn capture_retire_on_store(
         )?;
     }
     let outcome = store.write_with(faults, |tx| {
+        let active_version = &input.version_id;
         let hold = capture_file_holds::pin_in(tx, &input.workspace_id, &input.path)?;
         let placement_admission = if hold.is_none() {
             ensure_no_pending_undo_placement(tx, &input.workspace_id, &input.path).and_then(|()| {
@@ -3072,13 +3073,46 @@ fn capture_retire_on_store(
             ])
             .map_err(StorageError::persist_public)?;
         }
-        let retired = match respelled_to {
-            Some((to, to_sha256)) => capture_retire_respelled_in_tx(tx, input, to, to_sha256),
-            None => match seen_sha256 {
-                Some(seen) if confirm_absent => capture_retire_absent_in_tx(tx, input, seen),
-                _ => capture_retire_in_tx(tx, input),
+        // A rule leaves the shared head and any live lineage intact. Stop
+        // placement immediately, even under a lease: the disk may already
+        // hold private edits. Live sessions check the rule on each update.
+        if matches!(cause, CaptureRetireCause::Excluded)
+            && dohc_engine_sync::workspace_has_shared_files(tx, &input.workspace_id)?
+        {
+            let (ws, path) = (&input.workspace_id, &input.path);
+            let set_aside = |version: &str| {
+                if dohc_engine_domain::was_set_aside_in(tx, ws, version, path)? {
+                    return dohc_engine_domain::is_set_aside_in(tx, ws, version, path);
+                }
+                dohc_engine_domain::set_aside_in_tx(
+                    tx,
+                    ws,
+                    version,
+                    path,
+                    dohc_engine_files::SetAsideReason::Rules.as_str(),
+                )
+            };
+            let present = set_aside(active_version)?;
+            if hold.is_some() {
+                if &input.version_id != active_version {
+                    set_aside(&input.version_id)?;
+                }
+                capture_file_holds::clear_in(tx, ws, path)?;
             }
-            .map(Some),
+            if hold.is_some() || present {
+                super::set_aside::end_writes_in_tx(tx, ws, path, input.now_ms)?;
+            }
+            held_outside_changes::clear_in(tx, ws, path)?;
+            return Ok((CaptureRetireResult::default(), Vec::new()));
+        }
+        let retired = match cause {
+            CaptureRetireCause::Respelled { to, sha256 } => {
+                capture_retire_respelled_in_tx(tx, input, to, sha256)
+            }
+            CaptureRetireCause::Missing(Some(seen)) => {
+                capture_retire_absent_in_tx(tx, input, seen).map(Some)
+            }
+            _ => capture_retire_in_tx(tx, input).map(Some),
         }?;
         // The file is still there, so whatever waits for it keeps waiting.
         let Some(mut result) = retired else {
