@@ -20,8 +20,6 @@ interface ListingEntry {
   listing: Promise<Snapshot>;
   revision?: string;
   paths: Set<string>;
-  // Files that changed while the walk ran.
-  changed: Set<string>;
 }
 
 // Complete listings only. The cache never constructs a delta: callers either
@@ -29,9 +27,8 @@ interface ListingEntry {
 // workspace lister. A listing holds names alone, so a content change keeps it.
 export class WorkspaceFileListingCache {
   readonly #listings = new Map<string, ListingEntry>();
-  // Walks still in flight, with their workspace. A walk a newer one replaced
-  // in #listings still answers its own callers.
-  readonly #walking = new Map<ListingEntry, string>();
+  // First walks can retry once, even if another walk has since replaced them.
+  readonly #retryable = new Map<ListingEntry, { workspaceId: string; changed: Set<string> }>();
 
   async list(options: ListingOptions): Promise<WorkspacePathListing> {
     return (await this.listWithRevision(options)).listing;
@@ -57,10 +54,11 @@ export class WorkspaceFileListingCache {
           : cached.listing;
       }
     }
-    return this.walk(options, true);
+    return this.walk(options);
   }
 
-  private walk(options: ListingOptions, again: boolean, publish = true): Promise<Snapshot> {
+  private walk(options: ListingOptions, retryOf?: ListingEntry): Promise<Snapshot> {
+    const changed = new Set<string>();
     const listing: Promise<Snapshot> = Promise.resolve()
       .then(options.load)
       .then(async (result) => {
@@ -69,15 +67,11 @@ export class WorkspaceFileListingCache {
           if (offset + 128 < result.files.length)
             await new Promise<void>((resolve) => setImmediate(resolve));
         }
-        this.#walking.delete(entry);
-        // A file removed and written again behind the walk reads as changed,
-        // and the walk lacks it, even if a newer walk replaced it. Its callers,
-        // who may have asked after that change, get one walk that started after
-        // it. That walk answers with what it finds: a path no walk lists, such
-        // as a re-pointed symlink, would otherwise keep it walking. It replaces
-        // the cached listing only if no newer walk has.
-        if (again && [...entry.changed].some((path) => !entry.paths.has(path))) {
-          return this.walk(options, false, this.#listings.get(options.workspaceId) === entry);
+        this.#retryable.delete(entry);
+        // A replacement can disappear behind the walk. Give joined callers
+        // one more walk, even for a path that never lists (such as a symlink).
+        if ([...changed].some((path) => !entry.paths.has(path))) {
+          return this.walk(options, entry);
         }
         // A repeated walk answers with its own revision, including for callers
         // that joined the original walk while it was still in flight.
@@ -85,7 +79,7 @@ export class WorkspaceFileListingCache {
         return { listing: result, revision: entry.revision };
       })
       .catch((error) => {
-        this.#walking.delete(entry);
+        this.#retryable.delete(entry);
         if (this.#listings.get(options.workspaceId) === entry) {
           this.#listings.delete(options.workspaceId);
         }
@@ -95,10 +89,11 @@ export class WorkspaceFileListingCache {
       attachmentId: options.attachmentId,
       listing,
       paths: new Set<string>(),
-      changed: new Set<string>(),
     };
-    this.#walking.set(entry, options.workspaceId);
-    if (publish) this.#listings.set(options.workspaceId, entry);
+    if (!retryOf) this.#retryable.set(entry, { workspaceId: options.workspaceId, changed });
+    if (!retryOf || this.#listings.get(options.workspaceId) === retryOf) {
+      this.#listings.set(options.workspaceId, entry);
+    }
     return listing;
   }
 
@@ -129,16 +124,16 @@ export class WorkspaceFileListingCache {
     const visible = facts.filter(
       (fact) => !isWorkspaceVisibilityPolicyPath(fact.path, process.platform),
     );
-    for (const [walk, id] of this.#walking) {
-      if (id !== workspaceId || walk.attachmentId !== attachmentId) continue;
+    for (const [entry, walk] of this.#retryable) {
+      if (walk.workspaceId !== workspaceId || entry.attachmentId !== attachmentId) continue;
       for (const fact of visible) if (fact.kind === "changed") walk.changed.add(fact.path);
     }
     const entry = this.#listings.get(workspaceId);
     if (!entry || entry.attachmentId !== attachmentId) return;
     for (const fact of visible) {
-      // A file removed and written again between two engine scans reads as
-      // changed. A listing walked between them lacks it, so its paths are stale.
-      if (fact.kind !== "changed" || (entry.revision && !entry.paths.has(fact.path))) {
+      // A retry cannot walk again. Retire it immediately if it cannot yet
+      // account for a changed path, so later readers won't join a stale walk.
+      if (fact.kind !== "changed" || (!this.#retryable.has(entry) && !entry.paths.has(fact.path))) {
         this.#listings.delete(workspaceId);
         return;
       }
