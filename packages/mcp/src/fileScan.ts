@@ -62,19 +62,27 @@ export function textSearch({ query, regex, caseSensitive }: TextQuery) {
   function inText(bytes: Buffer, limit: number): TextMatch[] {
     const matches: TextMatch[] = [];
     const text = bytes.toString("utf8");
-    // Most files don't hold the query. Only one that does is split into lines.
+    // Most files don't hold the query. Skip the line scan when we can.
     if (!pattern && !fold(text).includes(needle)) return matches;
-    const lines = text.split(/\r?\n/);
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index] ?? "";
-      const add = (at: number) =>
-        matches.push({ line: index + 1, column: at + 1, preview: preview(line, at) }) < limit;
+
+    function add(lineNumber: number, line: string, at: number): boolean {
+      return matches.push({ line: lineNumber, column: at + 1, preview: preview(line, at) }) < limit;
+    }
+
+    // Stop finding lines once the result is full. A final newline leaves an empty line.
+    let start = 0;
+    for (let lineNumber = 1; start <= text.length; lineNumber += 1) {
+      const newline = text.indexOf("\n", start);
+      const end = newline === -1 ? text.length : newline;
+      const crlf = newline > start && text[newline - 1] === "\r";
+      const line = text.slice(start, crlf ? end - 1 : end);
+      start = end + 1;
       // Each match is looked for only once the last one is taken, so a full
       // result stops the search however many more a long line holds.
       if (pattern) {
         pattern.lastIndex = 0;
         for (let match = pattern.exec(line); match; match = pattern.exec(line)) {
-          if (!add(match.index)) return matches;
+          if (!add(lineNumber, line, match.index)) return matches;
           if (match[0].length === 0) pattern.lastIndex += 1;
         }
       } else {
@@ -84,7 +92,7 @@ export function textSearch({ query, regex, caseSensitive }: TextQuery) {
           at !== -1;
           at = haystack.indexOf(needle, at + needle.length)
         ) {
-          if (!add(at)) return matches;
+          if (!add(lineNumber, line, at)) return matches;
         }
       }
     }
