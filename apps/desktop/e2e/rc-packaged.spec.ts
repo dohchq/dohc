@@ -2086,7 +2086,7 @@ test("a change discarded while signed out never comes back", async () => {
     expect.soft((result.saved as string[][])[0], "the server never got them").toEqual(["Before"]);
   });
 });
-test("a local save is recoverable in Notices after another computer replaces or removes a file", async () => {
+test("a local save is recoverable on both computers after one excludes an already tracked folder", async () => {
   test.skip(process.platform !== "win32");
   const one = computer("writer");
   const two = computer("receiver", APP_B);
@@ -2094,71 +2094,56 @@ test("a local save is recoverable in Notices after another computer replaces or 
   const personHere = person("Lia");
   const web = await (await browserFor()).newPage();
   const {home} = await firstComputer(one, personHere, web);
-  const path="renders/note.md";
-  const initial=Buffer.from("Original note\n");
-  const files=[{path,remove:true,local:Buffer.from("Local only "+randomBytes(8).toString("hex")+"\n")}];
+  const names=["renders/note.md","renders/data.bin","keep.md"];
+  const initial=names.map((_,i)=>Buffer.from("Unique "+i+" "+randomBytes(8).toString("hex")+"\n"));
   mkdirSync(join(home.rootPath,"renders"),{recursive:true});
-  writeFileSync(join(home.rootPath,path),initial);
-  const other = await secondComputer(two, personHere, web);
-  const current = (p:string) => {
-    try { return readFileSync(join(other.rootPath,p)); } catch { return null; }
+  names.forEach((name,i)=>writeFileSync(join(home.rootPath,name),initial[i]));
+  const other=await secondComputer(two,personHere,web);
+  const state=(root:string)=>names.map((p,i)=>{
+    const path=join(root,p);
+    try{return readFileSync(path).equals(initial[i])?"original":"different"}catch(err){return (err as NodeJS.ErrnoException).code;}
+  });
+  const both=()=>[state(home.rootPath),state(other.rootPath)];
+  const intact=()=>both().flat().every(v=>v==="original");
+  const record=async(label:string)=>{
+    say(label+" [sender,receiver] [note,binary,control] "+JSON.stringify(both()));
+    for(const [pc,h] of [[one,home],[two,other]] as const) {
+      say(pc.name+" "+await syncWords(pc.page));
+      say(pc.name+" renders entries "+JSON.stringify(existsSync(join(h.rootPath,"renders"))?readdirSync(join(h.rootPath,"renders")):[]));
+      const kept=await pc.page.evaluate(async workspaceId=>(await (window as unknown as Api).dohcDesktop.listPrivateDrafts({workspaceId})).drafts.map(d=>d.path),h.workspaceId);
+      say(pc.name+" private drafts "+JSON.stringify(kept));
+    }
   };
-  await within("both computers have the original",90,()=>current(path)?.equals(initial)===true);
+  await within("originals reached both computers",120,intact);
+  await delay(8000);
+  await record("initial");
+  expect(intact()).toBe(true);
+  await stop(two);
+  await launch(two);
+  await ready(two.page);
+  await delay(16000);
+  await record("ordinary restart");
+  expect(intact()).toBe(true);
   await stop(two);
   const rules=join(other.rootPath,".dohc","files.toml");
   expect(existsSync(rules)).toBe(false);
-  writeFileSync(rules,'[[rule]]\npath = "renders/**"\ntracked = false\n');
+  expect(existsSync(join(home.rootPath,".dohc","files.toml"))).toBe(false);
+  writeFileSync(rules,'version = 1\n[[rule]]\npath = "renders/**"\ntracked = false\n');
+  say("before starting with exclusion "+JSON.stringify(both()));
+  expect(intact()).toBe(true);
   await launch(two);
   await ready(two.page);
-  await delay(6000);
-  const written=new Set<string>([path]);
-  writeFileSync(join(other.rootPath,path),files[0].local);
-  rmSync(join(home.rootPath,path));
-  await delay(5000);
-  writeFileSync(join(home.rootPath,"After.md"),"Arrived");
-  await within("incoming deletion batch arrived",150,()=>read(other.rootPath,"After.md").includes("Arrived"));
-  await delay(8000);
-  expect(current(path)?.equals(files[0].local)).toBe(true);
-  rmSync(rules);
-  const drafts = () => two.page.evaluate(async workspaceId =>
-    (await (window as unknown as Api).dohcDesktop.listPrivateDrafts({workspaceId})).drafts,
-    other.workspaceId);
-  const kept = async () => (await drafts()).filter(d=>files.some(f=>f.path===d.path&&written.has(f.path)&&f.local.length===d.bytes));
-  await delay(12000);
-  say("After including the path again, local text still in place: "+(current(path)?.equals(files[0].local)===true));
-  say("Private copies: "+(await kept()).length);
-  await within("a local save was rescued",45,async ()=>(await kept()).length>0);
-  const before=await kept();
-  say("Rescued "+before.map(d=>d.path).join(", "));
-  await stop(two);
-  await launch(two);
-  await ready(two.page);
-  await within("rescued saves remain after restart",90,async()=>{const after=await kept();return before.every(d=>after.some(a=>a.version===d.version && a.path===d.path));});
-  await delay(8000);
-  for (const folder of [other.rootPath,home.rootPath]) {
-    if (existsSync(join(folder,"renders"))) expect(readdirSync(join(folder,"renders"))).toEqual([]);
-    expect(existsSync(join(folder,path))).toBe(false);
-  }
-  await two.page.getByTestId("notice-center-toggle").click();
-  const center = two.page.getByTestId("notice-center");
-  await expect(center).toBeVisible();
-  await shoot(two.page,"notices-after-restart");
-  for(const remove of [true]){
-    const f=files.find(f=>f.remove===remove&&before.some(d=>d.path===f.path));
-    if(!f){ say("Race not reached for "+(remove?"removal":"overwrite")); continue; }
-    if(remove) expect(existsSync(join(other.rootPath,f.path))).toBe(false);
-
-    const row=center.locator("[data-notice-row]").filter({hasText:"Kept your version of "+f.path}).first();
-    await expect(row).toBeVisible();
-    const target=join(out,"Recovered-"+f.path.replaceAll("/","-"));
-    await row.getByRole("button",{name:"Save As…"}).click();
-    await delay(1800);
-    screenshotDesktop("save-dialog");
-    try {
-      execFileSync("powershell",["-NoProfile","-File",join(process.cwd(),"../../rc/save-dialog.ps1"),String(two.child!.pid),target],{timeout:40000});
-    } finally { screenshotDesktop("save-dialog-after"); }
-    await within("saved a byte-identical local copy outside the home",45,()=>existsSync(target)&&readFileSync(target).equals(f.local));
-    expect((await kept()).some(d=>d.path===f.path)).toBe(true);
-    say("Recovered "+(remove?"after removal":"after overwrite")+" from Notices after restart: "+f.path);
-  }
+  await delay(10000);
+  await record("exclusion");
+  writeFileSync(join(other.rootPath,"after.md"),"new control\n");
+  await within("later control reached the sender",120,()=>read(home.rootPath,"after.md")==="new control\n");
+  await delay(16000);
+  await record("after later sync");
+  expect(existsSync(join(home.rootPath,".dohc","files.toml"))).toBe(false);
+  await stop(one);
+  await launch(one);
+  await ready(one.page);
+  await delay(10000);
+  await record("after sender restart");
+  expect(both()).toEqual([["original","original","original"],["original","original","original"]]);
 });
