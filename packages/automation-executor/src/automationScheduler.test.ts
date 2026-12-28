@@ -199,11 +199,12 @@ describe("AutomationScheduler", () => {
       else scheduler.add("ws", work.source, here);
       await scheduler.idle();
       expect(time.timerAt()).toBe(NINE);
+      // The lookup takes us past nine, but only ws can set the timer.
       scheduler.add("slow", fakeSource([daily]).source, {
-        ...here,
+        ...elsewhere,
         runsHere: async () => {
-          time.advance(2_000);
-          return true;
+          if (time.clock.now() === start) time.advance(2_000);
+          return false;
         },
       });
       await scheduler.idle();
