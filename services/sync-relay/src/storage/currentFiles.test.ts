@@ -245,6 +245,49 @@ function largeFileHome(
 }
 const sha = (letter: string) => letter.repeat(64);
 
+it("skips matching record IDs but repairs missing and stale entries on a schema edit", () => {
+  using home = largeFileHome();
+  const { db, change } = home;
+  const id = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const other = "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const schema = { path: "Tasks/collection.yaml", sha: sha("a") };
+  const text = { payloadAfterContentKind: "text" };
+  const before = change("schema", null, schema, { ...text, objectId: "schema" });
+  const record = (name: string, hash: string, fields: string) => {
+    const content = Buffer.from(`---\n${fields}\n---\n`);
+    db.prepare(
+      "INSERT INTO sync_relay_blobs(workspace_id,sha256,byte_length,content) VALUES (?,?,?,?)",
+    ).run("ws", hash, content.length, content);
+    change(name, null, { path: `Tasks/${name}.md`, sha: hash }, { ...text, objectId: name });
+  };
+  record("indexed", sha("b"), `id: ${id}`);
+  record("missing", sha("c"), `id: ${id}\nTitle: Duplicate`);
+  record("stale", sha("d"), `id: ${other}\nRelated: ${id}`);
+  // Even an exact line match is insufficient if the damaged entry is YAML syntax.
+  const block = ">-".padEnd(30);
+  record("block", sha("e"), `id: ${block}\n  ${other}`);
+  db.exec(`DELETE FROM sync_relay_current_record_ids WHERE path='Tasks/missing.md';
+    UPDATE sync_relay_current_record_ids SET record_id='${id}' WHERE path='Tasks/stale.md';
+    UPDATE sync_relay_current_record_ids SET record_id='${block}' WHERE path='Tasks/block.md'`);
+
+  const { records } = currentFileStatements(db as unknown as SqliteDb);
+  expect(
+    Array.from(
+      records.iterate("ws", "main", "Tasks/", "Tasks0", "Tasks/"),
+      (row) => row.path,
+    ).sort(),
+  ).toEqual(["Tasks/block.md", "Tasks/missing.md", "Tasks/stale.md"]);
+  change("edit", before, { ...schema, sha: sha("f") }, { ...text, objectId: "schema" });
+  expect(
+    db.prepare("SELECT path,record_id FROM sync_relay_current_record_ids ORDER BY path").all(),
+  ).toEqual([
+    { path: "Tasks/block.md", record_id: other },
+    { path: "Tasks/indexed.md", record_id: id },
+    { path: "Tasks/missing.md", record_id: id },
+    { path: "Tasks/stale.md", record_id: other },
+  ]);
+});
+
 it("seeks a single root and its descendants without walking prefix siblings", () => {
   using home = largeFileHome();
   const root = "Docs/é";
