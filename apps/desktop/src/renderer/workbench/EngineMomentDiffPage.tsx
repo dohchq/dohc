@@ -1,12 +1,4 @@
-import {
-  ChevronDown,
-  ChevronUp,
-  FileArchive,
-  FileText,
-  Lock,
-  RotateCcw,
-  TriangleAlert,
-} from "lucide-react";
+import { FileArchive, FileText, Lock, RotateCcw, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isCaptureRecoveryOrigin } from "@dohc/workspace-contracts/engine";
 import type {
@@ -41,11 +33,10 @@ import {
   fileMomentSummary,
   reversibleRestoreBatchId,
   soleAgentRunId,
-  type MomentSteps,
 } from "./EngineHistory";
 import { formatChatTime } from "../time";
 import { PendingState } from "../ui/PendingState";
-import { EmptyState, IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
+import { EmptyState, PrimaryButton, SecondaryButton } from "../ui/controls";
 
 function isEditableShortcutTarget(target: EventTarget | null) {
   if (!(target instanceof Element)) return false;
@@ -63,11 +54,6 @@ function isEditableShortcutTarget(target: EventTarget | null) {
     ) !== null
   );
 }
-
-// A step arrow. At the end of the file's History it reads as disabled but
-// keeps focus, and its action does nothing.
-const STEP_ARROW =
-  "size-7 aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-subtle";
 
 function MomentPath({ path }: { path: string }) {
   const folder = dirnameOf(path);
@@ -148,8 +134,6 @@ export function EngineMomentDiffPage({
   onReopenRestore,
   restoreRequested,
   onRestoreRequestTaken,
-  steps,
-  onOpenMoment,
   onUndoAgentRun,
   onUndoRestoreBatch,
   isPathReadOnly,
@@ -192,10 +176,6 @@ export function EngineMomentDiffPage({
   onReopenRestore: (momentId: string, path: string) => void;
   restoreRequested: boolean;
   onRestoreRequestTaken: () => void;
-  // The older and newer change to this file in the loaded History, which
-  // the page opens in its place with its arrows or [ and ].
-  steps?: MomentSteps | undefined;
-  onOpenMoment?: (momentId: string, filePath: string) => void;
   onUndoAgentRun?: ((agentRunId: string, agentName: string | null) => void) | undefined;
   onUndoRestoreBatch?: ((correlationId: string) => void) | undefined;
   isPathReadOnly?: ((path: string) => boolean) | undefined;
@@ -318,25 +298,6 @@ export function EngineMomentDiffPage({
     setMoreOpen(false);
     setRestoreBusy(false);
   }, [momentId]);
-  // A step reads the next change in this page's place, which drops focus
-  // while it loads. Focus goes back to the step's arrow, so the next step
-  // needs no click. At either end that arrow stays focusable, so the page
-  // keeps focus and the other bracket still steps back. Only the answer for
-  // the change it steps to returns focus: a late or repeated answer for the
-  // change it left must not spend it. If the tab opens any other change
-  // first, the step gives up its focus.
-  const stepFocus = useRef<{ direction: "newer" | "older"; key: string } | null>(null);
-  useEffect(() => {
-    if (stepFocus.current?.key !== `${workspaceId}\0${momentId}`) stepFocus.current = null;
-  }, [momentId, workspaceId]);
-  useEffect(() => {
-    const step = stepFocus.current;
-    if (state.status === "loading" || step === null || answeredFor.current !== step.key) return;
-    stepFocus.current = null;
-    pageRef.current
-      ?.querySelector<HTMLButtonElement>(`[data-testid="engine-diff-${step.direction}"]`)
-      ?.focus();
-  }, [state]);
 
   const diffMoment = state.status === "ready" ? state.moment : null;
   const moment = useMemo(
@@ -666,12 +627,6 @@ export function EngineMomentDiffPage({
         ]
       : []),
   ];
-  const stepTo = (direction: "newer" | "older") => {
-    const step = steps?.[direction];
-    if (!step || !onOpenMoment) return;
-    stepFocus.current = { direction, key: `${workspaceId}\0${step.momentId}` };
-    onOpenMoment(step.momentId, step.path);
-  };
 
   return (
     <section
@@ -679,19 +634,6 @@ export function EngineMomentDiffPage({
       data-testid="engine-moment-diff-page"
       data-moment-id={moment.id}
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg"
-      onKeyDown={(event) => {
-        if (
-          event.ctrlKey ||
-          event.metaKey ||
-          event.altKey ||
-          isEditableShortcutTarget(event.target)
-        )
-          return;
-        const direction = event.key === "[" ? "older" : event.key === "]" ? "newer" : null;
-        if (direction === null || !steps?.[direction]) return;
-        event.preventDefault();
-        stepTo(direction);
-      }}
     >
       <header className="flex shrink-0 flex-wrap items-start gap-x-3 gap-y-2 border-b border-line px-4 py-3">
         <div className="grid min-w-0 flex-[1_1_16rem] grid-cols-[18px_minmax(0,1fr)] items-center gap-x-2">
@@ -850,32 +792,6 @@ export function EngineMomentDiffPage({
               onOpenChange={setMoreOpen}
               width={176}
             />
-          ) : null}
-          {steps && onOpenMoment ? (
-            <span className="flex items-center">
-              <IconButton
-                data-testid="engine-diff-newer"
-                aria-label="Newer change"
-                aria-keyshortcuts="]"
-                title="Newer change  ]"
-                aria-disabled={!steps.newer || undefined}
-                onClick={() => stepTo("newer")}
-                className={STEP_ARROW}
-              >
-                <ChevronUp size={14} aria-hidden />
-              </IconButton>
-              <IconButton
-                data-testid="engine-diff-older"
-                aria-label="Older change"
-                aria-keyshortcuts="["
-                title="Older change  ["
-                aria-disabled={!steps.older || undefined}
-                onClick={() => stepTo("older")}
-                className={STEP_ARROW}
-              >
-                <ChevronDown size={14} aria-hidden />
-              </IconButton>
-            </span>
           ) : null}
         </div>
       </header>

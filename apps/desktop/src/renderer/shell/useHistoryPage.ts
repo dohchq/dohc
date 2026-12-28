@@ -26,9 +26,8 @@ export type HistoryPage = {
 // first read still in flight, a read that failed, and a page dropped as stale
 // and asked again. "No changes yet." is an assertion about the WORKSPACE, so
 // only a read that answered may reach it. This says whether the newest read
-// answered at all. A commit only ends `updating`, because its read did
-// answer, and a retraction never touches it: the page and the read state
-// answer different questions.
+// answered at all. The read state and the page are separate because a failed
+// refresh can leave a previously loaded page on screen.
 export type HistoryReadState = "loading" | "failed" | "updating";
 
 // A history read already spent one second in the daemon's capture-flush
@@ -80,28 +79,17 @@ const fileMoments = (entries: readonly TimelineEntry[]): EngineMomentRecord[] =>
 
 type HeldRefresh = { token: number; activeVersionId: string; commit: () => void };
 
-export type HistoryPageOwner = {
+type HistoryPageOwner = {
   // Reads the newest page under a token the caller issued. Rejects only when
   // the newest refresh failed, so the caller's catch raises the notice for a
   // failure the surface will show.
   refresh: (token: number) => Promise<void>;
-  // A refresh that reads no page (no recorder, or a shared view) still
-  // supersedes every older page read: their failures stay quiet and their
-  // retry ladders stop.
-  supersede: (token: number) => void;
   // Fetches the page before the displayed cursor. Rejects only for a failure
   // about the displayed timeline: no newer answer replaced what the page was
   // going to extend, and the user has not left the version it belongs to.
   loadMore: () => Promise<void>;
-  // The authoritative statement of which version is active, from a version
-  // operation or a lookup. Records it, then drops a committed page it
-  // contradicts, and returns whether it dropped one: a caller with no refresh
-  // already running owes one.
-  observeVersion: (token: number, versionId: string) => boolean;
 };
 
-// A received share keeps only its file History.
-//
 // One order decides a refresh: the newest refresh ISSUED wins. Only its
 // answer may commit, and only it may call the surface unloadable. An older
 // answer is superseded whether the newer read is still in flight or has
@@ -114,7 +102,6 @@ export function useHistoryPage(
   issue: { current: number },
   workspaceId: string,
   markReady: () => void,
-  receivedShare = false,
   pathPrefix: string | null = null,
 ): {
   page: HistoryPage | null;
@@ -131,7 +118,7 @@ export function useHistoryPage(
   // state, never inside an updater.
   const latestPage = useRef<HistoryPage | null>(null);
   const loadingMoreNow = useRef(false);
-  // The newest history refresh ISSUED, including one that reads no page.
+  // A scope change or unmount also advances this token to invalidate pending reads.
   const newestRefresh = useRef(0);
   // The request whose answer is displayed, and the version/scope it describes,
   // so a pagination can prove its page extends the timeline it appends to.
@@ -150,10 +137,8 @@ export function useHistoryPage(
   // not refuted: the pagination may fail, and then this is again the only
   // answer anyone has.
   const heldRefresh = useRef<HeldRefresh | null>(null);
-  // The newest authoritative statement of which version is active, and the
-  // request that carried it. The engine stamps every history answer with the
-  // version it served, and a version operation names its own; both are the
-  // same kind of fact, ordered by the same counter, so the newer one wins.
+  // Refresh and pagination answers both name the active version. The newer
+  // request wins even if its answer arrives first.
   const activeVersion = useRef<{ token: number; versionId: string | null }>({
     token: 0,
     versionId: null,
@@ -210,19 +195,12 @@ export function useHistoryPage(
         if (!current()) return response;
       }
     };
-    // A received share has only its imported file History, so nothing else
-    // reaches its timeline.
-    const pageOf = (answer: ReadyHistory): HistoryPage => {
-      const entries = receivedShare
-        ? answer.entries.filter((entry) => entry.kind === "file")
-        : answer.entries;
-      return {
-        entries,
-        nextCursor: answer.nextCursor,
-        unavailableSources: receivedShare ? [] : answer.unavailableSources,
-        omittedSources: receivedShare ? 0 : answer.omittedSources,
-      };
-    };
+    const pageOf = (answer: ReadyHistory): HistoryPage => ({
+      entries: answer.entries,
+      nextCursor: answer.nextCursor,
+      unavailableSources: answer.unavailableSources,
+      omittedSources: answer.omittedSources,
+    });
 
     const refresh = async (token: number): Promise<void> => {
       const scope = activePathPrefix.current;
@@ -372,40 +350,11 @@ export function useHistoryPage(
       }
     };
 
-    // A statement can arrive after the page it contradicts is already on
-    // screen, and the admission guard only stops a bad answer from being
-    // admitted; nothing takes back a page admitted before the switch. A
-    // committed page the newest statement contradicts describes a timeline
-    // nobody is on, so drop it and let the surface say it does not know.
-    // Returns false after cleanup by construction: the committed mark then
-    // sits at the bumped counter, which no statement is newer than.
-    const observeVersion = (token: number, versionId: string): boolean => {
-      noteVersion(token, versionId);
-      if (
-        committedVersionId.current === null ||
-        !isStale(committed.current, committedVersionId.current)
-      ) {
-        return false;
-      }
-      committedVersionId.current = null;
-      setPage(null);
-      return true;
-    };
+    return { owner: { refresh, loadMore }, hideForPolicy };
+  }, [issue, markReady, workspaceId]);
 
-    const owner: HistoryPageOwner = {
-      refresh,
-      supersede: (token) => {
-        newestRefresh.current = token;
-      },
-      loadMore,
-      observeVersion,
-    };
-    return { owner, hideForPolicy };
-  }, [issue, markReady, workspaceId, receivedShare]);
-
-  // Changing the folder/App scope drops the prior scope's rows and invalidates
-  // any in-flight refresh or pagination so rows from one folder never appear
-  // under another folder's scope chip.
+  // Switching files or returning to all changes invalidates the previous
+  // rows and any reads still in flight.
   useEffect(() => {
     if (previousPathPrefix.current === pathPrefix) return;
     previousPathPrefix.current = pathPrefix;
@@ -428,7 +377,6 @@ export function useHistoryPage(
   // past every issued token, both marks jump to it, and nothing held or
   // pending survives. Not a disposed flag: StrictMode replays this cleanup
   // and then the effects, and the next refresh simply issues above the bump.
-  // The page itself stays, so a late statement retracts nothing.
   useEffect(
     () => () => {
       issue.current += 1;
