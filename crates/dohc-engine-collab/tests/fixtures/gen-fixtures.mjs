@@ -8,10 +8,14 @@
 //   node crates/dohc-engine-collab/tests/fixtures/gen-fixtures.mjs
 //   DOHC_FIXTURE_OUT=<directory> node crates/dohc-engine-collab/tests/fixtures/gen-fixtures.mjs
 //
+// An override never replaces existing files. Omit it to refresh the committed
+// fixtures. If a fixture is retired, review and remove its stale file separately.
+//
 // yjs is resolved from the workspace node_modules (pnpm; version pinned by
 // crates/yrs-interop/scripts/package.json → yjs 13.6.30, the audited interop
 // pair). Fixtures are committed so the Rust test is self-contained.
 
+import { randomUUID } from "node:crypto";
 import { createRequire, registerHooks } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join, resolve } from "node:path";
@@ -19,9 +23,9 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  readdirSync,
   realpathSync,
-  unlinkSync,
+  renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 
@@ -1854,9 +1858,22 @@ function makeBlockReaderParity() {
   };
 }
 
-// Clear old generated fixtures in the selected output directory only.
-for (const f of readdirSync(outputDir)) {
-  if (f.endsWith(".json")) unlinkSync(join(outputDir, f));
+function writeFixture(name, value) {
+  const path = join(outputDir, name);
+  const json = JSON.stringify(value, null, 1);
+  if (process.env.DOHC_FIXTURE_OUT) {
+    writeFileSync(path, json, { flag: "wx" });
+    return;
+  }
+  // Replace the directory entry without writing through a link to another file.
+  const next = `${path}.${randomUUID()}.tmp`;
+  writeFileSync(next, json, { flag: "wx" });
+  try {
+    renameSync(next, path);
+  } catch (error) {
+    rmSync(next, { force: true });
+    throw error;
+  }
 }
 
 const manifest = [];
@@ -1864,7 +1881,7 @@ function emit(fx) {
   const name = fx.kind
     ? `${fx.kind}.json`
     : `${fx.contentKind}-${String(fx.seed).padStart(3, "0")}.json`;
-  writeFileSync(join(outputDir, name), JSON.stringify(fx, null, 1));
+  writeFixture(name, fx);
   manifest.push(name);
 }
 
@@ -1906,10 +1923,7 @@ emit(makeMarkedOracle());
 emit(makeReaderParity());
 emit(makeBlockReaderParity());
 
-writeFileSync(
-  join(outputDir, "_manifest.json"),
-  JSON.stringify({ fixtures: manifest }, null, 1),
-);
+writeFixture("_manifest.json", { fixtures: manifest });
 console.log(
   `generated ${manifest.length} fixtures (${SEEDS} plaintext + ${SEEDS} random richdoc + ${projectionFixtures.length} richdoc projection + surrogate probe + marked oracle + 2 reader parity fixtures)`,
 );
