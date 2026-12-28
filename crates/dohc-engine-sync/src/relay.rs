@@ -10086,15 +10086,29 @@ fn report_share_path(
         .map_err(local)?
         .flatten();
     let kind = kind.map(|kind| if kind == "binary" { "binary" } else { "text" });
+    mark_share_change(
+        changed,
+        path,
+        if kind.is_some() { "write" } else { "delete" },
+        kind.unwrap_or("text"),
+    );
+    Ok(kind)
+}
+
+fn mark_share_change(
+    changed: &mut BTreeMap<String, ShareViewChangedPath>,
+    path: &str,
+    operation: &'static str,
+    content_kind: &'static str,
+) {
     changed.insert(
         path.to_owned(),
         ShareViewChangedPath {
             path: path.to_owned(),
-            operation: if kind.is_some() { "write" } else { "delete" },
-            content_kind: kind.unwrap_or("text"),
+            operation,
+            content_kind,
         },
     );
-    Ok(kind)
 }
 
 fn share_write_applied(store: &EngineStore, request_id: &str) -> Result<bool, RelayError> {
@@ -10492,37 +10506,13 @@ fn replay_share_view_op<T: RelayTransport>(
         if moment.operation == Some("delete")
             && let Some(path) = moment.path
         {
-            replay_share_delete(
-                &mut *context.store,
-                context.workspace_id,
-                &main_version_id,
-                context.share_id,
-                envelope,
-                moment.object_id,
-                path,
-                context.faults,
-                &mut *context.applied,
-                &mut *context.changed,
-            )?;
+            replay_share_delete(context, &main_version_id, envelope, moment.object_id, path)?;
         }
     }
     // Per write, so one refused file in a shared version does not take its
     // siblings with it. The loop continues.
     for write in share_writes(envelope) {
-        if let Err(error) = replay_share_write(
-            context.transport,
-            &mut *context.store,
-            context.workspace_id,
-            &main_version_id,
-            context.share_id,
-            envelope,
-            &write,
-            context.faults,
-            &mut *context.applied,
-            &mut *context.changed,
-            &mut *context.blob_refusals,
-            &mut *context.blobs,
-        ) {
+        if let Err(error) = replay_share_write(context, &main_version_id, envelope, &write) {
             refuse_replay_unit(context, &mut refused, write.path, error)?;
             // Later rows count it as applied. Then this says to look again.
             let id = envelope
@@ -10544,21 +10534,19 @@ fn replay_share_view_op<T: RelayTransport>(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn replay_share_write<T: RelayTransport>(
-    transport: &T,
-    store: &mut EngineStore,
-    workspace_id: &str,
+    context: &mut ShareViewReplayContext<'_, T>,
     version_id: &str,
-    share_id: &str,
     envelope: &ReplicationEnvelope,
     write: &ShareWrite<'_>,
-    faults: &dyn FaultInjector,
-    applied: &mut usize,
-    changed: &mut BTreeMap<String, ShareViewChangedPath>,
-    blob_refusals: &mut BTreeMap<(String, &'static str), RelayError>,
-    blobs: &mut ShareBlobBatches,
 ) -> Result<(), RelayError> {
+    let workspace_id = context.workspace_id;
+    let share_id = context.share_id;
+    let faults = context.faults;
+    let store = &mut *context.store;
+    let applied = &mut *context.applied;
+    let changed = &mut *context.changed;
+    let blob_refusals = &mut *context.blob_refusals;
     let ShareWrite {
         path,
         sha256,
@@ -10646,9 +10634,10 @@ fn replay_share_write<T: RelayTransport>(
     } else {
         BlobKind::Text
     });
-    let bytes = blobs
+    let bytes = context
+        .blobs
         .bytes(
-            transport,
+            context.transport,
             store,
             share_id,
             &request_id,
@@ -10770,22 +10759,8 @@ fn replay_share_write<T: RelayTransport>(
                 if !result.deduped {
                     *applied = applied.checked_add(1).ok_or(RelayError::InvalidResponse)?;
                 }
-                changed.insert(
-                    before.to_owned(),
-                    ShareViewChangedPath {
-                        path: before.to_owned(),
-                        operation: "delete",
-                        content_kind,
-                    },
-                );
-                changed.insert(
-                    path.to_owned(),
-                    ShareViewChangedPath {
-                        path: path.to_owned(),
-                        operation: "write",
-                        content_kind,
-                    },
-                );
+                mark_share_change(changed, before, "delete", content_kind);
+                mark_share_change(changed, path, "write", content_kind);
                 return Ok(());
             }
             Err(DomainError::FileNotFound | DomainError::TargetPathExists) => {}
@@ -10811,123 +10786,61 @@ fn replay_share_write<T: RelayTransport>(
             now_ms: envelope.recorded_at_ms,
         }
     });
-    let deduped = match content {
-        Err(bytes) => {
-            let input = WriteBinary {
-                workspace_id: workspace_id.to_owned(),
-                version_id: version_id.to_owned(),
-                object_id: object_id
-                    .filter(|id| received_object_token(id))
-                    .map_or_else(|| format!("object-share-{key}"), str::to_owned),
-                path: path.to_owned(),
-                bytes,
-                moment_id: format!("moment-share-{key}"),
-                metadata_origin: "sync".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: share_authors::received_authors(envelope),
-                now_ms: envelope.recorded_at_ms,
-                request_id: Some(request_id.clone()),
-            };
-            replay_share_change(
-                store,
-                workspace_id,
-                faults,
-                |tx| {
-                    prepare_received_identity(
-                        tx,
-                        workspace_id,
-                        version_id,
-                        path,
-                        &input.object_id,
-                    )?;
-                    if let Some(before) = rename_from {
-                        rebind_received_rename(
-                            tx,
-                            workspace_id,
-                            version_id,
-                            before,
-                            path,
-                            &input.object_id,
-                        )?;
-                    }
-                    let result = dohc_engine_domain::write_binary_in_tx(tx, &input)?;
-                    record_share_row(tx, workspace_id, share_id, envelope)?;
-                    if let Some(delete) = &rename_delete {
-                        delete_received_rename_source_in_tx(tx, delete)?;
-                        record_move_source(
-                            tx,
-                            &moved_from_id,
-                            &delete.path,
-                            envelope.recorded_at_ms,
-                        )?;
-                    }
-                    Ok(result)
-                },
-                |result| result.deduped,
-            )
-            .map_err(domain)?
-            .deduped
+    let object_id = object_id
+        .filter(|id| received_object_token(id))
+        .map_or_else(|| format!("object-share-{key}"), str::to_owned);
+    let moment_id = format!("moment-share-{key}");
+    let author_json = share_authors::received_authors(envelope);
+    let written = replay_share_change(store, workspace_id, faults, |tx| {
+        prepare_received_identity(tx, workspace_id, version_id, path, &object_id)?;
+        if let Some(before) = rename_from {
+            rebind_received_rename(tx, workspace_id, version_id, before, path, &object_id)?;
         }
-        Ok(text) => {
-            let input = WriteText {
-                workspace_id: workspace_id.to_owned(),
-                version_id: version_id.to_owned(),
-                object_id: object_id
-                    .filter(|id| received_object_token(id))
-                    .map_or_else(|| format!("object-share-{key}"), str::to_owned),
-                path: path.to_owned(),
-                text,
-                moment_id: format!("moment-share-{key}"),
-                metadata_origin: "sync".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: share_authors::received_authors(envelope),
-                now_ms: envelope.recorded_at_ms,
-                request_id: Some(request_id),
-            };
-            replay_share_change(
-                store,
-                workspace_id,
-                faults,
-                |tx| {
-                    prepare_received_identity(
-                        tx,
-                        workspace_id,
-                        version_id,
-                        path,
-                        &input.object_id,
-                    )?;
-                    if let Some(before) = rename_from {
-                        rebind_received_rename(
-                            tx,
-                            workspace_id,
-                            version_id,
-                            before,
-                            path,
-                            &input.object_id,
-                        )?;
-                    }
-                    let result = dohc_engine_domain::write_text_in_tx(tx, &input)?;
-                    record_share_row(tx, workspace_id, share_id, envelope)?;
-                    if let Some(delete) = &rename_delete {
-                        delete_received_rename_source_in_tx(tx, delete)?;
-                        record_move_source(
-                            tx,
-                            &moved_from_id,
-                            &delete.path,
-                            envelope.recorded_at_ms,
-                        )?;
-                    }
-                    Ok(result)
-                },
-                |result| result.deduped,
-            )
-            .map_err(domain)?
-            .deduped
+        let deduped = match content {
+            Err(bytes) => {
+                let input = WriteBinary {
+                    workspace_id: workspace_id.to_owned(),
+                    version_id: version_id.to_owned(),
+                    object_id,
+                    path: path.to_owned(),
+                    bytes,
+                    moment_id,
+                    metadata_origin: "sync".to_owned(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json,
+                    now_ms: envelope.recorded_at_ms,
+                    request_id: Some(request_id),
+                };
+                dohc_engine_domain::write_binary_in_tx(tx, &input)?.deduped
+            }
+            Ok(text) => {
+                let input = WriteText {
+                    workspace_id: workspace_id.to_owned(),
+                    version_id: version_id.to_owned(),
+                    object_id,
+                    path: path.to_owned(),
+                    text,
+                    moment_id,
+                    metadata_origin: "sync".to_owned(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json,
+                    now_ms: envelope.recorded_at_ms,
+                    request_id: Some(request_id),
+                };
+                dohc_engine_domain::write_text_in_tx(tx, &input)?.deduped
+            }
+        };
+        record_share_row(tx, workspace_id, share_id, envelope)?;
+        if let Some(delete) = &rename_delete {
+            delete_received_rename_source_in_tx(tx, delete)?;
+            record_move_source(tx, &moved_from_id, &delete.path, envelope.recorded_at_ms)?;
         }
-    };
-    if !deduped {
+        Ok(!deduped)
+    })
+    .map_err(domain)?;
+    if written {
         *applied = applied.checked_add(1).ok_or(RelayError::InvalidResponse)?;
     }
     for path in rename_from.into_iter().chain([path]) {
@@ -11017,22 +10930,20 @@ fn rebind_received_rename(
     Ok(())
 }
 
-/// Commit one share-view replay, and count it as a change from another
-/// computer in the same transaction when it changed the store. The replay's
-/// request record makes a repeat a deduped no-op that counts nothing.
-fn replay_share_change<T>(
+/// Count a remote change in the same transaction as its replay. The closure
+/// returns false for retries and rows recorded without a file change.
+fn replay_share_change(
     store: &mut EngineStore,
     workspace_id: &str,
     faults: &dyn FaultInjector,
-    change: impl FnOnce(&Transaction<'_>) -> Result<T, DomainError>,
-    deduped: impl Fn(&T) -> bool,
-) -> Result<T, DomainError> {
+    change: impl FnOnce(&Transaction<'_>) -> Result<bool, DomainError>,
+) -> Result<bool, DomainError> {
     let outcome = store.write_with(faults, |tx| {
-        let result = change(tx)?;
-        if !deduped(&result) {
+        let changed = change(tx)?;
+        if changed {
             dohc_engine_storage::count_remote_change_in_tx(tx, workspace_id)?;
         }
-        Ok::<_, DomainError>(result)
+        Ok::<_, DomainError>(changed)
     })?;
     match outcome {
         TxnOutcome::Committed(result) => Ok(result),
@@ -11042,19 +10953,19 @@ fn replay_share_change<T>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn replay_share_delete(
-    store: &mut EngineStore,
-    workspace_id: &str,
+fn replay_share_delete<T: RelayTransport>(
+    context: &mut ShareViewReplayContext<'_, T>,
     version_id: &str,
-    share_id: &str,
     envelope: &ReplicationEnvelope,
     object: Option<&str>,
     path: &str,
-    faults: &dyn FaultInjector,
-    applied: &mut usize,
-    changed: &mut BTreeMap<String, ShareViewChangedPath>,
 ) -> Result<(), RelayError> {
+    let workspace_id = context.workspace_id;
+    let share_id = context.share_id;
+    let faults = context.faults;
+    let store = &mut *context.store;
+    let applied = &mut *context.applied;
+    let changed = &mut *context.changed;
     let content_kind = report_share_path(store, workspace_id, version_id, path, changed)?;
     let key = replay_id(share_id, envelope, "delete", path);
     let request_id = format!("share-view:{key}");
@@ -11066,13 +10977,11 @@ fn replay_share_delete(
     let named = share_row_names(store, workspace_id, version_id, object, path)?;
     let Some(content_kind) = content_kind.filter(|_| named) else {
         // It has nothing to take, and takes nothing that comes here later.
-        return replay_share_change(
-            store,
-            workspace_id,
-            faults,
-            |tx| record_share_row(tx, workspace_id, share_id, envelope),
-            |()| true,
-        )
+        return replay_share_change(store, workspace_id, faults, |tx| {
+            record_share_row(tx, workspace_id, share_id, envelope)?;
+            Ok(false)
+        })
+        .map(|_| ())
         .map_err(domain);
     };
     let input = DeleteTextFile {
@@ -11087,33 +10996,18 @@ fn replay_share_delete(
         author_json: share_authors::received_authors(envelope),
         now_ms: envelope.recorded_at_ms,
     };
-    let result = replay_share_change(
-        store,
-        workspace_id,
-        faults,
-        |tx| {
-            record_share_row(tx, workspace_id, share_id, envelope)?;
-            dohc_engine_domain::delete_text_in_tx(tx, &input)
-        },
-        |result| result.deduped,
-    );
+    let result = replay_share_change(store, workspace_id, faults, |tx| {
+        record_share_row(tx, workspace_id, share_id, envelope)?;
+        Ok(!dohc_engine_domain::delete_text_in_tx(tx, &input)?.deduped)
+    });
     match result {
-        Ok(value) => {
-            if !value.deduped {
-                *applied = applied.checked_add(1).ok_or(RelayError::InvalidResponse)?;
-            }
+        Ok(true) => {
+            *applied = applied.checked_add(1).ok_or(RelayError::InvalidResponse)?;
         }
-        Err(DomainError::FileNotFound) => {}
+        Ok(false) | Err(DomainError::FileNotFound) => {}
         Err(error) => return Err(domain(error)),
     }
-    changed.insert(
-        path.to_owned(),
-        ShareViewChangedPath {
-            path: path.to_owned(),
-            operation: "delete",
-            content_kind,
-        },
-    );
+    mark_share_change(changed, path, "delete", content_kind);
     Ok(())
 }
 
