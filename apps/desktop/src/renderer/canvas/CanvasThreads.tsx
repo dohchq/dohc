@@ -1,12 +1,15 @@
 import { ArrowLeft, ArrowUp, ExternalLink, LockKeyhole, UserPlus } from "lucide-react";
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type MouseEvent,
+  type RefObject,
 } from "react";
 import type {
   CanvasThreadLink,
@@ -22,6 +25,7 @@ import {
   type T3CodeThreadChoice,
 } from "../settings/T3CodeThread";
 import type { MenuEntry } from "../ui/Menu";
+import { isComposingKey } from "../ui/keys";
 import { animate, refuse } from "../reducedMotion";
 import { playSound } from "../sound";
 import { textHash } from "../textHash";
@@ -29,7 +33,14 @@ import { windowFocused, windowWasFocused } from "../windowFocus";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { AgentThreadAnswerDialog } from "../workbench/AgentThreadAnswerDialog";
+import {
+  AgentThreadAnswerForm,
+  type ThreadAnswerDrafts,
+  type ThreadAnswerView,
+} from "../workbench/AgentThreadAnswerDialog";
+import type { NeedsYouStore } from "./needsYou/NeedsYou";
+import { createNeedsYouSends } from "./needsYou/needsYouSends";
+import { threadQuestionId } from "./needsYou/needsYouStack";
 import { useSeenWidget, type Items } from "./seen";
 import type { Bounds } from "./types";
 import { WidgetMenuItems } from "./WidgetSettings";
@@ -203,9 +214,20 @@ const print = (text: string) => textHash(text.trim()).toString(36);
 
 // Session-only drafts survive a canvas switch. Never put thread text in the layout.
 export type ThreadDrafts = Map<string, { message: string; requestId: string }>;
-export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: ThreadDrafts }) {
-  const { workspaceId, canvasId, link } = props;
-  const [child, setChild] = useState<{ id: string; title: string }>();
+type QuestionFocus = { childId?: string; title: string; requestId: string | null };
+const childOf = (focus?: QuestionFocus | null) =>
+  focus?.childId ? { id: focus.childId, title: focus.title } : undefined;
+
+export function CanvasThread(
+  props: Scope & {
+    link: CanvasThreadLink;
+    drafts: ThreadDrafts;
+    questionStore?: NeedsYouStore;
+    questionFocus?: QuestionFocus | null;
+  },
+) {
+  const { workspaceId, canvasId, link, questionFocus } = props;
+  const [child, setChild] = useState(() => childOf(questionFocus));
   const childId = child?.id;
   const target = { workspaceId, canvasId, linkId: link.id, childId };
   const session = useWorkspaceSession();
@@ -233,7 +255,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
     else widget.begin(part);
   }, [widget, view, childId]);
   const [guest, share] = useState(false);
-  const [question, answer] = useState<string>();
+  const [question, answer] = useState<QuestionFocus>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const sends = useRequestSequence([session, link.id, childId]);
@@ -244,6 +266,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
   const root = useRef<HTMLDivElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
+  const approval = useRef<HTMLButtonElement>(null);
   const follow = useRef(true);
   useLayoutEffect(() => {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
@@ -344,8 +367,10 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       if (sends.isCurrent(token)) setBusy(false);
     }
   }
-  function show(next?: { id: string; title: string }) {
+  function show(next?: { id: string; title: string }, focus?: QuestionFocus) {
+    if (childId !== next?.id) setBusy(false);
     setChild(next);
+    answer(focus);
     setError("");
     share(false);
     follow.current = true;
@@ -354,6 +379,26 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
   }
   const latest = useRef({ open, show });
   latest.current = { open, show };
+  // Each visit is a new object, even when the person returns to the same question.
+  // Polling the thread or closing its form must never repeat that visit.
+  useLayoutEffect(() => {
+    if (!questionFocus) return;
+    show(childOf(questionFocus), questionFocus);
+    if (
+      childId === questionFocus.childId &&
+      value &&
+      (failed || !view?.waiting || view.questionId !== questionFocus.requestId)
+    )
+      void retry();
+  }, [questionFocus]);
+  useLayoutEffect(() => {
+    if (!question || pending || !view) return;
+    if (view.waiting && view.questionId === question.requestId && question.requestId !== null)
+      return;
+    if (question.requestId === null && document.activeElement === root.current)
+      approval.current?.focus();
+    answer(undefined);
+  }, [question, view, pending]);
   const menu = useMemo<MenuEntry[]>(() => {
     const children = view?.children ?? [];
     return [
@@ -494,21 +539,27 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       )}
       {view && (
         <>
-          {(view.waiting || view.readOnly) && (
-            <div className="cv-thread-notice">
-              {view.waiting && view.questionId ? (
+          {view.waiting && view.questionId ? (
+            <ThreadQuestion
+              key={JSON.stringify([draftKey, view.questionId])}
+              target={target}
+              title={view.title}
+              requestId={view.questionId}
+              store={props.questionStore}
+              focus={question?.requestId === view.questionId ? question : undefined}
+              root={root}
+              composer={box}
+              holdBox={holdBox}
+              answer={answer}
+              open={open}
+              retry={retry}
+              failed={failed}
+            />
+          ) : (
+            (view.waiting || view.readOnly) && (
+              <div className="cv-thread-notice">
                 <button
-                  className="cv-primary"
-                  onMouseDown={holdBox}
-                  onClick={(event) => {
-                    leaveBox(event);
-                    answer(view.questionId ?? undefined);
-                  }}
-                >
-                  Answer question
-                </button>
-              ) : (
-                <button
+                  ref={approval}
                   className="cv-btn"
                   onMouseDown={holdBox}
                   onClick={(event) => {
@@ -518,8 +569,8 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
                 >
                   Open in T3 Code <ExternalLink size={14} />
                 </button>
-              )}
-            </div>
+              </div>
+            )
           )}
           {!view.readOnly && (!view.waiting || writing) && (
             <div className="cv-thread-send">
@@ -560,26 +611,149 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
         </>
       )}
       {error && <p role="alert">{error}</p>}
-      {question && (
-        <AgentThreadAnswerDialog
+    </div>
+  );
+}
+
+const never = () => () => {};
+
+function ThreadQuestion(props: {
+  target: Scope & { linkId: string; childId?: string };
+  title: string;
+  requestId: string;
+  store?: NeedsYouStore;
+  focus?: QuestionFocus;
+  root: RefObject<HTMLDivElement | null>;
+  composer: RefObject<HTMLTextAreaElement | null>;
+  holdBox: (event: MouseEvent) => void;
+  answer: (focus?: QuestionFocus) => void;
+  open: () => Promise<void>;
+  retry: () => Promise<void>;
+  failed: boolean;
+}) {
+  const { title, requestId, store, focus, retry, root } = props;
+  const { workspaceId, canvasId, linkId, childId } = props.target;
+  const widget = useSeenWidget();
+  const id = threadQuestionId(requestId);
+  const [local, setLocal] = useState<ThreadAnswerDrafts>(new Map());
+  const drafts = useSyncExternalStore(
+    store?.drafts.subscribe ?? never,
+    () => store?.drafts.thread(id) ?? local,
+  );
+  const [localSends] = useState(createNeedsYouSends);
+  const sends = store?.sends ?? localSends;
+  const send = useSyncExternalStore(sends.subscribe, () => sends.of(id));
+  // The widget can hear a question before the home's list. Once both know it, an
+  // answer in quick review retires this form even if the next thread read is late.
+  const waits = () => store?.stack.view().pending.some((question) => question.id === id);
+  const listed = useSyncExternalStore(store?.stack.subscribe ?? never, waits);
+  const known = useRef(store?.stack.holds(id));
+  const answers = useRequestSequence();
+  const [taken, setTaken] = useState(false);
+  const over = taken || (known.current && !listed);
+  useLayoutEffect(() => {
+    if (listed) known.current = true;
+    if (over) {
+      props.answer();
+      void retry();
+    }
+  }, [listed, over, retry, props.answer]);
+
+  const panel = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const [view, setView] = useState<ThreadAnswerView>("loading");
+  const holdsFocus = useCallback(
+    () =>
+      document.activeElement === root.current || !!panel.current?.contains(document.activeElement),
+    [root],
+  );
+  useLayoutEffect(() => {
+    const thread = root.current;
+    if (!focus || !panel.current || !thread || document.activeElement !== thread) return;
+    // Scroll only the widget. Leave the canvas where the person put it.
+    const { offsetTop, offsetHeight } = panel.current;
+    thread.scrollTop = Math.min(offsetTop, offsetTop + offsetHeight - thread.clientHeight);
+    if (view === "loading" || send.sending) return;
+    panel.current.querySelector<HTMLElement>("input, textarea, [data-first-focus]")?.focus();
+  }, [focus, view, root, send.sending]);
+  function close() {
+    props.answer();
+    setView("loading");
+    (props.composer.current ?? toggle.current)?.focus();
+  }
+  if (over) return null;
+  return (
+    <div
+      ref={panel}
+      className={focus ? "cv-thread-answer" : "cv-thread-notice"}
+      onKeyDown={(event) => {
+        if (!focus || event.key !== "Escape" || event.defaultPrevented || isComposingKey(event))
+          return;
+        event.stopPropagation();
+        event.preventDefault();
+        close();
+      }}
+      onSubmitCapture={(event) => {
+        if (props.failed || sends.of(id).sending || (known.current && !waits())) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (props.failed) void retry();
+        }
+      }}
+    >
+      <button
+        ref={toggle}
+        className={focus ? "cv-btn" : "cv-primary"}
+        aria-expanded={!!focus}
+        onMouseDown={props.holdBox}
+        onClick={() => {
+          if (focus) return close();
+          root.current?.focus({ preventScroll: true });
+          props.answer({ childId, title, requestId });
+        }}
+      >
+        {focus ? "Hide question" : "Answer question"}
+      </button>
+      {focus && (
+        <AgentThreadAnswerForm
           workspaceId={workspaceId}
-          canvasTarget={{ canvasId, linkId: link.id, childId }}
-          agentName={view?.title ?? link.title}
+          canvasTarget={{ canvasId, linkId, childId }}
+          agentName={title}
           tool="T3 Code"
-          requestId={question}
-          asked={question === view?.questionId}
-          onOpenInTool={() => void open()}
-          onAnswering={() => {
+          requestId={requestId}
+          asked
+          drafts={drafts}
+          onDraftsChange={(change) => {
+            if (store) store.drafts.setThread(id, change);
+            else setLocal(change);
+          }}
+          onOpenInTool={() => void props.open()}
+          sending={send.sending}
+          failure={send.failure}
+          holdsFocus={holdsFocus}
+          onView={setView}
+          onLeave={() => {
+            close();
+            void retry();
+          }}
+          onAnswering={(words) => {
+            if (holdsFocus()) root.current?.focus({ preventScroll: true });
+            const token = answers.next();
+            const end = sends.begin(id);
             const written = widget?.writing();
-            return (answered) => {
-              if (answered)
-                widget?.mine("question/" + question, ...(childId ? ["needs/" + childId] : []));
+            return (answered, failure) => {
+              if (answered) {
+                // A send outlives Hide question, but can't close a different question.
+                if (answers.isCurrent(token)) setTaken(true);
+                widget?.mine("question/" + requestId, ...(childId ? ["needs/" + childId] : []));
+                const sent = words ? `Sent to ${title}: ${words}` : `Sent to ${title}`;
+                store?.stack.answered(id, sent);
+                // The widget may have answered before the list first saw the question.
+                if (store?.drafts.thread(id).size) store.drafts.clear(id);
+              }
+              end?.(failure);
               written?.([]);
             };
-          }}
-          onClose={() => {
-            answer(undefined);
-            void retry();
           }}
         />
       )}
