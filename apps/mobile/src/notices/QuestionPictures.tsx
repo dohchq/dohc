@@ -1,7 +1,8 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { sharingWords } from "@dohc/interface-words/sharing";
-import { workspaceWords } from "@dohc/interface-words/workspace";
+import { canvasWords, workspaceWords } from "@dohc/interface-words/workspace";
+import type { decisionImages } from "@dohc/workspace-contracts/canvas";
 import {
   meetsEnginePathBounds,
   validateUserWritePath,
@@ -12,8 +13,10 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSignIn } from "../account/AccountProvider";
+import { useBackCloses } from "../backCloses";
 import { useHoldsLinks } from "../captureLink";
 import { ZoomableImage } from "../files/ZoomableImage";
+import { ZoomIn, ZoomOut } from "../icons";
 import { RipplePressable } from "../RipplePressable";
 import type { SignIn } from "../server/account";
 import { segment } from "../server/api";
@@ -29,23 +32,31 @@ import { pressOpacity, ripple } from "../touch";
 import { ActionPill } from "./ActionPill";
 import type { EvidenceScope } from "./decisionStack";
 
-type Picture = { path: string; objectId: string | null; name: string };
+type Picture = { path: string; objectId: string | null; name: string; option?: string };
 
-function picturesOf(attachments: readonly ChatAttachment[]) {
+const pictureTitle = ({ option, name }: Picture) => (option ? `${option}. ${name}` : name);
+
+function picturesOf(
+  attachments: readonly ChatAttachment[],
+  frames?: ReturnType<typeof decisionImages>,
+) {
   const pictures: Picture[] = [];
   const names = new Set<string>();
   const repeated = new Set<string>();
-  for (const { pathHint: path, objectId } of attachments) {
+  const files: readonly (ChatAttachment & { option?: string })[] =
+    frames?.map(({ path, objectId, option }) => ({ pathHint: path, objectId, option })) ??
+    attachments;
+  for (const { pathHint: path, objectId, option } of files) {
     if (!path || !isPictureName(path) || !meetsEnginePathBounds(path)) continue;
     const checked = validateUserWritePath(path);
     if (!checked.ok || checked.normalized !== path) continue;
     const name = path.slice(path.lastIndexOf("/") + 1);
     if (names.has(name)) repeated.add(name);
     names.add(name);
-    pictures.push({ path, objectId, name });
+    pictures.push({ path, objectId, name, option });
   }
   // Files attached together can arrive in random ID order. Let authors name the sequence.
-  pictures.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  if (!frames) pictures.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   for (const picture of pictures) if (repeated.has(picture.name)) picture.name = picture.path;
   return pictures;
 }
@@ -54,7 +65,8 @@ type Kept = NonNullable<Awaited<ReturnType<typeof writeCachedBinary>>> & { etag:
 
 /** The ordinary chat cache can fall back to an offline copy. Here even a kept picture needs
  * a fresh success for the exact object on each confirmed list. Keep it only while on screen. */
-function usePicture({ workspaceId, asOf }: EvidenceScope, { path, objectId }: Picture) {
+function usePicture({ workspaceId, asOf }: EvidenceScope, picture: Picture | undefined) {
+  const { path, objectId } = picture ?? { path: "", objectId: null };
   const signIn = useSignIn();
   const [reads] = useState(() => requestGenerations());
   const kept = useRef<Kept | null>(null);
@@ -126,36 +138,58 @@ function usePicture({ workspaceId, asOf }: EvidenceScope, { path, objectId }: Pi
   };
 }
 
-function Tile({ scope, picture }: { scope: EvidenceScope; picture: Picture }) {
+type ReadPicture = ReturnType<typeof usePicture>;
+
+function Thumbnail({
+  picture,
+  read,
+  expanded,
+  compact,
+  onPress,
+}: {
+  picture: Picture;
+  read: ReadPicture;
+  expanded?: boolean;
+  compact?: boolean;
+  onPress(): void;
+}) {
   const theme = useTheme();
-  const insets = useSafeAreaInsets();
-  const { name, objectId } = picture;
-  const { uri, failed, retry } = usePicture(scope, picture);
-  const [expanded, expand] = useState(false);
-  useLayoutEffect(() => {
-    if (uri === null) expand(false);
-  }, [uri]);
-  useHoldsLinks(expanded && uri !== null);
+  const { name, objectId, option } = picture;
+  const { uri, failed, retry } = read;
+  const Zoom = expanded ? ZoomOut : ZoomIn;
   const label = (
-    <Text style={[styles.label, { color: theme.ink }]} numberOfLines={2} ellipsizeMode="middle">
-      {name}
-    </Text>
-  );
-  const loading = (
-    <Text style={[styles.label, { color: theme.muted }]}>{documentWords.loading}</Text>
+    <>
+      {option ? <Text style={[styles.option, { color: theme.ink }]}>{option}</Text> : null}
+      <View style={styles.caption}>
+        <Text style={[styles.label, { color: theme.ink }]} numberOfLines={2} ellipsizeMode="middle">
+          {name}
+        </Text>
+        {uri && expanded !== undefined ? <Zoom size={16} color={theme.muted} /> : null}
+      </View>
+    </>
   );
   return (
-    <View style={[styles.tile, { backgroundColor: theme.panel }]}>
+    <View
+      style={[
+        styles.tile,
+        { backgroundColor: theme.panel, borderColor: expanded ? theme.ink : "transparent" },
+      ]}
+    >
       {uri ? (
         <RipplePressable
           radius={12}
           accessibilityRole="imagebutton"
-          accessibilityLabel={workspaceWords.openFile(name)}
+          accessibilityLabel={
+            expanded === undefined
+              ? workspaceWords.openFile(name)
+              : `${expanded ? canvasWords.zoomOut : canvasWords.zoomIn}. ${pictureTitle(picture)}`
+          }
+          accessibilityState={{ expanded }}
           android_ripple={ripple(theme)}
           style={({ pressed }) => [styles.content, pressOpacity(pressed)]}
           onPress={() => {
             void KeyboardController.dismiss();
-            expand(true);
+            onPress();
           }}
         >
           <Image
@@ -163,15 +197,15 @@ function Tile({ scope, picture }: { scope: EvidenceScope; picture: Picture }) {
             resizeMode="contain"
             resizeMethod="resize"
             onError={failed}
-            style={styles.image}
+            style={[styles.image, compact && styles.small]}
           />
           {label}
         </RipplePressable>
       ) : (
         <View style={styles.content}>
-          <View style={styles.placeholder}>
+          <View style={[styles.placeholder, compact && styles.smallPlaceholder]}>
             {uri === undefined ? (
-              loading
+              <Text style={[styles.label, { color: theme.muted }]}>{documentWords.loading}</Text>
             ) : (
               <>
                 <Text style={[styles.label, { color: theme.muted }]}>
@@ -184,6 +218,24 @@ function Tile({ scope, picture }: { scope: EvidenceScope; picture: Picture }) {
           {label}
         </View>
       )}
+    </View>
+  );
+}
+
+function Tile({ scope, picture }: { scope: EvidenceScope; picture: Picture }) {
+  const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const { name } = picture;
+  const read = usePicture(scope, picture);
+  const { uri, failed } = read;
+  const [expanded, expand] = useState(false);
+  useLayoutEffect(() => {
+    if (uri === null) expand(false);
+  }, [uri]);
+  useHoldsLinks(expanded && uri !== null);
+  return (
+    <>
+      <Thumbnail picture={picture} read={read} onPress={() => expand(true)} />
       {expanded && uri !== null ? (
         <Modal
           visible
@@ -202,14 +254,72 @@ function Tile({ scope, picture }: { scope: EvidenceScope; picture: Picture }) {
             }}
           >
             <View style={styles.header}>
-              {label}
+              <Text
+                style={[styles.label, { color: theme.ink }]}
+                numberOfLines={2}
+                ellipsizeMode="middle"
+              >
+                {name}
+              </Text>
               <ActionPill label={documentWords.close} onPress={() => expand(false)} />
             </View>
-            {uri ? <ZoomableImage uri={uri} title={name} onError={failed} /> : loading}
+            {uri ? (
+              <ZoomableImage uri={uri} title={name} onError={failed} />
+            ) : (
+              <Text style={[styles.label, { color: theme.muted }]}>{documentWords.loading}</Text>
+            )}
           </GestureHandlerRootView>
         </Modal>
       ) : null}
-    </View>
+    </>
+  );
+}
+
+/** Keep both reads mounted while switching. Inspection has no access to the poll draft. */
+function PicturePair({ scope, pictures }: { scope: EvidenceScope; pictures: readonly Picture[] }) {
+  const theme = useTheme();
+  const reads = [usePicture(scope, pictures[0]), usePicture(scope, pictures[1])];
+  const [index, inspect] = useState<number | null>(null);
+  const read = index === null ? null : reads[index];
+  const active = index === null ? null : pictures[index];
+  useBackCloses(index !== null, () => inspect(null));
+  useLayoutEffect(() => {
+    if (read?.uri === null) inspect(null);
+  }, [read?.uri]);
+  return (
+    <>
+      {active && read ? (
+        <View style={[styles.inspector, { backgroundColor: theme.panel }]}>
+          <View style={styles.preview}>
+            {read.uri ? (
+              <ZoomableImage
+                key={read.uri}
+                uri={read.uri}
+                title={pictureTitle(active)}
+                onError={read.failed}
+              />
+            ) : (
+              <Text style={[styles.label, { color: theme.muted }]}>{documentWords.loading}</Text>
+            )}
+          </View>
+          <Text style={[styles.previewName, { color: theme.ink }]} accessibilityLiveRegion="polite">
+            {pictureTitle(active)}
+          </Text>
+        </View>
+      ) : null}
+      <View style={styles.pair}>
+        {pictures.map((picture, i) => (
+          <Thumbnail
+            key={i}
+            picture={picture}
+            read={reads[i]!}
+            compact={index !== null}
+            expanded={index === i}
+            onPress={() => inspect(i === index ? null : i)}
+          />
+        ))}
+      </View>
+    </>
   );
 }
 
@@ -217,26 +327,39 @@ function Tile({ scope, picture }: { scope: EvidenceScope; picture: Picture }) {
 export function QuestionPictures({
   scope,
   attachments,
+  compare,
+  frames,
 }: {
   scope: EvidenceScope;
   attachments: readonly ChatAttachment[];
+  compare?: boolean;
+  frames?: ReturnType<typeof decisionImages>;
 }) {
   const [page, setPage] = useState(0);
-  const pictures = useMemo(() => picturesOf(attachments), [attachments]);
+  const pictures = useMemo(() => picturesOf(attachments, frames), [attachments, frames]);
   if (!pictures.length) return null;
   const last = Math.ceil(pictures.length / 2) - 1;
   const current = Math.min(page, last);
+  const visible = pictures.slice(current * 2, current * 2 + 2);
   return (
     <>
-      <View style={styles.pair}>
-        {pictures.slice(current * 2, current * 2 + 2).map((picture, index) => (
-          <Tile
-            key={JSON.stringify([scope.workspaceId, picture.path, picture.objectId, index])}
-            scope={scope}
-            picture={picture}
-          />
-        ))}
-      </View>
+      {compare ? (
+        <PicturePair
+          key={JSON.stringify([scope.workspaceId, visible])}
+          scope={scope}
+          pictures={visible}
+        />
+      ) : (
+        <View style={styles.pair}>
+          {visible.map((picture, index) => (
+            <Tile
+              key={JSON.stringify([scope.workspaceId, picture.path, picture.objectId, index])}
+              scope={scope}
+              picture={picture}
+            />
+          ))}
+        </View>
+      )}
       {last > 0 ? (
         <View style={styles.header}>
           <ActionPill
@@ -256,8 +379,15 @@ export function QuestionPictures({
 }
 
 const styles = StyleSheet.create({
+  inspector: { borderRadius: 12, overflow: "hidden" },
+  preview: { width: "100%", aspectRatio: 1, maxHeight: 420, justifyContent: "center" },
+  previewName: { fontSize: 15, textAlign: "center", padding: 8 },
+  caption: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4 },
+  option: { fontSize: 17, fontWeight: "600", textAlign: "center" },
+  small: { height: 48 },
+  smallPlaceholder: { minHeight: 48 },
   pair: { flexDirection: "row", gap: 8, marginVertical: 4 },
-  tile: { flex: 1, borderRadius: 12 },
+  tile: { flex: 1, borderRadius: 12, borderWidth: 1 },
   content: { gap: 6, padding: 8 },
   image: { height: 120, width: "100%" },
   placeholder: { minHeight: 120, gap: 8, alignItems: "center", justifyContent: "center" },

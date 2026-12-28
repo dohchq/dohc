@@ -2,7 +2,7 @@ import { marker } from "@dohc/workspace-contracts/canvas";
 import type { ReadProblem, ViewState } from "../server/workspaceData";
 import type { ChatGroup, WorkspaceFile } from "../server/workspaceReads";
 import type { Marker } from "./connected/marker";
-import type { CanvasCard, ConnectedCanvas, Inventory } from "./connected/model";
+import type { CanvasCard, CanvasLayout, ConnectedCanvas, Inventory } from "./connected/model";
 import { roomGroup, type RoomBinding } from "./room/room";
 
 export const gap = 12;
@@ -61,7 +61,7 @@ export function roomBinding(
     chats: ViewState<readonly ChatGroup[]>;
     canvas: ViewState<Marker>;
   },
-): (RoomPin & { revalidating?: boolean }) | null {
+): (RoomPin & { revalidating?: boolean; cards?: CanvasLayout["cards"] }) | null {
   const { workspaceId, instance } = home;
   if (workspaceId !== pin.workspaceId || instance !== pin.instance) return null;
   const current = home.canvases.find((entry) => entry.id === pin.canvasId);
@@ -112,6 +112,7 @@ export function roomBinding(
     canvasId: current.id,
     channelName: current.layout.channelName,
     canvasTitle: current.layout.title,
+    cards: current.layout.cards,
     roomId: current.roomId,
     groupId: current.groupId,
   };

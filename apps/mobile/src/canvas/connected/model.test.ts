@@ -553,7 +553,7 @@ it("keeps an open Room usable while the server is offline, until a refusal", asy
   server.on("POST", prefix + "readText", read(layout));
   await model.refresh();
   await expect.poll(() => model.snapshot().status).toBe("ready");
-  expect(mounted()).toEqual(pin);
+  expect(mounted()).toEqual({ ...pin, cards: layout.cards });
   expect([...seen]).toEqual(["kept"]);
   stop();
 

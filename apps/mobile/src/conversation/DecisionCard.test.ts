@@ -52,6 +52,7 @@ vi.mock("react-native-keyboard-controller", () => ({ KeyboardController: { dismi
 vi.mock("../backCloses", () => ({ useBackCloses: vi.fn() }));
 vi.mock("../theme", () => ({ useTheme: () => ({}) }));
 vi.mock("../haptics", () => ({ haptics: { tick: vi.fn(), landed: vi.fn(), refused: vi.fn() } }));
+vi.mock("../notices/QuestionPictures", () => ({}));
 vi.mock("../symbolFallback", () => ({ symbolFallback: () => null }));
 
 let close = async () => {};

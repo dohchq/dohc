@@ -95,6 +95,40 @@ function open(
 describe("a workspace's reads", () => {
   const BUSY: Answer = { status: 503, body: { ok: false, code: "server_busy" } };
 
+  it("drops a picture binding when the next read omits its ID at the same path and object", async () => {
+    const server = testServer();
+    const view = views.thread("room");
+    const response = thread("room", "Which design?");
+    const attachment = { pathHint: "Plan.png", objectId: "plan" };
+    server.on(
+      "POST",
+      "/sync/ws-a/ops/chat",
+      ops(
+        {
+          ...response,
+          messages: [{ ...response.messages[0], attachments: [attachment] }],
+        },
+        "0.1.1",
+      ),
+    );
+    const { value } = await view.read(
+      testSignIn(server).client,
+      "ws-a",
+      new AbortController().signal,
+    );
+    if (value.kind !== "thread") throw new Error("Missing thread");
+    const withId = { ...attachment, attachmentId: "file-1" };
+    const restored = view.codec.safeParse({
+      ...value,
+      messages: [{ ...value.messages[0], attachments: [withId] }],
+    });
+    if (!restored.success || restored.data.kind !== "thread")
+      throw new Error("Missing saved thread");
+    expect(restored.data.messages[0]?.attachments).toEqual([withId]);
+    expect(view.carry?.(restored.data, value)).toEqual(value);
+    expect(view.carry?.(value, restored.data)).toEqual(restored.data);
+  });
+
   it("show a busy server's failure once its few reads again fail too, and wait for Try again", async () => {
     const server = testServer();
     const path = "/sync/ws-a/ops/listFiles";

@@ -183,6 +183,8 @@ function chatGroup(group: GroupAnswer): ChatGroup | null {
 
 /** A file a message names, by its object, its path when sent, or both. */
 const ChatAttachment = z.object({
+  /** Older servers and saved reads omit the identity a canvas comparison uses. */
+  attachmentId: z.optional(z.string()),
   objectId: z.nullable(z.string()),
   pathHint: z.nullable(z.string()),
 });
@@ -258,7 +260,8 @@ const chatMessage = (message: MessageAnswer): ChatMessage => {
     body: message.body,
     createdAtMs: message.createdAtMs,
     parentMessageId: message.parentMessageId ?? null,
-    attachments: message.attachments.map(({ objectId, pathHint }) => ({
+    attachments: message.attachments.map(({ objectId, pathHint, ...identity }) => ({
+      ...identity,
       objectId: objectId ?? null,
       pathHint: pathHint ?? null,
     })),

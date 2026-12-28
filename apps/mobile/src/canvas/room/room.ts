@@ -1,4 +1,7 @@
+import { decisionImages, isDecisionCard } from "@dohc/workspace-contracts/canvas";
 import { z } from "zod";
+import type { Message } from "../../conversation/types";
+import type { CanvasLayout } from "../connected/model";
 import type { SignIn } from "../../server/account";
 import type { WorkspaceData } from "../../server/workspaceData";
 import type { ChatGroup, MissingChat, StreamLanes } from "../../server/workspaceReads";
@@ -49,3 +52,35 @@ export function roomGroup(room: RoomBinding, groups: readonly ChatGroup[] | null
 
 export const roomLanes = (context: StreamLanes | MissingChat) =>
   context.kind === "lanes" && context.groupKind === "group" && context.canSend && !context.canPost;
+
+/** A layout names attachments, never file paths. Without a unique binding, show filenames alone. */
+export function roomPictures(
+  cards: CanvasLayout["cards"],
+  message: Pick<Message, "id" | "threadId" | "attachments">,
+  options: readonly string[],
+) {
+  const { id: messageId, threadId } = message;
+  if (!threadId) return;
+  const matches = cards
+    .filter(isDecisionCard)
+    .filter(({ decision }) => decision.threadId === threadId && decision.messageId === messageId);
+  if (matches.length !== 1) return;
+  const attachments = message.attachments?.flatMap(({ attachmentId, objectId, pathHint }) =>
+    attachmentId
+      ? [
+          {
+            attachmentId,
+            threadId,
+            messageId,
+            objectId: objectId ?? undefined,
+            pathHint: pathHint ?? undefined,
+          },
+        ]
+      : [],
+  );
+  return decisionImages(
+    matches[0]!.decision,
+    { id: messageId, threadId, attachments },
+    { messageId, threadId, options, state: "open" },
+  );
+}

@@ -2,11 +2,15 @@ import { useMounted } from "../useMounted";
 import { chatWords } from "@dohc/interface-words/notices";
 import { haptics } from "../haptics";
 import { SymbolView, type SymbolViewProps } from "expo-symbols";
-import { useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { StyleSheet, Text, TextInput, View, type ViewInstance } from "react-native";
 import { KeyboardController, KeyboardEvents } from "react-native-keyboard-controller";
 import { useBackCloses } from "../backCloses";
+import type { CanvasLayout } from "../canvas/connected/model";
+import { roomPictures } from "../canvas/room/room";
 import { ActionPill } from "../notices/ActionPill";
+import type { EvidenceScope } from "../notices/decisionStack";
+import { QuestionPictures } from "../notices/QuestionPictures";
 import { useTheme, type Theme } from "../theme";
 import { RipplePressable } from "../RipplePressable";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
@@ -19,6 +23,11 @@ import { symbolFallback } from "../symbolFallback";
 import { WIDE_GIVE } from "../SpringPressable";
 
 const EMPTY_DRAFT: PollDraft = { selection: null, otherText: "" };
+
+/** Only a confirmed owner Room supplies a scope. Ordinary chats have none. */
+export const RoomEvidence = createContext<
+  (EvidenceScope & { cards: CanvasLayout["cards"] }) | null
+>(null);
 
 // Under a message that asks a question or a poll: whether it's answered, a poll's choices in its author's own words,
 // an inline custom answer option, and Answer on a question without choices. Selecting a poll choice stages it until
@@ -46,6 +55,28 @@ export function DecisionCard({
   const status = statusOf(decision, theme);
   const problem = answers?.problems.get(message.id);
   const drafts = useContext(PollDrafts);
+  const room = useContext(RoomEvidence);
+  const pictures = useMemo(() => {
+    if (
+      !room ||
+      !open ||
+      options.length !== 2 ||
+      message.author.kind !== "agent" ||
+      message.deleted ||
+      message.local ||
+      !message.attachments?.length
+    )
+      return null;
+    return (
+      <QuestionPictures
+        key={message.id}
+        scope={room}
+        attachments={message.attachments}
+        compare
+        frames={roomPictures(room.cards, message, options)}
+      />
+    );
+  }, [room, open, options, message]);
   const key = draftKey ?? message.id;
   const [draft, setDraft] = useState<PollDraft>(
     () => (open ? drafts?.get(key) : undefined) ?? EMPTY_DRAFT,
@@ -171,6 +202,7 @@ export function DecisionCard({
 
   return (
     <View style={styles.card}>
+      {pictures}
       <View style={styles.status} accessible accessibilityLabel={status.label}>
         <SymbolView
           name={status.symbol}

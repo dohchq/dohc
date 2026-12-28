@@ -142,7 +142,11 @@ export function NoticeAnswer({
       ) : null}
       {linked && evidence ? <QuestionEvidence scope={evidence} links={linked.links} /> : null}
       {stacked && evidence && attachments?.length ? (
-        <QuestionPictures scope={evidence} attachments={attachments} />
+        <QuestionPictures
+          scope={evidence}
+          attachments={attachments}
+          compare={decision.options.length === 2}
+        />
       ) : null}
       {open && polls && !stacked ? <ReplyContext to={to} onCancel={cancelPoll} /> : null}
       <DecisionCard
