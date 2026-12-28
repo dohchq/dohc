@@ -23,7 +23,7 @@ pub use dohc_engine_files::floor::collision_key;
 use dohc_engine_storage::text;
 use std::collections::{BTreeMap, BTreeSet};
 
-use dohc_engine_storage::{EngineStore, FaultInjector, TxnOutcome, hex_sha256};
+use dohc_engine_storage::{EngineStore, FaultInjector, hex_sha256};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -1338,13 +1338,6 @@ fn read_direct_write_plan(
     }))
 }
 
-fn crashed<T>(outcome: TxnOutcome<T>) -> Result<(), RelayError> {
-    if matches!(outcome, TxnOutcome::Crashed { .. }) {
-        return Err(RelayError::Local("injected-crash".to_owned()));
-    }
-    Ok(())
-}
-
 fn upsert_mark(
     tx: &rusqlite::Transaction<'_>,
     workspace_id: &str,
@@ -1392,56 +1385,53 @@ fn record_direct_write_plan(
             serde_json::to_string(&write.objects).map_err(|_| RelayError::InvalidResponse)?;
         rows.push((write.ordinal, &write.request.submit_id, changes, objects));
     }
-    let outcome = store
-        .write_with(faults, |tx| {
-            for (object_id, last_seq) in left {
-                upsert_mark(
-                    tx,
-                    workspace_id,
-                    share_id,
-                    object_id,
-                    DirectWriteMark {
-                        delivered_through: -1,
-                        decided_through: *last_seq,
-                    },
-                )?;
-            }
-            if rows.is_empty() {
-                tx.execute(
-                    "INSERT INTO share_direct_write_state (workspace_id,share_id,scanned_seq) \
+    super::committed(store.write_with(faults, |tx| {
+        for (object_id, last_seq) in left {
+            upsert_mark(
+                tx,
+                workspace_id,
+                share_id,
+                object_id,
+                DirectWriteMark {
+                    delivered_through: -1,
+                    decided_through: *last_seq,
+                },
+            )?;
+        }
+        if rows.is_empty() {
+            tx.execute(
+                "INSERT INTO share_direct_write_state (workspace_id,share_id,scanned_seq) \
                      VALUES (?1,?2,?3) ON CONFLICT(workspace_id,share_id) DO UPDATE SET \
                      scanned_seq=max(scanned_seq,excluded.scanned_seq)",
-                    params![workspace_id, share_id, plan.position],
-                )
-                .map_err(SyncError::persist)?;
-                return Ok::<(), SyncError>(());
-            }
-            for (ordinal, submit_id, changes, objects) in &rows {
-                tx.execute(
-                    "INSERT INTO share_direct_write_plan \
+                params![workspace_id, share_id, plan.position],
+            )
+            .map_err(SyncError::persist)?;
+            return Ok::<(), SyncError>(());
+        }
+        for (ordinal, submit_id, changes, objects) in &rows {
+            tx.execute(
+                "INSERT INTO share_direct_write_plan \
                      (workspace_id,share_id,ordinal,submit_id,changes_json,objects_json) \
                      VALUES (?1,?2,?3,?4,?5,?6)",
-                    params![workspace_id, share_id, ordinal, submit_id, changes, objects],
-                )
-                .map_err(SyncError::persist)?;
-            }
-            tx.execute(
-                "INSERT INTO share_direct_write_state \
+                params![workspace_id, share_id, ordinal, submit_id, changes, objects],
+            )
+            .map_err(SyncError::persist)?;
+        }
+        tx.execute(
+            "INSERT INTO share_direct_write_state \
                  (workspace_id,share_id,scanned_seq,plan_seq,plan_more_pending) \
                  VALUES (?1,?2,-1,?3,?4) ON CONFLICT(workspace_id,share_id) DO UPDATE SET \
                  plan_seq=excluded.plan_seq,plan_more_pending=excluded.plan_more_pending",
-                params![
-                    workspace_id,
-                    share_id,
-                    plan.position,
-                    i64::from(plan.more_pending)
-                ],
-            )
-            .map_err(SyncError::persist)?;
-            Ok(())
-        })
-        .map_err(local)?;
-    crashed(outcome)
+            params![
+                workspace_id,
+                share_id,
+                plan.position,
+                i64::from(plan.more_pending)
+            ],
+        )
+        .map_err(SyncError::persist)?;
+        Ok(())
+    }))
 }
 
 /// Records one write's answer and its files' positions, in one transaction.
@@ -1455,31 +1445,30 @@ fn record_direct_write_result(
 ) -> Result<(), RelayError> {
     let json = serde_json::to_string(result).map_err(|_| RelayError::InvalidResponse)?;
     let delivered = *result == DirectWriteResult::Written;
-    let outcome = store
-        .write_with(faults, |tx| {
-            let page = is_page_write(tx, workspace_id, write)?;
-            if matches!(result, DirectWriteResult::Stale { .. }) && write.request.changes.len() == 1
-            {
-                preserve_refused_record_drafts(tx, workspace_id, write, page)?;
-            }
-            tx.execute(
-                "UPDATE share_direct_write_plan SET result_json=?4 \
+    super::committed(store.write_with(faults, |tx| {
+        let page = is_page_write(tx, workspace_id, write)?;
+        if matches!(result, DirectWriteResult::Stale { .. }) && write.request.changes.len() == 1 {
+            preserve_refused_record_drafts(tx, workspace_id, write, page)?;
+        }
+        tx.execute(
+            "UPDATE share_direct_write_plan SET result_json=?4 \
                  WHERE workspace_id=?1 AND share_id=?2 AND ordinal=?3",
-                params![workspace_id, share_id, write.ordinal, json],
-            )
-            .map_err(SyncError::persist)?;
-            for (object_id, last_seq) in &write.objects {
-                upsert_mark(
-                    tx,
-                    workspace_id,
-                    share_id,
-                    object_id,
-                    DirectWriteMark {
-                        delivered_through: if delivered { *last_seq } else { -1 },
-                        decided_through: *last_seq,
-                    },
-                )?;
-                let reason = match result {
+            params![workspace_id, share_id, write.ordinal, json],
+        )
+        .map_err(SyncError::persist)?;
+        for (object_id, last_seq) in &write.objects {
+            upsert_mark(
+                tx,
+                workspace_id,
+                share_id,
+                object_id,
+                DirectWriteMark {
+                    delivered_through: if delivered { *last_seq } else { -1 },
+                    decided_through: *last_seq,
+                },
+            )?;
+            let reason =
+                match result {
                     DirectWriteResult::Refused { reason } => Some(reason.as_str()),
                     DirectWriteResult::Stale { .. }
                         if write.request.changes[0]
@@ -1505,17 +1494,15 @@ fn record_direct_write_result(
                     }
                     DirectWriteResult::Written => None,
                 };
-                tx.execute(
-                    "UPDATE share_direct_write_marks SET refusal_reason=?4 \
+            tx.execute(
+                "UPDATE share_direct_write_marks SET refusal_reason=?4 \
                     WHERE workspace_id=?1 AND share_id=?2 AND object_id=?3",
-                    params![workspace_id, share_id, object_id, reason],
-                )
-                .map_err(SyncError::persist)?;
-            }
-            Ok::<(), SyncError>(())
-        })
-        .map_err(local)?;
-    crashed(outcome)
+                params![workspace_id, share_id, object_id, reason],
+            )
+            .map_err(SyncError::persist)?;
+        }
+        Ok::<(), SyncError>(())
+    }))
 }
 
 /// A new page rather than a Collection record: one Markdown create at the top
@@ -1683,23 +1670,20 @@ fn abandon_direct_write_plan(
     share_id: &str,
     faults: &dyn FaultInjector,
 ) -> Result<(), RelayError> {
-    let outcome = store
-        .write_with(faults, |tx| {
-            tx.execute(
-                "DELETE FROM share_direct_write_plan WHERE workspace_id=?1 AND share_id=?2",
-                params![workspace_id, share_id],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "UPDATE share_direct_write_state SET plan_seq=NULL,plan_more_pending=0 \
+    super::committed(store.write_with(faults, |tx| {
+        tx.execute(
+            "DELETE FROM share_direct_write_plan WHERE workspace_id=?1 AND share_id=?2",
+            params![workspace_id, share_id],
+        )
+        .map_err(SyncError::persist)?;
+        tx.execute(
+            "UPDATE share_direct_write_state SET plan_seq=NULL,plan_more_pending=0 \
                  WHERE workspace_id=?1 AND share_id=?2",
-                params![workspace_id, share_id],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<(), SyncError>(())
-        })
-        .map_err(local)?;
-    crashed(outcome)
+            params![workspace_id, share_id],
+        )
+        .map_err(SyncError::persist)?;
+        Ok::<(), SyncError>(())
+    }))
 }
 
 /// Every write is answered: drop the plan and move the position.
@@ -1710,24 +1694,21 @@ fn finish_direct_write_plan(
     position: i64,
     faults: &dyn FaultInjector,
 ) -> Result<(), RelayError> {
-    let outcome = store
-        .write_with(faults, |tx| {
-            tx.execute(
-                "DELETE FROM share_direct_write_plan WHERE workspace_id=?1 AND share_id=?2",
-                params![workspace_id, share_id],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "UPDATE share_direct_write_state SET \
+    super::committed(store.write_with(faults, |tx| {
+        tx.execute(
+            "DELETE FROM share_direct_write_plan WHERE workspace_id=?1 AND share_id=?2",
+            params![workspace_id, share_id],
+        )
+        .map_err(SyncError::persist)?;
+        tx.execute(
+            "UPDATE share_direct_write_state SET \
                  scanned_seq=max(scanned_seq,?3),plan_seq=NULL,plan_more_pending=0 \
                  WHERE workspace_id=?1 AND share_id=?2",
-                params![workspace_id, share_id, position],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<(), SyncError>(())
-        })
-        .map_err(local)?;
-    crashed(outcome)
+            params![workspace_id, share_id, position],
+        )
+        .map_err(SyncError::persist)?;
+        Ok::<(), SyncError>(())
+    }))
 }
 
 #[cfg(test)]
