@@ -863,12 +863,19 @@ export function sharedFailures(root, failed, { branch, now = Date.now() } = {}) 
  */
 export async function verifyThroughQueue({
   root,
-  submission,
+  submission: requested,
   detach = false,
   checkpoint = async () => {},
   log = (line) => console.log(`[queue] ${line}`),
   pollMs = 3000,
 }) {
+  // Test selection uses base...head. A moving base ref can leave that diff unchanged.
+  const submission = requested.full
+    ? requested
+    : {
+        ...requested,
+        base: git(["merge-base", requested.base, requested.head], requested.checkout),
+      };
   ensureService(root);
   const key = await submit(root, submission);
   const path = join(queuePaths(root).keys, key);

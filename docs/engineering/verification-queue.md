@@ -15,7 +15,7 @@ On a shared host, `pnpm verify:pr` runs its quick checks, then hands the commit 
 | Nightly | `dohc-verification-nightly` scheduled task | `app.dohc.verification-nightly` LaunchAgent |
 
 - A newer commit on the same branch replaces that branch's waiting request and keeps its place.
-- The same commit with the same scope and gates can join an existing request or reuse a pass. Partial runs must also have the same base commit because the diff selects which tests run. Full runs can reuse another full run across bases.
+- The same commit with the same scope and gates can join an existing request or reuse a pass. Partial runs must also have the same Git merge base because the diff selects which tests run. Advancing main leaves the request reusable when the merge base stays the same. Full runs can reuse another full run across bases.
 - A run that fails because of the machine, such as low disk or Docker not answering, is retried after 30 s, 2 min, 5 min, then every 15 min. A run that fails a check is reported at once and never retried.
 - A run fails after two hours awake.
 - No run starts while free disk is under 40 GB. A second run starts only with 10 GB of free memory. A run with no other beside it waits up to 15 minutes for that much, then starts anyway. On a machine under 30 GiB, the floor is a third of its memory.

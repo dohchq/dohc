@@ -33,8 +33,9 @@ export interface ProfileContext {
 }
 
 function requiredEnv(name: string): string {
-  const value = process.env[name]?.trim();
-  if (!value) throw new Error(`${name} must be set by tools/perf-profiling/run-profiles.mjs.`);
+  const value = process.env[name];
+  if (!value?.trim())
+    throw new Error(`${name} must be set by tools/perf-profiling/run-profiles.mjs.`);
   return resolve(value);
 }
 
@@ -100,6 +101,7 @@ export async function writeProfileArtifact(
       null,
       2,
     )}\n`,
+    { flag: "wx" },
   );
 }
 
