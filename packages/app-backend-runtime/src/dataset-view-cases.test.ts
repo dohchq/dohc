@@ -5,6 +5,7 @@ import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { describe, expect, it, vi } from "vitest";
 import viewCasesJson from "../../../crates/dohc-engine-domain/tests/fixtures/collection-view-cases.json";
+import { compileDatasetOperations } from "./dataset-compiler.ts";
 import { evaluate } from "./guest.ts";
 import { DEFAULT_LIMITS } from "./protocol.ts";
 
@@ -107,6 +108,32 @@ function database(schema?: string) {
   return db;
 }
 
+async function read(
+  db: DatabaseSync,
+  source: string,
+  input: Record<string, unknown>,
+  persistentConnection: boolean,
+) {
+  const request = {
+    tables: ["views"],
+    source,
+    operation: "read",
+    callerJson: '{"kind":"owner"}',
+    inputJson: JSON.stringify(input),
+    nowMs: 1000,
+    requestId: "page",
+    secret: "",
+    readOnly: true,
+    files: [],
+    limits: DEFAULT_LIMITS,
+  };
+  try {
+    return await evaluate(db, request, { persistentConnection });
+  } finally {
+    db.setAuthorizer(null);
+  }
+}
+
 /** Every page of a read, two rows at a time, so each case crosses cursors. */
 async function readPaths(
   db: DatabaseSync,
@@ -116,21 +143,12 @@ async function readPaths(
   const paths: Paths = [];
   let after: unknown;
   for (;;) {
-    const request = {
-      tables: ["views"],
-      source: generateDatasetOperations(definition),
-      operation: "read",
-      callerJson: '{"kind":"owner"}',
-      inputJson: JSON.stringify({ ...input, limit: 2, ...(after ? { after } : {}) }),
-      nowMs: 1000,
-      requestId: "page",
-      secret: "",
-      readOnly: true,
-      files: [],
-      limits: DEFAULT_LIMITS,
-    };
-    const result = await evaluate(db, request, { persistentConnection });
-    db.setAuthorizer(null);
+    const result = await read(
+      db,
+      generateDatasetOperations(definition),
+      { ...input, limit: 2, ...(after ? { after } : {}) },
+      persistentConnection,
+    );
     const page = JSON.parse(result.resultJson) as {
       rows: Array<{ id: number }>;
       nextCursor: unknown;
@@ -145,6 +163,78 @@ const expected = ({ expectedPaths, data }: Case) => data?.expectedPaths ?? expec
 const applies = ({ data }: Case) => !data || data.expectedPaths !== undefined;
 
 describe("the generated Data read on the shared View cases", () => {
+  const board = structuredClone(definition);
+  const groupBy = fieldId("title");
+  board.tables[0]!.fields = board.tables[0]!.fields.filter(
+    (field) => field.fieldId === id(3) || field.fieldId === groupBy,
+  );
+  board.operations[0]!.fieldIds = [id(3), groupBy];
+  const boardSchema = generateDatasetSchema(board);
+  const boardSource = generateDatasetOperations(board);
+  const readGroups = (
+    db: DatabaseSync,
+    input: Record<string, unknown> = {},
+    source = boardSource,
+  ) => read(db, source, { groupBy, limit: 3, ...input }, true);
+
+  it("seeks distinct first-page groups, counting blanks and the lookahead once", async () => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(boardSchema + "BEGIN");
+      const insert = db.prepare("INSERT INTO views(key,title) VALUES (?,?)");
+      [null, "a", "", null, "A", "雪", "A"].forEach((title, i) => insert.run(i + 1, title));
+      const prepare = vi.spyOn(db, "prepare");
+      const compiled = await compileDatasetOperations(boardSource, board.operationsPath);
+      const first = await readGroups(db, {}, compiled);
+      expect(JSON.parse(first.resultJson)).toEqual({
+        groupBy,
+        groups: [null, "", "A"],
+        nextGroupCursor: { value: "A" },
+      });
+      expect(first.metrics).toEqual({ statementCount: 1, rowsRead: 4 });
+      const sql = prepare.mock.calls.at(-1)![0];
+      const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all(4);
+      expect(plan.map((row) => row.detail).join("\n")).toMatch(
+        /SEARCH views USING COVERING INDEX .*\(title>\?\)/,
+      );
+      expect(await readGroups(db)).toEqual(first);
+      expect(prepare.mock.calls.at(-1)![0]).toBe(sql);
+      for (const input of [
+        { groupAfter: { value: null } },
+        { groupAfter: { value: "A" } },
+        { search: "a" },
+        { filters: [{ fieldId: groupBy, value: "a" }] },
+      ]) {
+        await readGroups(db, input);
+        expect(prepare.mock.calls.at(-1)![0]).toMatch(/^SELECT DISTINCT /);
+      }
+      db.exec("DELETE FROM views");
+      expect(JSON.parse((await readGroups(db)).resultJson).groups).toEqual([]);
+      insert.run(1, null);
+      expect(JSON.parse((await readGroups(db)).resultJson).groups).toEqual([null]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each([
+    boardSchema.split("CREATE INDEX")[0],
+    boardSchema.replace('"title" TEXT', '"title" TEXT COLLATE NOCASE'),
+    boardSchema.replace('"title" TEXT', '"title" ANY'),
+    boardSchema.replace('"title" TEXT', '"title" REAL'),
+    boardSchema.replace(") STRICT;", ");"),
+  ])("keeps DISTINCT outside the generated group index and table shape %#", async (schema) => {
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(schema + "BEGIN");
+      const prepare = vi.spyOn(db, "prepare");
+      await readGroups(db);
+      expect(prepare.mock.calls.at(-1)![0]).toMatch(/^SELECT DISTINCT /);
+    } finally {
+      db.close();
+    }
+  });
+
   it.each(["asc", "desc"])(
     "seeks past blank dates and fills the same page with dated rows (%s)",
     async (direction) => {
