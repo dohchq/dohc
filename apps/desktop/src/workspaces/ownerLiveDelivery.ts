@@ -1338,16 +1338,18 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
                       notifyRenderer({ workspaceId });
                       dependencies.notifyOwnerDraftsChanged?.(workspaceId);
                     } else if (unpaused) notifyRenderer({ workspaceId });
+                    // Another note can pause for the first time while this delivery is in flight.
+                    const pausedCount = pausedOwnerDocuments.get(workspaceId)?.size;
                     setOwnerDeliveryStatus(
                       workspaceId,
-                      failures.size || paused.size || unavailable || historyHeld
+                      failures.size || pausedCount || unavailable || historyHeld
                         ? "retrying"
                         : preparing
                           ? "preparing"
                           : "active",
                       frozen.size && !ownerMustAct
                         ? "document-unavailable"
-                        : paused.size && !reason
+                        : pausedCount && !reason
                           ? "unsent-edits-limit"
                           : (reason ??
                             (historyHeld && !failures.size ? "live-history-held" : undefined)),
