@@ -58,7 +58,12 @@ function DeskRoom(props: Omit<ComponentProps<typeof CanvasRoom>, "reads">) {
 }
 
 // `shared`: a share of the Room's own channel, or one that reaches only its canvas.
-function room(id: string, shared: boolean | "canvas" = false, paths = ["Notes.md"]) {
+function room(
+  id: string,
+  shared: boolean | "canvas" = false,
+  paths = ["Notes.md"],
+  report = vi.fn(),
+) {
   return (
     <WorkspaceSessionProvider workspaceId="home">
       <ReactionStoreProvider workspaceId="home">
@@ -67,6 +72,7 @@ function room(id: string, shared: boolean | "canvas" = false, paths = ["Notes.md
             ctx={canvasContext({
               canvasTitles: new Map([["shop-folder", "Shop"]]),
               folder: id,
+              report,
               channel: channel({
                 id,
                 type: "chat",
@@ -313,6 +319,48 @@ it("chooses a local agent for just one post and keeps the model per Room", async
   expect(screen.queryByText("Nova will reply")).toBeNull();
   expect(screen.queryByRole("button", { name: /^Model for/ })).toBeNull();
 });
+
+it.each(["drop", "retry"])(
+  "waits for a file before sending a reopened Room draft on %s",
+  async (attempt) => {
+    const added = deferred<unknown>();
+    const report = vi.fn();
+    const importing = vi.fn(() => added.promise);
+    if (attempt === "retry") importing.mockRejectedValueOnce(new Error("Offline"));
+    vi.stubGlobal("dohcDesktop", {
+      ...bridgeMock,
+      ...chat.port,
+      importWorkspaceFiles: importing,
+      getDroppedFilePaths: () => ["/desk/clip.mp4"],
+    });
+    const view = render(room("Shop", false, [], report));
+    await emptyRoom();
+    write("Taking stock");
+    fireEvent.drop(input(), { dataTransfer: { files: [new File(["clip"], "clip.mp4")] } });
+    if (attempt === "retry") {
+      await waitFor(() => expect(report).toHaveBeenCalledOnce());
+      expect(screen.queryByTestId("chats-lane-adding-files")).toBeNull();
+      act(() => report.mock.calls[0]![2]());
+    }
+    view.rerender(room("Fair"));
+    await emptyRoom();
+    expect(screen.queryByTestId("chats-lane-adding-files")).toBeNull();
+    view.rerender(room("Shop"));
+    await emptyRoom();
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(started()).toEqual([]);
+    expect(input().value).toBe("Taking stock");
+    await act(async () => added.resolve({ imported: ["Shop/clip.mp4"], skipped: 0 }));
+    await screen.findByText("clip.mp4");
+    fireEvent.keyDown(input(), { key: "Enter" });
+    await waitFor(() => expect(started()).toHaveLength(1));
+    expect(started()[0]).toMatchObject({
+      channelId: "Shop",
+      body: "Taking stock\n@[Shop/clip.mp4]",
+      fileReferences: [{ path: "Shop/clip.mp4" }],
+    });
+  },
+);
 
 it("attaches a file to the draft where it was dropped even if the copy finishes later", async () => {
   const added = deferred<unknown>();

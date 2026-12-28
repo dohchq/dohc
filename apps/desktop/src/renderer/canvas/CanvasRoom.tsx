@@ -105,21 +105,40 @@ function save(key: string, value: string, report: Report) {
 }
 
 // An import can finish while its room is closed, or after a new view of the room opened.
-const activeDrafts = new Map<string, Set<(value: string) => void>>();
+const activeDrafts = new Map<string, Set<(value?: string) => void>>();
+const draftImports = new Map<string, number>();
 export function roomDraft(key: string, report: Report, unsaved?: Map<string, string>): TextDraft {
   const latest = () => unsaved?.get(key) ?? read(key);
   let current = latest();
   const subscribers = new Set<() => void>();
-  const update = (value: string) => {
-    current = value;
+  const update = (value?: string) => {
+    if (value !== undefined) current = value;
     for (const listener of subscribers) listener();
   };
+  const changed = (value?: string) => {
+    for (const receive of activeDrafts.get(key) ?? []) receive(value);
+  };
+  const count = () => draftImports.get(key) ?? 0;
   return {
+    imports: {
+      pending: () => draftImports.has(key),
+      begin() {
+        draftImports.set(key, count() + 1);
+        if (count() === 1) changed();
+        return () => {
+          if (count() > 1) draftImports.set(key, count() - 1);
+          else {
+            draftImports.delete(key);
+            changed();
+          }
+        };
+      },
+    },
     get: () => (subscribers.size ? current : latest()),
     set(value) {
       if (save(key, value, report)) unsaved?.delete(key);
       else unsaved?.set(key, value);
-      for (const receive of activeDrafts.get(key) ?? []) receive(value);
+      changed(value);
     },
     subscribe(listener) {
       if (!subscribers.size) {
