@@ -60,13 +60,15 @@ export function SelectionCanvas({
   const room = included.some((p) => p.source?.kind === "room");
   const linked = included.length - addresses - Number(room);
   const threads = selected.filter((p) => p.privateThread).length;
-  const unavailable = selected.length - included.length - threads;
+  const comparisons = selected.filter((p) => p.decision).length;
+  const unavailable = selected.length - included.length - threads - comparisons;
   const useful = linked + addresses > 0;
   const details = [
     linked && `${linked} linked widget${linked === 1 ? "" : "s"}`,
     addresses && `${addresses} saved address${addresses === 1 ? "" : "es"}`,
     room && (useful ? "Fresh Room" : "Room history stays here"),
     threads && "Private threads stay here",
+    comparisons && "Comparisons stay here",
     unavailable && `${unavailable} unavailable`,
     ink && "Ink stays here",
   ]

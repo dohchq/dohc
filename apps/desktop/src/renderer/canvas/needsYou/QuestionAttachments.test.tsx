@@ -249,7 +249,7 @@ it("lets the reader pair two pictures once and revisit the saved comparison", ()
   };
   const view = render(<CompareOnCanvas message={tracked} poll={poll} compare={compare} />);
   const button = () => screen.getByRole("button", { name: "Compare on canvas" });
-  fireEvent.click(button());
+  fireEvent.click(screen.getByRole("button", { name: "Pair pictures on canvas" }));
   expect(compare).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Grid.jpg" }));
   const binding = {

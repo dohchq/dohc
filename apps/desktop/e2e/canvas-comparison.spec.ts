@@ -57,6 +57,8 @@ test("a canvas comparison answers the original Room question with the chosen fra
       "--decision",
       JSON.stringify({ threadId, messageId, images }),
     ]);
+    // Wait for the layout change as well as the Room message.
+    await expect(current.locator("[data-cv-kind=decision]")).toHaveCount(1);
     await expect(current.getByRole("button", { name: "Compare on canvas" })).toBeVisible();
 
     await createCanvas(page);

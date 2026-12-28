@@ -189,7 +189,11 @@ export function CompareOnCanvas({
   const [pairing, pair] = useState(false);
   if (placed)
     return (
-      <SecondaryButton size="compact" onClick={() => compare(placed)}>
+      <SecondaryButton
+        size="compact"
+        className="inline-flex items-center gap-1.5"
+        onClick={() => compare(placed)}
+      >
         <Images size={14} aria-hidden />
         Compare on canvas
       </SecondaryButton>
@@ -234,9 +238,9 @@ export function CompareOnCanvas({
       <GhostButton onClick={() => pair(false)}>Cancel</GhostButton>
     </div>
   ) : (
-    <GhostButton onClick={() => pair(true)}>
+    <GhostButton className="inline-flex items-center gap-1.5" onClick={() => pair(true)}>
       <Images size={14} aria-hidden />
-      Compare on canvas
+      Pair pictures on canvas
     </GhostButton>
   );
 }

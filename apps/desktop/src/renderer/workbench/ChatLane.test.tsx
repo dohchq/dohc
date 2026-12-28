@@ -609,8 +609,8 @@ describe("ChatLane", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
-  it("keeps a personal poll answerable when it is outside Needs You", async () => {
-    const poll = message({ id: "poll", body: "Which frame?", authorKind: "human" });
+  function picturePoll(authorKind: "human" | "agent") {
+    const poll = message({ id: "poll", body: "Which frame?", authorKind });
     poll.attachments = ["one", "two"].map((attachmentId) => ({
       attachmentId,
       objectId: attachmentId,
@@ -632,7 +632,21 @@ describe("ChatLane", () => {
         },
       ],
     });
-    render(
+    const card = {
+      id: crypto.randomUUID(),
+      reference: "decision" as const,
+      bounds: { x: 0, y: 0, width: 720, height: 470 },
+      z: 1,
+      decision: {
+        threadId: poll.threadId,
+        messageId: poll.id,
+        images: [
+          { option: "First", attachmentId: "one" },
+          { option: "Second", attachmentId: "two" },
+        ],
+      },
+    };
+    return (paired: boolean) => (
       <WorkspaceSessionProvider workspaceId="workspace-a">
         <ReactionStoreProvider workspaceId="workspace-a">
           <PendingSendsProvider workspaceId="workspace-a">
@@ -643,13 +657,39 @@ describe("ChatLane", () => {
               onError={onError}
               revision={0}
               compare={vi.fn()}
+              comparisons={paired ? [card] : []}
+              canCompare={() => authorKind === "agent"}
             />
           </PendingSendsProvider>
         </ReactionStoreProvider>
-      </WorkspaceSessionProvider>,
+      </WorkspaceSessionProvider>
     );
+  }
+  it("keeps a personal poll answerable when it is outside Needs You", async () => {
+    const view = picturePoll("human");
+    const { rerender } = render(view(false));
     await screen.findByText("First");
-    expect(screen.queryByText("Compare on canvas")).toBeNull();
+    expect(screen.queryByText("Pair pictures on canvas")).toBeNull();
+    rerender(view(true));
+    expect(screen.getAllByTestId("chats-lane-poll-option")).toHaveLength(2);
+    expect(screen.queryByText("Answer here")).toBeNull();
+  });
+  it("keeps a deselected Room note reachable when the comparison cannot adopt it", async () => {
+    const view = picturePoll("agent");
+    const { rerender } = render(view(false));
+    await screen.findByText("Second");
+    const second = () => screen.getAllByTestId("chats-lane-poll-option")[1]!;
+    fireEvent.click(second());
+    fireEvent.click(screen.getByTestId("chats-lane-poll-add-note"));
+    fireEvent.change(screen.getByTestId("chats-lane-poll-note"), {
+      target: { value: "Keep the cover" },
+    });
+    fireEvent.click(second());
+    expect(screen.queryByTestId("chats-lane-poll-note")).toBeNull();
+    rerender(view(true));
+    expect(screen.queryByText("Answer here")).toBeNull();
+    fireEvent.click(second());
+    expect(screen.getByDisplayValue("Keep the cover")).toBeTruthy();
   });
 
   describe("returning to a resolved poll's answer", () => {

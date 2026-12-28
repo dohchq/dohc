@@ -89,11 +89,11 @@ export function roomPollAnswer(saved: string, messageId: string, options: readon
 }
 
 function openDrafts(
-  saved: string,
+  saved: z.infer<typeof UnsentAnswers>,
   decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>,
 ): Map<string, BatchPollDraft> {
   const open = new Map<string, BatchPollDraft>();
-  for (const [messageId, { choice, notes, other }] of Object.entries(readAnswers(saved))) {
+  for (const [messageId, { choice, notes, other }] of Object.entries(saved)) {
     const decision = decisionsByMessage.get(messageId);
     if (decision?.state !== "open" || choice === undefined) continue;
     if (choice === "other") {
@@ -339,10 +339,14 @@ export function useBatchPolls(input: {
     input;
   const [sticky, setSticky] = useState<StickyBatchAnchor | null>(null);
   const saved = useSyncExternalStore(answers.subscribe, answers.get, answers.get);
-  const drafts = useMemo(() => openDrafts(saved, decisionsByMessage), [decisionsByMessage, saved]);
+  const stored = useMemo(() => readAnswers(saved), [saved]);
+  const drafts = useMemo(
+    () => openDrafts(stored, decisionsByMessage),
+    [decisionsByMessage, stored],
+  );
   // Two changes can come before the next render.
   const latestDrafts = useCallback(
-    () => openDrafts(answers.get(), decisionsByMessage),
+    () => openDrafts(readAnswers(answers.get()), decisionsByMessage),
     [answers, decisionsByMessage],
   );
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -516,6 +520,7 @@ export function useBatchPolls(input: {
     polls,
     active,
     pollIds,
+    stored,
     drafts,
     activeId: activeId ?? polls[0]?.message.id ?? "",
     collapsed,

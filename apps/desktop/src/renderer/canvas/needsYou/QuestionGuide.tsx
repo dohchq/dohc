@@ -55,7 +55,9 @@ export function QuestionGuide(props: {
             ? widgets.get("thread:" + source.linkId)
             : undefined
           : (question.kind === "chat" ? question.channelId : source?.channelId) === channel
-            ? (comparisons.get(question.id) ?? room)
+            ? question.kind === "chat" && !question.post
+              ? (comparisons.get(question.id) ?? room)
+              : room
             : undefined;
       if (!placement) continue;
       const target = targets.get(placement.id);

@@ -787,7 +787,10 @@ export function ChatLane(props: {
             }
           : {};
       const comparison = comparisonFor(message);
-      const linked = comparison && !stagedDraft && decision?.state === "open";
+      // Deselecting an option hides its note. Until the comparison has
+      // adopted it, keep the Room controls that can reveal it again.
+      const linked =
+        comparison && !Object.hasOwn(batch.stored, message.id) && decision?.state === "open";
       return (
         <>
           {props.previewQuestionFiles &&
@@ -916,6 +919,7 @@ export function ChatLane(props: {
       sending,
       batch.pollIds,
       batch.drafts,
+      batch.stored,
       batch.pickOption,
       batch.changeText,
       selectSingleOption,

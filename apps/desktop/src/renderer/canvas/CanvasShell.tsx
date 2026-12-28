@@ -2926,7 +2926,7 @@ function Desk({
             ? source.channelId
             : null;
       const room = channelId ? recordsByRoom.get(channelId) : undefined;
-      if (room && question.kind === "chat" && !agentOff(room.channel)) {
+      if (room && question.kind === "chat" && !question.post && !agentOff(room.channel)) {
         const target = decisionOn(room.layout.cards, question);
         if (target) {
           showComparison(room.layout.id, target.id, question);
@@ -3327,15 +3327,18 @@ function Desk({
       }
       let card: string | undefined;
       const { changed, step } = change(canvas, (layout) => {
+        const arrived = decisionOn(layout.cards, decision);
+        if (arrived) {
+          card = arrived.id;
+          return layout;
+        }
         const placed = placeDecision(layout, decision);
         card = placed.card.id;
         placedHere.current.add(card);
         return placed.layout;
       });
-      if (changed && card) {
-        announce("Added comparison to canvas.", canvas, step);
-        showComparison(canvas, card, question);
-      }
+      if (changed) announce("Added comparison to canvas.", canvas, step);
+      if (card) showComparison(canvas, card, question);
     },
     closeQuestion: () => setQuestionFocus(null),
     recordsById,
