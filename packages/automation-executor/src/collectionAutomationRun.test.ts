@@ -119,24 +119,24 @@ function workspace(docs: readonly Doc[], fault: Fault | null = null) {
   const keys = new Map<string, JsonValue>();
   let events = 0;
   let dead = false;
+  let interrupted: Fault["when"] | null = null;
+  function crash(when: Fault["when"]): never {
+    interrupted = when;
+    dead = true;
+    throw new Crash("Stopped " + when);
+  }
   const durable = async <T>(work: () => Promise<T>, torn?: () => Promise<unknown>): Promise<T> => {
     if (dead) throw new Crash("The process stopped.");
     events += 1;
-    if (fault?.at === events && fault.when === "before") {
-      dead = true;
-      throw new Crash("Stopped before.");
-    }
-    if (fault?.at === events && fault.when === "mid" && torn) {
+    if (fault?.at !== events) return work();
+    if (fault.when === "before") crash("before");
+    if (fault.when === "mid") {
+      if (!torn) throw new Error("A torn write requires a whole save.");
       await torn();
-      dead = true;
-      throw new Crash("Stopped midway.");
+      crash("mid");
     }
-    const result = await work();
-    if (fault?.at === events && fault.when !== "before") {
-      dead = true;
-      throw new Crash("Stopped after.");
-    }
-    return result;
+    await work();
+    crash("after");
   };
   // What the last whole save said of the run's outcome, which a save cut short leaves in place.
   let savedOutcome: StoredRun["outcome"] = null;
@@ -260,6 +260,7 @@ function workspace(docs: readonly Doc[], fault: Fault | null = null) {
     records,
     keys,
     events: () => events,
+    interrupted: () => interrupted,
     restart: () => {
       dead = false;
     },
@@ -492,26 +493,24 @@ const valuesOf = (space: ReturnType<typeof workspace>) =>
 describe("a stepwise run", () => {
   it("rechecks a destination at effect time after caching its planning resolution", async () => {
     const space = workspace([task("rec_t", { Count: 1 })]);
-    const store = createAutomationRunStore(
-      testStoreFolder(await createTestScratch("dohc-target-recheck-")),
-    );
-    const dependencies = space.dependencies(store);
-    let resolutions = 0;
+    const dependencies = space.dependencies(await scratchStore());
+    let replaced = false;
     const signal = new AbortController().signal;
     const outcome = await runCollectionAutomation(
       {
         ...dependencies,
+        beforeEffect: () => {
+          replaced = true;
+        },
         targets: {
-          resolve: async (path) => {
-            resolutions += 1;
-            return resolutions === 1
-              ? await dependencies.targets.resolve(path)
-              : {
+          resolve: async (path) =>
+            replaced
+              ? {
                   kind: "problem",
                   code: "descriptor-mismatch",
                   problem: "The destination was replaced.",
-                };
-          },
+                }
+              : dependencies.targets.resolve(path),
         },
       },
       {
@@ -526,7 +525,6 @@ describe("a stepwise run", () => {
       },
     );
     expect(outcome).toMatchObject({ kind: "failed", error: "The destination was replaced." });
-    expect(resolutions).toBe(2);
     expect(space.records.get("rec_t")!.values.Count).toBe(1);
   });
 
@@ -650,11 +648,13 @@ describe("a stepwise run that stops", () => {
     expect(points).toBeGreaterThan(8);
     for (const [at, when] of [
       [1, "before"],
-      [Math.ceil(points / 2), "mid"],
+      [Math.ceil(points / 2), "after"],
+      [points, "mid"],
       [points, "after"],
     ] as const) {
       const space = workspace(docs, { at, when });
       await expect(runToEnd(space, definition), `${when} ${at}`).resolves.toEqual({ kind: "done" });
+      expect(space.interrupted()).toBe(when);
       expect(valuesOf(space), `${when} ${at}`).toEqual(expected);
       expect(
         [...space.records.values()].filter((doc) => doc.collection === "Log"),

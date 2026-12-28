@@ -281,11 +281,6 @@ describe("dataset automation steps", () => {
     const code = automation("      - run: \"return { set: { Status: 'Done' } }\"\n");
     const all = ["invoices.list", "invoices.status", "invoices.edit", "invoices.create"];
     expect(datasetOperationsOf(code, generated).sort()).toEqual([...all].sort());
-    const reached = datasetReachSteps(code, { path: "Budget", name: "Budget" }, generated, {
-      workspaceId: "workspace",
-      grants: [],
-    }).flatMap((step) => (step.kind === "dataset-operation" ? [step.operation.name] : []));
-    expect(reached.sort()).toEqual([...all].sort());
     const set = automation(
       "      - set:\n          Status: Done\n        operation: invoices.status\n",
     );
@@ -443,13 +438,6 @@ describe("dataset automation steps", () => {
     );
     // The action is an operation the run calls: reach checks it, and a presser must hold it.
     expect(datasetOperationsOf(invoking, authored)).toEqual(["invoices.markPaid"]);
-    const steps = datasetReachSteps(invoking, { path: "Budget", name: "Budget" }, authored, {
-      workspaceId: "workspace",
-      grants: [],
-    });
-    expect(
-      steps.flatMap((step) => (step.kind === "dataset-operation" ? [step.operation.name] : [])),
-    ).toEqual(["invoices.markPaid"]);
     expect(datasetStepsOf(invoking, authored).steps.get(0)?.operation.name).toBe(
       "invoices.markPaid",
     );

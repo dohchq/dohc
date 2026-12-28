@@ -4,12 +4,22 @@ import {
   datasetPrincipalKey,
 } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
-import type { DatasetDefinition } from "@dohc/security-contract/dataset";
+import type { DatasetDefinition, DatasetOperation } from "@dohc/security-contract/dataset";
 import type { RelayButtonAuthority } from "@dohc/workspace-contracts/relay";
 import { describeButtonPresser } from "./buttonPresser";
 import { canPressInventory, type AutomationInventory } from "./automationInventory";
 
 const id = (value: number) => `00000000-0000-4000-8000-${String(value).padStart(12, "0")}`;
+const read: DatasetOperation = {
+  operationId: id(4),
+  name: "read",
+  label: "Read",
+  tableId: id(2),
+  kind: "read",
+  access: "helper",
+  readOnly: true,
+  fieldIds: [id(3)],
+};
 const definition: DatasetDefinition = {
   formatVersion: 1,
   datasetId: id(1),
@@ -28,26 +38,15 @@ const definition: DatasetDefinition = {
     },
   ],
   operations: [
+    read,
     {
-      operationId: id(4),
-      name: "read",
-      label: "Read",
-      tableId: id(2),
-      kind: "read",
-      access: "helper",
-      readOnly: true,
-      fieldIds: [id(3)],
-    },
-    {
+      ...read,
       operationId: id(5),
       name: "ownerRead",
       label: "Private owner label",
-      tableId: id(2),
-      kind: "read",
       access: "owner",
-      readOnly: true,
-      fieldIds: [id(3)],
     },
+    { ...read, operationId: id(6), name: "secondRead", label: "Second read" },
   ],
 };
 const revision = describeDatasetRevision({
@@ -79,14 +78,17 @@ it("unions only the presser's current grants and filters owner-only operations",
       workspaceId: "w",
       grants: [
         { principalKey: datasetPrincipalKey("w", "first", "person"), operationIds: [id(4)] },
-        { principalKey: datasetPrincipalKey("w", "second", "person"), operationIds: [id(5)] },
+        {
+          principalKey: datasetPrincipalKey("w", "second", "person"),
+          operationIds: [id(5), id(6)],
+        },
         { principalKey: datasetPrincipalKey("w", "owner", "owner"), operationIds: [id(4), id(5)] },
       ],
     }),
   };
   expect(
     describeButtonPresser(host, authority, id(1)).operations.map((value) => value.operationId),
-  ).toEqual([id(4)]);
+  ).toEqual([id(4), id(6)]);
   expect(() =>
     describeButtonPresser(host, { ...authority, workspaceId: "forged" }, id(1)),
   ).toThrow();

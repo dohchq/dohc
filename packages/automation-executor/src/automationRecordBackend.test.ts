@@ -710,11 +710,15 @@ describe("cross-Collection authored actions", () => {
     authored(f, "Source");
     authored(f, "Other");
     const add =
-      "      - add-record:\n          Status: Open\n        collection: Target\n        as: added\n";
+      "      - add-record:\n          Status: Added\n        collection: Target\n        as: added\n";
     expect(await f.run(automation(add + actionStep("Other")))).toMatchObject({
       kind: "done",
     });
-    expect(f.calls.every((call) => call.datasetId !== "Source-dataset")).toBe(true);
+    expect([...f.docs.values()].filter((doc) => doc.collection === "Target")).toMatchObject([
+      { id: "Target-same", status: "Open" },
+      { status: "Added" },
+    ]);
+    expect(f.calls).toMatchObject([{ datasetId: "Other-dataset", operationId: "action" }]);
     const blocked = await fixture(true);
     authored(blocked, "Source");
     authored(blocked, "Target");
