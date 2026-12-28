@@ -25,14 +25,15 @@ it
       const file = join(home.root, original);
       await writeFile(file, "latest");
       await waitForPathMoments(home.capture, original, 1);
+      const copies = outsideWriteCopies({ ...home, rootPath: home.root });
       await expect(
-        outsideWriteCopies({ ...home, rootPath: home.root }).beforeWrite(
+        copies.beforeWrite(
           path,
           null,
           () => true,
           async () => false,
           async (diskSha256, keepAs, diskIdentity) => {
-            await home.withEngine((client) =>
+            return home.withEngine((client) =>
               client.materializeHeads([
                 {
                   path,
@@ -44,12 +45,13 @@ it
                     moveOriginal: { diskIdentity, keepAs },
                   },
                 },
-              ]),
+              ]).then((skipped) => skipped?.includes(path) ? "superseded" as const : undefined),
             );
           },
           0,
         ),
-      ).rejects.toThrow("conflict-stale-target");
+      ).resolves.toMatchObject({kept:false, unchanged:true});
+      expect(await copies.list()).toEqual([]);
       expect(await readFile(file, "utf8")).toEqual("latest");
       expect(await readdir(home.root)).not.toContain("film (kept copy).mov");
     } finally {

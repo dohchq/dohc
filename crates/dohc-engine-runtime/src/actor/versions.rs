@@ -2079,8 +2079,10 @@ impl ActorHandle {
             .collect();
         self.materialize_pull_heads(workspace_id, root_dir, approved, self_writes, now_ms)
             .await
+            .map(|_| ())
     }
 
+    /// Return the paths where a newer head prevented a requested original-file move.
     pub async fn materialize_pull_heads(
         &self,
         workspace_id: String,
@@ -2088,7 +2090,7 @@ impl ActorHandle {
         approved: HashMap<String, ApprovedHead>,
         self_writes: Arc<dyn SelfWriteRecorder>,
         now_ms: i64,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Vec<String>, RuntimeError> {
         self.run(move |store, _cache| {
             let active = VersionedTextStore::new(store)
                 .get_active_version(&workspace_id)?
@@ -2246,7 +2248,7 @@ pub(super) fn materialize_relay_page_on_store(
             token,
         );
         match arrived {
-            Ok(()) => {}
+            Ok(_) => {}
             Err(RuntimeError::Cancelled) => break,
             Err(error) => {
                 cancel_failed_arrivals(store, workspace_id, &version, &[&path], now_ms)?;
@@ -2402,15 +2404,16 @@ fn materialize_page_on_store(
     self_writes: &dyn SelfWriteRecorder,
     now_ms: i64,
     token: &CancellationToken,
-) -> Result<(), RuntimeError> {
+) -> Result<Vec<String>, RuntimeError> {
+    let mut skipped_moves = Vec::new();
     if store.is_passive() {
-        return Ok(());
+        return Ok(skipped_moves);
     }
     if token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
     }
     if changes.is_empty() {
-        return Ok(());
+        return Ok(skipped_moves);
     }
     let active = VersionedTextStore::new(store)
         .get_active_version(workspace_id)?
@@ -2475,7 +2478,10 @@ fn materialize_page_on_store(
             if pull.head != current {
                 // A captured save can supersede a redelivered deletion. Its
                 // new head owns the path, so this removal has nothing to do.
-                if pull.head.is_none() && pull.move_original.is_none() {
+                if pull.head.is_none() {
+                    if pull.move_original.is_some() {
+                        skipped_moves.push(change.path);
+                    }
                     continue;
                 }
                 return Err(DomainError::ConflictStaleTarget.into());
@@ -2521,7 +2527,10 @@ fn materialize_page_on_store(
                 )?
                 .is_empty()
             {
-                return Err(DomainError::ConflictStaleTarget.into());
+                // An existing head at another spelling owns this entry.
+                // Retire only the pending move request, never the file.
+                skipped_moves.push(change.path);
+                continue;
             }
             let placement = dohc_engine_files::materialize::WholeFileTarget::Keep {
                 sha256: sha256.clone(),
@@ -2896,7 +2905,7 @@ fn materialize_page_on_store(
         &projected_paths,
         now_ms,
     )?;
-    Ok(())
+    Ok(skipped_moves)
 }
 
 /// End the file writes this page's Y.Doc projections queued. A server's

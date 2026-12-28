@@ -46,7 +46,7 @@ type KeepOriginal = (
   keepAs: string,
   diskIdentity: string,
   moveReceiptId?: string,
-) => Promise<void>;
+) => Promise<void | "superseded">;
 const guard = {
   path: ".dohc/local/outside-write-copies",
   lead: "dohc could not keep a copy of a changed file, so it left the file as it was.",
@@ -351,19 +351,35 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       loaded = null;
     return result;
   }
+  // A directory on Windows can have two spellings that JavaScript's
+  // contextual lowercase distinguishes (for example final sigma). Confirm
+  // every differently spelled ancestor is an actual directory, not a link.
+  async function sameParents(path: string, relative: string) {
+    if (relative === path) return true;
+    if (process.platform === "linux" || pathCollisionKey(path) !== pathCollisionKey(relative)) return false;
+    const actual = relative.split("/");
+    const parts = path.split("/");
+    if (parts.length !== actual.length || parts.at(-1) !== actual.at(-1)) return false;
+    let spelled = workspace.rootPath;
+    let resolved = workspace.rootPath;
+    for (let index = 0; index < parts.length - 1; index++) {
+      const segment = parts[index]!;
+      spelled = join(spelled, segment);
+      resolved = join(resolved, actual[index]!);
+      if(segment === actual[index]) continue;
+      const left=await lstat(spelled,{bigint:true});
+      const right=await lstat(resolved,{bigint:true});
+      if (!left.isDirectory() || !right.isDirectory() || left.ino===0n || left.dev!==right.dev || left.ino!==right.ino) return false;
+    }
+    return true;
+  }
   async function readSource(path: string) {
     const { relative, resolvedAbsolute: absolute } = await resolved(path);
     const entry = await lstat(absolute, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
       throw error;
     });
-    // macOS can return a decomposed spelling for an ordinary directory.
-    // Windows can store those two spellings as distinct directories.
-    const spelling = (name: string) => {
-      if (process.platform === "linux") return name;
-      return (process.platform === "darwin" ? name.normalize("NFC") : name).toLowerCase();
-    };
-    const unlinked = spelling(relative) === spelling(path);
+    const unlinked = await sameParents(path, relative);
     const plain = unlinked && (entry === null || entry.isFile());
     if (!entry?.isFile() || entry.isSymbolicLink()) return { plain, unlinked, source: null };
     return { plain, unlinked, source: { absolute, entry, sha256: await digest(absolute) } };
@@ -548,7 +564,11 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         const moving = join(dir, prefix + "moving");
         await atomicWriteFile(moving, JSON.stringify(record));
         try {
-          await keepOriginal(sha256, posix.basename(copy), identity, moved && attempt);
+          const result = await keepOriginal(sha256, posix.basename(copy), identity, moved && attempt);
+          if (result === "superseded") {
+            await unlink(moving);
+            return result;
+          }
           // On a second move the engine added the staged file's identity.
           const stamped =
             moved &&
@@ -596,8 +616,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       if (keepOriginal) {
         // The engine moves the original itself, so an editor that still has
         // it open keeps writing into the kept copy. Both moves are exclusive.
-        await remember(copy);
-        return true;
+        return (await remember(copy)) ?? true;
       }
       try {
         file = await open(destination, "wx", 0o600);
@@ -712,6 +731,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       useHead: boolean;
       diskSha256: string | null;
       unchanged?: boolean;
+      recordedArrivals?: string[];
     }> {
       return enqueue(async () => {
         const { plain, unlinked, source } = await readSource(path).catch((cause) =>
@@ -729,13 +749,14 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         // A case-only rename can give the same entry both a removal and
         // a write. Let the write keep the original under its new name.
         // Match the directory entry itself, not just a folded string or inode.
-        if (
-          plain &&
-          !incoming &&
-          arriving?.length &&
-          (await matchingEntries(path, source.entry, arriving)).length
-        )
-          return { kept: false, useHead: false, diskSha256: source.sha256, unchanged: true };
+        if (plain && !incoming && arriving?.length) {
+          const matches = await matchingEntries(path, source.entry, arriving).catch((cause) => copyFailure(path, cause));
+          if (matches.length) {
+            const recorded = await isRecorded(path, source.sha256);
+            return { kept: false, useHead: false, diskSha256: source.sha256, unchanged: true,
+              recordedArrivals: recorded ? matches.map(match=>match.path) : [] };
+          }
+        }
         const diskSha256 = source.sha256;
         const moved = await movedOriginal(path, source).catch((cause) => copyFailure(path, cause));
         const incomingSha256 =
@@ -762,17 +783,15 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         // History failures stop the write without suggesting a folder-access fix.
         if (!moved && (await isRecorded(path, diskSha256)))
           return { kept: false, useHead: plain, diskSha256 };
-        return {
-          kept: await keepCopy(
+        const kept = await keepCopy(
             path,
             source,
             admitCopy,
             stored || moved || (plain && privatePullLimit !== undefined) ? keepOriginal : undefined,
             moved,
-          ).catch((cause) => copyFailure(path, cause)),
-          useHead: false,
-          diskSha256,
-        };
+          ).catch((cause) => copyFailure(path, cause));
+        if (kept === "superseded") return {kept:false, unchanged:true, useHead:false, diskSha256};
+        return {kept, useHead:false, diskSha256};
       });
     },
   };

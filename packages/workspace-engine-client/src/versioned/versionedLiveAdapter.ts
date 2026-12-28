@@ -1967,10 +1967,11 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
   /** Apply approved heads and guarded pull removals in the workspace writer. */
   async materializeHeads(
     files: WorkspaceMethodParamsMap[typeof WORKSPACE_METHOD.filesMaterializeHeads]["files"],
-  ): Promise<void> {
+  ) {
     const answer = await this.workspaceRequest(WORKSPACE_METHOD.filesMaterializeHeads, { files });
     if ("blocked" in answer)
       throw new VersionFilesError({ kind: "blocked", files: answer.blocked });
+    return answer.skippedMoves ?? [];
   }
 
   /** Whether this workspace keeps files over 10 MB, and those in the version on disk. */

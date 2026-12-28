@@ -3016,6 +3016,7 @@ export function createWorkspaceEngineCapture(
       versionId: string;
       heads: Parameters<CaptureVersionedTextStore["materializeHeads"]>[0];
       arrivals: Map<string, MaterializeOperation[]>;
+      recordedArrivals: Map<string,string>;
     },
     nameTaken = reserveCopyNames(operations),
   ): Promise<void> {
@@ -3167,13 +3168,13 @@ export function createWorkspaceEngineCapture(
               assertEngineWritablePath(path, policy, { fits: operation.fits });
               return !nameTaken(path);
             },
-            async (path, sha256) => copy === "unrecorded" && isRecorded(operation, path, sha256),
+            async (path, sha256) => copy === "unrecorded" && (pull?.recordedArrivals.get(path) === sha256 || isRecorded(operation, path, sha256)),
             incoming || guarded
               ? async (diskSha256, keepAs, diskIdentity, moveReceiptId) => {
                   copied = true;
                   if (guarded && pull && !moveReceiptId) {
                     const { engine } = await lookupContext();
-                    await engine.materializeHeads([
+                    const skipped = await engine.materializeHeads([
                       {
                         path: operation.path,
                         diskSha256,
@@ -3185,6 +3186,10 @@ export function createWorkspaceEngineCapture(
                         },
                       },
                     ]);
+                    if (skipped.includes(operation.path)) {
+                      copied=false;
+                      return "superseded" as const;
+                    }
                     return;
                   }
                   if (!incoming) throw new Error("Cannot delete a moved original.");
@@ -3207,6 +3212,9 @@ export function createWorkspaceEngineCapture(
               ? pull?.arrivals.get(pathCollisionKey(operation.path))
               : undefined,
           );
+          if (pull && checked.diskSha256 && checked.recordedArrivals) {
+            for (const arrival of checked.recordedArrivals) pull.recordedArrivals.set(arrival,checked.diskSha256);
+          }
           if (guarded && operation.kind === "delete") await diskWriter.clearTemporary(absolute);
           if (copied || checked.unchanged) continue;
           copied = checked.kept;
@@ -9444,13 +9452,14 @@ export function createWorkspaceEngineCapture(
           };
           const nameTaken = reserveCopyNames(changed);
           const arrivals = new Map<string, MaterializeOperation[]>();
+          const recordedArrivals = new Map<string,string>();
           const write = async (operations: readonly MaterializeOperation[]) => {
             const heads: Parameters<typeof engine.materializeHeads>[0] = [];
             await materialize(
               operations,
               policy,
               "unrecorded",
-              { versionId: activeVersionId, heads, arrivals },
+              { versionId: activeVersionId, heads, arrivals, recordedArrivals },
               nameTaken,
             );
             if (!heads.length) return;

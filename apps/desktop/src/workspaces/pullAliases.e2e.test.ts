@@ -1,7 +1,8 @@
+import * as outside from "./outsideWriteCopies";
 import { holdWithoutShareDelete } from "./workspaceEngineCaptureRust.fixture";
-import { readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   engine,
   pullCaptured,
@@ -24,6 +25,61 @@ async function send(a: Device, b: Device) {
 describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform))(
   "pulling renamed files",
   () => {
+    it("preserves a completed save after a Greek folder changes case", async () => {
+      const path = "A\u03a3/photo.png";
+      const other = "a\u03c3";
+      const create = outside.outsideWriteCopies;
+      let saved = false;
+      vi.spyOn(outside, "outsideWriteCopies").mockImplementation((workspace) => {
+        const copies = create(workspace);
+        const check = copies.beforeWrite;
+        copies.beforeWrite = async (...args) => {
+          if (args[0] !== path || args[1] !== null) return check(...args);
+          await rename(join(workspace.rootPath, "A\u03a3"), join(workspace.rootPath, other));
+          const file = join(workspace.rootPath, path);
+          expect(await readFile(file)).toEqual(picture(1));
+          const result = await check(...args);
+          await writeFile(file, picture(3));
+          saved = true;
+          return result;
+        };
+        return copies;
+      });
+      try {
+        await twoDevices({
+          seed: (a) => writeAndCapture(a.daemon, a.root, path, picture(1)),
+          work: async (a, b) => {
+            await send(a, b);
+            await rm(join(a.root, path));
+            await send(a, b);
+            expect(saved).toBe(true);
+            const copies = await b.daemon.capture.listKeptCopies();
+            expect(copies.keptCopies.map((row) => row.path)).toEqual([path]);
+            const result = await b.daemon.capture.saveKeptCopy(copies.keptCopies[0]!.id);
+            if (result.status !== "saved") throw new Error(result.status);
+            expect(await readFile(join(b.root, result.path))).toEqual(picture(3));
+          },
+        });
+      } finally {
+        vi.restoreAllMocks();
+      }
+    }, 60000);
+    it("does not publish a copy after a peer edits before renaming", async () => {
+      await twoDevices({
+        seed: (a) => writeAndCapture(a.daemon, a.root, "note.txt", "v1"),
+        work: async (a, b) => {
+          await send(a, b);
+          await writeAndCapture(a.daemon, a.root, "note.txt", "v2");
+          await rename(join(a.root, "note.txt"), join(a.root, "Note.txt"));
+          await send(a, b);
+          expect(await readFile(join(b.root, "Note.txt"), "utf8")).toEqual("v2");
+          expect((await readdir(b.root)).filter((name) => name.includes("kept copy"))).toEqual([]);
+          const copies = await b.daemon.capture.listKeptCopies();
+          expect(copies.keptCopies).toEqual([]);
+          expect(copies.outsideWriteCopies).toEqual([]);
+        },
+      });
+    }, 60000);
     it("lets the new spelling keep a grown file once", async () => {
       await twoDevices({
         seed: (a) => writeAndCapture(a.daemon, a.root, "film.bin", picture(1)),

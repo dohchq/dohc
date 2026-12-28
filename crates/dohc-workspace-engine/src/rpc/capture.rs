@@ -504,7 +504,8 @@ impl EngineService {
             )
             .await;
         match written {
-            Ok(()) => Ok(json!({ "materialized": true })),
+            Ok(skipped) if skipped.is_empty() => Ok(json!({ "materialized": true })),
+            Ok(skipped) => Ok(json!({ "materialized": true, "skippedMoves": skipped })),
             Err(dohc_engine_runtime::RuntimeError::PageFilesBlocked(blocked)) => {
                 Ok(blocked_json(blocked))
             }

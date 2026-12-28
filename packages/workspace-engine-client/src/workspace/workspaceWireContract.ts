@@ -1567,7 +1567,7 @@ const WorkspaceResultSchemas = {
   ]),
   [WORKSPACE_METHOD.filesReplace]: mutableStruct({ replaced: Schema.Literal(true) }),
   [WORKSPACE_METHOD.filesMaterializeHeads]: Schema.Union([
-    mutableStruct({ materialized: Schema.Literal(true) }),
+    mutableStruct({ materialized: Schema.Literal(true), skippedMoves: Schema.optional(Schema.Array(Schema.String)) }),
     VersionBlockedSchema,
   ]),
   /** Whether this workspace keeps files over 10 MB, and those in the version on disk. */
