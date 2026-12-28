@@ -1219,6 +1219,22 @@ impl PreparedPullHydration {
     }
 }
 
+/// Append queued operations missing from the fetched page and return the original page length.
+fn append_queued(ops: &mut Vec<ReplicationEnvelope>, queued: &[ReplicationEnvelope]) -> usize {
+    let fetched = ops.len();
+    let fetched_coordinates: BTreeSet<_> = ops
+        .iter()
+        .map(|op| (op.origin_id.clone(), op.origin_seq))
+        .collect();
+    ops.extend(
+        queued
+            .iter()
+            .filter(|op| !fetched_coordinates.contains(&(op.origin_id.clone(), op.origin_seq)))
+            .cloned(),
+    );
+    fetched
+}
+
 /// A received canvas's recorded Comments that only this request has sent,
 /// as one batch or, with `singly`, one op at a time from the record's start.
 /// The transport holds the answer to that send for the request's next run,
@@ -3641,19 +3657,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     }
                 };
 
-                let fetched_coordinates: BTreeSet<_> = ops
-                    .iter()
-                    .map(|op| (op.origin_id.clone(), op.origin_seq))
-                    .collect();
-                let fetched_op_count = ops.len();
-                ops.extend(
-                    queued
-                        .iter()
-                        .filter(|op| {
-                            !fetched_coordinates.contains(&(op.origin_id.clone(), op.origin_seq))
-                        })
-                        .cloned(),
-                );
+                let fetched_op_count = append_queued(&mut ops, &queued);
                 let mut repairs = BaseRepairAnswers::default();
                 self.repair_base_orders(
                     store,
@@ -3749,17 +3753,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let (queued, durable_origins) = crate::deferred::read(store, workspace_id, &identity)?;
         let mut held_ops = lock_or_recover(&prepared.ops);
         crate::deferred::check_redelivery(store, &held_ops)?;
-        let fetched = held_ops.len();
-        let fetched_coordinates: BTreeSet<_> = held_ops
-            .iter()
-            .map(|op| (op.origin_id.clone(), op.origin_seq))
-            .collect();
-        held_ops.extend(
-            queued
-                .iter()
-                .filter(|op| !fetched_coordinates.contains(&(op.origin_id.clone(), op.origin_seq)))
-                .cloned(),
-        );
+        let fetched = append_queued(&mut held_ops, &queued);
         let prepared_state = (|| {
             preflight_collisions(store, workspace_id, &identity.origin_id, &held_ops)?;
             let unadmitted = self.repair_base_orders(
@@ -4180,17 +4174,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         if !queued.is_empty() {
             crate::deferred::check_redelivery(store, &ops)?;
         }
-        let fetched_coordinates: BTreeSet<_> = ops
-            .iter()
-            .map(|op| (op.origin_id.clone(), op.origin_seq))
-            .collect();
-        let fetched_op_count = ops.len();
-        ops.extend(
-            queued
-                .iter()
-                .filter(|op| !fetched_coordinates.contains(&(op.origin_id.clone(), op.origin_seq)))
-                .cloned(),
-        );
+        let fetched_op_count = append_queued(&mut ops, &queued);
         preflight_collisions(store, workspace_id, &identity.origin_id, &ops)?;
         let unadmitted = self.repair_pending_ydoc_base_orders(
             store,
