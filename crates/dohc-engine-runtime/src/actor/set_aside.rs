@@ -277,6 +277,18 @@ pub(super) fn place_page_on_store(
             && change.version_id == active
             && change.operation == "delete"
             && change.content_kind == "secret";
+        // A replayed deletion has no authority over a new local head.
+        // Skip it before checking the disk. Recording a set-aside row here
+        // would suppress subsequent edits and retirements of that head.
+        if protected_delete
+            && !protected_removal_pending(store, workspace_id, &active, &change.path)?
+        {
+            placed.push(PlacedChange {
+                change,
+                placement: Some(Placement::SetAside),
+            });
+            continue;
+        }
         // A locked desktop cannot apply a protected removal. If the file
         // is already gone, retire the removal now. After a crash and unlock,
         // a newly restored file at that name belongs to the user.
@@ -287,11 +299,7 @@ pub(super) fn place_page_on_store(
         let placement = if change.version_id != active {
             None
         } else if let Some(reason) = reason(&change)? {
-            if protected_delete
-                && !gone
-                && reason == SetAsideReason::Rules
-                && protected_removal_pending(store, workspace_id, &active, &change.path)?
-            {
+            if protected_delete && !gone && reason == SetAsideReason::Rules {
                 Some(Placement::StorageBlocked)
             } else {
                 aside.push((change.path.clone(), reason));
@@ -772,4 +780,67 @@ pub(super) fn set_aside_now(
         }
     }
     Ok(now)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn replayed_removal_never_sets_aside_a_recaptured_secret() {
+    use dohc_engine_crypto::SecretDataKey;
+    use dohc_engine_domain::{CaptureSecret, SecretFileStore};
+
+    let (scratch, _, mut store) = dohc_engine_testkit::open_store();
+    super::versions::ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults)
+        .unwrap();
+    let key = SecretDataKey::from_bytes(&[0x11; 32]).unwrap();
+    let capture = |store: &mut EngineStore, text: &str, now_ms| {
+        SecretFileStore::new(store, &key)
+            .capture_secret(
+                &CaptureSecret {
+                    workspace_id: "ws".into(),
+                    version_id: "main".into(),
+                    path: ".env".into(),
+                    text: text.into(),
+                    metadata_origin: "local-file".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    now_ms,
+                    claim_foreign_head: true,
+                },
+                &NoFaults,
+            )
+            .unwrap();
+    };
+    capture(&mut store, "SAMPLE=restored", 2);
+    // The volume probe fails here, just as on a filesystem without
+    // persistent ACLs. Only the relay page still knows about the deletion.
+    let root = scratch.join("unavailable");
+    assert_eq!(
+        set_aside_reason(&root, ".env", true, &read_engine_search_policy(&root)),
+        Some(SetAsideReason::Rules)
+    );
+    let page = place_page_on_store(
+        &mut store,
+        "ws",
+        &root,
+        vec![MomentMaterializationChange {
+            version_id: "main".into(),
+            path: ".env".into(),
+            operation: "delete",
+            content_kind: "secret",
+        }],
+        3,
+    )
+    .unwrap();
+    assert_eq!(page[0].placement, Some(Placement::SetAside));
+    assert!(
+        !store
+            .read_with(|conn| is_set_aside_in(conn, "ws", "main", ".env"))
+            .unwrap()
+    );
+    capture(&mut store, "SAMPLE=edited", 4);
+    let latest = SecretFileStore::new(&mut store, &key)
+        .materialize_secret_file("ws", "main", ".env")
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.as_bytes(), b"SAMPLE=edited");
 }
