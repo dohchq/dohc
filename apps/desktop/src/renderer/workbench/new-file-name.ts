@@ -1,7 +1,13 @@
 import { FILE_KIND_RECORDS, fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import { validateUserMaterializePath } from "@dohc/workspace-contracts/workspace-paths";
+import { nameByteLength, truncateName } from "@dohc/workspace-contracts/names";
+import {
+  MAX_WORKSPACE_PATH_BYTES,
+  validateUserMaterializePath,
+} from "@dohc/workspace-contracts/workspace-paths";
 
 const PAGE_NAME_LIMIT = 120;
+// A generated filename must fit one filesystem component, including its suffix.
+const PAGE_FILENAME_BYTES = 255;
 
 // A new page's file name comes from its title. Characters a file name cannot
 // hold on Windows, macOS or Linux become spaces, runs of spaces close up, and
@@ -14,15 +20,12 @@ export function pageFileStem(title: string, platform: string, fallback = "Untitl
     .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, " ")
     .replace(/\s+/g, " ")
     .replace(/^[. ]+|[. ]+$/g, "");
-  const stem = Array.from(cleaned)
-    .slice(0, PAGE_NAME_LIMIT)
-    .join("")
-    .replace(/[. ]+$/, "");
+  const stem = fittedStem(
+    Array.from(cleaned).slice(0, PAGE_NAME_LIMIT).join(""),
+    PAGE_FILENAME_BYTES - nameByteLength(".md"),
+  );
   return stem && validateUserMaterializePath(`${stem}.md`, { platform }).ok ? stem : fallback;
 }
-
-// The engine takes paths of up to 1,024 bytes.
-const PATH_BYTE_LIMIT = 1_024;
 
 // The first of "Stem.md", "Stem 2.md", "Stem 3.md"… in `folder` that no path
 // in `occupied` holds. In a deep folder the stem is cut short so the path
@@ -36,9 +39,10 @@ export function nextPagePath(
   platform: string,
 ): string {
   const prefix = folder ? `${folder}/` : "";
+  const available = Math.min(PAGE_FILENAME_BYTES, MAX_WORKSPACE_PATH_BYTES - nameByteLength(prefix));
   for (let index = 1; ; index += 1) {
     const ending = `${index === 1 ? "" : ` ${index}`}.md`;
-    const bytes = PATH_BYTE_LIMIT - byteLength(prefix + ending);
+    const bytes = available - nameByteLength(ending);
     const name = [stem, "Untitled"]
       .map((candidate) => fittedStem(candidate, bytes))
       .find(
@@ -51,13 +55,7 @@ export function nextPagePath(
 }
 
 function fittedStem(stem: string, bytes: number): string {
-  const characters = Array.from(stem);
-  while (characters.length > 0 && byteLength(characters.join("")) > bytes) characters.pop();
-  return characters.join("").replace(/[. ]+$/, "");
-}
-
-function byteLength(text: string): number {
-  return new TextEncoder().encode(text).byteLength;
+  return truncateName(stem, bytes).replace(/[. ]+$/, "");
 }
 
 // A rename keeps the file's own extension. When the renamed file has one and

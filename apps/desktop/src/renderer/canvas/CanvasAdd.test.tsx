@@ -662,6 +662,19 @@ it("keeps a failed lookup from turning Enter into a write", async () => {
   expect(screen.queryByText("New table")).toBeNull();
 });
 
+it("finds a note by the long title used to generate its filename", async () => {
+  const ctx = context();
+  const path = folder + "/" + "😀".repeat(63) + ".md";
+  ctx.files = [{ kind: "file", path }];
+  picker(ctx, {});
+  await screen.findByText("Items");
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "note " + "😀".repeat(120) } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path });
+  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+});
+
 it("doesn't turn a named note into a match from a deleted canvas or a fallback file name", async () => {
   const ctx = context();
   ctx.files = [
