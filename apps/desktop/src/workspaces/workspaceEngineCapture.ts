@@ -961,6 +961,8 @@ export interface WorkspaceEngineCaptureOptions extends RestartSafeYDocSessionHoo
   // Injectable for tests; production uses the required Rust workspace sessions.
   store?: CaptureVersionedTextStore;
   secretStore?: SecretFileStore;
+  // Stopping leaves the engine session open for its next user.
+  keepSession?: boolean;
   // Milliseconds on a monotonic clock, which times when the capture's delete
   // records and expected removals expire. A wall clock that steps forward
   // would expire them early. Injectable for tests; production reads
@@ -9691,10 +9693,10 @@ export function createWorkspaceEngineCapture(
         // switches never accumulate session leases or SQLite handles. An
         // injected store belongs to its creator and is left open. A degraded
         // daemon flush must not strand either close.
-        if (!options.store && store) {
+        if (!options.keepSession && !options.store && store) {
           await store.close().catch(() => undefined);
         }
-        if (!options.secretStore && secretStore) {
+        if (!options.keepSession && !options.secretStore && secretStore) {
           await secretStore.close().catch(() => undefined);
         }
       }

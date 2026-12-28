@@ -419,6 +419,7 @@ import { captureOpenPathFailureTarget } from "./window/openPathFailureTarget";
 import { createOpenPathFailures } from "./window/openPathFailures";
 import { createWorkspaceFileOpens } from "./window/workspaceFileOpens";
 import { confirmOpenPathWorkspace, createOpenPathOpener } from "./workspaces/openPathTarget";
+import { dispatchSessionFor, type DispatchSession } from "./workspaces/dispatchSession";
 import { folderIdentitySync, folderNamesSync } from "./workspaces/workspaceRootIdentity";
 import { runInWorkspaceAuthorityLane } from "./workspaces/workspaceAuthorityLane";
 import { randomUUID } from "node:crypto";
@@ -2931,6 +2932,8 @@ interface DesktopWorkspaceAuthorityState extends DesktopChatBookmarkProjectionSt
   agentDispatchStoreHandle: LiveAgentDispatchStoreHandle | null;
   dispatchAgentRunId: string | null;
   dispatchSync: Promise<boolean> | null;
+  /** The engine session background sync keeps open between passes while the workspace is closed. */
+  dispatchSession: DispatchSession | null;
   activityOpening: Promise<SyncStatusResult> | null;
   activityBootstrap: {
     entry: object;
@@ -2986,6 +2989,7 @@ function createDesktopWorkspaceAuthorityState(
     agentDispatchStoreHandle: null,
     dispatchAgentRunId: null,
     dispatchSync: null,
+    dispatchSession: null,
     retainedActivity: false,
     backgroundHolds: 0,
     activityOpening: null,
@@ -5224,6 +5228,22 @@ async function syncWorkspaceForDispatch(
             activity.queueCloudPull(workspaceId);
             return activity.engineCaptureFor(workspaceId, workspace.rootPath) !== null;
           }
+          // The scan after this pass, and the next pass, use the same session.
+          // Opening one reads the whole workspace again. Close an old one before
+          // the capture and relay below use it: closing drops the relay's route.
+          const kept = lease.state.dispatchSession;
+          const session = dispatchSessionFor(
+            kept,
+            folderIdentitySync(workspace.rootPath),
+            performance.now(),
+          );
+          if (session !== kept) {
+            await closeRelayTransportWorkspace(
+              workspaceSessionTargetForPhysicalWorkspace(workspaceId, workspace),
+            ).catch(() => undefined);
+            lease.assertCurrent();
+            lease.state.dispatchSession = session;
+          }
           const { capture } = captureForWorkspace(
             {
               ...workspace,
@@ -5239,24 +5259,19 @@ async function syncWorkspaceForDispatch(
               onHeldFiles: () => undefined,
             },
             requireEngineSessions(),
-            { draftStamp: () => privatePullStamp(workspace) },
+            { draftStamp: () => privatePullStamp(workspace), keepSession: true },
           );
           if (!capture) return false;
           try {
             const engine = engineForWorkspace(workspace, capture);
             if (!engine) return false;
+            ownerLive.retryOwnerDelivery(workspaceId);
             try {
               await engine.start();
               lease.assertCurrent();
               return true;
             } finally {
               await engine.stop().catch(() => undefined);
-              const relayCloseTarget = workspace.remote
-                ? workspaceSessionTargetForPhysicalWorkspace(workspace.workspaceId, workspace)
-                : null;
-              if (relayCloseTarget) {
-                await closeRelayTransportWorkspace(relayCloseTarget).catch(() => undefined);
-              }
             }
           } finally {
             await capture.stop().catch(() => undefined);

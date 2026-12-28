@@ -19,6 +19,7 @@ export function captureForWorkspace(
   captureOptions: Pick<
     WorkspaceEngineCaptureOptions,
     | "draftStamp"
+    | "keepSession"
     | "settleDebounceMs"
     | "preserveUnsentState"
     | "discardUnsentState"
