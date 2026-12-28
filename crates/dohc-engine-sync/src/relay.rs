@@ -5259,14 +5259,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 if collision {
                     return Err(SyncError::CoordinateDiverged);
                 }
-                let preserved_ops: i64 = tx
-                    .query_row(
-                        "SELECT COUNT(*) FROM replication_log \
-                         WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq>=?3",
-                        params![workspace_id, old_origin_id, shared_prefix_length],
-                        |row| row.get(0),
-                    )
-                    .map_err(SyncError::corrupt)?;
                 tx.execute(
                     "INSERT INTO replication_log \
                      (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) \
@@ -5282,6 +5274,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     ],
                 )
                 .map_err(SyncError::persist)?;
+                // Read the full count before the next write. execute casts it to usize.
+                let preserved_ops = tx.changes();
                 // These rows name physical replication coordinates, not the
                 // operation's logical lineage. Move them with the preserved
                 // suffix before deleting its old log rows. Relay positions
@@ -5379,33 +5373,17 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     params![workspace_id, identity.replication_epoch, identity.stream_identity, bootstrap_complete],
                 )
                 .map_err(SyncError::persist)?;
-                tx.execute(
+                // Share progress and direct-write marks refer to journal positions
+                // that start over on the recovered origin.
+                for sql in [
                     "DELETE FROM shared_channel_push_state WHERE workspace_id=?1",
-                    [workspace_id],
-                )
-                .map_err(SyncError::persist)?;
-                tx.execute(
                     "DELETE FROM share_proposal_push_state WHERE workspace_id=?1",
-                    [workspace_id],
-                )
-                .map_err(SyncError::persist)?;
-                // Direct-write marks name this origin's journal positions, which
-                // a recovered origin starts over.
-                tx.execute(
                     "DELETE FROM share_direct_write_state WHERE workspace_id=?1",
-                    [workspace_id],
-                )
-                .map_err(SyncError::persist)?;
-                tx.execute(
                     "DELETE FROM share_direct_write_marks WHERE workspace_id=?1",
-                    [workspace_id],
-                )
-                .map_err(SyncError::persist)?;
-                tx.execute(
                     "DELETE FROM share_direct_write_plan WHERE workspace_id=?1",
-                    [workspace_id],
-                )
-                .map_err(SyncError::persist)?;
+                ] {
+                    tx.execute(sql, [workspace_id]).map_err(SyncError::persist)?;
+                }
                 usize::try_from(preserved_ops).map_err(|_| SyncError::CoordinateDiverged)
             }))?;
         Ok(RecoverResponse {
