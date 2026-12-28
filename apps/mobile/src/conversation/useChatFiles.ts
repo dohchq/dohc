@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useAccountStores } from "../account/AccountProvider";
 import { choose } from "../confirm";
 import {
-  encodeBase64,
+  base64ByteLength,
   MAX_WORKSPACE_UPLOAD_BYTES,
   pickChatDocuments,
   pickChatMedia,
@@ -113,31 +113,29 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
         release(id);
         refused(file.name, body);
       };
-      let bytes: Uint8Array;
+      let bytesBase64: string;
       try {
         const copy = new File(file.uri);
         if (copy.size > MAX_WORKSPACE_UPLOAD_BYTES)
           return refuse(
             workspaceWords.fileOverLimit(file.name, copy.size, MAX_WORKSPACE_UPLOAD_BYTES),
           );
-        bytes = await copy.bytes();
+        bytesBase64 = await copy.base64();
       } catch {
         if (signal.aborted) return;
         return refuse(workspaceWords.fileReadFailed);
       }
       if (signal.aborted) return;
-      if (bytes.byteLength === 0) return refuse(workspaceWords.fileEmpty);
-      if (bytes.byteLength > MAX_WORKSPACE_UPLOAD_BYTES)
-        return refuse(
-          workspaceWords.fileOverLimit(file.name, bytes.byteLength, MAX_WORKSPACE_UPLOAD_BYTES),
-        );
+      const size = base64ByteLength(bytesBase64);
+      if (size === 0) return refuse(workspaceWords.fileEmpty);
+      if (size > MAX_WORKSPACE_UPLOAD_BYTES)
+        return refuse(workspaceWords.fileOverLimit(file.name, size, MAX_WORKSPACE_UPLOAD_BYTES));
       setItems((current) => [
         ...current,
         { id, name: file.name, picture: file.picture ? file.uri : null, path: null },
       ]);
       const drop = () => setItems((current) => current.filter((item) => item.id !== id));
       const operations = fileWriteOperations(signIn.client, data.workspaceId);
-      const bytesBase64 = encodeBase64(bytes);
       let last: Pending = pending;
       try {
         const result = await saveChatFile(
