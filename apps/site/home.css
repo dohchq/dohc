@@ -10,39 +10,9 @@
   text-align: center;
   padding: clamp(22px, 2.2vw, 42px) 20px calc(clamp(95px, 9.5vw, 178px) + clamp(0px, 25vw - 575px, 70px));
 }
-.ink-word { position: relative; }
-.ink-word svg {
-  position: absolute;
-  top: calc(50% + .39em);
-  left: -2.5%;
-  width: 105%;
-  overflow: visible;
-  pointer-events: none;
-  color: #ec532a;
-}
-[data-theme='dark'] .ink-word svg { color: #ffae63; }
-.pencil { display: none; }
-
 @media (prefers-reduced-motion: no-preference) {
-  /* Match the pencil's travel to the stroke in the 320-unit viewBox. */
-  .ink-word { --sweep: .9s .42s cubic-bezier(.48,.08,.3,1) both; }
-  .ink-word .underline { animation: draw-line var(--sweep); }
-  .pencil { display: block; animation: draw-across var(--sweep); }
-  .pencil g { animation: lift-pencil 1.6s both; }
   /* Keep the #demo scroll target still, even during the opening animation. */
   .demo-section .cx-stage { animation: bring-canvas .8s .1s cubic-bezier(.2,.75,.22,1) backwards; }
-}
-@keyframes draw-line {
-  from { clip-path: inset(0 100% 0 0); }
-  to { clip-path: inset(0); }
-}
-@keyframes draw-across { to { transform: translateX(320px); } }
-@keyframes lift-pencil {
-  0%, 10% { opacity: 0; transform: translate(-12px, -14px) rotate(-12deg); }
-  26% { opacity: 1; transform: translateY(17px); }
-  52% { transform: translateY(7px) rotate(8deg); }
-  82% { opacity: 1; transform: translateY(9px) rotate(4deg); }
-  100% { opacity: 0; transform: translate(18px, -24px) rotate(16deg); }
 }
 @keyframes bring-canvas { from { transform: translateY(38px); } }
 
