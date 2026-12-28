@@ -7,6 +7,7 @@ import { indexedValue, makeRecord, makeSchema, statusStore } from "../testSuppor
 type Calendar = {
   components: { month: { dateHeader: React.ComponentType<{ date: Date; label: string }> } };
   events: CalendarRecordEvent[];
+  getNow: () => Date;
   onEventDrop: (args: { event: CalendarRecordEvent; start: Date; end: Date }) => void;
 };
 let calendar!: Calendar;
@@ -18,6 +19,36 @@ vi.mock("react-big-calendar/lib/addons/dragAndDrop", () => ({
 }));
 const { CalendarView } = await import("./CalendarView");
 afterEach(cleanup);
+it("skips unchanged grids but refreshes the day and week clock on the next render", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date(2026, 2, 10, 23, 58));
+    const props = {
+      schema: makeSchema(),
+      records: [makeRecord("fair", [indexedValue("due", "2026-03-10")])],
+      dateField: "due",
+    };
+    const { rerender } = render(<CalendarView {...props} />);
+    const month = calendar;
+    vi.setSystemTime(new Date(2026, 2, 10, 23, 59));
+    rerender(<CalendarView {...props} />);
+    expect(calendar).toBe(month);
+
+    vi.setSystemTime(new Date(2026, 2, 11));
+    rerender(<CalendarView {...props} />);
+    expect(calendar).not.toBe(month);
+
+    rerender(<CalendarView {...props} viewMode="week" />);
+    const week = calendar;
+    vi.setSystemTime(new Date(2026, 2, 11, 1));
+    expect(week.getNow()).toEqual(new Date(2026, 2, 11, 1));
+    rerender(<CalendarView {...props} viewMode="week" />);
+    expect(calendar).not.toBe(week);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("names a dated record with an empty title", () => {
   render(
     <CalendarView

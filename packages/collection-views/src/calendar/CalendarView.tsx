@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType } from "react";
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { Calendar, dateFnsLocalizer } from "react-big-calendar";
@@ -9,6 +9,7 @@ import { addDays } from "date-fns/addDays";
 import { addMonths } from "date-fns/addMonths";
 import { format } from "date-fns/format";
 import { getDay } from "date-fns/getDay";
+import { getDefaultOptions } from "date-fns/getDefaultOptions";
 import { isValid } from "date-fns/isValid";
 import { parse } from "date-fns/parse";
 import { startOfWeek } from "date-fns/startOfWeek";
@@ -142,8 +143,10 @@ function CalendarEventPill({ event }: EventProps<CalendarRecordEvent>) {
 const withDragAndDrop: typeof dragAndDrop =
   "default" in dragAndDrop ? (dragAndDrop as { default: typeof dragAndDrop }).default : dragAndDrop;
 
-const DnDCalendar = withDragAndDrop<CalendarRecordEvent, object>(
-  Calendar as ComponentType<CalendarProps<CalendarRecordEvent, object>>,
+const DnDCalendar = memo(
+  withDragAndDrop<CalendarRecordEvent, object>(
+    Calendar as ComponentType<CalendarProps<CalendarRecordEvent, object>>,
+  ),
 );
 
 export function CalendarView({
@@ -198,6 +201,12 @@ export function CalendarView({
   );
   const [ownView, setOwnView] = useState<CalendarViewMode>("month");
   const view = viewMode ?? ownView;
+  // The grid reads the clock and date-fns defaults during render. Refresh its
+  // highlights when those change, and keep its own week timer reading live time.
+  const clock = view === "month" ? new Date().toDateString() : Math.floor(Date.now() / 60_000);
+  const { locale, weekStartsOn } = getDefaultOptions();
+  const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+  const getNow = useCallback(() => new Date(), [clock, timeZone, locale, weekStartsOn]);
   const setView = useCallback(
     (next: CalendarViewMode) => {
       if (viewMode === undefined) setOwnView(next);
@@ -468,6 +477,7 @@ export function CalendarView({
       >
         <DnDCalendar
           localizer={localizer}
+          getNow={getNow}
           events={events}
           date={shown}
           view={view}
