@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   formatInboxRecordMarkdown,
+  InboxCapturedItem,
+  InboxCaptureFilesInput,
+  InboxCaptureFilesResult,
+  InboxPastedImage,
+  type InboxPastedImageMimeType,
+  InboxSkippedFile,
   isInboxAttachmentPath,
   isInboxRecordPath,
   sanitizeInboxSingleLine,
@@ -8,6 +14,26 @@ import {
 } from "./inbox";
 
 describe("inbox contracts", () => {
+  it("keeps the retired capture formats readable without accepting picker results as input", () => {
+    const mimeType: InboxPastedImageMimeType = "image/png";
+    const image = InboxPastedImage.parse({ name: "scan.png", mimeType, bytesBase64: "iVBORw==" });
+    const input = { pick: true, pastedImages: [image] };
+    expect(InboxCaptureFilesInput.parse(input)).toEqual(input);
+    expect(InboxCaptureFilesInput.safeParse({ ...input, pickedPaths: ["scan.png"] }).success).toBe(
+      false,
+    );
+
+    const item = InboxCapturedItem.parse({
+      path: "Incoming/scan.md",
+      recordId: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      title: "Scan",
+      attachments: ["Incoming/files/scan.png"],
+    });
+    const skipped = InboxSkippedFile.parse({ name: ".env", reason: "secret-file" });
+    const result = { items: [item], skipped: 1, skippedSources: [skipped], createdInbox: true };
+    expect(InboxCaptureFilesResult.parse(result)).toEqual(result);
+  });
+
   it("rejects non-http(s) and malformed URLs", () => {
     expect(validateInboxUrl("https://example.com/a?b=1")).toBe("https://example.com/a?b=1");
     expect(validateInboxUrl("http://example.org")).toBe("http://example.org/");
