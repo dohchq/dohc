@@ -34,8 +34,8 @@ import { DatasetCopyOfflineError, DatasetCopyRefusedError } from "./remoteDatase
 import { NothingSent } from "../ipc/changeAccount";
 import { CollectionServerUnreachableError } from "../ipc/errorWords";
 import {
-  pendingOfflineWriteKeysInFolder,
   createOfflineCollectionWriteStore,
+  offlineWritesInFolder,
 } from "./offlineCollectionWrites";
 import type { OfflineCollectionWritesChange } from "../ipc/offlineCollectionWritesContract";
 
@@ -923,11 +923,14 @@ export async function createOwnerDatasetCopy(
       authorize(signal);
       const saved = replica.state();
       if (!saved) return null;
+      const { writes, unreadable } = await offlineWritesInFolder(options.directory, binding);
+      authorize(signal);
       return {
         revision: parseDatasetRevision(JSON.parse(saved.checkpoint.definitionJson)),
         savedAtMs: saved.savedAtMs,
         archived: archived !== null,
-        unsent: (await pendingOfflineWriteKeysInFolder(options.directory, binding)).length,
+        unsent: writes.length,
+        ...(unreadable && { unsentIncomplete: true as const }),
         /** Refuses once the copy holds records of other rules or was archived. */
         async records(signal: AbortSignal) {
           authorize(signal);

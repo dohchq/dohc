@@ -6,6 +6,7 @@ import {
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
 import { describeDatasetFiles } from "@dohc/security-contract/dataset-artifacts";
+import type { CopiedCollection } from "../ipc/workspaceCopyOperations";
 import { isDatasetDescriptor } from "./datasetAddress";
 
 /** Why a Collection stays in the old workspace. */
@@ -30,12 +31,9 @@ export interface CollectionLeft {
 }
 
 /** A Collection's records on this computer, read without asking the server. */
-export interface KeptCollection {
+export interface KeptCollection extends Omit<CopiedCollection, "name"> {
   revision: DatasetRevision;
-  savedAtMs: number;
   archived: boolean;
-  /** Changes made offline that were never sent. They stay in the old workspace. */
-  unsent: number;
   /** The records as they are now, and when they were last brought up to date. */
   records(signal: AbortSignal): Promise<{ bytes: Uint8Array; savedAtMs: number }>;
 }
@@ -53,14 +51,21 @@ export interface CollectionStart {
   records: Uint8Array;
 }
 
-export interface CollectionComing {
+export interface CollectionComing extends CopiedCollection {
   datasetId: string;
-  name: string;
   /** Its files, and the text of each that its records belong to. */
   files: ReadonlyMap<string, string>;
-  savedAtMs: number;
-  unsent: number;
   start(signal?: AbortSignal): Promise<{ start: CollectionStart; savedAtMs: number }>;
+}
+
+/** Only the details shown in the preview and the finished copy. */
+export function copiedCollection({
+  name,
+  savedAtMs,
+  unsent,
+  unsentIncomplete,
+}: CollectionComing): CopiedCollection {
+  return { name, savedAtMs, unsent, ...(unsentIncomplete && { unsentIncomplete }) };
 }
 
 export interface CollectionPlan {
@@ -233,6 +238,7 @@ export async function planCollections(
           files: entry.files,
           savedAtMs: kept.savedAtMs,
           unsent: kept.unsent,
+          ...(kept.unsentIncomplete && { unsentIncomplete: kept.unsentIncomplete }),
           start: async (startSignal = new AbortController().signal) => {
             const { bytes, savedAtMs } = await kept.records(startSignal);
             return { start: { revision: kept.revision, ...rules, records: bytes }, savedAtMs };

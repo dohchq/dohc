@@ -16,7 +16,11 @@ import {
   WorkspaceCopyStoppedError,
   type CopySource,
 } from "../workspaces/copyWorkspaceFiles";
-import { planCollections, type CollectionSource } from "../workspaces/copyWorkspaceCollections";
+import {
+  copiedCollection,
+  planCollections,
+  type CollectionSource,
+} from "../workspaces/copyWorkspaceCollections";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { withWorkspaceSyncTransition } from "../workspaces/stopWorkspaceSync";
@@ -149,11 +153,7 @@ export function registerWorkspaceCopyIpc<
         canvasesLeft: named(canvases.left),
         automations: automations.coming.length,
         automationsLeft: named(automations.left),
-        collections: plan.coming.map(({ name, savedAtMs, unsent }) => ({
-          name,
-          savedAtMs,
-          unsent,
-        })),
+        collections: plan.coming.map(copiedCollection),
         collectionsLeft: plan.left,
         leftOut: leftOutNames(source.leftOut),
       };
