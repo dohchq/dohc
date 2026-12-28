@@ -1247,6 +1247,8 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
                       }
                     failedOwnerDocuments.set(workspaceId, failures);
                     frozenOwnerDocuments.set(workspaceId, frozen);
+                    // A first pause during delivery must reach this pass's cleanup and status.
+                    pausedOwnerDocuments.set(workspaceId, paused);
                     if (!documents.length) {
                       if (unpaused) notifyRenderer({ workspaceId });
                       setOwnerDeliveryStatus(
@@ -1338,18 +1340,16 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
                       notifyRenderer({ workspaceId });
                       dependencies.notifyOwnerDraftsChanged?.(workspaceId);
                     } else if (unpaused) notifyRenderer({ workspaceId });
-                    // Another note can pause for the first time while this delivery is in flight.
-                    const pausedCount = pausedOwnerDocuments.get(workspaceId)?.size;
                     setOwnerDeliveryStatus(
                       workspaceId,
-                      failures.size || pausedCount || unavailable || historyHeld
+                      failures.size || paused.size || unavailable || historyHeld
                         ? "retrying"
                         : preparing
                           ? "preparing"
                           : "active",
                       frozen.size && !ownerMustAct
                         ? "document-unavailable"
-                        : pausedCount && !reason
+                        : paused.size && !reason
                           ? "unsent-edits-limit"
                           : (reason ??
                             (historyHeld && !failures.size ? "live-history-held" : undefined)),

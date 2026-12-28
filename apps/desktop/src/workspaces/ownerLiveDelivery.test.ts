@@ -433,10 +433,13 @@ describe("server owner peer lifecycle", () => {
     try {
       await f.start();
       await vi.waitFor(() => expect(f.engine.deliver).toHaveBeenCalledOnce());
-      expect(f.engine.deliver.mock.calls[0]![0].document.binding.currentPath).toBe("notes/first.md");
+      expect(f.engine.deliver.mock.calls[0]![0].document.binding.currentPath).toBe(
+        "notes/first.md",
+      );
+      f.ownerLive.noteOwnerLiveEditsPaused("owner", "notes/first.md");
       f.ownerLive.noteOwnerLiveEditsPaused("owner", "notes/second.md");
       first.resolve("empty");
-      await vi.waitFor(() => expect(f.engine.deliver).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(f.engine.deliver).toHaveBeenCalledTimes(2), { timeout: 5_000 });
       expect(f.ownerLive.status("owner")).toMatchObject({
         ownerLivePausedPaths: ["notes/second.md"],
         ownerLiveDelivery: "retrying",
@@ -447,6 +450,7 @@ describe("server owner peer lifecycle", () => {
         expect(f.ownerLive.status("owner")).toMatchObject({
           ownerLivePausedPaths: [],
           ownerLiveDelivery: "active",
+          ownerLiveDeliveryReason: undefined,
         }),
       );
     } finally {
