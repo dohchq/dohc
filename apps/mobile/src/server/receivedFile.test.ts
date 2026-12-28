@@ -53,11 +53,14 @@ describe("named file previews", () => {
   });
   it("checks photo signatures, pixel and byte bounds before native decode", async () => {
     const header = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82];
+    // Longer than one encoding chunk, so a byte lost between chunks shows.
+    const photo = Uint8Array.from({ length: 70_000 }, (_, at) => at % 251);
+    photo.set([...header, 0, 0, 0, 1, 0, 0, 0, 1]);
     const { read } = fixture(
       { status: 200, bytes: new TextEncoder().encode("<svg/>") },
       { status: 200, bytes: Uint8Array.from([...header, 0, 0, 32, 0, 0, 0, 32, 0]) },
       { status: 200, headers: { "content-length": String(6 * 1024 * 1024) } },
-      { status: 200, bytes: Uint8Array.from([...header, 0, 0, 0, 1, 0, 0, 0, 1]) },
+      { status: 200, bytes: photo },
       { status: 200, bytes: Uint8Array.from([255, 216, 255, 192, 0, 8, 8, 0, 1, 0, 1, 0]) },
     );
     expect((await read("a.png", "binary")).kind).toBe("unavailable");
@@ -66,9 +69,9 @@ describe("named file previews", () => {
       reason: "This file has 67,108,864 pixels. The preview limit is 16,000,000 pixels.",
     });
     expect((await read("a.png", "binary")).kind).toBe("unavailable");
-    expect(await read("a.png", "binary")).toMatchObject({
+    expect(await read("a.png", "binary")).toEqual({
       kind: "picture",
-      uri: expect.stringMatching(/^data:image\/png;base64,/),
+      uri: "data:image/png;base64," + Buffer.from(photo).toString("base64"),
     });
     expect(await read("a.jpg", "binary")).toMatchObject({
       kind: "picture",
