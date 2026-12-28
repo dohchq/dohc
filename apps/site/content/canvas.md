@@ -66,13 +66,15 @@ In an unshared Room, [connect your agent](/docs/build-with-agents) and use **Add
 
 ## Needs you
 
-Click the number on a canvas tab to answer a question without leaving your current canvas. Click the tab name to open the canvas. The number on **All canvases** brings together questions from across your home.
+Click the number on a canvas tab to go straight to a waiting question. Click it again for the next one. Follow the arrow at the edge of the canvas if the Room or thread is out of view. If the Room has no widget, the number opens a list of questions instead.
+
+Click the tab name to return to your last view. The number on **All canvases** brings together questions from across your home.
 
 Suppose your agent asks in the Room which print to feature at the fair. Open the attached images to compare them. If the question links to a record, choose **Details** to check the stock. Pick a print, add a note if needed and choose **Send answer**. Choose **Skip** to leave the question open.
 
 To work with **T3 Code**, choose **+ → Link thread** or **New thread**. Use **Answer** to send a reply back to the thread. For approvals and private prompts, choose **Open in T3 Code**. The thread runs with its project's permissions and can work outside the canvas. Its widget stays on this computer. Removing it leaves the thread in T3 Code.
 
-The [phone app](https://github.com/dohchq/dohc/tree/main/apps/mobile) is in development. On a phone connected to a compatible server, open **Notices** and tap the question count to review chat questions. Unsent drafts in **Needs you** stay on that phone.
+The [phone app](https://github.com/dohchq/dohc/tree/main/apps/mobile) is in development. On a phone connected to a compatible server, tap the **Needs you** arrow to reach a waiting Room, or open **Notices** and tap the question count to review chat questions. Unsent drafts in **Needs you** stay on that phone.
 
 ## Invite someone
 

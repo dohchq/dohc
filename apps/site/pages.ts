@@ -711,6 +711,7 @@ function renderPageHtml(page: GeneratedPageDef, content: string, headTags: strin
 <meta name="twitter:image:alt" content="${escapeHtml(OG_IMAGE_ALT)}" />
 <script type="application/ld+json">${buildJsonLd(page)}</script>
 <link rel="icon" type="image/png" href="/favicon.png" />
+${page.route === "/examples" ? `<link rel="preload" as="image" fetchpriority="high" href="/${projects[0]!.slug}-card.webp">` : ""}
 ${headTags}
 <script>(function(){var s=null;try{s=localStorage.getItem('dohc-theme');}catch(_){}document.documentElement.dataset.theme=(s?s==='dark':matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';})();</script>
 </head>
@@ -915,7 +916,7 @@ ${assembled}
   } else if (gallery) {
     const picture = (_: string, slug: string) => {
       if (projects.some((item) => item.slug === slug))
-        return `<img width="1925" height="1206" src="/${slug}-preview.webp" alt="" ${slug === projects[0]!.slug ? 'fetchpriority="high"' : 'loading="lazy" decoding="async"'}>`;
+        return `<img width="1925" height="1206" src="/${slug}-card.webp" alt="" ${slug === projects[0]!.slug ? 'fetchpriority="high"' : 'loading="lazy" decoding="async"'}>`;
       const art = apps.find((item) => item.slug === slug)?.art;
       return art
         ? `<img width="544" height="344" src="/${art}.png" alt="" loading="lazy" decoding="async">`

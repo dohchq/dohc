@@ -26,10 +26,9 @@ If someone else edits the same item first, reload it and check their change befo
 
 To let an engineer estimate work, [connect a server and sync](/docs/share-an-app#connect-a-server).
 
-1. Start a new canvas. Add `team-roadmap/eng-triage` from **+ → Apps** and **Items** from **+ → Table**.
-2. Right-click the canvas tab, choose **Share canvas…** and enter the engineer's email. Choose **Can edit**.
-3. Choose **Include** beside **Roadmap**. Select only **List roadmap items**, **Triage a new item** and **Start, finish, or reopen planned work**. Check the files and the full chat history in the Room before you choose **Share**.
-4. Open the engineer's access menu and choose **Manage apps…**. Choose **Review** for `eng-triage`, check the actions and choose **Include app**.
+1. Share only the `team-roadmap/eng-triage` folder with the engineer by name. They can read all the files in that folder. Keep the roadmap and the other app folders private.
+2. Run `dohc dataset describe` on `team-roadmap/roadmap/dataset.json` to find the operation IDs for `listItems`, `triageItem` and `updateStatus`.
+3. Use [dohc dataset setGrant](/docs/cli-mcp-sdk#dohc-dataset-setgrant) to grant those three actions to the engineer’s share. The engineer can also call those actions from the CLI or an agent.
 
 [Share a link](/docs/share-an-app) to `exec-rollup` for a read-only summary. Anyone with the link sees counts. Titles, notes and names stay private. Choose **Refresh** for new totals.
 

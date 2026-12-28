@@ -37,7 +37,7 @@
   --line: #19354b24;
   --sky-top: #7ac9f7;
   --sky: url('/day.png');
-  --sky-small: url('/day-small.png');
+  --sky-small: url('/day-small.webp');
   --forest: #10344a;
   --link: #16665a;
   --motion-snap: ease-out;
@@ -62,7 +62,7 @@
   --line: #d1dbff2b;
   --sky-top: #0c1230;
   --sky: url('/night.png');
-  --sky-small: url('/night-small.png');
+  --sky-small: url('/night-small.webp');
   --forest: #10142d;
   --link: #a6dfed;
   --shadow-color: 0, 0, 0;

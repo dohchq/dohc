@@ -1,6 +1,10 @@
 import type { Lists } from "./content.ts";
 import { esc } from "./view.ts";
 
+function printArt(name: string) {
+  return `src="/${name}-print.webp" srcset="/${name}-thumb.webp 216w, /${name}-print.webp 344w" sizes="(max-width: 720px) 60px, 200px" fetchpriority="low"`;
+}
+
 // This small version of Little Shop runs entirely on the visitor's page.
 // It uses the prints and starting quantities in examples/little-shop/stock.
 export function shelf({ Stock, Sales }: Lists, place: string) {
@@ -9,7 +13,7 @@ export function shelf({ Stock, Sales }: Lists, place: string) {
     .map(([title, price, left], i) => {
       const name = esc(String(title));
       return `<div class="stall-print">
-      <img src="/${Stock!.art![i]}-print.webp" width="160" height="200" decoding="async" alt="" draggable="false">
+      <img ${printArt(Stock!.art![i]!)} width="160" height="200" decoding="async" alt="" draggable="false">
       <div><strong>${name}</strong><span>$${price} · ${left} left</span></div>
       <button type="button" data-key="${place}-sell-${i}" data-sell="${i}" aria-label="${left ? "Sell one" : "Sold out"} · ${name}"${left ? "" : " disabled"}>${left ? "Sell one" : "Sold out"}</button>
     </div>`;
@@ -34,7 +38,7 @@ export function catalogue({ Stock }: Lists) {
     .join("");
   return `<div class="lookbook">
     <h3>Low Tide Prints</h3>
-    <img src="/${art![cover]}-print.webp" alt="${esc(String(rows[cover]![0]))} cover" width="176" height="220" draggable="false" decoding="async">
+    <img ${printArt(art![cover]!)} alt="${esc(String(rows[cover]![0]))} cover" width="176" height="220" draggable="false" decoding="async">
     <div class="price-list">${prints}</div>
   </div>`;
 }

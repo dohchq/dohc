@@ -157,6 +157,14 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     }
     place(card, [left, y, w + by, h]);
   }
+  function fitList(card: HTMLElement) {
+    const body = card.querySelector<HTMLElement>(".cx-body")!;
+    widen(card, body.scrollWidth - body.clientWidth);
+  }
+  function fitPhoneLists() {
+    if (!phone()) return;
+    for (const card of plane().querySelectorAll<HTMLElement>('[data-kind="list"]')) fitList(card);
+  }
   /** Redraws a canvas's arrows. One with a missing end stays hidden until Undo brings it back. */
   function connect(on: Element) {
     for (const path of on.querySelectorAll<SVGPathElement>("path[data-from]")) {
@@ -239,7 +247,10 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const card = plane().lastElementChild as HTMLElement;
     raise(card);
     latest(card);
-    if (phone()) look(16 - widget.phone[0], 62, 1);
+    if (phone()) {
+      if (kind === "list") fitList(card);
+      look(16 - widget.phone[0], 62, 1);
+    }
     say(words.added.replace("{name}", title));
     const first = card.querySelector<HTMLElement>(kind === "note" ? ".cx-note" : ".cx-grip");
     first?.focus({ preventScroll: true });
@@ -372,6 +383,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
         if (box.right > row.right || box.left < row.left)
           tabs.scrollLeft += box.left - row.left - 8;
       } else tab.removeAttribute("aria-current");
+    fitPhoneLists();
     if (next.dataset.camera) look(...camera());
     else fitCanvas(shell);
     latest(next);
@@ -432,10 +444,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     pop.hidden = false;
     const at = owner.getBoundingClientRect();
     const box = shell.getBoundingClientRect();
-    const left = Math.min(
-      Math.max(10, at.right - box.left - pop.offsetWidth),
-      box.width - pop.offsetWidth - 10,
-    );
+    const left = Math.max(10, Math.min(at.right - box.left, box.width - 10) - pop.offsetWidth);
     const below = at.bottom - box.top + 8;
     const top =
       below + pop.offsetHeight < box.height - 10
@@ -706,7 +715,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       widget.view = view as ListView;
       const body = card.querySelector<HTMLElement>(".cx-body")!;
       body.innerHTML = bodyHtml(widget, canvas(), lists);
-      if (phone()) widen(card, body.scrollWidth - body.clientWidth);
+      if (phone()) fitList(card);
       card.querySelector(".cx-grip svg")!.outerHTML = icon(widget.view);
       closePop(true);
     } else if ("remove" in button.dataset) {
@@ -807,7 +816,10 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     // Scrolling any earlier would lay the page out an extra time while it loads.
     if (!before) latest(plane());
     if (before === width || (!before && plane().dataset.camera !== loaded)) return;
-    if (before) closePop();
+    if (before) {
+      closePop();
+      fitPhoneLists();
+    }
     for (const element of planes.values()) delete element.dataset.camera;
     fitCanvas(shell);
   }).observe(shell);

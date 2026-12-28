@@ -28,12 +28,16 @@ if (shell && canvas && review) {
     const index = Number(checked.value);
     chooseCover(index);
     reviewing(false);
-    receipt.querySelector('[role="status"]')!.textContent =
+    receipt.querySelector("#cover-confirmation")!.textContent =
       `${lists.Stock!.rows[index]![0]} is on the cover.`;
     receipt.querySelector(".answer-note")!.textContent = note.value.trim();
     receipt.querySelector("a")!.focus({ preventScroll: true });
   });
-  receipt.querySelector("a")!.addEventListener("click", () => canvas.showApp("fair", "catalogue"));
+  receipt.querySelector("a")!.addEventListener("click", (event) => {
+    event.preventDefault();
+    shell.closest("#demo")!.scrollIntoView();
+    canvas.showApp("fair", "catalogue");
+  });
   receipt.querySelector("button")!.addEventListener("click", () => {
     reviewing(true);
     review.querySelector<HTMLInputElement>("input:checked")?.focus();

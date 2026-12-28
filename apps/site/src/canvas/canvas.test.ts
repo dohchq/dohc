@@ -52,6 +52,7 @@ beforeEach(async () => {
   document.body.innerHTML = built.body.innerHTML;
   // The page's own script leaves this when it runs at phone width.
   get(".cx-plane").dataset.camera = "16 62 1";
+  get("#demo").scrollIntoView = vi.fn();
   await import("../main.ts");
 });
 
@@ -159,6 +160,20 @@ it("sells the last print, shares stock across canvases and reverses the sale", (
   expect(get(card("catalogue")).textContent).not.toContain("Sold out");
   expect(get(card("sales")).textContent).toContain("Cancelled");
   expect(get(card("stock") + " output").textContent).toBe(String(stock.rows[0]![2]));
+});
+
+it("fits a newly added table on the phone canvas so a swipe reaches the last column", () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  click('[data-do="new"]');
+  click('[data-do="add"]');
+  const item = [...document.querySelectorAll<HTMLButtonElement>(".cx-pop [data-add]")].find((el) =>
+    el.textContent?.startsWith("Stock"),
+  )!;
+  const size = vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(1297);
+  item.click();
+  size.mockRestore();
+  const table = get('.cx-plane:not([hidden]) [data-kind="list"]');
+  expect(table.style.getPropertyValue("--pw")).toBe("397");
 });
 
 it("makes room on a phone for a wider view, even for a widget Undo brings back", () => {
@@ -303,10 +318,10 @@ it("keeps the agent reply local, shows the chosen cover in the shop and clears i
   click(review + " [type=submit]");
   expect(get(".answer-note").textContent).toBe(note.value);
   expect(get(".answer-note").children).toHaveLength(0);
-  get(".answer-receipt a").addEventListener("click", (e) => e.preventDefault());
   click(".answer-receipt a");
   expect(get(".cx").dataset.open).toBe("fair");
   expect(cover()).toBe("Night Watch cover");
+  expect(document.activeElement).toBe(get(card("catalogue") + " .cx-grip"));
   click('[data-do="reset"]');
   expect(cover()).toBe("Last Ferry cover");
   expect(note.value).toBe("");
@@ -318,7 +333,6 @@ it("can show the chosen cover after the visitor took the catalogue off the canva
   click(".cx-pop [data-remove]");
   click('.cover-review [value="1"]');
   click(".cover-review [type=submit]");
-  get(".answer-receipt a").addEventListener("click", (e) => e.preventDefault());
   click(".answer-receipt a");
   expect(get<HTMLImageElement>(".cx .lookbook img").alt).toBe("Lemon Season cover");
 });
