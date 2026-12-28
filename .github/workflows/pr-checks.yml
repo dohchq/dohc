@@ -158,8 +158,9 @@ jobs:
               - 'docker-compose.self-host.yml'
               - '.env.self-host.example'
               - '.dockerignore'
-              # Workflow tests validate packaging, cache-warming, and Android UI workflows.
+              # Workflow tests validate packaging, cache-warming, and phone UI workflows.
               - '.github/workflows/android-ui.yml'
+              - '.github/workflows/ios-ui.yml'
               - '.github/workflows/desktop-release.yml'
               - '.github/workflows/packaged-sync.yml'
               - '.github/workflows/packaged-sync-mac.yml'
