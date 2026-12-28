@@ -262,6 +262,7 @@ function project(threadId: string, thread: Thread, messageId: string | undefined
   let projected = rows;
   for (const cell of thread.cells.values()) {
     if (messageId !== undefined && cell.messageId !== messageId) continue;
+    if (cell.accepted.length === 0 && cell.writing === null && cell.queued === null) continue;
     const inCell = (row: ChatReactionRecord) =>
       row.messageId === cell.messageId && row.emoji === cell.emoji;
     let cellRows = projected.filter(inCell);
