@@ -209,6 +209,12 @@ pub fn is_pull_projection(id: &str) -> bool {
     projection_identity(id) != id
 }
 
+/// An original displaced by a checked pull is never a candidate for the
+/// ordinary "save beside the file" action, even after losing its job row.
+pub fn is_private_pull(id: &str) -> bool {
+    id.starts_with("pull-original_") || is_pull_projection(id)
+}
+
 /// Insert or refresh a durable projection intent. Active-version switching
 /// uses stable job ids so the same destination can be projected repeatedly
 /// after another version has occupied the workspace folder.

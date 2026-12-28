@@ -139,15 +139,19 @@ pub fn not_private(err: &io::Error) -> Option<&NotPrivate> {
 /// caller keeps using the folder it checked, and the folders above it stay
 /// where they are.
 pub fn ensure_private_dir(base: &Path, relative: &Path) -> io::Result<File> {
-    make_private_dir(base, relative, None, &System::REAL).map(|(folder, _)| folder)
+    make_private_dir(base, relative, &[], &System::REAL).map(|(folder, _)| folder)
 }
 
-/// [`ensure_private_dir`], except that the folder `leave` in it, if there,
+/// [`ensure_private_dir`], except that each folder in `leave`, if present,
 /// gets the private DACL on itself alone before the folder's DACL changes,
 /// and everything in `leave` keeps the DACL it has. The caller records each
 /// of those items' DACLs and makes the item private itself.
-pub fn ensure_private_dir_leaving(base: &Path, relative: &Path, leave: &OsStr) -> io::Result<File> {
-    make_private_dir(base, relative, Some(leave), &System::REAL).map(|(folder, _)| folder)
+pub fn ensure_private_dir_leaving(
+    base: &Path,
+    relative: &Path,
+    leave: &[&OsStr],
+) -> io::Result<File> {
+    make_private_dir(base, relative, leave, &System::REAL).map(|(folder, _)| folder)
 }
 
 /// What [`make_private_dir`] asks of the system, which tests stand in for.
@@ -218,7 +222,7 @@ enum Call {
 fn make_private_dir(
     base: &Path,
     relative: &Path,
-    leave: Option<&OsStr>,
+    leave: &[&OsStr],
     system: &System,
 ) -> io::Result<(File, bool)> {
     let mut names = Vec::new();
@@ -279,19 +283,15 @@ fn make_private_dir(
     }
     // Windows passes nothing down through a protected DACL, so `leave` takes
     // the private DACL first and its items keep theirs.
-    let left = match leave {
-        Some(name) => {
-            let left_shown = format!("{shown}/{}", name.to_string_lossy());
-            leave_folder(&path.join(name), &left_shown, private, system)?
+    let mut held = Vec::new();
+    let mut left_ids = Vec::new();
+    for name in leave {
+        let left_shown = format!("{shown}/{}", name.to_string_lossy());
+        if let Some(folder) = leave_folder(&path.join(name), &left_shown, private, system)? {
+            left_ids.push(required_identity(&folder, system)?);
+            held.push(folder);
         }
-        None => None,
-    };
-    // Never descend into the folder we promised to leave alone if we
-    // cannot establish which directory entry names it.
-    let left_id = left
-        .as_ref()
-        .map(|folder| required_identity(folder, system))
-        .transpose()?;
+    }
     if !folder_private {
         let protected = PROTECTED_DACL_SECURITY_INFORMATION;
         match set_security(&folder, protected, private.dacl()?, system) {
@@ -301,7 +301,7 @@ fn make_private_dir(
     }
     // Only this user, Administrators and SYSTEM can add an item from here
     // on, so the check sees everything Windows passed over.
-    check_items(&path, &shown, left_id.as_deref(), private, system)?;
+    check_items(&path, &shown, &left_ids, private, system)?;
     // Without its record, the next open checks everything again.
     if let (Some(records), Some(record)) = (&records, &record) {
         let _ = File::create(record);
@@ -845,7 +845,7 @@ fn inherit_only(item: &File, system: &System) -> io::Result<()> {
 fn check_items(
     path: &Path,
     shown: &str,
-    left_id: Option<&str>,
+    left_ids: &[String],
     private: &PrivateDescriptor,
     system: &System,
 ) -> io::Result<()> {
@@ -861,9 +861,7 @@ fn check_items(
             }
             item => item?,
         };
-        if let Some(left_id) = left_id
-            && required_identity(&item, system)? == left_id
-        {
+        if !left_ids.is_empty() && left_ids.contains(&required_identity(&item, system)?) {
             continue;
         }
         let security = Security::read(&item, system)?;
@@ -878,7 +876,7 @@ fn check_items(
             }
         }
         if entry.file_type()?.is_dir() {
-            check_items(&item_path, &item_shown, None, private, system)?;
+            check_items(&item_path, &item_shown, &[], private, system)?;
         }
     }
     Ok(())
@@ -1131,7 +1129,7 @@ pub(crate) mod tests {
     const AUTHENTICATED_USERS: &str = "S-1-5-11";
 
     fn open_engine(root: &Path, system: &System) -> io::Result<bool> {
-        make_private_dir(root, Path::new(ENGINE), None, system).map(|(_, checked)| checked)
+        make_private_dir(root, Path::new(ENGINE), &[], system).map(|(_, checked)| checked)
     }
 
     /// A workspace root whose test DACL grants Users read access.
@@ -1332,7 +1330,7 @@ pub(crate) mod tests {
         assert_ne!(rights_of(&dohc, AUTHENTICATED_USERS) & DELETE, 0);
 
         let open = |relative: &str| {
-            drop(make_private_dir(&root, Path::new(relative), None, &real).expect("open"))
+            drop(make_private_dir(&root, Path::new(relative), &[], &real).expect("open"))
         };
         open(ENGINE);
         open(".dohc/local");
@@ -1459,10 +1457,25 @@ pub(crate) mod tests {
         make_private_dir(
             root,
             Path::new(ENGINE),
-            Some(OsStr::new("displaced")),
+            &[OsStr::new("displaced"), OsStr::new("private-pull")],
             system,
         )
         .expect("open");
+    }
+
+    #[test]
+    fn opening_engine_preserves_individually_protected_pull_originals() {
+        let scratch = ScratchDir::new().expect("scratch");
+        let real = system(&scratch);
+        let (root, staged) = staged_in(&scratch, shared_root(&scratch, "root"), "private-pull");
+        let file = crate::read_staged(&staged).unwrap().unwrap();
+        assert_eq!(
+            crate::make_staged_private(&staged, &file.identity).unwrap(),
+            crate::Restricted::Private
+        );
+        let before = sddl(&staged);
+        open_leaving_displaced(&root, &real);
+        assert_eq!(sddl(&staged), before);
     }
 
     /// An engine folder that inherits only the private entries, as one in a
@@ -1498,7 +1511,7 @@ pub(crate) mod tests {
         let result = make_private_dir(
             &root,
             Path::new(ENGINE),
-            Some(OsStr::new("displaced")),
+            &[OsStr::new("displaced"), OsStr::new("private-pull")],
             &failing,
         );
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
@@ -1956,7 +1969,7 @@ pub(crate) mod tests {
         let (root, engine) = older_workspace(&scratch, "root");
         let aside = root.join(".dohc").join("aside");
         let (held, _) =
-            make_private_dir(&root, Path::new(ENGINE), None, &system(&scratch)).expect("open");
+            make_private_dir(&root, Path::new(ENGINE), &[], &system(&scratch)).expect("open");
         assert!(std::fs::rename(&engine, &aside).is_err());
         drop(held);
         std::fs::rename(&engine, &aside).expect("rename once released");

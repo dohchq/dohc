@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect } from "vitest";
@@ -336,6 +336,20 @@ export interface Device {
   daemon: LiveDaemonCapture;
   root: string;
   reopen(): Promise<void>;
+}
+
+/** Test-only view of files inaccessible to the ordinary kept-copy APIs. */
+export async function privateOriginals(device: Device) {
+  const dir = join(device.root, ".dohc", "engine", "private-pull");
+  const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  return Promise.all(
+    names
+      .filter((name) => /^[a-f0-9]+[.][0-9]+$/.test(name))
+      .map((name) => readFile(join(dir, name))),
+  );
 }
 
 /**

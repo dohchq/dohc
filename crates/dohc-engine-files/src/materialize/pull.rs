@@ -84,10 +84,7 @@ pub(super) fn materialize_with_kept_original(
         return Err(MaterializeError::StaleTarget);
     }
     let identity = disk_identity(&guard).ok_or(MaterializeError::StaleTarget)?;
-    let dir = staging_dir(store.database_path(), &root, true)?;
-    #[cfg(windows)]
-    dohc_windows_files::ensure_private_staging_dir(&dir)
-        .map_err(|err| MaterializeError::io(&dir, &err))?;
+    let dir = private_pull_dir(store.database_path(), &root, true)?;
     let tmp = temp_sibling(&target, &job.job_id);
     let write = job.operation == MaterializationOperation::Write;
     if write && !prepared.take(&job.job_id, &tmp, &target) {

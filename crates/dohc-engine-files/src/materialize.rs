@@ -148,7 +148,7 @@ mod prepared;
 #[cfg(windows)]
 mod protected_pull;
 mod pull;
-use dohc_engine_storage::materialize::is_pull_projection;
+use dohc_engine_storage::materialize::{is_private_pull, is_pull_projection};
 #[cfg(windows)]
 pub use protected_pull::{clear_protected_staging, place_protected_pull};
 pub use pull::{materialize_checked_pull, pull_target_held};
@@ -2450,6 +2450,9 @@ fn stage_target_same_volume(
 ) -> Result<Stage, MaterializeError> {
     let root = staging.root.as_path();
     let first = stage_target(staging, target, job, expected, reads, options)?;
+    if matches!(first, Stage::CrossVolume) && is_private_pull(&job.job_id) {
+        return Err(MaterializeError::PermissionsNotKept);
+    }
     if !matches!(first, Stage::CrossVolume) {
         return Ok(first);
     }
@@ -2502,6 +2505,9 @@ fn job_staging_dir(
     job_id: &str,
     create: bool,
 ) -> Result<PathBuf, MaterializeError> {
+    if is_private_pull(job_id) {
+        return private_pull_dir(store.database_path(), root, create);
+    }
     let Some(rel) = store.staging_location(job_id)? else {
         return checked_staging_dir(store.database_path(), root, create);
     };
@@ -2532,6 +2538,7 @@ fn all_staging_dirs(
         }
     };
     add(staging_dir(store.database_path(), root, false));
+    add(private_pull_dir(store.database_path(), root, false));
     for rel in store.staging_locations()? {
         add((|| {
             let dir = sibling_staging_dir(root, &rel)?;
@@ -3259,6 +3266,27 @@ pub(super) fn open_displaced(path: &Path) -> std::io::Result<std::fs::File> {
 /// workspace root. Capture never reads under `.dohc`, and the directory is on
 /// the workspace's volume, so staging is one plain rename.
 const STAGING_DIR: &str = ".dohc/engine/displaced";
+const PRIVATE_PULL_DIR: &str = ".dohc/engine/private-pull";
+
+/// Keep private originals out of the folder opened in Explorer and exported by
+/// ended shares. Use the same checked engine root as ordinary staging.
+fn private_pull_dir(
+    database: &Path,
+    root: &Path,
+    create: bool,
+) -> Result<PathBuf, MaterializeError> {
+    let (base, displaced) = staging_base(database, root);
+    let dir = displaced.with_file_name("private-pull");
+    if create {
+        walk_target_components(&base, &dir, ensure_real_directory)?;
+        #[cfg(windows)]
+        dohc_windows_files::ensure_private_staging_dir(&dir)
+            .map_err(|err| MaterializeError::io(&dir, &err))?;
+    } else {
+        ensure_target_symlink_free(&base, &dir)?;
+    }
+    Ok(dir)
+}
 
 /// The folder staging is checked from, and the staging folder below it. A
 /// store at `database` that opened through the engine folder the engine
@@ -3293,6 +3321,11 @@ fn by_id(path: &Path) -> bool {
 /// goes through the staging folder of [`staging_base`].
 pub fn stored_path(database: &Path, root: &Path, rel: &Path) -> (PathBuf, PathBuf) {
     let (base, staging) = staging_base(database, root);
+    if by_id(&base)
+        && let Ok(name) = rel.strip_prefix(PRIVATE_PULL_DIR)
+    {
+        return (base, staging.with_file_name("private-pull").join(name));
+    }
     match rel.strip_prefix(STAGING_DIR) {
         Ok(name) if by_id(&base) => (base, staging.join(name)),
         _ => (root.to_owned(), root.join(rel)),
@@ -3311,10 +3344,14 @@ pub(super) fn stored_name(
         Ok(rel) => rel.to_owned(),
         Err(_) => {
             let (_, staging) = staging_base(database, root);
-            let name = path
-                .strip_prefix(&staging)
-                .map_err(|_| MaterializeError::UnsafeTargetPath)?;
-            Path::new(STAGING_DIR).join(name)
+            if let Ok(name) = path.strip_prefix(staging.with_file_name("private-pull")) {
+                Path::new(PRIVATE_PULL_DIR).join(name)
+            } else {
+                let name = path
+                    .strip_prefix(&staging)
+                    .map_err(|_| MaterializeError::UnsafeTargetPath)?;
+                Path::new(STAGING_DIR).join(name)
+            }
         }
     };
     Ok(rel.to_string_lossy().replace('\\', "/"))
@@ -3416,9 +3453,14 @@ pub fn is_staged_original(
     let Some((folder, name)) = source_path.rsplit_once('/') else {
         return Ok(false);
     };
-    let staging = store
-        .staging_location(job_id)?
-        .unwrap_or_else(|| STAGING_DIR.to_owned());
+    let staging = store.staging_location(job_id)?.unwrap_or_else(|| {
+        if is_private_pull(job_id) {
+            PRIVATE_PULL_DIR
+        } else {
+            STAGING_DIR
+        }
+        .to_owned()
+    });
     Ok(folder == staging && staged_name_key(name) == Some(staged_key(job_id).as_str()))
 }
 
@@ -3533,6 +3575,11 @@ fn rowless_staged(
         }
         let (job_id, job) = staged_job(store, lookup, key)?;
         let job_id = job_id.unwrap_or_else(|| key.to_owned());
+        if is_private_pull(&job_id) != (staging.file_name() == Some(OsStr::new("private-pull"))) {
+            // An unrecognized item in private staging must never be adopted
+            // into the public recovery list.
+            continue;
+        }
         found.push(RowlessStaged { name, job_id, job });
     }
     Ok(found)
@@ -3908,6 +3955,10 @@ fn recover_displacements_in(
     // Adopt unknown rowless files together before restoring any of them.
     let mut adopt = Vec::new();
     for staged in &rowless {
+        if is_private_pull(&staged.job_id) {
+            // Do not turn a rowless original into a returnable Open row.
+            continue;
+        }
         if let Some(job) = &staged.job
             && workspace_id.is_some_and(|id| !job.workspace_id.is_empty() && id != job.workspace_id)
         {
@@ -3950,7 +4001,12 @@ fn recover_displacements_in(
             &std::io::Error::from(ErrorKind::Interrupted),
         ));
     }
-    for entry in ordered_recovery(store, rowless, store.list_unsettled_displacements()?)? {
+    // Only sweep private originals with their own checked directory. A
+    // failure to open it must not look like a missing staged file.
+    let private = staging.file_name() == Some(OsStr::new("private-pull"));
+    let mut rows = store.list_unsettled_displacements()?;
+    rows.retain(|row| is_private_pull(&row.job_id) == private);
+    for entry in ordered_recovery(store, rowless, rows)? {
         if workspace_id
             .is_some_and(|id| !entry.workspace_id().is_empty() && entry.workspace_id() != id)
         {
@@ -4085,7 +4141,7 @@ pub fn save_kept_displacement(
     let Some(row) = store
         .list_kept_displacements(workspace_id)?
         .into_iter()
-        .find(|row| row.displacement_id == displacement_id)
+        .find(|row| row.displacement_id == displacement_id && !is_private_pull(&row.job_id))
     else {
         return Ok(KeptCopySave::Gone);
     };
@@ -4485,16 +4541,20 @@ fn recover_staged(
     job: &MaterializationJob,
     options: &MaterializeOptions<'_>,
 ) -> Result<bool, MaterializeError> {
-    let exclusive;
-    let options = if is_pull_projection(&job.job_id) {
-        exclusive = MaterializeOptions {
-            replacer: &pull::Exclusive,
-            ..*options
-        };
-        &exclusive
-    } else {
-        options
-    };
+    if is_private_pull(&job.job_id) {
+        // A missing journal cannot prove that the pull had not placed the
+        // new version before a crash. Never restore it into the synced tree.
+        let spec = staged_spec(
+            name,
+            &job.job_id,
+            &job.workspace_id,
+            Some(job),
+            options.now_ms,
+        );
+        let inspected = inspect_displaced(store, &staging.join(name), "", None)?;
+        store.keep_displacement(&spec, keep_sha256(&inspected))?;
+        return Ok(true);
+    }
     let target = resolve_target(root, &job.target_path)?;
     ensure_target_symlink_free(root, &target)?;
     let staged = staging.join(name);
@@ -4553,9 +4613,7 @@ fn recover_displacement(
         return Err(MaterializeError::UnsafeTargetPath);
     }
     let exclusive;
-    let options = if displacement.job_id.starts_with("pull-original_")
-        || is_pull_projection(&displacement.job_id)
-    {
+    let options = if is_private_pull(&displacement.job_id) {
         exclusive = MaterializeOptions {
             replacer: &pull::Exclusive,
             ..*options
@@ -4565,6 +4623,10 @@ fn recover_displacement(
         options
     };
     let moved = Moved::from_row(displacement, staging);
+    if is_private_pull(&displacement.job_id) && displacement.state == DisplacementState::Kept {
+        // A missing or changed original is not permission to forget the row.
+        return Ok(true);
+    }
     if !entry_exists(&moved.path)? {
         store.resolve_displacement(
             moved.displacement_id,
@@ -7233,7 +7295,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_pull_without_a_journal_returns_or_keeps_only_the_local_file() {
+    fn interrupted_pull_without_a_journal_never_republishes_the_local_file() {
         struct NoFallback;
         impl AtomicReplacer for NoFallback {
             fn place(&self, _: &Path, _: &Path) -> std::io::Result<Placement> {
@@ -7247,7 +7309,7 @@ mod tests {
             enqueue_write_job(&mut store, id, "save.bin", b"incoming", 1);
             let job = store.load_materialization_job(id).unwrap().unwrap();
             let target = scratch.root.join("save.bin");
-            let dir = staging_dir(store.database_path(), &scratch.root, true).unwrap();
+            let dir = private_pull_dir(store.database_path(), &scratch.root, true).unwrap();
             let name = staged_name(id, 0);
             std::fs::write(dir.join(&name), b"local").unwrap();
             std::fs::write(
@@ -7270,18 +7332,13 @@ mod tests {
                 &options(2, &NoFallback),
             )
             .unwrap();
-            assert_eq!(kept, placed);
-            assert_eq!(
-                std::fs::read_to_string(&target).unwrap(),
-                if placed { "incoming" } else { "local" }
-            );
-            assert_eq!(
-                store.list_kept_displacements("ws").unwrap().len(),
-                usize::from(placed)
-            );
+            assert!(kept);
+            assert_eq!(target.exists(), placed);
             if placed {
-                assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"local");
+                assert_eq!(std::fs::read(&target).unwrap(), b"incoming");
             }
+            assert_eq!(store.list_kept_displacements("ws").unwrap().len(), 1);
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"local");
             assert!(!conflict_sibling(&target, id).exists());
         }
     }
@@ -7350,17 +7407,23 @@ mod tests {
             let rows = store.list_kept_displacements("ws").unwrap();
             if occupant || point == Placed {
                 assert_eq!(rows.len(), 1);
-                let KeptCopySave::Saved(copy) = save_kept_displacement(
-                    &store,
-                    &scratch.root,
-                    "ws",
-                    rows[0].displacement_id,
-                    &opts,
-                )
-                .unwrap() else {
-                    panic!("missing original")
-                };
-                assert!(std::fs::read(scratch.root.join(copy)).unwrap().is_empty());
+                assert!(matches!(
+                    save_kept_displacement(
+                        &store,
+                        &scratch.root,
+                        "ws",
+                        rows[0].displacement_id,
+                        &opts
+                    )
+                    .unwrap(),
+                    KeptCopySave::Gone
+                ));
+                let kept = scratch
+                    .root
+                    .join(PRIVATE_PULL_DIR)
+                    .join(&rows[0].displaced_name);
+                assert!(std::fs::read(kept).unwrap().is_empty());
+                assert_eq!(store.list_kept_displacements("ws").unwrap().len(), 1);
                 assert_eq!(
                     std::fs::read_to_string(&target).unwrap(),
                     if occupant { "newer" } else { "incoming" }

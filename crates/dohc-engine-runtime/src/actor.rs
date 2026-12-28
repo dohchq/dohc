@@ -1049,6 +1049,9 @@ impl ActorHandle {
         self.run(move |store, _| {
             let mut files = Vec::new();
             for row in store.list_kept_displacements(&workspace_id)? {
+                if dohc_engine_storage::materialize::is_private_pull(&row.job_id) {
+                    continue;
+                }
                 let dir = store
                     .staging_location(&row.job_id)?
                     .unwrap_or_else(|| ".dohc/engine/displaced".into());

@@ -259,7 +259,7 @@ fn create_binding_dir(root: &Path) -> Result<BindingDir, RootBindingError> {
     // Windows opens a file for anyone its own DACL admits, even in a folder
     // they can't list, so each open there gives the folder, and what is in
     // it, the DACL of a user's profile folder, and refuses a link and what
-    // another account owns. Files staged in `displaced` keep their DACLs
+    // another account owns. Files in both staging folders keep their DACLs
     // until materialization saves each one to give it back.
     #[cfg(windows)]
     {
@@ -268,7 +268,10 @@ fn create_binding_dir(root: &Path) -> Result<BindingDir, RootBindingError> {
             dohc_windows_files::ensure_private_dir_leaving(
                 root,
                 relative,
-                std::ffi::OsStr::new("displaced"),
+                &[
+                    std::ffi::OsStr::new("displaced"),
+                    std::ffi::OsStr::new("private-pull"),
+                ],
             )
             .map_err(io_failure(&parent, RootBindingError::Unwritable))?,
         );

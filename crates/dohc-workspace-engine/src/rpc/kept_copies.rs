@@ -43,7 +43,10 @@ impl EngineService {
         // exposes them through watcher.status; they must not consume this page.
         let kept: Vec<_> = kept
             .into_iter()
-            .filter(|row| !row.target_path.is_empty())
+            .filter(|row| {
+                !row.target_path.is_empty()
+                    && !dohc_engine_storage::materialize::is_private_pull(&row.job_id)
+            })
             .collect();
         let rows: Vec<Value> = kept
             .iter()

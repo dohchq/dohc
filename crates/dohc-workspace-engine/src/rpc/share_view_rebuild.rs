@@ -430,6 +430,18 @@ impl EngineService {
         if lock(&self.handles).values().any(|open| open.root == root) {
             return Err(failed("share-view-rebuild-root-open"));
         }
+        // Swapping the engine directory must never move private drafts into
+        // a share, including on a resumed rebuild.
+        let private = live_store(&root).join("private-pull");
+        match std::fs::symlink_metadata(&private) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(meta)
+                if meta.is_dir()
+                    && !meta.is_symlink()
+                    && std::fs::read_dir(&private)
+                        .is_ok_and(|mut entries| entries.next().is_none()) => {}
+            _ => return Err(failed("share-view-rebuild-private-drafts")),
+        }
         match self.rebuild_steps(ctx, &root, &params).await {
             Ok(answer) => Ok(answer),
             Err(Halt::Error(error)) => Err(error),

@@ -6,6 +6,7 @@ import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import * as outside from "./outsideWriteCopies";
 import {
   engine,
+  privateOriginals,
   pullCaptured,
   pushUntilDrained,
   twoDevices,
@@ -61,9 +62,8 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
         await pull(there);
         expect(saved).toBe(true);
         expect((await readFile(join(there.root, path))).equals(body)).toBe(true);
-        expect((await there.daemon.capture.listKeptCopies()).keptCopies.map((c) => c.path)).toEqual(
-          [path],
-        );
+        expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
+        expect(await privateOriginals(there)).toEqual([local]);
         expect((await readdir(there.root)).filter((n) => n.includes("kept copy"))).toEqual([]);
       },
     });
@@ -132,9 +132,8 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
         await pull(there);
         expect(saved).toBe(true);
         expect(await readFile(file, "utf8")).toBe("incoming\n");
-        expect(
-          (await there.daemon.capture.listKeptCopies()).keptCopies.map((row) => row.path),
-        ).toEqual([name]);
+        expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
+        expect(await privateOriginals(there)).toEqual([Buffer.from("mine\n")]);
       },
     });
   }, 60000);
@@ -242,11 +241,8 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
         restore = () => writeFile(file, base);
         await pull(there);
         expect(await readFile(file)).toEqual(remote);
-        const { keptCopies } = await there.daemon.capture.listKeptCopies();
-        expect(keptCopies.map((row) => row.path)).toEqual([path]);
-        const saved = await there.daemon.capture.saveKeptCopy(keptCopies[0]!.id);
-        if (saved.status !== "saved") throw new Error(saved.status);
-        expect(await readFile(join(there.root, saved.path))).toEqual(base);
+        expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
+        expect(await privateOriginals(there)).toEqual([base]);
       },
     });
   }, 60000);
@@ -346,7 +342,8 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
           const original = await there.daemon.capture.listKeptCopies();
           // During shutdown the watcher can independently capture a new
           // file at the deleted path. A replay must respect that newer head.
-          const captured = interruption === "before placement" && original.keptCopies.length === 0;
+          const kept = await privateOriginals(there);
+          const captured = interruption === "before placement" && kept.length === 0;
           const assertPlaced = async () => {
             if (captured) {
               expect(await readFile(file)).toEqual(local);
@@ -355,7 +352,8 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
             else await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
           };
           await assertPlaced();
-          expect(original.keptCopies.map((row) => row.path)).toEqual(captured ? [] : [path]);
+          expect(original.keptCopies).toEqual([]);
+          expect(kept).toEqual(captured ? [] : [local]);
           expect(original.outsideWriteCopies).toEqual([]);
           await there.reopen();
           expect((await pull(there)).fetched).toBe(0);
@@ -379,9 +377,7 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
             return;
           }
           readLocalStateFrom(there.daemon.sessions);
-          const saved = await there.daemon.capture.saveKeptCopy(original.keptCopies[0]!.id);
-          if (saved.status !== "saved") throw new Error(saved.status);
-          expect(await readFile(join(there.root, saved.path))).toEqual(local);
+          expect(await privateOriginals(there)).toEqual([local]);
           await assertPlaced();
           expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
         },

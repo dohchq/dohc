@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   engine,
+  privateOriginals,
   pullCaptured,
   pushUntilDrained,
   twoDevices,
@@ -64,10 +65,8 @@ describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform
             await send(a, b);
             expect(saved).toBe(true);
             const copies = await b.daemon.capture.listKeptCopies();
-            expect(copies.keptCopies.map((row) => row.path)).toEqual([path]);
-            const result = await b.daemon.capture.saveKeptCopy(copies.keptCopies[0]!.id);
-            if (result.status !== "saved") throw new Error(result.status);
-            expect(await readFile(join(b.root, result.path))).toEqual(picture(3));
+            expect(copies.keptCopies).toEqual([]);
+            expect(await privateOriginals(b)).toEqual([picture(3)]);
           },
         });
       } finally {
@@ -125,9 +124,8 @@ describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform
           await writeFile(join(b.root, "photo.png"), picture(1));
           await send(a, b);
           expect(await readFile(join(b.root, "Photo.png"))).toEqual(picture(3));
-          expect(
-            (await b.daemon.capture.listKeptCopies()).keptCopies.map((row) => row.path),
-          ).toEqual(["Photo.png"]);
+          expect((await b.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
+          expect(await privateOriginals(b)).toEqual([picture(1)]);
         },
       });
     }, 120000);
@@ -161,9 +159,8 @@ describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform
                 expect(await readFile(join(b.root, "docs/photo.png"))).toEqual(picture(n));
                 if (release) expect(await readdir(b.root)).toContain("docs");
                 const copies = await b.daemon.capture.listKeptCopies();
-                expect(copies.keptCopies.map((row) => row.path)).toEqual(
-                  n === 3 && restored ? ["docs/photo.png"] : [],
-                );
+                expect(copies.keptCopies).toEqual([]);
+                expect(await privateOriginals(b)).toEqual(n === 3 && restored ? [picture(1)] : []);
               }
             } finally {
               await release?.();
