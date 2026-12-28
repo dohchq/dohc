@@ -630,6 +630,88 @@ describe("workspaceActivity cloud sync nudge", () => {
     });
   });
 
+  describe("pulls fenced for a removal", () => {
+    async function fenced() {
+      const built: CloudSyncEngine[] = [];
+      const next: Array<Partial<CloudSyncEngine>> = [];
+      const service = createPhysicalWorkspaceActivity(() => {}, {
+        observationFor: idleObservation,
+        captureFor: () => ({ shareView: false, capture: fakeCapture() }),
+        engineFor: () => {
+          const engine = fakeSyncEngine(next.shift());
+          built.push(engine);
+          return engine;
+        },
+      });
+      const state = new WorkspaceActivityState();
+      return { built, next, service, state, open: () => service.open(workspace(), state) };
+    }
+
+    it("waits for the pull that runs, and attaches nothing until every fence is let go", async () => {
+      const h = await fenced();
+      const pull = deferred<void>();
+      h.next.push({ stop: vi.fn(() => pull.promise) });
+      await h.open();
+      let ready = false;
+      const first = h.service.fencePulls(workspace(), h.state).then((release) => {
+        ready = true;
+        return release;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(ready).toBe(false);
+      pull.resolve();
+      const release = await first;
+      const releaseSecond = await h.service.fencePulls(workspace(), h.state);
+
+      h.service.reconcileCloud(h.state);
+      await h.open();
+      await expect(h.service.enableCloud(workspace(), h.state)).rejects.toThrow("removing");
+      await h.service.close(workspace(), h.state);
+      await h.open();
+      release();
+      release();
+      expect(h.service.pullsFenced(h.state)).toBe(true);
+      expect(h.built).toHaveLength(1);
+
+      releaseSecond();
+      expect(h.service.pullsFenced(h.state)).toBe(false);
+      expect(h.built).toHaveLength(2);
+      expect(h.built[1]!.start).toHaveBeenCalledOnce();
+    });
+
+    it("waits for a pull that sign-out let go of", async () => {
+      const h = await fenced();
+      const pull = deferred<void>();
+      h.next.push({ stop: () => pull.promise });
+      await h.open();
+      const signedOut = h.service.stopEngine(h.state);
+      let ready = false;
+      const fence = h.service.fencePulls(workspace(), h.state).then(() => {
+        ready = true;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(ready).toBe(false);
+      pull.resolve();
+      await Promise.all([signedOut, fence]);
+    });
+
+    it("attaches nothing after the workspace closed, and lets go when stopping fails", async () => {
+      const h = await fenced();
+      await h.open();
+      const release = await h.service.fencePulls(workspace(), h.state);
+      await h.service.close(workspace(), h.state);
+      release();
+      expect(h.built).toHaveLength(1);
+
+      const stuck = new Error("engine is stuck");
+      h.next.push({ stop: async () => Promise.reject(stuck) });
+      await h.open();
+      await expect(h.service.fencePulls(workspace(), h.state)).rejects.toBe(stuck);
+      expect(h.service.pullsFenced(h.state)).toBe(false);
+      expect(h.built).toHaveLength(3);
+    });
+  });
+
   describe("the workspace name the server shows the owner", () => {
     type SendWorkspaceName = NonNullable<WorkspaceActivityOptions["sendWorkspaceName"]>;
 

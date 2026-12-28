@@ -5,6 +5,7 @@ import type {
 import type { ShareStanding } from "./endedCopy";
 import type { ForgottenShareViews } from "./forgottenShareViews";
 import type { ShareViewIdentity } from "./registryStore";
+import { unprovenPrivateDraftGate, type PrivateDraftRemovalGate } from "./privateDraftLifecycle";
 
 // A listed workspace whose folder is gone has nothing open to close.
 export interface MissingWorkspace {
@@ -28,6 +29,9 @@ export function createPhysicalWorkspaceRemoval<
   removeDrafts(workspaceId: string): Promise<void>;
   removeSecrets?(workspaceId: string): Promise<void>;
   confirmRemoval?(workspaceId: string): Promise<boolean>;
+  // Settles the owner's private drafts before the row goes. Without it, a
+  // folder that may hold some stays listed.
+  privateDrafts?: PrivateDraftRemovalGate;
   onError(workspaceId: string, error: unknown): void;
 }) {
   return async function removePhysicalWorkspace(
@@ -39,13 +43,48 @@ export function createPhysicalWorkspaceRemoval<
     // asking, because its typing waiting to recover and its saved secrets stay on disk.
     { keepLocalData = false } = {},
   ): Promise<boolean> {
-    if (
-      !keepLocalData &&
-      dependencies.confirmRemoval &&
-      !(await dependencies.confirmRemoval(binding.workspaceId))
-    )
-      return false;
-    await confirmed();
+    const missing = "assertMissing" in binding;
+    const privateDrafts = await (dependencies.privateDrafts ?? unprovenPrivateDraftGate).begin(
+      {
+        workspaceId: binding.workspaceId,
+        rootPath: missing ? binding.registeredRootPath : binding.canonicalRootPath,
+        attachmentId: missing ? null : binding.attachmentId,
+      },
+      // Nobody is asked while a join is undone or an ended copy goes, so a
+      // private draft there stops the removal.
+      { review: !keepLocalData },
+    );
+    if (!privateDrafts) return false;
+    try {
+      if (
+        !keepLocalData &&
+        dependencies.confirmRemoval &&
+        !(await dependencies.confirmRemoval(binding.workspaceId))
+      )
+        return false;
+      await confirmed();
+      await remove(binding, privateDrafts.assertSettled, beforeRegistryRemoval);
+    } finally {
+      privateDrafts.release();
+    }
+    if (keepLocalData) return true;
+    for (const removeKept of [dependencies.removeDrafts, dependencies.removeSecrets]) {
+      try {
+        await removeKept?.(binding.workspaceId);
+      } catch (error) {
+        dependencies.onError(binding.workspaceId, error);
+      }
+    }
+    return true;
+  };
+
+  // The last look at the private drafts comes once nothing of dohc's can add
+  // one, and before any step that moves the folder or its row.
+  async function remove(
+    binding: WorkspaceAuthorityBinding<Workspace> | MissingWorkspace,
+    assertDraftsSettled: () => Promise<void>,
+    beforeRegistryRemoval: () => void | Promise<void>,
+  ): Promise<void> {
     const removeBinding = () => {
       const current = dependencies.findWorkspace(binding.workspaceId);
       if (!current || current.rootPath !== binding.registeredRootPath) {
@@ -54,21 +93,19 @@ export function createPhysicalWorkspaceRemoval<
       dependencies.removeWorkspace(binding.workspaceId);
     };
     if ("assertMissing" in binding) {
+      await assertDraftsSettled();
       binding.assertMissing();
       removeBinding();
     } else {
-      await dependencies.retireBinding(binding, { finalize: beforeRegistryRemoval, removeBinding });
+      await dependencies.retireBinding(binding, {
+        finalize: async () => {
+          await assertDraftsSettled();
+          await beforeRegistryRemoval();
+        },
+        removeBinding,
+      });
     }
-    if (keepLocalData) return true;
-    for (const remove of [dependencies.removeDrafts, dependencies.removeSecrets]) {
-      try {
-        await remove?.(binding.workspaceId);
-      } catch (error) {
-        dependencies.onError(binding.workspaceId, error);
-      }
-    }
-    return true;
-  };
+  }
 }
 
 export function createWorkspaceForget<

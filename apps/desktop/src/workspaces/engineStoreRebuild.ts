@@ -17,6 +17,7 @@ import { type RebuildEngineStoreResult } from "../ipc/bridgeContract";
 import { withErrorWords } from "../ipc/errorWords";
 import { errnoCode } from "@dohc/workspace-core/realPath";
 import { atomicWriteFile, syncAndClose } from "../atomicReplaceFile";
+import { mayHoldPrivateDrafts } from "./privateDraftLifecycle";
 
 const MOVE_IN_PROGRESS = "MOVE_IN_PROGRESS";
 const MOVE_COMPLETE = "MOVE_COMPLETE";
@@ -40,7 +41,21 @@ const engineStoreMoveManifestSchema = z.object({
   ),
 });
 type EngineStoreMoveManifest = z.infer<typeof engineStoreMoveManifestSchema>;
+/**
+ * Whether every private draft in the folder can be recovered without this
+ * engine.db: its file, its proof, the root binding and the desktop's own
+ * record all agree. Asked before the first file moves and again before the
+ * move counts as complete, also when a later open resumes it. The store is
+ * closed and may be unreadable, and the rebuild gate refuses its sessions, so
+ * the answer can't come from an open workspace. False or a throw stops the move.
+ */
+export type PrivateDraftsSurviveRebuild = (
+  rootPath: string,
+  step: "before-move" | "before-complete",
+) => Promise<boolean>;
+
 type EngineStoreRecoveryDependencies = {
+  privateDraftsSurvive?: PrivateDraftsSurviveRebuild;
   rebuildGate?: {
     begin: () => void;
     end: () => void;
@@ -54,9 +69,29 @@ class EngineStoreManifestDriftError extends Error {
   }
 }
 
+// Rebuild moves engine.db files only. The root binding, the private drafts and
+// their proof stay where they are.
+export class EngineStorePrivateDraftsError extends Error {
+  constructor(cause?: unknown) {
+    super(
+      "dohc couldn't confirm that this workspace's private drafts are protected, so it stopped the rebuild. The drafts are still in the workspace folder.",
+      cause === undefined ? undefined : { cause },
+    );
+    this.name = "EngineStorePrivateDraftsError";
+  }
+}
+
+// Without proof to read, only a folder with no private drafts can go on.
+const noPrivateDrafts: PrivateDraftsSurviveRebuild = async (rootPath) =>
+  !(await mayHoldPrivateDrafts(rootPath));
+
 export class EngineStoreRecoveryFailedError extends Error {
   constructor(cause: unknown) {
-    const driftDetail = cause instanceof EngineStoreManifestDriftError ? ` ${cause.message}` : "";
+    const driftDetail =
+      cause instanceof EngineStoreManifestDriftError ||
+      cause instanceof EngineStorePrivateDraftsError
+        ? ` ${cause.message}`
+        : "";
     super(
       `dohc could not finish rebuilding this workspace's data store.${driftDetail} Rebuild files remain at ${ENGINE_STORE_BACKUP_DIR}. Reopen this workspace to try again.`,
       { cause },
@@ -171,14 +206,26 @@ async function assertEngineDirHasNoStoreFiles(engineDir: string): Promise<void> 
 }
 
 async function completeManifestMove(
-  engineDir: string,
+  rootPath: string,
   backupDir: string,
   inProgressMarker: string,
   completeMarker: string,
   manifest: EngineStoreMoveManifest,
+  privateDraftsSurvive: PrivateDraftsSurviveRebuild = noPrivateDrafts,
   rename = renameFile,
   onMoved?: () => void,
 ): Promise<void> {
+  const engineDir = join(rootPath, ".dohc", "engine");
+  const assertPrivateDraftsSurvive = async (step: "before-move" | "before-complete") => {
+    let survive: boolean;
+    try {
+      survive = await privateDraftsSurvive(rootPath, step);
+    } catch (error) {
+      throw new EngineStorePrivateDraftsError(error);
+    }
+    if (survive !== true) throw new EngineStorePrivateDraftsError();
+  };
+  await assertPrivateDraftsSurvive("before-move");
   await assertNoUnlistedStoreFiles(engineDir, manifest);
   for (const name of ENGINE_STORE_FILES) {
     const entry = manifest.files.find((candidate) => candidate.name === name);
@@ -220,6 +267,7 @@ async function completeManifestMove(
   }
   await syncDirectory(backupDir);
   await syncDirectory(engineDir);
+  await assertPrivateDraftsSurvive("before-complete");
   await assertEngineDirHasNoStoreFiles(engineDir);
   // The final rescan cannot exclude a process outside dohc's control. If such a
   // process creates a store file in the gap before this rename, no later open
@@ -244,11 +292,12 @@ export async function completePendingEngineStoreMove(
     deps.rebuildGate?.begin();
     const manifest = await readMoveManifest(inProgressMarker);
     await completeManifestMove(
-      join(rootPath, ".dohc", "engine"),
+      rootPath,
       backupDir,
       inProgressMarker,
       completeMarker,
       manifest,
+      deps.privateDraftsSurvive,
     );
     deps.rebuildGate?.end();
   } catch (error) {
@@ -289,7 +338,10 @@ async function throwAfterReservationCleanup(
 
 export async function moveEngineStoreAside(
   rootPath: string,
-  { rename = renameFile }: { rename?: typeof renameFile } = {},
+  {
+    rename = renameFile,
+    privateDraftsSurvive,
+  }: { rename?: typeof renameFile; privateDraftsSurvive?: PrivateDraftsSurviveRebuild } = {},
 ): Promise<MoveOutcome> {
   const engineDir = join(rootPath, ".dohc", "engine");
   const backupDir = join(rootPath, ENGINE_STORE_BACKUP_DIR);
@@ -332,11 +384,12 @@ export async function moveEngineStoreAside(
   let movedAny = false;
   try {
     await completeManifestMove(
-      engineDir,
+      rootPath,
       backupDir,
       inProgressMarker,
       completeMarker,
       manifest,
+      privateDraftsSurvive,
       rename,
       () => {
         movedAny = true;
