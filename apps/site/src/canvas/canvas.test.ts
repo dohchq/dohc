@@ -5,6 +5,7 @@ import { settleUp } from "../../../../examples/trip/trip-planner/settle.ts";
 import page from "../../index.html?raw";
 import { shortlistHtml } from "../shortlist.ts";
 import { home } from "./content.ts";
+import { catalogue } from "./stand.ts";
 import { repaint } from "./store.ts";
 import { shellHtml } from "./view.ts";
 
@@ -46,7 +47,8 @@ beforeEach(async () => {
   const built = new DOMParser().parseFromString(
     page
       .replace("<!-- canvas-demo -->", shellHtml(home))
-      .replace("<!-- shortlist-demo -->", shortlistHtml),
+      .replace("<!-- shortlist-demo -->", shortlistHtml)
+      .replace("<!-- catalogue-demo -->", catalogue(home.lists)),
     "text/html",
   );
   document.body.innerHTML = built.body.innerHTML;
@@ -328,6 +330,37 @@ it("keeps the agent reply local, shows the chosen cover in the shop and clears i
   expect(get(".answer-receipt").hidden).toBe(true);
 });
 
+it("tells the agent the answer, fills the catalogue and takes both back", () => {
+  vi.useFakeTimers();
+  const said = () => [...get(".talk ol").children].map((line) => line.textContent);
+  const cover = () => get<HTMLImageElement>(".result .lookbook img").alt;
+  const before = said();
+  expect(get(".result").hasAttribute("data-waiting")).toBe(true);
+
+  click('.cover-review [value="2"]');
+  get<HTMLInputElement>(".cover-review input[type=text]").value = "<b>Bigger</b>";
+  click(".cover-review [type=submit]");
+  expect(get(".result").hasAttribute("data-waiting")).toBe(false);
+  expect(cover()).toBe("Night Watch cover");
+  vi.runAllTimers();
+  expect(said().slice(before.length)).toEqual([
+    "Night Watch. <b>Bigger</b>",
+    "I’ve put Night Watch on the cover.",
+  ]);
+
+  click(".answer-receipt button");
+  expect(said()).toEqual(before);
+  expect(get(".result").hasAttribute("data-waiting")).toBe(true);
+
+  // Resetting the demo stops a reply that is still on its way.
+  click('.cover-review [value="1"]');
+  click(".cover-review [type=submit]");
+  click('[data-do="reset"]');
+  vi.runAllTimers();
+  expect(said()).toEqual(before);
+  expect(get(".result").hasAttribute("data-waiting")).toBe(true);
+});
+
 it("can show the chosen cover after the visitor took the catalogue off the canvas", () => {
   click(card("catalogue") + " [data-more]");
   click(".cx-pop [data-remove]");
@@ -359,4 +392,5 @@ it("says what each level of sharing allows", () => {
   expect(edit.getAttribute("aria-pressed")).toBe("true");
   expect(levels.querySelectorAll('[aria-pressed="true"]')).toHaveLength(1);
   expect(levels.querySelector('[role="status"]')!.textContent).toBe(edit.dataset.says);
+  expect(get(".guest-view").dataset.level).toBe("Edit");
 });

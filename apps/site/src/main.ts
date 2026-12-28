@@ -1,6 +1,7 @@
 import { startCanvas } from "./canvas/canvas.ts";
 import { home } from "./canvas/content.ts";
-import { chooseCover, lists } from "./canvas/store.ts";
+import { catalogue } from "./canvas/stand.ts";
+import { chooseCover, lists, onListChange } from "./canvas/store.ts";
 import { startShortlist } from "./shortlist.ts";
 
 const shell = document.querySelector<HTMLElement>(".cx");
@@ -14,7 +15,29 @@ if (shell && canvas && review) {
   const note = review.querySelector<HTMLInputElement>("input[type=text]")!;
   const title = review.querySelector<HTMLElement>("[data-review-title]")!;
 
+  const talk = document.querySelector<HTMLElement>(".talk ol")!;
+  const result = document.querySelector<HTMLElement>(".result")!;
+  let reply: ReturnType<typeof setTimeout> | undefined;
+
+  // The finished catalogue draws from the same list as the one on the canvas.
+  onListChange((names) => {
+    if (names.includes("Stock")) result.querySelector(".w-body")!.innerHTML = catalogue(lists);
+  });
+  const say = (from: string, text: string) => {
+    const line = document.createElement("li");
+    line.className = "new";
+    line.dataset.from = from;
+    line.textContent = text;
+    talk.append(line);
+    return line;
+  };
+
   const reviewing = (editing: boolean) => {
+    if (editing) {
+      clearTimeout(reply);
+      for (const line of talk.querySelectorAll(".new")) line.remove();
+    }
+    result.toggleAttribute("data-waiting", editing);
     title.textContent = editing ? "Needs you" : "Answered";
     review.toggleAttribute("data-answered", !editing);
     receipt.hidden = editing;
@@ -28,9 +51,19 @@ if (shell && canvas && review) {
     const index = Number(checked.value);
     chooseCover(index);
     reviewing(false);
-    receipt.querySelector("#cover-confirmation")!.textContent =
-      `${lists.Stock!.rows[index]![0]} is on the cover.`;
-    receipt.querySelector(".answer-note")!.textContent = note.value.trim();
+    const print = String(lists.Stock!.rows[index]![0]);
+    const words = note.value.trim();
+    receipt.querySelector("#cover-confirmation")!.textContent = `${print} is on the cover.`;
+    receipt.querySelector(".answer-note")!.textContent = words;
+    say("you", words ? `${print}. ${words}` : print);
+    const typing = say("agent", "");
+    typing.classList.add("typing");
+    typing.setAttribute("aria-hidden", "true");
+    typing.append(...Array.from({ length: 3 }, () => document.createElement("i")));
+    reply = setTimeout(() => {
+      typing.remove();
+      say("agent", `I’ve put ${print} on the cover.`);
+    }, 1100);
     receipt.querySelector("a")!.focus({ preventScroll: true });
   });
   receipt.querySelector("a")!.addEventListener("click", (event) => {
@@ -49,13 +82,13 @@ if (shell && canvas && review) {
   });
 }
 
-// Widgets on the page can be picked up by their title and moved, as on a canvas.
+// Widgets move by their title, as on a canvas. Things on the desk move from anywhere.
 let front = 1;
-for (const title of document.querySelectorAll<HTMLElement>(".w > .w-head"))
-  title.addEventListener("pointerdown", (down) => {
+for (const handle of document.querySelectorAll<HTMLElement>(".w > .w-head, .thing"))
+  handle.addEventListener("pointerdown", (down) => {
     if (down.pointerType === "touch" || down.button !== 0) return;
     down.preventDefault();
-    const widget = title.parentElement!;
+    const widget = handle.matches(".thing") ? handle : handle.parentElement!;
     const x = Number(widget.dataset.x ?? 0) - down.clientX;
     const y = Number(widget.dataset.y ?? 0) - down.clientY;
     const move = (event: PointerEvent) => {
@@ -65,13 +98,13 @@ for (const title of document.querySelectorAll<HTMLElement>(".w > .w-head"))
     };
     widget.style.zIndex = String(++front);
     widget.toggleAttribute("data-lift", true);
-    title.setPointerCapture(down.pointerId);
-    title.addEventListener("pointermove", move);
-    title.addEventListener(
+    handle.setPointerCapture(down.pointerId);
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener(
       "lostpointercapture",
       () => {
         widget.removeAttribute("data-lift");
-        title.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointermove", move);
       },
       { once: true },
     );
@@ -85,34 +118,16 @@ function choices(root: HTMLElement | null) {
     for (const each of root.querySelectorAll("[data-says]"))
       each.setAttribute("aria-pressed", String(each === choice));
     root.querySelector('[role="status"]')!.textContent = choice.dataset.says!;
+    document.querySelector<HTMLElement>(".guest-view")!.dataset.level = choice.textContent;
   });
 }
 choices(document.querySelector<HTMLElement>(".levels"));
 
-// The canvas tabs along the bottom show which part of the page you are in.
-// They stay away while the demo, which has its own tabs, is on screen. The page
-// takes on the look of the open tab's canvas.
-const strip = document.querySelector<HTMLElement>(".page-tabs");
-if (strip) {
-  const tabs = [...strip.querySelectorAll<HTMLAnchorElement>("a")];
-  const parts = tabs.map((tab) => document.querySelector(tab.hash));
-  const seen = new IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        const at = parts.indexOf(entry.target);
-        strip.toggleAttribute("data-on", at >= 0);
-        document.documentElement.dataset.tone =
-          tabs[at]?.querySelector<HTMLElement>("i")!.dataset.swatch ??
-          (entry.target.matches(".footer") ? "Lakeside" : "Paper");
-        tabs.forEach((tab, i) => {
-          if (i === at) tab.setAttribute("aria-current", "true");
-          else tab.removeAttribute("aria-current");
-        });
-      }
-    },
-    { rootMargin: "-50% 0px -50% 0px" },
-  );
-  for (const part of [...parts, ...document.querySelectorAll(".hero, #demo, .footer")])
-    if (part) seen.observe(part);
-}
+// The wall of examples slides with the page. Once the keyboard reaches a card,
+// its row holds still and scrolls to it.
+document.querySelector(".wall")?.addEventListener("focusin", (event) => {
+  const card = event.target as HTMLElement;
+  if (!card.matches(":focus-visible")) return;
+  card.closest("ul")!.toggleAttribute("data-held", true);
+  card.closest("li")!.scrollIntoView({ block: "nearest", inline: "center", behavior: "instant" });
+});

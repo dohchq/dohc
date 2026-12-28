@@ -15,15 +15,21 @@ function syncTheme() {
 
 themeToggle?.addEventListener("click", () => {
   const next = root.dataset.theme === "dark" ? "light" : "dark";
-  root.dataset.theme = next;
   try {
     localStorage.setItem("dohc-theme", next);
   } catch {
     // Privacy modes can disable storage; the visual and accessible state must
     // still follow the theme selected for this page view.
-  } finally {
-    syncTheme();
   }
+  const change = () => {
+    root.dataset.theme = next;
+    syncTheme();
+  };
+  if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches)
+    return change();
+  const { left, top, width, height } = themeToggle.getBoundingClientRect();
+  root.style.setProperty("--sun", `${left + width / 2}px ${top + height / 2}px`);
+  document.startViewTransition(change);
 });
 
 syncTheme();

@@ -265,26 +265,26 @@ h1 {
 @media (max-width: 760px) {
   .not-found { background-image: var(--sky-small); padding-bottom: 64vw; }
 }
-/* Deal the prints and project cards onto the page as they enter the viewport. */
+/* Deal the project cards onto the page as they enter the viewport. */
 @keyframes deal-in {
-  from { transform: translate(var(--deal-x, 0), 28px) rotate(var(--deal-tilt, -2deg)); }
+  from { transform: translate(0, 28px) rotate(var(--deal-tilt, -2deg)); }
 }
 @media (prefers-reduced-motion: no-preference) {
   @supports (animation-timeline: view()) {
-    .idea, .cards[data-kind='projects'] > li, .covers-row img {
+    .cards[data-kind='projects'] > li {
       animation: deal-in auto ease-out backwards;
       animation-timeline: view();
       animation-range: entry 0% entry 70%;
     }
-    .idea:nth-child(even), .cards[data-kind='projects'] > li:nth-child(even) { --deal-tilt: 2deg; }
-    .covers-row img {
-      --deal-x: 42%;
-      --deal-tilt: -10deg;
-      animation-timing-function: ease-in-out;
-      animation-range: entry 16% entry 100%;
-    }
-    .covers-row label + label img { --deal-x: -42%; --deal-tilt: 10deg; }
+    .cards[data-kind='projects'] > li:nth-child(even) { --deal-tilt: 2deg; }
   }
+  /* A new theme spreads across the page from the sun or moon in the header. */
+  ::view-transition-old(root) { animation: none; }
+  ::view-transition-new(root) { animation: spread .75s steps(30, end); }
+}
+@keyframes spread {
+  from { clip-path: circle(0 at var(--sun)); }
+  to { clip-path: circle(150vmax at var(--sun)); }
 }
 
 @media (prefers-reduced-motion: reduce) {

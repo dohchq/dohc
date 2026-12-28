@@ -76,11 +76,17 @@ The site's accent follows the desktop palette.
 `styles.css` holds the colors and everything the pages share. `canvas.css` styles the demo
 and the widgets around the home page. `home.css` styles the rest of the home page.
 
-The home page works like one long canvas. Its sections are widgets, the tabs at the bottom
-jump between them, and the background follows the current tab's canvas style.
+The home page is a day in the valley, and each part of it is a place. It starts with the
+morning valley, stops at the garage and the desk by the window, and ends with a sunset and the
+valley at night. Between those places, widgets show one job at a time.
 
 The valley uses one pixel illustration per theme and a separate composition for narrow screens.
 The garage links to the engine. Lifting the covers shows how the runtime handles a sale.
+`garage-wall.png` continues the wall beside the engine, and `desk.png` continues the desk below
+the window. The four `sunset` and `dusk` images are 64-pixel sky tiles, shown at four times their size.
+
+Movement follows the scroll position with CSS. The page also works without it, for someone who
+prefers less motion or whose browser lacks scroll timelines.
 The site header and footer come from `pages.ts`. Vite inserts them at the markers in
 the home, privacy, and 404 pages. The generated pages use the same markup.
 

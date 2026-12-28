@@ -115,17 +115,17 @@
       </a>
     </div>
     <div class="valley">
-      <div class="scene">
+      <div class="scene"><div class="painting">
         <div class="sky-life" aria-hidden="true">
           <svg class="cloud" viewBox="0 0 40 11" shape-rendering="crispEdges"><use href="#cloud"/></svg>
           <svg class="cloud" viewBox="0 0 40 11" shape-rendering="crispEdges"><use href="#cloud"/></svg>
           <svg class="cloud" viewBox="0 0 40 11" shape-rendering="crispEdges"><use href="#cloud"/></svg>
           <i class="stars"></i><i class="stars"></i><i class="shooting"></i>
         </div>
-        <div class="smoke" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="smoke" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
         <i class="headlight" aria-hidden="true"></i>
         <a class="garage" href="#under-the-hood"><span>The dohc runtime</span></a>
-      </div>
+      </div></div>
     </div>
   </section>
   <section class="demo-section" id="demo" aria-labelledby="demo-title" data-demo>
@@ -135,60 +135,54 @@
   <p class="demo-foot">Changes stay in this demo. Reload to start over. <a href="/examples/little-shop">Get the print shop →</a></p>
 
   <section class="section agents" id="agents" aria-labelledby="agents-title">
-    <div class="section-head">
-      <h2 id="agents-title">Your agent builds.<br>You decide.</h2>
-      <p class="section-lede">Ask your agent to make a catalogue from the same list. When it needs a decision, compare the covers here and send your answer back to the conversation.</p>
-      <a href="/docs/build-with-agents">Connect your own agent</a>
-    </div>
-    <form class="cover-review w" data-demo>
-      <p class="w-head"><span class="needs-count" aria-hidden="true">1</span> Print fair <span>·</span> <span data-review-title>Needs you</span></p>
-      <div class="w-body">
-        <fieldset>
-          <legend>Which print should lead the catalogue?</legend>
-          <div class="covers-row">
-            <label><picture><source media="(max-width: 720px)" srcset="/lemons-thumb.webp"><img width="148" height="185" src="/lemons-print.webp" alt="Three lemons on a blue and white plate" loading="lazy"></picture><span><input type="radio" name="cover" value="1" required> Lemon Season</span></label>
-            <label><picture><source media="(max-width: 720px)" srcset="/night-thumb.webp"><img width="148" height="185" src="/night-print.webp" alt="A black cat on a roof under the full moon" loading="lazy"></picture><span><input type="radio" name="cover" value="2" required> Night Watch</span></label>
-          </div>
-        </fieldset>
-        <input type="text" aria-label="Note for the agent" placeholder="Add a note (optional)" maxlength="160" autocomplete="off">
-        <div class="answer-actions"><small>Scripted demo. Nothing is sent.</small><button class="btn btn-primary" type="submit" disabled>Send answer</button></div>
-        <div class="answer-receipt" hidden>
-          <p id="cover-confirmation"></p>
-          <p class="answer-note"></p>
-          <div class="answer-actions"><a href="#demo" aria-describedby="cover-confirmation">See the catalogue →</a><button type="button">Change answer</button></div>
-        </div>
+    <div class="section-head split">
+      <h2 id="agents-title">Your agent builds.<br>You <span class="ink-ring">decide.<svg viewBox="0 0 300 110" preserveAspectRatio="none" aria-hidden="true"><path pathLength="1" d="M214 9C120-3 22 14 9 52c-11 34 62 51 146 50 88-1 141-25 137-56C287 12 190 2 96 17"/></svg></span></h2>
+      <div>
+        <p class="section-lede">Ask your agent to turn your stock list into a catalogue. Pick a cover in dohc and see what your customers will see.</p>
+        <a href="/docs/build-with-agents">Connect your own agent</a>
       </div>
-    </form>
-  </section>
-
-  <section class="section lists" id="lists" aria-labelledby="lists-title" data-demo>
-    <!-- shortlist-demo -->
-  </section>
-
-  <section class="section folder" id="folder" aria-labelledby="folder-title">
-    <div class="shelf">
-      <img src="/library.png" width="1080" height="270" alt="A cat asleep by a book and a mug at the window" loading="lazy" decoding="async" />
-      <div class="w "><p class="w-head"><img src="/folder.png" width="20" height="20" alt="" loading="lazy" decoding="async" />Personal</p><div class="w-body"><ul class="files"><li>Trip plan.md<span>Note</span></li><li>trip-planner<span>App code</span></li><li>tram.png<span>Picture</span></li><li>First night.excalidraw<span>Drawing</span></li></ul></div></div>
     </div>
-    <div class="section-head">
-      <h2 id="folder-title">Your files stay yours</h2>
-      <p class="section-lede">dohc keeps your work in a folder on your computer. Open your notes and app code in any text editor. Work offline without an account or an agent.</p>
-      <a href="/docs">Get started with dohc</a>
+    <div class="loop">
+      <div class="talk w">
+        <p class="w-head"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8V4H8M2 14h2m16 0h2m-7-1v2m-6-2v2"/><rect x="4" y="8" width="16" height="12" rx="2"/></svg>Your agent</p>
+        <ol class="w-body" aria-live="polite">
+          <li data-from="you">Make a catalogue for my customers from this stock list.</li>
+          <li class="did"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 13 4 4L19 7"/></svg>Read Stock</li>
+          <li class="did"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 13 4 4L19 7"/></svg>Added Customer catalogue</li>
+          <li data-from="agent">I’ve built the catalogue. Which print should go on the cover?</li>
+        </ol>
+      </div>
+      <svg class="link-arrow to-you" viewBox="0 0 90 60" aria-hidden="true"><path pathLength="1" d="M6 14C24 44 54 50 82 34m-16-5 16 5-8 14"/></svg>
+      <form class="cover-review w" data-demo>
+        <p class="w-head"><span class="needs-count" aria-hidden="true">1</span> Print fair <span>·</span> <span data-review-title>Needs you</span></p>
+        <div class="w-body">
+          <fieldset>
+            <legend>Which print should lead the catalogue?</legend>
+            <div class="covers-row">
+              <label><picture><source media="(max-width: 720px)" srcset="/lemons-thumb.webp"><img width="148" height="185" src="/lemons-print.webp" alt="Three lemons on a blue and white plate" loading="lazy"></picture><span><input type="radio" name="cover" value="1" required> Lemon Season</span></label>
+              <label><picture><source media="(max-width: 720px)" srcset="/night-thumb.webp"><img width="148" height="185" src="/night-print.webp" alt="A black cat on a roof under the full moon" loading="lazy"></picture><span><input type="radio" name="cover" value="2" required> Night Watch</span></label>
+            </div>
+          </fieldset>
+          <input type="text" aria-label="Note for the agent" placeholder="Add a note (optional)" maxlength="160" autocomplete="off">
+          <div class="answer-actions"><small>Scripted demo. Nothing is sent.</small><button class="btn btn-primary" type="submit" disabled>Send answer</button></div>
+          <div class="answer-receipt" hidden>
+            <p id="cover-confirmation"></p>
+            <p class="answer-note"></p>
+            <div class="answer-actions"><a href="#demo" aria-describedby="cover-confirmation">See it on the canvas →</a><button type="button">Change answer</button></div>
+          </div>
+        </div>
+      </form>
+      <svg class="link-arrow to-shop" viewBox="0 0 90 60" aria-hidden="true"><path pathLength="1" d="M6 40C28 10 58 8 82 28m-3-17 3 17-17-1"/></svg>
+      <div class="result w" data-waiting>
+        <p class="w-head"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>Customer catalogue</p>
+        <div class="w-body"><!-- catalogue-demo --></div>
+      </div>
     </div>
   </section>
 
-  <section class="section under" id="under-the-hood" aria-labelledby="under-title">
-    <h2 id="under-title">You decide what an app can do.</h2>
-    <button type="button" class="bench" aria-expanded="false" aria-controls="runtime-example">
-      <span class="engine-art">
-        <img class="backdrop" src="/bench.png" width="340" height="268" loading="lazy" alt="">
-        <img class="block" src="/inline-six.png" width="248" height="218" alt="Twin-cam engine on a workbench" loading="lazy" decoding="async" />
-        <img class="covers" src="/cam-covers.png" width="248" height="218" alt="" loading="lazy" decoding="async" />
-        <img class="cat" src="/awake.png" width="26" height="11" alt="" loading="lazy" decoding="async" />
-      </span>
-      <span class="btn"><span>See how it works</span><span>Back to overview</span></span>
-    </button>
+  <section class="under" id="under-the-hood" data-theme="dark" aria-labelledby="under-title">
     <div class="section-head">
+      <h2 id="under-title">You decide what an app can do.</h2>
       <p class="section-lede runtime-overview">A checkout needs to record sales. A catalogue only needs to read stock. You approve what each app can access before it runs.</p>
       <div id="runtime-example" hidden>
         <dl>
@@ -199,22 +193,76 @@
       </div>
       <a href="/docs/app-backend">Connect an app to a list</a>
     </div>
+    <button type="button" class="bench" aria-expanded="false" aria-controls="runtime-example">
+      <span class="engine-art">
+        <img class="backdrop" src="/bench.png" width="340" height="268" loading="lazy" alt="">
+        <img class="block" src="/inline-six.png" width="248" height="218" alt="Twin-cam engine on a workbench" loading="lazy" decoding="async" />
+        <img class="covers" src="/cam-covers.png" width="248" height="218" alt="" loading="lazy" decoding="async" />
+        <img class="cat" src="/awake.png" width="26" height="11" alt="" loading="lazy" decoding="async" />
+      </span>
+      <span class="btn"><span>See how it works</span><span>Back to overview</span></span>
+    </button>
   </section>
 
-  <section class="section" id="drive" aria-labelledby="sharing-title">
+  <section class="section lists" id="lists" aria-labelledby="lists-title" data-demo>
+    <!-- shortlist-demo -->
+  </section>
+
+  <section class="folder" id="folder" data-theme="dark" aria-labelledby="folder-title">
+    <img class="window" src="/library.png" width="1080" height="270" alt="A cat asleep by a book and a mug at the window" loading="lazy" decoding="async" />
+    <div class="desk">
+      <div class="section-head">
+        <h2 id="folder-title">Your files<br>stay <span class="ink-line">yours<svg viewBox="0 0 320 22" preserveAspectRatio="none" aria-hidden="true"><path fill="currentColor" d="M2 15C61 2 218-2 308 6q18 2 7 6c-77-5-196-4-273 5l-29 3q-12 1-11-5Z"/></svg></span></h2>
+        <p class="section-lede">Your files stay in a regular folder on your computer. Open notes and app code in any text editor. Work offline without an account.</p>
+        <a href="/docs">Get started with dohc</a>
+      </div>
+      <ul class="things" aria-label="Files in a dohc folder">
+        <li class="thing sketch"><svg viewBox="0 0 240 170" role="img" aria-label="A hand-drawn map from the flat to the lookout"><g fill="none" stroke="#1e1e1e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M24 118l1-31 23-19 24 20-1 31q-24 2-47-1M41 118l1-18 13 0 0 18"/><path stroke="#e8590c" stroke-dasharray="7 8" d="M82 108c30 12 44-6 40-28s22-38 52-28"/><path stroke="#1971c2" d="M10 146c14-8 22 8 36 0s22 8 36 0 22 8 36 0 22 8 36 0 22 8 36 0 22 8 36 0"/><path fill="#ffec99" d="M205 24a17 17 0 1 1-1-.5"/><path d="M178 74l15-28 14 28M184 64l18 0"/></g><g font-family="Comic Sans MS, Segoe Print, cursive" font-size="15" fill="#1e1e1e"><text x="24" y="58">flat</text><text x="172" y="94">lookout</text></g></svg><span>First night.excalidraw</span></li>
+        <li class="thing code"><pre>export function <b>settleUp</b>(guests, spent) {
+  <i>// Counting in cents keeps
+  // every payment exact.</i>
+  const balance = new Map();
+  let total = 0;</pre><span>trip-planner</span></li>
+        <li class="thing paper"><pre><b># First night</b>
+
+Friday, May 7
+
+- Pick up the keys at 4
+- Meet at the flat at 6
+- Pizza on the way back</pre><span>Trip plan.md</span></li>
+        <li class="thing print"><img src="/tram.png" width="272" height="120" alt="A yellow Lisbon tram beside the Tagus" loading="lazy" decoding="async" draggable="false"><span>tram.png</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section sharing" id="drive" aria-labelledby="sharing-title">
     <div class="section-head">
       <h2 id="sharing-title">Choose what to share</h2>
-      <p class="section-lede">Invite friends to a canvas and they get the full group chat, called a Room, and every synced file in that canvas folder. Choose which lists to include. For a vote, you can <a href="/examples/shortlist">publish just the ballot</a>.</p>
+      <p class="section-lede">Friends you invite to a canvas get its Room (the group chat) and every synced file in that canvas folder. You choose which lists to include. For a vote, you can <a href="/examples/shortlist">publish just the ballot</a>.</p>
       <div class="levels">
         <div role="group" aria-label="What friends can do"><button type="button" aria-pressed="true" data-says="Read the trip plan and the chat.">View</button><button type="button" aria-pressed="false" data-says="Leave comments and post in the Room.">Comment</button><button type="button" aria-pressed="false" data-says="Edit the trip plan and rearrange the canvas.">Edit</button></div>
         <p role="status">Read the trip plan and the chat.</p>
       </div>
     </div>
-    <div class="w drive-offer">
-      <p class="w-head"><img src="/mailbox.png" width="20" height="20" alt="" loading="lazy" decoding="async" />dohc Drive<span class="drive-status">Service paused</span></p>
+    <div class="guest-view" data-paper="Mint" data-level="View" aria-hidden="true">
       <div class="w-body">
+        <strong>Trip plan</strong>
+        <p>Friday, May 7</p>
+        <p>Pick up the keys at 4</p>
+        <p class="meet">Meet at the flat at <b><s>6</s><em>7</em></b></p>
+        <p>Pizza on the way back</p>
+      </div>
+      <p class="remark"><i class="cx-face" data-face="2">M</i>Can we meet at 7 instead?</p>
+      <p class="guest"><svg viewBox="0 0 24 24"><path d="M4 2 21 13l-8 1.6L8.6 22Z"/></svg><span>Maya</span></p>
+    </div>
+    <div class="w drive-offer">
+      <img class="mailbox" src="/mailbox.png" width="36" height="36" alt="" loading="lazy" decoding="async" />
+      <div class="drive-state">
+        <h3>dohc Drive<span class="drive-status">Service paused</span></h3>
         <p>Drive sync, sharing and published apps are offline, even with an invite. You can still work locally.</p>
         <p>For now, you need your own server to share or sync. Self-hosting is free. <a href="/docs/self-host">Set up your server</a></p>
+      </div>
+      <div class="drive-news">
         <form class="waitlist" data-waitlist method="post" action="https://app.loops.so/api/newsletter-form/cmuegff8m01nl0j182sc6dixh">
           <div class="waitlist-field">
             <label class="visually-hidden" for="waitlist-email">Email address</label>
@@ -229,38 +277,66 @@
     </div>
   </section>
 
-  <section class="section ideas" id="ideas" aria-labelledby="ideas-title">
+  <section class="ideas" id="ideas" aria-labelledby="ideas-title">
     <div class="section-head">
       <h2 id="ideas-title">What would you make?</h2>
-      <p class="section-lede">Start with an example, then change it to fit your project.</p>
+      <p class="section-lede">Start with an example and make it your own.</p>
       <a href="/examples">See all examples</a>
     </div>
-    <div class="idea-row">
-      <article class="idea">
-        <img class="idea-shot" src="/wayfarer-preview.webp" alt="A day in Kyoto with the route and reservation side by side" width="1925" height="1206" loading="lazy" decoding="async">
-        <h3>Kyoto by train</h3>
-        <p>Your train is an hour late. Rework the route and keep your noon tea reservation.</p>
-        <a href="/examples/wayfarer">Try Wayfarer</a>
-      </article>
-      <article class="idea">
-        <!-- still-house-move -->
-        <h3>House move</h3>
-        <p>Plan moving day, split the work and keep track of what’s in each box.</p>
-        <a href="/examples/house-move">Try House move</a>
-      </article>
-      <article class="idea">
-        <!-- still-content-calendar -->
-        <h3>Content calendar</h3>
-        <p>Collect ideas, schedule posts and see what’s ready to publish.</p>
-        <a href="/examples/content-calendar">Try Content calendar</a>
-      </article>
+    <div class="wall">
+      <ul>
+        <li class="idea">
+          <img class="idea-shot" src="/wayfarer-preview.webp" srcset="/wayfarer-card.webp 528w, /wayfarer-preview.webp 1000w" sizes="(max-width: 760px) 78vw, 30vw" alt="The route through Higashiyama beside a tea reservation" width="1000" height="626" loading="lazy" decoding="async">
+          <h3><a href="/examples/wayfarer">Kyoto by train</a></h3>
+          <p>Replan your day in Kyoto when the train’s late.</p>
+        </li>
+        <li class="idea">
+          <!-- still-house-move -->
+          <h3><a href="/examples/house-move">House move</a></h3>
+          <p>Split the work and track what’s in each box.</p>
+        </li>
+        <li class="idea">
+          <img class="idea-shot" src="/shortlist-preview.webp" srcset="/shortlist-card.webp 528w, /shortlist-preview.webp 1000w" sizes="(max-width: 760px) 78vw, 30vw" alt="A private shortlist beside the ballot friends see" width="1000" height="626" loading="lazy" decoding="async">
+          <h3><a href="/examples/shortlist">Shortlist</a></h3>
+          <p>Let friends vote on where to go.</p>
+        </li>
+        <li class="idea">
+          <img class="idea-shot" src="/little-shop-preview.webp" srcset="/little-shop-card.webp 528w, /little-shop-preview.webp 1000w" sizes="(max-width: 760px) 78vw, 30vw" alt="A print shelf beside stock and sales tables" width="1000" height="626" loading="lazy" decoding="async">
+          <h3><a href="/examples/little-shop">Little Shop</a></h3>
+          <p>Sell prints at a fair and track stock.</p>
+        </li>
+      </ul>
+      <ul>
+        <li class="idea">
+          <img class="idea-shot" src="/family-supper-preview.webp" srcset="/family-supper-card.webp 528w, /family-supper-preview.webp 1000w" sizes="(max-width: 760px) 78vw, 30vw" alt="A seating plan and guest list beside an invitation" width="1000" height="626" loading="lazy" decoding="async">
+          <h3><a href="/examples/family-supper">Family Supper</a></h3>
+          <p>Let guests pick their seats at the table.</p>
+        </li>
+        <li class="idea">
+          <!-- still-content-calendar -->
+          <h3><a href="/examples/content-calendar">Content calendar</a></h3>
+          <p>Schedule posts and see what’s ready to publish.</p>
+        </li>
+        <li class="idea">
+          <img class="idea-shot" src="/my-corner-preview.webp" srcset="/my-corner-card.webp 528w, /my-corner-preview.webp 1000w" sizes="(max-width: 760px) 78vw, 30vw" alt="A bookshelf beside reading notes and a list of books" width="1000" height="626" loading="lazy" decoding="async">
+          <h3><a href="/examples/my-corner">My Corner</a></h3>
+          <p>Keep reading notes beside your bookshelf.</p>
+        </li>
+        <li class="idea">
+          <!-- still-photoshoot -->
+          <h3><a href="/examples/photoshoot">Photoshoot</a></h3>
+          <p>Plan shots and let clients pick their favorites.</p>
+        </li>
+      </ul>
     </div>
   </section>
 
-  <section class="section" id="downloads" aria-labelledby="downloads-title">
+  <section class="nightfall" id="downloads" data-theme="dark" aria-labelledby="downloads-title">
+    <i class="stars" aria-hidden="true"></i><i class="stars" aria-hidden="true"></i><i class="shooting" aria-hidden="true"></i>
+    <div class="section">
     <div class="section-head">
       <h2 id="downloads-title">Download dohc</h2>
-      <p class="section-lede">dohc is free and works offline without an account. It's still in alpha, so use a copy of your files.</p>
+      <p class="section-lede">dohc is free and works offline without an account. It’s still in alpha, so use a copy of your files.</p>
     </div>
 
     <div class="download-grid">
@@ -329,12 +405,15 @@
         <p>The installer is unsigned, so Windows can't verify who made it. If you downloaded it from <a href="https://github.com/dohchq/dohc/releases">dohc's releases on GitHub</a>, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
       </details>
     </div>
+    </div>
+    <div class="night-valley" aria-hidden="true">
+      <picture><source media="(max-width: 600px)" srcset="/night-small.webp"><img src="/night.png" width="640" height="400" alt="" loading="lazy" decoding="async"></picture>
+      <div class="smoke"><i></i><i></i><i></i><i></i></div>
+      <i class="headlight"></i>
+    </div>
   </section>
 
 </main>
-<nav class="page-tabs" aria-label="On this page">
-  <a href="#agents"><i data-swatch="Mint"></i>Agents</a><a href="#lists"><i data-swatch="Paper"></i>Decisions</a><a href="#folder"><i data-swatch="Lakeside"></i>Files</a><a href="#under-the-hood"><i data-swatch="Dusk"></i>App access</a><a href="#drive"><i data-swatch="Mint"></i>Sharing</a><a href="#ideas"><i data-swatch="Paper"></i>Examples</a><a href="#downloads"><i data-swatch="Lakeside"></i>Download</a>
-</nav>
 <!-- site-footer -->
 
 <script type="module" src="/src/main.ts"></script>
