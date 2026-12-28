@@ -1134,6 +1134,13 @@ test("22 lists refused partway all arrive once after a retry", async () => {
   await expect(syncSwitch(desk)).toHaveAttribute("aria-checked", "false", { timeout: 60_000 });
   await delay(5_000);
   await shoot(desk, "lists-refused");
+  const usage = await desk.evaluate(() => (window as unknown as Api).dohcDesktop.readServerAccountUsage({}));
+  if (usage.status !== "available" || usage.usage.storageLimitBytes !== 250000 || usage.usage.storageBytes < 10240)
+    throw new Error("Expected partial uploads before the quota increase");
+  const expected = Math.floor(usage.usage.storageBytes / 1024) + " KB of 244 KB";
+  const summary = desk.getByTestId("cloud-usage-summary");
+  await expect.soft(summary).toContainText(expected, { timeout: 15000 });
+  say("Usage after refusal, expected " + expected + ", Settings showed " + await summary.textContent({timeout: 3000}));
   say(`refused: ${await storageWords(desk)}`);
   const words = await desk.getByRole("alert").allInnerTexts();
   const settings = desk.getByTestId("settings-row-sync-workspace");
@@ -2448,6 +2455,7 @@ test("policy: an already open editor cannot send excluded typing", async () => {
     .poll(messages, { timeout: 30000 })
     .toContainEqual(expect.stringContaining("file rules exclude this file"));
   const refusals = await messages();
+  expect.soft(refusals.some(t => t.includes("file rules exclude this file") && t.includes("Open Notices and choose Copy edits beside this file. Paste the text somewhere safe."))).toBe(true);
   writeFileSync(join(out, "editor-refusals.json"), JSON.stringify(refusals));
   await shoot(page, "after-excluded-typing");
   const draft = async () =>
@@ -2499,6 +2507,7 @@ test("policy: an already open editor cannot send excluded typing", async () => {
   await expect(row).toHaveCount(1);
   const copy = row.getByTestId("recovery-list-copy");
   await expect(copy).toBeVisible();
+  await expect(copy).toHaveAccessibleName("Copy edits");
   const label = await copy.innerText();
   say("Recovery action after restart: " + label);
   await copy.click();

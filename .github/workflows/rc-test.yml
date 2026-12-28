@@ -1,18 +1,17 @@
-# Runs the release candidate's own server bundle and packaged apps on throwaway runners, with made-up
-# accounts only. This file lives only on the drive/release-candidate branch and never merges. The job that
-# runs the server holds no repository secrets. Addresses, codes and evidence leave the runners sealed.
 name: Release candidate tests
-on:
+'on':
   push:
-    branches: [drive/release-candidate]
-    paths: ['rc/run.json']
+    branches:
+      - drive/release-candidate
+    paths:
+      - rc/run.json
 permissions:
   contents: read
   actions: read
 concurrency:
   group: rc-tests
 env:
-  RC: b086bd8e9a3bcfefd02b1126316ec05085791150
+  RC: 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
   GH_TOKEN: ${{ github.token }}
 jobs:
   plan:
@@ -24,21 +23,41 @@ jobs:
       server: ${{ steps.plan.outputs.server }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: { persist-credentials: false }
+        with:
+          persist-credentials: false
       - id: plan
         run: |
+          set -euo pipefail
+          [[ "$SUITE" == daily || "$SUITE" == quota ]]
+          jq -e --arg suite "$SUITE" ' .suite == $suite ' rc/run.json >/dev/null
+          jq -e --arg rev "$RC" ' .commit == $rev and .lane == false and .serverRun > 0 and .desktopRun > 0 and .desktopRun != .serverRun and (.desktopRun as $d | all(.clients[]; .run == $d)) ' rc/run.json >/dev/null
+          check_run() {
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" | jq -e --arg title "$2" --arg file ".github/workflows/$3.yml" ' .conclusion == "success" and .display_title == $title and .path == $file ' >/dev/null
+          }
+          check_run "$(jq -r .serverRun rc/run.json)" "rc-fix-server dry run for $RC" rc-fix-server
+          desktop=$(jq -r .desktopRun rc/run.json)
+          if [[ "$SUITE" == quota ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$desktop" | jq -e --arg rev "$RC" '.head_sha == $rev and .display_title == ("Desktop Release nightly dry run for "+$rev) and .path == ".github/workflows/desktop-release.yml" and (.conclusion == "success" or .status == "queued" or .status == "in_progress")' >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$desktop/jobs?per_page=100" | jq -e --arg rev "$RC" 'any(.jobs[]; .head_sha == $rev and .name == "Packaged sync Windows x64 / Sync" and .conclusion == "success")' >/dev/null
+          else
+            check_run "$desktop" "Desktop Release nightly dry run for $RC" desktop-release
+          fi
           echo "clients=$(jq -c .clients rc/run.json)" >> "$GITHUB_OUTPUT"
-          echo "server=$(jq -r '.serverRun // 52337542985' rc/run.json)" >> "$GITHUB_OUTPUT"
+          echo "server=$(jq -r '.serverRun' rc/run.json)" >> "$GITHUB_OUTPUT"
           echo "names=$(jq -r '[.clients[].name]|join(" ")' rc/run.json)" >> "$GITHUB_OUTPUT"
+        env:
+          SUITE: ${{ github.event.head_commit.message }}
   server:
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 115
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: { persist-credentials: false }
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with: { node-version-file: .node-version }
+        with:
+          node-version-file: .node-version
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: rc-server-bundle
@@ -47,14 +66,16 @@ jobs:
           path: ${{ runner.temp }}/bundle
       - name: Start the server behind a temporary address
         run: |
-          commit="$(jq -r '.commit // empty' rc/run.json)"
-          RC="${commit:-$RC}" QUOTA="$(jq -r .quotaBytes rc/run.json)" bash rc/server-up.sh
+          QUOTA="$(jq -r .quotaBytes rc/run.json)" bash rc/server-up.sh
           raise="$(jq -r '.raiseTo // empty' rc/run.json)"
           if [[ -n "$raise" ]]; then nohup bash rc/server-raise.sh "$raise" > "$RUNNER_TEMP/rc/raise.log" 2>&1 & fi
       - name: Seal the address for each test machine
         run: node rc/share-note.mjs seal "$RUNNER_TEMP/sealed" ${{ needs.plan.outputs.names }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: { name: rc-note, path: '${{ runner.temp }}/sealed', if-no-files-found: error }
+        with:
+          name: rc-note
+          path: ${{ runner.temp }}/sealed
+          if-no-files-found: error
       - name: Keep the server up for the tests
         run: |
           export WAIT_MINUTES="$(jq -r .holdMinutes rc/run.json)"
@@ -83,7 +104,9 @@ jobs:
           echo "The old address now answers with status $code"; [[ "$code" != 200 ]]
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: { name: rc-server-logs, path: '${{ runner.temp }}/server-sealed' }
+        with:
+          name: rc-server-logs
+          path: ${{ runner.temp }}/server-sealed
   client:
     needs: plan
     if: needs.plan.outputs.clients != '[]'
@@ -94,24 +117,47 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.clients) }}
-    defaults: { run: { shell: bash } }
+    defaults:
+      run:
+        shell: bash
     env:
       RC_WHERE: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: { persist-credentials: false }
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with: { node-version-file: .node-version }
+        with:
+          node-version-file: .node-version
       - name: Make a one-time key
         run: node rc/seal.mjs keygen "$RUNNER_TEMP/key" && mkdir "$RUNNER_TEMP/pub" && cp "$RUNNER_TEMP/key/key.pub.pem" "$RUNNER_TEMP/pub/"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: { name: 'rc-key-${{ matrix.name }}', path: '${{ runner.temp }}/pub/key.pub.pem', if-no-files-found: error }
+        with:
+          name: rc-key-${{ matrix.name }}
+          path: ${{ runner.temp }}/pub/key.pub.pem
+          if-no-files-found: error
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: ${{ matrix.artifact }}
           run-id: ${{ matrix.run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/new
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tested-${{ matrix.artifact }}
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/tested
+      - name: Check the installer against the packaged sync digest
+        run: |-
+          set -euo pipefail
+          cd "$RUNNER_TEMP/new"
+          shopt -s nullglob
+          files=(dohc-*-win-x64.exe dohc-*-mac-arm64.zip)
+          (( ${#files[@]} == 1 ))
+          file="${files[0]}"
+          if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+          [[ "$("${sum[@]}" < "$file" | cut -d" " -f1)" == "$(cut -d" " -f1 < "$RUNNER_TEMP/tested/$file.sha256")" ]]
       - name: Install the test driver
         run: |
           corepack enable && corepack prepare pnpm@11.20.0 --activate
@@ -193,9 +239,12 @@ jobs:
           node rc/seal.mjs seal rc/lane.pub.pem "$RUNNER_TEMP/evidence.tgz" "$RUNNER_TEMP/sealed/evidence.sealed"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: { name: 'rc-result-${{ matrix.name }}', path: '${{ runner.temp }}/sealed' }
+        with:
+          name: rc-result-${{ matrix.name }}
+          path: ${{ runner.temp }}/sealed
       - name: Results
         if: always()
         env:
           RC_PARTS: ${{ toJSON(matrix.parts) }}
         run: node rc/results.mjs "$RUNNER_TEMP/out" "$RC_PARTS"
+run-name: RC ${{ github.event.head_commit.message }} for 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
