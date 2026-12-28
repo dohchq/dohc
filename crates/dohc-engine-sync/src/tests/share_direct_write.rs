@@ -399,6 +399,37 @@ fn a_stale_or_refused_write_is_not_sent_again_and_stays_available_to_send_change
 }
 
 #[test]
+fn a_stale_record_creation_reports_the_saved_draft() {
+    let path = "shared/docs/packing/One.md";
+    let text = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\nMy draft\n";
+    let (_scratch, _db, mut engine) = proposal_fixture(&[text]);
+    hold_schema(&mut engine, "shared/docs/packing");
+    journal_local_moment(
+        &mut engine,
+        &create_moment("m-1", "record-one", path, text),
+        2_000,
+    );
+    let relay = PagedShareRelay::new([], []);
+    relay.collection_write_answers.lock().unwrap().push_back(Ok(
+        ShareCollectionWriteResponse::Stale {
+            path: path.into(),
+            current_blob_sha256: Some("f".repeat(64)),
+        },
+    ));
+    let outcome = push(&RelaySyncClient::new(relay), &mut engine);
+    let draft = outcome.writes[0]
+        .recovered_draft_path
+        .as_deref()
+        .expect("saved draft");
+    assert!(draft.starts_with("shared/docs/packing/Record draft "));
+    let recovered = VersionedTextStore::new(&mut engine)
+        .read_text("ws", "main", draft)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.text, text);
+}
+
+#[test]
 fn a_stale_collection_batch_identifies_the_folder_conflict() {
     let (_scratch, _path, mut engine) = proposal_fixture(&["schema", "record"]);
     let folder = "shared/docs/Recipes";

@@ -12,7 +12,7 @@ use crate::{
 
 /// The version a share follows when its selector names none, mirroring the
 /// relay's `MAIN_VERSION_ID` (`services/sync-relay/src/shareFilter.ts`).
-const MAIN_VERSION_ID: &str = "main";
+pub(crate) const MAIN_VERSION_ID: &str = "main";
 
 /// Budget for a share's version id, in UTF-16 code units — the unit
 /// `MAX_SHARE_VERSION_ID_CHARS` counts in
