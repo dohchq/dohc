@@ -189,6 +189,9 @@ const channelPageSchema = pageSchema.extend({
       chosenOption: z.string().optional(),
       resolvedByMessageId: z.string().optional(),
       resolvedByRelaySeq: z.number().int().positive().optional(),
+      currentFiles: z
+        .array(z.object({ path: z.string(), blobSha256: z.string().regex(/^[0-9a-f]{64}$/) }))
+        .optional(),
     }),
   ),
 });
@@ -507,7 +510,7 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
     "dohc_read_file",
     {
       description:
-        "Read up to 256 KiB of a current file in a workspace you can reach. Send either its path or its blobSha256 from dohc_list_files. " +
+        "Read up to 256 KiB of a current file in a workspace you can reach. Send either its path or its blobSha256 from dohc_list_files. For Room attachments use the blobSha256 from dohc_read_channel. " +
         "A path reads a file dohc_list_files left out when it was truncated. " +
         "Markdown may lag the live document. Binary files are base64 encoded.",
       annotations: READS,
@@ -545,7 +548,7 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
         }
         const words = {
           not_found:
-            "dohc could not find a current file with this blobSha256 in this workspace. List its files again with dohc_list_files.",
+            "dohc could not find a current file with this blobSha256 in this workspace. Reread the Room question for an attachment, or list files again with dohc_list_files.",
           bad_request: NO_WORKSPACE,
         };
         const response = await call("blob", { workspaceId: workspace, sha256: blobSha256 });
@@ -581,6 +584,8 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
         "For a private Room question with decisionState resolved, match resolvedByMessageId and resolvedByRelaySeq to the reply's messageId and relaySeq in the same thread. " +
         "To fetch that reply directly, pass before equal to resolvedByRelaySeq plus one and limit 1. Keep the full reply including any conditions, even with a chosenOption or newer replies. " +
         "If the decision or exact reply is missing, deleted or too large, leave dependent work untouched. " +
+        "A private Room question's currentFiles may omit attachments. Files can change after a question or answer. Their order does not identify choices. " +
+        "Read attached files with dohc_read_file by blobSha256 only. A replacement can take the path. Reread the same question after reading and verify the path and digest still match. If a needed file is missing or changed, leave dependent work untouched. " +
         UNVERIFIED_LINK,
       annotations: READS,
       inputSchema: z.object({

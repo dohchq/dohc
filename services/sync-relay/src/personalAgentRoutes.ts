@@ -37,7 +37,7 @@ import { MAX_SHARE_PATH_CHARS } from "@dohc/security-contract/share-selector";
 import { MAIN_VERSION_ID, pathLevel, withheldLinkText } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
 import { CHAT_HISTORY_SCAN_BYTES, CHAT_HISTORY_SCAN_WINDOW } from "./storage/log";
-import { QUESTION_DECISIONS } from "./storage/openQuestions";
+import { PAGE_ATTACHMENTS, QUESTION_DECISIONS } from "./storage/openQuestions";
 import {
   commentFileOf,
   currentFileAt,
@@ -395,7 +395,7 @@ export function createPersonalAgentToolRoutes(input: {
 
   function roomQuestions(workspaceId: string, owner: string, reach: PersonalReach) {
     const files = workspaceFileReach(reach.selector);
-    const budget = { remaining: QUESTION_DECISIONS };
+    const budget = { remaining: QUESTION_DECISIONS, attachments: PAGE_ATTACHMENTS };
     return (message: NamedChatMessage) => {
       if (
         message.deletedAtMs !== undefined ||
@@ -404,8 +404,11 @@ export function createPersonalAgentToolRoutes(input: {
         !Number.isSafeInteger(message.createdAtMs)
       )
         return;
-      const { threadId, messageId, relaySeq } = message;
-      const decision = storage.roomDecision({ workspaceId, threadId, messageId, relaySeq }, budget);
+      const { threadId, messageId, relaySeq, createdAtMs } = message;
+      const decision = storage.roomDecision(
+        { workspaceId, threadId, messageId, relaySeq, createdAtMs, files },
+        budget,
+      );
       if (budget.remaining < 0) return "full";
       if (!decision) return;
       const { decisionState, answer, chosenOption } = decision;
@@ -413,7 +416,11 @@ export function createPersonalAgentToolRoutes(input: {
       // Redacting individual labels could make two choices indistinguishable.
       if (options.some((label) => withheldLinkText(label, files) !== label))
         return { decisionState };
-      const question = { decisionState, ...(options.length ? { options } : {}) };
+      const question = {
+        decisionState,
+        currentFiles: decision.currentFiles,
+        ...(options.length ? { options } : {}),
+      };
       if (!answer) return question;
       const read = chatMessage(answer);
       if (
@@ -468,9 +475,13 @@ export function createPersonalAgentToolRoutes(input: {
       const decision = questionFor?.(read.message);
       // Stop at a page boundary before dropping optional context. A single oversized
       // question must still advance the cursor and keep its body whenever it fits.
-      const next =
-        (decision === "full" ? null : fitted({ ...message, ...decision }, room, false)) ??
-        (messages.length === 0 ? fitted(message, room, true) : null);
+      const enriched = decision === "full" ? null : { ...message, ...decision };
+      let next = enriched && fitted(enriched, room, false);
+      if (!next && messages.length === 0) {
+        if (enriched && "currentFiles" in enriched && enriched.currentFiles)
+          next = fitted({ ...enriched, currentFiles: undefined }, room, false);
+        next ??= fitted(message, room, true);
+      }
       if (!next) {
         olderCursor = messages[messages.length - 1]!.relaySeq;
         break;

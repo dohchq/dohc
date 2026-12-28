@@ -166,6 +166,7 @@ it("keeps the exact answer link in private Room history", async () => {
     chosenOption: "B",
     resolvedByMessageId: "message-2",
     resolvedByRelaySeq: 2,
+    currentFiles: [{ path: "Final.md", blobSha256: "a".repeat(64) }],
   });
   const client = await fixture({
     answer: () => Response.json({ ok: true, messages: [question], olderCursor: null }),

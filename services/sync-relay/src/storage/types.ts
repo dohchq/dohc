@@ -1197,7 +1197,7 @@ export interface SyncRelayStorage {
   listOpenQuestions(userId: string): import("@dohc/workspace-contracts/phone-reads").OpenQuestions;
   roomDecision(
     message: Parameters<typeof import("./openQuestions").roomDecision>[1],
-    budget: { remaining: number },
+    budget: Parameters<typeof import("./openQuestions").roomDecision>[2],
   ): ReturnType<typeof import("./openQuestions").roomDecision>;
   showsOnPhone(userId: string, workspaceId: string): boolean;
   phoneRole(userId: string, workspaceId: string): import("./accountWorkspaces").PhoneRole | null;

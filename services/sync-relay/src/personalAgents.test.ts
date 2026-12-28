@@ -3,6 +3,7 @@ import type { StorageContext } from "./storage/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import { agentChannelWireId } from "@dohc/security-contract/chat-wire-ids";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 
 import type {
   ConsentCredentials,
@@ -1137,6 +1138,66 @@ describe("a post in a received canvas's Room", () => {
 });
 
 describe("a personal agent in a canvas Room", () => {
+  it("follows the question's file through a rename and never substitutes the old path's new occupant", async () => {
+    const f = await fixture();
+    const { read, agent } = await canvasRoom(f);
+    const threadId = "thread-room";
+    const messageId = "proofs";
+    const pathHint = "Draft.md";
+    const path = "Final.md";
+    const blobSha256 = await putBlob(f.h, OWNER, WS_A, "# Proof");
+    await putBlob(f.h, OWNER, WS_A, "# Replacement");
+    const attach = (objectId: string, hint: string): ChatOp => ({
+      opKind: "chat.attachment.add",
+      payload: {
+        threadId,
+        messageId,
+        targetKind: "file",
+        createdAtMs: 3,
+        objectId,
+        pathHint: hint,
+        attachmentId: sha256Hex(messageId + "file" + objectId),
+      },
+    });
+    fromComputer(f, WS_A, [
+      moment(pathHint, "# Proof", { objectId: "original" }),
+      moment(".env", "# Replacement", { objectId: "hidden" }),
+      chatMessageAppend(messageId, threadId, "Approve?", {
+        authorKind: "agent",
+        authorUserId: OWNER,
+      }),
+      { opKind: "chat.decision.set", payload: { threadId, messageId, state: "open", atMs: 3 } },
+      attach("original", pathHint),
+      attach("hidden", "Former.md"),
+    ]);
+    const files = async () => ((await ok(await read())) as ChatPage).messages[0]!.currentFiles;
+    expect(await files()).toEqual([{ path: pathHint, blobSha256 }]);
+    fromComputer(f, WS_A, [
+      moment(path, "# Proof", {
+        objectId: "original",
+        operation: "rename",
+        beforePath: pathHint,
+        beforeContent: "# Proof",
+      }),
+      moment(pathHint, "# Replacement", { objectId: "other" }),
+    ]);
+    expect(await files()).toEqual([{ path, blobSha256 }]);
+    expect(
+      await (await tool(f, agent, "blob", { workspaceId: WS_A, sha256: blobSha256 })).text(),
+    ).toBe("# Proof");
+    fromComputer(f, WS_A, [
+      moment(path, "", {
+        objectId: "original",
+        operation: "delete",
+        beforePath: path,
+        beforeContent: "# Proof",
+        afterPath: null,
+        afterContent: null,
+      }),
+    ]);
+    expect(await files()).toBeUndefined();
+  });
+
   it("links a decision to the owner's exact reply across pages, even after another suggestion", async () => {
     const f = await fixture();
     const { agent } = await canvasRoom(f);
