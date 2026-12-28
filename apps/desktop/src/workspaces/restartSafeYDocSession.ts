@@ -692,7 +692,7 @@ export async function openRestartSafeRustYDocSession(
                     ? "No answer after three attempts."
                     : "dohc refused this edit.";
     const what = refusedEditorRecords.length > 1 ? "edits" : "an edit";
-    const message = `dohc could not save ${what} to "${input.path}". ${explanation} Open Notices. Use Save copy on this file's recovery row.`;
+    const message = `dohc could not save ${what} to "${input.path}". ${explanation} Open Notices and choose Copy edits beside this file. Paste the text somewhere safe.`;
     onError(`Y.Doc local update of ${input.path}`, new Error(message, { cause: error }));
     input.onEditRefused?.(refusedEditorRecords[0]!.options.idempotencyKey ?? "", message, paused);
   };
