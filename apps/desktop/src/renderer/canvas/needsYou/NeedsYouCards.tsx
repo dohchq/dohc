@@ -1,4 +1,9 @@
-import { chatWords, noticesWords, relativeTime } from "@dohc/interface-words/notices";
+import {
+  chatWords,
+  choiceReplyBody,
+  noticesWords,
+  relativeTime,
+} from "@dohc/interface-words/notices";
 import {
   extractChatFileReferences,
   extractChatWorkReferenceTokens,
@@ -89,6 +94,11 @@ export function ChatQuestionCard({
     },
   });
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.chat(id));
+  const written = draft.posted
+    ? undefined
+    : draft.option && draft.note?.trim()
+      ? choiceReplyBody(draft.option, draft.note)
+      : draft.text;
   const { sending, failure } = useSyncExternalStore(sends.subscribe, () => sends.of(id));
   const asked = read.value;
   // The person's own answer, still on its way, also ends the question.
@@ -215,11 +225,7 @@ export function ChatQuestionCard({
           />
           {asked.message.work && <WorkStatus testIdPrefix="needs-you" work={asked.message.work} />}
           {answered ? (
-            <Ended
-              written={draft.posted ? undefined : draft.text}
-              unsure={failure !== null}
-              next={() => stack.leave(id)}
-            >
+            <Ended written={written} unsure={failure !== null} next={() => stack.leave(id)}>
               {endedWords(asked.decision)}
             </Ended>
           ) : draft.posted ? (
@@ -248,10 +254,21 @@ export function ChatQuestionCard({
               unlabelled
               sending={sending}
               selectedOption={draft.option}
-              onSelectOption={(option) => drafts.setChat(id, { ...drafts.chat(id), option })}
+              onSelectOption={(option) =>
+                drafts.setChat(id, { ...drafts.chat(id), option, note: undefined })
+              }
               otherDraft={draft.text}
               onOtherDraftChange={(text) => drafts.setChat(id, { ...drafts.chat(id), text })}
-              onAnswerOption={(option) => answer(option, { chosenOption: option })}
+              note={{
+                text: draft.note ?? "",
+                onChange: (note) => drafts.setChat(id, { ...drafts.chat(id), note }),
+              }}
+              onAnswerOption={(option, note) =>
+                answer(choiceReplyBody(option, note), {
+                  chosenOption: option,
+                  files: extractChatFileReferences(note?.trim() ?? ""),
+                })
+              }
               onFreeForm={answerWritten}
               onDecline={() => answer(chatWords.declineBody)}
             />
@@ -271,11 +288,7 @@ export function ChatQuestionCard({
         </>
       ) : read.error !== null ? (
         ended ? (
-          <Ended
-            written={draft.posted ? undefined : draft.text}
-            unsure={failure !== null}
-            next={() => stack.leave(id)}
-          >
+          <Ended written={written} unsure={failure !== null} next={() => stack.leave(id)}>
             This question no longer needs an answer.
           </Ended>
         ) : (
@@ -620,7 +633,7 @@ function Card(props: {
     const first = (selector: string) => card.current?.querySelector<HTMLElement>(selector);
     (shows === "ended" || shows === "posted"
       ? first("[data-first-focus]")
-      : (first("[data-testid$=poll-other-input]") ??
+      : (first("[data-testid$=poll-other-input], [data-testid$=poll-note]") ??
         first("[data-testid$=poll-option], textarea, input"))
     )?.focus({ preventScroll: true });
   }, [shows, busy, holdsFocus]);

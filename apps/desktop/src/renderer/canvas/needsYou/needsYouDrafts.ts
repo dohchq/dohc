@@ -6,6 +6,8 @@ import type { ThreadAnswerDrafts } from "../../workbench/AgentThreadAnswerDialog
 
 const ChatDraft = z.object({
   option: z.string().optional(),
+  // A choice can coexist with an earlier custom answer in text. Never send that as its note.
+  note: z.string().optional(),
   text: z.string(),
   // A reply that saved while its question stayed open. Trying again marks the question answered with this reply and
   // never posts another.
@@ -142,9 +144,13 @@ export function createNeedsYouDrafts(options: {
       threads.set(id, change(threads.get(id) ?? NO_THREAD));
       changed();
     },
-    written: (id) =>
-      (!chats.get(id)?.posted && !!chats.get(id)?.text.trim()) ||
-      [...(threads.get(id)?.values() ?? [])].some(({ text }) => !!text.trim()),
+    written(id) {
+      const chat = chats.get(id);
+      return (
+        (!chat?.posted && !!(chat?.note?.trim() || chat?.text.trim())) ||
+        [...(threads.get(id)?.values() ?? [])].some(({ text }) => !!text.trim())
+      );
+    },
     clear(id) {
       const loaded = load();
       const had = chats.delete(id);

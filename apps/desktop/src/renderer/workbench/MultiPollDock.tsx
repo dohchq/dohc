@@ -1,4 +1,4 @@
-import { chatWords } from "@dohc/interface-words/notices";
+import { chatWords, choiceReplyBody } from "@dohc/interface-words/notices";
 import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp } from "lucide-react";
 import {
   useCallback,
@@ -259,7 +259,7 @@ export function formatBatchPollReply(
         hasMultiLine = true;
         entries.push(
           single
-            ? `${draft.option}\n\n${note}`
+            ? choiceReplyBody(draft.option, note)
             : `${prefix}${draft.option}\n${indentLines(formattedNote, prefix.length)}`,
         );
       } else {
@@ -294,12 +294,14 @@ export function useBatchPolls(input: {
   resetKey: string;
   // Holds the unsent answers, so they outlast the view.
   answers: TextDraft;
+  inlineNotes?: boolean;
   locked?: boolean;
   messages: readonly ChatMessageRecord[];
   decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>;
   isExcluded?: (message: ChatMessageRecord) => boolean;
 }) {
-  const { resetKey, answers, locked, messages, decisionsByMessage, isExcluded } = input;
+  const { resetKey, answers, inlineNotes, locked, messages, decisionsByMessage, isExcluded } =
+    input;
   const [sticky, setSticky] = useState<StickyBatchAnchor | null>(null);
   const saved = useSyncExternalStore(answers.subscribe, answers.get, answers.get);
   const drafts = useMemo(() => openDrafts(saved, decisionsByMessage), [decisionsByMessage, saved]);
@@ -365,12 +367,13 @@ export function useBatchPolls(input: {
   useEffect(() => {
     const ids = polls.map((poll) => poll.message.id);
     if (!stickyMatched) {
-      // Only the dock shows a note beside a choice, so one that comes back
-      // with a note opens it for a lone question too.
-      const noted = open.find(({ item }) => {
-        const draft = drafts.get(item.message.id);
-        return draft?.mode === "option" && draft.text;
-      })?.item.message;
+      // Where a single question can't show a note inline, restore it in the dock.
+      const noted =
+        !inlineNotes &&
+        open.find(({ item }) => {
+          const draft = drafts.get(item.message.id);
+          return draft?.mode === "option" && draft.text;
+        })?.item.message;
       const first =
         noted && !ids.includes(noted.id) ? noted : ids.length >= 2 ? polls[0]?.message : noted;
       if (first) {
@@ -399,7 +402,7 @@ export function useBatchPolls(input: {
         : (ids[0] ?? null);
     });
     prevIdsRef.current = ids;
-  }, [drafts, open, polls, sticky, stickyMatched]);
+  }, [drafts, inlineNotes, open, polls, sticky, stickyMatched]);
 
   const pickOption = useCallback(
     (messageId: string, option: string) => {

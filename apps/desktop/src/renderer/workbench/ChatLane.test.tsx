@@ -670,28 +670,42 @@ describe("ChatLane", () => {
       });
     });
 
-    it("carries an in-progress single-poll free-form draft into the dock when a second poll arrives", async () => {
-      const { messages, decisions } = threePolls();
-      bridgeMock.listChatMessages.mockResolvedValue({ messages: [messages[0]!] });
-      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decisions[0]!] });
+    it.each(["choice", "custom"])(
+      "carries a single %s answer into the dock when a second poll arrives",
+      async (kind) => {
+        const { messages, decisions } = threePolls();
+        bridgeMock.listChatMessages.mockResolvedValue({ messages: [messages[0]!] });
+        bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decisions[0]!] });
 
-      render(lane("room-chat", "workspace-a"));
-      fireEvent.click(await screen.findByTestId("chats-lane-poll-other"));
-      fireEvent.change(screen.getByTestId("chats-lane-poll-other-input"), {
-        target: { value: "Only accounts and budgets" },
-      });
+        render(lane("room-chat", "workspace-a"));
+        if (kind === "choice") {
+          fireEvent.click(await screen.findByRole("button", { name: "A" }));
+          fireEvent.click(screen.getByRole("button", { name: "Add a note" }));
+        } else {
+          fireEvent.click(await screen.findByTestId("chats-lane-poll-other"));
+        }
+        fireEvent.change(
+          screen.getByLabelText(kind === "choice" ? "Note for this choice" : "Your own answer"),
+          {
+            target: { value: "Only accounts and budgets" },
+          },
+        );
 
-      bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 2 });
-      bridgeMock.listChatMessages.mockResolvedValue({ messages: messages.slice(0, 2) });
-      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: decisions.slice(0, 2) });
-      await act(async () => activity({ workspaceId: "workspace-a" }));
+        bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 2 });
+        bridgeMock.listChatMessages.mockResolvedValue({ messages: messages.slice(0, 2) });
+        bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: decisions.slice(0, 2) });
+        await act(async () => activity({ workspaceId: "workspace-a" }));
 
-      const dock = await screen.findByTestId("chats-lane-multi-poll");
-      expect(within(dock).getByTestId("chats-lane-multi-poll-other").dataset.chosen).toBe("true");
-      expect(
-        (within(dock).getByTestId("chats-lane-multi-poll-note") as HTMLTextAreaElement).value,
-      ).toBe("Only accounts and budgets");
-    });
+        const dock = await screen.findByTestId("chats-lane-multi-poll");
+        expect(
+          within(dock).getByRole("button", { name: kind === "choice" ? "A" : "Your own answer" })
+            .dataset.chosen,
+        ).toBe("true");
+        expect(
+          (within(dock).getByTestId("chats-lane-multi-poll-note") as HTMLTextAreaElement).value,
+        ).toBe("Only accounts and budgets");
+      },
+    );
   });
 });
 

@@ -420,6 +420,36 @@ it("keeps an unsent answer to a poll across Rooms, and only the person's part of
   await waitFor(() => expect(saved()).not.toContain("One of ea"));
 });
 
+it("keeps a single choice's note inline across Rooms and sends it with the original label", async () => {
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "size", "Which size?");
+  chat.automate("shop-talk", "size", null);
+  chat.ask("shop-talk", "size", ["Small box", "Large box"]);
+  const view = render(room("Shop"));
+  fireEvent.click(await screen.findByRole("button", { name: "Large box" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add a note" }));
+  const note = screen.getByLabelText("Note for this choice");
+  fireEvent.change(note, { target: { value: "Use newer photos\nKeep the margins" } });
+  expect(document.activeElement).toBe(note);
+  expect(JSON.stringify({ ...localStorage })).not.toContain("Large box");
+  view.rerender(room("Fair"));
+  await emptyRoom();
+  view.rerender(room("Shop"));
+  const restored = await screen.findByLabelText<HTMLTextAreaElement>("Note for this choice");
+  expect(restored.value).toBe("Use newer photos\nKeep the margins");
+  expect(document.activeElement).not.toBe(restored);
+  expect(screen.queryByTestId("chats-lane-multi-poll")).toBeNull();
+  fireEvent.keyDown(restored, { key: "Enter", ctrlKey: true });
+  await screen.findByTestId("chats-lane-decision-resolved");
+  expect(chat.calls("sendChatMessage")).toEqual([
+    expect.objectContaining({
+      body: "Large box\n\nUse newer photos\nKeep the margins",
+      resolves: [{ messageId: "size", chosenOption: "Large box" }],
+    }),
+  ]);
+  expect(JSON.stringify({ ...localStorage })).not.toContain("Use newer photos");
+});
+
 it("keeps answers to several polls when their Room closes, and clears them once sent", async () => {
   chat.addThread("shop-talk", "Shop");
   for (const id of ["size", "colour"]) {
@@ -469,7 +499,8 @@ it("keeps a note beside a choice when only its question is still open", async ()
   chat.post("shop-talk", "elsewhere", "First");
   chat.settle("shop-talk", "colour", "elsewhere", "First");
   view.rerender(room("Shop"));
-  fireEvent.click((await dock()).getByTestId("chats-lane-multi-poll-submit"));
+  await screen.findByDisplayValue("Only for prints");
+  fireEvent.click(screen.getByTestId("chats-lane-poll-send"));
   await waitFor(() =>
     expect(chat.calls("sendChatMessage")).toEqual([
       expect.objectContaining({ body: "Second\n\nOnly for prints" }),
