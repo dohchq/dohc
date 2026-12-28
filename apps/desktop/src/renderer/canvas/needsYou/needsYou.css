@@ -34,7 +34,12 @@
 }
 .cv-shell .cv-needs[data-behind] {visibility:hidden}
 /* Keep the question still when its badge disappears or its tab scrolls away. */
-.cv-footer .cv-needs {z-index:1;pointer-events:auto;left:50%;translate:-50% 0;bottom:calc(100% + 10px)}
+.cv-footer .cv-needs {z-index:1;pointer-events:auto;left:50%;translate:-50% 0;bottom:calc(100% + 10px);animation:none}
+.cv-answer-flight {
+  position:fixed;z-index:9;top:0;left:0;pointer-events:none;translate:-50% -50%;
+  width:21px;height:21px;padding:3px;border-radius:50%;color:var(--cv-card);background:var(--cv-accent);
+  box-shadow:0 0 0 2px var(--cv-card),0 3px 8px #231b1226;
+}
 @media (max-width:660px) {.cv-footer .cv-needs {max-height:calc(100vh - 204px)}}
 @media (max-width:660px) and (max-height:400px) {.cv-footer .cv-needs {bottom:0;max-height:calc(100vh - 90px)}}
 .cv-needs-sent {

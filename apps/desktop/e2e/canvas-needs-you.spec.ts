@@ -25,6 +25,23 @@ test("questions from a Room and a T3 Code thread are answered one after another 
     const askShipping = shippingQuestion(t3, "waiting");
     desktop = await launchDesktopApp({ workspace });
     let page = desktop.page;
+    // Record even effects that finish before the next assertion. Leave the animations running.
+    const watchAnswers = () =>
+      page.evaluateHandle(() => {
+        const marks: string[] = [];
+        const animate = Element.prototype.animate;
+        Element.prototype.animate = function (...args) {
+          if (this.matches(".cv-needs-badge b")) marks.push("arrival");
+          if (this.matches(".cv-needs")) marks.push("open");
+          if (this.matches(".cv-needs [aria-pressed=true] span")) marks.push("choice");
+          if (this.matches(".cv-answer-flight")) marks.push("sent");
+          if (this.matches("[data-cv-tab] [data-swatch]"))
+            marks.push(this.parentElement!.dataset.cvTab!);
+          return animate.apply(this, args);
+        };
+        return marks;
+      });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await openWorkspaceFromFirstRun(page, workspace);
     await connectShop(workspace, t3, desktop.app);
     const shoot = async (name: string) => {
@@ -65,11 +82,13 @@ test("questions from a Room and a T3 Code thread are answered one after another 
     const here = (await current.getAttribute("data-current-canvas"))!;
     const composer = current.getByTestId("chats-lane-composer");
     await composer.fill("Half a thought");
+    const motion = await watchAnswers();
     askShipping();
     await expect(count).toHaveAccessibleName("2 questions need you", { timeout: 30_000 });
     // Nothing opened and nothing took the keyboard.
     await expect(composer).toBeFocused();
     await expect(page.getByTestId("needs-you")).toHaveCount(0);
+    expect(await motion.jsonValue()).toEqual(["arrival"]);
     await shoot("needs-you-count");
 
     // The total sits on the switcher. Each canvas has its own entry into the same questions.
@@ -107,6 +126,8 @@ test("questions from a Room and a T3 Code thread are answered one after another 
     await shoot("needs-you-room");
     // By keyboard: a number, then Enter, sends that choice. The next question takes the typing.
     await expect(list.getByRole("button", { name: "Friday" })).toBeFocused();
+    expect(await motion.jsonValue()).not.toContain("sent");
+    await motion.evaluate((marks) => marks.splice(0));
     await page.keyboard.press("1");
     await page.keyboard.press("Enter");
     await expect(list.getByText("Which country?")).toBeVisible();
@@ -115,11 +136,14 @@ test("questions from a Room and a T3 Code thread are answered one after another 
     await expect(list.getByRole("textbox")).toHaveValue("Singapore");
     await expect(list.getByRole("textbox")).toBeFocused();
     await list.getByRole("textbox").fill("Singapore, then");
+    const tabs = page.getByRole("navigation", { name: "Open canvases" }).locator("[data-cv-tab]");
+    const room = await tabs.first().getAttribute("data-cv-tab");
+    await expect.poll(() => motion.jsonValue()).toEqual(["choice", "sent", room]);
+    await expect(page.locator(".cv-answer-flight")).toHaveCount(0);
     await shoot("needs-you-thread");
     await expect(current).toHaveAttribute("data-current-canvas", here);
 
     // The Room's agent took the first answer and went on. Looking there keeps the list and what was typed.
-    const tabs = page.getByRole("navigation", { name: "Open canvases" }).locator("[data-cv-tab]");
     await tabs.first().click();
     await expect(current.getByText("going with Friday")).toBeVisible();
     await expect(list.getByRole("textbox")).toHaveValue("Singapore, then");
@@ -131,6 +155,8 @@ test("questions from a Room and a T3 Code thread are answered one after another 
     desktop = null;
     desktop = await launchDesktopApp({ workspace });
     page = desktop.page;
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const still = await watchAnswers();
     await page.getByTestId("needs-you-count").click({ timeout: 30_000 });
     list = page.getByTestId("needs-you");
     await expect(list.getByRole("textbox")).toHaveValue("Singapore, then");
@@ -138,6 +164,7 @@ test("questions from a Room and a T3 Code thread are answered one after another 
     await list.getByRole("button", { name: "Answer", exact: true }).click();
     await expect(list.getByText("All clear")).toBeVisible();
     await expect(list.getByTestId("needs-you-sent")).toHaveText(/^Sent to .+: Singapore$/u);
+    expect(await still.jsonValue()).toEqual([]);
     await shoot("needs-you-clear");
     expect(t3.calls.find((call) => call.args.action === "respond")?.args).toMatchObject({
       threadId: "design",

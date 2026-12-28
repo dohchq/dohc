@@ -62,7 +62,7 @@ export type StackView = {
   /** A card found its question ended, and no list has borne that out yet. */
   readonly unsure: boolean;
   /** The answer just sent, for as long as the list stays on what came next. */
-  readonly sent: string | null;
+  readonly sent: { question: WaitingQuestion | null; words: string } | null;
 };
 
 export interface NeedsYouStack {
@@ -77,7 +77,7 @@ export interface NeedsYouStack {
   canvasesChanged(): void;
   close(): void;
   /** The question took this person's answer. The next one takes its place. `sent` says what went where. */
-  answered(id: string, sent: string): void;
+  answered(id: string, sent: string, outcome?: "sent-only"): void;
   /**
    * The card found that its question ended, before its list says so. It stays on show until the person moves on.
    * Unless `surely`, a list that goes on naming it is believed after a while: an approval beside a question reads the
@@ -123,7 +123,7 @@ export function createNeedsYouStack(options: {
   };
   /** Whether the person has opened the list. Until then nothing holds its place. */
   let met = false;
-  let sent: string | null = null;
+  let sent: StackView["sent"] = null;
   let view: StackView = {
     card: null,
     ended: false,
@@ -259,11 +259,13 @@ export function createNeedsYouStack(options: {
       if (top && over.has(top.id) && !options.begun(top.id)) next();
       publish();
     },
-    answered(id, words) {
+    answered(id, words, outcome) {
       const question = cards.get(id);
       if (question) {
         // An answer that lands after the person moved on is no news about what they see now.
-        if (shown && top?.id === id) sent = words;
+        // A saved reply can arrive second or lack confirmation of which reply won.
+        if (shown && top?.id === id)
+          sent = { question: outcome === "sent-only" ? null : question, words };
         settled.set(id, { kind: question.kind, until: Infinity });
         end(id);
         if (top?.id === id) next();

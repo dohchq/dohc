@@ -39,6 +39,20 @@ export function animate(
   });
 }
 
+/** Settle a small mark without moving its hit target. */
+export function popMark(mark: Element) {
+  return animate(
+    mark,
+    [
+      { transform: "scale(.72)" },
+      { transform: "scale(1.13)", offset: 0.62 },
+      { transform: "scale(1)" },
+    ],
+    "move",
+    { duration: 185 },
+  );
+}
+
 const GLOW_MS = 900;
 /** One light over `el`, fading once. With reduced motion it holds still, then goes. */
 export function glow(el: Element) {

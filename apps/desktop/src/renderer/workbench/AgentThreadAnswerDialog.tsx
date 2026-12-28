@@ -9,6 +9,7 @@ import { noticesWords } from "@dohc/interface-words/notices";
 import { withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { Overlay } from "../Overlay";
+import { popMark } from "../reducedMotion";
 import { FieldError, PrimaryButton, SecondaryButton } from "../ui/controls";
 import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
@@ -489,6 +490,10 @@ function Question(props: {
         // The rows' fills hang outside the dialog's edge, so their marks start on it.
         <div
           role={multi ? "group" : "radiogroup"}
+          onChange={(event) => {
+            const input = event.target;
+            if (input instanceof HTMLInputElement && input.checked) popMark(input);
+          }}
           aria-labelledby={`${id}-label`}
           aria-describedby={errorId}
           {...(multi ? {} : { "aria-required": question.required, "aria-invalid": missing })}
