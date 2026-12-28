@@ -2878,7 +2878,8 @@ const accessOwner = createAccessOwner<AccessWorkspaceOperation>({
       return authority.server.data(signal, () => operation.assertCurrent()).permissions!(page);
     const { local } = authority;
     const data = createDatasetAuthorityRouter(local, {
-      status: (id) => finishedTransferOf(workspace, local, id, signal),
+      status: (id, resume) =>
+        finishedTransferOf(workspace, local, id, signal, finishedTransfer, resume),
       marker: (id) => local.transferStatus(id),
       remote: async (targetOrigin) =>
         (await movedCollectionOf(workspace, targetOrigin, signal, () => operation.assertCurrent()))
@@ -7936,8 +7937,9 @@ function finishedTransferOf(
   datasetId: string,
   signal: AbortSignal,
   read: typeof finishedTransfer = finishedTransfer,
+  resume = true,
 ) {
-  return read({ local, datasetId, ...transferSession(workspace, signal) });
+  return read({ local, datasetId, resume, ...transferSession(workspace, signal) });
 }
 function collectionName(local: LocalDatasetHost, datasetId: string): string {
   try {
@@ -12428,9 +12430,9 @@ function registerIpcHandlers(): AgentDoors {
       }
       const { local } = authority;
       return createDatasetAuthorityRouter(local, {
-        status: (datasetId) => {
+        status: (datasetId, resume) => {
           signal.throwIfAborted();
-          return finishedTransferOf(workspace, local, datasetId, signal, read);
+          return finishedTransferOf(workspace, local, datasetId, signal, read, resume);
         },
         marker: (datasetId) => local.transferStatus(datasetId),
         remote: (targetOrigin, datasetId) =>
