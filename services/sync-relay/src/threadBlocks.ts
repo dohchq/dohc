@@ -38,6 +38,7 @@ export function threadForPhone(read: ThreadRead, known: readonly string[] | unde
     ok: true as const,
     thread: read.thread,
     size,
+    total: messages.length,
     changed: blocks.map((block) => held.get(block.tag) ?? block),
   });
 }

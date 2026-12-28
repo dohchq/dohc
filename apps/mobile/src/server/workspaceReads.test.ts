@@ -86,7 +86,7 @@ describe("a saved thread", () => {
     expect([THREAD_FORMAT, fields(PHONE_READS.chatThread), fields(ThreadOrMissing)]).toEqual([
       1,
       "atMs attachmentId attachments authorDisplayName authorId authorKind authorReported authorUserId blocks body chosenOption createdAtMs decisionState deletedAtMs emoji id messages model needsDecision objectId ok optionDetails options parentMessageId pathHint product reactions refusal resolvedByMessageId size tags thread threadId title version",
-      "atMs attachmentId attachments authorId authorKind authorName authorReported authorUserId blocks body chosenOption createdAtMs decisionState deletedAtMs emoji format id kind messages model needsDecision objectId optionDetails options parentMessageId pathHint product reactions resolvedByMessageId size tags threadId title version",
+      "atMs attachmentId attachments authorId authorKind authorName authorReported authorUserId blocks body chosenOption createdAtMs decisionState deletedAtMs emoji format id kind messages model needsDecision objectId optionDetails options parentMessageId pathHint product reactions resolvedByMessageId size tags threadId title total version",
     ]);
   });
 });

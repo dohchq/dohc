@@ -22,7 +22,7 @@ import {
 import { cleanupLiveDeliveryFixtures } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport";
 
 import { phoneWriteIds, runPhoneWrite, type PhoneWrite } from "./accountChatWrites";
-import { ACCOUNT_READ_DEADLINE_MS } from "./accountOperations";
+import { ACCOUNT_READ_DEADLINE_MS, runAccountOperation } from "./accountOperations";
 import { untilAborted } from "./namedLiveFrameHost";
 import { createAccountDeletionRoute } from "./accountDeletionRoute";
 import { DiscussionActivityHub } from "./discussionActivity";
@@ -680,7 +680,7 @@ describe("secret files through the server's copy", () => {
 
 describe("a phone that holds a thread", () => {
   it("gets only the blocks that changed, whole ones for tags it made up, and nothing of a thread it can't read", async () => {
-    const { engine, h } = await relay();
+    const { engine, h, storage, copies } = await relay();
     const { onSecret } = await seedTrip(engine);
     const chats = new ChatsLiveAdapter(engine, "trip", { workspaceId: "trip" });
     const threadId = "thread-stay";
@@ -706,7 +706,7 @@ describe("a phone that holds a thread", () => {
     if (!first.ok || !first.blocks) throw new Error("No tags");
     const { size, tags } = first.blocks;
     expect([size, tags.length]).toEqual([32, 2]);
-    expect((await changed(tags)).changed).toEqual([0, 1]);
+    expect(await changed(tags)).toMatchObject({ total: 40, changed: [0, 1] });
 
     await say(40);
     const now = await whole();
@@ -740,6 +740,28 @@ describe("a phone that holds a thread", () => {
     expect(await (await read(tags, onSecret.id)).text()).toBe(hidden);
     for (const known of [[], ["short"], Array(513).fill(madeUp), "all"])
       expect((await read(known)).status).toBe(400);
+    expect((await h(op("trip", "chat", { group: "planning", known: tags }))).status).toBe(400);
+
+    const as = (phone: boolean) =>
+      runAccountOperation(
+        { storage, copies },
+        {
+          owner: "ana",
+          workspaceId: "trip",
+          operation: "chat",
+          args: { threadId, known: tags },
+          visitor: {
+            reason: "account",
+            userId: "ana",
+            caller: "session",
+            signal: new AbortController().signal,
+            phone,
+          },
+          authorize: async () => undefined,
+        },
+      );
+    await expect(as(true)).resolves.toMatchObject({ result: { total: 41 } });
+    await expect(as(false)).rejects.toMatchObject({ code: "bad_request" });
   });
 });
 
@@ -1279,6 +1301,45 @@ describe("an account's chat writes through the server's copy", () => {
     expect(f.engine.writes.at(-1)).toMatchObject({
       method: CHATS_METHOD.messageSend,
       params: { authorDisplayName: "Ana", body: "Baixa" },
+    });
+  });
+
+  it("tags a thread without an answer it withholds, and gives it to the same tags once it publishes", async () => {
+    const f = await writeRelay();
+    const read = async (known?: string[]) =>
+      await answer(await f.h(op("trip", "chat", { threadId: "thread-stay", known })));
+    const before = PHONE_READS.chatThread.parse(await read());
+    if (!before.ok || !before.blocks) throw new Error("No tags");
+    const { tags } = before.blocks;
+
+    const step = f.holdStep();
+    const reply = {
+      operationId: "op-answer",
+      threadId: "thread-stay",
+      body: "Alfama",
+      resolves: { messageId: "message-poll", chosenOption: "Alfama" },
+    };
+    const writing = f.write("reply", reply);
+    await step.reached;
+    // The copy already has the answer.
+    expect(f.engine.writes.at(-1)).toMatchObject({ params: { chosenOption: "Alfama" } });
+    const withheld = PHONE_READS.chatThread.parse(await read());
+    expect(withheld).toMatchObject({ messages: before.messages, blocks: { tags } });
+    expect(await read(tags)).toMatchObject({ total: before.messages.length, changed: [0] });
+
+    step.release();
+    const saved = await answer(await writing);
+    expect(saved).toMatchObject({ state: "saved" });
+    const now = PHONE_READS.chatThreadChanges.parse(await read(tags));
+    expect(now.total).toBe(before.messages.length + 1);
+    expect(now.changed).toMatchObject([{ tag: expect.not.stringMatching(tags[0]!) }]);
+    const messages = now.changed.flatMap((block) =>
+      typeof block === "number" ? [] : block.messages,
+    );
+    expect(messages.at(-1)).toMatchObject({ id: saved.messageId, body: "Alfama" });
+    expect(messages.find(({ id }) => id === "message-poll")).toMatchObject({
+      decisionState: "resolved",
+      resolvedByMessageId: saved.messageId,
     });
   });
 

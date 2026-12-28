@@ -358,7 +358,11 @@ export const PHONE_READS = {
     ok: z.literal(true),
     thread: z.object({ id, title }),
     size: z.int().min(1),
-    changed: z.array(z.union([count, z.object({ tag: BlockTag, messages: z.array(ChatMessage) })])),
+    /** The messages in the whole thread, which the phone's must come to. */
+    total: count,
+    changed: z
+      .array(z.union([count, z.object({ tag: BlockTag, messages: z.array(ChatMessage) })]))
+      .max(PHONE_THREAD_BLOCKS_MAX),
   }),
   fileChats: z.discriminatedUnion("ok", [FileChats.extend({ ok: z.literal(true) }), failed]),
   /** Each asked reference's destination, or null for one that's missing, deleted, elsewhere or out of reach alike. */

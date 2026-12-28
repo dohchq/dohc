@@ -446,28 +446,47 @@ export function readStreamLanes(
  */
 export const THREAD_FORMAT = 1;
 
-const ChatThread = z.object({
-  kind: z.literal("thread"),
-  id: z.string(),
-  title: z.string(),
-  /** Oldest first. */
-  messages: z.array(ChatMessage),
-  /** The server's tags for `messages`, which ask it for only what changed. Absent from an older server. */
-  blocks: z.optional(ThreadBlocks.extend({ format: z.literal(THREAD_FORMAT) })).catch(undefined),
+const HeldBlocks = ThreadBlocks.extend({
+  format: z.literal(THREAD_FORMAT),
+  /** The messages the tags are for. */
+  total: z.number(),
 });
+/** Whether these are the messages the tags are for, by their number. */
+const tagsFit = (messages: readonly unknown[], { size, tags, total }: Model<typeof HeldBlocks>) =>
+  messages.length === total && tags.length === Math.ceil(total / size);
+
+const ChatThread = z
+  .object({
+    kind: z.literal("thread"),
+    id: z.string(),
+    title: z.string(),
+    /** Oldest first. */
+    messages: z.array(ChatMessage),
+    /** The server's tags for `messages`, which ask it for only what changed. Absent from an older server. */
+    blocks: z.optional(HeldBlocks).catch(undefined),
+  })
+  // A damaged saved thread reads as absent.
+  .refine(({ messages, blocks }) => !blocks || tagsFit(messages, blocks));
 export type ChatThread = Model<typeof ChatThread>;
 export const ThreadOrMissing = z.union([ChatThread, MissingChat]);
 
 function wholeThread(result: unknown): ChatThread | MissingChat | null {
   const answer = parse(PHONE_READS.chatThread, result);
   if (!answer?.ok) return answer?.refusal === "missing" ? { kind: "missing" } : null;
-  const { thread, messages, blocks } = answer;
+  const { thread, messages } = answer;
+  const blocks =
+    answer.blocks &&
+    ({
+      ...answer.blocks,
+      format: THREAD_FORMAT,
+      total: messages.length,
+    } as const);
   return {
     kind: "thread",
     id: thread.id,
     title: thread.title,
     messages: messages.map(chatMessage),
-    ...(blocks ? { blocks: { ...blocks, format: THREAD_FORMAT } } : {}),
+    ...(blocks && tagsFit(messages, blocks) ? { blocks } : {}),
   };
 }
 
@@ -478,7 +497,7 @@ function changedThread(
 ): ChatThread | null {
   const answer = parse(PHONE_READS.chatThreadChanges, result);
   if (!answer) return null;
-  const { size, changed, thread } = answer;
+  const { size, total, changed, thread } = answer;
   const messages: ChatMessage[] = [];
   const tags: string[] = [];
   for (const [index, block] of changed.entries()) {
@@ -496,12 +515,14 @@ function changedThread(
     for (const message of found) messages.push(message);
     tags.push(tag);
   }
+  // With every block full but the last, this also proves the size `held` was cut by.
+  if (messages.length !== total) return null;
   return {
     kind: "thread",
     id: thread.id,
     title: thread.title,
     messages,
-    blocks: { format: THREAD_FORMAT, size, tags },
+    blocks: { format: THREAD_FORMAT, size, tags, total },
   };
 }
 
@@ -518,7 +539,7 @@ export async function readThread(
 ): Promise<Read<ChatThread | MissingChat>> {
   const read = (args: object, answer: (result: unknown) => ChatThread | MissingChat | null) =>
     operation(client, workspaceId, "chat", { threadId, ...args }, answer, signal);
-  if (held?.kind === "thread" && held.blocks?.tags.length) {
+  if (held?.kind === "thread" && held.blocks?.tags.length && tagsFit(held.messages, held.blocks)) {
     const { blocks } = held;
     try {
       return await read({ known: blocks.tags }, (result) =>
