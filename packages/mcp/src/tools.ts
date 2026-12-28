@@ -803,20 +803,23 @@ export async function listWorkspaceFiles(
     addFile(root.normalized, info.size);
   } else if (info.isDirectory()) {
     type Item = { absolute: string; path: string; directory: boolean };
-    const queue: Item[] = [{ absolute: root.absolute, path: root.normalized, directory: true }];
+    const start = { absolute: root.absolute, path: root.normalized, directory: true };
+    const queue: Item[] = [start];
     async function visit({ absolute, path, directory }: Item) {
       if (!directory) {
         const file = await lstat(absolute);
         if (file.isFile()) addFile(path, file.size);
         return;
       }
-      for (const entry of await readdir(absolute, { withFileTypes: true })) {
+      const children = await readdir(absolute, { withFileTypes: true });
+      if (path !== start.path) entries.push({ path, kind: "directory" });
+      for (const entry of children) {
         const rel = path ? `${path}/${entry.name}` : entry.name;
         if (hasIgnoredSegment(rel) || entry.isSymbolicLink()) continue;
         const folder = entry.isDirectory();
         if (scope && !(folder ? scope.folders : scope.paths).has(rel)) continue;
-        if (folder) entries.push({ path: rel, kind: "directory" });
-        if (folder ? recursive : entry.isFile())
+        if (folder && !recursive) entries.push({ path: rel, kind: "directory" });
+        else if (folder || entry.isFile())
           queue.push({ absolute: join(absolute, entry.name), path: rel, directory: folder });
       }
     }
@@ -834,7 +837,7 @@ export async function listWorkspaceFiles(
             try {
               await visit(item);
             } catch (error) {
-              if (!item.directory && errnoCode(error) === "ENOENT") continue;
+              if (item !== start && errnoCode(error) === "ENOENT") continue;
               failure ??= cannotList(item.path, error);
             }
           }

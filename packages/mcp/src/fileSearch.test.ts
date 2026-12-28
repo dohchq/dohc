@@ -11,10 +11,10 @@ const calls = vi.hoisted(() => ({
   readFile: [] as string[],
   open: [] as string[],
 }));
-// Set to run before a file opens, after the search has its size.
+// Simulate changes between discovering an entry and reading it.
 const before = vi.hoisted(() => ({
   open: null as null | ((path: string) => Promise<unknown> | null),
-  unreadable: null as string | null,
+  readdir: null as null | ((path: string) => Promise<void> | void),
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -27,8 +27,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     readdir: async (...args: Parameters<typeof actual.readdir>) => {
-      if (args[0] === before.unreadable)
-        throw Object.assign(new Error(`cannot read ${args[0]}`), { code: "EACCES" });
+      await before.readdir?.(String(args[0]));
       return actual.readdir(...args);
     },
     lstat: recorded("lstat"),
@@ -82,7 +81,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   before.open = null;
-  before.unreadable = null;
+  before.readdir = null;
   await rm(base, { recursive: true, force: true });
 });
 
@@ -100,12 +99,28 @@ const inWorkspace = (paths: string[]) =>
     .sort();
 
 it("refuses an incomplete file list without exposing the absolute folder path", async () => {
-  before.unreadable = join(ctx.root, "notes");
-  await mkdir(before.unreadable);
-  await writeFile(join(before.unreadable, "plan.txt"), "plan");
+  const notes = join(ctx.root, "notes");
+  await mkdir(notes);
+  await writeFile(join(notes, "plan.txt"), "plan");
   await writeFile(join(ctx.root, "visible.txt"), "visible");
+  before.readdir = (path) => {
+    if (path === notes) throw Object.assign(new Error(`cannot read ${path}`), { code: "EACCES" });
+  };
   const result = await listWorkspaceFiles(ctx);
   expect(result).toEqual({ ok: false, reason: "Cannot list notes (EACCES)." });
+});
+
+it("omits a folder removed during a listing and still returns its siblings", async () => {
+  const gone = join(ctx.root, "gone");
+  await mkdir(gone);
+  await writeFile(join(ctx.root, "visible.txt"), "visible");
+  before.readdir = async (path) => {
+    if (path === gone) await rm(gone, { recursive: true });
+  };
+  expect(await listWorkspaceFiles(ctx)).toMatchObject({
+    ok: true,
+    entries: [{ path: "visible.txt", kind: "file" }],
+  });
 });
 
 describe("dohc_search_files", () => {
