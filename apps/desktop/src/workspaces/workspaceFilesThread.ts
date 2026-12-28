@@ -6,7 +6,8 @@ const port = parentPort;
 if (!port) throw new Error("Workspace file reader requires a parent port.");
 port.on("message", async (request: FilesRequest) => {
   try {
-    port.postMessage({ result: await listFiles(request.rootPath, request.scope) });
+    const result = await listFiles(request.rootPath, request.scope, request.skipShareProjection);
+    port.postMessage({ result });
   } catch (error) {
     port.postMessage({ error: error instanceof Error ? error.message : String(error) });
   }

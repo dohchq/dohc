@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../testing/deferred";
@@ -13,6 +13,11 @@ import { resolveRegisteredShareViewFilesTarget } from "./shareViewFilesTarget";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import { createTestScratch } from "./testTemp";
 import { readLocalStateFrom } from "./workspaceLocalState";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, readdir: vi.fn(fs.readdir) };
+});
 
 const selector = { paths: [], versionId: "main", access: "view" } as const;
 const mount: ShareMountRecord = {
@@ -203,6 +208,47 @@ describe("desktop workspace reads", () => {
       handshake.resolve(true);
       await Promise.allSettled([reading]);
     }
+  });
+
+  it("keeps the projection root spelling and only skips descendants with a registry", async () => {
+    const test = await fixture();
+    const projection = "Shared-With-Me";
+    const stale = `${projection}/alice/stale.md`;
+    const local = "notes/shared-with-me/local.md";
+    await test.disk(stale, "old");
+    await test.disk(local, "local");
+    const scope = { path: ".", skipShareProjection: true };
+    const plain = await test.reads.listOwnedWorkspaceFilesFor(test.attached, scope);
+    expect(plain.files.map((file) => file.path)).toContain(stale);
+
+    vi.mocked(readdir).mockClear();
+    const listed = await test.reads.listOwnedWorkspaceFilesFor({
+      ...test.attached,
+      shareMounts: [],
+    });
+    expect(listed.files.map((file) => file.path)).toEqual([local]);
+    expect(listed.folders).toContain(projection);
+    expect(vi.mocked(readdir).mock.calls.map(([path]) => path)).not.toContain(
+      join(test.rootPath, projection),
+    );
+  });
+
+  it("lists a shallow mounted folder from the canonical store without walking the projection", async () => {
+    const test = await fixture("mount");
+    await test.disk(test.path("notes/stale.md"), "old");
+    for (const path of ["notes/new.md", "notes/deep/page.md"]) {
+      test.canonical.set(path, { kind: "text", bytes: Buffer.from("new") });
+    }
+    vi.mocked(readdir).mockClear();
+    const listed = await test.reads.listOwnedWorkspaceFilesFor(test.attached, {
+      path: test.path("notes"),
+      recursive: false,
+    });
+    expect(listed).toEqual({
+      files: [{ path: test.path("notes/new.md"), kind: "file" }],
+      folders: [test.path("notes"), test.path("notes/deep")],
+    });
+    expect(vi.mocked(readdir).mock.calls.map(([path]) => path)).toEqual([test.rootPath]);
   });
 
   it("hides stale shared files with an empty mount registry while keeping ordinary files", async () => {

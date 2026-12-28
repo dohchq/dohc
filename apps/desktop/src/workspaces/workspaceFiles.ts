@@ -6,6 +6,7 @@ import {
   entryCharBudget,
   hasEngineIgnoredSegment,
   isReservedPath,
+  isSharedWithMePath,
   trashEntryPlan,
   WINDOWS_MAX_PATH_CHARS,
   validateUserMaterializePath,
@@ -137,6 +138,7 @@ type ListingOptions = WorkspaceFileListingScope & {
 export async function listFiles(
   rootPath: string,
   options: ListingOptions = {},
+  skipShareProjection = false,
 ): Promise<{ files: WorkspaceFileEntry[]; folders: string[] }> {
   const platform = options.platform ?? process.platform;
   const targets = options.paths === undefined ? null : new Set(options.paths);
@@ -173,6 +175,9 @@ export async function listFiles(
       if (hasEngineIgnoredSegment(rel, platform) || dirent.isSymbolicLink()) continue;
       if (dirent.isDirectory()) {
         if (!targets && matchesFileListingScope(rel, options)) folders.push(rel);
+        // overlayCanonicalShareMountFiles keeps the root spelling but
+        // discards every disk descendant, even after the last unmount.
+        if (skipShareProjection && !targets && !prefix && isSharedWithMePath(rel)) continue;
         if (
           targetDirectories
             ? targetDirectories.has(rel)

@@ -1334,7 +1334,7 @@ const {
   lookupOwnedWorkspaceFilesFor,
   ownedWorkspaceReadsFor,
 } = createDesktopWorkspaceReads({
-  listDiskFiles: (rootPath, scope) => workspaceFilesWorker.list(rootPath, scope),
+  listDiskFiles: (...args) => workspaceFilesWorker.list(...args),
   listCachedFiles: (workspace, load) =>
     canUseCachedFileListing(workspace.workspaceId, workspace.attachmentId)
       ? workspaceFileListings.list({

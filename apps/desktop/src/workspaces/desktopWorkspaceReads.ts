@@ -176,8 +176,13 @@ export function createDesktopWorkspaceReads(dependencies: DesktopWorkspaceReadsD
       );
     }
     const mounts = storedShareMounts(workspace);
-    const disk = await (dependencies.listDiskFiles ?? listFiles)(workspace.rootPath, scope);
-    if (!shareMountRegistryIsPresent(workspace)) return disk;
+    const hasMountRegistry = shareMountRegistryIsPresent(workspace);
+    const disk = await (dependencies.listDiskFiles ?? listFiles)(
+      workspace.rootPath,
+      scope,
+      hasMountRegistry,
+    );
+    if (!hasMountRegistry) return disk;
     await dependencies.desktopEngine.startup;
     const overlaid = await overlayCanonicalShareMountFiles({
       disk,

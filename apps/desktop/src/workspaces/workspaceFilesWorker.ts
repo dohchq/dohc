@@ -4,7 +4,11 @@ import type { WorkspaceFileEntry } from "../ipc/bridgeContract";
 
 type FileLookupScope = WorkspaceFileListingScope & { paths?: readonly string[] };
 
-export type FilesRequest = { rootPath: string; scope?: FileLookupScope };
+export type FilesRequest = {
+  rootPath: string;
+  scope?: FileLookupScope;
+  skipShareProjection: boolean;
+};
 type FilesResult = { files: WorkspaceFileEntry[]; folders: string[] };
 
 export function createWorkspaceFilesWorker() {
@@ -55,7 +59,8 @@ export function createWorkspaceFilesWorker() {
     return result;
   }
   return {
-    list: (rootPath: string, scope?: FileLookupScope) => run({ rootPath, scope }),
+    list: (rootPath: string, scope?: FileLookupScope, skipShareProjection = false) =>
+      run({ rootPath, scope, skipShareProjection }),
     async dispose() {
       disposed = true;
       await serial;
