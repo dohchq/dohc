@@ -804,27 +804,16 @@ fn thread_bound_to_wire(
     thread_id: &str,
     granted: &str,
 ) -> Result<bool, SyncError> {
-    let channel_id: Option<String> = tx
-        .query_row(
-            "SELECT channel_id FROM chat_threads WHERE workspace_id = ?1 AND thread_id = ?2",
-            params![workspace_id, thread_id],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?
-        .flatten();
-    let Some(channel_id) = channel_id else {
+    let Some(channel_id) = thread_channel(tx, workspace_id, thread_id)? else {
         return Ok(false);
     };
-    let bound: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM chat_channel_wire_ids \
-             WHERE workspace_id = ?1 AND channel_id = ?2 AND wire_id = ?3)",
-            params![workspace_id, channel_id, granted],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    Ok(bound)
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_channel_wire_ids \
+         WHERE workspace_id = ?1 AND channel_id = ?2 AND wire_id = ?3)",
+        params![workspace_id, channel_id, granted],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)
 }
 
 /// Fail-closed ShareView scoping. Every referenced path (`path`,

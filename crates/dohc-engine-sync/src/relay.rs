@@ -9769,10 +9769,7 @@ fn posted_thread(op: &ReplicationEnvelope) -> Option<&str> {
         "chat.message.append"
         | "chat.decision.set"
         | "chat.attachment.add"
-        | "chat.reaction.set" => op
-            .payload
-            .get("threadId")
-            .and_then(serde_json::Value::as_str),
+        | "chat.reaction.set" => string_field(&op.payload, "threadId"),
         _ => None,
     }
 }
@@ -9785,11 +9782,7 @@ fn file_comment_op(
     op: &ReplicationEnvelope,
 ) -> Result<bool, SyncError> {
     if op.op_kind == "chat.thread.create" {
-        return Ok(op
-            .payload
-            .get("channelWireId")
-            .and_then(serde_json::Value::as_str)
-            .is_none()
+        return Ok(string_field(&op.payload, "channelWireId").is_none()
             && file_thread_path(conn, workspace_id, &op.payload)?.is_some());
     }
     let Some(thread_id) = posted_thread(op) else {
@@ -9808,11 +9801,7 @@ fn group_post_op(
     op: &ReplicationEnvelope,
 ) -> Result<bool, SyncError> {
     if op.op_kind == "chat.thread.create" {
-        return match op
-            .payload
-            .get("channelWireId")
-            .and_then(serde_json::Value::as_str)
-        {
+        return match string_field(&op.payload, "channelWireId") {
             Some(wire) => crate::share::wire_is_group(conn, workspace_id, wire),
             None => Ok(false),
         };
@@ -9845,10 +9834,7 @@ fn file_thread_path(
     workspace_id: &str,
     payload: &serde_json::Value,
 ) -> Result<Option<String>, SyncError> {
-    match payload
-        .get("linkedObjectId")
-        .and_then(serde_json::Value::as_str)
-    {
+    match string_field(payload, "linkedObjectId") {
         Some(object_id) => crate::share::object_main_path(conn, workspace_id, object_id),
         None => Ok(None),
     }
@@ -9888,28 +9874,12 @@ fn shared_channel_op_allowed(
     op: &ReplicationEnvelope,
 ) -> Result<bool, RelayError> {
     if op.op_kind == "chat.channel.create" {
-        return Ok(
-            op.payload.get("wireId").and_then(serde_json::Value::as_str) == Some(channel_wire_id)
-        );
+        return Ok(string_field(&op.payload, "wireId") == Some(channel_wire_id));
     }
     if op.op_kind == "chat.thread.create" {
-        return Ok(op
-            .payload
-            .get("channelWireId")
-            .and_then(serde_json::Value::as_str)
-            == Some(channel_wire_id));
+        return Ok(string_field(&op.payload, "channelWireId") == Some(channel_wire_id));
     }
-    if !matches!(
-        op.op_kind.as_str(),
-        "chat.message.append" | "chat.decision.set" | "chat.attachment.add" | "chat.reaction.set"
-    ) {
-        return Ok(false);
-    }
-    let Some(thread_id) = op
-        .payload
-        .get("threadId")
-        .and_then(serde_json::Value::as_str)
-    else {
+    let Some(thread_id) = posted_thread(op) else {
         return Ok(false);
     };
     store
