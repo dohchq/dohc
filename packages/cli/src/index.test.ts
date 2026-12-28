@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -36,6 +36,44 @@ const group = {
 };
 
 describe("executeCli", () => {
+  it("tries the next offline workspace list only when the first is missing", async () => {
+    const home = await tempStateDir();
+    const info = () =>
+      executeCli({
+        argv: ["workspace", "info", "--json"],
+        cwd: home,
+        env: { XDG_CONFIG_HOME: home },
+        client: { platform: "linux" },
+      });
+    expect(JSON.parse((await info()).stdout).workspaces).toEqual([]);
+
+    const other = join(home, "@dohc", "desktop");
+    await mkdir(other, { recursive: true });
+    const entry = { workspaceId: "ws-1", kind: "personal", rootPath: home };
+    await writeFile(
+      join(other, "dohc-workspaces.json"),
+      JSON.stringify({ version: 1, workspaces: [entry] }),
+    );
+    expect(JSON.parse((await info()).stdout).workspaces).toEqual([{ ...entry, current: true }]);
+
+    await mkdir(join(home, "dohc", "dohc-workspaces.json"), { recursive: true });
+    expect(await info()).toMatchObject({
+      exitCode: 1,
+      stdout: "",
+      stderr: expect.stringContaining("workspace list on this computer is unreadable"),
+    });
+  });
+
+  it("does not report a damaged workspace list as an empty installation", async () => {
+    const stateDir = await tempStateDir();
+    await writeFile(join(stateDir, "dohc-workspaces.json"), JSON.stringify({ version: 1 }));
+    expect(await executeCli({ argv: ["workspace", "info"], client: { stateDir } })).toMatchObject({
+      exitCode: 1,
+      stdout: "",
+      stderr: expect.stringContaining("workspace list on this computer is unreadable"),
+    });
+  });
+
   it("forwards selected Collections with the canvas share", async () => {
     const requests: CliRequestWithoutToken[] = [];
     await executeCli({

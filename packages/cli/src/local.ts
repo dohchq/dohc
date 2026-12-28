@@ -55,14 +55,16 @@ async function workspaceInfo(
   cwd: string,
   client: CliClientOptions,
 ) {
-  let text: string | null = null;
-  for (const stateDir of cliStateDirs(client))
-    text ??= await readFile(join(stateDir, "dohc-workspaces.json"), "utf8").catch(() => null);
-  let workspaces: z.infer<typeof Workspace>[];
-  try {
-    workspaces = z.array(Workspace).parse(text === null ? [] : (JSON.parse(text).workspaces ?? []));
-  } catch {
-    throw new DohcCliError("the workspace list on this computer is unreadable");
+  let workspaces: z.infer<typeof Workspace>[] = [];
+  for (const stateDir of cliStateDirs(client)) {
+    try {
+      const text = await readFile(join(stateDir, "dohc-workspaces.json"), "utf8");
+      workspaces = z.array(Workspace).parse(JSON.parse(text).workspaces);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw new DohcCliError("the workspace list on this computer is unreadable");
+    }
   }
   const real = (path: string) => realpath(path).catch(() => resolve(path));
   const here = await real(cwd);
