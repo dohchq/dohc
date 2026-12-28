@@ -129,17 +129,8 @@ pub async fn seed_parked_update(
     let written = handle
         .capture_ingest(
             CaptureIngest {
-                workspace_id: workspace.to_owned(),
-                version_id: "main".to_owned(),
-                path: path.to_owned(),
-                text: source.to_owned(),
-                metadata_origin: "capture".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 10,
                 request_id: Some(request.to_owned()),
-                claim_foreign_head: true,
+                ..super::capture::ingest(workspace, "main", path, source, 10, true)
             },
             dohc_engine_collab::LeaseRegistry::new(),
             Arc::new(NoFaults),

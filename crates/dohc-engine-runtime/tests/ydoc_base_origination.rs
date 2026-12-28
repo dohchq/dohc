@@ -5,6 +5,7 @@
 use crate::support::ydoc_log::{
     LoggedOp, blob_bytes, enable_sync, local_ydoc_ops, read_blob_bytes, read_local_ydoc_ops,
 };
+use crate::support::{capture::ingest, plaintext};
 use dohc_engine_collab::{ContentKind, DocKey, Regime, Ydoc};
 use dohc_engine_domain::{RenameTextFile, VersionedTextStore, WriteText};
 use dohc_engine_runtime::{
@@ -158,17 +159,8 @@ async fn capture_seed(
     handle
         .capture_ingest(
             CaptureIngest {
-                workspace_id: workspace_id.to_owned(),
-                version_id: "main".to_owned(),
-                path: path.to_owned(),
-                text: "seed\n".to_owned(),
-                metadata_origin: "capture".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms,
                 request_id: Some(format!("origination-seed-{now_ms}")),
-                claim_foreign_head: true,
+                ..ingest(workspace_id, "main", path, "seed\n", now_ms, true)
             },
             dohc_engine_collab::LeaseRegistry::new(),
             Arc::new(NoFaults),
@@ -447,19 +439,7 @@ async fn open_with_seed(
     workspace_id: &str,
     path: &str,
 ) -> (dohc_engine_runtime::YdocOpenState, Vec<u8>) {
-    let state = handle
-        .ydoc_open_state(
-            workspace_id.to_owned(),
-            150,
-            true,
-            None,
-            "main".to_owned(),
-            path.to_owned(),
-            Some(ContentKind::Plaintext),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("open");
+    let state = plaintext::open(handle, workspace_id, path, 150).await;
     let client_id = state
         .seed_client_id
         .expect("an absent lineage names its seed client");

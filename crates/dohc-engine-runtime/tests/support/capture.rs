@@ -1,4 +1,4 @@
-use dohc_engine_collab::{ContentKind, LeaseRegistry};
+use dohc_engine_collab::LeaseRegistry;
 use dohc_engine_domain::{CaptureIngest, VersionedTextStore};
 use dohc_engine_runtime::{ActorHandle, CancellationToken, YdocOpenState};
 use dohc_engine_storage::{EngineStore, NoFaults, StorageError};
@@ -57,19 +57,7 @@ pub async fn capture(actor: &ActorHandle, text: &str) {
 }
 
 pub async fn open(actor: &ActorHandle) -> YdocOpenState {
-    actor
-        .ydoc_open_state(
-            WS.into(),
-            1,
-            true,
-            None,
-            "main".into(),
-            FILE.into(),
-            Some(ContentKind::Plaintext),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("open")
+    super::plaintext::open(actor, WS, FILE, 1).await
 }
 
 pub fn inspect<T>(db: &Path, f: impl FnOnce(&mut EngineStore) -> T) -> T {

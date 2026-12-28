@@ -1,4 +1,4 @@
-use crate::support::capture::ingest;
+use crate::support::{capture::ingest, plaintext};
 use dohc_engine_collab::{CloseOutcome, ContentKind, DocKey, LeaseRegistry, Ydoc};
 use dohc_engine_domain::{ChangeActorKind, ChangeAttribution, WriteResult};
 use dohc_engine_runtime::{
@@ -81,19 +81,7 @@ async fn capture(
 /// Open the captured file as a live plaintext document and record the seed
 /// the way the RPC layer does: from the open's seed content, with no author.
 async fn open_and_seed(actor: &ActorHandle, now_ms: i64) -> (YdocOpenState, Ydoc) {
-    let opened = actor
-        .ydoc_open_state(
-            WS.into(),
-            now_ms,
-            true,
-            None,
-            "main".into(),
-            PATH.into(),
-            Some(ContentKind::Plaintext),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("open the document");
+    let opened = plaintext::open(actor, WS, PATH, now_ms).await;
     let doc = Ydoc::wire();
     doc.apply(&opened.initial_update)
         .expect("load the initial state");

@@ -1,14 +1,14 @@
 //! Capture records a move it saw outside dohc as a rename of the same file,
 //! or records nothing and leaves the two paths to the usual add and delete.
 
-use crate::support::capture::initialize_replicating_workspace;
+use crate::support::capture::{ingest, initialize_replicating_workspace};
 use dohc_engine_collab::{DocKey, Lease, LeaseRegistry};
 use dohc_engine_domain::{CaptureIngestBinary, derive_capture_object_id};
 use dohc_engine_files::{MAX_CAPTURE_TEXT_BYTES, RespelledFolder};
 use dohc_engine_runtime::actor::{RespelledFolders, RespelledFoldersOutcome};
 use dohc_engine_runtime::{
-    ActorHandle, CaptureIngest, CaptureMove, CaptureMoveKind, CaptureMoveOutcome,
-    CaptureMoveRefusal, CaptureRetire, NoFaults, RuntimeError, WorkspaceSupervisor,
+    ActorHandle, CaptureMove, CaptureMoveKind, CaptureMoveOutcome, CaptureMoveRefusal,
+    CaptureRetire, NoFaults, RuntimeError, WorkspaceSupervisor,
 };
 use dohc_engine_storage::{FaultInjector, FaultPoint, hex_sha256};
 use dohc_engine_testkit::capture::ExistingRootGuard;
@@ -60,19 +60,7 @@ impl Fixture {
     fn capture(&self, path: &str, text: &str, now_ms: i64) -> bool {
         self.handle
             .capture_ingest_with_search_policy_blocking(
-                &CaptureIngest {
-                    workspace_id: WS.to_owned(),
-                    version_id: "main".to_owned(),
-                    path: path.to_owned(),
-                    text: text.to_owned(),
-                    metadata_origin: "capture".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms,
-                    request_id: None,
-                    claim_foreign_head: false,
-                },
+                &ingest(WS, "main", path, text, now_ms, false),
                 self.scratch.path().to_owned(),
                 Arc::new(dohc_engine_runtime::search::read_engine_search_policy(
                     self.scratch.path(),

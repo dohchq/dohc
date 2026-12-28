@@ -3,7 +3,7 @@
 //! sha passes the stale-head guard, and only the object-id check separates
 //! "my settled head" from "someone else's identical bytes".
 
-use crate::support::plaintext;
+use crate::support::{capture::ingest, plaintext};
 use dohc_engine_collab::ContentKind;
 use dohc_engine_domain::{RenameTextFile, VersionedTextStore};
 use dohc_engine_runtime::{
@@ -59,17 +59,8 @@ async fn idempotent_settle_refuses_a_rebound_path_even_with_identical_content() 
     let rival = handle
         .capture_ingest(
             CaptureIngest {
-                workspace_id: WS.to_owned(),
-                version_id: "main".to_owned(),
-                path: PATH.to_owned(),
-                text: "same text".to_owned(),
-                metadata_origin: "capture".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 120,
                 request_id: Some("rebind-rival".to_owned()),
-                claim_foreign_head: true,
+                ..ingest(WS, "main", PATH, "same text", 120, true)
             },
             dohc_engine_collab::LeaseRegistry::new(),
             Arc::new(NoFaults),
