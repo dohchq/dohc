@@ -183,7 +183,7 @@ export function SharedCanvas(props: Props) {
   const { held, move } = useSharedMoves({
     enabled: canArrange,
     shownBounds: (id) => onScreen.current.find((card) => card.id === id)?.bounds,
-    savedBounds: (id) => saved.current?.cards.filter(isKnownCard).find((c) => c.id === id)?.bounds,
+    savedBounds: (id) => saved.current?.cards.find((c) => c.id === id && isKnownCard(c))?.bounds,
     send: async (moves) =>
       (await bridge().moveSharedWidgets({ workspaceId, canvasId, moves })).moved,
     refresh: async () => {
