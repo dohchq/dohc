@@ -11,6 +11,7 @@ import {
   createWorkspaceData,
   BUSY_RETRIES,
   LIVE_READ_MS,
+  PREFETCH_MAX,
   views,
   type ReadCache,
 } from "./workspaceData";
@@ -140,6 +141,111 @@ describe("a workspace's reads", () => {
     expect(a.state(views.files).value).toBeNull();
     expect(cache.get(cacheScope(testSignIn(server), "ws-a"), "fileList")).toBeUndefined();
     expect(server.paths().some((path) => path.startsWith("GET /sync/ws-a/"))).toBe(false);
+  });
+});
+
+describe("workspace read-ahead during a lost connection", () => {
+  const cursor = "0.1.1";
+  const changes = feedPath("ws-a", cursor);
+  const probe = `/sync/ws-a/ops/changes?since=${cursor}&hold=0`;
+  const document = "/sync/ws-a/ops/documentRead";
+  const page = ({ body }: { body: unknown }) => {
+    const { path } = body as { path: string };
+    return ops({ ok: true, path, markdown: path }, cursor);
+  };
+  function cached(server: Server, probes = true, since: string | null = cursor) {
+    const signIn = testSignIn(server);
+    const cache = createReadCache();
+    const scope = cacheScope(signIn, "ws-a");
+    cache.set(scope, { view: views.files, value: [], cursor: since, stale: false });
+    const backoff = deferred<void>();
+    const data = createWorkspaceData({
+      signIn,
+      workspaceId: "ws-a",
+      cache,
+      probes,
+      sleep: () => backoff.promise,
+    });
+    data.resume();
+    return { data, backoff };
+  }
+
+  it("keeps the queued pages through an outage and fills the bucket on the feed's own retry", async () => {
+    const server = testServer();
+    server.on("GET", changes, held);
+    server.on("GET", probe, "offline", feed({ cursor, changed: {} }));
+    server.on("POST", document, "offline", "offline", page);
+    const { data, backoff } = cached(server);
+    data.prefetchPages(Array.from({ length: 120 }, (_, i) => `${i}.md`));
+    await settled();
+    expect(data.feed().reach).toBe("offline");
+    expect(count(server, document)).toBe(2);
+    expect(count(server, probe)).toBe(1);
+
+    backoff.resolve();
+    await settled();
+    expect(count(server, probe)).toBe(2);
+    expect(count(server, document)).toBe(2 + PREFETCH_MAX);
+    expect(data.state(views.page("2.md")).value).toMatchObject({ markdown: "2.md" });
+    data.stop();
+  });
+
+  it.each(["retry", "resume"])(
+    "waits for a real answer after %s interrupts a probe",
+    async (action) => {
+      const server = testServer();
+      const answer = deferred<Answer>();
+      server.on("GET", changes, held, action === "resume" ? () => answer.promise : held, held);
+      server.on("GET", probe, held, () => answer.promise);
+      server.on("POST", document, page);
+      const { data } = cached(server);
+      data.suspect();
+      data.prefetchAhead([views.page("a.md")]);
+      if (action === "retry") data.retryFeed();
+      else {
+        data.pause();
+        data.resume();
+      }
+      data.prefetchPages(["b.md"]);
+      await settled();
+      expect(count(server, document)).toBe(0);
+
+      answer.resolve(feed({ cursor, changed: {} }));
+      await settled();
+      expect(count(server, document)).toBe(2);
+      expect(count(server, probe)).toBe(action === "retry" ? 2 : 1);
+      data.stop();
+    },
+  );
+
+  it("lets a screen read while offline and restarts read-ahead even when the server declines it", async () => {
+    const server = testServer();
+    server.on("GET", changes, "offline");
+    server.on("POST", document, { status: 403 }, page);
+    const { data } = cached(server);
+    await settled();
+    data.prefetchPages(["later.md"]);
+    expect(count(server, document)).toBe(0);
+    data.subscribe(views.page("open.md"), () => {});
+    await settled();
+    expect(data.state(views.page("open.md")).problem).toBe("refused");
+    expect(data.state(views.page("later.md")).value).toMatchObject({ markdown: "later.md" });
+    data.stop();
+  });
+
+  it.each([
+    { probes: false, since: cursor },
+    { probes: true, since: null },
+  ])("doesn't wait for an unavailable probe with %o", async ({ probes, since }) => {
+    const server = testServer();
+    server.on("GET", changes, held);
+    server.on("POST", document, "offline", "offline", page);
+    const { data } = cached(server, probes, since);
+    data.prefetchPages(["a.md", "b.md", "c.md"]);
+    await settled();
+    expect(data.state(views.page("c.md")).value).toMatchObject({ markdown: "c.md" });
+    expect(count(server, probe)).toBe(0);
+    data.stop();
   });
 });
 

@@ -1273,10 +1273,19 @@ export function createWorkspaceData(options: {
   }
   let responses = 0;
   let feedFailing: string | null = null;
-  const setReach = (reach: FeedState["reach"]) =>
-    reach !== feedState.reach && setFeed({ ...feedState, reach });
+  // Cancelling a probe resets the displayed reach. Only a server answer can restart read-ahead.
+  let waitingForAnswer = false;
+  function setReach(reach: FeedState["reach"]) {
+    if (options.probes && reach !== "answering") waitingForAnswer = true;
+    if (reach !== feedState.reach) setFeed({ ...feedState, reach });
+  }
   function answered() {
     responses += 1;
+    if (waitingForAnswer) {
+      waitingForAnswer = false;
+      // Apply the answer (including any invalidations and screen reads) before taking more work.
+      if (queued.length > 0) void Promise.resolve().then(drain);
+    }
     setReach("answering");
   }
   function wentOffline(seen: number, read: boolean) {
@@ -1849,6 +1858,8 @@ export function createWorkspaceData(options: {
   const tried = new Set<string>();
   const buckets = new Map<string, { kept: number; reading: number }>();
   function drain() {
+    // Without a cursor there's no feed to wake us. A read can establish the first cursor.
+    if (waitingForAnswer && cursor !== null) return;
     let next = 0;
     while (next < queued.length && running && live() && !restoring && lane.free()) {
       const item = queued[next]!;
