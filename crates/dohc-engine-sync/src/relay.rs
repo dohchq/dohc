@@ -2730,16 +2730,17 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             let mut attempt = 0_u8;
 
             loop {
-                // An append already sent is worth its answer, however late.
-                let appending = progress.page.as_ref().is_some_and(|page| {
+                // An in-flight append can consume its original response after
+                // local edits, but never under a different workspace identity.
+                let previous = progress.page.as_ref().filter(|page| {
                     page.identity == identity
                         && page.origin_id == origin_id
                         && page.cursor == cursor
-                        && page.appending
                 });
+                // An append already sent is worth its answer, however late.
                 if progress.acknowledged >= MAX_PUSH_OPS_PER_PASS
                     || (progress.acknowledged > 0
-                        && !appending
+                        && !previous.is_some_and(|page| page.appending)
                         && std::time::Instant::now() >= progress.prepare_until)
                 {
                     resume_needed |= cursor < local_max || !origins.is_empty();
@@ -2748,13 +2749,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 let revision = store
                     .read_with(|conn| Ok::<_, SyncError>(conn.total_changes()))
                     .map_err(local)?;
-                // An in-flight append can consume its original response after
-                // local edits, but never under a different workspace identity.
-                let previous = progress.page.as_ref().filter(|page| {
-                    page.identity == identity
-                        && page.origin_id == origin_id
-                        && page.cursor == cursor
-                });
                 let cached = previous
                     .is_some_and(|page| page.sending.is_some() || page.revision == revision);
                 if !cached {
@@ -2848,12 +2842,12 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     resume_needed |= page.prefix.allowed_ops > 0;
                     break;
                 }
-                if let Some(chunk) = progress.reference_probe.clone() {
+                if let Some(chunk) = &progress.reference_probe {
                     register_reference_probe(
                         &self.transport,
                         workspace_id,
                         &identity,
-                        &chunk,
+                        chunk,
                         &mut progress.registered_references,
                     )?;
                     progress.reference_probe = None;
@@ -2953,7 +2947,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     }
                     Err(error) => return Err(error),
                 };
-                validate_push_response(&response, batch, local_max, hosted)?;
+                let answered = validate_push_response(&response, batch, local_max, hosted)?;
                 confirm_reference_registration(
                     &references,
                     &mut progress.registered_references,
@@ -2962,13 +2956,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 if crashes(faults, FaultPoint::SyncAfterPushBeforeCursorPersist) {
                     return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
                 }
-                // The relay answers refusals only for the rows a push
-                // carries. Its maximum can pass this batch after an answer
-                // that never arrived, so resend the rows after it.
-                let answered = batch
-                    .last()
-                    .map(|op| op.origin_seq)
-                    .ok_or(RelayError::InvalidResponse)?;
                 match crate::cursor::write_pushed_seq_with_refusals(
                     store,
                     workspace_id,
@@ -3044,19 +3031,18 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         if let Some(references) = &progress.work_references
             && !references.is_empty()
         {
-            let mut request = push_probe_request(workspace_id, &identity, &identity.origin_id, -1);
-            request.work_references = references
+            let remaining: Vec<_> = references
                 .iter()
                 .filter(|mapping| !progress.registered_references.contains(&mapping.reference))
                 .cloned()
                 .collect();
-            if !request.work_references.is_empty() {
-                let response = self.transport.push(request.clone())?;
-                validate_probe_response(&response)?;
-                confirm_reference_registration(
-                    &request.work_references,
+            if !remaining.is_empty() {
+                register_reference_probe(
+                    &self.transport,
+                    workspace_id,
+                    &identity,
+                    &remaining,
                     &mut progress.registered_references,
-                    &response,
                 )?;
             }
             let registered: Vec<_> = progress.registered_references.iter().cloned().collect();
@@ -8452,12 +8438,14 @@ pub(crate) fn local_max_origin_seq(
     })
 }
 
+/// Return the last coordinate this batch answered. After a lost reply the
+/// relay maximum can be higher, but only resent rows get their refusals back.
 fn validate_push_response(
     response: &PushResponse,
     batch: &[ReplicationEnvelope],
     local_max: i64,
     hosted: bool,
-) -> Result<(), RelayError> {
+) -> Result<i64, RelayError> {
     crate::settlement_publication::validate_push_refusals(&response.settlement_refusals, batch)?;
     crate::hosted::validate_push_refusals(response, batch, hosted)?;
     let last = batch
@@ -8477,7 +8465,7 @@ fn validate_push_response(
     if response.current_max_origin_seq > local_max {
         return Err(RelayError::OriginDiverged);
     }
-    Ok(())
+    Ok(last)
 }
 
 /// A share log answers for its whole batch: only the hosted log refuses ops one at a time.
