@@ -86,7 +86,6 @@ export function noticeRows(
     ...(error.retryBusy ? { retryBusy: true } : {}),
     ...(error.retryStays ? { retryStays: true } : {}),
     ...(error.action ? { actionLabel: error.action.label } : {}),
-    ...(error.action?.afterRetry ? { actionAfterRetry: true } : {}),
     ...(error.action?.additional
       ? { additionalActionLabels: error.action.additional.map((action) => action.label) }
       : {}),

@@ -180,7 +180,6 @@ export interface ShellError {
   // opening the file it names, or a success notice's Undo. A step that
   // `ends` the notice removes its row when it runs; one that `reads` it
   // closes its toast and keeps the row.
-  // afterRetry puts the action after Try again, so F6 lands on Try again.
   // `busy` names the step that is running, 0 for the action and 1 on for
   // each additional one: it reads as working and every step waits.
   // `stays`: its steps run where the row is, so Notices stays open on it.
@@ -189,7 +188,6 @@ export interface ShellError {
     run: () => void;
     ends?: boolean;
     reads?: boolean;
-    afterRetry?: true;
     additional?: { label: string; run: () => void }[];
     busy?: number;
     stays?: true;

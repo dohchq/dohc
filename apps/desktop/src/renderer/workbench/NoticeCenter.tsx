@@ -163,8 +163,6 @@ export interface WorkspaceErrorNotice {
   retryBlocked?: string;
   // A step that fixes the cause, such as opening the file it names.
   actionLabel?: string;
-  // The step comes after Try again, so F6 lands on Try again.
-  actionAfterRetry?: boolean;
   additionalActionLabels?: string[];
   // The step that is running, 0 for the action and 1 on for each additional
   // one. It reads as working, and every step waits until it ends.
@@ -1011,7 +1009,6 @@ export function WorkspaceErrorToast(props: {
                   data-toast-actions=""
                   className={sentence ? TOAST_INLINE_ACTIONS_CLASS : TOAST_ACTIONS_CLASS}
                 >
-                  {error.actionAfterRetry ? retry : null}
                   {error.actionLabel && props.onAction ? (
                     <button
                       type="button"
@@ -1039,7 +1036,7 @@ export function WorkspaceErrorToast(props: {
                         </button>
                       ))
                     : null}
-                  {error.actionAfterRetry ? null : retry}
+                  {retry}
                   {text.copy.action}
                 </div>
               ) : null}
@@ -1592,7 +1589,7 @@ export function NoticeCenter(props: {
         body: error.title ? message : "",
         ...(error.lastLine ? { lastLine: error.lastLine } : {}),
         ...(error.command ? { command: error.command } : {}),
-        actions: error.actionAfterRetry ? [...retry, ...steps] : [...steps, ...retry],
+        actions: [...steps, ...retry],
         ...(props.onDismissWorkspaceError && !error.noDismiss
           ? { onDismiss: () => props.onDismissWorkspaceError?.(error.id) }
           : {}),

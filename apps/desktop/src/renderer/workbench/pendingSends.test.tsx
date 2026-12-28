@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { chatWords } from "@dohc/interface-words/notices";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { deferred } from "../../testing/deferred";
@@ -98,6 +98,26 @@ afterEach(() => {
 });
 
 describe("pending sends", () => {
+  it("offers retry in the notice and confirms Discard at the failed message", async () => {
+    await mount();
+    bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Server said no."));
+    const row = send();
+    await waitFor(() => expect(report).toHaveBeenCalledOnce());
+    const notice = report.mock.calls[0]![0];
+    expect(notice.target).toEqual(row.target);
+    expect(notice.retry).toEqual(expect.any(Function));
+    expect(notice.action).toBeUndefined();
+
+    fireEvent.click(screen.getByTestId("t-pending-discard"));
+    fireEvent.click(screen.getByTestId("t-pending-discard-cancel"));
+    expect(rowState()).toBe("failed");
+    expect(clear).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("t-pending-discard"));
+    fireEvent.click(screen.getByTestId("t-pending-discard-confirm"));
+    expect(store.rows()).toEqual([]);
+    expect(clear).toHaveBeenCalledWith(notice.identity);
+  });
+
   it("sends one at a time in a conversation, and a failed send does not hold the next", async () => {
     await mount();
     const first = deferred<unknown>();
