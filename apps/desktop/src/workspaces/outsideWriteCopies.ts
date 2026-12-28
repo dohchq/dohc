@@ -368,11 +368,16 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       spelled = join(spelled, segment);
       resolved = join(resolved, actual[index]!);
       if (segment === actual[index]) continue;
-      const left = await lstat(spelled, { bigint: true });
-      const right = await lstat(resolved, { bigint: true });
+      const directoryEntry = (name: string) =>
+        lstat(name, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+          throw error;
+        });
+      const left = await directoryEntry(spelled);
+      const right = await directoryEntry(resolved);
       if (
-        !left.isDirectory() ||
-        !right.isDirectory() ||
+        !left?.isDirectory() ||
+        !right?.isDirectory() ||
         left.ino === 0n ||
         left.dev !== right.dev ||
         left.ino !== right.ino

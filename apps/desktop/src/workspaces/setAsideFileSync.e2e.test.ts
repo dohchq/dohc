@@ -224,12 +224,18 @@ describe.skipIf(engine.missing)("a file from another computer that this one can'
         await pull(there);
         expect(await readFile(join(there.root, "renders/picture.png"))).toEqual(picture);
         expect(await text(there, "renders/note.md")).toBe("note\n");
-        expect(await text(there, "renders/note (kept copy).md")).toBe("mine\n");
+        expect(has(there, "renders/note (kept copy).md")).toBe(false);
 
         await restartLookAndSend(there, here);
         expect(await deletedPaths(here)).toEqual([]);
         expect(await text(here, "renders/note.md")).toBe("note\n");
-        expect(await text(here, "renders/note (kept copy).md")).toBe("mine\n");
+        expect(has(here, "renders/note (kept copy).md")).toBe(false);
+        readLocalStateFrom(there.daemon.sessions);
+        const { keptCopies } = await there.daemon.capture.listKeptCopies();
+        expect(keptCopies.map((row) => row.path)).toEqual(["renders/note.md"]);
+        const recovered = await there.daemon.capture.saveKeptCopy(keptCopies[0]!.id);
+        if (recovered.status !== "saved") throw new Error(recovered.status);
+        expect(await text(there, recovered.path)).toBe("mine\n");
       },
     });
   }, 120_000);
