@@ -154,26 +154,50 @@ impl Destination {
             .folders
             .last()
             .ok_or_else(|| invalid("the destination has no folder"))?;
-        let dacl = Dacl::private_file_in(folder)?
-            .ok_or_else(|| unsupported("the destination keeps no permissions"))?;
-        for _ in 0..16 {
-            // The name need not be secret. A name taken costs a retry.
-            let nonce = RandomState::new().hash_one(std::process::id());
-            let path = folder.join(format!(".dohc-export-{nonce:016x}.tmp"));
-            let access = FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE;
-            let copy = match create_new(&path, Some(&dacl), access, 0, FILE_FLAG_DELETE_ON_CLOSE) {
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-                copy => in_place(copy?, &path)?.0,
-            };
-            check_private(&copy)?;
-            let owner = Security::read(&copy, &System::REAL)?.owner()?;
-            if !PrivateDescriptor::get()?.sids().contains(&owner.as_str()) {
-                return Err(ErrorKind::PermissionDenied.into());
-            }
-            return Ok(copy);
-        }
-        Err(io::Error::other("no temporary name was free"))
+        create_private_temp(folder, "export")
     }
+}
+
+// Staging records and exports use the same private, exclusive file. A crash
+// closes the handle and removes the temp unless publication finished.
+fn create_private_temp(folder: &Path, purpose: &str) -> io::Result<File> {
+    let dacl = Dacl::private_file_in(folder)?
+        .ok_or_else(|| unsupported("the destination keeps no permissions"))?;
+    for _ in 0..16 {
+        // The name need not be secret. A name taken costs a retry.
+        let nonce = RandomState::new().hash_one(std::process::id());
+        let path = folder.join(format!(".dohc-{purpose}-{nonce:016x}.tmp"));
+        let access = FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE;
+        let copy = match create_new(&path, Some(&dacl), access, 0, FILE_FLAG_DELETE_ON_CLOSE) {
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            copy => in_place(copy?, &path)?.0,
+        };
+        check_private(&copy)?;
+        let owner = Security::read(&copy, &System::REAL)?.owner()?;
+        if !PrivateDescriptor::get()?.sids().contains(&owner.as_str()) {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        return Ok(copy);
+    }
+    Err(io::Error::other("no temporary name was free"))
+}
+
+/// Publish a complete private recovery record in a held staging directory.
+/// A failed write never reserves the final name and no retry can replace it.
+pub fn write_private_record(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    publish_record(path, |mut file| file.write_all(bytes))
+}
+
+fn publish_record(path: &Path, write: impl FnOnce(&File) -> io::Result<()>) -> io::Result<()> {
+    let folder = path
+        .parent()
+        .ok_or_else(|| invalid("missing record directory"))?;
+    let file = create_private_temp(folder, "record")?;
+    write(&file)?;
+    file.sync_all()?;
+    rename_no_replace(&file, path)?;
+    file.sync_all()?;
+    keep_on_close(&file)
 }
 
 /// The drive letter `path` starts with, and the names after it.
@@ -429,6 +453,23 @@ mod tests {
     /// `path` as a file picker gives it.
     fn picked(path: &Path) -> PathBuf {
         PathBuf::from(path.to_str().unwrap().strip_prefix(r"\\?\").unwrap())
+    }
+
+    #[test]
+    fn private_record_is_never_published_partly_or_over_a_previous_record() {
+        let setup = setup(b"draft");
+        let path = setup.folder.join("phase");
+        let result = publish_record(&path, |mut file| {
+            file.write_all(b"partial")?;
+            assert!(!path.try_exists()?);
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        assert!(names(&setup.folder).is_empty());
+        write_private_record(&path, b"complete").unwrap();
+        assert!(write_private_record(&path, b"other").is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"complete");
+        assert_eq!(names(&setup.folder), ["phase"]);
     }
 
     #[test]

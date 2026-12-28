@@ -3,7 +3,6 @@
 use super::*;
 use dohc_windows_files::PullFile;
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 
 type Result<T> = std::result::Result<T, MaterializeError>;
@@ -56,16 +55,15 @@ fn digest(file: &std::fs::File) -> Result<String> {
 }
 
 fn write_once(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut output = std::fs::File::options()
-        .write(true)
-        .create_new(true)
-        .share_mode(0)
-        .open(path)
-        .map_err(|_| refuse())?;
-    output
-        .write_all(bytes)
-        .and_then(|()| output.sync_all())
-        .map_err(|_| refuse())
+    dohc_windows_files::write_private_record(path, bytes).map_err(|_| refuse())
+}
+
+// A hard shutdown can leave an unpublished temporary record. It cannot
+// authorize a move, a return or a deletion. Unknown names still block.
+fn temporary_record(name: &str) -> bool {
+    name.strip_prefix(".dohc-record-")
+        .and_then(|id| id.strip_suffix(".tmp"))
+        .is_some_and(|id| is_hex(id, 16))
 }
 
 fn read(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -687,9 +685,10 @@ pub fn inventory(
     // or a surviving row still blocks removal independently of a marker.
     inventory.blocked |= !pending.is_empty()
         || names.iter().any(|name| {
-            !name.split_once('.').is_some_and(|(nonce, phase)| {
-                is_hex(nonce, 32) && matches!(phase, "returned" | "discarded" | "settled")
-            })
+            !temporary_record(name)
+                && !name.split_once('.').is_some_and(|(nonce, phase)| {
+                    is_hex(nonce, 32) && matches!(phase, "returned" | "discarded" | "settled")
+                })
         });
     inventory.drafts.sort_by_key(|entry| entry.kept_at_ms);
     Ok(inventory)

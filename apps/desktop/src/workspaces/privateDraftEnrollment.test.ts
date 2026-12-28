@@ -108,6 +108,7 @@ it("requires independent owner evidence for rebuild and recognizes an interrupte
   await expect(scan()).rejects.toThrow();
   await writeFile(join(dir, nonce + ".draft"), witness);
   await writeFile(join(dir, nonce + ".kept"), digest(witness));
+  await writeFile(join(dir, ".dohc-record-0123456789abcdef.tmp"), "{");
   expect((await scan()).versions).toEqual([nonce + "." + digest(witness)]);
   await writeFile(join(dir, nonce + ".discarding"), digest(witness));
   expect((await scan()).versions).toHaveLength(1);

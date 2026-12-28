@@ -15,7 +15,7 @@ mod staged;
 #[cfg(windows)]
 pub use dacl::{Dacl, change_time_at, create_new_with_dacl};
 #[cfg(windows)]
-pub use draft_export::DraftExport;
+pub use draft_export::{DraftExport, write_private_record};
 #[cfg(windows)]
 pub use file_id::{keeps_file_ids, volume_and_file_id};
 #[cfg(windows)]

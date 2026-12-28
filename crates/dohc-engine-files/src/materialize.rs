@@ -7367,6 +7367,13 @@ mod tests {
                     .unwrap();
                 }
             }
+            // A machine shutdown can leave only the unpublished temp name.
+            std::fs::write(
+                root.join(PRIVATE_PULL_DIR)
+                    .join(".dohc-record-0123456789abcdef.tmp"),
+                b"{",
+            )
+            .unwrap();
             let list = private_draft::inventory(&store, root, "ws", Some(&proof), 4).unwrap();
             assert!(!list.blocked, "{case}");
             assert_eq!(list.drafts.len(), usize::from(case == "retry"));
@@ -7687,6 +7694,19 @@ mod tests {
             .unwrap();
             assert!(matches!(outcome, JobOutcome::Crashed(p) if p==point));
             drop(store);
+            #[cfg(windows)]
+            if point == Staged {
+                // A partial placing marker cannot authorize publishing the
+                // incoming file or hide the private original.
+                std::fs::write(
+                    scratch
+                        .root
+                        .join(PRIVATE_PULL_DIR)
+                        .join(".dohc-record-1123456789abcdef.tmp"),
+                    b"partial",
+                )
+                .unwrap();
+            }
             if point == Placed && occupant {
                 // Moving the incoming file before restart must never cause
                 // the engine to publish the private draft at the empty name.
@@ -7699,6 +7719,14 @@ mod tests {
             let opts = options(4, &StdReplacer);
             for _ in 0..2 {
                 recover_displacements(&store, &scratch.root, Some("ws"), &opts).unwrap();
+            }
+            #[cfg(windows)]
+            if point == Staged && !occupant {
+                assert!(
+                    !private_draft::inventory(&store, &scratch.root, "ws", None, 4)
+                        .unwrap()
+                        .blocked
+                );
             }
             if point == Placed && occupant {
                 assert!(!target.exists());

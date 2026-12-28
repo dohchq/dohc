@@ -179,6 +179,8 @@ export async function draftSnapshot(
   }
   // After the index is settled only a digest of the outcome remains.
   for (const name of names) {
+    // An interrupted, unpublished engine record has no effect.
+    if (/^\.dohc-record-[0-9a-f]{16}\.tmp$/.test(name)) continue;
     if (!/^[0-9a-f]{32}\.(?:returned|settled|discarded)$/.test(name)) return refuse();
     state.push(name);
   }
