@@ -42,7 +42,7 @@ it("shows Drive availability and a working alternative at the desktop's #drive l
   expect(drive.querySelector('a[href^="https://drive.dohc.computer"]')).toBeNull();
 });
 
-it("runs the last sale from the garage as often as you press", async () => {
+it("runs the engine from the garage as often as you press", async () => {
   await mount(fixture.querySelector(".garage").hash);
   const under = document.querySelector(".under");
   const status = under.querySelector("[role=status]");
@@ -54,8 +54,7 @@ it("runs the last sale from the garage as often as you press", async () => {
     // Cleared first, so a screen reader hears the same result again.
     expect(status.textContent).toBe("");
     vi.advanceTimersByTime(100);
-    expect(status.textContent).toContain("Buyer 1 gets Last Ferry");
-    expect(status.textContent).toContain("Sold out");
+    expect(status.textContent).toContain("six jobs");
   }
 });
 

@@ -582,16 +582,6 @@ main img { image-rendering: pixelated; }
 .bench:focus-visible .btn { outline: 3px solid #ffc98b; outline-offset: 3px; }
 .under[data-ran] .btn span:first-child, .under:not([data-ran]) .btn span:last-child { display: none; }
 
-/* Two buyers want the last copy. */
-.orders { position: absolute; top: 15%; right: calc(var(--tall) * 340 / 268 * .745); display: grid; gap: 10px; width: calc(var(--tall) * .285); font-size: clamp(13px, 1.02vw, 17px); line-height: 1.3; color: #4b5560; }
-.orders li { position: relative; display: grid; grid-template-columns: auto 1fr; column-gap: 12px; padding: 9px 10px; background: #fff8ea; box-shadow: 0 4px #17172b; rotate: -1.5deg; }
-.orders li + li { rotate: 1deg; }
-.orders img { grid-row: span 2; width: 3em; height: 3.6em; object-fit: cover; }
-.orders b { align-self: end; font-weight: 650; color: #101f2b; }
-.stamp { position: absolute; right: -12px; bottom: -9px; padding: 2px 7px; border: 2px solid; font: 700 1em/1.2 var(--font-display); color: #18704f; background: #fff8ea; rotate: -7deg; visibility: hidden; }
-.orders li + li .stamp { color: #b3261e; }
-.under[data-ran] .stamp { visibility: visible; }
-
 @media (prefers-reduced-motion: no-preference) {
   .under[data-ran] .fire { animation: cylinder calc(var(--beat) * 6) steps(6, jump-none) var(--lift) both, spark var(--beat) var(--lift) 6; }
   .under[data-ran] .block { animation: idle .14s steps(2) var(--lift) 18, dim calc(var(--beat) * 6) var(--lift); }
@@ -603,16 +593,12 @@ main img { image-rendering: pixelated; }
   .jobs li:nth-child(4) { --n: 3; }
   .jobs li:nth-child(5) { --n: 4; }
   .jobs li:nth-child(6) { --n: 5; }
-  /* The first sale is saved before the second is checked. */
-  .under[data-ran] .stamp { animation: stamp .22s calc(var(--lift) + var(--beat) * 4.2) cubic-bezier(.3, 0, .6, 1) backwards; }
-  .under[data-ran] .orders li + li .stamp { animation-delay: calc(var(--lift) + var(--beat) * 5.4); }
 }
 @keyframes cylinder { to { background-position: 100% 0; } }
 /* The rest of the engine drops back so the firing cylinder reads. */
 @keyframes dim { 6%, 92% { filter: brightness(.66); } }
 @keyframes spark { 0%, 70% { opacity: 1; } }
 @keyframes job-done { from { opacity: .35; } 30% { background: #ffc98b40; } }
-@keyframes stamp { from { opacity: 0; scale: 1.7; } }
 @media (prefers-reduced-motion: no-preference) and (hover: hover) {
   /* It idles when you come near. */
   .under:not([data-ran]) .bench:hover .block { animation: idle .14s steps(2) infinite; }
@@ -628,10 +614,7 @@ main img { image-rendering: pixelated; }
   .bench { position: relative; display: block; width: 100%; }
   .engine-art { height: auto; width: 100%; }
   .engine-art::before { display: none; }
-  .orders { position: relative; inset: auto; grid-template-columns: 1fr 1fr; width: min(90%, 640px); margin: 18px 5% 0; font-size: 14px; }
-  .orders li { column-gap: 8px; }
-  .stamp { right: -5px; }
-  .jobs { padding-bottom: 56px; }
+  .jobs { padding: 12px 0 56px; }
   .jobs li { padding-block: 8px; font-size: clamp(17px, 2vw, 20px); }
 }
 
