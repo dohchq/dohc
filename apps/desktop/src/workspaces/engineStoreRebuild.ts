@@ -1,18 +1,21 @@
 import { ENGINE_STORE_BACKUP_DIR, engineStoreRefusalRecovery } from "../ipc/bridgeConstants";
 import type { EngineStoreRefusal } from "@dohc/workspace-engine-client";
-import type { Stats } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, type BigIntStats, type Stats } from "node:fs";
+import { sameFsEntry } from "@dohc/workspace-core";
 import { z } from "zod";
 import {
   access,
   lstat,
   mkdir,
   open,
+  readdir,
   readFile,
   rename as renameFile,
   rmdir,
   unlink,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type RebuildEngineStoreResult } from "../ipc/bridgeContract";
 import { withErrorWords } from "../ipc/errorWords";
 import { errnoCode } from "@dohc/workspace-core/realPath";
@@ -21,6 +24,7 @@ import { mayHoldPrivateDrafts } from "./privateDraftLifecycle";
 
 const MOVE_IN_PROGRESS = "MOVE_IN_PROGRESS";
 const MOVE_COMPLETE = "MOVE_COMPLETE";
+const VERIFY_DUPLICATE = "VERIFY_DUPLICATE-";
 // Move transient SHM first, durable WAL and journal next, and the database last.
 const ENGINE_STORE_FILES = [
   "engine.db-shm",
@@ -73,6 +77,15 @@ class EngineStoreManifestDriftError extends Error {
   }
 }
 
+class EngineStoreCopiesDifferError extends Error {
+  constructor(from: string, to: string) {
+    super(
+      `The data store copies at ${from} and ${to} differ. dohc kept both. Check both copies before you retry.`,
+    );
+    this.name = "EngineStoreCopiesDifferError";
+  }
+}
+
 // Rebuild moves engine.db files only. The root binding, the private drafts and
 // their proof stay where they are.
 export class EngineStorePrivateDraftsError extends Error {
@@ -93,6 +106,7 @@ export class EngineStoreRecoveryFailedError extends Error {
   constructor(cause: unknown) {
     const driftDetail =
       cause instanceof EngineStoreManifestDriftError ||
+      cause instanceof EngineStoreCopiesDifferError ||
       cause instanceof EngineStorePrivateDraftsError
         ? ` ${cause.message}`
         : "";
@@ -209,6 +223,74 @@ async function assertEngineDirHasNoStoreFiles(engineDir: string): Promise<void> 
   }
 }
 
+function sameFileVersion(before: BigIntStats, after: BigIntStats): boolean {
+  return (
+    before.isFile() &&
+    after.isFile() &&
+    sameFsEntry(before, after) === "same" &&
+    before.size === after.size &&
+    before.mtimeNs === after.mtimeNs &&
+    before.ctimeNs === after.ctimeNs
+  );
+}
+
+// Only a move with duplicate copies reads the database. Hash in bounded
+// chunks and check the opened file around the read, including partial reads.
+async function checkedDigest(path: string, entry: BigIntStats, flush = false): Promise<string> {
+  const changed = () => new EngineStoreManifestDriftError(path);
+  if (!entry.isFile() || entry.ino === 0n) throw changed();
+  const access = flush && process.platform === "win32" ? constants.O_RDWR : constants.O_RDONLY;
+  const file = await open(path, access | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    if (!sameFileVersion(entry, await file.stat({ bigint: true }))) throw changed();
+    const hash = createHash("sha256");
+    const stream = file.createReadStream({ autoClose: false });
+    for await (const chunk of stream) {
+      if (BigInt(stream.bytesRead) > entry.size) throw changed();
+      hash.update(chunk);
+    }
+    if (BigInt(stream.bytesRead) !== entry.size) throw changed();
+    if (flush) await file.sync();
+    if (!sameFileVersion(entry, await file.stat({ bigint: true }))) throw changed();
+    return hash.digest("hex");
+  } finally {
+    await file.close();
+  }
+}
+
+async function removeDuplicate(
+  from: string,
+  to: string,
+  staged: string,
+  rename: typeof renameFile,
+): Promise<void> {
+  const source = await lstat(from, { bigint: true });
+  const backup = await lstat(to, { bigint: true });
+  const saved = await checkedDigest(to, backup, true);
+  if ((await checkedDigest(from, source)) !== saved)
+    throw new EngineStoreCopiesDifferError(from, to);
+  // The backup and its name must survive a crash before the source goes.
+  await syncDirectory(dirname(to));
+  let moved = source;
+  if (from !== staged) {
+    // unlink cannot condition on identity. Verify what actually moved under a
+    // fresh name. A late edit stays in the backup folder for the next open.
+    if (!sameFileVersion(source, await lstat(from, { bigint: true })))
+      throw new EngineStoreManifestDriftError(from);
+    await rename(from, staged);
+    moved = await lstat(staged, { bigint: true });
+    if (sameFsEntry(source, moved) !== "same" || (await checkedDigest(staged, moved)) !== saved)
+      throw new EngineStoreManifestDriftError(staged);
+  }
+  // Renaming a hard link changes ctime at both names.
+  const expected = sameFsEntry(backup, moved) === "same" ? moved : backup;
+  if (!sameFileVersion(expected, await lstat(to, { bigint: true })))
+    throw new EngineStoreManifestDriftError(to);
+  if (!sameFileVersion(moved, await lstat(staged, { bigint: true })))
+    throw new EngineStoreManifestDriftError(staged);
+  await unlink(staged);
+}
+
 async function completeManifestMove(
   rootPath: string,
   backupDir: string,
@@ -244,22 +326,42 @@ async function completeManifestMove(
   };
   await assertPrivateDraftsSurvive("before-move");
   await assertNoUnlistedStoreFiles(engineDir, manifest);
+  // A crash during the last comparison can leave an unverified source here.
+  // Never treat its absence at the original path as a completed move.
+  const staged = (await readdir(backupDir)).filter((name) => name.startsWith(VERIFY_DUPLICATE));
+  const interrupted = manifest.files.find(
+    ({ name }) =>
+      staged[0]?.endsWith(`-${name}`) &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(
+        staged[0].slice(VERIFY_DUPLICATE.length, -name.length - 1),
+      ),
+  );
+  if (staged.length && (staged.length !== 1 || !interrupted))
+    throw new EngineStoreManifestDriftError(join(backupDir, staged[0]!));
   for (const name of ENGINE_STORE_FILES) {
     const entry = manifest.files.find((candidate) => candidate.name === name);
     if (!entry) continue;
     const from = join(engineDir, entry.name);
     const to = join(backupDir, entry.name);
     const backup = await lstatIfExists(to);
+    const source = entry === interrupted ? join(backupDir, staged[0]!) : from;
+    if (entry === interrupted && (!backup || (await lstatIfExists(from)) !== null))
+      throw new EngineStoreManifestDriftError(source);
     if (backup !== null) {
       if (!matchesManifestEntry(backup, entry)) {
         throw new EngineStoreManifestDriftError(to);
       }
-      const duplicate = await lstatIfExists(from);
-      if (duplicate === null) continue;
+      const duplicate = await lstatIfExists(source);
+      if (duplicate === null && entry !== interrupted) continue;
       if (!matchesManifestEntry(duplicate, entry)) {
-        throw new EngineStoreManifestDriftError(from);
+        throw new EngineStoreManifestDriftError(source);
       }
-      await unlink(from);
+      onMoved?.();
+      const temporary =
+        entry === interrupted
+          ? source
+          : join(backupDir, `${VERIFY_DUPLICATE}${randomUUID()}-${name}`);
+      await removeDuplicate(source, to, temporary, rename);
       continue;
     }
 

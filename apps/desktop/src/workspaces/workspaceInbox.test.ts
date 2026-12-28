@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
@@ -221,6 +221,88 @@ describe("workspaceInbox", () => {
     const capturedBytes = await readFile(join(rootPath, INBOX_FILES_DIR, "receipt.txt"), "utf8");
     expect(capturedBytes).toBe("Lunch $12\n");
     await expect(readFile(join(rootPath, INBOX_FILES_DIR, "inner.txt"), "utf8")).rejects.toThrow();
+  });
+
+  it("reports a partial capture and preserves outside saves through a retry", async () => {
+    const { rootPath, operation, host } = await makeWorkspace();
+    const source = await createTestScratch("inbox-source-");
+    const pickedPaths = ["edited.txt", "replaced.txt", "last.txt"].map((name) =>
+      join(source, name),
+    );
+    for (const path of pickedPaths) await writeFile(path, "sent");
+    const files = join(rootPath, INBOX_FILES_DIR);
+    const edited = join(files, "edited.txt");
+    const replaced = join(files, "replaced.txt");
+    const schema = join(rootPath, INBOX_SCHEMA_PATH);
+    const write = host.capture.writeAuthoredFile;
+    const failure = new Error("Last attachment failed");
+    host.capture.writeAuthoredFile = async (...args) => {
+      if (args[0] === join(files, "last.txt")) {
+        await writeFile(edited, "mine");
+        await writeFile(schema, "name: Personal\n");
+        throw failure;
+      }
+      const result = await write(...args);
+      // Even an identical replacement can land before the author receives the reply.
+      if (args[0] === replaced) {
+        await writeFile(join(rootPath, "replacement"), "sent");
+        await rename(join(rootPath, "replacement"), replaced);
+      }
+      return result;
+    };
+
+    const capture = () =>
+      captureFilesToInbox(operation, { title: "Receipts", pickedPaths }, personAuthor, host);
+    const published = [
+      INBOX_SCHEMA_PATH,
+      `${INBOX_FILES_DIR}/edited.txt`,
+      `${INBOX_FILES_DIR}/replaced.txt`,
+    ];
+    const result = capture();
+    await expect(result).rejects.toMatchObject({ cause: failure });
+    for (const detail of [failure.message, ...published])
+      await expect(result).rejects.toThrow(detail);
+    expect(host.onChanged).toHaveBeenCalledExactlyOnceWith(published);
+    await expect(lstat(join(files, "last.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+
+    host.capture.writeAuthoredFile = write;
+    const retry = await capture();
+    expect(retry.createdInbox).toBe(false);
+    expect(retry.items[0]?.attachments).toEqual([
+      `${INBOX_FILES_DIR}/edited-2.txt`,
+      `${INBOX_FILES_DIR}/replaced-2.txt`,
+      `${INBOX_FILES_DIR}/last.txt`,
+    ]);
+    expect(await readFile(edited, "utf8")).toBe("mine");
+    expect(await readFile(replaced, "utf8")).toBe("sent");
+    expect(await readFile(schema, "utf8")).toBe("name: Personal\n");
+  });
+
+  it("keeps completed notes and their attachments when a later note fails", async () => {
+    const { operation, host } = await makeWorkspace();
+    const write = host.capture.writeAuthoredFile;
+    const notes: string[] = [];
+    host.capture.writeAuthoredFile = async (...args) => {
+      if (args[0].endsWith(".md") && notes.push(args[0]) === 2)
+        throw new Error("Second note failed");
+      return write(...args);
+    };
+    const pastedImages = ["first.png", "second.png"].map((name) => ({
+      name,
+      mimeType: "image/png" as const,
+      bytesBase64: Buffer.from([0x89, 0, 0x50]).toString("base64"),
+    }));
+    await expect(
+      captureFilesToInbox(operation, { pastedImages }, personAuthor, host),
+    ).rejects.toThrow("Second note failed");
+    expect(await readFile(notes[0]!, "utf8")).toContain("first.png");
+    await expect(lstat(notes[1]!)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(host.onChanged).toHaveBeenCalledExactlyOnceWith([
+      INBOX_SCHEMA_PATH,
+      expect.stringContaining("first.png"),
+      expect.stringMatching(/\.md$/u),
+      expect.stringContaining("second.png"),
+    ]);
   });
 
   it("refuses in-workspace symlinks at Incoming or Incoming/files across capture and move", async () => {

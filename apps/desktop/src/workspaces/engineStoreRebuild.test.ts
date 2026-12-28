@@ -2,6 +2,7 @@ import { ENGINE_STORE_BACKUP_DIR } from "../ipc/bridgeConstants";
 import { ipcWireError, readError } from "../ipc/errorWords";
 import {
   access,
+  link,
   mkdir,
   readFile,
   readdir,
@@ -286,6 +287,65 @@ describe("moveEngineStoreAside", () => {
     expect(await readFile(source, "utf8")).toBe(sourceContents);
     expect(await readFile(destination, "utf8")).toBe(backupContents);
     expect((await readdir(backupDir)).sort()).toEqual(["MOVE_IN_PROGRESS", "engine.db"]);
+  });
+
+  it("resumes with the original database hard-linked at both names", async () => {
+    await seedStore({ "engine.db": "original" });
+    await mkdir(backupDir);
+    await writeMoveManifest(["engine.db"]);
+    await link(join(engineDir, "engine.db"), join(backupDir, "engine.db"));
+    await completePendingEngineStoreMove(root);
+    expect(await readFile(join(backupDir, "engine.db"), "utf8")).toBe("original");
+    expect((await readdir(backupDir)).sort()).toEqual(["MOVE_COMPLETE", "engine.db"]);
+    await expect(stat(join(engineDir, "engine.db"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("keeps both copies pending until their bytes agree, even with identical metadata", async () => {
+    const source = join(engineDir, "engine.db");
+    const backup = join(backupDir, "engine.db");
+    const time = new Date("2025-01-02T03:04:05.000Z");
+    const original = Buffer.alloc(256 * 1024 + 1, 0xff);
+    const damaged = Buffer.from(original);
+    damaged[damaged.length - 1] = 0xfe;
+    await mkdir(backupDir);
+    await writeFile(source, original);
+    await utimes(source, time, time);
+    await writeMoveManifest(["engine.db"]);
+    await writeFile(backup, damaged);
+    await utimes(backup, time, time);
+
+    await expect(completePendingEngineStoreMove(root)).rejects.toMatchObject({
+      name: "EngineStoreRecoveryFailedError",
+      message: expect.stringContaining("engine.db"),
+    });
+    expect((await readFile(source)).equals(original)).toBe(true);
+    expect((await readFile(backup)).equals(damaged)).toBe(true);
+    expect((await readdir(backupDir)).sort()).toEqual(["MOVE_IN_PROGRESS", "engine.db"]);
+
+    await writeFile(backup, original);
+    await utimes(backup, time, time);
+    // Interrupt the final comparison after the source leaves its public name.
+    let staged = "";
+    await expect(
+      moveEngineStoreAside(root, {
+        rename: async (from, to) => {
+          await rename(from, to);
+          staged = String(to);
+          throw new Error("interrupted after rename");
+        },
+      }),
+    ).rejects.toThrow("interrupted after rename");
+    expect(await readdir(backupDir)).toContain("MOVE_IN_PROGRESS");
+    await writeFile(staged, damaged);
+    await utimes(staged, time, time);
+    await expect(completePendingEngineStoreMove(root)).rejects.toThrow("differ");
+    expect((await readFile(staged)).equals(damaged)).toBe(true);
+    await writeFile(staged, original);
+    await utimes(staged, time, time);
+    await completePendingEngineStoreMove(root);
+    await expect(stat(source)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await readFile(backup)).equals(original)).toBe(true);
+    expect((await readdir(backupDir)).sort()).toEqual(["MOVE_COMPLETE", "engine.db"]);
   });
 
   it("finishes a pending move before the workspace creates a new store", async () => {
