@@ -64,11 +64,9 @@ it("starts the engine when you reach the garage, then as often as you press", as
   arrive([{ isIntersecting: true }]);
   expect(under.dataset.ran).toBe("");
   expect(disconnect).toHaveBeenCalled();
-  for (const target of [under.querySelector("button"), under.querySelector(".engine-art")]) {
-    delete under.dataset.ran;
-    target.click();
-    expect(under.dataset.ran).toBe("");
-  }
+  delete under.dataset.ran;
+  under.querySelector("button").click();
+  expect(under.dataset.ran).toBe("");
 });
 
 describe("download architecture", () => {

@@ -285,7 +285,6 @@ if (under) {
     under.dataset.ran = "";
   };
   under.querySelector("button").addEventListener("click", start);
-  under.querySelector(".engine-art").addEventListener("click", start);
   // It starts by itself the first time you reach it.
   if (matchMedia("(prefers-reduced-motion: no-preference)").matches) {
     const arrival = new IntersectionObserver(
