@@ -182,11 +182,18 @@ export async function createCanvas(
       listing.visibility.status !== "ready"
     )
       throw error;
-    if (!listing.files.some((f) => f.path === marker(plan.id)))
+    if (!listing.files.some((f) => f.path === marker(plan.id))) {
+      // OccupiedFolder discards the pending plan. Another version can have the
+      // same folder without the marker that lets this version resume.
+      if (versionId !== undefined) {
+        const { activeVersionId } = await bridge().listWorkspaceVersions({ workspaceId });
+        if (activeVersionId !== versionId) throw new LayoutVersionChanged();
+      }
       throw new OccupiedFolder(
         "This folder is in use. Choose New canvas to start in a new folder.",
         { cause: error },
       );
+    }
   }
   if (fresh)
     await bridge().createWorkspaceFile({

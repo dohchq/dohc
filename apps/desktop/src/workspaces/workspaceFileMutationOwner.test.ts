@@ -972,6 +972,32 @@ describe("a person's own file writes", () => {
     }
     const changed = { status: "version-changed" };
 
+    it("keeps reads behind the guarded disk create while History is unavailable", async () => {
+      const test = await harness();
+      const relativePath = "canvas.dohc.json";
+      let read: Promise<string> | undefined;
+      test.setCapture({
+        writeAuthoredFile: async () => {
+          throw new CaptureNotReadyError(Error("offline"));
+        },
+        withOpenVersion: async (work) => {
+          read = readWorkspaceText(test.rootPath, relativePath).then(
+            ({ text }) => text,
+            () => "missing",
+          );
+          return work("main");
+        },
+      });
+      await test.owner.createFile(trustedEvent, {
+        workspaceId: test.workspace.workspaceId,
+        relativePath,
+        initialText: "marker",
+        exclusive: true,
+        expectedVersionId: "main",
+      });
+      expect(await read).toBe("marker");
+    });
+
     it.each(["ready", "down"])(
       "creates a marker only in its own version with the engine %s",
       async (state) => {

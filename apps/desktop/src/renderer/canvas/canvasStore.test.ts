@@ -581,6 +581,12 @@ it("checks the version again before resuming a marked creation", async () => {
   const plan = newCanvas("Draft canvas");
   const room = vi.spyOn(desk, "createChatChannel").mockRejectedValueOnce(Error("interrupted"));
   await expect(createCanvas(home, plan, "draft")).rejects.toThrow("interrupted");
+  // The folder remains in Main, but its draft marker is absent there. An occupied
+  // folder would make the shell discard the pending draft.
+  const main = await desk.listWorkspaceFiles();
+  const files = vi.spyOn(desk, "listWorkspaceFiles").mockResolvedValueOnce({ ...main, files: [] });
+  await expect(createCanvas(home, plan, "draft")).rejects.toBeInstanceOf(LayoutVersionChanged);
+  files.mockRestore();
   const read = vi.spyOn(desk, "readWorkspaceText").mockRejectedValueOnce(Error("Version changed"));
   await expect(createCanvas(home, plan, "draft")).rejects.toThrow("Version changed");
   expect(read).toHaveBeenCalledExactlyOnceWith(

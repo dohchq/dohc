@@ -818,15 +818,27 @@ async function createFileAs(
 ): Promise<string> {
   const { relativePath, initialText, exclusive, expectedVersionId } = input;
   const { normalized, target } = await prepareNewFile(rootPath, relativePath, initialText);
+  const create = () => createFile(rootPath, relativePath, initialText, { exclusive });
   try {
-    const written = await withOrderedWorkspaceTargetPathInLease(rootPath, lease, target, () =>
-      writeAsPerson(capture, rootPath, target, initialText, person, {
+    const path = await withOrderedWorkspaceTargetPathInLease(rootPath, lease, target, async () => {
+      const written = await writeAsPerson(capture, rootPath, target, initialText, person, {
         createOnly: true,
         ...(expectedVersionId !== undefined && { expectedVersionId }),
         signal,
-      }),
-    );
-    if (written) return normalized;
+      });
+      if (written) return normalized;
+      if (expectedVersionId === undefined) return null;
+      // A new file has no previous hash to check. Keep the file's turn and the
+      // confirmed version through the disk create when History couldn't take it.
+      if (!capture) throw historyUnavailable();
+      return capture.withOpenVersion(async (open) => {
+        if (open === null) throw historyUnavailable();
+        if (open !== expectedVersionId) throw new AuthoredVersionChangedError();
+        await stillChecked(rootPath, target);
+        return create();
+      });
+    });
+    if (path !== null) return path;
   } catch (error) {
     if (!targetExists(error)) throw error;
     // Without `exclusive`, a file already there is the one asked for.
@@ -835,14 +847,5 @@ async function createFileAs(
       code: "EEXIST",
     });
   }
-  const create = () => createFile(rootPath, relativePath, initialText, { exclusive });
-  if (expectedVersionId === undefined) return create();
-  // A new file has no previous hash to check. Keep the confirmed version open through
-  // the exclusive disk create, even when History couldn't take the write.
-  if (!capture) throw historyUnavailable();
-  return capture.withOpenVersion(async (open) => {
-    if (open === null) throw historyUnavailable();
-    if (open !== expectedVersionId) throw new AuthoredVersionChangedError();
-    return create();
-  });
+  return create();
 }
