@@ -70,13 +70,46 @@ it("forwards the account sign-in alone and passes the relay's answer back", asyn
   // Supports workspaceId (owner) as well as create, delete, and relation option ops.
   for (const allowed of [
     { workspaceId: "ws-1", operation: "collectionCreate", args: { datasetId: "d" } },
-    { grantId: "grant", operation: "collectionSaved", args: { datasetId: "d" } },
     { grantId: "grant", operation: "collectionDelete", args: { datasetId: "d" } },
     { grantId: "grant", operation: "collectionRelationOptions", args: { datasetId: "d" } },
   ]) {
     expect((await f.call(allowed)).status).toBe(200);
   }
 });
+
+it.each([{ workspaceId: "home" }, { grantId: "grant" }])(
+  "keeps an interrupted receipt distinct from a legacy refusal for %o",
+  async (target) => {
+    const request = {
+      ...target,
+      operation: "collectionSaved",
+      args: { datasetId: "d", tableId: "t", idempotencyKey: "key" },
+    };
+    const headers = { "content-type": "application/json" };
+    const replies = [
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            controller.error(new Error("disconnected"));
+          },
+        }),
+        { headers },
+      ),
+      new Response('{"ok":true,"result":', { headers }),
+      new Response("Not JSON"),
+      Response.json({ ok: true }),
+      Response.json({ ok: true, result: { saved: "no" } }),
+      Response.json({ ok: false, code: "not_found" }, { status: 404 }),
+      Response.json({ ok: true, result: { saved: false } }),
+      Response.json({ ok: true, result: { saved: true } }),
+    ];
+    const f = client(() => replies.shift()!);
+    const results = [];
+    while (replies.length) results.push(await f.call(request));
+    expect(results.map((r) => r.status)).toEqual([503, 503, 503, 503, 503, 404, 200, 200]);
+    expect(results.slice(-2).map((r) => r.json.result.saved)).toEqual([false, true]);
+  },
+);
 
 it.each([{ workspaceId: "home" }, { grantId: "grant" }])(
   "preserves delete history and hides access failures for %o",

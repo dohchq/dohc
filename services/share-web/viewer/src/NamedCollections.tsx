@@ -96,6 +96,20 @@ type Described = {
 };
 type Row = { id: string | number; version: number; values: Record<string, unknown> };
 type Context = { rules: Described; tableId: string; session: object | undefined };
+function sameCreateContext(
+  active: Context | null,
+  rules: Described,
+  tableId: string,
+  session: object | undefined,
+) {
+  return (
+    active !== null &&
+    active.session === session &&
+    active.tableId === tableId &&
+    active.rules.history === rules.history &&
+    keepsCreate(active.rules, tableId, { description: rules })
+  );
+}
 type Saved = {
   context: Context;
   rowId: string | number;
@@ -681,10 +695,13 @@ export function CollectionTable(props: {
   const identityState = useListChanges(identity);
   useLayoutEffect(() => {
     if (!invitation || !props.grantAccount) return;
-    if (!props.signedOut) invitation.setAccount(props.grantAccount);
+    if (!props.signedOut)
+      invitation.setAccount(props.grantAccount, document.visibilityState === "hidden");
   }, [invitation, props.grantAccount, props.signedOut]);
   useLayoutEffect(() => {
-    if (!invitation) return;
+    // The parent owns sign-in recovery. Its suspended table must not start
+    // another account check on focus or apply one from before suspension.
+    if (!invitation || props.signedOut) return;
     const back = () => invitation.back();
     const hide = () => invitation.hide();
     const change = () => (document.visibilityState === "hidden" ? hide() : back());
@@ -699,7 +716,7 @@ export function CollectionTable(props: {
       document.removeEventListener("visibilitychange", change);
       invitation.hide();
     };
-  }, [invitation]);
+  }, [invitation, props.signedOut]);
   useLayoutEffect(() => {
     if (!invitation) return;
     invitation.onUser = props.signedOut ? null : (props.onGrantSession ?? null);
@@ -1043,7 +1060,14 @@ export function CollectionTable(props: {
         )
           invalidate("rules");
         if (after) after = undefined;
-        setState("loading");
+        // A write-only table has no read context. Preserve its file input
+        // while the unchanged description waits for the records response.
+        const keepCreate =
+          quiet &&
+          !prior &&
+          picked &&
+          sameCreateContext(adding.current, rules, picked.tableId, session);
+        setState((state) => (keepCreate && state === "no-read" ? state : "loading"));
       }
       if (crossed()) return interrupted();
       if (!picked) {
@@ -1098,14 +1122,7 @@ export function CollectionTable(props: {
           return null;
         // An unchanged background read must not detach a picker or upload
         // already open in the next form.
-        if (
-          active &&
-          active.session === session &&
-          active.tableId === picked.tableId &&
-          active.rules.history === rules.history &&
-          keepsCreate(active.rules, picked.tableId, { description: rules })
-        )
-          return active;
+        if (sameCreateContext(active, rules, picked.tableId, session)) return active;
         return { rules, tableId: picked.tableId, session };
       });
       if (refusal === "no-read" || page.status !== "ready") {
@@ -1249,12 +1266,13 @@ export function CollectionTable(props: {
   useLayoutEffect(() => {
     if (!lists && grantSession.current !== identity?.session) {
       grantSession.current = identity?.session;
-      // Expiry hides a draft until the account returns. Only a different
-      // signed-in person invalidates it, including its original retry key.
+      // The invitation page keeps the original account during its discard
+      // question. Only it can release the draft or resume the pending picker.
       const original = openCreate.current?.original;
       if (
         original &&
-        (identity?.differentAccount || (identity?.account && original.account !== identity.account))
+        ((identity?.differentAccount && !props.onGrantSession) ||
+          (identity?.account && original.account !== identity.account))
       ) {
         writes.current?.abort();
         cancelUploads();

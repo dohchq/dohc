@@ -235,11 +235,12 @@ export class ListChanges {
   }
 
   /** The account the page is for, as the server last named it. Another one's changes go. */
-  setAccount(id: string | null) {
+  setAccount(id: string | null, away = this.#away) {
     if (id !== this.#account) this.#session = {};
     this.#account = id;
     if (id === null) return;
     this.#stopChecking();
+    this.#away = away;
     this.#other = this.#failed = false;
     this.#unsure = this.#away;
     this.#keep(this.#snapshot.changes.filter((change) => change.accountId === id));

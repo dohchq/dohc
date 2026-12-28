@@ -75,24 +75,29 @@ export function createNamedCollectionsClient(options: NamedClientOptions) {
           body: JSON.stringify(input),
         }),
       );
-      if (response.redirected || response.headers.has("location")) return refuse();
+      // A 404 tells a receipt caller to fall back to the old server behavior.
+      // A broken reply says nothing about whether the record saved.
+      const receipt = input.operation === "collectionSaved";
+      const invalidReply = receipt ? unavailable : refuse;
+      if (response.redirected || response.headers.has("location")) return invalidReply();
       if (response.status >= 500 || response.status === 429) return unavailable();
       if (
         response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
           "application/json" ||
         ![200, 400, 404, 409].includes(response.status)
       )
-        return refuse();
-      const result = await readBoundedJson(response, RESPONSE_BYTES, signal);
+        return invalidReply();
+      const result = await readBoundedJson(response, RESPONSE_BYTES, signal).catch(() => null);
       if (
         !isRecord(result) ||
         (response.status === 200
           ? Object.keys(result).sort().join() !== "ok,result" ||
             result.ok !== true ||
-            !isRecord(result.result)
+            !isRecord(result.result) ||
+            (receipt && typeof result.result.saved !== "boolean")
           : result.ok !== false || typeof result.code !== "string")
       )
-        return refuse();
+        return invalidReply();
       if (response.status === 404) return refuse();
       return Response.json(response.status === 200 ? result : { ok: false, code: result.code }, {
         status: response.status,

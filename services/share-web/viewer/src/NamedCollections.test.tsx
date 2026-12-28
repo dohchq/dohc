@@ -1062,65 +1062,79 @@ it("keeps an invitation saved notice when a default record is followed by a deni
   expect(button("OK")).toBeDefined();
 });
 
-it("keeps the next form's upload through an unchanged receipt refresh", async () => {
-  let refresh = () => {},
-    finish = () => {};
-  const reading = new Promise<void>((resolve) => (refresh = resolve));
-  const uploading = new Promise<void>((resolve) => (finish = resolve));
-  let sent = 0,
-    found = false,
-    started = false;
-  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).endsWith("/collection-attachment/upload")) {
-      started = true;
-      await uploading;
-      return jsonResponse({
-        ok: true,
-        result: { file: { fileId: "file_9999999999999999", name: "receipt.pdf" }, replayed: false },
-      });
-    }
-    const { operation } = JSON.parse(String(init?.body));
-    if (operation === "collection") {
-      if (found) await reading;
-      return described({
-        ...writable,
-        createFields: [
-          ...writable.createFields,
-          { fieldId: "receipt", name: "Receipt", type: "attachment" },
-        ],
-      });
-    }
-    if (operation === "collectionRecords")
-      return jsonResponse({ ok: true, result: { status: "ready", rows: [] } });
-    if (operation === "collectionSaved") {
-      found = true;
-      return jsonResponse({ ok: true, result: { saved: true } });
-    }
-    if (operation === "collectionCreate" && sent++)
-      return jsonResponse({ ok: true, result: { rulesChanged: true } });
-    return offline();
-  });
-  show({ grantId: "gift" });
-  await settle(() => !!button("New record"));
-  act(() => button("New record")!.click());
-  await act(async () => button("Save record")!.click());
-  await act(async () => button("Try again")!.click());
-  act(() => button("OK")!.click());
-  act(() => button("New record")!.click());
-  setControlValue(control(), "Dinner");
-  const input = host.querySelector<HTMLInputElement>("input[type=file]")!;
-  Object.defineProperty(input, "files", {
-    value: [new File(["data"], "receipt.pdf", { type: "application/pdf" })],
-  });
-  await act(async () => {
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  expect(started).toBe(true);
-  await act(async () => refresh());
-  await act(async () => finish());
-  expect(control().value).toBe("Dinner");
-  expect(host.textContent).toContain("receipt.pdf");
-});
+it.each(["readable", "write-only"])(
+  "keeps the next form's upload through an unchanged %s receipt refresh",
+  async (access) => {
+    let refresh = () => {},
+      records = () => {},
+      finish = () => {};
+    const reading = new Promise<void>((resolve) => (refresh = resolve));
+    const page = new Promise<void>((resolve) => (records = resolve));
+    const uploading = new Promise<void>((resolve) => (finish = resolve));
+    let sent = 0,
+      found = false,
+      started = false;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/collection-attachment/upload")) {
+        started = true;
+        await uploading;
+        return jsonResponse({
+          ok: true,
+          result: {
+            file: { fileId: "file_9999999999999999", name: "receipt.pdf" },
+            replayed: false,
+          },
+        });
+      }
+      const { operation } = JSON.parse(String(init?.body));
+      if (operation === "collection") {
+        if (found) await reading;
+        return described({
+          ...writable,
+          createFields: [
+            ...writable.createFields,
+            { fieldId: "receipt", name: "Receipt", type: "attachment" },
+          ],
+        });
+      }
+      if (operation === "collectionRecords") {
+        if (found) await page;
+        if (access === "write-only")
+          return jsonResponse({ ok: true, result: { status: "unavailable", reason: "no-read" } });
+        return jsonResponse({ ok: true, result: { status: "ready", rows: [] } });
+      }
+      if (operation === "collectionSaved") {
+        found = true;
+        return jsonResponse({ ok: true, result: { saved: true } });
+      }
+      if (operation === "collectionCreate" && sent++)
+        return jsonResponse({ ok: true, result: { rulesChanged: true } });
+      return offline();
+    });
+    show({ grantId: "gift" });
+    await settle(() => !!button("New record"));
+    act(() => button("New record")!.click());
+    await act(async () => button("Save record")!.click());
+    await act(async () => button("Try again")!.click());
+    act(() => button("OK")!.click());
+    act(() => button("New record")!.click());
+    setControlValue(control(), "Dinner");
+    const input = host.querySelector<HTMLInputElement>("input[type=file]")!;
+    Object.defineProperty(input, "files", {
+      value: [new File(["data"], "receipt.pdf", { type: "application/pdf" })],
+    });
+    await act(async () => {
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(started).toBe(true);
+    await act(async () => refresh());
+    expect(input.isConnected).toBe(true);
+    await act(async () => records());
+    await act(async () => finish());
+    expect(control().value).toBe("Dinner");
+    expect(host.textContent).toContain("receipt.pdf");
+  },
+);
 
 it.each(["ana", "lee"])(
   "keeps an invitation picker connected while verifying %s and uploads for its owner only",

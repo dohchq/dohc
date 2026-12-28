@@ -475,6 +475,9 @@ it("leaves an unconfirmed new record hidden on Continue until its account return
   await click("Keep reviewing");
   expect(container.querySelector("main.layout")?.hasAttribute("hidden")).toBe(true);
   expect(draft()).toBeNull();
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
   state.user = "alice";
   await click("Continue");
   expect(draft()?.value).toBe("Lunch");
@@ -486,7 +489,7 @@ it("leaves an unconfirmed new record hidden on Continue until its account return
   ).toHaveLength(1);
 });
 
-it.each(["alice", "bob"])(
+it.each(["alice", "bob", "another tab"])(
   "only resumes an invitation picker for the draft owner after signing in as %s",
   async (user) => {
     const state = {
@@ -524,17 +527,22 @@ it.each(["alice", "bob"])(
     await act(async () => {
       picker.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    state.user = null;
+    state.user = user === "another tab" ? "bob" : null;
     await act(async () => {
       window.dispatchEvent(new Event("pageshow"));
     });
-    await settle(() => alertText() !== undefined);
+    if (user !== "another tab") await settle(() => alertText() !== undefined);
     expect(draft()).toBeNull();
     expect(uploads).toEqual([]);
-    await signInAs(user + "@example.test");
-    if (user === "bob") {
+    if (user !== "another tab") await signInAs(user + "@example.test");
+    if (user !== "alice") {
       expect(container.querySelector("dialog")).not.toBeNull();
       await click("Keep reviewing");
+      await act(async () => {
+        window.dispatchEvent(new Event("pagehide"));
+        window.dispatchEvent(new Event("pageshow"));
+        window.dispatchEvent(new Event("focus"));
+      });
       expect(uploads).toEqual([]);
       expect(draft()).toBeNull();
       expect(container.querySelector("main.layout")?.hasAttribute("hidden")).toBe(true);
