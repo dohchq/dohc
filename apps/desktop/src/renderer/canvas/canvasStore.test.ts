@@ -564,11 +564,30 @@ it("opens the home with the version it read, taken before the canvases, and save
     expect.objectContaining({ expectedVersionId: "draft" }),
   );
   write.mockClear();
-  await expect(createCanvas(home, newCanvas("Started late"), "draft")).rejects.toBeInstanceOf(
-    LayoutVersionChanged,
+  const start = vi.spyOn(desk, "createWorkspaceFile");
+  const plan = newCanvas("Started late");
+  await expect(createCanvas(home, plan, "draft")).rejects.toBeInstanceOf(LayoutVersionChanged);
+  expect(start).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ exclusive: true, expectedVersionId: "draft" }),
   );
+  start.mockRestore();
   expect(write).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ expectedVersionId: "draft" }),
   );
   write.mockRestore();
+});
+
+it("checks the version again before resuming a marked creation", async () => {
+  const plan = newCanvas("Draft canvas");
+  const room = vi.spyOn(desk, "createChatChannel").mockRejectedValueOnce(Error("interrupted"));
+  await expect(createCanvas(home, plan, "draft")).rejects.toThrow("interrupted");
+  const read = vi.spyOn(desk, "readWorkspaceText").mockRejectedValueOnce(Error("Version changed"));
+  await expect(createCanvas(home, plan, "draft")).rejects.toThrow("Version changed");
+  expect(read).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ expectedVersionId: "draft" }),
+  );
+  expect(room).toHaveBeenCalledOnce();
+  read.mockRestore();
+  room.mockRestore();
+  expect((await createCanvas(home, plan, "draft")).layout.roomId).toBeTruthy();
 });

@@ -39,12 +39,16 @@ const REPLACED_DURING_READ =
   /changed while dohc was reading it|could not confirm this is the same file/;
 
 // Needs no Room, so a received share's copy of a canvas folder reads it too.
-export async function readLayout(workspaceId: string, id: string) {
+export async function readLayout(workspaceId: string, id: string, expectedVersionId?: string) {
   const relativePath = marker(z.uuid().parse(id));
   let result;
   for (let attempt = 1; !result; attempt += 1) {
     try {
-      result = await bridge().readWorkspaceText({ workspaceId, relativePath });
+      result = await bridge().readWorkspaceText({
+        workspaceId,
+        relativePath,
+        ...(expectedVersionId !== undefined && { expectedVersionId }),
+      });
     } catch (error) {
       if (attempt === 3 || !REPLACED_DURING_READ.test(String(error))) throw error;
     }
@@ -152,7 +156,8 @@ export async function readRoomWire(
   return matchingRoom(layout, channels)?.wireId ?? null;
 }
 
-// Retrying a creation may finish its marker, but must never adopt an existing folder.
+// Folders and Rooms belong to the workspace. The marker belongs to the version that
+// started it. A retry may finish that marker, but must never adopt an empty folder.
 export async function createCanvas(
   workspaceId: string,
   plan: Layout,
@@ -189,6 +194,7 @@ export async function createCanvas(
       relativePath: marker(plan.id),
       initialText: print(plan),
       exclusive: true,
+      ...(versionId !== undefined && { expectedVersionId: versionId }),
     });
   const createRoom = () =>
     bridge().createChatChannel({
@@ -209,14 +215,14 @@ export async function createCanvas(
         throw error;
       });
     const [read, created] = await Promise.allSettled([
-      track(readLayout(workspaceId, plan.id)),
+      track(readLayout(workspaceId, plan.id, versionId)),
       track(createRoom()),
     ]);
     if (read.status === "rejected" || created.status === "rejected") throw failures[0];
     saved = read.value;
     channel = created.value.channel;
   } else {
-    saved = await readLayout(workspaceId, plan.id);
+    saved = await readLayout(workspaceId, plan.id, versionId);
   }
   const { layout, hash } = saved;
   if (layout.channelName !== plan.channelName)
