@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { createServer as createHttpsServer } from "node:https";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
@@ -254,9 +255,12 @@ async function startRealStack() {
       { maxRestarts: 0, allowInsecureLoopbackForTests: false },
     );
     cleanup.push(() => desktop.close());
+    // Windows needs a stable draft stamp when a pull replaces a local file.
+    const draftProof = randomBytes(32).toString("hex");
     const capture = createWorkspaceEngineCapture({
       ...desktop.workspace,
       rustEngineSessions: desktop.sessions,
+      draftStamp: async () => createHash("sha256").update(draftProof).digest("hex").slice(0, 32),
     });
     cleanup.push(() => capture.stop());
     const relayConn = { baseUrl: origin, token: `user:${OWNER}` };
