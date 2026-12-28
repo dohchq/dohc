@@ -3312,12 +3312,13 @@ export function createWorkspaceEngineCapture(
     }
   }
 
-  async function presentOnDisk(path: string): Promise<boolean> {
+  async function presentOnDisk(path: string, { ignoreDirectories = false } = {}): Promise<boolean> {
     try {
-      await lstat(join(rootPath, path));
-      return true;
+      const entry = await lstat(join(rootPath, path));
+      return !ignoreDirectories || !entry.isDirectory() || entry.isSymbolicLink();
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || (ignoreDirectories && code === "ENOTDIR")) return false;
       throw error;
     }
   }
@@ -9465,7 +9466,7 @@ export function createWorkspaceEngineCapture(
             const { path } = change;
             if (change.placement === "storageBlocked")
               throw new Error(
-                `This drive can’t safely remove ${path}. Sync will retry when the workspace is on a local NTFS drive.`,
+                `This drive can’t safely remove ${path}. Move this file outside the workspace or move the workspace to a local NTFS drive. Sync will retry automatically.`,
               );
             const target = { path, fits: change.placement !== undefined };
             // A locked computer has no authority to change a protected
@@ -9473,9 +9474,16 @@ export function createWorkspaceEngineCapture(
             if (change.contentKind === "secret") {
               locked ??= !(await secretKeyFileExists());
               if (locked) {
-                if (change.operation === "delete" && (await presentOnDisk(path))) {
+                // A folder at this name is not the file that was removed.
+                // Keep it intact and let the other files through.
+                if (
+                  change.operation === "delete" &&
+                  (await presentOnDisk(path, { ignoreDirectories: true }))
+                ) {
                   options.onProtectedFilesLocked?.(true);
-                  throw new Error("Unlock protected files to finish syncing " + path + ".");
+                  throw new Error(
+                    `Unlock protected files or move ${path} outside this workspace to finish syncing.`,
+                  );
                 }
                 return null;
               }

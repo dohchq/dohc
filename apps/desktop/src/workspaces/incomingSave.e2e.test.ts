@@ -30,6 +30,44 @@ afterEach(() => {
 });
 
 describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
+  it("keeps a local save under a part-backed binary", async () => {
+    const body = Buffer.alloc(11 * 1024 * 1024, 0xff);
+    await twoDevices({
+      largeFiles: true,
+      seed: async (here) => {
+        await writeFile(join(here.root, path), body);
+        await here.daemon.capture.flush();
+        await here.daemon.sessions.run(here.daemon.workspace, (binding) =>
+          new VersionedLiveAdapter(binding.client, binding.workspace, {
+            workspaceId: here.daemon.workspace.workspaceId,
+          }).trackLargeFile({ path, upgrade: true }),
+        );
+        await waitForCapturedContents(here.daemon.capture, path, body, 1);
+      },
+      work: async (here, there) => {
+        const sent = await here.daemon.relay.sendLargeFiles();
+        expect(sent).toMatchObject({ accepted: true, refused: [] });
+        await pushUntilDrained(here.daemon.relay);
+        const read = VersionedLiveAdapter.prototype.readBinaryFileUpTo;
+        let saved = false;
+        vi.spyOn(VersionedLiveAdapter.prototype, "readBinaryFileUpTo").mockImplementationOnce(
+          async function (this: VersionedLiveAdapter, ...args) {
+            const result = await read.apply(this, args);
+            await writeFile(join(there.root, path), local);
+            saved = true;
+            return result;
+          },
+        );
+        await pull(there);
+        expect(saved).toBe(true);
+        expect((await readFile(join(there.root, path))).equals(body)).toBe(true);
+        expect((await there.daemon.capture.listKeptCopies()).keptCopies.map((c) => c.path)).toEqual(
+          [path],
+        );
+        expect((await readdir(there.root)).filter((n) => n.includes("kept copy"))).toEqual([]);
+      },
+    });
+  }, 120000);
   it("places a stored binary over an empty directory", async () => {
     await twoDevices({
       seed: (here) => writeAndCapture(here.daemon, here.root, path, remote),
@@ -43,26 +81,6 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
       },
     });
   }, 60000);
-  it("keeps a local save private under a stored binary", async () => {
-    await twoDevices({
-      seed: (here) => writeAndCapture(here.daemon, here.root, path, remote),
-      work: async (_here, there) => {
-        vi.spyOn(VersionedLiveAdapter.prototype, "readBinaryFileUpTo").mockImplementationOnce(
-          async () => {
-            await writeFile(join(there.root, path), local);
-            return { sha256: createHash("sha256").update(remote).digest("hex") };
-          },
-        );
-        await pull(there);
-        expect(await readFile(join(there.root, path))).toEqual(remote);
-        expect((await there.daemon.capture.listKeptCopies()).keptCopies.map((c) => c.path)).toEqual(
-          [path],
-        );
-        expect((await readdir(there.root)).filter((n) => n.includes("kept copy"))).toEqual([]);
-      },
-    });
-  }, 60000);
-
   it("places a file over a tree of empty directories", async () => {
     const name = "report.txt";
     await twoDevices({

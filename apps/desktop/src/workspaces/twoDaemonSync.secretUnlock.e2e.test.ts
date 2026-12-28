@@ -1,4 +1,4 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { NO_PASSPHRASE_YET } from "@dohc/security-contract/secret-passphrase";
@@ -98,13 +98,22 @@ it.skipIf(engine.missing)(
         "protected-key-missing",
       );
       expect(await protectedFilesNeed(other)).toBe("locked");
+      if (process.platform === "win32") {
+        await mkdir(join(rootB, ".env.removed"));
+        await writeFile(join(rootB, ".env.removed", "local.txt"), "keep me");
+      }
       await rm(join(rootA, ".env.removed"));
       await owner.reconcileCapture();
       await owner.capture.flush();
       await writeAndCapture(owner, rootA, "notes.md", "after removal\n");
       expect((await pushUntilDrained(owner.relay)).pushed).toBeGreaterThan(0);
       await pullAndExpect(other, rootB, "notes.md", "after removal\n");
-      await expect(readFile(join(rootB, ".env.removed"))).rejects.toMatchObject({ code: "ENOENT" });
+      if (process.platform === "win32")
+        expect(await readFile(join(rootB, ".env.removed", "local.txt"), "utf8")).toBe("keep me");
+      else
+        await expect(readFile(join(rootB, ".env.removed"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
       if (process.platform === "win32") {
         // The device has no key and no disk file. A crash before the cursor
         // advances must not give that deletion a second chance after unlock.

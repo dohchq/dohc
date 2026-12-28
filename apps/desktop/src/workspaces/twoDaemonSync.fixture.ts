@@ -347,6 +347,7 @@ export async function twoDevices(options: {
   seed: (here: Device) => Promise<void>;
   prepare?: (thereRoot: string) => Promise<void>;
   work: (here: Device, there: Device) => Promise<void>;
+  largeFiles?: boolean;
   /** Set to sync protected files too. */
   passphrase?: string;
 }) {
@@ -355,6 +356,7 @@ export async function twoDevices(options: {
   const relayRoot = await createTestScratch("dohc-two-devices-relay-");
   const server = await spawnSyncRelay({
     dbPath: join(relayRoot, "relay", "relay.sqlite"),
+    ...(options.largeFiles ? { env: { DOHC_RELAY_LARGE_FILES: "1" } } : {}),
     compiledMain: compiledRelayMain,
   });
   const relay = { baseUrl: server.baseUrl, token: `test:${workspaceId}` };

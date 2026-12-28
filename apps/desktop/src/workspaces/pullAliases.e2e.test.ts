@@ -15,12 +15,22 @@ import { readLocalStateFrom } from "./workspaceLocalState";
 
 afterEach(() => readLocalStateFrom(null));
 const picture = (n: number) => Buffer.from([0xff, 0, n]);
-async function send(a: Device, b: Device) {
+async function send(a: Device, b: Device, beforePlacement?: () => Promise<void>) {
   await a.daemon.reconcileCapture();
   await a.daemon.capture.flush();
   await pushUntilDrained(a.daemon.relay);
   readLocalStateFrom(b.daemon.sessions);
-  await pullCaptured(b.daemon.relay, b.daemon.capture);
+  if (!beforePlacement) return pullCaptured(b.daemon.relay, b.daemon.capture);
+  // Restore after the pull starts. A save before that can enter ordinary
+  // History during capture, in which case there is no unrecorded save to keep.
+  return b.daemon.relay.pull((apply) =>
+    b.daemon.capture.runRelaySync((materialize) =>
+      apply(async (changes) => {
+        await beforePlacement();
+        await materialize(changes);
+      }),
+    ),
+  );
 }
 describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform))(
   "pulling renamed files",
@@ -141,9 +151,13 @@ describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform
                 await a.daemon.reconcileCapture();
                 await a.daemon.capture.flush();
                 await writeAndCapture(a.daemon, a.root, to + "/photo.png", picture(n));
-                if (n === 3 && restored)
-                  await writeFile(join(b.root, "docs/photo.png"), picture(1));
-                await send(a, b);
+                await send(
+                  a,
+                  b,
+                  n === 3 && restored
+                    ? () => writeFile(join(b.root, "docs/photo.png"), picture(1))
+                    : undefined,
+                );
                 expect(await readFile(join(b.root, "docs/photo.png"))).toEqual(picture(n));
                 if (release) expect(await readdir(b.root)).toContain("docs");
                 const copies = await b.daemon.capture.listKeptCopies();
