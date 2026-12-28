@@ -868,10 +868,11 @@ fn files_as_versions_began(
     conn: &Connection,
     workspace_id: &str,
 ) -> Result<std::collections::BTreeSet<(String, String)>, SyncError> {
-    conn.prepare_cached(
-        "SELECT s.version_id,s.object_id FROM replication_log r \
+    // Expand each fork once. Otherwise SQLite can walk the entire array for
+    // every snapshot in the version before comparing object ids.
+    const SQL: &str = "SELECT s.version_id,s.object_id FROM replication_log r \
            JOIN json_each(r.payload_json,'$.forkSnapshots') f \
-           JOIN snapshots s ON s.workspace_id=r.workspace_id \
+           CROSS JOIN snapshots s ON s.workspace_id=r.workspace_id \
              AND s.version_id=json_extract(r.payload_json,'$.versionId') \
              AND s.object_id=CASE f.type WHEN 'object' THEN json_extract(f.value,'$.objectId') END \
          WHERE r.workspace_id=?1 AND r.op_kind='version.create' \
@@ -882,14 +883,54 @@ fn files_as_versions_began(
            AND NOT EXISTS(SELECT 1 FROM replication_log m \
              WHERE m.workspace_id=r.workspace_id AND m.op_kind='moment.append' \
                AND json_extract(m.payload_json,'$.versionId')=+s.version_id \
-               AND json_extract(m.payload_json,'$.objectId')=+s.object_id)",
-    )
-    .and_then(|mut select| {
-        select
+               AND json_extract(m.payload_json,'$.objectId')=+s.object_id)";
+    let read = |sql: &str| -> rusqlite::Result<_> {
+        conn.prepare_cached(sql)?
             .query_map([workspace_id], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect()
-    })
+    };
+    match read(SQL) {
+        // The old plan can skip malformed array members when there are no
+        // candidate snapshots. Preserve its result or error on corrupt data.
+        Err(rusqlite::Error::SqliteFailure(_, Some(message))) if message == "malformed JSON" => {
+            read(&SQL.replace("CROSS JOIN snapshots", "JOIN snapshots"))
+        }
+        result => result,
+    }
     .map_err(corrupt)
+}
+
+#[test]
+fn malformed_fork_members_only_fail_when_the_original_join_reads_them() {
+    use dohc_engine_storage::StorageError;
+
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        r#"CREATE TABLE replication_log(
+             workspace_id TEXT,op_kind TEXT,payload_json TEXT,apply_disposition TEXT);
+           CREATE TABLE snapshots(
+             workspace_id TEXT,version_id TEXT,object_id TEXT,path TEXT,binary_sha256 TEXT,
+             PRIMARY KEY(workspace_id,version_id,object_id));
+           INSERT INTO snapshots VALUES ('ws','draft','a','one','sha');
+           INSERT INTO replication_log VALUES
+             ('ws','version.create','{"versionId":"draft","forkSnapshots":[
+               {"objectId":"a","path":"one","blobSha256":"sha"}]}','applied'),
+             ('ws','version.create','{"versionId":"missing","forkSnapshots":["bad"]}','applied');"#,
+    )
+    .unwrap();
+    assert_eq!(
+        files_as_versions_began(&conn, "ws").unwrap(),
+        std::collections::BTreeSet::from([("draft".to_owned(), "a".to_owned())])
+    );
+    conn.execute(
+        "INSERT INTO snapshots VALUES ('ws','missing','b','two','sha')",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        files_as_versions_began(&conn, "ws"),
+        Err(SyncError::Storage(StorageError::StateCorrupt { .. }))
+    ));
 }
 
 /// Every large file of `workspace_id` in every version, but those that a
