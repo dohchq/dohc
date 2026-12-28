@@ -32,7 +32,6 @@
 /* The covers come loose when you point at the engine. */
 .engine-art:has(button:hover) .covers { translate: 0 -3%; }
 .engine-art .fire { aspect-ratio: 248 / 218; background: url('/sparks.png') 0 0 / 600% 100%; opacity: 0; }
-.engine-art .cat { top: 75%; left: 78.82%; width: 7.65%; opacity: 0; }
 
 .wish { display: flex; align-items: end; gap: 12px; width: min(100%, 430px); min-height: 68px; margin-top: 28px; padding: 9px 9px 9px 16px; border-radius: 16px; color: #252722; background: #fffefa; font-size: 16px; line-height: 1.45; letter-spacing: -.015em; }
 .wish span { flex: 1; align-self: center; }
@@ -55,13 +54,11 @@
 @media (prefers-reduced-motion: no-preference) {
   /* The lights drop, the covers lift, and the engine turns over slowly before it catches. */
   .under[data-ran] .backdrop, .under[data-ran] .engine-art::before { animation: lights-out 4.8s; }
-  .under[data-ran] .cat { animation: wake 4.8s, lights-out 4.8s; }
   .under[data-ran] .covers { animation: lift 4.8s cubic-bezier(.2, .8, .2, 1), shake .14s .5s steps(2) 27; }
   .under[data-ran] .block { animation: shake .14s .5s steps(2) 27; }
   .under[data-ran] .fire { animation: firing-order 1.2s .5s step-end, firing-order .54s 1.7s step-end 5; }
 }
 @keyframes lights-out { 10%, 88% { filter: brightness(.42); } }
-@keyframes wake { 0%, 99% { opacity: 1; } }
 @keyframes lift { 12%, 90% { transform: translateY(-34%); } }
 @keyframes shake { 50% { translate: 0 -2px; } }
 /* 1, 5, 3, 6, 2, 4, as in a real straight six. */
@@ -75,7 +72,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .under[data-ran] .covers { transform: translateY(-34%); }
-  .under[data-ran] :is(.fire, .cat) { opacity: 1; }
+  .under[data-ran] .fire { opacity: 1; }
 }
 @media (max-width: 1260px) {
   .under { display: block; height: auto; padding: 0; background: #251c31; }
