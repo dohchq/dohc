@@ -5,18 +5,25 @@ import type { AccountState, SignIn } from "../server/account";
 // arrived in and goes when that ends, so no other account can be offered it. One that arrives signed out waits for the
 // next sign-in, which must choose where it goes.
 
-export interface SharedItem {
-  readonly id: number;
+export interface SharedFields {
   readonly text: string;
   readonly title: string;
+  /** One the person typed before leaving it for later. */
+  readonly link?: string;
+}
+
+export interface SharedItem extends SharedFields {
+  readonly id: string;
   /** It arrived signed out, so no home is assumed for it. */
   readonly unclaimed: boolean;
+  /** The phone keeps it until it is added or discarded, so closing its form can leave it for later. */
+  readonly kept?: boolean;
 }
 
 /** The native list, as SharedTextModule.kt keeps it. */
 export interface NativeShares {
   follow(session: number): readonly SharedItem[];
-  remove(id: number): void;
+  remove(id: string): void;
   addListener(event: "onShared", listener: () => void): { remove(): void };
 }
 
@@ -25,9 +32,15 @@ export interface SharedTextStore {
   next(): SharedItem | null;
   subscribe(listener: () => void): () => void;
   /** The share by its ID, or null when it has gone or belongs to a sign-in that ended. */
-  get(id: number): SharedItem | null;
-  /** Drops a share once a form holds it. */
-  remove(id: number): void;
+  get(id: string): SharedItem | null;
+  /** A form holds it now, so it isn't offered again meanwhile. */
+  hold(id: string): void;
+  /** Deletes it, once the person discards it. */
+  discard(id: string): Promise<void>;
+  /** Leaves a `kept` one for later, as the person has edited it. */
+  keep(id: string, fields: SharedFields): Promise<void>;
+  /** A capture's commit took it, or put it back. */
+  settled(id: string): void;
   follow(account: {
     state(): AccountState;
     subscribe(listener: () => void): () => void;
@@ -48,10 +61,14 @@ export function createSharedText(native: NativeShares | null): SharedTextStore {
     next: () => (signIn ? (items[0] ?? null) : null),
     subscribe: (listener) => (listeners.add(listener), () => void listeners.delete(listener)),
     get: (id) => (signIn ? (items.find((item) => item.id === id) ?? null) : null),
-    remove(id) {
+    hold(id) {
       native?.remove(id);
       set(items.filter((item) => item.id !== id));
     },
+    // Holding it took it off the only list.
+    discard: () => Promise.resolve(),
+    keep: () => Promise.resolve(),
+    settled: () => undefined,
     follow(account) {
       if (!native) return () => undefined;
       const sync = () => {

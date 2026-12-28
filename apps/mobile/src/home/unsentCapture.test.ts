@@ -113,3 +113,19 @@ it("counts the form Sign out deletes, once, and leaves another account's", () =>
   forms.clear(null);
   expect(countUnsent(forms, ben)).toBe(0);
 });
+
+it("warns about both shared items and Collection changes, even when Sign out can't count them", () => {
+  const counts = { unsent: 0, maySend: 0 };
+  const words = accountWords.signOutBody(counts, 0, 0, 0, 1, 2);
+  expect(words).toContain("1 change to a Collection");
+  expect(words).toContain("2 items you shared to dohc");
+  for (const warning of [
+    accountWords.signOutBody(counts, 0, 0, 0, 1, null),
+    accountWords.signOutBody(counts, 0, 0, 0, null, 2),
+    accountWords.signOutBody(null, 0, 0, 0, 1, 2),
+  ]) {
+    expect(warning).toContain("could not check");
+    expect(warning).toContain("shared items");
+    expect(warning).toContain("changes to Collections");
+  }
+});

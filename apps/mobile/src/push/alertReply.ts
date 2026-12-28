@@ -171,7 +171,7 @@ export async function recoverReply(options: {
   const place = draftPlace(signIn, workspaceId, threadId, "reply");
   const holder = { place, epoch: drafts.epoch() };
   drafts.edit(holder, reply.text);
-  drafts.leave(holder);
+  drafts.leave(holder, withheld() ? reply.id : undefined);
   return {
     text: reply.text,
     async save() {

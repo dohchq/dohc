@@ -17,7 +17,7 @@ const signedOut: AccountState = {
 /** The list SharedTextModule.kt keeps, whose event reaches JavaScript only when the test delivers it. */
 function nativeShares() {
   let session: number | null = null;
-  let waiting: { id: number; text: string; session: number | null }[] = [];
+  let waiting: { id: string; text: string; session: number | null }[] = [];
   let ids = 0;
   const heard = new Set<() => void>();
   return {
@@ -32,14 +32,14 @@ function nativeShares() {
         unclaimed: arrived === 0,
       }));
     },
-    remove(id: number) {
+    remove(id: string) {
       waiting = waiting.filter((share) => share.id !== id);
     },
     addListener: (_: "onShared", listener: () => void) => (
       heard.add(listener),
       { remove: () => void heard.delete(listener) }
     ),
-    arrive: (text: string) => void waiting.push({ id: ++ids, text, session }),
+    arrive: (text: string) => void waiting.push({ id: String(++ids), text, session }),
     /** JavaScript goes while the app's process stays. */
     leave() {
       heard.clear();
@@ -120,7 +120,7 @@ it("drops shares that arrived signed out with the first sign-in that could be of
   ana.share("First");
   ana.share("Second");
   ana.become(signedIn("ana"));
-  ana.store.remove(ana.store.next()!.id);
+  ana.store.hold(ana.store.next()!.id);
   expect(ana.store.next()).toMatchObject({ text: "Second", unclaimed: true });
   ana.native.leave();
   const again = setUp(signedOut, ana.native);
@@ -160,7 +160,7 @@ it("keeps a share that arrives signed out, and leaves its home to be chosen", ()
   expect(next).toMatchObject({ text: "While signed out", unclaimed: true });
   share("Second");
   expect(store.get(next.id)).toEqual(next);
-  store.remove(next.id);
+  store.hold(next.id);
   expect(store.get(next.id)).toBeNull();
   expect(store.next()).toMatchObject({ text: "Second", unclaimed: false });
   // What waits stays on the native list, which holds its limit, until a form takes it.

@@ -227,7 +227,9 @@ export interface Outbox {
    * What Sign out would delete of the last signed-in account's: messages never sent, withheld or refused, and messages
    * that may still send. Null until the records are read, so a sheet never says nothing is lost when it can't know.
    */
-  signOutCounts(): { readonly unsent: number; readonly maySend: number } | null;
+  signOutCounts(
+    draftedReplies?: ReadonlySet<string>,
+  ): { readonly unsent: number; readonly maySend: number } | null;
   /** A read of the workspace showed these messages: saved records whose result they show are deleted. */
   handoff(
     account: Pick<SignIn, "origin" | "userId">,
@@ -374,6 +376,11 @@ export function createOutbox(options: {
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** The wait before trying again after `failures` failed or pending answers, or failed changes, in a row. */
   readonly retryMs?: (failures: number) => number;
+  /**
+   * For what only kept.db's rows say who owns, around Sign out's delete or a damaged file's: `before` stops more of it
+   * coming, and nothing is deleted when it rejects. `after` deletes what is left, and Sign out fails when it rejects.
+   */
+  readonly deleting?: { before(): Promise<void>; after(): Promise<void> };
 }): Outbox {
   const { store } = options;
   const now = options.now ?? Date.now;
@@ -441,6 +448,11 @@ export function createOutbox(options: {
   let nudge = new AbortController();
   let snapshot: OutboxState | null = null;
   let agreed = false;
+  /** The file found damaged is still there. A delete queued behind the one that took it must spare its replacement. */
+  let corrupt = false;
+  /** A damaged file went whole, but Sign out still owes every account its in-memory cleanup if purging shares fails. */
+  let clearAllOnLeave = false;
+  let recovery: Promise<void> | null = null;
 
   let queue: Promise<unknown> = Promise.resolve();
   function serial<T>(run: () => Promise<T>): Promise<T> {
@@ -457,6 +469,7 @@ export function createOutbox(options: {
   function transact<T>(body: (sql: Sql) => Promise<T>): Promise<T> {
     return store.transaction(body).catch((error: unknown) => {
       if (error instanceof StoreError && error.kind === "damaged" && status !== "damaged") {
+        corrupt = true;
         status = "damaged";
         changed();
       }
@@ -578,6 +591,7 @@ export function createOutbox(options: {
       } catch (error) {
         if (epoch !== at) return;
         const kind = error instanceof StoreError ? error.kind : null;
+        if (kind === "damaged") corrupt = true;
         status = kind === "locked" || kind === "damaged" ? kind : "failed";
         changed();
         return;
@@ -1197,14 +1211,24 @@ export function createOutbox(options: {
 
     deleteDamaged() {
       const at = epoch;
-      return serial(async () => {
+      return (recovery ??= serial(async () => {
         if (epoch !== at || status !== "damaged") throw new OutboxError("closed");
+        await options.deleting?.before();
         await store.destroy();
+        corrupt = false;
         agreed = false;
-      }).then(() => load());
+        // The file has gone, so this has finished, whatever is left to delete after it.
+        if (epoch === at) {
+          status = "loading";
+          changed();
+        }
+        await options.deleting?.after().catch(() => undefined);
+      })
+        .then(() => load())
+        .finally(() => (recovery = null)));
     },
 
-    signOutCounts() {
+    signOutCounts(draftedReplies) {
       if (status !== "ready" || held) return null;
       let unsent = [...unreadable.values()].filter((row) => ownedBy(row, lastAccount)).length;
       let maySend = 0;
@@ -1219,7 +1243,8 @@ export function createOutbox(options: {
         else if (!unfinished(record)) continue;
         // A request may have reached the server, even for a record a failed discard withheld.
         else if (record.attempted) maySend += 1;
-        else unsent += 1;
+        // Recovery puts the reply in a draft before its save can retire the withheld record.
+        else if (!record.withheld || !draftedReplies?.has(record.operationId)) unsent += 1;
       }
       return { unsent, maySend };
     },
@@ -1295,10 +1320,13 @@ export function createOutbox(options: {
       status = "loading";
       changed();
       return serial(async () => {
+        const whole = damaged && corrupt;
         // A damaged file can't be read for its rows, so it goes whole or not at all.
-        if (damaged) {
-          if (!agreed) throw new OutboxError("not-deleted");
+        if (whole && !agreed) throw new OutboxError("not-deleted");
+        await options.deleting?.before();
+        if (whole) {
           await store.destroy();
+          corrupt = false;
           agreed = false;
         } else if (accounts.some((account) => account !== null)) {
           await transact(async (sql) => {
@@ -1310,14 +1338,19 @@ export function createOutbox(options: {
           // The WAL's older frames still hold the deleted text, so Sign out fails until the checkpoint empties it.
           await store.checkpoint();
         }
+        if (damaged) clearAllOnLeave = true;
+        await options.deleting?.after();
       }).then(
         async () => {
           // A Sign out ends only the failures whose accounts it deleted.
           owed = damaged
             ? []
             : owed.filter((left) => !accounts.some((account) => sameAccount(left, account)));
+          const deleted = clearAllOnLeave ? null : accounts.filter((account) => account !== null);
+          // leave clears memory synchronously, even if revoking the session then fails.
+          clearAllOnLeave = false;
           try {
-            await leave(damaged ? null : accounts.filter((account) => account !== null));
+            await leave(deleted);
           } finally {
             if (epoch === at) {
               held = owed.length > 0;

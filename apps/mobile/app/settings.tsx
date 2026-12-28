@@ -6,13 +6,14 @@ import { Bell, BellOff, Bot, Globe, Inbox, Smartphone } from "../src/icons";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useAccount, useSignIn } from "../src/account/AccountProvider";
+import { signOutBody } from "../src/account/signOutBody";
 import { Mark } from "../src/account/SettingsButton";
 import { useAccountName } from "../src/account/useAccountName";
 import { workspaceName } from "../src/chats/workspaceName";
 import { confirm } from "../src/confirm";
+import { damagedLoss } from "../src/conversation/DamagedKept";
 import { recoveryRows } from "../src/conversation/outboxMessages";
 import { useOutboxState } from "../src/conversation/useOutbox";
-import { countUnsent } from "../src/home/unsentCapture";
 import { pageTimings, timingOwner } from "../src/pages/pageTimings";
 import { alertsSummary, type Alerts, type AlertsSummaryKind } from "../src/push/alerts";
 import { useAlertsNow } from "../src/push/useAlertsNow";
@@ -59,22 +60,8 @@ const LAUNCH_STEPS: readonly (readonly [LaunchStep, string])[] = [
 function SettingsScreen() {
   const theme = useTheme();
   const signIn = useSignIn();
-  const {
-    account,
-    outbox,
-    captureQueue,
-    sketchDrafts,
-    drafts,
-    answerDrafts,
-    tappedReplies,
-    pageDrafts,
-    keptChanges,
-    unsentCaptures,
-    workspaces,
-    reloadWorkspaces,
-    setShowOnPhone,
-    alerts,
-  } = useAccount();
+  const stores = useAccount();
+  const { account, outbox, workspaces, reloadWorkspaces, setShowOnPhone, alerts } = stores;
   const displayName = accountDisplayNameOf(useAccountName(signIn));
   const singleLine = useLineClamp(1);
   const initial = [...(displayName ?? signIn.email)][0]?.toUpperCase() ?? "";
@@ -107,31 +94,11 @@ function SettingsScreen() {
     });
   };
   const signOut = async () => {
-    // Asked again after, as one can reach its draft, or be tapped, while the drafts are counted.
-    const unplaced = tappedReplies.unplaced();
-    const [sketches, unsent, answers, pages, listChanges] = await Promise.all([
-      sketchDrafts.count(signIn).catch(() => null),
-      drafts.count(signIn).catch(() => null),
-      answerDrafts?.count() ?? null,
-      pageDrafts.count(signIn).catch(() => null),
-      keptChanges.count(signIn).catch(() => null),
-    ]);
+    const body = await signOutBody(signIn, stores);
     if (!signIn.isCurrent()) return;
-    const counts = unplaced || tappedReplies.unplaced() ? null : outbox.signOutCounts();
-    const captures = captureQueue.signOutCount();
     // A damaged file goes whole, with what every account left in it.
     const damaged = outbox.state().status === "damaged";
-    const message = damaged
-      ? chatWords.deleteDamagedBody
-      : accountWords.signOutBody(
-          counts && unsent !== null && answers !== null
-            ? { ...counts, unsent: counts.unsent + unsent + answers }
-            : null,
-          captures === null ? null : captures + countUnsent(unsentCaptures, signIn),
-          sketches,
-          pages,
-          listChanges,
-        );
+    const message = damaged ? damagedLoss : body;
     if (
       await confirm({
         title: accountWords.signOutTitle(server),

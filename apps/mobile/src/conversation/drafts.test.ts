@@ -59,8 +59,26 @@ describe("a draft", () => {
     expect(shown(again, me, "studio")).toBe("");
     expect(composer(chat(again), kept, "posts").initialText).toBe("");
     expect(shown(again)).toBe("On my");
-    expect(await again.count(me)).toBe(2);
-    expect(await again.count(account("b"))).toBe(0);
+    expect((await again.signOutCounts(me)).unsent).toBe(2);
+    expect((await again.signOutCounts(account("b"))).unsent).toBe(0);
+  });
+
+  it("counts a recovered reply separately from other words in the same field", async () => {
+    const drafts = run();
+    await drafts.load(me);
+    const holder = { place: draftPlace(me, "home", "chat", "reply"), epoch: drafts.epoch() };
+    drafts.edit(holder, "Tuesday");
+    drafts.leave(holder, "r1");
+    const field = composer(chat(drafts), kept, "reply");
+    field.onText?.("Tuesday");
+    expect(await drafts.signOutCounts(me)).toEqual({ unsent: 1, replies: new Set(["r1"]) });
+    expect(await drafts.signOutCounts(account("b"))).toEqual({ unsent: 0, replies: new Set() });
+    field.onText?.("Wednesday");
+    expect(await drafts.signOutCounts(me)).toEqual({ unsent: 1, replies: new Set() });
+    drafts.edit(holder, "Friday");
+    drafts.leave(holder, "r2");
+    expect(await drafts.signOutCounts(me)).toEqual({ unsent: 1, replies: new Set() });
+    await saved();
   });
 
   it("is saved while someone goes on typing, and at once when the app leaves the front", async () => {
@@ -124,7 +142,7 @@ describe("a draft", () => {
     disk.failReads = /message_drafts/;
     const drafts = run();
     await expect(drafts.load(me)).rejects.toThrow();
-    await expect(drafts.count(me)).rejects.toThrow();
+    await expect(drafts.signOutCounts(me)).rejects.toThrow();
     composer(chat(drafts)).onText?.("Keep me");
     await saved();
     disk.failReads = null;
