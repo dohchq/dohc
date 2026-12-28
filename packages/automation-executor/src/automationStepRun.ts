@@ -207,9 +207,8 @@ function replayEffect(
 type RunProgress = {
   effects: number;
   engineEffects: number;
-  syncFailed: boolean;
   append: Promise<{ error: unknown } | null> | null;
-  checkpoint(): Promise<boolean>;
+  checkpoint(): Promise<void>;
 };
 
 async function finishEffectAppend(progress: RunProgress): Promise<void> {
@@ -251,36 +250,36 @@ export async function runSteps(
     ]);
     if (appended.status === "rejected") throw appended.reason;
     if (durable.status === "rejected") {
-      progress.syncFailed = true;
-      return false;
+      throw new AutomationRunWait(
+        errorText(durable.reason),
+        isEngineStoreBusyRefusal(durable.reason) ? "busy" : "engine",
+      );
     }
     backend.madeDurable?.();
-    return true;
   };
   const progress: RunProgress = {
     effects: mark,
     engineEffects: 0,
-    syncFailed: false,
     append: null,
     async checkpoint() {
       // Bound crash replay without syncing short runs or every effect.
-      if (progress.engineEffects < 50 || dependencies.nowMs() - lastDurableAt < 2000) return true;
-      if (!(await sync())) return false;
+      if (progress.engineEffects < 50 || dependencies.nowMs() - lastDurableAt < 2000) return;
+      await sync();
       await dependencies.store.save({ ...run, durableEffects: progress.effects });
       run.durableEffects = progress.effects;
       progress.engineEffects = 0;
       lastDurableAt = dependencies.nowMs();
-      return true;
     },
   };
   let outcome: Awaited<ReturnType<typeof walkSteps>>;
   try {
     outcome = await walkSteps(dependencies, backend, input, ctx, run, saved, spent, progress);
+    await sync();
   } catch (error) {
     await finishEffectAppend(progress).catch(() => {});
+    if (error instanceof AutomationRunWait) return { kind: "wait", reason: error.reason };
     throw error;
   }
-  if (progress.syncFailed || !(await sync())) return { kind: "wait", reason: "engine" };
   if (outcome.kind === "done" && input.stopped.aborted)
     outcome = { kind: "wait", reason: "stopped" };
   const durableEffects = progress.effects;
@@ -642,7 +641,7 @@ async function walkSteps(
         progress.effects = index + 1;
         run.applied[index] = landed;
         if (writes.some(engineWrite)) progress.engineEffects++;
-        if (!(await progress.checkpoint())) return { kind: "wait", reason: "engine" };
+        await progress.checkpoint();
         continue;
       }
       if (effect.kind === "http") {
@@ -670,7 +669,7 @@ async function walkSteps(
       run.applied.push(landed);
       progress.effects = index + 1;
       if (writes.some(engineWrite)) progress.engineEffects++;
-      if (!(await progress.checkpoint())) return { kind: "wait", reason: "engine" };
+      await progress.checkpoint();
     }
     return null;
   };
