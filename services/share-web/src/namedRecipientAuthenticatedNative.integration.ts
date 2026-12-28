@@ -19,9 +19,10 @@ import { closeServer, serveFetchHandler } from "@dohc/service-http";
 import { createSessionActorResolver } from "@dohc/workspace-auth/session";
 import {
   validationPolicy,
-  frames,
   browserLimits,
   routeLimits,
+  proofLiveConfig,
+  editorLimits,
   namedProofInputs,
   createProofAccounts,
   seedProofWorkspace,
@@ -126,21 +127,7 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
           browserSessions: { ...browserLimits, maxSessions: 8, retentionMs: 120000 },
         },
         live: {
-          config: {
-            tickets: { retainedTicketsPerPrincipalGrant: 4, expiredTicketCleanupBatchSize: 2 },
-            transport: routeLimits,
-            frames,
-            host: {
-              maxClientVectorBytes: 100000,
-              maxSyncOutputBytes: 1000000,
-              maxAppliedUpdateBytes: 1000000,
-              maxSubmissionBytes: 1000000,
-              maxAdmissionBytes: 4000000,
-            },
-            validation: validationPolicy,
-            validate,
-            maxListeners: 16,
-          },
+          config: proofLiveConfig(routeLimits, validate),
           frameChanges,
         },
         liveHosts: () => ({ service: () => active }),
@@ -158,19 +145,7 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
         viewerAssetsDir: resolve(
           new URL("../viewer/dist", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"),
         ),
-        namedRecipientBrowserLimits: {
-          provider: {
-            frames,
-            maxPendingUpdateBytes: 2000000,
-            maxPendingUpdates: 4,
-            maxDeliveryAttempts: 3,
-          },
-          maxHttpResponseBytes: 8192,
-          maxSocketBufferedBytes: 2000000,
-          connectTimeoutMs: 30000,
-          sendTimeoutMs: 30000,
-          drainPollMs: 10,
-        },
+        namedRecipientBrowserLimits: editorLimits,
       });
       const gateway = namedTestGateway(application, {
         publicOrigin: audience,
