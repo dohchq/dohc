@@ -12,6 +12,11 @@ for what you left out on purpose. -->
 <!-- For changes with material risk, explain what could go wrong and how to recover.
 State any limits of reverting the code, especially for stored data or migrations. -->
 
+## New tests
+
+<!-- Needed when this adds more than 10 tests. For each group, name the realistic mistake
+it catches that no existing test or type does. Otherwise remove this section. -->
+
 ## Verification
 
 <!-- Name the tested commit, platform, checks, observed results, and limits.

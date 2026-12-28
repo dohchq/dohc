@@ -24,6 +24,7 @@ Get human approval before breaking a boundary or invariant.
 ## Verification
 
 - **Start here:** [Trace a canvas edit or a CLI/MCP command](CONTRIBUTING.md#find-the-code-behind-a-change). In a fresh checkout, `pnpm install --frozen-lockfile` then `pnpm test packages/workspace-core/src/paths.test.ts` runs one workspace Vitest file. Use a repo-relative path. Bare `pnpm test` runs the full suite. Never use `npx`.
+- **New tests:** Add a test only if you can name a realistic mistake it catches that no existing test or type does. Extend an existing test first. A pull request that adds more than 10 must [explain them](CONTRIBUTING.md#submit-a-pull-request).
 - **JS/TS:** Reproduce bugs with a failing test before fixing them. Run `pnpm fmt`, typecheck affected packages (`pnpm --filter <package> typecheck`), run focused tests and `pnpm test:repo:source` (plus `pnpm qa:smoke` for desktop UI). `pnpm verify:plan --base origin/main` includes uncommitted work.
 - **Rust:** Use [rust-gate](.agents/skills/rust-gate/SKILL.md), never bare `cargo`.
 - **PRs:** Passing cloud checks on ready, non-fork PRs replace local `pnpm verify:pr`. Never run fork PR code on maintainer hosts. See [verify-agent-work.md](docs/engineering/verify-agent-work.md).
