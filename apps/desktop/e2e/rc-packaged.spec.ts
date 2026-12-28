@@ -2090,6 +2090,7 @@ test("a local save is recoverable in Notices after another computer replaces or 
   test.skip(process.platform !== "win32");
   const one = computer("writer");
   const two = computer("receiver", APP_B);
+  for (const folder of ["Desktop","Documents","Downloads"]) mkdirSync(join(two.home,folder),{recursive:true});
   const personHere = person("Lia");
   const web = await (await browserFor()).newPage();
   const {home} = await firstComputer(one, personHere, web);

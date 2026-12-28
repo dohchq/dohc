@@ -17,7 +17,7 @@ public static class CopyDialog {
 $until = (Get-Date).AddSeconds(18)
 do {
   Start-Sleep -Milliseconds 300
-  $hwnd = [CopyDialog]::FindWindow($null, "Save a copy")
+  $hwnd = [CopyDialog]::FindWindow("#32770", "Save a copy")
 } until ($hwnd -ne [IntPtr]::Zero -or (Get-Date) -gt $until)
 if ($hwnd -eq [IntPtr]::Zero) { throw "Save a copy was not visible" }
 [uint32]$processId=0
