@@ -2666,15 +2666,17 @@ fn materialize_page_on_store(
                 if let Some(Preimage::Present(sha)) = &observed {
                     let mut paths = vec![change.path.as_str()];
                     if pull.keep_original && reaches_other_spelling(root_dir, &change.path) {
-                        let names = match &mut placement_names {
-                            Some(names) => names,
-                            None => placement_names.insert(previous_placements(
+                        if placement_names.is_none() {
+                            placement_names = Some(previous_placements(
                                 store,
                                 workspace_id,
                                 approved.ok_or(DomainError::ConflictStaleTarget)?,
-                            )?),
-                        };
-                        if let Some(candidates) = names.get(&path_collision_key(&change.path)) {
+                            )?);
+                        }
+                        if let Some(candidates) = placement_names
+                            .as_ref()
+                            .and_then(|names| names.get(&path_collision_key(&change.path)))
+                        {
                             paths = placement_spellings(root_dir, &change.path, candidates);
                         }
                     }
