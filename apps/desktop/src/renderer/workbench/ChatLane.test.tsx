@@ -228,6 +228,45 @@ describe("ChatLane", () => {
     },
   );
 
+  it("finishes the first history read through unrelated file edits", async () => {
+    const snapshot = deferred<{ messages: ReturnType<typeof message>[] }>();
+    bridgeMock.listChatMessages.mockReturnValue(snapshot.promise);
+    render(lane());
+    await waitFor(() => expect(bridgeMock.listChatMessages).toHaveBeenCalledOnce());
+    for (let index = 0; index < 3; index++) {
+      await act(async () =>
+        activity({ workspaceId: "workspace-a", paths: ["Notes.md"], pathSetChanged: false }),
+      );
+    }
+    expect(bridgeMock.listChatMessages).toHaveBeenCalledOnce();
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 1 });
+    const refresh = deferred<{ messages: ReturnType<typeof message>[] }>();
+    bridgeMock.listChatMessages.mockReturnValue(refresh.promise);
+    await act(async () => snapshot.resolve({ messages: [message({ body: "First snapshot" })] }));
+    expect(await screen.findByText("First snapshot")).toBeTruthy();
+    await waitFor(() => expect(bridgeMock.listChatMessages).toHaveBeenCalledTimes(2));
+    await act(async () => refresh.resolve({ messages: [message({ body: "New revision" })] }));
+    expect(await screen.findByText("New revision")).toBeTruthy();
+  });
+
+  it("refreshes immediately when a file edit also reports a chat change", async () => {
+    const snapshot = deferred<{ messages: ReturnType<typeof message>[] }>();
+    bridgeMock.listChatMessages.mockReturnValueOnce(snapshot.promise);
+    render(lane());
+    await waitFor(() => expect(bridgeMock.listChatMessages).toHaveBeenCalledOnce());
+    await act(async () =>
+      activity({
+        workspaceId: "workspace-a",
+        paths: ["Notes.md"],
+        pathSetChanged: false,
+        chatChanged: true,
+      }),
+    );
+    expect(await screen.findByText("Old message")).toBeTruthy();
+    await act(async () => snapshot.resolve({ messages: [message({ body: "Retired snapshot" })] }));
+    expect(screen.queryByText("Retired snapshot")).toBeNull();
+  });
+
   it("does not cache a newer revision over an older content snapshot", async () => {
     const snapshot = deferred<{ messages: ReturnType<typeof message>[] }>();
     bridgeMock.listChatMessages.mockReturnValueOnce(snapshot.promise);
@@ -702,10 +741,12 @@ describe("ChatLane reads that fail", () => {
 
     const retry = await screen.findByTestId("chats-lane-retry");
     expect(document.querySelector("[data-empty-chat]")).toBeNull();
-    expect(onError).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.anything(),
-      expect.any(Function),
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.anything(),
+        expect.any(Function),
+      ),
     );
 
     fireEvent.click(within(retry).getByRole("button", { name: "Try again" }));

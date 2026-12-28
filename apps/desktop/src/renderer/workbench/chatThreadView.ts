@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { compareMessageOrder } from "@dohc/workspace-contracts/chat-order";
 import {
   CHAT_DISPATCH_POST_THREADS_MAX,
@@ -930,6 +938,16 @@ export function useChatThreadView(input: {
   }, [paused, read]);
 
   const live = open && input.live !== false;
+  const firstRead = value === undefined && query.error === null;
+  const waitingForHistory = useEffectEvent(() => firstRead);
+  const filesToRefresh = useRef(false);
+  useEffect(() => {
+    if (!firstRead && filesToRefresh.current) {
+      filesToRefresh.current = false;
+      void read(false);
+    }
+  }, [firstRead, read]);
+
   // Listens from the commit that begins the first read, so no change comes
   // between that read and the listening: a host need not pass the same
   // activity on as a revision to cover it.
@@ -939,6 +957,22 @@ export function useChatThreadView(input: {
     let active = true;
     const unsubscribe = bridge().onWorkspaceActivity((event) => {
       if ((event.workspaceId !== undefined && event.workspaceId !== workspaceId) || queued) return;
+      // A stream of file edits must not keep retiring the first history read.
+      // Check once after it lands. A mixed or broad event still reads at once.
+      if (
+        waitingForHistory() &&
+        event.workspaceId === workspaceId &&
+        event.paths?.length &&
+        event.pathSetChanged === false &&
+        !event.chatChanged &&
+        !event.summaryChanged &&
+        !event.pullShare &&
+        !event.liveDocumentStopped
+      ) {
+        filesToRefresh.current = true;
+        return;
+      }
+      filesToRefresh.current = false;
       queued = true;
       queueMicrotask(() => {
         queued = false;
@@ -947,6 +981,7 @@ export function useChatThreadView(input: {
     });
     return () => {
       active = false;
+      filesToRefresh.current = false;
       unsubscribe();
     };
   }, [live, read, workspaceId]);
