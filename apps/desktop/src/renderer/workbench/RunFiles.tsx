@@ -110,7 +110,7 @@ export function RunFiles({
   workspaceId,
 }: {
   paths: SavedFile[];
-  open: (path: string) => void;
+  open: (path: string, anchor?: string, expectedObjectId?: string) => void;
   workspaceId: string;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -145,7 +145,10 @@ function SavedLink({
   path,
   objectId,
   open,
-}: SavedFile & { workspaceId: string; open: (path: string) => void }) {
+}: SavedFile & {
+  workspaceId: string;
+  open: (path: string, anchor?: string, expectedObjectId?: string) => void;
+}) {
   const query = useWorkspaceQuery(useWorkspaceSession(), {
     key: JSON.stringify([workspaceId, objectId, path]),
     manual: true,
@@ -161,7 +164,7 @@ function SavedLink({
         latest.path !== path
       )
         return false;
-      open(path);
+      open(path, undefined, objectId);
       return true;
     },
   });

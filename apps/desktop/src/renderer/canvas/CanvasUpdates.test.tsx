@@ -15,7 +15,7 @@ afterEach(() => {
 it("lets me visit off-screen changes and get back even after the glows clear", () => {
   vi.useFakeTimers();
   const seen = new SeenCanvas("mine", "trip");
-  const stage = { focusWidget: vi.fn(), reveal: vi.fn(), restore: vi.fn(), moving: () => false };
+  const stage = { focusStage: vi.fn(), reveal: vi.fn(), restore: vi.fn(), moving: () => false };
   const focus = vi.fn();
   const position = { current: { center: { x: 100, y: -75 }, zoom: 1.25 } };
   const origin = position.current;
@@ -73,7 +73,7 @@ it("lets me visit off-screen changes and get back even after the glows clear", (
   press("Next change");
   expect(stage.reveal).toHaveBeenLastCalledWith(moved.bounds, "read");
   press("Back to previous view");
-  expect(stage.focusWidget).toHaveBeenCalledWith("here");
+  expect(stage.focusStage).toHaveBeenCalledOnce();
   expect(stage.restore).toHaveBeenCalledWith(origin, "glide");
   expect(focus).toHaveBeenLastCalledWith("here");
   expect(screen.queryByRole("group", { name: "Canvas changes" })).toBeNull();

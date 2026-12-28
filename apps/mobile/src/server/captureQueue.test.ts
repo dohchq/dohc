@@ -176,36 +176,57 @@ describe("capturing from an owned canvas", () => {
     expect(server.calls.filter((c) => c.method === "POST")).toEqual([]);
   });
 
-  it("recognizes its placement after a restart between saving and receiving the receipt", async () => {
-    const server = testServer();
-    const account = await signedInAccount(server);
-    const disk = keptDisk();
-    const pending = deferred<Answer>();
-    let applied: Layout | undefined;
-    server.on("POST", CAPTURE_PATH, okCapture(), okCapture());
-    server.on("POST", read, layout(), () => op({ ok: true, path, text: JSON.stringify(applied) }));
-    server.on("POST", arrange, ({ body }) => {
-      const input = ArrangeCanvas.parse(body);
-      applied = arrangeCanvas(current, input, new Map([[input.requestId, "a".repeat(43)]]));
-      return pending.promise;
-    });
-    const first = createCaptureQueue({ store: disk.launch() });
-    const stop = first.follow(account);
-    await first.enqueue({ workspaceId: "ws-1", kind: "note", body: "Tent", canvas });
-    await waitFor(() => !!applied);
-    stop();
-    disk.crash();
-    pending.resolve({ status: 500 });
-    const queue = createCaptureQueue({ store: disk.launch() });
-    onTestFinished(queue.follow(account));
-    await waitFor(() => queue.state().status === "ready");
-    queue.workspaces(["ws-1"], ["ws-1"]);
-    await waitFor(() => queue.state().lastEvent?.kind === "saved");
-    expect(queue.state().lastEvent).toMatchObject({
-      canvas: { placed: true, title: current.title },
-    });
-    expect(server.calls.filter((c) => c.path === arrange)).toHaveLength(1);
-  });
+  it.each([true, false])(
+    "confirms placement again after restart with original marker present %s",
+    async (original) => {
+      const server = testServer();
+      const account = await signedInAccount(server);
+      const disk = keptDisk();
+      const pending = deferred<Answer>();
+      let applied: Layout | undefined;
+      server.on("POST", CAPTURE_PATH, okCapture(), okCapture());
+      server.on("POST", read, layout(), () =>
+        op({ ok: true, path, text: JSON.stringify(applied) }),
+      );
+      server.on(
+        "POST",
+        arrange,
+        ({ body }) => {
+          const input = ArrangeCanvas.parse(body);
+          applied = arrangeCanvas(current, input, new Map([[input.requestId, "a".repeat(43)]]));
+          return pending.promise;
+        },
+        ({ body }) => {
+          const input = ArrangeCanvas.parse(body);
+          const replay = arrangeCanvas(
+            applied!,
+            input,
+            new Map([[input.requestId, "a".repeat(43)]]),
+          );
+          if (replay !== applied || !original) return op({ ok: false });
+          return op({ ok: true, path, objectId: canvas.objectId });
+        },
+      );
+      const first = createCaptureQueue({ store: disk.launch() });
+      const stop = first.follow(account);
+      await first.enqueue({ workspaceId: "ws-1", kind: "note", body: "Tent", canvas });
+      await waitFor(() => !!applied);
+      stop();
+      disk.crash();
+      pending.resolve({ status: 500 });
+      const queue = createCaptureQueue({ store: disk.launch() });
+      onTestFinished(queue.follow(account));
+      await waitFor(() => queue.state().status === "ready");
+      queue.workspaces(["ws-1"], ["ws-1"]);
+      await waitFor(() => queue.state().lastEvent?.kind === "saved");
+      expect(queue.state().lastEvent).toMatchObject({
+        canvas: { placed: original, title: original ? current.title : canvas.title },
+      });
+      const writes = server.calls.filter((c) => c.path === arrange);
+      expect(writes).toHaveLength(2);
+      expect(writes[1]!.body).toEqual(writes[0]!.body);
+    },
+  );
 
   it("cancels a pending placement when another account opens the same workspace ID", async () => {
     const server = testServer();

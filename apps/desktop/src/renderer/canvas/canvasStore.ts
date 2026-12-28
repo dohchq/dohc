@@ -377,7 +377,9 @@ export async function referenceFor(workspaceId: string, source: Source) {
             expectedDatasetId: source.datasetId,
             ...(source.recordId !== undefined && { recordId: source.recordId }),
           }
-        : { kind: source.kind, path: source.path },
+        : source.kind === "file" && source.expectedObjectId
+          ? { kind: "file", path: source.path, expectedObjectId: source.expectedObjectId }
+          : { kind: source.kind, path: source.path },
   });
 }
 

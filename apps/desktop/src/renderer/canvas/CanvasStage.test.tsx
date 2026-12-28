@@ -1343,6 +1343,18 @@ it("goes straight to the goal and never coasts with reduced motion", () => {
   }
 });
 
+it("returns keyboard focus after a change visit without panning to an offscreen header", () => {
+  const { ref, grip, frame, camera, saved } = moving();
+  grip.getBoundingClientRect = () => new DOMRect(100, -300, 200, 30);
+  act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 1 }, "glide"));
+  const destination = saved();
+  act(() => ref.current!.focusStage());
+  expect(saved()).toEqual(destination);
+  frame(12);
+  expect(camera()).toEqual(destination);
+  expect(document.activeElement).toBe(screen.getByRole("region", { name: "Canvas" }));
+});
+
 it("pans a focused grip into view from the glide's goal, without a jump", () => {
   const { ref, grip, frame, camera, plane, saved } = moving();
   act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 1 }));

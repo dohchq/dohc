@@ -542,9 +542,9 @@ const Room = memo(function Room({
   // One identity, so the messages don't render again each time the Room does.
   const openWidget = ctx.open;
   const openPath = useCallback(
-    (path: string, anchor?: string) =>
+    (path: string, anchor?: string, expectedObjectId?: string) =>
       openWidget(
-        { kind: "file", path },
+        { kind: "file", path, ...(expectedObjectId && { expectedObjectId }) },
         undefined,
         undefined,
         undefined,

@@ -41,11 +41,12 @@ export async function placeCapture(
     value.layout.channelName !== channelName
   )
     return null;
-  // A restart can land between the server commit and removing the queued
-  // capture. Its widget may have moved since then. Never place it again.
-  if (value.layout.cards.some((card) => card.id === requestId)) return value.layout.title;
+  // If the server applied this capture just before a restart, reuse the
+  // widget's bounds. Let the server confirm the marker and file identities
+  // even then. A matching layout alone isn't proof of either.
+  const existing = value.layout.cards.find((card) => card.id === requestId);
   const source = { kind: "file", path: page.path, objectId: page.objectId } as const;
-  const bounds = boundsBesideRoom(value.layout.cards, widgetSize(source));
+  const bounds = existing?.bounds ?? boundsBesideRoom(value.layout.cards, widgetSize(source));
   const result = await fileWriteOperations(signIn.client, workspaceId).arrangeCanvas(
     {
       id,
@@ -61,7 +62,7 @@ export async function placeCapture(
   return result.ok &&
     result.path === marker(id) &&
     result.objectId === objectId &&
-    result.insertedCard?.id === requestId
+    (result.insertedCard?.id === requestId || (existing && !result.insertedCard))
     ? value.layout.title
     : null;
 }

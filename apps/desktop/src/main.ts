@@ -14360,6 +14360,33 @@ function registerIpcHandlers(): AgentDoors {
         throw new Error("Make links in the owning workspace.");
       // Leaving the workspace in this window stops it, even while another window keeps it open.
       const signal = AbortSignal.any([operation.signal, operation.session.signal]);
+      if (target.kind === "file" && target.expectedObjectId) {
+        const { expectedObjectId: objectId, path } = target;
+        // A History link follows the saved object. Never fall back to whichever
+        // file now owns its old name, even if it moved during this request.
+        const confirmed = await withEngineAdapter(
+          operation.workspace,
+          async (adapter) => {
+            const { reference } = await adapter.makeWorkReference({
+              workspaceId,
+              target: { kind: "file", objectId },
+              signal,
+            });
+            const resolved = await adapter.resolveWorkReference({ workspaceId, reference, signal });
+            return resolved.status === "found" &&
+              resolved.state === "live" &&
+              resolved.path === path &&
+              resolved.target.kind === "file" &&
+              resolved.target.objectId === objectId
+              ? reference
+              : null;
+          },
+          signal,
+        );
+        if (!confirmed)
+          throw new Error("This file moved or is no longer available. Check History.");
+        return confirmed;
+      }
       const make = () =>
         makeFolderReference(target, {
           make: async (input) => {

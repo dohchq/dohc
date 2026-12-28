@@ -87,7 +87,7 @@ export function ChatLane(props: {
   mentionCandidates: readonly MentionCandidate[];
   fileCandidates?: readonly FileMentionCandidate[];
   onAddFiles?: AddMessageFiles;
-  onOpenPath?: (path: string, headingAnchor?: string) => void;
+  onOpenPath?: (path: string, headingAnchor?: string, expectedObjectId?: string) => void;
   onError: (message: string, cause?: unknown, retry?: () => void) => void;
   // What a change card's Apply or Undo did, when it finishes after the chat closed.
   onNotice?: (message: string) => void;

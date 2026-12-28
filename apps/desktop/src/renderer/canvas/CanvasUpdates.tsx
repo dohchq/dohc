@@ -100,10 +100,10 @@ export function CanvasUpdates(props: {
     if (!visit || !stage.current || stage.current.moving()) return;
     stage.current.restore(visit.origin, "glide");
     props.focus(placements.some((p) => p.id === visit.active) ? visit.active : null);
-    finish(visit.active);
+    finish();
   }
-  function finish(id: string | null) {
-    stage.current?.focusWidget(id);
+  function finish() {
+    stage.current?.focusStage();
     setVisit(undefined);
   }
   function advance() {
@@ -149,7 +149,7 @@ export function CanvasUpdates(props: {
           className="cv-icon"
           aria-label="Stay here"
           title="Stay here"
-          onClick={() => finish(current?.id ?? null)}
+          onClick={finish}
         >
           <X size={15} />
         </button>

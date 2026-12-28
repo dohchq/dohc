@@ -98,7 +98,7 @@ it("links only files History attributes to each ended run, once under its last r
   expect(screen.queryByRole("button", { name: "Open Gone.md" })).toBeNull();
   link.focus();
   await user.keyboard("{Enter}");
-  expect(open).toHaveBeenCalledWith("Trip/Plan.md");
+  expect(open).toHaveBeenCalledWith("Trip/Plan.md", undefined, "plan");
   expect(listEngineMoments.mock.calls).toEqual([
     [{ workspaceId: "home", limit: 50 }],
     [{ workspaceId: "home", objectId: "plan", limit: 1 }],
