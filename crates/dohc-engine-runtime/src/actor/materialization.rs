@@ -593,7 +593,8 @@ impl MaterializationReplaySummary {
 
 #[derive(Clone, Copy)]
 pub(super) struct MaterializationReplayScope<'a> {
-    pub(super) pull_originals: Option<&'a std::collections::HashMap<String, String>>,
+    pub(super) pull_originals:
+        Option<&'a std::collections::HashMap<String, dohc_engine_files::materialize::PullOriginal>>,
     pub(super) holds: Option<&'a dohc_engine_files::PlacementHolds>,
     pub(super) workspace_id: &'a str,
     pub(super) self_writes: Option<&'a dyn SelfWriteRecorder>,

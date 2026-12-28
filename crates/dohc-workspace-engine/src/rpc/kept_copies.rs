@@ -23,6 +23,35 @@ struct KeptCopiesSaveParams {
 }
 
 impl EngineService {
+    pub(super) async fn private_draft_binding(
+        &self,
+        handle: Option<WorkspaceHandle>,
+    ) -> Result<Value, WireError> {
+        let open = self.open(handle.as_ref())?;
+        let unavailable = || {
+            WireError::new(
+                dohc_engine_protocol::error::ErrorCode::InvalidParams,
+                "private draft binding unavailable",
+            )
+        };
+        if !open.is_local_owner() {
+            return Err(unavailable());
+        }
+        let binding = open
+            .actor
+            .private_draft_binding()
+            .await
+            .map_err(map_runtime)?
+            .ok_or_else(unavailable)?;
+        let token = crate::root_binding::read_root_binding(&open.root)
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?;
+        if dohc_engine_storage::hex_sha256(token.as_bytes()) != binding {
+            return Err(unavailable());
+        }
+        Ok(json!({"binding":binding}))
+    }
+
     /// `keptCopies.list`: files a replace moved aside because another program
     /// changed them meanwhile, oldest first. Each stays in staging until `keptCopies.save` makes it a visible copy.
     pub(super) async fn kept_copies_list(

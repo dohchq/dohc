@@ -1862,6 +1862,30 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     await this.workspaceRequest(WORKSPACE_METHOD.captureClearRecovery, { momentId });
   }
 
+  privateDraftBinding() {
+    return this.workspaceRequest(WORKSPACE_METHOD.privateDraftBinding, {});
+  }
+
+  privateDrafts(input: { proof: string | null }) {
+    return this.workspaceRequest(WORKSPACE_METHOD.privateDrafts, input);
+  }
+
+  preparePrivateDraft(input: { proof: string; id: string; destination: string }) {
+    return this.workspaceRequest(WORKSPACE_METHOD.preparePrivateDraft, input);
+  }
+
+  async finishPrivateDraft(input: {
+    proof: string;
+    ticket: string;
+    commit: boolean;
+  }): Promise<void> {
+    await this.workspaceRequest(WORKSPACE_METHOD.finishPrivateDraft, input);
+  }
+
+  async discardPrivateDraft(input: { proof: string; id: string }): Promise<void> {
+    await this.workspaceRequest(WORKSPACE_METHOD.discardPrivateDraft, input);
+  }
+
   async listKeptCopies(): Promise<KeptCopiesListResult> {
     return this.workspaceRequest(WORKSPACE_METHOD.keptCopiesList, {});
   }

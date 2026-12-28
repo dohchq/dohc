@@ -19,12 +19,18 @@ impl AtomicReplacer for Exclusive {
     }
 }
 
+pub struct PullOriginal {
+    pub sha256: String,
+    pub rescue: bool,
+    pub stamp: Option<String>,
+}
+
 /// Run the usual checked projection with only exclusive renames.
 pub fn materialize_checked_pull(
     store: &EngineStore,
     root: &Path,
     job: &MaterializationJob,
-    original: &str,
+    original: &PullOriginal,
     options: &MaterializeOptions<'_>,
     prepared: &PreparedTemps,
 ) -> Result<JobOutcome, MaterializeError> {
@@ -54,10 +60,12 @@ pub(super) fn materialize_with_kept_original(
     store: &EngineStore,
     root: &Path,
     job: &MaterializationJob,
-    sha: &str,
+    original: &PullOriginal,
     options: &MaterializeOptions<'_>,
     prepared: &PreparedTemps,
 ) -> Result<JobOutcome, MaterializeError> {
+    #[cfg(not(windows))]
+    let sha = original.sha256.as_str();
     require_materialization_owner(store)?;
     if job.preimage != Preimage::Absent
         || classify_engine_file_path(&job.target_path) != PathClassification::Tracked
@@ -83,7 +91,9 @@ pub(super) fn materialize_with_kept_original(
     {
         return Err(MaterializeError::StaleTarget);
     }
+    #[cfg(not(windows))]
     let identity = disk_identity(&guard).ok_or(MaterializeError::StaleTarget)?;
+    #[cfg(not(windows))]
     let dir = private_pull_dir(store.database_path(), &root, true)?;
     let tmp = temp_sibling(&target, &job.job_id);
     let write = job.operation == MaterializationOperation::Write;
@@ -97,6 +107,9 @@ pub(super) fn materialize_with_kept_original(
         let file = write_temp(&target, &tmp, &content, false)?;
         flush_temp_file(store, &file, &tmp, options.policy)?;
     }
+    #[cfg(windows)]
+    let result = private_draft::stage(store, &root, job, original, options, &tmp);
+    #[cfg(not(windows))]
     let result = (|| {
         // A dedicated identity makes this independent of a later re-use of
         // the same projection job. No digest, even the empty file's, can
@@ -141,8 +154,6 @@ pub(super) fn materialize_with_kept_original(
                 FaultPoint::MaterializeAfterDisplaceBeforePlace,
             ));
         }
-        #[cfg(windows)]
-        staged_dacl::keep_private(store, &moved.path, options.now_ms)?;
         sync_staged(store, &dir, options.policy)?;
         let inspected = moved.inspect(store)?;
         if !matches!(&inspected,Inspected::Unknown{sha256} if sha256==sha) {

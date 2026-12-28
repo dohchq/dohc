@@ -48,6 +48,11 @@ export const WORKSPACE_METHOD = {
   watcherStatus: "watcher.status",
   captureClearRecovery: "capture.clearRecovery",
   captureImportRecovery: "capture.importRecovery",
+  privateDraftBinding: "privateDrafts.binding",
+  privateDrafts: "privateDrafts.list",
+  preparePrivateDraft: "privateDrafts.prepare",
+  finishPrivateDraft: "privateDrafts.finish",
+  discardPrivateDraft: "privateDrafts.discard",
   keptCopiesList: "keptCopies.list",
   keptCopiesSave: "keptCopies.save",
   heldNoteChange: "documents.heldChange",
@@ -493,6 +498,19 @@ export type WorkspaceMethodParamsMap = {
   [WORKSPACE_METHOD.watcherStatus]: WorkspaceEmptyParams;
   [WORKSPACE_METHOD.captureClearRecovery]: WorkspaceJsonObject & { momentId: string };
   [WORKSPACE_METHOD.captureImportRecovery]: CaptureRecoveryImportParams;
+  [WORKSPACE_METHOD.privateDraftBinding]: WorkspaceEmptyParams;
+  [WORKSPACE_METHOD.privateDrafts]: WorkspaceJsonObject & { proof: string | null };
+  [WORKSPACE_METHOD.preparePrivateDraft]: WorkspaceJsonObject & {
+    proof: string;
+    id: string;
+    destination: string;
+  };
+  [WORKSPACE_METHOD.finishPrivateDraft]: WorkspaceJsonObject & {
+    proof: string;
+    ticket: string;
+    commit: boolean;
+  };
+  [WORKSPACE_METHOD.discardPrivateDraft]: WorkspaceJsonObject & { proof: string; id: string };
   [WORKSPACE_METHOD.keptCopiesList]: WorkspaceEmptyParams;
   [WORKSPACE_METHOD.keptCopiesSave]: WorkspaceJsonObject & { id: number };
   [WORKSPACE_METHOD.heldNoteChange]: HeldNoteChangeInput;
@@ -565,6 +583,8 @@ export type WorkspaceMethodParamsMap = {
         versionId: string;
         target: string;
         keepOriginal: boolean;
+        /** Only a non-secret digest goes to the placement writer. */
+        draftStamp?: string;
         /** Keep an oversized or multiply linked original under its move receipt. */
         moveOriginal?: { diskIdentity: string; keepAs: string };
       };
@@ -1498,6 +1518,23 @@ const WorkspaceResultSchemas = {
     outcome: Schema.Literals(["replayed", "imported", "covered"]),
     momentId: Schema.NullOr(Schema.String),
   }),
+  [WORKSPACE_METHOD.privateDraftBinding]: mutableStruct({ binding: Schema.NonEmptyString }),
+  [WORKSPACE_METHOD.privateDrafts]: mutableStruct({
+    drafts: Schema.mutable(
+      Schema.Array(
+        mutableStruct({
+          id: Schema.NonEmptyString,
+          path: Schema.NonEmptyString,
+          keptAtMs: Schema.Int,
+          bytes: Schema.Int,
+        }),
+      ),
+    ),
+    blocked: Schema.Boolean,
+  }),
+  [WORKSPACE_METHOD.preparePrivateDraft]: mutableStruct({ ticket: Schema.NonEmptyString }),
+  [WORKSPACE_METHOD.finishPrivateDraft]: mutableStruct({ done: Schema.Literal(true) }),
+  [WORKSPACE_METHOD.discardPrivateDraft]: mutableStruct({ done: Schema.Literal(true) }),
   [WORKSPACE_METHOD.keptCopiesList]: mutableStruct({
     keptCopies: Schema.mutable(
       Schema.Array(

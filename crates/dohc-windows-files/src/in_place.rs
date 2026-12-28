@@ -377,11 +377,7 @@ pub fn supports_protected_pulls(root: &Path) -> io::Result<bool> {
 pub fn remove_if_unchanged(path: &Path, expected: &[u8]) -> io::Result<bool> {
     use std::io::Read;
     use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
-        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_READ_DATA,
-        FileDispositionInfoEx, SetFileInformationByHandle,
-    };
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_READ_DATA};
     let file = match File::options()
         .access_mode(FILE_READ_DATA | FILE_READ_ATTRIBUTES | DELETE | SYNCHRONIZE)
         .share_mode(FILE_SHARE_READ)
@@ -408,6 +404,16 @@ pub fn remove_if_unchanged(path: &Path, expected: &[u8]) -> io::Result<bool> {
     if bytes.as_slice() != expected {
         return Ok(false);
     }
+    discard_file(file)?;
+    Ok(true)
+}
+
+pub(crate) fn discard_file(file: File) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FileDispositionInfoEx,
+        SetFileInformationByHandle,
+    };
     let disposition = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_FLAG_DELETE
             | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
@@ -429,7 +435,7 @@ pub fn remove_if_unchanged(path: &Path, expected: &[u8]) -> io::Result<bool> {
     }
     // POSIX disposition vacates the name when this handle closes.
     drop(file);
-    Ok(true)
+    Ok(())
 }
 
 #[cfg(test)]

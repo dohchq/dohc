@@ -883,6 +883,7 @@ impl EngineService {
                 self.capture_clear_recovery(request.workspace, request.params)
                     .await?
             }
+            "privateDrafts.binding" => self.private_draft_binding(request.workspace).await?,
             "keptCopies.list" => self.kept_copies_list(&ctx, request.workspace).await?,
             "keptCopies.save" => {
                 self.kept_copies_save(request.workspace, request.params)

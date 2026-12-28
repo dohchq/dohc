@@ -129,6 +129,7 @@ struct PullTarget {
     version_id: String,
     target: String,
     keep_original: bool,
+    draft_stamp: Option<String>,
     move_original: Option<PullMove>,
 }
 
@@ -517,6 +518,7 @@ impl EngineService {
                         version_id: pull.version_id,
                         head: (pull.target != "delete").then_some(pull.target),
                         keep_original: pull.keep_original,
+                        draft_stamp: pull.draft_stamp,
                         move_original: pull.move_original.map(|m| (m.disk_identity, m.keep_as)),
                     }),
             };

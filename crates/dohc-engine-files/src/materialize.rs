@@ -146,12 +146,14 @@ use std::time::Duration;
 
 mod prepared;
 #[cfg(windows)]
+pub mod private_draft;
+#[cfg(windows)]
 mod protected_pull;
 mod pull;
 use dohc_engine_storage::materialize::{is_private_pull, is_pull_projection};
 #[cfg(windows)]
 pub use protected_pull::{clear_protected_staging, place_protected_pull};
-pub use pull::{materialize_checked_pull, pull_target_held};
+pub use pull::{PullOriginal, materialize_checked_pull, pull_target_held};
 #[cfg(windows)]
 mod readonly_link;
 #[cfg(windows)]
@@ -4627,6 +4629,10 @@ fn recover_displacement(
         // A missing or changed original is not permission to forget the row.
         return Ok(true);
     }
+    #[cfg(windows)]
+    if displacement.job_id.starts_with("pull-original_") {
+        return private_draft::recover(store, root, staging, displacement, options.now_ms);
+    }
     if !entry_exists(&moved.path)? {
         store.resolve_displacement(
             moved.displacement_id,
@@ -7383,7 +7389,11 @@ mod tests {
                 &store,
                 &scratch.root,
                 &job,
-                &hex_sha256(b""),
+                &PullOriginal {
+                    sha256: hex_sha256(b""),
+                    rescue: true,
+                    stamp: Some("a".repeat(32)),
+                },
                 &opts,
                 &PreparedTemps::default(),
             )

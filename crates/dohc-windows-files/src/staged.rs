@@ -754,6 +754,12 @@ impl PullFile {
         set_dacl(&self.file, dacl)
     }
 
+    /// Dispose of the verified private file through its locked handle.
+    pub fn discard(self) -> io::Result<()> {
+        self.check_private()?;
+        crate::in_place::discard_file(self.file)
+    }
+
     /// Move this exact file. The caller pins the destination's ancestors
     /// and supplies a canonical absolute path with a single new leaf.
     pub fn move_to(&self, destination: &Path) -> io::Result<()> {

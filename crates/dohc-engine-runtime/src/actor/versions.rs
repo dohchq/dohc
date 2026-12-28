@@ -318,6 +318,7 @@ pub struct PullTarget {
     /// None requires the path to have no head.
     pub head: Option<String>,
     pub keep_original: bool,
+    pub draft_stamp: Option<String>,
     /// The disk identity and reserved kept name in a desktop move receipt.
     pub move_original: Option<(String, String)>,
 }
@@ -325,7 +326,7 @@ pub struct PullTarget {
 pub(super) struct SwitchProjection {
     /// Only the current actor turn may move this exact original. A pending
     /// job on its own can only place into an empty name.
-    keep_original: Option<String>,
+    keep_original: Option<dohc_engine_files::materialize::PullOriginal>,
     pub(super) spec: MaterializationJobSpec,
     pub(super) operation: MaterializationOperation,
 }
@@ -3113,7 +3114,24 @@ fn materialize_page_on_store(
                 .job_id
                 .push_str(dohc_engine_storage::materialize::PULL_SUFFIX);
         }
-        projection.keep_original = keep_original;
+        // Windows moves every checked preimage through one pinned handle.
+        // A queued job without that handle may only place into an empty name.
+        let rescue = keep_original.is_some();
+        if cfg!(windows)
+            && pull.is_some()
+            && !secret
+            && held.is_none()
+            && let Preimage::Present(original) = &projection.spec.preimage
+        {
+            keep_original = Some(original.clone());
+            projection.spec.preimage = Preimage::Absent;
+        }
+        projection.keep_original =
+            keep_original.map(|sha256| dohc_engine_files::materialize::PullOriginal {
+                sha256,
+                rescue,
+                stamp: pull.and_then(|target| target.draft_stamp.clone()),
+            });
         projections.push(projection);
     }
     if !changed && token.is_cancelled() {
@@ -3460,6 +3478,9 @@ pub(super) mod tests {
     #[test]
     fn approved_heads_write_only_over_the_file_the_caller_approved() {
         let (scratch, _, mut store) = dohc_engine_testkit::open_store();
+        store
+            .bind_root_token("test-original-root", &NoFaults)
+            .unwrap();
         ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
         let sha = |text: &str| Preimage::Present(dohc_engine_storage::hex_sha256(text.as_bytes()));
         let paths = [
@@ -3522,6 +3543,7 @@ pub(super) mod tests {
                                     version_id: "main".into(),
                                     head: Some(dohc_engine_storage::hex_sha256(b"head\n")),
                                     keep_original: *path == "held.md",
+                                    draft_stamp: Some("a".repeat(32)),
                                     move_original: None,
                                 }
                             }),

@@ -71,6 +71,7 @@ unicode-normalization = "0.1"
 rustix = { version = "1.1.6", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
+getrandom = "0.4"
 zeroize = "1"
 # Read identity from the pinned restoration handle without unsafe code.
 winapi-util = "0.1"

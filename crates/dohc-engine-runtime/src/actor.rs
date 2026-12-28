@@ -1088,6 +1088,11 @@ impl ActorHandle {
         .await
     }
 
+    /// The digest of the independent disk marker verified at owner open.
+    pub async fn private_draft_binding(&self) -> Result<Option<String>, RuntimeError> {
+        self.run(|store, _| Ok(store.draft_binding()?)).await
+    }
+
     /// Whether this store already records a workspace other than `workspace_id`.
     pub async fn holds_other_workspace(&self, workspace_id: String) -> Result<bool, RuntimeError> {
         self.run(move |store, _| {

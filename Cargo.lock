@@ -484,6 +484,7 @@ dependencies = [
  "dohc-test-scratch",
  "dohc-windows-files",
  "file-id",
+ "getrandom 0.4.3",
  "notify",
  "rustix",
  "same-file",
