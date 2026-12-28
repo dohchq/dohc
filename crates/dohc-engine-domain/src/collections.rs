@@ -5575,20 +5575,8 @@ pub fn list_pending_collection_adoptions(
         Some(id) => id,
         None => active_version_id(conn, workspace_id)?,
     };
-    let exact = file_path.map_or("", |_| "AND r.file_path=?3");
     let mut statement = conn
-        .prepare(&format!(
-            "SELECT r.record_id,r.collection_path,r.file_path,r.object_id \
-             FROM collection_records r \
-             JOIN snapshots s ON s.workspace_id=r.workspace_id \
-               AND s.version_id=r.version_id AND s.path=r.file_path \
-               AND s.object_id=r.object_id \
-             WHERE r.workspace_id=?1 AND r.version_id=?2 \
-               AND r.adoption_state IN ('pending', 'pending-lossless') \
-               AND r.record_id IS NOT NULL \
-               AND (r.file_path,r.record_id)>(coalesce(?3,''),coalesce(?4,'')) {exact} \
-             ORDER BY r.file_path,r.record_id LIMIT ?5",
-        ))
+        .prepare(&pending_adoptions_sql(file_path))
         .map_err(crate::DomainError::sql_corrupt)?;
     let cursor_file_path = file_path.or_else(|| cursor.map(|c| c.file_path.as_str()));
     let cursor_record_id = cursor.map(|cursor| cursor.record_id.as_str());
@@ -5626,6 +5614,22 @@ pub fn list_pending_collection_adoptions(
         adoptions,
         next_cursor,
     })
+}
+
+fn pending_adoptions_sql(file_path: Option<&str>) -> String {
+    let exact = file_path.map_or("", |_| "AND r.file_path=?3");
+    format!(
+        "SELECT r.record_id,r.collection_path,r.file_path,r.object_id \
+         FROM collection_records r \
+         JOIN snapshots s ON s.workspace_id=r.workspace_id \
+           AND s.version_id=r.version_id AND s.path=r.file_path \
+           AND s.object_id=r.object_id \
+         WHERE r.workspace_id=?1 AND r.version_id=?2 \
+           AND r.adoption_state IN ('pending', 'pending-lossless') \
+           AND r.record_id IS NOT NULL \
+           AND (r.file_path,r.record_id)>(coalesce(?3,''),coalesce(?4,'')) {exact} \
+         ORDER BY r.file_path,r.record_id LIMIT ?5",
+    )
 }
 
 fn uses_newer_version(reasons: &[CollectionSchemaReason]) -> bool {
@@ -7281,6 +7285,80 @@ pub fn mint_record_id() -> Result<String, getrandom::Error> {
 #[cfg(test)]
 mod tests {
     use super::markdown_record_id;
+
+    #[test]
+    fn pending_adoptions_seek_the_covering_index_without_statistics() {
+        let (_scratch, _, store) = dohc_engine_testkit::open_store();
+        for (file, path, record) in [
+            (None, None, None),
+            (None, Some("t/a.md"), Some("a")),
+            (Some("t/a.md"), Some("t/a.md"), None),
+        ] {
+            let sql = super::pending_adoptions_sql(file);
+            let plan = store
+                .read_with(|conn| {
+                    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                    stmt.query_map(rusqlite::params!["ws", "main", path, record, 2], |row| {
+                        row.get::<_, String>(3)
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap();
+            let seek = if file.is_some() {
+                "file_path=?"
+            } else {
+                "(file_path,record_id)>"
+            };
+            assert!(
+                plan.iter().any(|step| step
+                    .contains("COVERING INDEX collection_records_pending_adoption")
+                    && step.contains(seek)),
+                "{plan:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pending_adoption_pages_and_file_lookups_agree_on_live_bindings() {
+        use super::list_pending_collection_adoptions;
+        let (_scratch, _, mut store) = dohc_engine_testkit::open_main_store("ws", 1);
+        store
+            .write_with(&crate::NoFaults, |tx| {
+                tx.execute_batch(
+                    "INSERT INTO blobs VALUES ('sha',4,'text');
+                     INSERT INTO file_objects VALUES
+                       ('ws','a',1),('ws','b',1),('ws','c',1),('ws','d',1),('ws','e',1);
+                     INSERT INTO collections VALUES ('ws','main','t','t/collection.yaml','valid','[]');
+                     INSERT INTO collection_records(workspace_id,version_id,record_id,collection_path,
+                                                    file_path,object_id,adoption_state)
+                     VALUES ('ws','main','b','t','t/b.md','b','pending-lossless'),
+                            ('ws','main','a','t','t/a.md','a','pending'),
+                            ('ws','main','c','t','t/c.md','c','adopted'),
+                            ('ws','main',NULL,'t','t/d.md','d','pending'),
+                            ('ws','main','e','t','t/e.md','e','pending');
+                     INSERT INTO snapshots(workspace_id,version_id,object_id,path,blob_sha256,
+                                           updated_at_ms,latest_moment_id,metadata_origin)
+                     SELECT workspace_id,version_id,object_id,file_path,'sha',1,'m','local'
+                     FROM collection_records WHERE object_id!='e';",
+                )
+                .unwrap();
+                let list = |file, cursor| {
+                    list_pending_collection_adoptions(tx, "ws", None, file, 1, cursor)
+                };
+                let first = list(None, None)?;
+                assert_eq!(first.adoptions[0].record_id, "a");
+                let cursor = first.next_cursor.expect("another pending record");
+                let second = list(None, Some(&cursor))?;
+                assert_eq!(second.adoptions[0].record_id, "b");
+                assert!(second.next_cursor.is_none());
+                assert_eq!(list(Some("t/b.md"), None)?, second);
+                for path in ["t/c.md", "t/d.md", "t/e.md"] {
+                    assert!(list(Some(path), None)?.adoptions.is_empty());
+                }
+                Ok::<_, crate::DomainError>(())
+            })
+            .unwrap();
+    }
 
     #[test]
     fn stored_field_depth_counts_containers_outside_strings() {

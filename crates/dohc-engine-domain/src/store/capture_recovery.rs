@@ -188,20 +188,32 @@ fn quote_of(text: &str) -> (String, usize) {
     (text[..end].to_owned(), units)
 }
 
+// SQLite cannot infer the partial index predicate from a bound origin.
+// Repeat it literally in both queries so moments_capture_notices is eligible,
+// keeping the equality to select just one kind of notice in moment order.
+const MERGE_REMOVALS_SQL: &str =
+    "SELECT moment_id,version_id,object_id,path,text_sha,author_known FROM (
+       SELECT moment_order,moment_id,version_id,object_id,path,
+         payload_before_blob_sha256 AS text_sha,author_json IS NOT NULL AS author_known
+       FROM moments WHERE workspace_id=?1 AND metadata_origin=?2
+         AND metadata_origin IN ('capture-recovery','merge-removal')
+       ORDER BY moment_order DESC LIMIT ?3)
+     ORDER BY moment_order";
+
+const CAPTURE_RECOVERIES_SQL: &str =
+    "SELECT m.moment_id,m.version_id,m.object_id,m.path,m.metadata_correlation_id,
+       EXISTS(SELECT 1 FROM moments c WHERE c.workspace_id=m.workspace_id AND c.moment_id=m.metadata_correlation_id AND c.operation='delete')
+     FROM moments m WHERE m.workspace_id=?1 AND m.metadata_origin=?2
+       AND m.metadata_origin IN ('capture-recovery','merge-removal')
+     ORDER BY m.moment_order";
+
 pub fn merge_removals_in(
     conn: &Connection,
     workspace_id: &str,
 ) -> Result<Vec<MergeRemoval>, DomainError> {
     validate_identifier(workspace_id, "workspace_id")?;
     let mut query = conn
-        .prepare(
-            "SELECT moment_id,version_id,object_id,path,text_sha,author_known FROM (
-               SELECT moment_order,moment_id,version_id,object_id,path,
-                 payload_before_blob_sha256 AS text_sha,author_json IS NOT NULL AS author_known
-               FROM moments WHERE workspace_id=?1 AND metadata_origin=?2
-               ORDER BY moment_order DESC LIMIT ?3)
-             ORDER BY moment_order",
-        )
+        .prepare(MERGE_REMOVALS_SQL)
         .map_err(DomainError::sql_corrupt)?;
     let rows = query
         .query_map(
@@ -245,11 +257,7 @@ pub fn capture_recoveries_in(
 ) -> Result<Vec<CaptureRecovery>, DomainError> {
     validate_identifier(workspace_id, "workspace_id")?;
     let mut query = conn
-        .prepare(
-            "SELECT m.moment_id,m.version_id,m.object_id,m.path,m.metadata_correlation_id,
-             EXISTS(SELECT 1 FROM moments c WHERE c.workspace_id=m.workspace_id AND c.moment_id=m.metadata_correlation_id AND c.operation='delete')
-             FROM moments m WHERE m.workspace_id=?1 AND m.metadata_origin=?2 ORDER BY m.moment_order",
-        )
+        .prepare(CAPTURE_RECOVERIES_SQL)
         .map_err(DomainError::sql_corrupt)?;
     query
         .query_map(params![workspace_id, CAPTURE_RECOVERY_ORIGIN], |row| {
@@ -322,4 +330,68 @@ pub fn record_deleted_capture_recovery_in_tx(
     tx.execute("INSERT INTO moments(workspace_id,moment_order,moment_id,version_id,object_id,path,recorded_at_ms,operation,after_blob_sha256,before_present,before_blob_sha256,metadata_origin,metadata_correlation_id,author_json,before_content_kind,payload_before_path,payload_before_content_kind,payload_before_blob_sha256,after_content_kind,payload_after_path,payload_after_content_kind,payload_after_blob_sha256) VALUES(?1,?2,?3,?4,?5,?6,?7,'write',?12,2,?8,?9,?10,?11,'text',?6,'text',?8,'text',?6,'text',?12)",
         params![workspace_id,order,moment_id,version_id,object_id,path,now_ms,typing_sha,CAPTURE_RECOVERY_ORIGIN,delete_id,author_json,empty_sha]).map_err(DomainError::sql_persist)?;
     Ok(true)
+}
+
+#[test]
+fn notice_queries_seek_by_workspace_and_origin_without_statistics() {
+    let (_scratch, _, store) = dohc_engine_testkit::open_store();
+    for (sql, binds) in [
+        (
+            CAPTURE_RECOVERIES_SQL,
+            params!["ws", CAPTURE_RECOVERY_ORIGIN],
+        ),
+        (
+            MERGE_REMOVALS_SQL,
+            params!["ws", MERGE_REMOVAL_ORIGIN, MERGE_REMOVALS_LISTED],
+        ),
+    ] {
+        let plan = store
+            .read_with(|conn| {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                stmt.query_map(binds, |row| row.get::<_, String>(3))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("moments_capture_notices")
+                    && step.contains("workspace_id=?")
+                    && step.contains("metadata_origin=?")),
+            "{plan:?}"
+        );
+    }
+}
+
+#[test]
+fn notice_queries_keep_the_two_stored_origins_separate_until_cleared() {
+    let (_scratch, _, mut store) = dohc_engine_testkit::open_main_store("ws", 1);
+    store
+        .write_with(&crate::NoFaults, |tx| {
+            // Seed the persisted literals independently of the bound constants.
+            tx.execute_batch(
+                "INSERT INTO file_objects VALUES ('ws','obj',1);
+                 INSERT INTO blobs VALUES ('sha',4,'text');
+                 INSERT INTO moments(workspace_id,moment_order,moment_id,version_id,object_id,path,
+                     recorded_at_ms,operation,after_blob_sha256,before_present,metadata_origin,
+                     metadata_correlation_id,payload_before_blob_sha256) VALUES
+                   ('ws',1,'d','main','obj','a.md',1,'delete','sha',0,'local',NULL,NULL),
+                   ('ws',2,'r','main','obj','a.md',2,'write','sha',0,'capture-recovery','d','sha'),
+                   ('ws',3,'m','main','obj','a.md',3,'write','sha',0,'merge-removal','d','sha');",
+            )
+            .unwrap();
+            let recoveries = capture_recoveries_in(tx, "ws")?;
+            assert_eq!(recoveries.len(), 1);
+            assert_eq!(recoveries[0].moment_id, "r");
+            assert!(recoveries[0].deleted);
+            let removals = merge_removals_in(tx, "ws")?;
+            assert_eq!(removals.len(), 1);
+            assert_eq!(removals[0].moment_id, "m");
+            assert_eq!(removals[0].quote, "text");
+            clear_capture_recovery_in(tx, "ws", "r")?;
+            clear_capture_recovery_in(tx, "ws", "m")?;
+            assert!(capture_recoveries_in(tx, "ws")?.is_empty());
+            assert!(merge_removals_in(tx, "ws")?.is_empty());
+            Ok::<_, DomainError>(())
+        })
+        .unwrap();
 }
