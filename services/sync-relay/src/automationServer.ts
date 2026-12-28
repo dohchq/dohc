@@ -1699,7 +1699,8 @@ export async function startAutomationServer(options: AutomationServerOptions) {
   // account reads runs nothing.
   function replicaChanged(workspaceId: string): void {
     const opened = copies.replica(workspaceId);
-    const replica = opened?.reasons.includes("automation") ? opened : undefined;
+    const replica =
+      opened?.reasons.includes("automation") && !opened.waitingForPush ? opened : undefined;
     const current = hosted.get(workspaceId);
     if (current ? current.replica === replica : replica === undefined) return;
     const opening = current ? close(current) : Promise.resolve();
@@ -1709,6 +1710,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
           !closed &&
           !workspaceIsDeleted(storage, workspaceId) &&
           replica &&
+          !replica.waitingForPush &&
           copies.replica(workspaceId) === replica &&
           !hosted.has(workspaceId)
         )

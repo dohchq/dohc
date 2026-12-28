@@ -849,6 +849,37 @@ describe("the automation replicas", () => {
     expect(copy.holdsWork).toBe(false);
   });
 
+  it("reopens a phone copy for inbound reads while its push is blocked by storage", async () => {
+    const { storage, log } = await relay();
+    log(1);
+    const engine = fakeEngine();
+    const quota = new EngineRequestError(
+      1,
+      { code: "QUOTA_EXCEEDED", message: "full", retry: "no" },
+      "sync.push",
+    );
+    engine.failPush(quota);
+    engine.backlog(33); // One more page than the first pass can pull.
+    const { running, pass } = await stepped(
+      storage,
+      () => new Map([[WORKSPACE, ["account"] as const]]),
+      { onError: () => {} },
+    );
+    const copy = running.replica(WORKSPACE)!;
+    expect(engine.methods()).toContain("sync.commitCursor");
+    expect(running.failedSyncs().get(WORKSPACE)).toBe(quota);
+    expect(copy.waitingForPush).toBe(true);
+    expect(running.filling(WORKSPACE)).toBe(true);
+    await copy.sync(undefined, "phone-read");
+    expect(running.filling(WORKSPACE)).toBe(false);
+    await expect(copy.sync()).rejects.toBe(quota);
+    engine.failPush(false);
+    await pass(WORKSPACE);
+    expect(copy.pulledHead).toBeGreaterThan(0);
+    expect(copy.waitingForPush).toBe(false);
+    expect(running.failedSyncs().has(WORKSPACE)).toBe(false);
+  });
+
   it("pushes what applying a pull made the copy save, before the sync ends", async () => {
     const { storage } = await relay();
     const engine = fakeEngine();
