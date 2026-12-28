@@ -70,6 +70,7 @@ import {
 } from "../../../apps/desktop/src/workspaces/sharedChannels";
 import { createShowOnPhone } from "../../../apps/desktop/src/workspaces/showOnPhone";
 import { installWorkspaceDataKey } from "../../../apps/desktop/src/workspaces/workspaceDataKey";
+import { waitForRecoveryPrune } from "../../../apps/desktop/src/workspaces/workspaceDeleteRecovery";
 import { readLocalStateFrom } from "../../../apps/desktop/src/workspaces/workspaceLocalState";
 import { createWorkspaceEngineCapture } from "../../../apps/desktop/src/workspaces/workspaceEngineCapture";
 import { deleteWorkspacePathByHand } from "../../../apps/desktop/src/workspaces/workspaceFileMoves";
@@ -150,6 +151,13 @@ const resolvePhoneSession: ResolveAccountSession = async (request) => {
     expiresAtMs: Number.MAX_SAFE_INTEGER,
     clientKind: "phone",
   } satisfies AccountSession;
+};
+
+type Versions = {
+  ok: boolean;
+  refusal?: string;
+  headMomentId: string;
+  versions: { momentId: string; savedAtMs: number }[];
 };
 
 async function startRealStack(
@@ -458,6 +466,23 @@ async function startRealStack(
     return (JSON.parse(text) as { ok: true; result: T }).result;
   };
 
+  // The copy can already show a Y.Doc edit before the host's file moment arrives.
+  // Restoring with that interim head would be stale before the other guards run.
+  const listedAfterSave = (page: { path: string; objectId: string }) =>
+    vi.waitUntil(
+      async () => {
+        const versions = await phoneOp<Versions>("pageVersions", page);
+        expect(versions.ok).toBe(true);
+        const saved = storage.objectMoment({
+          workspaceId: WORKSPACE,
+          versionId: "main",
+          objectId: page.objectId,
+        });
+        return versions.headMomentId === saved?.momentId && versions;
+      },
+      { timeout: REAL_DAEMON_DEADLINE_MS },
+    );
+
   const openPhoneLive = async (path: string) => {
     type OpenAnswer =
       | {
@@ -592,6 +617,7 @@ async function startRealStack(
     storage,
     copies: () => copies!,
     phoneOp,
+    listedAfterSave,
     requestOp,
     openPhoneLive,
     restartCopies,
@@ -1709,6 +1735,7 @@ describe.skipIf(engine.missing)(
         let signedOut = false;
         const stack = await startRealStack({ phoneSignedOut: () => signedOut });
         const { desktop, desktopCapture, push, pull, onDesktop } = await openDesktop(stack);
+        cleanup.push(() => waitForRecoveryPrune(desktop.workspace.rootPath));
         type Row = {
           path: string;
           objectId: string;
@@ -1896,12 +1923,6 @@ describe.skipIf(engine.missing)(
       async () => {
         const stack = await startRealStack();
         const path = "notes/plan.md";
-        type Versions = {
-          ok: boolean;
-          refusal?: string;
-          headMomentId: string;
-          versions: { momentId: string; savedAtMs: number }[];
-        };
         const { objectId } = await stack.phoneOp<{ objectId: string }>("createPage", {
           path,
           requestId: "versions-create",
@@ -1914,22 +1935,6 @@ describe.skipIf(engine.missing)(
           await live.disconnect();
         };
         const list = () => stack.phoneOp<Versions>("pageVersions", page);
-        // The copy can already show the Y.Doc edit before the host's file moment arrives.
-        // A restore with that interim head would be stale before it checks for a live editor.
-        const listedAfterSave = () =>
-          vi.waitUntil(
-            async () => {
-              const versions = await list();
-              expect(versions.ok).toBe(true);
-              const saved = stack.storage.objectMoment({
-                workspaceId: WORKSPACE,
-                versionId: "main",
-                objectId,
-              });
-              return versions.headMomentId === saved?.momentId && versions;
-            },
-            { timeout: REAL_DAEMON_DEADLINE_MS },
-          );
         const text = async (momentId: string) =>
           (
             await stack.phoneOp<{ ok: boolean; text?: string }>("readPageVersion", {
@@ -1947,7 +1952,7 @@ describe.skipIf(engine.missing)(
 
         await type("First plan");
         await type("Second plan");
-        const listed = await listedAfterSave();
+        const listed = await stack.listedAfterSave(page);
         const texts = await Promise.all(listed.versions.map((one) => text(one.momentId)));
         expect(texts[0]).toContain("First plan");
         expect(texts[0]).not.toContain("Second plan");
@@ -1968,7 +1973,7 @@ describe.skipIf(engine.missing)(
         });
         expect(await current()).toContain("Third plan");
 
-        const newest = await listedAfterSave();
+        const newest = await stack.listedAfterSave(page);
         const latest = (await current())!;
         // A collision detected in the engine transaction must not turn into a server error.
         const collision = vi
@@ -2025,7 +2030,7 @@ describe.skipIf(engine.missing)(
           refusal: "stale-object",
         });
         expect(await current()).toContain("Typed after the restore");
-        expect((await list()).versions.map((one) => one.momentId)).toContain(
+        expect((await stack.listedAfterSave(page)).versions.map((one) => one.momentId)).toContain(
           again.restoredMomentId,
         );
         expect(await text(again.restoredMomentId!)).toBe(latest);
@@ -2333,10 +2338,7 @@ describe.skipIf(engine.missing)(
         const onComputer = async () => (await onDesktop((files) => files.readTextFile(file)))?.text;
         expect(await onComputer()).toBe(two);
         const page = { path, objectId };
-        const { headMomentId, versions } = await stack.phoneOp<{
-          headMomentId: string;
-          versions: { momentId: string }[];
-        }>("pageVersions", page);
+        const { headMomentId, versions } = await stack.listedAfterSave(page);
         let target: string | undefined;
 
         for (const v of versions) {
