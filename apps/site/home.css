@@ -535,7 +535,7 @@ main img { image-rendering: pixelated; }
 /* ---------- the garage ---------- */
 
 .under {
-  --tall: clamp(560px, 46vw, 960px);
+  --tall: clamp(615px, 47.5vw, 960px);
   --edge: max(4.5vw, (100vw - 1380px) / 2);
   /* What the workbench leaves for the words. */
   --room: calc(100vw - var(--tall) * 340 / 268 - var(--edge) - 1.5vw);
@@ -559,9 +559,10 @@ main img { image-rendering: pixelated; }
 
 /* Six cylinders, six jobs. */
 .jobs ol { margin-top: 20px; padding: 5px 16px; border: solid #17172b; border-width: 4px 4px 0; box-shadow: 0 4px #f09a45, 0 8px #17172b; background: #2b1c30; counter-reset: job; }
-.jobs li { display: flex; align-items: center; gap: 12px; padding-block: 6px; font-size: clamp(14px, 1.16vw, 19px); line-height: 1.35; letter-spacing: -.015em; counter-increment: job; }
-.jobs li + li { border-top: 1px solid #ffffff1f; }
-.jobs li::before { content: counter(job); flex: none; width: 1.6em; font: 700 1em/1.6 var(--font-display); text-align: center; color: #2b1c30; background: #ffc98b; }
+.jobs li { display: grid; grid-template-columns: auto 1fr; column-gap: 14px; align-items: center; padding-block: 5px; font-size: clamp(16px, 1.25vw, 17.5px); line-height: 1.25; letter-spacing: -.015em; counter-increment: job; }
+.jobs li::before { content: counter(job); grid-row: span 2; width: 1.9em; font: 700 1.05em/1.9 var(--font-display); text-align: center; color: #2b1c30; background: #ffc98b; }
+.jobs b { font-weight: 650; }
+.jobs span { font-size: .84em; text-wrap: pretty; line-height: 1.35; letter-spacing: -.01em; color: #dcc6c4; }
 .jobs a { display: inline-block; margin-top: 24px; font-size: 16px; color: #ffc98b; text-underline-offset: 4px; }
 
 .bench { position: absolute; inset: 0 0 0 auto; border: 0; background: none; text-align: center; }
@@ -618,7 +619,7 @@ main img { image-rendering: pixelated; }
   .under:not([data-ran]) .bench:hover .covers { animation: idle .14s steps(2) -.07s infinite; }
 }
 @keyframes idle { 50% { translate: 0 -1.5px; } }
-@media (max-width: 1180px) {
+@media (max-width: 1260px) {
   .under { height: auto; padding: 0; background: #251c31; }
   .under > :is(.section-head, .jobs) { width: min(90%, 640px); margin-inline: 5%; }
   .under .section-head { padding: clamp(62px, 9vw, 96px) 0 44px; }
@@ -631,7 +632,7 @@ main img { image-rendering: pixelated; }
   .orders li { column-gap: 8px; }
   .stamp { right: -5px; }
   .jobs { padding-bottom: 56px; }
-  .jobs li { padding-block: 8px; font-size: clamp(15px, 2vw, 18px); }
+  .jobs li { padding-block: 8px; font-size: clamp(17px, 2vw, 20px); }
 }
 
 /* ---------- the desk by the window ---------- */
