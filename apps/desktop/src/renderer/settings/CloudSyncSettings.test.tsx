@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { SYNCED as SYNC_STATUS } from "../../testing/syncStatus";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CloudStatusResult,
@@ -15,7 +16,7 @@ import {
 } from "../../workspaces/cloudConfiguration";
 import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { CloudSyncSettings, type CloudSettings } from "./CloudSyncSettings";
+import { CloudSyncSettings as Settings, type CloudSettings } from "./CloudSyncSettings";
 
 const bridgeMock = {
   openExternalUrl: vi.fn(async () => {}),
@@ -30,13 +31,6 @@ const bridgeMock = {
 
 vi.mock("../bridge", () => ({
   bridge: () => bridgeMock,
-}));
-// The usage row reads in a workspace session, which these tests don't open.
-// It reads again whenever its key changes.
-vi.mock("./CloudUsageRow", () => ({
-  CloudUsageRow: (props: { sessionKey: string | null }) => (
-    <i data-testid="usage-key" data-key={props.sessionKey} />
-  ),
 }));
 const opened = vi.hoisted(() => vi.fn());
 // Its own test covers it.
@@ -94,8 +88,33 @@ function cloud(
 
 const syncSwitch = () => screen.getByRole("switch", { name: "Sync this workspace" });
 
+function CloudSyncSettings(props: ComponentProps<typeof Settings>) {
+  return (
+    <WorkspaceSessionProvider workspaceId={props.workspaceId}>
+      <Settings {...props} />
+    </WorkspaceSessionProvider>
+  );
+}
+
+function usage(storageBytes: number, storageLimitBytes: number, billingUrl: string | null = null) {
+  return {
+    status: "available",
+    usage: {
+      planName: null,
+      billingUrl,
+      storageBytes,
+      storageLimitBytes,
+      workspaces: 1,
+      workspaceLimit: 2,
+      publications: 0,
+      publicationLimit: 0,
+    },
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  bridgeMock.readServerAccountUsage.mockReset().mockReturnValue(deferred<never>().promise);
   bridgeMock.cloudEnableSync.mockReset().mockResolvedValue(undefined);
   bridgeMock.cloudStopSync.mockReset().mockResolvedValue(stopped("ws-1"));
   lease.stop.mockReset().mockReturnValue(lease.keepAgain);
@@ -105,27 +124,9 @@ afterEach(cleanup);
 
 describe("CloudSyncSettings", () => {
   it("uses the workspace's usual link opener for Manage plan", async () => {
-    const { CloudUsageRow } =
-      await vi.importActual<typeof import("./CloudUsageRow")>("./CloudUsageRow");
-
     const billingUrl = "https://example.test/plan";
-    bridgeMock.readServerAccountUsage.mockResolvedValueOnce({
-      status: "available",
-      usage: {
-        billingUrl,
-        storageBytes: 1,
-        storageLimitBytes: 20,
-        workspaces: 1,
-        workspaceLimit: 2,
-        publications: 0,
-        publicationLimit: 0,
-      },
-    });
-    render(
-      <WorkspaceSessionProvider workspaceId="ws-1">
-        <CloudUsageRow sessionKey="one" />
-      </WorkspaceSessionProvider>,
-    );
+    bridgeMock.readServerAccountUsage.mockResolvedValueOnce(usage(1, 20, billingUrl));
+    render(<CloudSyncSettings workspaceId="ws-1" cloud={cloud(SIGNED_IN)} />);
     fireEvent.click(await screen.findByRole("button", { name: "Manage plan" }));
     expect(opened).toHaveBeenCalledWith(billingUrl);
     expect(bridgeMock.openExternalUrl).not.toHaveBeenCalled();
@@ -197,13 +198,12 @@ describe("CloudSyncSettings", () => {
         cloud={cloud({ ...SYNCED, sessionKey: "a" }, { syncStatus })}
       />
     );
-    const key = () => screen.getByTestId("usage-key").dataset.key;
     const { rerender } = render(page({ ...base, state: "synced" } as SyncStatusResult));
-    const roomy = key();
+    expect(bridgeMock.readServerAccountUsage).toHaveBeenCalledOnce();
     rerender(page({ ...base, state: "sync-failed", syncFailure } as SyncStatusResult));
-    expect(key()).not.toBe(roomy);
+    expect(bridgeMock.readServerAccountUsage).toHaveBeenCalledTimes(2);
     rerender(page({ ...base, state: "synced" } as SyncStatusResult));
-    expect(key()).toBe(roomy);
+    expect(bridgeMock.readServerAccountUsage).toHaveBeenCalledTimes(3);
   });
 
   // Main refuses to enroll a shared view, so the page offers no switch that
@@ -258,12 +258,7 @@ describe("CloudSyncSettings", () => {
     });
     bridgeMock.copyWorkspace.mockReturnValue(deferred<never>().promise);
     const settings = (workspaceId: string) => (
-      <WorkspaceSessionProvider workspaceId={workspaceId}>
-        <CloudSyncSettings
-          workspaceId={workspaceId}
-          cloud={cloud(SYNCED, { syncStatus: missing })}
-        />
-      </WorkspaceSessionProvider>
+      <CloudSyncSettings workspaceId={workspaceId} cloud={cloud(SYNCED, { syncStatus: missing })} />
     );
     const { rerender } = render(settings("ws-1"));
     fireEvent.click(screen.getByTestId("copy-workspace-open"));
@@ -450,29 +445,48 @@ describe("CloudSyncSettings", () => {
     expect(bridgeMock.cloudEnableSync).toHaveBeenCalledOnce();
   });
 
-  it("keeps the reason beside the switch until sync is tried again", async () => {
+  it("refreshes usage after a partial upload and keeps the reason until sync is tried again", async () => {
     const reason =
-      "dohc couldn't turn on sync because dohc Drive is busy. Wait a minute, then turn on sync again.";
-    bridgeMock.cloudEnableSync.mockRejectedValueOnce(new Error(reason));
+      'dohc could not start syncing this workspace because it could not move Collection "List 22" to dohc Drive. The server is full.';
+    const retry = deferred<void>();
+    const mb = 1024 * 1024;
+    let figures = usage(mb, 20 * mb);
+    bridgeMock.readServerAccountUsage.mockImplementation(async () => figures);
+    bridgeMock.cloudEnableSync
+      .mockImplementationOnce(async () => {
+        figures = usage(19 * mb, 20 * mb);
+        throw new Error(reason);
+      })
+      .mockReturnValueOnce(retry.promise);
     const settings = cloud(SIGNED_IN);
     const page = (status: CloudStatusResult) => (
-      <CloudSyncSettings workspaceId="ws-1" cloud={{ ...settings, status }} />
+      <CloudSyncSettings
+        workspaceId="ws-1"
+        cloud={{ ...settings, status: { ...status, sessionKey: "owner" } }}
+      />
     );
     const { rerender } = render(page(SIGNED_IN));
+    await screen.findByText(/1 MB of 20 MB/);
 
-    fireEvent.click(syncSwitch());
+    await act(async () => fireEvent.click(syncSwitch()));
     // The notice can be replaced by the next failure's, so the row says it too.
-    expect((await screen.findByTestId("cloud-sync-stopped")).textContent).toBe(reason);
+    expect(screen.getByTestId("cloud-sync-stopped").textContent).toBe(reason);
     expect(settings.onError).toHaveBeenCalledOnce();
     expect(syncSwitch().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByTestId("cloud-usage-summary").textContent).toContain("19 MB of 20 MB");
 
     fireEvent.click(syncSwitch());
-    await waitFor(() => expect(syncSwitch().getAttribute("aria-checked")).toBe("true"));
+    expect(bridgeMock.readServerAccountUsage).toHaveBeenCalledTimes(2);
+    figures = usage(24 * mb, 40 * mb);
+    await act(async () => retry.resolve());
+    expect(syncSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByTestId("cloud-usage-summary").textContent).toContain("24 MB of 40 MB");
+    expect(bridgeMock.readServerAccountUsage).toHaveBeenCalledTimes(3);
     expect(screen.queryByTestId("cloud-sync-stopped")).toBeNull();
 
     // An old reason doesn't come back when sync is paused later.
     rerender(page(SYNCED));
-    rerender(page({ ...SIGNED_IN, syncPause: PAUSE_BY_YOU }));
+    await act(async () => rerender(page({ ...SIGNED_IN, syncPause: PAUSE_BY_YOU })));
     expect(screen.getByTestId("cloud-sync-paused")).toBeTruthy();
     expect(screen.queryByTestId("cloud-sync-stopped")).toBeNull();
   });

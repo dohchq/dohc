@@ -148,6 +148,7 @@ export function CloudSyncSettings(props: {
   // Why turning sync on failed. Other failures can take the place of its toast,
   // so the row keeps the reason until the next try.
   const [stopped, setStopped] = useState<string | null>(null);
+  const [lastFailedEnable, setLastFailedEnable] = useState(0);
   const passphrasePurpose = prompt?.purpose ?? null;
   const [passphrase, setPassphrase] = useState("");
   const [drive, setDrive] = useState<DriveSignIn>({ kind: "idle" });
@@ -313,7 +314,11 @@ export function CloudSyncSettings(props: {
       // uses. So does any failure that arrives after the page closed. Its
       // retry then opens the page again.
       const words = ipcErrorMessage(cause, "dohc could not enable sync for this workspace.");
-      if (here() && !sync.workspaceSynced) setStopped(words);
+      if (here() && !sync.workspaceSynced) {
+        setStopped(words);
+        // Some Collections may already be on the server even though sync stayed off.
+        setLastFailedEnable(request);
+      }
       cloud.onError({
         message: words,
         cause,
@@ -644,11 +649,12 @@ export function CloudSyncSettings(props: {
       {status.connected ? (
         <CloudUsageRow
           sessionKey={
-            // Read again once this home is on the server, when the figures count
-            // it, and once a limit stops sync or there is room again.
+            // Read again after setup succeeds or stops, and when a limit
+            // stops sync or there is room again.
             status.sessionKey
               ? [
                   status.sessionKey,
+                  lastFailedEnable,
                   sync.workspaceSynced,
                   !!syncStatus?.lastSyncedAtMs,
                   syncStatus?.syncFailure?.cause === "limit-reached",
