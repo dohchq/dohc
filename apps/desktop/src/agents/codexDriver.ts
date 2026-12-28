@@ -137,7 +137,7 @@ export const codexDriver: AgentToolDriver = {
         `mcp_servers.${CODEX_RUN_NAME}.cwd=${tomlString(cliBin)}`,
         `mcp_servers.${CODEX_RUN_NAME}.required=true`,
         // Codex passes an MCP server only the variables it names.
-        `mcp_servers.${CODEX_RUN_NAME}.env_vars=['DOHC_RUN_SECRET']`,
+        `mcp_servers.${CODEX_RUN_NAME}.env_vars=['DOHC_RUN_SECRET','DOHC_RUN_ID']`,
         // approval_policy=never refuses a tool that would ask, so every dohc tool,
         // including one added later, is approved.
         `mcp_servers.${CODEX_RUN_NAME}.default_tools_approval_mode='approve'`,
