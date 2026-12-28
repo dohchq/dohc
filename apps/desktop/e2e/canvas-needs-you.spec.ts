@@ -77,6 +77,14 @@ test("questions from a Room and a T3 Code thread are answered one after another 
     await expect(badges).toHaveText(["1", "1"]);
     await expect(count).toHaveText("2");
     const panel = page.getByTestId("needs-you");
+    await page.getByRole("button", { name: "Focus mode", exact: true }).click();
+    await page.mouse.move(80, 100);
+    await expect(count).toHaveCSS("opacity", "1");
+    await expect(count).toHaveCSS("pointer-events", "auto");
+    await count.click();
+    await expect(panel.getByTestId("needs-you-question")).toHaveText("Which day do we ship?");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Focus mode", exact: true }).click();
     await badges.last().click();
     await expect(panel.getByText("Which country?")).toBeVisible();
     await expect(current).toHaveAttribute("data-current-canvas", here);

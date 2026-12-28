@@ -2851,6 +2851,16 @@ function Desk({
   const needsYouStore = useNeedsYouStore(workspaceId, report);
   const recordsById = useMemo(() => new Map(records.map((r) => [r.layout.id, r])), [records]);
   const recordsByRoom = useMemo(() => new Map(records.map((r) => [r.channel.id, r])), [records]);
+  const canvasOf = useCallback<NeedsYouHome["canvasOf"]>(
+    (place) => {
+      const record =
+        "canvasId" in place
+          ? recordsById.get(place.canvasId)
+          : place.channelId && recordsByRoom.get(place.channelId);
+      return record ? record.layout : null;
+    },
+    [recordsById, recordsByRoom],
+  );
   const needsYou = {
     store: needsYouStore,
     behind: list,
@@ -2858,13 +2868,7 @@ function Desk({
       workspaceId,
       report,
       notice,
-      canvasOf(place) {
-        const record =
-          "canvasId" in place
-            ? recordsById.get(place.canvasId)
-            : place.channelId && recordsByRoom.get(place.channelId);
-        return record ? record.layout : null;
-      },
+      canvasOf,
       openChat: openChatTarget,
       openWidget: ({ canvasId, linkId }) => openThreadWidget({ canvas: canvasId, link: linkId }),
       openPath: (file) => runtime.openHomeFile(file),

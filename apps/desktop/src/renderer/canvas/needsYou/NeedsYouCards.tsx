@@ -481,9 +481,7 @@ export function ThreadQuestionCard({
   }, [settled, surely, stack, id]);
   const shows = over ? "ended" : view === "form" ? "question" : "loading";
   const [failure, setFailure] = useState<string | null>(null);
-  const canvas = home.canvasOf(
-    source.from === "widget" ? { canvasId: source.canvasId } : { channelId: null },
-  );
+  const canvas = source.from === "widget" ? home.canvasOf({ canvasId: source.canvasId }) : null;
   async function openInTool() {
     setFailure(null);
     try {
@@ -622,6 +620,16 @@ function JustBefore({
   );
 }
 
+/** Also used when a badge changes the scope but leaves the same question mounted. */
+export function focusAnswer(root: HTMLElement) {
+  const first = (selector: string) => root.querySelector<HTMLElement>(selector);
+  (
+    first("[data-first-focus]") ??
+    first("[data-testid$=poll-other-input], [data-testid$=poll-note]") ??
+    first("[data-testid$=poll-option], textarea, input")
+  )?.focus({ preventScroll: true });
+}
+
 function Card(props: {
   shows: "loading" | "question" | "posted" | "ended";
   holdsFocus: () => boolean;
@@ -648,12 +656,7 @@ function Card(props: {
   useLayoutEffect(() => {
     // Its controls are off while an answer is on its way, so focus comes back when that fails.
     if (shows === "loading" || busy || !holdsFocus()) return;
-    const first = (selector: string) => card.current?.querySelector<HTMLElement>(selector);
-    (shows === "ended" || shows === "posted"
-      ? first("[data-first-focus]")
-      : (first("[data-testid$=poll-other-input], [data-testid$=poll-note]") ??
-        first("[data-testid$=poll-option], textarea, input"))
-    )?.focus({ preventScroll: true });
+    if (card.current) focusAnswer(card.current);
   }, [shows, busy, holdsFocus]);
   return (
     <article ref={card} data-testid="needs-you-card">

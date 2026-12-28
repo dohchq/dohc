@@ -37,7 +37,7 @@ const shift = (tab: HTMLElement, x: number) => {
 };
 
 // Drags a tab along its row. Only styles change until the drop, which reorders
-// the canvases once. Every other tab slides with the buttons' own transition,
+// the canvases once. Every other tab slides with the slots' transition,
 // which reduced motion turns off.
 export function useTabDrag(order: string, move: (from: string, to: string) => void) {
   const drag = useRef<TabDrag | null>(null);

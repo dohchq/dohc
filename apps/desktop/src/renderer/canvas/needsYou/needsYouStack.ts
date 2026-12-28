@@ -73,6 +73,8 @@ export interface NeedsYouStack {
   readChats(read: SourceRead<ChatQuestion>): void;
   readThreads(read: SourceRead<ThreadQuestion>): void;
   open(inCanvas?: (question: WaitingQuestion) => boolean): void;
+  /** The home changed which Rooms belong to its canvases. */
+  canvasesChanged(): void;
   close(): void;
   /** The question took this person's answer. The next one takes its place. `sent` says what went where. */
   answered(id: string, sent: string): void;
@@ -243,6 +245,11 @@ export function createNeedsYouStack(options: {
         unskipHere();
         next();
       }
+      publish();
+    },
+    canvasesChanged() {
+      if (!scope) return;
+      if (!top) next();
       publish();
     },
     close() {

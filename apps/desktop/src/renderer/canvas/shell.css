@@ -168,7 +168,13 @@
 /* Too short for both rows as well, so a full-size widget or drawing takes the tabs' place.
    Back to canvas and Done drawing bring them back. */
 @media (max-width:660px) and (max-height:400px) {
-  .cv-shell:has([data-current-canvas] > :is([data-cv-has-expanded],[data-cv-ink-active])):not(:has(.cv-footer .cv-needs)) .cv-strip:not(:has(.cv-pop,[role=menu])) {display:none}
+  .cv-shell:has([data-current-canvas] > :is([data-cv-has-expanded],[data-cv-ink-active])):not(:has(.cv-footer .cv-needs)) .cv-strip:not(:has(.cv-pop,[role=menu])) {
+    &:not(:has(> .cv-needs-badge)) {display:none}
+    &:has(> .cv-needs-badge) {
+      position:absolute;left:0;bottom:0;
+      & :is(.cv-tabs,.cv-new) {display:none}
+    }
+  }
   .cv-shell .cv-card[data-cv-expanded] {bottom:74px}
   .cv-shell .cv-welcome {
     padding:0;background:none;
@@ -204,20 +210,20 @@
   & .cv-top:not(:hover,:has(:focus-visible,.cv-pop,[aria-expanded=true])) > :is(.cv-bar,.cv-tools) {opacity:0}
   & .cv-more-tabs {display:block}
   & .cv-tabs {padding-inline:2px;margin-inline:-2px;scroll-padding-inline:2px}
-  /* Only the current tab shows, as its own pill. The others keep their places,
+  /* The current tab and any total stay visible. The others keep their places,
      so revealing them on hover never moves the tab under the pointer.
      A settled canvas has no tab, so there the row stays. */
   & .cv-strip:has([aria-current]):not(:hover,:has(:focus-visible,[aria-expanded=true],[data-cv-held])) {
     background:transparent;box-shadow:none;backdrop-filter:none;pointer-events:none;
     /* Room inside the scrolling row for the pill's ring and shadow. */
     & .cv-tabs {padding-bottom:17px;margin-bottom:-17px}
-    & .cv-btn[aria-current] {
+    & .cv-btn[aria-current],& .cv-all:has(~ .cv-needs-badge) {
       pointer-events:auto;background:var(--cv-glass);
       box-shadow:0 1px 2px #5039110b,0 7px 18px -8px light-dark(#50391125,#0007),0 0 0 1px var(--cv-line);
     }
     /* Keep these in the tab order while focus moves between controls. */
-    & .cv-btn[aria-current] + .cv-needs-badge {pointer-events:auto}
-    & :is(.cv-btn:not([aria-current]),.cv-new,.cv-all,.cv-all ~ .cv-needs-badge,.cv-btn:not([aria-current]) + .cv-needs-badge) {opacity:0;pointer-events:none}
+    & > .cv-needs-badge,& .cv-btn[aria-current] + .cv-needs-badge {pointer-events:auto}
+    & :is(.cv-btn:not([aria-current]),.cv-new,.cv-all:not(:has(~ .cv-needs-badge)),.cv-btn:not([aria-current]) + .cv-needs-badge) {opacity:0;pointer-events:none}
   }
   & .cv-strip:is(:hover,:has(:focus-visible,[aria-expanded=true],[data-cv-held])) .cv-more-tabs {opacity:0}
   /* Only the Focus toggle shows, as its own pill. The zoom keeps its space,
@@ -260,7 +266,7 @@
 .cv-top .cv-pop {left:16px;top:58px}
 .cv-shell[data-platform=darwin]:not([data-full-screen]) .cv-top .cv-pop {left:84px}
 .cv-strip .cv-pop {
-  left:0;bottom:calc(100% + 9px);
+  z-index:2;left:0;bottom:calc(100% + 9px);
   @media (max-width:660px) {max-width:calc(100vw - 38px);max-height:calc(100vh - 201px)}
   /* Over the tabs, between the header and the tools. */
   @media (max-width:660px) and (max-height:400px) {bottom:0;max-height:calc(100vh - 146px)}

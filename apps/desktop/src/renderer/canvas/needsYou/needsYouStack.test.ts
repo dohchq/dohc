@@ -58,6 +58,20 @@ describe("needs you stack", () => {
     expect(top()).toBe(other.id);
   });
 
+  it("picks up a restored Room without a new question read or losing skipped work", () => {
+    const { stack, top } = setup();
+    const a = chat("a", 1);
+    const b = chat("b", 2);
+    stack.readChats(whole(a, b));
+    const placed = new Set([a.id]);
+    stack.open((q) => placed.has(q.id));
+    stack.skip(a.id);
+    placed.add(b.id);
+    stack.canvasesChanged();
+    expect(top()).toBe(b.id);
+    expect(stack.view().skipped).toBe(1);
+  });
+
   it.each(["chats", "threads"])("shows the oldest question first when %s answer first", (first) => {
     const { stack, top } = setup();
     const older = thread("older", 10);

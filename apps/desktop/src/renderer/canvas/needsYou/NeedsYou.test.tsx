@@ -1122,8 +1122,14 @@ it("goes on from a question T3 Code says is over before the list does", async ()
 it("keeps an answer begun when a Room takes the thread over from its canvas", async () => {
   const home = stubHome([], [branch]);
   home.desktop.readCanvasThreadQuestion.mockResolvedValue(words("What should it be called?"));
-  show();
-  const list = await openList();
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <List tabs />
+    </WorkspaceSessionProvider>,
+  );
+  fireEvent.click(await screen.findByTestId("canvas-needs-you"));
+  const list = within(await screen.findByTestId("needs-you"));
+  expect(list.getByText("Shop")).toBeTruthy();
   fireEvent.change(await list.findByTestId("agent-thread-answer-own"), {
     target: { value: "Fair 20" },
   });
@@ -1135,6 +1141,8 @@ it("keeps an answer begun when a Room takes the thread over from its canvas", as
     },
   ]);
   await waitFor(() => expect(home.desktop.readAgentThreadQuestion).toHaveBeenCalled());
+  expect(list.queryByText("Shop")).toBeNull();
+  expect(list.getByText("Now in a Room")).toBeTruthy();
   expect((await list.findByTestId<HTMLTextAreaElement>("agent-thread-answer-own")).value).toBe(
     "Fair 20",
   );

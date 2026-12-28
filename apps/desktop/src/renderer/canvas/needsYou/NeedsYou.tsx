@@ -21,7 +21,7 @@ import { hasBlockingModal } from "../../modalFocus";
 import { onOverlayClose, onOverlayOpen } from "../../overlayStack";
 import type { Report } from "../types";
 import { createActivityCoalescer } from "../../workspaceActivityCoalescer";
-import { CardBehind, ChatQuestionCard, ThreadQuestionCard } from "./NeedsYouCards";
+import { CardBehind, ChatQuestionCard, ThreadQuestionCard, focusAnswer } from "./NeedsYouCards";
 import { createNeedsYouDrafts, type NeedsYouDrafts } from "./needsYouDrafts";
 import { createNeedsYouSends, type NeedsYouSends } from "./needsYouSends";
 import {
@@ -250,14 +250,16 @@ export function NeedsYou({
   const { stack } = store;
   const view = useSyncExternalStore(stack.subscribe, stack.view);
   const { waiting } = view;
-  const sources = useSources(home.workspaceId, store);
   // Undefined is closed, null is the whole home.
   const [scope, setScope] = useState<Canvas | null>();
   const open = scope !== undefined;
   const lookup = useRef(home.canvasOf);
   useLayoutEffect(() => {
     lookup.current = home.canvasOf;
-  }, [home.canvasOf]);
+    stack.canvasesChanged();
+  }, [home.canvasOf, stack]);
+  // A read in this same commit needs the new mapping, too.
+  const sources = useSources(home.workspaceId, store);
   const counts = useMemo(() => {
     const result = new Map<string, number>();
     for (const question of view.pending) {
@@ -297,7 +299,9 @@ export function NeedsYou({
     setFocused(false);
     if (!inside) return;
     // An answered question can take its badge with it.
-    const fallback = footer?.querySelector<HTMLElement>("[aria-current], .cv-new");
+    const fallback =
+      footer?.querySelector<HTMLElement>("[aria-current]") ??
+      footer?.querySelector<HTMLElement>(".cv-all");
     (button.current?.isConnected && !nothing ? button.current : fallback)?.focus();
   };
   const latestClose = useRef(close);
@@ -338,7 +342,9 @@ export function NeedsYou({
     if (open && holdsFocus()) panel.current?.focus();
   }, [open, cardId, holdsFocus]);
   useLayoutEffect(() => {
-    if (open) panel.current?.focus();
+    if (!open || !panel.current) return;
+    panel.current.focus();
+    focusAnswer(panel.current);
   }, [scope]);
   const words = noticesWords.questionsNeedYou(waiting, sources.cut || sources.unheard);
   const label = waiting
@@ -386,7 +392,15 @@ export function NeedsYou({
     );
   };
   const remaining = scope ? (counts.get(scope.id) ?? 0) : waiting;
-  const title = scope ? (home.canvasOf({ canvasId: scope.id })?.title ?? scope.title) : null;
+  // Keep the card still across a handoff, but never label a new destination with the old canvas.
+  const moved = scope && view.card && questionCanvas(view.card, home.canvasOf)?.id !== scope.id;
+  const title = moved
+    ? view.card?.kind === "thread" && view.card.source.from === "room"
+      ? "Now in a Room"
+      : null
+    : scope
+      ? (home.canvasOf({ canvasId: scope.id })?.title ?? scope.title)
+      : null;
   const list = open && (
     <div
       ref={panel}
