@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
+import { renameWithRetry } from "../atomicReplaceFile";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -156,7 +157,7 @@ export function createNamedDatasetCacheRegistry(options: {
       } finally {
         await file.close();
       }
-      await rename(temporary, target);
+      await renameWithRetry(temporary, target);
     } finally {
       await rm(temporary, { force: true });
     }
