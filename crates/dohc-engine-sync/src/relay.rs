@@ -1335,21 +1335,15 @@ fn replace_ordinary_pull_token(
     replacement: Option<&str>,
     faults: &dyn FaultInjector,
 ) -> Result<bool, RelayError> {
-    match store
-        .write_with(faults, |tx| {
-            tx.execute(
-                "UPDATE sync_identity SET ordinary_pull_token=?3 \
+    committed(store.write_with(faults, |tx| {
+        tx.execute(
+            "UPDATE sync_identity SET ordinary_pull_token=?3 \
                  WHERE workspace_id=?1 AND ordinary_pull_token=?2",
-                params![workspace_id, token, replacement],
-            )
-            .map(|changed| changed > 0)
-            .map_err(SyncError::persist)
-        })
-        .map_err(local)?
-    {
-        TxnOutcome::Committed(changed) => Ok(changed),
-        TxnOutcome::Crashed { .. } => Err(local(SyncError::FaultCrash)),
-    }
+            params![workspace_id, token, replacement],
+        )
+        .map(|changed| changed > 0)
+        .map_err(SyncError::persist)
+    }))
 }
 
 fn pull_objects(page: &[ReplicationEnvelope]) -> BTreeSet<String> {
@@ -1867,22 +1861,14 @@ fn select_file_versions(
     if *selection {
         return Ok(());
     }
-    match store
-        .write_with(faults, |tx| {
-            if !crate::ydoc_origination::can_originate_local_bases_in_tx(tx, workspace_id)? {
-                return Ok::<_, SyncError>(false);
-            }
-            crate::enrolment::backfill_file_versions_in_tx(tx, workspace_id)?;
-            Ok(true)
-        })
-        .map_err(local)?
-    {
-        TxnOutcome::Committed(selected) => {
-            *selection = selected;
-            Ok(())
+    *selection = committed(store.write_with(faults, |tx| {
+        if !crate::ydoc_origination::can_originate_local_bases_in_tx(tx, workspace_id)? {
+            return Ok::<_, SyncError>(false);
         }
-        TxnOutcome::Crashed { .. } => Err(local(SyncError::FaultCrash)),
-    }
+        crate::enrolment::backfill_file_versions_in_tx(tx, workspace_id)?;
+        Ok(true)
+    }))?;
+    Ok(())
 }
 
 /// The ops of one append, so its answer finds the request that asked for it.
@@ -2819,17 +2805,12 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     if ops.is_empty() {
                         break;
                     }
-                    match crate::outbound::repair_queued_moment_authors(
+                    committed(crate::outbound::repair_queued_moment_authors(
                         store,
                         &mut ops,
                         faults,
                         self.transport.publishes_native_settlements(),
-                    )
-                    .map_err(local)?
-                    {
-                        TxnOutcome::Committed(()) => {}
-                        TxnOutcome::Crashed { .. } => return Err(local(SyncError::FaultCrash)),
-                    }
+                    ))?;
                     let prefix =
                         crate::owner_publication_prefix(store, workspace_id, &ops, max_read_bytes)
                             .map_err(local)?;
@@ -3316,7 +3297,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
         for (origin_id, max_seq) in pulled_foreign_max {
             if max_seq > read_pushed_seq(store, workspace_id, &origin_id).map_err(local)? {
-                match write_pushed_seq(
+                match committed(write_pushed_seq(
                     store,
                     workspace_id,
                     &origin_id,
@@ -3324,18 +3305,12 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     faults,
                     leases,
                     now_ms,
-                )
-                .map_err(local)
-                {
-                    Ok(TxnOutcome::Committed((declined, backfilled))) => {
+                )) {
+                    Ok((declined, backfilled)) => {
                         if backfilled {
                             cache.clear();
                         }
                         sharing_declined.extend(declined);
-                    }
-                    Ok(TxnOutcome::Crashed { .. }) => {
-                        cache.clear();
-                        return Err(RelayError::Local("injected-crash".to_owned()));
                     }
                     Err(error) => {
                         cache.clear();
@@ -3540,12 +3515,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
                 Some(_) => return Err(RelayError::InvalidResponse),
                 None => {
-                    let token = match crate::cursor::begin_ordinary_pull(store, &identity, faults)
-                        .map_err(local)?
-                    {
-                        TxnOutcome::Committed(token) => token,
-                        TxnOutcome::Crashed { .. } => return Err(local(SyncError::FaultCrash)),
-                    };
+                    let token =
+                        committed(crate::cursor::begin_ordinary_pull(store, &identity, faults))?;
                     *fetching = Some(FetchPullToken {
                         identity: identity.clone(),
                         token: token.clone(),
@@ -4424,18 +4395,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             if !response.ops.is_empty() || response.next_cursor != cursor {
                 return Err(RelayError::InvalidResponse);
             }
-            match crate::hosted::adopt_scope(
+            committed(crate::hosted::adopt_scope(
                 store,
                 workspace_id,
                 &response.scope.token,
                 &documents,
                 faults,
-            )
-            .map_err(local)?
-            {
-                TxnOutcome::Committed(()) => return Ok(None),
-                TxnOutcome::Crashed { .. } => return Err(local(SyncError::FaultCrash)),
-            }
+            ))?;
+            return Ok(None);
         }
         // One token names one set of documents at their paths.
         if !documents.iter().eq(replica
@@ -5147,8 +5114,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         {
             return Err(hosted_feed_only());
         }
-        let save = |store: &mut EngineStore, state: Option<&str>, keep_refusal: bool| match store
-            .write_with(faults, |tx| {
+        let save = |store: &mut EngineStore, state: Option<&str>, keep_refusal: bool| {
+            committed(store.write_with(faults, |tx| {
                 // A refused claim stops this replica's sync, which abandons
                 // its unfinished ordinary pull.
                 let refused = CLAIM_REFUSALS.iter().any(|(code, _)| Some(*code) == state);
@@ -5172,11 +5139,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     return Err(SyncError::CoordinateDiverged);
                 }
                 Ok(())
-            })
-            .map_err(local)?
-        {
-            TxnOutcome::Committed(()) => Ok(()),
-            TxnOutcome::Crashed { .. } => Err(local(SyncError::FaultCrash)),
+            }))
         };
         // A crash or lost response must leave this identity waiting for claim.
         save(store, Some("pending"), true)?;
@@ -5317,7 +5280,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
 
         let old_origin_id = identity.origin_id;
-        let result = store
+        let preserved_ops = committed(store
             .write_with(faults, |tx| {
                 let bootstrap_complete =
                     crate::ydoc_origination::can_originate_local_bases_in_tx(tx, workspace_id)?;
@@ -5480,14 +5443,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 )
                 .map_err(SyncError::persist)?;
                 usize::try_from(preserved_ops).map_err(|_| SyncError::CoordinateDiverged)
-            })
-            .map_err(local)?;
-        let preserved_ops = match result {
-            TxnOutcome::Committed(preserved_ops) => preserved_ops,
-            TxnOutcome::Crashed { .. } => {
-                return Err(RelayError::Local("injected-crash".to_owned()));
-            }
-        };
+            }))?;
         Ok(RecoverResponse {
             old_origin_id,
             new_origin_id: new_origin_id.to_owned(),
@@ -5601,7 +5557,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 },
             }
         }
-        let committed = crate::commit_share_cursor(
+        committed(crate::commit_share_cursor(
             store,
             workspace_id,
             &crate::ShareCursor {
@@ -5610,11 +5566,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 cursor,
             },
             faults,
-        )
-        .map_err(local)?;
-        if matches!(committed, TxnOutcome::Crashed { .. }) {
-            return Err(RelayError::Local("injected-crash".to_owned()));
-        }
+        ))?;
         if !page.has_more {
             let mappings = received_work_reference_mappings(
                 store,
@@ -6609,20 +6561,13 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 });
             }
             if from_start {
-                match crate::cursor::record_share_view_fence(
+                committed(crate::cursor::record_share_view_fence(
                     store,
                     workspace_id,
                     share_id,
                     served.log_head,
                     faults,
-                )
-                .map_err(local)?
-                {
-                    TxnOutcome::Committed(()) => {}
-                    TxnOutcome::Crashed { .. } => {
-                        return Err(RelayError::Local("injected-crash".to_owned()));
-                    }
-                }
+                ))?;
             }
         }
         let fetched = page.ops.len();
@@ -7272,6 +7217,13 @@ pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+fn committed<T>(outcome: Result<TxnOutcome<T>, SyncError>) -> Result<T, RelayError> {
+    match outcome.map_err(local)? {
+        TxnOutcome::Committed(value) => Ok(value),
+        TxnOutcome::Crashed { .. } => Err(local(SyncError::FaultCrash)),
+    }
 }
 
 fn stored<T>(outcome: Result<TxnOutcome<T>, StorageError>) -> Result<T, RelayError> {
