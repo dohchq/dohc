@@ -16,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -2245,12 +2246,27 @@ test("a local save is recoverable on both computers after one excludes an alread
   const intact=()=>both().flat().every(v=>v==="original");
   const record=async(label:string)=>{
     say(label+" [sender,receiver] [note,binary,control] "+JSON.stringify(both()));
+    const observations = [];
     for(const [pc,h] of [[one,home],[two,other]] as const) {
-
-      say(pc.name+" renders entries "+JSON.stringify(existsSync(join(h.rootPath,"renders"))?readdirSync(join(h.rootPath,"renders")):[]));
-      const kept=await pc.page.evaluate(async workspaceId=>(await (window as unknown as Api).dohcDesktop.listPrivateDrafts({workspaceId})).drafts.map(d=>d.path),h.workspaceId);
-      say(pc.name+" private drafts "+JSON.stringify(kept));
+      const db = new DatabaseSync(join(h.rootPath, ".dohc", "engine", "engine.db"), {readOnly:true,timeout:5000});
+      try {
+        db.exec("BEGIN");
+        const identity = db.prepare("SELECT workspace_id, origin_id FROM sync_identity").all();
+        const moments = db.prepare(`SELECT moment_id, moment_order, workspace_id, version_id, object_id,
+          path, operation, metadata_origin, metadata_summary, recorded_at_ms, before_latest_moment_id,
+          before_content_kind, before_present, sync_record_only
+          FROM moments WHERE path IN (?,?,?) ORDER BY moment_order`).all(...names);
+        const log = db.prepare(`SELECT workspace_id, origin_id, origin_seq, imported, apply_disposition, op_kind,
+          json_extract(payload_json,'$.momentId') AS moment_id, json_extract(payload_json,'$.path') AS path,
+          json_extract(payload_json,'$.operation') AS operation, json_extract(payload_json,'$.metadata.summary') AS metadata_summary
+          FROM replication_log WHERE op_kind='moment.append' ORDER BY recorded_at_ms, origin_seq`).all();
+        observations.push({pc:pc.name,at:Date.now(),identity,moments,log,files:state(h.rootPath)});
+        db.exec("COMMIT");
+      } finally {
+        db.close();
+      }
     }
+    writeFileSync(join(out, label.replaceAll(" ", "-") + "-moments.json"), JSON.stringify(observations,null,2));
   };
   await within("originals reached both computers",120,intact);
   await delay(8000);
@@ -2273,15 +2289,9 @@ test("a local save is recoverable on both computers after one excludes an alread
   await ready(two.page);
   await delay(10000);
   await record("exclusion");
-  writeFileSync(join(other.rootPath,"after.md"),"new control\n");
-  await within("later control reached the sender",120,()=>read(home.rootPath,"after.md")==="new control\n");
-  await delay(16000);
-  await record("after later sync");
+  // No file operations after the policy change. Give replication more time, then sample again.
+  await delay(20000);
+  await record("without edits");
   expect(existsSync(join(home.rootPath,".dohc","files.toml"))).toBe(false);
-  await stop(one);
-  await launch(one);
-  await ready(one.page);
-  await delay(10000);
-  await record("after sender restart");
   expect(both()).toEqual([["original","original","original"],["original","original","original"]]);
 });

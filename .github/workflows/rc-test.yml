@@ -67,6 +67,10 @@ jobs:
           set +e
           work="$RUNNER_TEMP/rc"
           mkdir -p "$RUNNER_TEMP/logs" && cp "$work"/*.log "$RUNNER_TEMP/logs/"
+          if jq -e '.traceMoments == true' rc/run.json >/dev/null; then
+            relay="$(docker ps -q --filter label=com.docker.compose.service=sync-relay | head -1)"
+            docker exec -i "$relay" node --input-type=module - < rc/relay-moments.mjs > "$RUNNER_TEMP/logs/relay-moments.json" 2> "$RUNNER_TEMP/logs/moment-read.log" || echo "::warning::Relay observation unavailable"
+          fi
           for c in $(docker ps -aq); do docker logs "$c" > "$RUNNER_TEMP/logs/$(docker inspect -f '{{.Name}}' "$c" | tr -d /).log" 2>&1; done
           docker stats --no-stream > "$RUNNER_TEMP/logs/stats.txt" 2>&1
           tar -czf "$RUNNER_TEMP/logs.tgz" -C "$RUNNER_TEMP" logs
