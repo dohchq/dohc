@@ -195,6 +195,23 @@ export function toSearchEntries(data: RgMatchData): SearchResultEntry[] {
   const submatches = Array.isArray(data.submatches) ? data.submatches : [];
   const line = rawLine.replace(/\r?\n$/, "");
   const lineBytes = Buffer.from(line, "utf8");
+  // rg normally emits ordered, non-overlapping matches. Decode only the gap
+  // since the last UTF-8 boundary, counting UTF-16 code units for slice().
+  let previousByte = 0;
+  let previousChar = 0;
+  function charOffset(byte: number): number {
+    if (lineBytes.length === line.length) return Math.min(byte, line.length);
+    if (byte >= lineBytes.length) return line.length;
+    // A prefix ending inside a code point includes a replacement character.
+    // Keep that result out of the running count, just like a backwards lookup.
+    if (byte < previousByte || (lineBytes[byte] & 0xc0) === 0x80) {
+      return byteToCharOffset(line, lineBytes, byte);
+    }
+    previousChar += lineBytes.toString("utf8", previousByte, byte).length;
+    previousByte = byte;
+    return previousChar;
+  }
+
   const entries: SearchResultEntry[] = [];
   for (const submatch of submatches as RgSubmatch[]) {
     if (typeof submatch !== "object" || submatch === null) continue;
@@ -203,8 +220,8 @@ export function toSearchEntries(data: RgMatchData): SearchResultEntry[] {
     if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start) {
       continue;
     }
-    const charStart = byteToCharOffset(line, lineBytes, start);
-    const charEnd = byteToCharOffset(line, lineBytes, end);
+    const charStart = charOffset(start);
+    const charEnd = charOffset(end);
     if (charStart >= line.length && line.length > 0) continue;
     let windowStart = 0;
     if (line.length > SEARCH_EVENT_MAX_PREVIEW_CHARS) {
