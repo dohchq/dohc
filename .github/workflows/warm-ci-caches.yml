@@ -13,6 +13,7 @@ on:
       - ".gitignore"
       - "apps/desktop/scripts/build-workspace-engine.mjs"
       - "scripts/verification/build.mjs"
+      - "scripts/verification/prune-caches.mjs"
       - "scripts/verification/process.mjs"
       - "scripts/verification/cancellation.mjs"
       - "scripts/verification/windows-command.mjs"
@@ -238,3 +239,35 @@ jobs:
       - name: Drop the largest copies before saving
         if: steps.gradle-cache.outputs.cache-hit != 'true'
         run: du -sm ~/.gradle/caches/*/transforms/* | awk '$1 > 5 { print $2 }' | xargs -r rm -rf
+
+  # After main saves its caches. This reads main's newest commit, not the one that started the run, and never deletes
+  # the caches that commit uses: after a revert, they can be older than the ones it no longer needs.
+  prune:
+    name: Delete replaced caches
+    needs: [pnpm-linux, rust-linux, windows, android-gradle]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    concurrency:
+      group: warm-ci-prune
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: refs/heads/main
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PNPM_LINUX: node-cache-Linux-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          PNPM_WINDOWS: node-cache-Windows-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          GRADLE: gradle-Linux-${{ hashFiles('apps/mobile/package.json', 'pnpm-lock.yaml', 'apps/mobile/modules/**/android/**') }}
+        run: |
+          android=$(node scripts/verification/android-app.mjs key)
+          node scripts/verification/prune-caches.mjs "$GITHUB_REPOSITORY" "$PNPM_LINUX" "$PNPM_WINDOWS" "$GRADLE" "$android"
