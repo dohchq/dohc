@@ -6010,7 +6010,6 @@ function inboxHostForOperation<State>(
       return onWorkspaceCaptureSettled(daemon, workspace.workspaceId, listener);
     },
     personDisplayName: localUserDisplayName,
-    registeredRoots: () => listWorkspaces().map((entry) => entry.rootPath),
     moveFile: async ({ fromPath, toPath, author }) => {
       const complete = await prepareMoveWorkspacePathAs(operation, { fromPath, toPath }, author, {
         capture,
