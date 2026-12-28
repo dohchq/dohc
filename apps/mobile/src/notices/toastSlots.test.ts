@@ -101,3 +101,33 @@ it("shows what a capture saved, and opens it where the server put it", () => {
   expect(queued?.landed).toBeUndefined();
   expect(queued?.action).toBeUndefined();
 });
+
+it("distinguishes a placed page from a save whose placement is uncertain", () => {
+  const saved = {
+    workspaceId: "shop",
+    seq: 3,
+    kind: "saved",
+    title: "Booth",
+    path: "Incoming/booth.md",
+    objectId: "page",
+  } as const;
+  const list = { status: "loading" } as const;
+  const placed = { ...saved, canvas: { title: "Fair", placed: true } };
+  const queued = { workspaceId: "shop", seq: 2, kind: "queued", canvasTitle: "Fair" } as const;
+  expect(captureFeedback(queued, "shop", list).toast).toMatchObject({
+    title: "Waiting to add to Fair and Incoming",
+  });
+  expect(captureFeedback(placed, "shop", list).toast).toMatchObject({
+    tone: "success",
+    body: "Added to Fair and saved to Incoming",
+  });
+  const uncertain = { ...saved, canvas: { title: "Fair", placed: false } };
+  const open = () => {};
+  const here = captureFeedback(uncertain, "shop", list, open);
+  expect(here.toast).toMatchObject({ tone: "failure", action: { label: "Open" } });
+  expect(here.notice?.body).toContain("Saved to Incoming");
+  expect(here.notice?.body).toContain("Fair");
+  const away = captureFeedback(uncertain, "other", list, open);
+  expect(away.toast).toBeUndefined();
+  expect(away.notice?.failed).toBe(true);
+});

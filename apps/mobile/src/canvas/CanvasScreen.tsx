@@ -39,6 +39,7 @@ import { haptics } from "../haptics";
 import { SheetModal } from "../home/FileNameSheet";
 import { LandsOnCapture, useCaptureLanding } from "../home/captureLanding";
 import { useQuickCaptureSheet } from "../home/QuickCaptureSheet";
+import type { CaptureHome } from "../home/unsentCapture";
 import {
   ArrowDown,
   ArrowUp,
@@ -49,6 +50,7 @@ import {
   Menu as MenuIcon,
   Move,
   Plus,
+  SquarePen,
 } from "../icons";
 import { ActionPill } from "../notices/ActionPill";
 import { useNoticesUnread } from "../notices/NoticesState";
@@ -304,11 +306,14 @@ function Overview() {
   );
   const colors = { backgroundColor: theme.raised, borderColor: theme.line };
   const writable = Boolean(current && (sampleBuild || canWriteFiles(data, active)));
-  // Incoming belongs to the home. A layout refresh or a trip to another app to copy a link
-  // can close the picker, but must leave the draft and its native sheet mounted.
-  const [captureFrom, setCaptureFrom] = useState<"picker" | "library" | null>(null);
+  // Keep the original destination and native sheet through a refresh or a trip to copy a link.
+  const [captureFrom, setCaptureFrom] = useState<{
+    from: "picker" | "library";
+    destination?: CaptureHome;
+  } | null>(null);
   const captureSheet = useQuickCaptureSheet({
     open: captureFrom !== null,
+    destination: captureFrom?.destination,
     onClose: () => setCaptureFrom(null),
   });
   const picker = sheet !== null && typeof sheet === "object" && "roomId" in sheet ? sheet : null;
@@ -515,24 +520,42 @@ function Overview() {
       </View>
     );
   }
+  const here = picker && matches(picker, canvas) ? canvas : null;
   const captureRow =
-    !sampleBuild && writable && !choosingWorkspace ? (
+    !sampleBuild && writable && active && !choosingWorkspace ? (
       <Pressable
         accessibilityRole="button"
         onPress={() => {
-          setCaptureFrom(picker || adding ? "picker" : "library");
+          setCaptureFrom({
+            from: picker || adding ? "picker" : "library",
+            destination: here
+              ? {
+                  id: active.workspaceId,
+                  name: workspaceName(active),
+                  canvas: { ...targetOf(here), title: here.layout.title },
+                }
+              : undefined,
+          });
           closeSheet();
         }}
         android_ripple={ripple(theme)}
         style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}
       >
-        <Inbox size={22} color={theme.muted} />
-        <Text style={[styles.label, { color: theme.ink, flex: 1 }]}>
-          {workspaceWords.captureShortcut}
-        </Text>
-        <Text style={{ fontSize: 15, color: theme.muted, flexShrink: 1 }}>
-          {workspaceWords.captureDestination}
-        </Text>
+        {here ? (
+          <SquarePen size={22} color={theme.muted} />
+        ) : (
+          <Inbox size={22} color={theme.muted} />
+        )}
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.label, { color: theme.ink }]}>
+            {active.photoCaptureAvailable === false
+              ? workspaceWords.captureShortcut
+              : workspaceWords.captureWithPhoto}
+          </Text>
+          <Text numberOfLines={1} style={{ fontSize: 15, color: theme.muted }}>
+            {here ? words.recordOnCanvas(here.layout.title) : workspaceWords.captureDestination}
+          </Text>
+        </View>
       </Pressable>
     ) : null;
   const incoming = (card: { readonly reference: string }) => {
@@ -852,20 +875,20 @@ function Overview() {
           ) : null}
         </View>
       ) : null}
-      {captureFrom === "picker" ||
+      {captureFrom?.from === "picker" ||
       (keepsSheet && writable && adding !== null) ||
       (keepsSheet && writable && picker && (loadingId === picker.id || matches(picker, canvas))) ? (
         <AddWidget
           checking={adding !== null || loadingId === picker?.id}
           captureRow={captureRow}
-          captureSheet={captureFrom === "picker" ? captureSheet : null}
+          captureSheet={captureFrom?.from === "picker" ? captureSheet : null}
           placed={placedKeys(cards, sources.target)}
           library={library}
           add={widget.add}
           close={closeSheet}
         />
       ) : null}
-      {captureFrom === "library" ? (
+      {captureFrom?.from === "library" ? (
         captureSheet
       ) : (
         <SheetModal

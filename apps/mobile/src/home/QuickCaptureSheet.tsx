@@ -1,4 +1,4 @@
-import { workspaceWords } from "@dohc/interface-words/workspace";
+import { canvasWords, workspaceWords } from "@dohc/interface-words/workspace";
 import { MAX_INBOX_TITLE_CHARS, validateInboxUrl } from "@dohc/workspace-contracts/inbox";
 import { haptics } from "../haptics";
 import { useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
@@ -20,6 +20,7 @@ import {
   Text,
   TextInput,
   View,
+  type TextInputInstance,
 } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { pressOpacity, ripple, TOUCH } from "../touch";
@@ -57,6 +58,8 @@ import {
 const noSubscribe = () => () => {};
 interface CaptureProps {
   readonly open: boolean;
+  /** The confirmed canvas and home at the time the person opened the form. */
+  readonly destination?: CaptureHome;
   readonly draft?: QueuedCapture | null;
   /** What another app shared, to start from. */
   readonly shared?: SharedItem | null;
@@ -151,7 +154,7 @@ type CaptureForm = Omit<ComponentProps<typeof SheetModal>, "open"> & {
 };
 
 function useCaptureForm(props: CaptureProps): CaptureForm | null {
-  const { open, onClose } = props;
+  const { open, onClose, destination: initial } = props;
   const draft = open ? props.draft : null;
   const shared = props.shared ?? null;
   const theme = useTheme();
@@ -170,6 +173,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const [note, setNote] = useState("");
   const [title, setTitle] = useState("");
   const [link, setLink] = useState("");
+  const linkInput = useRef<TextInputInstance>(null);
   // A JPEG as base64, and the one the form opened with.
   const [photo, setPhoto] = useState<string | null>(null);
   const [firstPhoto, setFirstPhoto] = useState<string | null>(null);
@@ -198,7 +202,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     current.workspaceId !== home?.id &&
     (draft ? current.workspaceId === draft.workspaceId : !home || !(dirty || request || preparing))
   )
-    setHome({ id: current.workspaceId, name: workspaceName(current) });
+    setHome({ id: current.workspaceId, name: workspaceName(current), canvas: draft?.canvas });
   const homes =
     workspaces.status === "ready"
       ? workspaces.workspaces.filter(
@@ -219,6 +223,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   );
   const pending = useRef(false);
   const queued = useRef(false);
+  const dismissed = useRef(false);
   const choosing = useRef(false);
   // The menu names this account's homes, so it goes with the form.
   useEffect(
@@ -232,6 +237,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   useLayoutEffect(() => {
     pending.current = false;
     queued.current = false;
+    dismissed.current = false;
     // Clear on dismissal so the next native input mounts blank and editable for autofocus.
     const kept =
       open && !draft && !shared && signIn ? takeUnsent(unsentCaptures, captureQueue, signIn) : null;
@@ -240,7 +246,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
       title: draft?.title ?? shared?.title ?? "",
       link: draft?.url ?? shared?.link ?? "",
       photo: null,
-      home: null,
+      home: initial ?? null,
       request: draft?.stage === "withheld" ? draft.requestId : null,
     };
     setNote(start.note);
@@ -254,7 +260,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     setDetails(!!(start.title || start.link));
     setSaving(false);
     setHome(start.home);
-    setChosen(false);
+    setChosen(!!start.home);
     setError(
       draft?.stage === "withheld" ? workspaceWords.captureCouldntKeep : (draft?.reason ?? null),
     );
@@ -263,11 +269,16 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     if (!open || draft || shared || !signIn) return;
     const { epoch } = unsentCaptures;
     return () => {
-      // The server ending the session takes the form down without asking. The same account finds its note again.
-      if (!signIn.isCurrent() && !queued.current && typed.current)
+      // A session ending or the originating canvas screen unmounting can take the form down without asking.
+      if (
+        (!signIn.isCurrent() || initial) &&
+        !dismissed.current &&
+        !queued.current &&
+        typed.current
+      )
         keepUnsent(unsentCaptures, captureQueue, signIn, typed.current, epoch);
     };
-  }, [open, draft, shared, signIn, unsentCaptures, captureQueue, typed]);
+  }, [open, draft, shared, initial, signIn, unsentCaptures, captureQueue, typed]);
 
   // A draft's photo is read once its form opens. Add waits for it, so it is never left out.
   useEffect(() => {
@@ -337,6 +348,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
       await captureQueue.enqueue({
         ...fields,
         workspaceId: home.id,
+        canvas: home.canvas,
         requestId,
         ...(draft ? { replaces: [draft.requestId] } : {}),
         ...(photo ? { photo } : {}),
@@ -393,9 +405,26 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   };
 
   // A try already kept belongs to its home, and so does a draft.
-  const movable = !draft && !request && !saving && homes.some((w) => w.workspaceId !== home?.id);
+  const canvasHome =
+    initial?.canvas && homes.some((w) => w.workspaceId === initial.id) ? initial : null;
+  const movable =
+    !draft &&
+    !request &&
+    !saving &&
+    homes.some((w) => canvasHome || home?.canvas || w.workspaceId !== home?.id);
+  const label = (to: CaptureHome) =>
+    to.canvas
+      ? workspaceWords.captureToCanvas(to.canvas.title, to.name)
+      : workspaceWords.captureTo(to.name);
   const chooseHome = async () => {
-    const options = homes.map((w) => ({ label: workspaceName(w) }));
+    const destinations: CaptureHome[] = homes.map((w) => ({
+      id: w.workspaceId,
+      name: workspaceName(w),
+    }));
+    if (canvasHome) destinations.unshift(canvasHome);
+    const options = destinations.map((to) => ({
+      label: canvasHome || home?.canvas ? label(to) : to.name,
+    }));
     const stillOpen = showing();
     choosing.current = true;
     const picked = await choose({
@@ -405,14 +434,14 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     });
     choosing.current = false;
     if (!stillOpen() || pending.current) return;
-    const to = picked === null ? null : homes[picked];
+    const to = picked === null ? null : destinations[picked];
     if (!to) return;
     setChosen(true);
-    setHome({ id: to.workspaceId, name: workspaceName(to) });
+    setHome(to);
   };
   const unavailable = !writable && !opening && (home !== null || homes.length === 0);
   const destination = home
-    ? workspaceWords.captureTo(home.name)
+    ? label(home)
     : homes.length > 0 && shared?.unclaimed
       ? workspaceWords.captureChooseHome
       : null;
@@ -423,7 +452,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   ];
 
   return {
-    title: workspaceWords.quickCapture,
+    title: home?.canvas ? canvasWords.addToCanvas : workspaceWords.quickCapture,
     saving,
     savingLabel: workspaceWords.capturing,
     actionLabel: workspaceWords.captureSave,
@@ -432,7 +461,10 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     fail,
     typed: { text: note.trim() && note, title: title.trim(), link: link.trim() },
     avoidKeyboard: true,
-    onClose,
+    onClose: () => {
+      dismissed.current = true;
+      onClose();
+    },
     onAction: writable && !preparing ? () => void submit() : undefined,
     children: (
       <ScrollView
@@ -528,6 +560,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
               placeholderTextColor={theme.subtle}
               editable={!saving}
               returnKeyType="next"
+              onSubmitEditing={() => linkInput.current?.focus()}
               accessibilityLabel={workspaceWords.captureTitleLabel}
               style={inputStyle}
             />
@@ -535,6 +568,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
               {workspaceWords.captureLinkLabel}
             </Text>
             <TextInput
+              ref={linkInput}
               value={link}
               onChangeText={edit(setLink)}
               placeholder={workspaceWords.captureLinkPlaceholder}
