@@ -352,6 +352,31 @@ jobs:
               - 'apps/mobile/plugins/**'
               - 'apps/mobile/modules/*/android/**/*.gradle'
 
+  # A failed run needs only this short job and the final one again.
+  new-tests:
+    name: new tests explained
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env: *small-checkout
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+          # The diff then fetches only the changed files.
+          filter: blob:none
+          sparse-checkout: scripts
+      - name: Ask for a reason when a pull request adds many tests
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node scripts/check-new-tests.mjs
+
   javascript-engine:
     name: Linux test engine
     needs: changes
@@ -1149,7 +1174,7 @@ jobs:
 
   verification:
     name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'PR verification' || github.event_name == 'push' && 'Main verification' || 'Manual verification' }}
-    needs: [changes, javascript-engine, javascript-prepare, javascript-workers, rust-archive, rust-policy, rust-tests, android, together, windows]
+    needs: [changes, javascript-engine, javascript-prepare, javascript-workers, rust-archive, rust-policy, rust-tests, android, together, windows, new-tests]
     if: ${{ always() && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON((vars.BLACKSMITH_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner_provider == 'blacksmith')) && '["blacksmith-2vcpu-ubuntu-2404"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 10
@@ -1225,6 +1250,8 @@ jobs:
           assert.equal(jobs['javascript-engine'].result, confined ? 'success' : 'skipped', 'Linux test engine did not complete as selected');
           assert.equal(jobs['javascript-prepare'].result, confined ? 'success' : 'skipped', 'shared preparation did not complete as selected');
           const failures = verdicts.filter(verdict => verdict.status === 'rejected').map(verdict => verdict.reason);
+          if (jobs['new-tests'].result !== (process.env.EVENT_NAME === 'pull_request' ? 'success' : 'skipped'))
+            failures.push(new Error('The "new tests explained" job did not pass. Its log says what the description needs.'));
           if (failures.length) throw new AggregateError(failures, 'Selected verification gates failed');
           NODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
