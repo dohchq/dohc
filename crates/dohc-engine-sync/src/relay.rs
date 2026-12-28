@@ -9922,8 +9922,9 @@ struct ShareViewReplayContext<'a, T> {
     skipped: &'a mut usize,
     refusals: &'a mut Vec<ShareViewRefusal>,
     changed: &'a mut BTreeMap<String, ShareViewChangedPath>,
-    /// Blobs this pull has already refused permanently, by sha256 and the
-    /// content kind the op claimed for them. See `blob_refusal_key`.
+    /// Keep permanent refusals across pulls of this page. The SHA-256 identifies
+    /// the bytes and the claimed kind selects the size and encoding checks.
+    /// Cache the decision across paths without retaining the bytes.
     blob_refusals: &'a mut BTreeMap<(String, &'static str), RelayError>,
     blobs: &'a mut ShareBlobBatches,
 }
@@ -10282,7 +10283,7 @@ impl ShareBlobBatches {
                     && !self.prefetched.contains_key(&blob.sha256)
                     && !self.cached.iter().any(|(key, _)| key == &blob.sha256)
                     && !self.fetched_errors.contains_key(&blob.sha256)
-                    && !refused.contains_key(&blob_refusal_key(&blob.sha256, blob.content_kind))
+                    && !refused.contains_key(&(blob.sha256.clone(), blob.content_kind))
                     && !share_write_applied(store, &blob.request_id)?
                     && !has_local_share_blob(store, &blob.sha256)?
                 {
@@ -10322,44 +10323,9 @@ impl ShareBlobBatches {
     }
 }
 
-/// What a permanent blob refusal is remembered under, and why the pull is the
-/// right lifetime for it.
-///
-/// `replay_share_write` is keyed by PATH — its request record is per path, and
-/// a refused write records nothing at all — so before this, every row naming
-/// the same blob downloaded and hashed the whole body again. A 256 KiB
-/// `version.create` holds thousands of snapshot rows and a blob runs to the
-/// kind ceiling, so one refresh could move gigabytes to reach the same
-/// refusal thousands of times.
-///
-/// The decision belongs to the bytes and to the kind the op claims for them:
-/// the ceiling is per kind, and so is whether the bytes are text. Never to the
-/// path. So the key is the pair, and one row's answer serves every other row
-/// that names it.
-///
-/// The lifetime is the pull rather than the op, because ops repeat a blob too
-/// — a granter who shared one oversized file into several versions sends one
-/// op per version. What makes that scope safe is what is stored: a decision,
-/// not a body. This map cannot grow with the size of the content it describes,
-/// which is exactly why caching the authenticated bytes instead would be the
-/// new failure — the payload budget admits thousands of distinct shas, and
-/// each body may run to the ceiling.
-fn blob_refusal_key(sha256: &str, content_kind: &'static str) -> (String, &'static str) {
-    (sha256.to_owned(), content_kind)
-}
-
-/// Record one refused replay unit, or abort the pull.
-///
-/// The skip unit is the refusal unit, and the unit is a blob. A
-/// `version.create` carries one blob per fork snapshot: refusing one of them
-/// says nothing about the others, which are healthy files this recipient can
-/// hold. Skipping the whole OP instead dropped every snapshot behind the
-/// refused one — permanently, because the cursor commits past the op either
-/// way, and silently, because one refusal was recorded for many lost files.
-///
-/// So each unit is refused on its own and the caller keeps going. What that
-/// buys is a property worth stating: after a refused blob, the remaining
-/// blobs in the same op are all applied. Never a prefix.
+/// Refuse each blob separately so the other snapshots in a version can
+/// still apply before the cursor advances past the op. Abort the pull on
+/// repairable errors so a retry can fetch the missing or corrected bytes.
 fn refuse_replay_unit<T>(
     context: &mut ShareViewReplayContext<'_, T>,
     refused: &mut Vec<RefusedBlob>,
@@ -10433,17 +10399,8 @@ fn refusal_code(refused: &[RefusedBlob]) -> &'static str {
         .unwrap_or(GENERIC_REPLAY_REFUSAL_CODE)
 }
 
-/// Every refusal the record can hold in full, and an honest count of the rest.
-///
-/// One entry is `reason — path`: the reason first, so truncation costs a path
-/// tail rather than a measurement. That order alone was not enough. The
-/// entries were concatenated whole, so entry one's unbounded path spent the
-/// budget entry two's measurements needed, and the aggregate put back exactly
-/// the rejection the per-entry order had removed.
-///
-/// Two rules close it. A path gets a budget of its own, and entries are added
-/// only while the whole detail still fits — so the record never holds a
-/// half-written entry, and it says how many entries it left out.
+/// Bound each path so it cannot crowd out later measurements. List whole
+/// entries in order, with the reason first, and count any omitted entries.
 fn refusal_detail(refused: &[RefusedBlob]) -> String {
     let entries: Vec<String> = refused
         .iter()
@@ -10610,21 +10567,10 @@ fn replay_share_write<T: RelayTransport>(
     // After the request record, because that one is about this path and this
     // one is about the blob. A row whose write already landed is not refused
     // by a later row's verdict on the same bytes.
-    let refusal_key = blob_refusal_key(sha256, content_kind);
+    let refusal_key = (sha256.to_owned(), content_kind);
     if let Some(refused) = blob_refusals.get(&refusal_key) {
         return Err(refused.clone());
     }
-    // Remember a PERMANENT refusal, so the next row naming this blob is
-    // answered without fetching it again. Only permanent ones: a transport
-    // failure or a corrupt served body aborts the pull, and a retry after the
-    // repair must ask the relay rather than a stale verdict.
-    let remember = |refusals: &mut BTreeMap<(String, &'static str), RelayError>,
-                    error: RelayError| {
-        if error.share_replay_refusal_code().is_some() {
-            refusals.insert(blob_refusal_key(sha256, content_kind), error.clone());
-        }
-        error
-    };
     // The shared write lands in the store through `write_binary`/`write_text`,
     // which never pass a blob through ingest hydration. Without this the only
     // bound left is the generic 64 MiB blob store, so a share could persist a
@@ -10645,43 +10591,30 @@ fn replay_share_write<T: RelayTransport>(
             blob_refusals,
         )
         .map_err(|error| relabel_ceiling(error, constraint, limit_bytes))?;
-    // INTEGRITY BEFORE SIZE, and the order is the whole point. "Too large" is
-    // a permanent refusal that commits the cursor past the op, and that is only
-    // honest about bytes proven to be the ones this op named. Measured first,
-    // a relay serving oversized junk for an op naming a small file would be
-    // read as the granter's file being too big — permanently dropping content
-    // the relay can still serve correctly.
-    //
-    // Hashing first costs nothing that matters: the body is already wholly in
-    // memory and bounded by the transport's own read limit, and the ceiling
-    // still refuses before anything reaches the store, which is the floor this
-    // check exists to hold.
+    // Check the hash before size or encoding. A wrong body can be fetched
+    // again, but a permanent refusal advances the cursor past this write.
     if hex_sha256(&bytes) != sha256 {
         return Err(RelayError::BlobInvalid);
     }
+    // Only size and encoding failures on verified bytes are permanent for this key.
+    let remember = |error: RelayError| {
+        blob_refusals.insert(refusal_key, error.clone());
+        error
+    };
     if bytes.len() > limit_bytes {
-        return Err(remember(
-            blob_refusals,
-            RelayError::ShareBlobOverCeiling {
-                constraint,
-                limit_bytes,
-                observed_bytes: bytes.len(),
-            },
-        ));
+        return Err(remember(RelayError::ShareBlobOverCeiling {
+            constraint,
+            limit_bytes,
+            observed_bytes: bytes.len(),
+        }));
     }
     let content: Result<String, Vec<u8>> = if content_kind == "binary" {
         Err(bytes)
     } else {
-        // These bytes already matched the sha the op named, so they are
-        // the content the granter shared. The op calling them text is the
-        // defect, and no repair at the relay changes that.
         Ok(String::from_utf8(bytes).map_err(|_| {
-            remember(
-                blob_refusals,
-                RelayError::ShareOpInvalid {
-                    reason: "share write claims text content the shared bytes cannot be",
-                },
-            )
+            remember(RelayError::ShareOpInvalid {
+                reason: "share write claims text content the shared bytes cannot be",
+            })
         })?)
     };
     // The refused file of this row is another's.
@@ -11022,28 +10955,13 @@ pub(crate) fn domain(error: DomainError) -> RelayError {
     RelayError::Local(error.code().to_owned())
 }
 
-/// A domain failure a share-view REPLAY met, answered by the one question
-/// `share_replay_refusal_code` asks: can this op ever succeed?
+/// A retry cannot repair an invalid path in a served op. Treat it as a
+/// permanent refusal so the cursor can advance. Use the generic code because
+/// the granter's own store applies the same path rules and could not have
+/// captured that path.
 ///
-/// PERMANENT for an invalid path. The path is fixed in the served op and the
-/// store door's rules are pure over it, so asking again returns the same
-/// refusal forever. Under the generic `domain` mapping it became
-/// `Local("invalid-path")`, which aborts the pull — the cursor never commits
-/// and every op behind the bad path never arrives (the failure mode, on a
-/// class that cannot be repaired).
-///
-/// Only a diverging relay produces one: the granter's own capture writes
-/// through this same door, so a path it refuses here was never storable
-/// there either. Nobody can act on it, which is why it takes the generic
-/// refusal code rather than one that would send the reader to the granter.
-///
-/// The verdict is not remembered in `blob_refusals`. That map is keyed by the
-/// bytes and the kind claimed for them, and this refusal belongs to the PATH:
-/// the same blob at a storable path must still apply.
-///
-/// Every other domain failure keeps the abort. A busy store or a corrupt
-/// read says nothing about the op, and skipping past it would drop content
-/// this recipient can still receive.
+/// Never cache this refusal by blob. The same bytes may apply at another
+/// path. Other domain errors abort the pull so recoverable work can retry.
 pub(crate) fn replayed_domain(error: DomainError) -> RelayError {
     match error {
         DomainError::InvalidPath { reason } => RelayError::ShareOpInvalid { reason },
