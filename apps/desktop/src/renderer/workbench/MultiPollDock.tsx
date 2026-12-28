@@ -777,7 +777,7 @@ export function MultiPollDock(props: {
         >
           {current.message.body}
         </div>
-        <div className="flex shrink-0 flex-col">
+        <div key={currentId} className="flex shrink-0 flex-col">
           <PollOptions
             decision={current.decision}
             selectedOption={currentDraft?.mode === "option" ? currentDraft.option : undefined}

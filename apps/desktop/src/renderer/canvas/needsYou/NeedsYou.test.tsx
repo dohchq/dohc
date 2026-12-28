@@ -11,6 +11,7 @@ import type {
   WaitingAgentQuestions,
 } from "../../../ipc/bridgeContract";
 import { Overlay } from "../../Overlay";
+import * as motion from "../../reducedMotion";
 import { messageOnScreen, watchChatsOnScreen } from "../../workbench/chatsOnScreen";
 import { fitToasts } from "../../workbench/toastClearance";
 import { WorkspaceSessionProvider } from "../../workspace/workspaceSession";
@@ -252,6 +253,45 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   localStorage.clear();
+});
+
+it("absorbs waiting questions on the first complete T3 read, then marks only new arrivals", async () => {
+  const home = stubHome([STOCK], [], false);
+  const pop = vi.spyOn(motion, "popMark");
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <List tabs />
+    </WorkspaceSessionProvider>,
+  );
+  const total = await count();
+  await home.threadsChange([branch], false);
+  await waitFor(() => expect(total.textContent).toBe("2"));
+  expect(pop).not.toHaveBeenCalled();
+  const older = { ...branch, id: "older", requestId: "older" };
+  await home.threadsChange([branch, older]);
+  await waitFor(() => expect(total.textContent).toBe("3"));
+  expect(pop).not.toHaveBeenCalled();
+  const next = { ...branch, id: "new", requestId: "new" };
+  await home.threadsChange([branch, older, next]);
+  await waitFor(() => expect(total.textContent).toBe("4"));
+  await home.threadsChange([next, older, branch]);
+  expect(pop).toHaveBeenCalledExactlyOnceWith(total.querySelector("b"));
+});
+
+it("marks a T3 choice on input without replaying it on reopen", async () => {
+  stubHome([], [branch]);
+  show();
+  const list = await openList();
+  const radio = await list.findByRole("radio", { name: /Rebase/u });
+  const pop = vi.spyOn(motion, "popMark");
+  fireEvent.click(radio);
+  expect(pop).toHaveBeenCalledExactlyOnceWith(radio);
+  closeList();
+  const reopened = await openList();
+  expect((await reopened.findByRole<HTMLInputElement>("radio", { name: /Rebase/u })).checked).toBe(
+    true,
+  );
+  expect(pop).toHaveBeenCalledTimes(1);
 });
 
 it("shows nothing while nothing waits", async () => {

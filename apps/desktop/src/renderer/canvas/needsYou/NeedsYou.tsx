@@ -207,6 +207,8 @@ function useSources(workspaceId: string, { stack, drafts }: NeedsYouStore) {
         : null,
     failed: failed.current.chats || failed.current.threads,
     checking: chatRead === undefined || threadRead === undefined,
+    chatsRead: chatRead !== undefined,
+    threadsRead: threadRead?.complete === true,
     // There may be more than the lists name.
     cut: chatRead?.truncated === true,
     hearing,
@@ -288,20 +290,26 @@ export function NeedsYou({
   }, [open]);
   // A dialog covers the list and keeps clear of the toasts, so raised ones would only squeeze it.
   const covered = useSyncExternalStore(onDialogs, hasBlockingModal);
-  const previous = useRef<Set<string> | null>(null);
+  const previous = useRef({ ids: new Set<string>(), chat: false, thread: false });
   useLayoutEffect(() => {
     // The source reads above can publish a newer list in this same commit.
-    if (stack.view() !== view || sources.checking) return;
+    if (stack.view() !== view) return;
+    // The first T3 reads can be partial. Learn what was already waiting without
+    // announcing it, independently of new questions arriving in Rooms.
     const known = previous.current;
-    previous.current = new Set(view.pending.map((q) => q.id));
-    if (!known || !total.current || behind || covered) return;
-    const added = view.pending.filter((q) => !known.has(q.id));
+    previous.current = {
+      ids: new Set(view.pending.map((q) => q.id)),
+      chat: known.chat || sources.chatsRead,
+      thread: known.thread || sources.threadsRead,
+    };
+    if (!total.current || behind || covered) return;
+    const added = view.pending.filter((q) => known[q.kind] && !known.ids.has(q.id));
     if (added.length)
       announceQuestions(
         total.current,
         added.map((q) => questionCanvas(q, lookup.current)?.id),
       );
-  }, [view, stack, sources.checking, behind, covered]);
+  }, [view, stack, sources.chatsRead, sources.threadsRead, behind, covered]);
   const sent = view.sent;
   const last = useRef(sent);
   useLayoutEffect(() => {
@@ -369,8 +377,11 @@ export function NeedsYou({
     if (!open || !panel.current) return;
     panel.current.focus();
     focusAnswer(panel.current);
-    if (button.current) return openFromBadge(panel.current, button.current);
   }, [scope]);
+  useLayoutEffect(() => {
+    if (open && panel.current && button.current)
+      return openFromBadge(panel.current, button.current);
+  }, [open]);
   const words = noticesWords.questionsNeedYou(waiting, sources.cut || sources.unheard);
   const label = waiting
     ? words
