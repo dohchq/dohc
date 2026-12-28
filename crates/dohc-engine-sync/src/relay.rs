@@ -9184,26 +9184,25 @@ fn write_shared_push_record(
     {
         return Err(RelayError::InvalidResponse);
     }
-    let outcome = store
-        .write_with(faults, |tx| {
-            if let Some((origin_id, origin_seq, op_kind)) = refused {
-                tx.execute(
-                    "INSERT INTO replication_pending_refusals \
+    committed(store.write_with(faults, |tx| {
+        if let Some((origin_id, origin_seq, op_kind)) = refused {
+            tx.execute(
+                "INSERT INTO replication_pending_refusals \
                      (workspace_id,origin_id,origin_seq,op_kind,reason_code,reason_message) \
                      VALUES (?1,?2,?3,?4,'invalid-input',?5) \
                      ON CONFLICT(workspace_id,origin_id,origin_seq) DO NOTHING",
-                    params![
-                        workspace_id,
-                        origin_id,
-                        origin_seq,
-                        op_kind,
-                        SHARE_CHAT_REFUSED
-                    ],
-                )
-                .map_err(SyncError::persist)?;
-            }
-            tx.execute(
-                "INSERT INTO shared_channel_push_state \
+                params![
+                    workspace_id,
+                    origin_id,
+                    origin_seq,
+                    op_kind,
+                    SHARE_CHAT_REFUSED
+                ],
+            )
+            .map_err(SyncError::persist)?;
+        }
+        tx.execute(
+            "INSERT INTO shared_channel_push_state \
                  (workspace_id,share_id,pushed_seq,dense_seq,\
                  unanswered_after,unanswered_through,unanswered_dense) \
                  VALUES (?1,?2,?3,?4,?5,?6,?7) \
@@ -9212,24 +9211,19 @@ fn write_shared_push_record(
                  unanswered_after=excluded.unanswered_after,\
                  unanswered_through=excluded.unanswered_through,\
                  unanswered_dense=excluded.unanswered_dense",
-                params![
-                    workspace_id,
-                    share_id,
-                    scanned_seq,
-                    dense_seq,
-                    unanswered.map(|batch| batch.after),
-                    unanswered.map(|batch| batch.through),
-                    unanswered.map(|batch| batch.dense),
-                ],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<(), SyncError>(())
-        })
-        .map_err(local)?;
-    if matches!(outcome, TxnOutcome::Crashed { .. }) {
-        return Err(RelayError::Local("injected-crash".to_owned()));
-    }
-    Ok(())
+            params![
+                workspace_id,
+                share_id,
+                scanned_seq,
+                dense_seq,
+                unanswered.map(|batch| batch.after),
+                unanswered.map(|batch| batch.through),
+                unanswered.map(|batch| batch.dense),
+            ],
+        )
+        .map_err(SyncError::persist)?;
+        Ok::<(), SyncError>(())
+    }))
 }
 
 /// Whether the relay may have stored a share-log push that failed with
@@ -9417,47 +9411,42 @@ fn set_unsent_shared_chat_aside(
         if unsent.is_empty() {
             continue;
         }
-        let outcome = store
-            .write_with(faults, |tx| {
-                for (origin_seq, op_kind) in &unsent {
-                    tx.execute(
-                        "INSERT INTO replication_pending_refusals \
+        committed(store.write_with(faults, |tx| {
+            for (origin_seq, op_kind) in &unsent {
+                tx.execute(
+                    "INSERT INTO replication_pending_refusals \
                          (workspace_id,origin_id,origin_seq,op_kind,reason_code,reason_message) \
                          VALUES (?1,?2,?3,?4,'invalid-input',?5) \
                          ON CONFLICT(workspace_id,origin_id,origin_seq) DO NOTHING",
-                        params![
-                            workspace_id,
-                            identity.origin_id,
-                            origin_seq,
-                            op_kind,
-                            reason
-                        ],
-                    )
-                    .map_err(SyncError::persist)?;
-                }
-                for (op_kind, payload, recorded_at_ms) in &passed {
-                    crate::journal::journal_local_payload_json_in_tx(
-                        tx,
+                    params![
                         workspace_id,
+                        identity.origin_id,
+                        origin_seq,
                         op_kind,
-                        payload,
-                        *recorded_at_ms,
-                    )?;
-                }
-                tx.execute(
-                    "INSERT INTO shared_channel_push_state \
+                        reason
+                    ],
+                )
+                .map_err(SyncError::persist)?;
+            }
+            for (op_kind, payload, recorded_at_ms) in &passed {
+                crate::journal::journal_local_payload_json_in_tx(
+                    tx,
+                    workspace_id,
+                    op_kind,
+                    payload,
+                    *recorded_at_ms,
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO shared_channel_push_state \
                      (workspace_id,share_id,pushed_seq,dense_seq) VALUES (?1,?2,?3,?4) \
                      ON CONFLICT(workspace_id,share_id) DO UPDATE SET \
                      pushed_seq=excluded.pushed_seq,dense_seq=excluded.dense_seq",
-                    params![workspace_id, share_id, pushed_seq, dense_seq],
-                )
-                .map_err(SyncError::persist)?;
-                Ok::<(), SyncError>(())
-            })
-            .map_err(local)?;
-        if matches!(outcome, TxnOutcome::Crashed { .. }) {
-            return Err(RelayError::Local("injected-crash".to_owned()));
-        }
+                params![workspace_id, share_id, pushed_seq, dense_seq],
+            )
+            .map_err(SyncError::persist)?;
+            Ok::<(), SyncError>(())
+        }))?;
         set_aside += unsent.len();
     }
     if state.dense_seq.is_none() && pushed_seq == state.scanned_seq {
@@ -9617,22 +9606,16 @@ fn write_share_proposal_scan_position(
     if !(-1..=crate::MAX_WIRE_INTEGER).contains(&scanned_seq) {
         return Err(RelayError::InvalidResponse);
     }
-    let outcome = store
-        .write_with(faults, |tx| {
-            tx.execute(
-                "INSERT INTO share_proposal_push_state (workspace_id,share_id,scanned_seq) \
+    committed(store.write_with(faults, |tx| {
+        tx.execute(
+            "INSERT INTO share_proposal_push_state (workspace_id,share_id,scanned_seq) \
                  VALUES (?1,?2,?3) ON CONFLICT(workspace_id,share_id) DO UPDATE SET \
                  scanned_seq=excluded.scanned_seq",
-                params![workspace_id, share_id, scanned_seq],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<(), SyncError>(())
-        })
-        .map_err(local)?;
-    if matches!(outcome, TxnOutcome::Crashed { .. }) {
-        return Err(RelayError::Local("injected-crash".to_owned()));
-    }
-    Ok(())
+            params![workspace_id, share_id, scanned_seq],
+        )
+        .map_err(SyncError::persist)?;
+        Ok::<(), SyncError>(())
+    }))
 }
 
 /// Whether every path this moment names sits inside the pinned grant.
