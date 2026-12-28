@@ -14,16 +14,16 @@ import { SERVER_SESSION_ENDED, type RelayShareResponses } from "./relayShareResp
 const DEFAULT_RATE_LIMIT_DELAY_MS = 2_100;
 const MIN_RATE_LIMIT_DELAY_MS = 1_000;
 const MAX_RATE_LIMIT_DELAY_MS = 5_000;
-const DEFAULT_RATE_LIMIT_MAX_RETRIES = 2;
+const RATE_LIMIT_MAX_RETRIES = 2;
 
 const RATE_LIMITED_MESSAGE =
   "Your server rate-limited secret updates. Wait a moment and try copying the remaining secrets again.";
 
-function parseRetryAfterMs(response: Response, fallbackMs: number): number {
+function parseRetryAfterMs(response: Response): number {
   const raw = response.headers.get("retry-after");
-  if (!raw) return fallbackMs;
+  if (!raw) return DEFAULT_RATE_LIMIT_DELAY_MS;
   const seconds = Number(raw.trim());
-  if (!Number.isFinite(seconds) || seconds <= 0) return fallbackMs;
+  if (!Number.isFinite(seconds) || seconds <= 0) return DEFAULT_RATE_LIMIT_DELAY_MS;
   return Math.min(
     MAX_RATE_LIMIT_DELAY_MS,
     Math.max(MIN_RATE_LIMIT_DELAY_MS, Math.ceil(seconds * 1000)),
@@ -65,8 +65,6 @@ export async function copyLocalWorkspaceSecrets(options: {
   refreshState: () => Promise<WorkspaceSecretsState>;
   onComplete?: () => void;
   sleep?: (ms: number) => Promise<void>;
-  rateLimitMaxRetries?: number;
-  rateLimitDefaultDelayMs?: number;
 }): Promise<CopyLocalWorkspaceSecretsResult> {
   const {
     workspaceId,
@@ -82,8 +80,6 @@ export async function copyLocalWorkspaceSecrets(options: {
     refreshState,
     onComplete,
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    rateLimitMaxRetries = DEFAULT_RATE_LIMIT_MAX_RETRIES,
-    rateLimitDefaultDelayMs = DEFAULT_RATE_LIMIT_DELAY_MS,
   } = options;
 
   if (currentGeneration() !== credentialGeneration) {
@@ -128,19 +124,19 @@ export async function copyLocalWorkspaceSecrets(options: {
   const skipped: string[] = [];
   const failed: Array<{ name: string; error: string }> = [];
 
-  for (let index = 0; index < toCopy.length; index += 1) {
+  function failIfAccountChanged(name: string): boolean {
+    if (currentGeneration() === credentialGeneration) return false;
+    failed.push({ name, error: "Your account changed while copying secrets." });
+    return true;
+  }
+
+  copy: for (let index = 0; index < toCopy.length; index += 1) {
     const item = toCopy[index]!;
     if (existingNames.has(item.name)) {
       skipped.push(item.name);
       continue;
     }
-    if (currentGeneration() !== credentialGeneration) {
-      failed.push({
-        name: item.name,
-        error: "Your account changed while copying secrets.",
-      });
-      break;
-    }
+    if (failIfAccountChanged(item.name)) break;
     const localSecret = await store.readSecretForExecution(workspaceId, item.name);
     if (!localSecret) {
       failed.push({
@@ -149,13 +145,7 @@ export async function copyLocalWorkspaceSecrets(options: {
       });
       continue;
     }
-    if (currentGeneration() !== credentialGeneration) {
-      failed.push({
-        name: item.name,
-        error: "Your account changed while copying secrets.",
-      });
-      break;
-    }
+    if (failIfAccountChanged(item.name)) break;
 
     const payload = JSON.stringify(
       localSecret.summary.usage === "http-header"
@@ -174,7 +164,6 @@ export async function copyLocalWorkspaceSecrets(options: {
 
     let response: Response;
     let body: unknown;
-    let accountChangedDuringBackoff = false;
     try {
       let attempt = 0;
       while (true) {
@@ -183,25 +172,14 @@ export async function copyLocalWorkspaceSecrets(options: {
           headers: { "content-type": "application/json" },
           body: payload,
         });
-        if (response.status !== 429 || attempt >= rateLimitMaxRetries) {
+        if (response.status !== 429 || attempt >= RATE_LIMIT_MAX_RETRIES) {
           break;
         }
         attempt += 1;
-        const delayMs = parseRetryAfterMs(response, rateLimitDefaultDelayMs);
-        await sleep(delayMs);
-        if (currentGeneration() !== credentialGeneration) {
-          accountChangedDuringBackoff = true;
-          break;
-        }
+        await sleep(parseRetryAfterMs(response));
+        if (failIfAccountChanged(item.name)) break copy;
       }
-      if (accountChangedDuringBackoff) {
-        failed.push({
-          name: item.name,
-          error: "Your account changed while copying secrets.",
-        });
-        break;
-      }
-      body = await response!.json().catch(() => undefined);
+      body = await response.json().catch(() => undefined);
     } catch (error) {
       failed.push({
         name: item.name,
@@ -213,9 +191,9 @@ export async function copyLocalWorkspaceSecrets(options: {
       continue;
     }
 
-    if (relay.endedSession(response!)) {
+    if (relay.endedSession(response)) {
       if (copied.length === 0) {
-        relay.throwIfEnded(response!);
+        relay.throwIfEnded(response);
       }
       failed.push({ name: item.name, error: SERVER_SESSION_ENDED });
       break;
@@ -224,7 +202,7 @@ export async function copyLocalWorkspaceSecrets(options: {
     const errorBody =
       body && typeof body === "object" ? (body as { code?: unknown; error?: unknown }) : undefined;
 
-    if (response!.status === 200) {
+    if (response.status === 200) {
       copied.push(item.name);
       existingNames.add(item.name);
       const updated = parseSecretsList(body);
@@ -232,10 +210,10 @@ export async function copyLocalWorkspaceSecrets(options: {
         latestSecrets = updated.secrets;
         latestLimit = updated.limit;
       }
-    } else if (response!.status === 409 && errorBody?.code === "workspace_secret_already_exists") {
+    } else if (response.status === 409 && errorBody?.code === "workspace_secret_already_exists") {
       skipped.push(item.name);
       existingNames.add(item.name);
-    } else if (response!.status === 429) {
+    } else if (response.status === 429) {
       failed.push({ name: item.name, error: RATE_LIMITED_MESSAGE });
       for (let rest = index + 1; rest < toCopy.length; rest += 1) {
         const remaining = toCopy[rest]!;
