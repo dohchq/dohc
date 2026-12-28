@@ -350,6 +350,11 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        # Shared preparation and the Rust gate wait for this engine, so let
+        # checkout retry a stalled fetch here too.
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '30'
         with:
           ref: ${{ github.sha }}
           fetch-depth: 2
