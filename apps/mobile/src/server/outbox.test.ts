@@ -453,6 +453,47 @@ describe("dependencies", () => {
 });
 
 describe("asking again", () => {
+  it("keeps both answers through a storage limit and restart, but stops at a size refusal", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    const full = { status: 413, body: { ok: false, code: "quota_exceeded" } };
+    server.on(
+      "POST",
+      path("reply"),
+      ops({ ok: true, state: "pending", code: "quota_exceeded" }),
+      full,
+    );
+    const first = launch(disk, server);
+    await ready(first.outbox);
+    for (const id of ["one", "two"]) {
+      await first.outbox.enqueue({
+        workspaceId: "ws-1",
+        write: {
+          operation: "reply",
+          args: {
+            threadId: id,
+            body: `Yes\nNote ${id}`,
+            resolves: { messageId: id, chosenOption: "Yes" },
+          },
+        },
+      });
+    }
+    await vi.waitFor(() =>
+      expect(first.outbox.state().records.map((row) => row.held)).toEqual(["quota", "quota"]),
+    );
+    first.stop();
+    disk.crash();
+    const attempted = requests(server, "reply");
+    server.on("POST", path("reply"), SAVED("one"), {
+      status: 413,
+      body: { ok: false, code: "payload_too_large" },
+    });
+    const next = launch(disk, server);
+    await vi.waitFor(() => expect(stages(next.outbox)).toEqual(["saved", "refused"]));
+    expect(requests(server, "reply").slice(2)).toEqual(attempted);
+    next.stop();
+  });
+
   it("re-asks after offline, busy, unreadable and pending answers with the same ID and arguments", async () => {
     const disk = keptDisk();
     const server = testServer();

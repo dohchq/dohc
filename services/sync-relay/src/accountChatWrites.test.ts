@@ -159,6 +159,30 @@ const react = (operationId: string, messageId: string): PhoneWrite => ({
 });
 
 describe("a phone's chat write through the server's copy", () => {
+  it("reports quota before admission and keeps an admitted answer pending under the same ID", async () => {
+    const f = await fixture();
+    await seed(f.chats);
+    const quota = new EngineRequestError(
+      1,
+      { code: "QUOTA_EXCEEDED", message: "private", retry: "no" },
+      "sync.push",
+    );
+    const write = reply("answer", "thread-stay", {
+      resolves: { messageId: "message-poll", chosenOption: "Alfama" },
+    });
+    const sync = vi.spyOn(f.copy, "sync").mockRejectedValueOnce(quota);
+    await expect(f.run(write)).rejects.toMatchObject({ code: "quota_exceeded" });
+    expect(f.rows()).toBe(0);
+    const step = vi.spyOn(f.copy, "step").mockRejectedValueOnce(quota);
+    const pending = { ok: true, state: "pending", code: "quota_exceeded" };
+    expect(await f.run(write)).toMatchObject(pending);
+    sync.mockRejectedValueOnce(quota);
+    expect(await f.run(write)).toMatchObject(pending);
+    expect(step).toHaveBeenCalledTimes(1);
+    expect(await f.run(write)).toMatchObject({ ok: true, state: "saved" });
+    expect(f.engine.writes).toHaveLength(2);
+  });
+
   it("saves a post once the relay holds its records, with its row written before the engine changes anything", async () => {
     const f = await fixture();
     const { planning } = await seed(f.chats);

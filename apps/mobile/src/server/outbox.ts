@@ -61,7 +61,7 @@ const STAGES = ["queued", "sending", "saved", "stalled", "refused"] as const;
 type OutboxStage = (typeof STAGES)[number];
 
 /** Why an unfinished record waits: no answer or a timeout, a 429 or 5xx, a 404, or any other failure. */
-export type OutboxPause = "offline" | "busy" | "not-found" | "failing";
+export type OutboxPause = "offline" | "busy" | "not-found" | "failing" | "quota";
 
 /** How a record settled. `missing` is a target the server can't find or hides, as reads answer one. */
 type OutboxResult = Exclude<WriteAnswer, { kind: "pending" }>;
@@ -318,13 +318,16 @@ const scopeOf = (record: Pick<OutboxRecord, "origin" | "accountId" | "workspaceI
 const savedThread = (record: OutboxRecord | undefined) =>
   record?.result?.kind === "saved" ? record.result.threadId : null;
 
-/** 400 and 413: the route refused the write's form or size, so asking again can't help. Anything else may have saved it. */
+/** A full server can take the same write later. A size or form refusal is final. */
+const storageFull = (error: ServerError) => error.status === 413 && error.code === "quota_exceeded";
 const isTerminal = (error: unknown) =>
-  error instanceof ServerError && (error.status === 400 || error.status === 413);
+  error instanceof ServerError &&
+  (error.status === 400 || (error.status === 413 && !storageFull(error)));
 const isNotFound = (error: unknown) =>
   error instanceof ServerError && error.problem === "not-found";
 function pauseOf(error: unknown): OutboxPause {
   if (!(error instanceof ServerError)) return "failing";
+  if (storageFull(error)) return "quota";
   if (error.problem === "server-busy") return "busy";
   return error.problem === "offline" || error.problem === "not-found" ? error.problem : "failing";
 }
@@ -854,7 +857,14 @@ export function createOutbox(options: {
           continue;
         }
         notFound = 0;
-        if (failing.delete(sequence)) changed();
+        // A recorded answer still needs its publication receipt. Keep counting consecutive
+        // pending replies even when the server can tell us why publication is waiting.
+        if (answer.kind === "pending" && answer.code === "quota_exceeded") {
+          if (failing.get(sequence) !== "quota") {
+            failing.set(sequence, "quota");
+            changed();
+          }
+        } else if (failing.delete(sequence)) changed();
         if (!live()) return;
         if (answer.kind === "pending") {
           pendingSince ??= now();

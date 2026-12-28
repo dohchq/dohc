@@ -52,6 +52,7 @@ import { currentAccountFeedCursor, pathShown } from "./accountFeed";
 import { replicaChatStore } from "./automationChatWrites";
 import type { AutomationReplica } from "./automationReplicas";
 import { badRequest, notFound, RelayError } from "./errors";
+import { commandStages } from "./operationPublication";
 import { untilAborted } from "./namedLiveFrameHost";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
@@ -245,7 +246,13 @@ export async function runAccountOperation(
         // The sync brings the copy at least this far.
         const cursor = currentAccountFeedCursor(server.storage, input.workspaceId);
         const stale = !copyIsCurrent(server.storage, replica);
-        await timed("sync", stale ? replica.sync(signal) : Promise.resolve());
+        const room =
+          input.visitor.phone &&
+          (request.operation === "chat" || request.operation === "groupsFull");
+        await timed(
+          "sync",
+          stale ? replica.sync(signal, room ? "phone-read" : undefined) : Promise.resolve(),
+        );
         await authorize();
         const read = await timed(
           "read",
@@ -346,6 +353,8 @@ async function answer(
         return phoneWire("fileChats", await listFileChats(chats, request.args.path, PLATFORM));
       case "chat": {
         const read = await readChat(chats, request.args, visitor.phone ? "phone" : "cli");
+        if (visitor.phone && replica.storageBlocked && read.ok)
+          hideUnpublishedAnswers(storage, replica, read);
         if ("stream" in read) return phoneWire("chatStream", read);
         return phoneWire(
           "chatThread",
@@ -387,6 +396,41 @@ async function answer(
       );
     if (error instanceof OperationError) throw badRequest(error.message);
     throw error;
+  }
+}
+
+// The copy can already show its own reply and decision while the relay is still waiting
+// for them. Let the outbox show that answer until each part actually publishes.
+function hideUnpublishedAnswers(
+  storage: SyncRelayStorage,
+  replica: AutomationReplica,
+  read: Extract<CliResultByVerb["chat"], { ok: true }>,
+) {
+  const pending = new Map<string, boolean>();
+  for (const record of storage.listUnfinishedAccountOperations({
+    workspaceId: replica.workspaceId,
+    incarnation: replica.incarnation,
+  })) {
+    const decision = commandStages(record.command)?.find((stage) => stage.role === "decision");
+    if ("thread" in read && decision?.records[0]?.fields.threadId !== read.thread.id) continue;
+    const id = decision?.records[0]?.fields.resolvedByMessageId;
+    if (typeof id === "string") pending.set(id, record.messageState === "published");
+  }
+  if (!pending.size) return;
+  const visible = (message: ChatThreadResult["messages"][number]) => {
+    if (message.resolvedByMessageId && pending.has(message.resolvedByMessageId)) {
+      message.decisionState = "open";
+      delete message.resolvedByMessageId;
+      delete message.chosenOption;
+    }
+    return pending.get(message.id) !== false;
+  };
+  if ("stream" in read)
+    read.stream.items = read.stream.items.filter((item) => visible(item.message));
+  else {
+    read.messages = read.messages.filter(visible);
+    // The phone uses structured messages. The engine's Markdown includes local decisions.
+    read.projection.text = "";
   }
 }
 

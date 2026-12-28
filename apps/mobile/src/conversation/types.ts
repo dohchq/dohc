@@ -47,6 +47,7 @@ export type LocalState =
   | { readonly kind: "missing" };
 
 export interface LocalMark {
+  readonly storageFull?: boolean;
   /** The outbox record's operation, which Send and Discard act on. */
   readonly operationId: string;
   readonly state: LocalState;

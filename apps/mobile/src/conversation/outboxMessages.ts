@@ -56,6 +56,7 @@ const bodyOf = (record: OutboxRecord) =>
 
 export const localMark = (record: OutboxRecord): LocalMark => ({
   operationId: record.operationId,
+  ...(record.held === "quota" ? { storageFull: true } : {}),
   state: localState(record),
   attempted: record.attempted,
   body: bodyOf(record),
@@ -138,7 +139,8 @@ export const heldPause = (
       ? [record.held]
       : [],
   );
-  return held?.includes("not-found") ? "not-found" : (held?.[0] ?? null);
+  if (held?.includes("not-found")) return "not-found";
+  return held?.includes("quota") ? "quota" : (held?.[0] ?? null);
 };
 
 /**
