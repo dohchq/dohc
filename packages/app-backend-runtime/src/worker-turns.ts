@@ -72,6 +72,10 @@ export function createWorkerTurns<User extends WorkerUser>(options: {
     const pause = user.idleSince - now;
     return Math.max(theirs ? pause + TURN_MS : Math.min(turn, pause + PAUSE_MS), 0);
   }
+  function hasIdleWorker(): boolean {
+    for (const user of holding) if (!user.active && user.worker) return true;
+    return false;
+  }
   /** Gives out free workers, then stops idle ones for whoever still waits. */
   function serve(): void {
     clearTimeout(timer);
@@ -87,7 +91,8 @@ export function createWorkerTurns<User extends WorkerUser>(options: {
       if (given.size > 1024) given.delete(given.keys().next().value!);
       ready();
     }
-    if (!waiting.size) return;
+    // Only idle workers can be stopped or set a deadline. Busy ones call back between requests.
+    if (!waiting.size || !hasIdleWorker()) return;
     const { held, left } = shares();
     let soonest = Infinity;
     for (let user = next(left, held); user; user = next(left, held)) {
@@ -107,6 +112,7 @@ export function createWorkerTurns<User extends WorkerUser>(options: {
         add(held, idle.account, -1);
         add(held, user.account, 1);
         options.stopIdle(idle);
+        if (!left.size || !hasIdleWorker()) break;
       } else if (!held.get(user.account)) break; // An account without a worker goes before the rest.
     }
     if (soonest < Infinity) {

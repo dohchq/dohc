@@ -62,6 +62,45 @@ it("keeps every worker when a stopping worker's only waiter leaves, or an open f
   expect(p.given).toEqual(["a1", "c1", "d1"]);
 });
 
+it("reconsiders waiters when a worker goes idle and when the next account in line leaves", () => {
+  const p = pool(2);
+  const a = p.ask("a1"),
+    b = p.ask("b1");
+  p.ask("b2");
+  const c = p.ask("c1");
+  expect(vi.getTimerCount()).toBe(0);
+
+  b.active = false;
+  p.turns.idle();
+  // c has no worker, so b2 must wait even though b1 could give it one immediately.
+  vi.advanceTimersByTime(199);
+  expect(p.turns.holds(b)).toBe(true);
+  expect(vi.getTimerCount()).toBe(1);
+  p.turns.leave(c);
+  expect(p.turns.holds(b)).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+  p.finishStops();
+  expect(p.turns.holds(a)).toBe(true);
+  expect(p.given).toEqual(["a1", "b1", "b2"]);
+});
+
+it("stops every idle worker needed when several readers' pauses end together", () => {
+  const p = pool(2);
+  const a = p.ask("a1"),
+    b = p.ask("b1");
+  for (const name of ["c1", "d1", "e1"]) p.ask(name);
+  a.active = false;
+  p.turns.idle();
+  b.active = false;
+  p.turns.idle();
+  vi.advanceTimersByTime(200);
+  expect(p.turns.holds(a)).toBe(false);
+  expect(p.turns.holds(b)).toBe(false);
+  p.finishStops();
+  expect(p.given).toEqual(["a1", "b1", "c1", "d1"]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it("ends a busy worker's turn two seconds after it was ready, and only for an account without one", () => {
   const p = pool(3);
   const users = ["a1", "a2", "b1"].map(p.ask);
