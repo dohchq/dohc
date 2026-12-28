@@ -1,4 +1,5 @@
 import { connectInMemory } from "./testTransport";
+import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -419,6 +420,60 @@ describe("MCP tool results", () => {
       { cwd: root, actor: "agent", ...edit },
     ]);
   });
+});
+
+it("lets a fresh reader follow a resolved poll to the full answer after later replies", async () => {
+  const threadId = "thread-design";
+  const reply = {
+    threadId,
+    authorKind: "human" as const,
+    authorDisplayName: "Sam",
+    parentMessageId: "message-poll",
+    needsDecision: false,
+    attachments: [],
+  };
+  const answer = "A\nKeep the newer photos";
+  const history = {
+    ok: true,
+    thread: { id: threadId, title: "Design", createdAtMs: 1, updatedAtMs: 3 },
+    dispatch: { paused: null, lastRun: null },
+    messages: [
+      {
+        id: "message-poll",
+        threadId,
+        authorKind: "agent",
+        authorDisplayName: "Agent",
+        body: "Which layout?",
+        createdAtMs: 1,
+        attachments: [{ pathHint: "A.png" }, { pathHint: "B.png" }],
+        needsDecision: true,
+        decisionState: "resolved",
+        options: ["A", "B"],
+        chosenOption: "A",
+        resolvedByMessageId: "message-answer",
+      },
+      { ...reply, id: "message-answer", body: answer, createdAtMs: 2 },
+      { ...reply, id: "message-later", body: "Is B still on file?", createdAtMs: 3 },
+    ],
+    projection: { path: ".dohc/chats/thread-design.md", readOnly: true, text: "Read messages." },
+  } satisfies CliResultByVerb["chat"];
+  const { client } = await connectedToolNames({
+    root: "/w",
+    home: "/h",
+    tools: new Set(["dohc_read_chat"]),
+    request: async ({ verb, args }) => {
+      expect(verb).toBe("chat");
+      expect(args).toMatchObject({ threadId });
+      return history;
+    },
+  });
+  const result = await client.callTool({ name: "dohc_read_chat", arguments: { threadId } });
+  expect(result.structuredContent).toEqual(history);
+  expect(result.content).toEqual([
+    { type: "text", text: expect.stringContaining(JSON.stringify(answer)) },
+  ]);
+  expect(client.getInstructions()).toContain("resolvedByMessageId");
+  expect(client.getInstructions()).not.toContain("dohc_reply_to_chat");
 });
 
 it("names the run it works for on every chat write, over a run the caller names", async () => {
