@@ -1,6 +1,6 @@
 // Builds each Zod schema in a bundle when something first reads it, not at start.
 //
-// A command uses a few schemas, and building all of them took most of its time.
+// A command or a desktop window uses only a few schemas at startup.
 // In our own modules, `const Note = z.object({ ... })` becomes
 // `const Note = lazy(() => z.object({ ... }))` and each use of Note becomes
 // Note(). A schema in a table, `{ input: Note }`, becomes a getter. Every use
@@ -13,6 +13,8 @@
 // Nothing builds a constant that nothing reads. So don't set one from a call
 // that must run at start, such as `const off = register(Note)`. Make that call
 // a statement.
+
+import MagicString from "magic-string";
 
 const LAZY = "__lazySchema";
 const TABLE = "__lazyTable";
@@ -131,14 +133,15 @@ function readsNow(node, matches) {
   return found;
 }
 
-function splice(code, edits) {
-  let output = "";
-  let at = 0;
+// Both passes change columns, including on lines that contain a failing parse.
+function splice(code, edits, sourcemap, suffix = "") {
+  const output = new MagicString(code);
   for (const { start, end, text } of edits.sort((a, b) => a.start - b.start || a.end - b.end)) {
-    output += code.slice(at, start) + text;
-    at = end;
+    if (start === end) output.appendLeft(start, text);
+    else output.overwrite(start, end, text);
   }
-  return output + code.slice(at);
+  output.append(suffix);
+  return { code: output.toString(), map: sourcemap ? output.generateMap({ hires: true }) : null };
 }
 
 function constants(ast) {
@@ -181,10 +184,15 @@ const wrap = ({ start, end }, before, after) => [
   { start: end, end, text: after },
 ];
 
+/** @returns {import("vite").Plugin} */
 export function lazySchemas() {
+  let sourcemap = false;
   return {
     name: "lazy-schemas",
     enforce: "post",
+    configResolved(config) {
+      sourcemap = Boolean(config.build.sourcemap);
+    },
 
     // While `z` still has its own name, mark each value that calls it.
     transform(code, id) {
@@ -208,7 +216,7 @@ export function lazySchemas() {
         .flatMap(({ init }) => (isTable(init) ? tablesIn(init).flatMap(entries) : [init]))
         .filter((value) => value.type !== "Identifier" && builds(value))
         .flatMap((value) => wrap(value, `/*@__PURE__*/ ${LAZY}(() => (`, "))"));
-      return edits.length ? { code: splice(code, edits), map: null } : null;
+      return edits.length ? splice(code, edits, sourcemap) : null;
     },
 
     // Now that the bundle is one module, find every use of those values.
@@ -268,7 +276,7 @@ export function lazySchemas() {
         // The outer brackets keep `new Note.Error()` from calling `new Note()`.
         edits.push({ start, end, text: `${label}(${name}())` });
       });
-      return { code: `${splice(code, edits)}\n${RUNTIME}`, map: null };
+      return splice(code, edits, sourcemap, `\n${RUNTIME}`);
     },
   };
 }
