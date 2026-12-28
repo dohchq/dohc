@@ -239,8 +239,9 @@ export default defineConfig(({ mode }) => {
     preload: {
       plugins: [
         effectFree("preload"),
-        // Only preload.ts imports schemas. Like the CLI it bundles into a
-        // single file, so lazySchemas can see every use of each schema.
+        // Only preload.ts imports schemas. Keep it self-contained so the
+        // plugin sees every use. Schema initializers must be side-effect
+        // free because an unread schema may never be built.
         mode === "production" && lazySchemas(),
         externalizeDepsPlugin({
           exclude: preloadBundledRuntimeDeps,
