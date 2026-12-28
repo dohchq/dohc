@@ -329,6 +329,8 @@ export const chatWords = {
   workLink: "Link",
   /** A work link to something this account can't open: missing, deleted, or not shared with them. */
   workLinkUnavailable: "Unavailable",
+  currentPage: "Current server copy",
+  emptyPage: "This page is empty.",
   workLinkThread: "Thread",
   workLinkChat: "Chat",
   workLinkCollection: "Collection",
