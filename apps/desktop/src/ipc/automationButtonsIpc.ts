@@ -41,7 +41,7 @@ import {
   type ListAutomationButtonsResult,
   type ListRecordButtonsResult,
   type PressAutomationButtonResult,
-} from "./bridgeContract";
+} from "./contracts/automations";
 import { CHANNELS } from "./channels";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "./joinedAccountWords";
 import type { RemoteDatasetData } from "../workspaces/remoteDataset";

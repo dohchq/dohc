@@ -1,8 +1,5 @@
-import {
-  EngineMomentAuthor,
-  type WorkspaceVersionRecord,
-  type workspaceVersionOperations,
-} from "./bridgeContract";
+import { EngineMomentAuthor } from "./contracts/history";
+import type { WorkspaceVersionRecord, workspaceVersionOperations } from "./contracts/versions";
 import type { protectedCopyOperations } from "./writeOperations";
 import {
   heldChangeAuthorsForIpc,

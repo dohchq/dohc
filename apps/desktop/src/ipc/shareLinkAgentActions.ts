@@ -7,7 +7,7 @@ import {
 import {
   RelayShareLinkAgentDisconnectResponse,
   RelayShareLinkAgentsResponse,
-} from "./bridgeContract";
+} from "./contracts/shares";
 import { assertOriginalWorkspace, createOwnerRelayShareOperation } from "./ownerRelayShareHandler";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
 

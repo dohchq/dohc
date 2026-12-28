@@ -8,7 +8,7 @@ import {
   PushShareDirectWritesResult,
   MAX_DIRECT_WRITE_ROWS,
   type DirectWriteRow,
-} from "./bridgeContract";
+} from "./contracts/shareChanges";
 import {
   assertShareProposalGranter,
   requireShareViewMembership,

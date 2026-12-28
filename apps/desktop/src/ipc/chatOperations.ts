@@ -48,8 +48,8 @@ import {
   ListChannelThreadsResult,
   StartChannelThreadPayload,
   StartChannelThreadResult,
-  WORKSPACE_ID,
-} from "./bridgeContract";
+} from "./contracts/chat";
+import { WORKSPACE_ID } from "./contracts/fields";
 import { distinct } from "@dohc/workspace-contracts/operation-declaration";
 import { declaredRows, type OperationTable } from "./operationTable";
 

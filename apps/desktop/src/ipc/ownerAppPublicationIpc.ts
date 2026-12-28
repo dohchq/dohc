@@ -19,7 +19,7 @@ import { CHANNELS } from "./channels";
 import { appGrantRefusal, carriesAppGrant } from "@dohc/security-contract/app-grants";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
-import { RelayShareLinkListResponse, type RelayShareLinkRow } from "./bridgeContract";
+import { RelayShareLinkListResponse, type RelayShareLinkRow } from "./contracts/shares";
 import { WORKSPACE_NOT_SYNCED } from "./errorWords";
 import {
   OwnerAppPublicationRequest,
@@ -61,7 +61,7 @@ import {
 import type { SettledApps } from "../notices/noticeStore";
 import type { SharedAppWaits } from "../notices/sharedAppWaits";
 import { chatShareSessionKey } from "../mainChatIpcHandlers";
-import type { SharedAppWait } from "./bridgeContract";
+import type { SharedAppWait } from "./contracts/notices";
 
 /**
  * The relay's own refusal of the publication list: a 404 with its not_found body. A 403, or a 404 from something in

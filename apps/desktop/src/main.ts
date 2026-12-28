@@ -55,17 +55,48 @@ import {
   type TypingRecoveryFailure,
 } from "./workspaces/outageTypingRecovery";
 import { actOnTypingCopy, type TypingCopyResult } from "./workspaces/typingRecoveryActions";
+import { privateAskOperations, McpConfigResult } from "./ipc/contracts/agentRuns";
+import {
+  agentsListeningOperations,
+  agentSecretOperations,
+  personalAgentsOperations,
+} from "./ipc/contracts/agents";
+import { type AgentThreadLinesEvent, agentThreadOperations } from "./ipc/contracts/agentThreads";
 import {
   appViewOperations,
-  systemMotionOperations,
   browserViewOperations,
   appPreviewOperations,
   visualPreviewOperations,
-  liveDraftRecoveryOperations,
-  setAsideDraftOperations,
-  workLinkOperations,
-  type WorkspaceActivatedMessage,
-} from "./ipc/bridgeContract";
+} from "./ipc/contracts/appViews";
+import { SyncStatusResult, RebuildEngineStoreResult } from "./ipc/contracts/capture";
+import { CreateCollectionRecordPayload } from "./ipc/contracts/collections";
+import { systemMotionOperations, connectServerOperations } from "./ipc/contracts/device";
+import {
+  crashReportOperations,
+  collectionCopiesLeftOperations,
+  oldWindowOperations,
+  reportingOperations,
+  usageRecordOperations,
+} from "./ipc/contracts/diagnostics";
+import { liveDraftRecoveryOperations, setAsideDraftOperations } from "./ipc/contracts/drafts";
+import { windowEvents } from "./ipc/contracts/events";
+import { workLinkOperations } from "./ipc/contracts/links";
+import {
+  noticeOperations,
+  chatDispatchNoticeOperations,
+  phoneAppOperations,
+  chatDispatchPauseOperations,
+  type NoticeRef,
+  type NoticeRow,
+} from "./ipc/contracts/notices";
+import { scheduleHostOperations } from "./ipc/contracts/schedules";
+import { workspaceSearchOperations } from "./ipc/contracts/search";
+import { DesktopUserSettingsResult } from "./ipc/contracts/settings";
+import { ShareHandoffStatus } from "./ipc/contracts/shareHandoff";
+import { workspaceVersionOperations } from "./ipc/contracts/versions";
+import { type WorkspaceActivatedMessage, WorkspaceSummary } from "./ipc/contracts/workspaces";
+import { UpdateStateEvent } from "@dohc/workspace-contracts/desktop-update";
+import type { ScheduleHostResult } from "@dohc/workspace-contracts/relay";
 import { statusStopsWorkspace, stoppedWorkspaceCall } from "./ipc/stoppedWorkspaceCalls";
 import { createWorkLinkActivations, createWorkLinks } from "./workspaces/workLinks";
 import { makeAfterCapture, makeFolderReference } from "./workspaces/folderReference";
@@ -154,7 +185,6 @@ import { createWindowIpc } from "./ipc/windowIpc";
 import { createAgentRunsIpc } from "./ipc/agentRunsIpc";
 import { createPrivateAsks } from "./agents/privateAsk";
 import { privateAskEvidence } from "./agents/privateAskEvidence";
-import { privateAskOperations } from "./ipc/bridgeContract";
 import { registerCollectionAutomationsIpc } from "./ipc/collectionAutomationsIpc";
 import { registerStopAndRestoreIpc, watchReleaseOutsideFile } from "./ipc/stopAndRestoreIpc";
 import { createServerRuns } from "./automations/serverRuns";
@@ -448,37 +478,6 @@ import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { webhookListingOf, webhooksAShareWouldPause } from "./ipc/incomingWebhookShareReach";
 import { homedir, hostname, release as osRelease, type as osType } from "node:os";
 import { basename, join, resolve } from "node:path";
-import {
-  McpConfigResult,
-  type AgentThreadLinesEvent,
-  DesktopUserSettingsResult,
-  SyncStatusResult,
-  RebuildEngineStoreResult,
-  WorkspaceSummary,
-  UpdateStateEvent,
-  ShareHandoffStatus,
-  crashReportOperations,
-  collectionCopiesLeftOperations,
-  oldWindowOperations,
-  reportingOperations,
-  usageRecordOperations,
-  noticeOperations,
-  scheduleHostOperations,
-  chatDispatchNoticeOperations,
-  phoneAppOperations,
-  chatDispatchPauseOperations,
-  agentThreadOperations,
-  agentsListeningOperations,
-  agentSecretOperations,
-  personalAgentsOperations,
-  type ScheduleHostResult,
-  type NoticeRef,
-  type NoticeRow,
-  workspaceSearchOperations,
-  workspaceVersionOperations,
-  connectServerOperations,
-  windowEvents,
-} from "./ipc/bridgeContract";
 import { CHANNELS } from "./ipc/channels";
 import { createSitesIpcHandlers } from "./ipc/sitesIpc";
 import { createShareMountIpcHandlers } from "./ipc/shareMountIpc";
@@ -496,7 +495,6 @@ import { createIdleLiveHostingRelease } from "./workspaces/idleLiveHosting";
 import { holdsRoom } from "./workspaces/ownerLivePause";
 import { createDocumentProjectionWorker } from "./workspaces/documentProjection";
 import { createLocalChangeAuthor } from "@dohc/workspace-core";
-import { CreateCollectionRecordPayload } from "./ipc/bridgeContract";
 import {
   collectionRecordWrites,
   runCollectionRecordCreation,

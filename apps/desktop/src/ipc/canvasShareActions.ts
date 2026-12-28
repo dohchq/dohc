@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { CreateRelaySharePayload } from "./bridgeContract";
+import type { CreateRelaySharePayload } from "./contracts/shares";
 import {
   ShareGrantResult,
   type ShareCanvasResult,

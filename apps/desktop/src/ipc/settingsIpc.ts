@@ -1,6 +1,6 @@
 import { agentKeyForGroup, agentColorChanges } from "../workspaces/actorPresentation";
-import type { AgentColorChangedEvent } from "./bridgeContract";
-import { DesktopUserSettingsResult } from "./bridgeContract";
+import type { AgentColorChangedEvent } from "./contracts/history";
+import { DesktopUserSettingsResult } from "./contracts/settings";
 import type { settingsOperations } from "./settingsOperations";
 import type { OperationHandlers } from "./operationTable";
 import {

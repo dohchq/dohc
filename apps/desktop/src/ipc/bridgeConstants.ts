@@ -1,7 +1,7 @@
 import type { EngineStoreRefusal } from "@dohc/workspace-engine-client";
 
 // Pure runtime constants and helpers shared by the desktop renderer and site
-// demo without loading the Zod IPC schemas in bridgeContract.ts.
+// demo without loading the Zod IPC schemas.
 
 export const WRITE_ASSET_MAX_BYTES = 20 * 1024 * 1024;
 // The most files one check may name.

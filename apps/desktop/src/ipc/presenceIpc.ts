@@ -4,7 +4,7 @@ import {
   PresenceCancelPayload,
   PresenceResult,
   type PresenceScopeInput,
-} from "./bridgeContract";
+} from "./contracts/presence";
 import { CHANNELS } from "./channels";
 import { createPresencePollRegistry } from "../collab/presencePollRegistry";
 import { PresenceMutationOwner } from "../collab/presenceMutationOwner";

@@ -1,4 +1,4 @@
-import { APP_VIEWS_PER_WINDOW } from "../ipc/bridgeContract";
+import { APP_VIEWS_PER_WINDOW } from "../ipc/contracts/appViews";
 
 // What this computer can afford, decided once per window in main and handed
 // to the preload. "lite" trims looping motion and costly paint effects; it

@@ -40,8 +40,8 @@ import {
   StopAndRestoreResult,
   UndoStopAndRestorePayload,
   UndoStopAndRestoreResult,
-  type DeleteWorkspacePathPayload,
-} from "./bridgeContract";
+} from "./contracts/automations";
+import type { DeleteWorkspacePathPayload } from "./contracts/files";
 import { CHANNELS } from "./channels";
 import { registerOperations } from "./operationTable";
 import {

@@ -2,7 +2,7 @@ import {
   ExplorerMenuEntries,
   ReadExplorerMenuPayload,
   RevealExplorerPathPayload,
-} from "./bridgeContract";
+} from "./contracts/files";
 import type { OperationTable } from "./operationTable";
 
 // The Explorer's menu: main answers with the entries it offers for what was

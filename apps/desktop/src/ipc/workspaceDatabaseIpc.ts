@@ -7,7 +7,7 @@ import {
   DatabaseSnapshotResult,
   ReadWorkspaceDatabasePagePayload,
   ReadWorkspaceDatabasePayload,
-} from "./bridgeContract";
+} from "./contracts/databases";
 
 type WorkspaceDatabaseIpcHandler<Event> = (event: Event, payload: unknown) => Promise<unknown>;
 

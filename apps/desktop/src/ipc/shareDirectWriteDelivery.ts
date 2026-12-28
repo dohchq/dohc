@@ -5,7 +5,7 @@ import {
   type ShareDirectWriteDeliveryPayload,
   type PushShareDirectWritesResult,
   type ShareDirectWritesPushedEvent,
-} from "./bridgeContract";
+} from "./contracts/shareChanges";
 import { registerOperations, type OperationBoundary } from "./operationTable";
 
 const MAX_HELD_ANSWERS = 8;

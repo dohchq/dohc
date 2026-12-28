@@ -1,5 +1,5 @@
 import type { EngineFileResolver } from "../workspaces/resolveEngineFiles";
-import type { ChatFileReferenceInput } from "./bridgeContract";
+import type { ChatFileReferenceInput } from "./contracts/chat";
 import type {
   createWorkspaceAuthorityOwner,
   WorkspaceAuthorityLease,

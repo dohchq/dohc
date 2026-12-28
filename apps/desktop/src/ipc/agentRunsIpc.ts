@@ -4,8 +4,6 @@ import { createWorkspaceHandler, rendererOperationBoundary } from "./rendererWor
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import {
-  ChatRunRecordsForThreadPayload,
-  ChatRunRecordsForThreadResult,
   AgentRunPayload,
   StartAgentRunPayload,
   EndAgentRunPayload,
@@ -18,7 +16,8 @@ import {
   ResumeThreadDispatchPayload,
   RunnerSelfTestPayload,
   RunnerSelfTestResult,
-} from "./bridgeContract";
+} from "./contracts/agentRuns";
+import { ChatRunRecordsForThreadPayload, ChatRunRecordsForThreadResult } from "./contracts/chat";
 import { stoppedRunOperations } from "./writeOperations";
 import { CHANNELS } from "./channels";
 import { registerOperations } from "./operationTable";

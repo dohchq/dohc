@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import { isSharedWithMePath } from "@dohc/workspace-core";
+import type { ShareAccess } from "./contracts/fields";
 import {
   CreateRelayShareResult,
   type CreateRelaySharePayload,
@@ -8,8 +9,7 @@ import {
   SharedDocumentLists,
   RelayShareGrantRetuneResponse,
   RelayShareGrantRevokeResponse,
-  type ShareAccess,
-} from "./bridgeContract";
+} from "./contracts/shares";
 import {
   assertOriginalWorkspace,
   createOwnerRelayShareOperation,

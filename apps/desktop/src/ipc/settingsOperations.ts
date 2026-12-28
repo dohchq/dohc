@@ -1,6 +1,6 @@
 import { z } from "zod";
+import { SetAgentColorPayload } from "./contracts/history";
 import {
-  SetAgentColorPayload,
   DesktopUserSettingsResult,
   OrderAgentsPayload,
   SetAppPinnedPayload,
@@ -9,7 +9,7 @@ import {
   SetWorkspaceSettingsPayload,
   WorkspaceSettingsPayload,
   WorkspaceSettingsResult,
-} from "./bridgeContract";
+} from "./contracts/settings";
 import type { OperationTable } from "./operationTable";
 
 export const settingsOperations = {

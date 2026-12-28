@@ -1,4 +1,4 @@
-import type { AgentThreadLine } from "../ipc/bridgeContract";
+import type { AgentThreadLine } from "../ipc/contracts/agentThreads";
 import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import { MAX_FORWARD_ROWS, type ForwardLedger, type ForwardRow } from "./forwardLedger";
 import { forwardIdOf } from "./forwarding";

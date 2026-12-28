@@ -1052,9 +1052,8 @@ export async function screenDroppedPaths(
   relDir: string,
   options?: { onSecretSkipped?: (path: string) => void },
 ): Promise<{ usable: DroppedSource[]; skips: ImportSkips }> {
-  // Defense in depth beyond the zod cap (bridgeContract): the handler refuses
-  // an over-long batch itself, so a code path that ever reaches here without
-  // the schema (a future internal caller, a test) still cannot flood the import.
+  // Enforce the same cap as ImportWorkspaceFilesPayload in ipc/contracts/files.ts
+  // for internal callers that skip IPC validation.
   if (absolutePaths.length > DROP_IMPORT_LIMITS.items) throw new Error(DROP_IMPORT_REFUSALS.items);
   const realMetadataRoots: string[] = [];
   for (const root of registeredRoots) {

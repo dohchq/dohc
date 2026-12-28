@@ -1,5 +1,5 @@
 import { entryExists } from "../workspaces/diskSpelling";
-import { workspaceFolderNameOperations } from "./bridgeContract";
+import { workspaceFolderNameOperations } from "./contracts/device";
 import { registerOperations, type OperationBoundary } from "./operationTable";
 
 // The first of name, "name 2", "name 3" that nothing in the location has.

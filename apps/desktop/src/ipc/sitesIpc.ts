@@ -4,7 +4,7 @@ import {
   ListSitesResult,
   SitePackagePayload,
   SitePackageResult,
-} from "./bridgeContract";
+} from "./contracts/sites";
 
 type SitesIpcHandler<Event, Result = unknown> = (event: Event, payload: unknown) => Promise<Result>;
 

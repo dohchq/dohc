@@ -9,7 +9,7 @@ import { importOwnedWorkspaceDatabase } from "../workspaces/ownedWorkspaceDataba
 import type { ShareViewFiles } from "../workspaces/shareViewFiles";
 import type { ShareViewFilesWorkspaceRecord } from "../workspaces/shareViewFilesTarget";
 import { registerWorkspaceDatabaseIpcHandlers } from "./workspaceDatabaseIpc";
-import { databaseImportOperations } from "./bridgeContract";
+import { databaseImportOperations } from "./contracts/databases";
 import { registerOperations } from "./operationTable";
 import { withExclusiveWorkspaceOperation } from "../workspaces/workspaceAssets";
 import { localStateOpened } from "../workspaces/workspaceLocalState";

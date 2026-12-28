@@ -1,4 +1,5 @@
-import { serverAccountOperations, type CloudAccountUsageResult } from "./bridgeContract";
+import type { CloudAccountUsageResult } from "./contracts/accounts";
+import { serverAccountOperations } from "./contracts/device";
 import type { AccountDevices } from "../workspaces/accountDevices";
 import { registerOperations, type OperationBoundary } from "./operationTable";
 import type { ServerAccountDeletion } from "../workspaces/serverAccountDeletion";

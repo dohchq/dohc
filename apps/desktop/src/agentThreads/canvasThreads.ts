@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { atomicWriteFile } from "../atomicReplaceFile";
 import { movedBack, sameBounds } from "../canvasPlacement";
-import { CanvasThreadLink, type canvasThreadOperations } from "../ipc/bridgeContract";
+import { CanvasThreadLink, type canvasThreadOperations } from "../ipc/contracts/agentThreads";
 import { actionRefusedError } from "../ipc/errorWords";
 import type { OperationHandlers } from "../ipc/operationTable";
 import { T3CodeError, type T3CodeAnswered } from "./t3Code";

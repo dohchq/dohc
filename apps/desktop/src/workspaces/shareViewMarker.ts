@@ -34,7 +34,7 @@ export function shareViewIsPresent(shareView: unknown): boolean {
   return shareView !== undefined;
 }
 
-// The wire schema's bounds for an opaque id (`OPAQUE_ID` in bridgeContract).
+// The wire schema's bounds for an opaque id (`OPAQUE_ID` in ipc/contracts/fields.ts).
 function readableId(value: unknown): value is string {
   return typeof value === "string" && value.length >= 1 && value.length <= 200;
 }
