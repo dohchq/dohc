@@ -3,6 +3,7 @@ import { jsonResponse, type TokenBucketLimiter } from "@dohc/service-http";
 import { agentChannelWireId } from "@dohc/security-contract/chat-wire-ids";
 import { MESSAGE_DELETE_ID_MAX_CHARS } from "@dohc/security-contract/message-delete";
 import { chatMentionTokens } from "@dohc/workspace-contracts/chat-mentions";
+import { engineTrim } from "@dohc/workspace-operations/chat-writes";
 import {
   AGENT_CHAT_MAX_WAIT_MS,
   AGENT_CHAT_WAIT_MAX_RESPONSE_BYTES,
@@ -36,6 +37,7 @@ import { MAX_SHARE_PATH_CHARS } from "@dohc/security-contract/share-selector";
 import { MAIN_VERSION_ID, pathLevel, withheldLinkText } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
 import { CHAT_HISTORY_SCAN_BYTES, CHAT_HISTORY_SCAN_WINDOW } from "./storage/log";
+import { QUESTION_DECISIONS } from "./storage/openQuestions";
 import {
   commentFileOf,
   currentFileAt,
@@ -177,7 +179,7 @@ function postRefusal(
 }
 
 function chatMessage(
-  row: SyncRelayLogRow,
+  row: Pick<SyncRelayLogRow, "payloadJson" | "relaySeq" | "opKind" | "originId">,
 ): { message: NamedChatMessage; payload: Record<string, unknown> } | null {
   let payload: unknown;
   try {
@@ -391,6 +393,48 @@ export function createPersonalAgentToolRoutes(input: {
     };
   }
 
+  function roomQuestions(workspaceId: string, owner: string, reach: PersonalReach) {
+    const files = workspaceFileReach(reach.selector);
+    const budget = { remaining: QUESTION_DECISIONS };
+    return (message: NamedChatMessage) => {
+      if (
+        message.deletedAtMs !== undefined ||
+        message.authorUserId !== owner ||
+        !message.body?.trim() ||
+        !Number.isSafeInteger(message.createdAtMs)
+      )
+        return;
+      const { threadId, messageId, relaySeq } = message;
+      const decision = storage.roomDecision({ workspaceId, threadId, messageId, relaySeq }, budget);
+      if (budget.remaining < 0) return "full";
+      if (!decision) return;
+      const { decisionState, answer, chosenOption } = decision;
+      const options = decision.options.map(engineTrim);
+      // Redacting individual labels could make two choices indistinguishable.
+      if (options.some((label) => withheldLinkText(label, files) !== label))
+        return { decisionState };
+      const question = { decisionState, ...(options.length ? { options } : {}) };
+      if (!answer) return question;
+      const read = chatMessage(answer);
+      if (
+        !read ||
+        read.message.threadId !== threadId ||
+        read.message.authorKind !== "human" ||
+        read.message.authorUserId !== owner ||
+        read.payload.origin !== undefined ||
+        !read.message.body?.trim() ||
+        !Number.isSafeInteger(read.message.createdAtMs)
+      )
+        return { decisionState };
+      return {
+        ...question,
+        resolvedByMessageId: read.message.messageId,
+        resolvedByRelaySeq: answer.relaySeq,
+        ...(chosenOption ? { chosenOption } : {}),
+      };
+    };
+  }
+
   // The messages of a page whose thread `kept` keeps, as many as fit in an
   // answer that also holds `frame`. One check per thread on the page.
   function fittedPage(
@@ -398,6 +442,7 @@ export function createPersonalAgentToolRoutes(input: {
     frame: Record<string, string>,
     kept: (threadId: string) => boolean,
     ownerOnly: string[] = [],
+    questionFor?: ReturnType<typeof roomQuestions>,
   ) {
     const messages: (LinkChatMessage & { ownerOnly?: true })[] = [];
     let olderCursor = page.hasMore ? page.nextCursor : null;
@@ -420,7 +465,12 @@ export function createPersonalAgentToolRoutes(input: {
       if (!keeps.get(threadId)) continue;
       const mark = ownerOnly.includes(threadId) ? { ownerOnly: true as const } : {};
       const message = { ...linkChatMessage(read.message), ...mark };
-      const next = fitted(message, room, messages.length === 0);
+      const decision = questionFor?.(read.message);
+      // Stop at a page boundary before dropping optional context. A single oversized
+      // question must still advance the cursor and keep its body whenever it fits.
+      const next =
+        (decision === "full" ? null : fitted({ ...message, ...decision }, room, false)) ??
+        (messages.length === 0 ? fitted(message, room, true) : null);
       if (!next) {
         olderCursor = messages[messages.length - 1]!.relaySeq;
         break;
@@ -438,28 +488,33 @@ export function createPersonalAgentToolRoutes(input: {
     const channelWireId = parseString(body.channelWireId, "channelWireId", CHAT_ID_CHARS);
     const request = pageOf(body);
     const reach = reachIn(authority, workspaceId);
-    const kind = storage.findChannelCreateKind(workspaceId, channelWireId);
-    if (personalChannelLevel(reach, channelWireId, kind, authority.agentId) === null)
-      throw notFound();
-    // The agent takes no part in a Room while anyone else can read it. Others
-    // post there only while it is shared, so afterwards it reads only its
-    // person's messages there.
-    const room = storage.roomSharing(workspaceId, channelWireId);
-    if (room === "shared") throw notFound();
-    const page = storage.fetchChatMessages({
-      workspaceId,
-      channelWireId,
-      ...request,
-      ...(room === "private" ? { authorUserId: authority.ownerUserId } : {}),
+    return storage.readShareTx(() => {
+      const kind = storage.findChannelCreateKind(workspaceId, channelWireId);
+      if (personalChannelLevel(reach, channelWireId, kind, authority.agentId) === null)
+        throw notFound();
+      // The agent takes no part in a Room while anyone else can read it. Others
+      // post there only while it is shared, so afterwards it reads only its
+      // person's messages there.
+      const room = storage.roomSharing(workspaceId, channelWireId);
+      if (room === "shared") throw notFound();
+      const page = storage.fetchChatMessages({
+        workspaceId,
+        channelWireId,
+        ...request,
+        ...(room === "private" ? { authorUserId: authority.ownerUserId } : {}),
+      });
+      // A thread is the channel's only when its first create names the channel
+      // and no file, as a share link reads it.
+      const { messages, olderCursor } = fittedPage(
+        page,
+        { workspaceId, channelWireId },
+        (threadId) =>
+          storage.findThreadCreateChannelWireId(workspaceId, threadId) === channelWireId,
+        [],
+        room === "private" ? roomQuestions(workspaceId, authority.ownerUserId, reach) : undefined,
+      );
+      return jsonResponse({ ok: true, workspaceId, channelWireId, messages, olderCursor });
     });
-    // A thread is the channel's only when its first create names the channel
-    // and no file, as a share link reads it.
-    const { messages, olderCursor } = fittedPage(
-      page,
-      { workspaceId, channelWireId },
-      (threadId) => storage.findThreadCreateChannelWireId(workspaceId, threadId) === channelWireId,
-    );
-    return jsonResponse({ ok: true, workspaceId, channelWireId, messages, olderCursor });
   }
 
   // A page of the Comment messages on a current file, or in one Comment

@@ -1195,8 +1195,14 @@ drops a Room message whose share began while it held, and a new post there, in a
 reply, is refused with `personal_agent_room_shared`. A retry of a post that landed before the share
 answers with that post and writes nothing. Once no one else can read the Room, the chat read pages
 only messages by the agent's own account, so neither its pages nor their cursors show what other
-people posted while the Room was shared. See the
-[personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
+people posted while the Room was shared.
+
+In a private Room, `dohc_read_channel` can link a question to the human owner's answer. The relay
+orders decisions across all writers before checking the winning writer and thread. It withholds a
+choice unless the exact reply is still visible in the same thread after the last restore. Match
+`resolvedByMessageId` and `resolvedByRelaySeq` to the reply and keep its full conditions. If the
+question or reply is unavailable, leave work that depends on it alone. A decision grants no access.
+See the [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
 
 ## An agent stays out of a shared Room on this computer
 

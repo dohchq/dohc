@@ -5,6 +5,7 @@ import {
 } from "@dohc/workspace-contracts/phone-reads";
 import { asRecord } from "@dohc/workspace-core";
 import { isOwnAgentMessage } from "../chatMessageInterest";
+import { isOwnerLogOrigin } from "../relayLogInputs";
 import { decisionApplies } from "../shareFilter";
 import { shownThreadPaths, threadPathsInTransaction } from "./accountFeed";
 import type { StorageContext } from "./context";
@@ -22,7 +23,7 @@ const DECISION_BYTES = 2_048;
 /** The most open decisions one read looks up the message of, whoever asked, counted the same way. */
 export const OPEN_QUESTION_LOOKUPS = 1_000;
 const MESSAGE_BYTES = 16_384;
-/** The most decisions one question's alert reads, counted the same way. */
+/** The allowance for one question's alert or one page of Room history, counted the same way. */
 export const QUESTION_DECISIONS = 1_000;
 
 const cost = (json: unknown, bytes: number) => 1 + Math.floor(String(json).length / bytes);
@@ -113,29 +114,84 @@ export function readQuestion(
   storage: StorageContext,
   message: { workspaceId: string; threadId: string; messageId: string },
 ): { readonly open: boolean; readonly poll: boolean } | null {
+  const winner = standingQuestion(
+    storage,
+    message,
+    getEpochLogFloor(storage, message.workspaceId),
+    {
+      remaining: QUESTION_DECISIONS,
+    },
+  );
+  if (!winner) return null;
+  const options = winner.payload.options;
+  return { open: winner.open, poll: Array.isArray(options) && options.length > 0 };
+}
+
+// A history page shares the same allowance across all its questions. Pick the winner across
+// threads and origins before checking who may read it, just as the engine orders decisions by message.
+function standingQuestion(
+  storage: StorageContext,
+  message: { workspaceId: string; threadId: string; messageId: string },
+  floor: number,
+  budget: { remaining: number },
+) {
   let standing: Decision | null = null;
-  let poll = false;
-  let used = 0;
+  let winner: Record<string, unknown> | null = null;
   for (const row of storage.db
     .prepare(
       `SELECT payload_json, origin_id, origin_seq FROM sync_relay_log INDEXED BY idx_sync_relay_log_decision_messages
        WHERE workspace_id = ? AND op_kind = 'chat.decision.set' AND json_valid(payload_json)
          AND json_extract(payload_json, '$.messageId') = ? AND relay_seq > ?`,
     )
-    .iterate(
-      message.workspaceId,
-      message.messageId,
-      getEpochLogFloor(storage, message.workspaceId),
-    )) {
-    used += cost(row.payload_json, DECISION_BYTES);
-    if (used > QUESTION_DECISIONS) return null;
+    .iterate(message.workspaceId, message.messageId, floor)) {
+    budget.remaining -= cost(row.payload_json, DECISION_BYTES);
+    if (budget.remaining < 0) return null;
     const decision = readDecision(row);
     if (!decision || (standing && !standsOver(decision, standing))) continue;
     standing = decision;
-    const options = parsed(row.payload_json)?.options;
-    poll = Array.isArray(options) && options.length > 0;
+    winner = row;
   }
-  return standing?.threadId === message.threadId ? { open: standing.open, poll } : null;
+  if (!winner || standing?.threadId !== message.threadId) return null;
+  return { ...standing, payload: parsed(winner.payload_json)! };
+}
+
+// Only for an already readable owner message in a private Room. A message ID can reappear
+// after restore, so bind both ends to the current log, including the exact sequence to read.
+export function roomDecision(
+  storage: StorageContext,
+  message: { workspaceId: string; threadId: string; messageId: string; relaySeq: number },
+  budget: { remaining: number },
+) {
+  const { workspaceId, threadId, messageId, relaySeq } = message;
+  const floor = getEpochLogFloor(storage, workspaceId);
+  if (relaySeq <= floor) return null;
+  const decision = standingQuestion(storage, message, floor, budget);
+  if (!decision || !isOwnerLogOrigin(decision.originId.toString())) return null;
+  const current = (id: string) => {
+    if (storage.messageDeleted(workspaceId, threadId, id)) return null;
+    const row = earliestAppend(storage, workspaceId, threadId, id, floor);
+    if (!row) return null;
+    budget.remaining -= cost(row.payload_json, DECISION_BYTES);
+    if (budget.remaining < 0) return null;
+    return {
+      relaySeq: Number(row.relay_seq),
+      originId: String(row.origin_id),
+      opKind: "chat.message.append",
+      payloadJson: String(row.payload_json),
+    };
+  };
+  const question = current(messageId);
+  if (question?.relaySeq !== relaySeq || !isOwnerLogOrigin(question.originId)) return null;
+  const { options, chosenOption, resolvedByMessageId } = decision.payload;
+  return {
+    decisionState: decision.open ? ("open" as const) : ("resolved" as const),
+    options: Array.isArray(options) ? (options as string[]) : [],
+    chosenOption: typeof chosenOption === "string" ? chosenOption : undefined,
+    answer:
+      typeof resolvedByMessageId === "string" && resolvedByMessageId !== messageId
+        ? current(resolvedByMessageId)
+        : null,
+  };
 }
 
 /**

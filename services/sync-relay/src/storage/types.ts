@@ -1195,6 +1195,10 @@ export interface SyncRelayStorage {
   endCopyReason(workspaceId: string, reason: import("./automationWorkspaces").CopyReason): void;
   listAccountWorkspaces(userId: string): import("./accountWorkspaces").AccountWorkspace[];
   listOpenQuestions(userId: string): import("@dohc/workspace-contracts/phone-reads").OpenQuestions;
+  roomDecision(
+    message: Parameters<typeof import("./openQuestions").roomDecision>[1],
+    budget: { remaining: number },
+  ): ReturnType<typeof import("./openQuestions").roomDecision>;
   showsOnPhone(userId: string, workspaceId: string): boolean;
   phoneRole(userId: string, workspaceId: string): import("./accountWorkspaces").PhoneRole | null;
   setShowOnPhone(input: { userId: string; workspaceId: string; showOnPhone: boolean }): boolean;
