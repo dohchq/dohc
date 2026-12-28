@@ -825,6 +825,7 @@ test("a computer and the phone trade edits", async () => {
     return !existsSync(join(home.rootPath, fromPath)) && texts.every((text) => count(contents, text) === 1);
   };
   await test.step("rename the confirmed phone save in dohc, then receive a phone edit under its new name", async () => {
+    await delay(20000); // Let the person verify Saved and leave the phone editor before Stop.
     const stopped=await pc.page.evaluate(async input=> (window as unknown as Api).dohcDesktop.stopOwnerLiveDocument(input), {workspaceId:home.workspaceId,path:fromPath});
     say("Stop live editing returned "+JSON.stringify(stopped));
     expect(stopped.keptEdits).not.toBe("kept");
@@ -2108,7 +2109,7 @@ test("a local save is recoverable on both computers after one excludes an alread
   const record=async(label:string)=>{
     say(label+" [sender,receiver] [note,binary,control] "+JSON.stringify(both()));
     for(const [pc,h] of [[one,home],[two,other]] as const) {
-      say(pc.name+" "+await syncWords(pc.page));
+
       say(pc.name+" renders entries "+JSON.stringify(existsSync(join(h.rootPath,"renders"))?readdirSync(join(h.rootPath,"renders")):[]));
       const kept=await pc.page.evaluate(async workspaceId=>(await (window as unknown as Api).dohcDesktop.listPrivateDrafts({workspaceId})).drafts.map(d=>d.path),h.workspaceId);
       say(pc.name+" private drafts "+JSON.stringify(kept));
