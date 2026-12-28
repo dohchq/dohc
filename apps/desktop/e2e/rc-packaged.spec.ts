@@ -1139,7 +1139,7 @@ const listId = (page: Page, workspaceId: string, name: string) =>
 /** Opens an empty row to type in. A new list opens with its first row ready, and then offers no Add record. */
 async function startRow(list: ReturnType<typeof canvasWidget>) {
   const input = list.locator("[data-cell-editor] input");
-  const add = list.getByRole("grid").getByRole("button", { name: "Add record", exact: true });
+  const add = list.getByRole("button", { name: "New record", exact: true }).first();
   await expect(input.or(add).first()).toBeVisible();
   if (!(await input.isVisible())) await add.click();
 }
@@ -1164,11 +1164,11 @@ async function addRow(list: ReturnType<typeof canvasWidget>, text: string, shown
   if (shown) await expect(list).toContainText(text);
   else await delay(500);
   // The next empty row can open after the first Escape.
-  const add = list.getByRole("grid").getByRole("button", { name: "Add record", exact: true });
+  const add = list.getByRole("button", { name: "New record", exact: true }).first();
   for (let press = 0; press < 5; press++) {
     await list.page().keyboard.press("Escape");
     await delay(400);
-    if (await add.isVisible()) return;
+    if (!(await input.isVisible()) && await add.isVisible()) return;
   }
 }
 /** Presses each Try again a list offers until none is left, as a person would. Says how many it pressed. */
