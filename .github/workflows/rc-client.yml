@@ -117,6 +117,10 @@ jobs:
         if: contains(matrix.parts, 'link')
         continue-on-error: true
         run: RC_LINK=1 bash rc/client-test.sh link "emailed invitation"
+      - name: Recover a private save after restart
+        if: contains(matrix.parts, 'rescue')
+        continue-on-error: true
+        run: bash rc/client-test.sh rescue "a local save is recoverable"
       - name: Seal the evidence
         if: always()
         run: |

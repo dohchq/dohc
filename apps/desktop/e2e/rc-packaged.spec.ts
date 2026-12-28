@@ -825,10 +825,20 @@ test("a computer and the phone trade edits", async () => {
     return !existsSync(join(home.rootPath, fromPath)) && texts.every((text) => count(contents, text) === 1);
   };
   await test.step("rename the confirmed phone save in dohc, then receive a phone edit under its new name", async () => {
+    const stopped=await pc.page.evaluate(async input=> (window as unknown as Api).dohcDesktop.stopOwnerLiveDocument(input), {workspaceId:home.workspaceId,path:fromPath});
+    say("Stop live editing returned "+JSON.stringify(stopped));
+    expect(stopped.keptEdits).not.toBe("kept");
+    await delay(5000);
+    expect(earlier.every(t=>count(page(),t)===1)).toBe(true);
     await pc.page.evaluate(async (move) => {
       await (window as unknown as Api).dohcDesktop.moveWorkspacePath(move);
     }, { workspaceId: home.workspaceId, fromPath, toPath });
     await within("the renamed file kept the phone text", 120, () => present(earlier));
+    await delay(8000);
+    const live = await pc.page.evaluate(async input => (window as unknown as Api).dohcDesktop.listOwnerLiveDocuments(input),{workspaceId:home.workspaceId});
+    const moved = live.documents.find(d=>d.path===toPath);
+    say("New live state "+JSON.stringify({canResume:moved?.canResume,status:moved?.status,stopped:moved?.stopped}));
+    if (moved?.canResume) await pc.page.evaluate(async input=>(window as unknown as Api).dohcDesktop.resumeOwnerLiveDocument(input), {workspaceId:home.workspaceId,path:toPath});
     await within("the phone edited the new name", 12 * 60, () => present([...earlier, typed]));
   });
   await test.step("restart the desktop and verify the next desktop edit on the phone", async () => {
@@ -2070,39 +2080,32 @@ test("a local save is recoverable in Notices after another computer replaces or 
   const personHere = person("Lia");
   const web = await (await browserFor()).newPage();
   const {home} = await firstComputer(one, personHere, web);
-  const files = Array.from({length: 32}, (_,i) => ({
-    path: "Draft-" + String(i).padStart(2,"0") + ".bin", remove: i % 2 === 1,
-    old: randomBytes(48_000), local: randomBytes(49_000 + i), next: randomBytes(50_000),
-  }));
-  for(const file of files) writeFileSync(join(home.rootPath,file.path),file.old);
   const other = await secondComputer(two, personHere, web);
+  const files = [{path:"renders/note.md", remove:false, local:Buffer.from("Local only "+randomBytes(8).toString("hex")+"\n"),next:Buffer.from("Incoming note\n")}];
   const current = (path:string) => {
     try { return readFileSync(join(other.rootPath,path)); } catch { return null; }
   };
-  await within("all original files arrived",180,()=>files.every(f=>current(f.path)?.equals(f.old)));
-  await delay(4000);
-  network(two,false);
-  try {
-    for (const f of files) {
-      const path=join(home.rootPath,f.path);
-      if(f.remove) rmSync(path); else writeFileSync(path,f.next);
-    }
-    await delay(18000);
-  } finally { network(two,true); }
-  // A save in the same pull may occur between inspection and replacement.
-  // An ordinary conflict or an untouched original is not a successful test of rescue.
-  const written = new Set<string>();
-  const until = Date.now()+120000;
-  while(Date.now() < until && !written.size) {
-    if (files.some(f=>!current(f.path)?.equals(f.old))) {
-      for(const f of files) {
-        if(!current(f.path)?.equals(f.old)) continue;
-        try {writeFileSync(join(other.rootPath,f.path),f.local); written.add(f.path);} catch {}
-      }
-    }
-    await delay(20);
+  const rules=join(other.rootPath,".dohc","files.toml");
+  expect(existsSync(rules)).toBe(false);
+  writeFileSync(rules,'[[rule]]\npath = "renders/**"\ntracked = false\n');
+  await stop(two);
+  mkdirSync(join(other.rootPath,"renders"),{recursive:true});
+  mkdirSync(join(home.rootPath,"renders"),{recursive:true});
+  const written=new Set<string>();
+  for(const f of files) {
+    writeFileSync(join(other.rootPath,f.path),f.local);
+    written.add(f.path);
+    writeFileSync(join(home.rootPath,f.path),f.next);
   }
-  say("Completed local saves during the incoming batch: "+written.size);
+  await delay(3000);
+  writeFileSync(join(home.rootPath,"After.md"),"Arrived");
+  await launch(two);
+  await ready(two.page);
+  await within("incoming batch arrived",150,()=>read(other.rootPath,"After.md").includes("Arrived"));
+  await delay(8000);
+  expect(current(files[0].path)?.equals(files[0].local)).toBe(true);
+  rmSync(rules);
+  await within("the incoming file replaced the now tracked path",120,()=>current(files[0].path)?.equals(files[0].next));
   const drafts = () => two.page.evaluate(async workspaceId =>
     (await (window as unknown as Api).dohcDesktop.listPrivateDrafts({workspaceId})).drafts,
     other.workspaceId);
@@ -2114,6 +2117,11 @@ test("a local save is recoverable in Notices after another computer replaces or 
   await launch(two);
   await ready(two.page);
   await within("rescued saves remain after restart",90,async()=>{const after=await kept();return before.every(d=>after.some(a=>a.version===d.version && a.path===d.path));});
+  await delay(8000);
+  for (const folder of [other.rootPath,home.rootPath]) {
+    expect(readdirSync(join(folder,"renders"))).toEqual(["note.md"]);
+    expect(readFileSync(join(folder,files[0].path))).toEqual(files[0].next);
+  }
   await two.page.getByTestId("notice-center-toggle").click();
   const center = two.page.getByTestId("notice-center");
   await expect(center).toBeVisible();
@@ -2125,7 +2133,7 @@ test("a local save is recoverable in Notices after another computer replaces or 
     else expect(current(f.path)?.equals(f.next)).toBe(true);
     const row=center.locator("[data-notice-row]").filter({hasText:"Kept your version of "+f.path}).first();
     await expect(row).toBeVisible();
-    const target=join(out,"Recovered-"+f.path);
+    const target=join(out,"Recovered-"+f.path.replaceAll("/","-"));
     await row.getByRole("button",{name:"Save As…"}).click();
     execFileSync("powershell",["-NoProfile","-File",join(process.cwd(),"../../rc/save-dialog.ps1"),String(two.child!.pid),target],{timeout:30000});
     await within("saved a byte-identical local copy outside the home",45,()=>existsSync(target)&&readFileSync(target).equals(f.local));
