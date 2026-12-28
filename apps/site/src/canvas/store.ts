@@ -61,10 +61,6 @@ export function undoSale() {
   changed("Stock", "Sales");
   return sale;
 }
-export function chooseCover(index: number) {
-  lists.Stock!.cover = index;
-  changed("Stock");
-}
 
 /** Redraws an element and puts keyboard focus back on the same control. */
 export function repaint(element: Element, html: string) {

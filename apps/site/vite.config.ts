@@ -13,7 +13,6 @@ import {
 } from "./pages.ts";
 import { kits, liveHtml, stillHtml } from "./kits.ts";
 import { home } from "./src/canvas/content.ts";
-import { catalogue } from "./src/canvas/stand.ts";
 import { shortlistHtml } from "./src/shortlist.ts";
 import { prefersMarkdown } from "./src/worker.ts";
 
@@ -49,7 +48,6 @@ function renderHomeCanvas(html: string): string {
   return html
     .replace("<!-- canvas-demo -->", () => liveHtml(home))
     .replace("<!-- shortlist-demo -->", shortlistHtml)
-    .replace("<!-- catalogue-demo -->", () => catalogue(home.lists))
     .replace(/<!-- still-([\w-]+) -->/g, (_, slug) =>
       stillHtml(kits.find((kit) => kit.slug === slug)!),
     );

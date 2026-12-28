@@ -29,7 +29,7 @@ export function shelf({ Stock, Sales }: Lists, place: string) {
 }
 
 export function catalogue({ Stock }: Lists) {
-  const { rows, art, cover = 0 } = Stock!;
+  const { rows, art } = Stock!;
   const prints = rows
     .map(
       ([name, price, left]) =>
@@ -38,7 +38,7 @@ export function catalogue({ Stock }: Lists) {
     .join("");
   return `<div class="lookbook">
     <h3>Low Tide Prints</h3>
-    <img ${printArt(art![cover]!)} alt="${esc(String(rows[cover]![0]))} cover" width="176" height="220" draggable="false" decoding="async">
+    <img ${printArt(art![0]!)} alt="${esc(String(rows[0]![0]))} cover" width="176" height="220" draggable="false" decoding="async">
     <div class="price-list">${prints}</div>
   </div>`;
 }

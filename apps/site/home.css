@@ -1,6 +1,7 @@
 /* Comes first, so the rules below can place the widgets. */
 @import "./canvas.css";
 @import "./shortlist.css";
+@import "./overnight.css";
 
 /* The home page. Shared rules are in styles.css, the live canvas in canvas.css. */
 
@@ -284,21 +285,19 @@ main h2 {
   line-height: 1;
 }
 .section-lede { margin-top: 22px; max-width: 33em; font-size: clamp(17px, 1.46vw, 22px); line-height: 1.5; letter-spacing: -.015em; color: var(--muted); }
-:is(.section-head, .split > div) > a, .demo-foot a {
+.section-head > a, .demo-foot a {
   color: var(--link);
   font-weight: 600;
   text-decoration-thickness: 1.5px;
   text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
   text-underline-offset: 5px;
 }
-:is(.section-head, .split > div) > a { display: inline-block; margin-top: 24px; font-size: 17px; }
-:is(.section-head > a, .split a, .demo-foot a):hover { text-decoration-color: currentColor; }
+.section-head > a { display: inline-block; margin-top: 24px; font-size: 17px; }
+:is(.section-head > a, .demo-foot a):hover { text-decoration-color: currentColor; }
 main img { image-rendering: pixelated; }
 .lists .section-head { text-align: center; }
 .lists .section-lede { margin-inline: auto; }
 
-/* Keep the gap below the demo out of the way when jumping to Agents. */
-.section.agents { --demo-gap: clamp(80px, 8vw, 136px); padding-top: var(--demo-gap); scroll-margin-top: calc(24px - var(--demo-gap)); }
 /* Little Shop. The same three prints appear on the counter and the customer page. */
 .demo-foot { position: relative; margin: 27px 20px 0; font-size: 15px; line-height: 1.6; text-align: center; color: var(--muted); }
 .demo-foot a { margin-left: 6px; }
@@ -410,41 +409,6 @@ main img { image-rendering: pixelated; }
   .demo-section .cx-tabs button { padding-inline: 5px; font-size: 12px; }
 }
 
-/* A decision for the artist. */
-.cover-review { min-width: 0; }
-.cover-review .w-head { font-weight: 600; }
-.cover-review [data-review-title] { color: var(--cx-accent); }
-.cover-review[data-answered] [data-review-title] { color: var(--cx-muted); }
-.cover-review fieldset { min-width: 0; border: none; }
-.cover-review legend { font-size: clamp(18px,1.5vw,22px); font-weight: 600; line-height: 1.25; letter-spacing: -.015em; }
-.covers-row { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin: 17px 0; }
-.covers-row label { cursor: pointer; display: grid; gap: 11px; padding: 12px 7px 10px; background: var(--cx-hover); border-radius: 10px; justify-items: center; box-shadow: 0 0 0 1px var(--cx-line); }
-.covers-row label:has(:checked) { box-shadow: 0 0 0 2px var(--cx-accent); background: color-mix(in srgb,var(--cx-accent) 8%,transparent); }
-.covers-row label:has(:focus-visible) { outline: 2px solid var(--cx-accent); outline-offset: 4px; }
-.covers-row label:has(:disabled) { cursor: default; }
-.covers-row picture { display: contents; }
-.covers-row img { max-width: 96%; height: auto; border-radius: 4px; image-rendering: auto; box-shadow: 0 4px 10px -3px var(--cx-depth); transition: translate .22s ease; }
-.covers-row label:hover:has(:enabled) img { translate: 0 -3px; }
-.covers-row label:has(:checked) img { animation: cx-arrive .3s; }
-.covers-row span { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 14px; letter-spacing: -.015em; }
-.covers-row input { accent-color: var(--cx-accent); }
-.cover-review input[type=text] { padding: 12px; border-radius: 10px; color: inherit; background: var(--cx-hover); border: 1px solid var(--cx-line); width: 100%; font: inherit; font-size: 16px; }
-.cover-review input::placeholder { color: var(--cx-muted); }
-.answer-actions { margin-top: 14px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-.answer-actions small { color: var(--cx-muted); font-size: 13px; }
-.answer-actions .btn { padding-inline: 14px; min-height: 40px; font-size: 14px; }
-.cover-review[data-answered] :is(input[type=text],.w-body > .answer-actions) { display: none; }
-.answer-receipt { font-size: 15px; animation: cx-arrive .3s; }
-.answer-note:not(:empty) { margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--cx-line); overflow-wrap: anywhere; color: var(--cx-muted); }
-.answer-receipt :is(a, button) { color: var(--cx-accent); font: inherit; font-weight: 600; background: none; border: 0; text-decoration: underline 1px color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 4px; }
-.answer-receipt :is(a, button):hover { text-decoration-color: currentColor; }
-@media (max-width: 420px) {
-  .cover-review .w-body { padding: 14px; }
-  .covers-row span { font-size: 12px; gap: 4px; }
-  .answer-actions small { max-width: 10em; }
-  .answer-actions .btn { font-size: 13px; padding: 8px 11px; }
-}
-
 .levels { margin-top: 30px; }
 .levels > div { display: flex; width: fit-content; gap: 4px; padding: 5px; border-radius: 16px; background: var(--panel-2); }
 .levels button { min-height: 42px; padding: 0 20px; border: 0; border-radius: 10px; background: none; font-size: 15px; font-weight: 600; letter-spacing: -.015em; }
@@ -486,51 +450,12 @@ main img { image-rendering: pixelated; }
 @media (max-width: 760px) {
   .section { padding-block: 62px; }
   main h2 { font-size: clamp(32px, 10.4vw, 56px); }
-  .section.agents { --demo-gap: 76px; }
   .lists .section-head { text-align: left; }
   .lists .section-lede { margin-inline: 0; }
   .waitlist-field { flex-direction: column; }
   .waitlist-field input { height: 48px; flex: none; width: 100%; }
   .waitlist-field .btn { min-height: 46px; }
 }
-
-/* ---------- your agent, you, the result ---------- */
-
-.split { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 24px 7%; align-items: end; }
-.split .section-lede { margin-top: 0; }
-.loop {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 78px minmax(0, 1.28fr) 78px minmax(0, .92fr);
-  align-items: center;
-  margin-top: clamp(44px, 5vw, 76px);
-}
-.loop .link-arrow { width: 100%; padding: 0 7px; }
-.talk { align-self: start; margin-top: 34px; }
-.talk .w-body { display: grid; gap: 10px; padding: 16px; list-style: none; font-size: 15px; line-height: 1.42; }
-.talk li { width: fit-content; max-width: 92%; overflow-wrap: anywhere; }
-.talk li:not(.did) { padding: 10px 14px; border-radius: 16px; background: var(--cx-hover); }
-.talk [data-from='you'] { justify-self: end; color: var(--cx-card); background: var(--cx-ink) !important; border-bottom-right-radius: 6px !important; }
-.talk [data-from='agent'] { border-bottom-left-radius: 6px !important; }
-.talk .did { display: flex; align-items: center; gap: 7px; padding-left: 5px; font-size: 14px; color: var(--cx-muted); }
-.talk .did svg { width: 15px; color: light-dark(#14654a, #96dcbd); }
-.talk .new { animation: say .34s cubic-bezier(.2, .8, .2, 1); }
-.typing { display: flex; gap: 5px; }
-.typing i { width: 7px; height: 7px; margin-block: 7px; border-radius: 50%; background: var(--cx-muted); animation: typing 1s infinite; }
-.typing i:nth-child(2) { animation-delay: .15s; }
-.typing i:nth-child(3) { animation-delay: .3s; }
-@keyframes say { from { opacity: 0; transform: translateY(10px) scale(.96); } }
-@keyframes typing { 0%, 60%, 100% { transform: none; } 30% { transform: translateY(-4px); } }
-
-.result { align-self: end; margin-bottom: 26px; }
-.result .w-body { padding: 0; overflow: hidden; }
-.result .lookbook { display: grid; justify-items: center; padding: 22px 22px 14px; }
-.result .lookbook > img, .result .lookbook::before { grid-area: 2 / 1; }
-.result .price-list { width: 100%; }
-.result[data-waiting] .lookbook > img { opacity: 0; }
-.result[data-preview] .lookbook > img { opacity: .4; transition: opacity .2s; }
-.result[data-waiting] .lookbook::before { content: ''; align-self: stretch; width: 152px; border: 6px solid #fffdfa; background: #142e4614; box-shadow: 0 0 0 1px #142e4624; rotate: -3deg; }
-.result:not([data-waiting]) .lookbook > img { animation: place-print .5s cubic-bezier(.2, .9, .3, 1.15); }
-@keyframes place-print { from { opacity: 0; transform: translateY(-46px) rotate(-9deg) scale(1.12); } }
 
 /* ---------- the garage ---------- */
 
@@ -727,23 +652,15 @@ main img { image-rendering: pixelated; }
 }
 
 @media (max-width: 1080px) {
-  .split { grid-template-columns: 1fr; }
-  .loop { grid-template-columns: minmax(0, 520px); justify-content: center; gap: 26px; }
-  .loop .link-arrow { display: none; }
   #downloads > .section { grid-template-columns: minmax(0, 1fr); gap: 36px; }
   .downloads-questions { margin-top: 28px; }
-  .talk, .result { margin-block: 0; }
 }
 
 /* ---------- movement tied to the page ---------- */
 
 @media (prefers-reduced-motion: no-preference) {
   @supports (animation-timeline: view()) {
-    .loop .link-arrow path { stroke-dasharray: 1; animation: draw-ink linear both; animation-timeline: view(); animation-range: entry 100% cover 30%; }
-    .talk, .cover-review, .result, .kyoto-canvas, .thing, .guest-view { animation: settle ease-out backwards; animation-timeline: view(); animation-range: entry 0% entry 85%; }
-    .talk { --from: -90px 60px; --tilt: -5deg; }
-    .cover-review { --from: 0 110px; --tilt: 0deg; }
-    .result { --from: 90px 60px; --tilt: 6deg; }
+    .kyoto-canvas, .thing, .guest-view { animation: settle ease-out backwards; animation-timeline: view(); animation-range: entry 0% entry 85%; }
     .kyoto-canvas { --from: -70px 40px; --tilt: -3deg; }
     .kyoto-canvas ~ .kyoto-canvas { --from: 70px 40px; --tilt: 3deg; }
     .guest-view { --from: 70px 40px; --tilt: 3deg; }
@@ -753,7 +670,6 @@ main img { image-rendering: pixelated; }
     .sketch { --from: 150px 120px; --tilt: -24deg; }
   }
 }
-@keyframes draw-ink { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 @keyframes settle { from { translate: var(--from); transform: rotate(var(--tilt)); } }
 
 /* On a desktop the wall slides by as you scroll. A finger or the keyboard moves it instead. */

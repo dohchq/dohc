@@ -14,10 +14,13 @@ memory until they reload the page.
 | `canvas.ts` | Moving, adding and removing widgets, drawing and switching canvases |
 | `store.ts` | The guest list, print stock and sales book shared by the widgets |
 
-Print fair and Shop share the stock and sales book. The scripted agent question changes
-the cover of the same catalogue. The prints are WebP previews of the artwork in
-`examples/little-shop/catalogue`. The Shortlist example updates a decision beside the
-Kyoto itinerary, leaving the route alone.
+Print fair and Shop share the stock and sales book. The prints are WebP previews of the
+artwork in `examples/little-shop/catalogue`. The Shortlist example updates a decision beside
+the Kyoto itinerary, leaving the route alone.
+
+`src/overnight.ts` runs the print launch below the demo: you ask in the evening, agents work
+through the night and you decide in the morning. It's scripted. The HTML holds the finished
+morning, so the section also works without the script or motion.
 
 When the desktop canvas changes, check that the demo still matches it.
 
@@ -76,7 +79,8 @@ Grotesk. Fonts are most of what a phone waits for on the home page, so keep them
 The site's accent follows the desktop palette. Dots mark a canvas, so pages don't have them.
 
 `styles.css` holds the colors and everything the pages share. `canvas.css` styles the demo
-and the widgets around the home page. `home.css` styles the rest of the home page.
+and the widgets around the home page. `overnight.css` styles the print launch, including its own sky and
+canvas colors for each time of day. `home.css` styles the rest of the home page.
 
 The home page is a day in the valley, and each part of it is a place. It starts with the
 morning valley, stops at the garage and the desk by the window, and ends with a sunset and the
@@ -88,6 +92,8 @@ it. The cylinders fire in a straight six's real order, one frame of `sparks.png`
 `garage-wall.png` continues the wall beside the engine, and `desk.png` continues the desk below
 the window. The four `sunset` and `dusk` images are 64-pixel sky tiles, shown at four times their size.
 `smoke.png` holds 24 frames of chimney smoke. `fade.png` breaks the forest up into the page.
+Behind the print launch, `sun.png` and `moon.png` are pictures. `hills.png`, `pines.png` and
+`fade-short.png` are masks that CSS colors for the time of day.
 Draw new scene art at one pixel to 1/640 of the page width, so it matches the paintings.
 The `-card.webp` files are close crops of the full example screenshots. Phones get `-card-small.webp`.
 

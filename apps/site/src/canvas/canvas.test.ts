@@ -5,7 +5,6 @@ import { settleUp } from "../../../../examples/trip/trip-planner/settle.ts";
 import page from "../../index.html?raw";
 import { shortlistHtml } from "../shortlist.ts";
 import { home } from "./content.ts";
-import { catalogue } from "./stand.ts";
 import { repaint } from "./store.ts";
 import { shellHtml } from "./view.ts";
 
@@ -47,8 +46,7 @@ beforeEach(async () => {
   const built = new DOMParser().parseFromString(
     page
       .replace("<!-- canvas-demo -->", shellHtml(home))
-      .replace("<!-- shortlist-demo -->", shortlistHtml)
-      .replace("<!-- catalogue-demo -->", catalogue(home.lists)),
+      .replace("<!-- shortlist-demo -->", shortlistHtml),
     "text/html",
   );
   document.body.innerHTML = built.body.innerHTML;
@@ -308,70 +306,6 @@ it("stops the agent when the demo is reset", () => {
   expect(get(card("planner")).textContent).toContain("2 of 4");
   expect(get(card("plan")).textContent).not.toContain(trip.ask!.line);
   expect(get("[data-ask]").textContent).toBe("Ask");
-});
-
-it("keeps the agent reply local, shows the chosen cover in the shop and clears it on reset", () => {
-  const cover = () => get<HTMLImageElement>(card("catalogue") + " img").alt;
-  const review = ".cover-review";
-  click('[data-tab="trip"]');
-  click(review + ' [value="2"]');
-  const note = get<HTMLInputElement>(review + " input[type=text]");
-  note.value = "<b>Keep the type</b>";
-  click(review + " [type=submit]");
-  expect(get(".answer-note").textContent).toBe(note.value);
-  expect(get(".answer-note").children).toHaveLength(0);
-  click(".answer-receipt a");
-  expect(get(".cx").dataset.open).toBe("fair");
-  expect(cover()).toBe("Night Watch cover");
-  expect(document.activeElement).toBe(get(card("catalogue") + " .cx-grip"));
-  click('[data-do="reset"]');
-  expect(cover()).toBe("Last Ferry cover");
-  expect(note.value).toBe("");
-  expect(get(".answer-receipt").hidden).toBe(true);
-});
-
-it("tells the agent the answer, fills the catalogue and takes both back", () => {
-  vi.useFakeTimers();
-  const said = () => [...get(".talk ol").children].map((line) => line.textContent);
-  const cover = () => get<HTMLImageElement>(".result .lookbook img").alt;
-  const before = said();
-  expect(get(".result").hasAttribute("data-waiting")).toBe(true);
-
-  click('.cover-review [value="2"]');
-  expect(get(".result").hasAttribute("data-preview")).toBe(true);
-  expect(get<HTMLImageElement>(".result .lookbook img").src).toContain("/night-print.webp");
-  get<HTMLInputElement>(".cover-review input[type=text]").value = "<b>Bigger</b>";
-  click(".cover-review [type=submit]");
-  expect(get(".result").hasAttribute("data-waiting")).toBe(false);
-  expect(get(".result").hasAttribute("data-preview")).toBe(false);
-  expect(cover()).toBe("Night Watch cover");
-  vi.runAllTimers();
-  expect(said().slice(before.length)).toEqual([
-    "Night Watch. <b>Bigger</b>",
-    "I’ve put Night Watch on the cover.",
-  ]);
-
-  click(".answer-receipt button");
-  expect(said()).toEqual(before);
-  expect(get(".result").hasAttribute("data-waiting")).toBe(true);
-
-  // Resetting the demo stops a reply that is still on its way.
-  click('.cover-review [value="1"]');
-  click(".cover-review [type=submit]");
-  click('[data-do="reset"]');
-  vi.runAllTimers();
-  expect(said()).toEqual(before);
-  expect(get(".result").hasAttribute("data-waiting")).toBe(true);
-  expect(get(".result").hasAttribute("data-preview")).toBe(false);
-});
-
-it("can show the chosen cover after the visitor took the catalogue off the canvas", () => {
-  click(card("catalogue") + " [data-more]");
-  click(".cx-pop [data-remove]");
-  click('.cover-review [value="1"]');
-  click(".cover-review [type=submit]");
-  click(".answer-receipt a");
-  expect(get<HTMLImageElement>(".cx .lookbook img").alt).toBe("Lemon Season cover");
 });
 
 it("confirms either choice beside the same itinerary without editing the route", () => {

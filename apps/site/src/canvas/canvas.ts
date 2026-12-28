@@ -421,7 +421,6 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const status = shell.querySelector("[data-sale-status]");
     if (status) status.textContent = "";
     resetLists();
-    shell.dispatchEvent(new Event("canvas-reset"));
   }
 
   // Popover ----------------------------------------------------------------
@@ -823,23 +822,6 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     for (const element of planes.values()) delete element.dataset.camera;
     fitCanvas(shell);
   }).observe(shell);
-
-  return {
-    showApp(canvasId: string, app: string) {
-      show(canvasId);
-      const existing = canvas().widgets.find((widget) => widget.app === app);
-      const source = seed.canvases
-        .find((c) => c.id === canvasId)!
-        .widgets.find((widget) => widget.app === app)!;
-      const card = existing
-        ? plane().querySelector<HTMLElement>(`[data-widget="${existing.id}"]`)!
-        : addWidget("app", source.title, { app });
-      raise(card);
-      reveal(card, card);
-      card.querySelector<HTMLElement>(".cx-grip")!.focus({ preventScroll: true });
-      mark(card);
-    },
-  };
 }
 
 function smooth(points: readonly (readonly [number, number])[]): string {

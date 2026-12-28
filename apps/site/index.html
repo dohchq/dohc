@@ -121,50 +121,49 @@
   </section>
   <p class="demo-foot">Changes stay in this demo. Reload to start over. <a href="/examples/little-shop">Get the print shop</a></p>
 
-  <section class="section agents" id="agents" aria-labelledby="agents-title">
-    <div class="section-head split">
-      <h2 id="agents-title">Answer your agent<br>right on the canvas</h2>
-      <div>
-        <p class="section-lede">Your agent has turned your stock list into a catalogue. Pick a print below to see it on the cover.</p>
-        <a href="/docs/build-with-agents">Connect your own agent</a>
-      </div>
+  <section class="overnight" id="agents" aria-labelledby="agents-title" data-phase="morning" data-demo>
+    <div class="sky" aria-hidden="true">
+      <i class="sky-band"></i><i class="sky-band"></i><i class="sky-band"></i>
+      <i class="stars"></i><i class="stars"></i>
+      <i class="sky-light"></i><i class="sky-light"></i>
+      <svg class="cloud" viewBox="0 0 96 20" shape-rendering="crispEdges"><use href="#cloud"/></svg>
+      <svg class="cloud" viewBox="0 0 60 12" shape-rendering="crispEdges"><use href="#wisp"/></svg>
+      <i class="sky-ridge"></i><i class="sky-ridge"></i>
     </div>
-    <div class="loop">
-      <div class="talk w">
-        <p class="w-head">Your agent</p>
-        <ol class="w-body" aria-live="polite">
-          <li data-from="you">Make a catalogue from my stock list.</li>
-          <li class="did"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 13 4 4L19 7"/></svg>Read the stock list</li>
-          <li class="did"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 13 4 4L19 7"/></svg>Created the catalogue</li>
-          <li data-from="agent">Which print should go on the cover?</li>
-        </ol>
-      </div>
-      <svg class="link-arrow to-you" viewBox="0 0 90 60" aria-hidden="true"><path pathLength="1" d="M6 14C24 44 54 50 82 34m-16-5 16 5-8 14"/></svg>
-      <form class="cover-review w" data-demo>
-        <p class="w-head">Print fair <span data-review-title>Needs you</span></p>
-        <div class="w-body">
-          <fieldset>
-            <legend>Pick a cover</legend>
-            <div class="covers-row">
-              <label><picture><source media="(max-width: 720px)" srcset="/lemons-thumb.webp"><img width="148" height="185" src="/lemons-print.webp" alt="Three lemons on a blue and white plate" loading="lazy"></picture><span><input type="radio" name="cover" value="1" required> Lemon Season</span></label>
-              <label><picture><source media="(max-width: 720px)" srcset="/night-thumb.webp"><img width="148" height="185" src="/night-print.webp" alt="A black cat on a roof under the full moon" loading="lazy"></picture><span><input type="radio" name="cover" value="2" required> Night Watch</span></label>
-            </div>
-          </fieldset>
-          <input type="text" aria-label="Note for the agent" placeholder="Add a note (optional)" maxlength="160" autocomplete="off">
-          <div class="answer-actions"><small>Scripted demo. Nothing is sent.</small><button class="btn btn-primary" type="submit" disabled>Send answer</button></div>
-          <div class="answer-receipt" hidden>
-            <p id="cover-confirmation"></p>
-            <p class="answer-note"></p>
-            <div class="answer-actions"><a href="#demo" aria-describedby="cover-confirmation">See it on the canvas</a><button type="button">Change answer</button></div>
-          </div>
+    <h2 id="agents-title">Ask tonight.<br>Decide in the morning.</h2>
+    <div class="launch">
+      <div class="launch-bar"><span><svg aria-hidden="true"><use href="#dohc-mark"/></svg>Print launch</span><time>Thu 8:05 am</time></div>
+      <div class="launch-grid">
+        <div class="launch-column">
+          <article class="card card-notes"><h3>Launch notes</h3><div class="card-body"><p>friday launch</p><p>new prints!</p><p>need page, post, email</p><p>cover? what time?</p></div></article>
+          <article class="card card-prints"><h3>Prints</h3><div class="card-body"><img src="/lemons-thumb.webp" width="216" height="270" alt="Three lemons on a blue and white plate" loading="lazy"><img src="/night-thumb.webp" width="216" height="270" alt="A black cat on a roof under the full moon" loading="lazy"></div></article>
+          <article class="card card-list"><h3>Checklist</h3><ul class="card-body"><li data-done>Check prices</li><li data-done>Build the page</li><li data-done>Draft the post</li><li data-done>Write the email</li><li>Apply your choices</li></ul></article>
         </div>
-      </form>
-      <svg class="link-arrow to-shop" viewBox="0 0 90 60" aria-hidden="true"><path pathLength="1" d="M6 40C28 10 58 8 82 28m-3-17 3 17-17-1"/></svg>
-      <div class="result w" data-waiting>
-        <p class="w-head">Customer catalogue</p>
-        <div class="w-body"><!-- catalogue-demo --></div>
+        <article class="card card-page"><h3>Launch page</h3><div class="card-body"><p>Low Tide Prints</p><div class="cover"><img data-print="lemons" src="/lemons-print.webp" width="344" height="430" alt="" loading="lazy"><img data-print="night" src="/night-print.webp" width="344" height="430" alt="" loading="lazy"></div><strong>New prints out <span data-when>Friday</span></strong><small>See the catalogue</small></div></article>
+        <div class="launch-column">
+          <article class="card card-post"><h3>Social post</h3><div class="card-body"><div class="cover"><img data-print="lemons" src="/lemons-print.webp" width="344" height="430" alt="" loading="lazy"><img data-print="night" src="/night-print.webp" width="344" height="430" alt="" loading="lazy"></div><p><span data-lead>Here’s a first look.</span> New prints out <span data-when>Friday</span>.</p></div></article>
+          <article class="card card-mail"><h3>Email</h3><div class="card-body"><strong>A first look at <span data-name>our new prints</span></strong><p>New prints go on sale <span data-when>Friday</span>.</p></div></article>
+        </div>
+        <article class="card card-room"><h3>Room <em>Needs you</em></h3><div class="card-body">
+          <p class="room-ask">Get Friday’s print launch ready. Leave the final choices to me.</p>
+          <ol class="room-log"><li>Built the launch page</li><li>Drafted the social post</li><li>Checked the prices</li><li>Wrote the email</li></ol>
+          <div class="room-choices">
+            <fieldset disabled><legend>Which print goes on the cover?</legend><div><button type="button" aria-pressed="false" data-cover="lemons"><img src="/lemons-thumb.webp" width="216" height="270" alt="" loading="lazy">Lemon Season</button><button type="button" aria-pressed="false" data-cover="night"><img src="/night-thumb.webp" width="216" height="270" alt="" loading="lazy">Night Watch</button></div></fieldset>
+            <fieldset disabled><legend>When do the prints go on sale?</legend><div><button type="button" aria-pressed="false" data-when="Friday morning">Friday morning</button><button type="button" aria-pressed="false" data-when="Friday evening">Friday evening</button></div></fieldset>
+            <p role="status" data-says="Your page, post and email are ready to review."></p>
+          </div>
+          <div class="room-type" aria-hidden="true"><span></span><svg viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></svg></div>
+        </div></article>
       </div>
+      <span class="pointer" aria-hidden="true"><svg viewBox="0 0 20 22"><path d="m2 2 15 9-7 1.500-3.500 7z"/></svg>Claude</span>
+      <span class="pointer" aria-hidden="true"><svg viewBox="0 0 20 22"><path d="m2 2 15 9-7 1.500-3.500 7z"/></svg>Codex</span>
     </div>
+    <ol class="steps">
+      <li><button type="button" data-step="evening" aria-pressed="false">You ask</button></li>
+      <li><button type="button" data-step="night" aria-pressed="false">Your agents get to work</button></li>
+      <li><button type="button" data-step="morning" aria-pressed="true">You decide</button></li>
+    </ol>
+    <p class="overnight-foot">Scripted demo. Nothing is sent. <a href="/docs/build-with-agents">Connect your own agent</a></p>
   </section>
 
   <section class="under" id="under-the-hood" data-theme="dark" aria-labelledby="under-title">

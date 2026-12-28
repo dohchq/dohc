@@ -19,8 +19,6 @@ export interface List {
   rows: Cell[][];
   /** A small picture for each row. */
   art?: readonly string[];
-  /** The print chosen to lead the catalogue. */
-  cover?: number;
   /** Its calendars leave out rows with this choice. */
   skip?: string;
 }
@@ -122,7 +120,6 @@ const lists: Lists = {
       ["Night Watch", 32, 2],
     ],
     art: ["ferry", "lemons", "night"],
-    cover: 0,
   },
   Sales: {
     fields: [
