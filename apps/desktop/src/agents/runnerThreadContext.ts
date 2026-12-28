@@ -176,6 +176,23 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     if (visibleIds && !visibleIds.has(messageId)) continue;
     questions.set(messageId, resolvedByMessageId);
   }
+  // Without a visibility filter we normally read just the tail. An answer
+  // can refer to a much older poll even when it has no parent message.
+  if (
+    !readable &&
+    history === newestMessages &&
+    total > messages.length &&
+    [...questions.keys()].some((id) => !messages.some((message) => message.id === id))
+  ) {
+    const missing = await read(
+      null,
+      Number.POSITIVE_INFINITY,
+      (message) =>
+        questions.has(message.id) && !messages.some((recent) => recent.id === message.id),
+      KEPT_SCAN_PAGE,
+    );
+    messages = [...missing, ...messages];
+  }
   if (questions.size && history.length > messages.length) {
     const earlier = history.slice(0, history.length - messages.length);
     messages = [...earlier.filter((message) => questions.has(message.id)), ...messages];

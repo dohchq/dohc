@@ -184,7 +184,7 @@ export function ChatLane(props: {
   const focusComposer = room.focusComposer;
   useLayoutEffect(() => {
     if (!focusComposer) return;
-    if (!hasBlockingModal()) composerHandle.current?.focus({ preventScroll: true });
+    if (!hasBlockingModal()) composerHandle.current?.focusEnd({ preventScroll: true });
     focusComposer();
   }, [focusComposer]);
   // The model control shows beside the agent picker, for an agent dohc starts.
@@ -712,7 +712,7 @@ export function ChatLane(props: {
     props.onOpenPath &&
       !readOnly &&
       !props.channel.roomShared &&
-      (props.channel.fileLinks?.kind ?? "any") === "any"
+      props.channel.fileLinks?.kind === "any"
       ? props.fileCandidates
       : undefined,
   );
@@ -876,7 +876,9 @@ export function ChatLane(props: {
             </button>
           ) : null}
           {message.work ? <WorkStatus testIdPrefix="chats-lane" work={message.work} /> : null}
-          {saved && props.onOpenPath && <RunFiles paths={saved} open={props.onOpenPath} />}
+          {saved && props.onOpenPath && (
+            <RunFiles workspaceId={workspaceId} paths={saved} open={props.onOpenPath} />
+          )}
           {failedRun && message.id === failedEnd ? (
             <FailedRunLine
               testIdPrefix="chats-lane"

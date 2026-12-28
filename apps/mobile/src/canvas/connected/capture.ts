@@ -41,6 +41,9 @@ export async function placeCapture(
     value.layout.channelName !== channelName
   )
     return null;
+  // A restart can land between the server commit and removing the queued
+  // capture. Its widget may have moved since then. Never place it again.
+  if (value.layout.cards.some((card) => card.id === requestId)) return value.layout.title;
   const source = { kind: "file", path: page.path, objectId: page.objectId } as const;
   const bounds = boundsBesideRoom(value.layout.cards, widgetSize(source));
   const result = await fileWriteOperations(signIn.client, workspaceId).arrangeCanvas(

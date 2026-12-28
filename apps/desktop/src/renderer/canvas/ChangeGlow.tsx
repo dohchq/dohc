@@ -242,7 +242,7 @@ export function ChangeGlow(props: {
   // Another change while the light is up brings it back to full, so it is not lost in the fade.
   useEffect(() => {
     const now = playing.current;
-    if (!now || now.beat === beat) return;
+    if (!now || !beat || now.beat === beat) return;
     now.beat = beat;
     now.light.currentTime = now.from;
     now.light.play();

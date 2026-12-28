@@ -97,7 +97,7 @@ import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts
 export interface MentionComposerHandle {
   focus(options?: FocusOptions): void;
   // Focuses with the caret after the draft, to carry on writing it.
-  focusEnd(): void;
+  focusEnd(options?: FocusOptions): void;
   // Adds @handle for a candidate to the end of the draft, as if picked from
   // the @ menu, and puts the caret after it.
   mention(candidateId: string): void;
@@ -397,10 +397,10 @@ export function MentionComposer(props: {
   // When we complete a mention we must reposition the caret after React commits
   // the new value; this holds the pending caret target for the layout effect.
   const pendingCaret = useRef<number | null>(null);
-  const focusEnd = () => {
+  const focusEnd = (options?: FocusOptions) => {
     const node = textareaRef.current;
     if (!node) return;
-    node.focus();
+    node.focus(options);
     node.setSelectionRange(node.value.length, node.value.length);
     setCaret(node.value.length);
   };

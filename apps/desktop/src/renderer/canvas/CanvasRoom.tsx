@@ -337,8 +337,15 @@ export function useRoomQuestion({
     [draft, scope],
   );
   const close = useCallback(() => setAsk(undefined), []);
+  // A new canvas selection belongs to the Room draft. Keep the private
+  // question mounted so a running answer and unsent text both survive.
+  const [paused, setPaused] = useState<typeof ask>();
+  if (ask && focusComposer && paused !== ask) setPaused(ask);
+  if (paused && !ask) setPaused(undefined);
+  const parked = !!ask && paused === ask;
   const panel = ask && ask.scope === scope && (
     <PrivateAsk
+      hidden={parked}
       source={{
         workspaceId,
         canvasFolder: folder,
@@ -365,7 +372,7 @@ export function useRoomQuestion({
       }
     />
   );
-  return { onAskAgent, panel };
+  return { onAskAgent, panel, parked, resume: () => setPaused(undefined) };
 }
 
 type RoomProps = {
@@ -569,11 +576,15 @@ const Room = memo(function Room({
           comparisons={comparisons}
           compare={shared ? undefined : compare}
           canCompare={canCompare}
-          asking={!!question.panel}
-          onAskAgent={(message, reveal) => {
-            setChoice("");
-            question.onAskAgent(message, reveal);
-          }}
+          asking={!!question.panel && !question.parked}
+          onAskAgent={
+            question.parked
+              ? undefined
+              : (message, reveal) => {
+                  setChoice("");
+                  question.onAskAgent(message, reveal);
+                }
+          }
           room={{
             focusComposer,
             onLocalPost: () => setChoice(""),
@@ -623,6 +634,11 @@ const Room = memo(function Room({
           onFocusLanded={onFocusLanded}
         />
       </WorkReferences.Provider>
+      {question.parked && (
+        <button type="button" className="cv-btn self-start mx-3 mb-2" onClick={question.resume}>
+          Resume private question
+        </button>
+      )}
       {question.panel}
     </div>
   );

@@ -21,7 +21,13 @@ const run = {
   endedAtMs: 2,
 };
 const agent = { kind: "agent", agentId: "nova", agentRunId: run.runId };
-const saved = { path: "Trip/Plan.md", operation: "write", origin: "api", authors: [agent] };
+const saved = {
+  objectId: "plan",
+  path: "Trip/Plan.md",
+  operation: "write",
+  origin: "api",
+  authors: [agent],
+};
 const files = ["Trip/Plan.md", "Map.md", "Claim.md", "Day.md", "Night.md"].map((path) => ({
   path,
   label: path,
@@ -34,7 +40,7 @@ function lane(scope: Partial<ChatChannelRecord> = {}, workspaceId = "home") {
         <PendingSendsProvider workspaceId={workspaceId}>
           <RoomLane
             workspaceId={workspaceId}
-            channel={channel({ type: "chat", ...scope })}
+            channel={channel({ type: "chat", fileLinks: { kind: "any" }, ...scope })}
             mentionCandidates={[]}
             onError={vi.fn()}
             revision={0}
@@ -66,12 +72,12 @@ beforeEach(() => {
 
 it("links only files History attributes to each ended run, once under its last reply", async () => {
   const user = userEvent.setup();
-  const claim = { ...saved, path: "Claim.md" };
+  const claim = { ...saved, objectId: "claim", path: "Claim.md" };
   listEngineMoments.mockResolvedValue({
     moments: [
       saved,
       saved,
-      { ...saved, path: "Map.md", authors: [{ ...agent, agentRunId: "second" }] },
+      { ...saved, objectId: "map", path: "Map.md", authors: [{ ...agent, agentRunId: "second" }] },
       { ...claim, authors: [{ ...agent, agentRunId: "unrelated" }] },
       { ...claim, authors: [{ kind: "agent", agentId: "nova" }] },
       { ...claim, authors: [agent, { kind: "human" }] },
@@ -79,7 +85,7 @@ it("links only files History attributes to each ended run, once under its last r
       { ...claim, origin: "capture-recovery" },
       { ...claim, protected: true },
       { ...claim, operation: "delete" },
-      { ...saved, path: "Gone.md" },
+      { ...saved, objectId: "gone", path: "Gone.md" },
     ],
   });
   render(lane());
@@ -93,7 +99,10 @@ it("links only files History attributes to each ended run, once under its last r
   link.focus();
   await user.keyboard("{Enter}");
   expect(open).toHaveBeenCalledWith("Trip/Plan.md");
-  expect(listEngineMoments.mock.calls).toEqual([[{ workspaceId: "home", limit: 50 }]]);
+  expect(listEngineMoments.mock.calls).toEqual([
+    [{ workspaceId: "home", limit: 50 }],
+    [{ workspaceId: "home", objectId: "plan", limit: 1 }],
+  ]);
 });
 
 it("reads when a run ends and expands the links without another read", async () => {
@@ -106,7 +115,7 @@ it("reads when a run ends and expands the links without another read", async () 
     runs: { a: { ...run, endedAtMs: undefined } },
   });
   listEngineMoments.mockResolvedValue({
-    moments: files.map(({ path }) => ({ ...saved, path })),
+    moments: files.map(({ path }) => ({ ...saved, objectId: path, path })),
   });
   render(lane());
   await screen.findByText("Done");
@@ -123,6 +132,7 @@ it("reads when a run ends and expands the links without another read", async () 
 
 it.each([
   { roomShared: true },
+  { fileLinks: undefined },
   { fileLinks: { kind: "shared", shares: [["Trip"]] } },
 ] satisfies Partial<ChatChannelRecord>[])(
   "does not read private History for a shared Room %j",
@@ -150,4 +160,36 @@ it("keeps a reply visible without claiming what changed while History is updatin
   await waitFor(() => expect(listEngineMoments).toHaveBeenCalledOnce());
   expect(screen.getByText("I saved Claim.md")).toBeTruthy();
   expect(screen.queryByText(/^(Saved changes|No changes)/u)).toBeNull();
+});
+
+it("keeps the link on the saved file when another file takes its name", async () => {
+  listEngineMoments.mockResolvedValue({
+    moments: [
+      { ...saved, objectId: "replacement", authors: [] },
+      { ...saved, path: "Map.md", operation: "rename", authors: [] },
+      saved,
+    ],
+  });
+  render(lane());
+  await screen.findByText("Saved changes");
+  expect(screen.queryByRole("button", { name: "Open Trip/Plan.md" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Open Map.md" })).toBeTruthy();
+});
+
+it("finds a save when History finishes updating", async () => {
+  listEngineMoments
+    .mockResolvedValueOnce({ status: "updating" })
+    .mockResolvedValue({ moments: [saved] });
+  render(lane());
+  await screen.findByRole("button", { name: "Open Trip/Plan.md" });
+});
+
+it("checks for a rename between displaying and following a saved link", async () => {
+  listEngineMoments
+    .mockResolvedValueOnce({ moments: [saved] })
+    .mockResolvedValue({ moments: [{ ...saved, operation: "rename", path: "Moved.md" }] });
+  render(lane());
+  await userEvent.click(await screen.findByRole("button", { name: "Open Trip/Plan.md" }));
+  await screen.findByText(/Couldn’t confirm this file/);
+  expect(open).not.toHaveBeenCalled();
 });

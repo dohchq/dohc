@@ -203,7 +203,7 @@ import {
 } from "@dohc/ydoc-projection/outline-editing";
 import { useCopy } from "../ui/CopyButton";
 import { GhostButton } from "../ui/controls";
-import { clipboardText } from "./clipboardText";
+import { clipboardText, leafText } from "./clipboardText";
 import { CanvasTopLayer } from "../ui/CanvasTopLayer";
 import { PendingState } from "../ui/PendingState";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
@@ -561,7 +561,7 @@ function SelectionToolbar(props: {
           label="Ask in Room"
           onClick={() => {
             const { from, to } = editor.state.selection;
-            const text = editor.state.doc.textBetween(from, to, "\n");
+            const text = editor.state.doc.textBetween(from, to, "\n", leafText);
             if (text.trim()) ask(text);
           }}
         >

@@ -14,6 +14,7 @@ import { useWorkspaceSession, type WorkspaceSession } from "../workspace/workspa
 const questions = new WeakMap<WorkspaceSession, Map<string, string>>();
 
 type Props = {
+  hidden?: boolean;
   source: PrivateAskSource;
   close: () => void;
   addToDraft?: (answer: string) => void;
@@ -25,7 +26,7 @@ export function PrivateAsk(props: Props) {
   return <Question key={JSON.stringify(props.source)} {...props} />;
 }
 
-function Question({ source, close, addToDraft, roomShareId, setup }: Props) {
+function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Props) {
   const { workspaceId } = source;
   const session = useWorkspaceSession();
   const draft = useWorkspaceQuery(session, {
@@ -64,8 +65,10 @@ function Question({ source, close, addToDraft, roomShareId, setup }: Props) {
   useLayoutEffect(() => {
     if (!draft.value) return;
     setQuestion(questions.get(session)?.get(draft.value.draftKey) ?? "");
-    editor.current?.focus();
   }, [session, draft.value]);
+  useLayoutEffect(() => {
+    if (!hidden && draft.value) editor.current?.focus();
+  }, [hidden, draft.value]);
 
   useLayoutEffect(
     () =>
@@ -352,6 +355,7 @@ function Question({ source, close, addToDraft, roomShareId, setup }: Props) {
   if (source.origin.kind === "message")
     return (
       <section
+        hidden={hidden}
         aria-label="Ask my agent"
         className="mx-3 mb-3 max-h-[88%] shrink-0 overflow-y-auto overscroll-contain rounded-2xl border border-line bg-panel p-3 text-ink"
       >

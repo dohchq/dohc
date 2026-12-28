@@ -44,11 +44,18 @@ async function start(id: string) {
   expect(canvas?.references).toHaveLength(3);
   const links = await call("dohc_links_work", { references });
   expect(links?.links).toMatchObject([{ open: { path: "Market/Brief.md" } }, { open: { path } }]);
-  return { chat, call, calls, failures, files: () => workspaceFiles(root) };
+  return {
+    chat,
+    call,
+    calls,
+    failures,
+    references: canvas.references,
+    files: () => workspaceFiles(root),
+  };
 }
 
 it("posts one poll, visible on reread, without touching the invite", async () => {
-  const { call, calls, failures } = await start("launch-compare");
+  const { call, calls, failures, references } = await start("launch-compare");
   await call("dohc_read_document", { path: "Market/Brief.md" });
   const options = [
     { label: "Morning", detail: "First pick of the harvest" },
@@ -77,6 +84,8 @@ it("posts one poll, visible on reread, without touching the invite", async () =>
       ),
     }),
   ).not.toEqual([]);
+  await call("dohc_links_work", { references });
+  expect(await failures()).not.toEqual([]);
   await call("dohc_reply_to_chat", args);
   expect(await failures()).not.toEqual([]);
 });

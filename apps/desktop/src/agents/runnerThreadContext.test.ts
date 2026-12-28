@@ -61,7 +61,7 @@ function thread(
     getThreadDispatchPauseState: async () => null,
     latestRunForThread: async () => null,
   } as unknown as AwaitableAgentDispatchStore;
-  const read = async (allAuthors = false, readEarlier = "dohc_read_chat") =>
+  const read = async (allAuthors = false, readEarlier = "dohc_read_chat", unrestricted = false) =>
     buildRunnerThreadContext({
       store: store as never,
       source: (await store.getThread()) as never,
@@ -71,7 +71,7 @@ function thread(
       askingMessageId: messages[count - 1 - ((count - 1) % 2)]!.id,
       runId: "current",
       readEarlier,
-      keep: (message) => allAuthors || message.authorUserId === "owner",
+      keep: unrestricted ? undefined : (message) => allAuthors || message.authorUserId === "owner",
     });
   return { pages, read, messages };
 }
@@ -105,6 +105,14 @@ describe("a run that may read only some of a thread", () => {
     const text = await read();
     expect(text).toContain("answer in m2");
     expect(text).toContain("Requests for this run: m4\n");
+  });
+
+  it("recovers an answered poll outside the newest page in an unrestricted conversation", async () => {
+    const { messages, read } = thread(86, [
+      { messageId: "m0", resolvedByMessageId: "m84", chosenOption: "B", options: ["A", "B"] },
+    ]);
+    messages[0]!.body = "Which launch?";
+    expect(await read(true, "", true)).toContain("Which launch?");
   });
 
   it("keeps the answered poll and its work link across a long Room conversation", async () => {

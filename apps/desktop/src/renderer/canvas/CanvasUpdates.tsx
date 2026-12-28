@@ -1,5 +1,5 @@
 import { ArrowRight, CornerUpLeft, ScanEye, X } from "lucide-react";
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { ACK_MS } from "../reducedMotion";
 import type { CanvasPosition, CanvasStageHandle } from "./CanvasStage";
@@ -21,36 +21,38 @@ const keyOf = (p: Placement) => p.seenAs ?? p.id;
 // need a direction, even when reduced motion holds the light still.
 function useWaiting(seen: SeenCanvas, placements: readonly Placement[]) {
   const [waiting, setWaiting] = useState<ReadonlySet<string>>(() => new Set());
+  const deadlines = useRef(new Map<string, number>());
   useEffect(() => {
-    const ids = placements.map(keyOf);
-    const due = new Set<string>();
+    const ids = new Set(placements.map(keyOf));
+    const due = deadlines.current;
+    for (const id of due.keys()) if (!ids.has(id)) due.delete(id);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const publish = () => {
-      timer = undefined;
-      setWaiting((old) => {
-        if (old.size === due.size && [...old].every((id) => due.has(id))) return old;
-        return new Set(due);
-      });
+      clearTimeout(timer);
+      const now = Date.now();
+      const ready = new Set<string>();
+      let next = Infinity;
+      for (const [id, at] of due) {
+        if (at <= now) ready.add(id);
+        else next = Math.min(next, at);
+      }
+      if (next < Infinity) timer = setTimeout(publish, next - now);
+      setWaiting((old) =>
+        old.size === ready.size && [...old].every((id) => ready.has(id)) ? old : ready,
+      );
     };
-    const stops = ids.map((id) => {
-      if (seen.beat(id)) due.add(id);
+    function update(id: string) {
+      if (!seen.beat(id)) due.delete(id);
+      else if (!due.has(id)) due.set(id, Date.now() + ACK_MS + 100);
+    }
+    const stops = [...ids].map((id) => {
+      update(id);
       return seen.subscribe(id, () => {
-        if (!seen.beat(id)) {
-          due.delete(id);
-          setWaiting((old) => {
-            if (!old.has(id)) return old;
-            const next = new Set(old);
-            next.delete(id);
-            return next;
-          });
-        } else if (!due.has(id)) {
-          due.add(id);
-          timer ??= setTimeout(publish, ACK_MS + 100);
-        }
+        update(id);
+        publish();
       });
     });
-    if (due.size) timer = setTimeout(publish, ACK_MS + 100);
-    else publish();
+    publish();
     return () => {
       clearTimeout(timer);
       for (const stop of stops) stop();
@@ -98,6 +100,10 @@ export function CanvasUpdates(props: {
     if (!visit || !stage.current || stage.current.moving()) return;
     stage.current.restore(visit.origin, "glide");
     props.focus(placements.some((p) => p.id === visit.active) ? visit.active : null);
+    finish(visit.active);
+  }
+  function finish(id: string | null) {
+    stage.current?.focusWidget(id);
     setVisit(undefined);
   }
   function advance() {
@@ -115,11 +121,12 @@ export function CanvasUpdates(props: {
   return createPortal(
     <span className="cv-updates" role="group" aria-label="Canvas changes">
       {visit && next && (
-        <button className="cv-icon" aria-label={back} title={back} onClick={goBack}>
+        <button type="button" className="cv-icon" aria-label={back} title={back} onClick={goBack}>
           <CornerUpLeft size={16} />
         </button>
       )}
       <button
+        type="button"
         key="go"
         className="cv-btn"
         onClick={next ? advance : goBack}
@@ -138,10 +145,11 @@ export function CanvasUpdates(props: {
       </button>
       {visit && (
         <button
+          type="button"
           className="cv-icon"
           aria-label="Stay here"
           title="Stay here"
-          onClick={() => setVisit(undefined)}
+          onClick={() => finish(current?.id ?? null)}
         >
           <X size={15} />
         </button>

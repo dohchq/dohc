@@ -74,12 +74,17 @@ export function makeIncomingTextPlugin(positions: CollabPositions) {
           if (current === incomingTextKey.getState(previous)) return;
           window.clearTimeout(timer);
           if (current === DecorationSet.empty) return;
-          timer = window.setTimeout(() => {
-            if (!view.isDestroyed)
-              view.dispatch(
-                view.state.tr.setMeta(incomingTextKey, true).setMeta("addToHistory", false),
-              );
-          }, 900);
+          function clear() {
+            if (view.isDestroyed) return;
+            if (view.composing) {
+              timer = window.setTimeout(clear, 200);
+              return;
+            }
+            view.dispatch(
+              view.state.tr.setMeta(incomingTextKey, true).setMeta("addToHistory", false),
+            );
+          }
+          timer = window.setTimeout(clear, 900);
         },
         destroy() {
           window.clearTimeout(timer);

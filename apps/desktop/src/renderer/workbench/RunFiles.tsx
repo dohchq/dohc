@@ -1,4 +1,6 @@
-import { useMemo, useState } from "react";
+import { activityAffectsFiles } from "../../ipc/bridgeConstants";
+import { createActivityCoalescer } from "../workspaceActivityCoalescer";
+import { useEffect, useMemo, useState } from "react";
 import type { ChatMessageRecord, ChatRunRecord } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { Ref } from "../ui/Ref";
@@ -32,47 +34,97 @@ export function useRunFiles(
     return last;
   }, [files, messages, runs]);
 
-  const { value } = useWorkspaceQuery(useWorkspaceSession(), {
+  const { value, retry, error } = useWorkspaceQuery(useWorkspaceSession(), {
     key: JSON.stringify([workspaceId, channelId, ...replies]),
     manual: replies.size === 0,
-    load: async () => {
-      const page = await bridge().listEngineMoments({ workspaceId, limit: 50 });
+    load: async (signal) => {
+      const read = () => bridge().listEngineMoments({ workspaceId, limit: 50 });
+      let page = await read();
+      for (const delay of [100, 250, 500, 1000]) {
+        if (!("status" in page) || page.status !== "updating") break;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        signal.throwIfAborted();
+        page = await read();
+      }
       if ("status" in page) return null;
-      const paths = new Map<string, Set<string>>();
+      // History is newest first. Follow the original object through renames.
+      // A deleted object or a later owner of its path retires the link.
+      const latest = new Map<string, string | null>();
+      const occupied = new Set<string>();
+      const paths = new Map<string, Map<string, string>>();
       for (const moment of page.moments) {
-        if (moment.protected || moment.operation === "delete") continue;
+        const { objectId, path } = moment;
+        if (objectId && !latest.has(objectId)) {
+          latest.set(
+            objectId,
+            moment.protected || moment.operation === "delete" || occupied.has(path) ? null : path,
+          );
+        }
+        occupied.add(path);
+        const current = objectId && latest.get(objectId);
+        if (!objectId || !current || moment.protected || moment.operation === "delete") continue;
         const runId = soleAgentRunId(moment);
         const reply = runId && replies.get(runId);
         if (!reply) continue;
-        const saved = paths.get(reply) ?? new Set<string>();
-        saved.add(moment.path);
+        const saved = paths.get(reply) ?? new Map<string, string>();
+        saved.set(current, objectId);
         paths.set(reply, saved);
       }
       return paths;
     },
   });
+  useEffect(() => {
+    if (!replies.size) return;
+    const refresh = createActivityCoalescer(() => void retry());
+    const stop = bridge().onWorkspaceActivity((event) => {
+      if ((!event.workspaceId || event.workspaceId === workspaceId) && activityAffectsFiles(event))
+        refresh.schedule();
+    });
+    return () => {
+      refresh.cancel();
+      stop();
+    };
+  }, [workspaceId, replies.size, retry]);
   return useMemo(() => {
-    if (!files || !value?.size) return;
+    if (error || !files || !value?.size) return;
     // A file may arrive in the listing after the reply, or leave it later.
     const available = new Set(files.map((file) => file.path));
-    const byMessage = new Map<string, string[]>();
+    const byMessage = new Map<string, SavedFile[]>();
     for (const [reply, paths] of value) {
-      const present = [...paths].filter((path) => available.has(path));
+      const present = [...paths].flatMap(([path, objectId]) =>
+        available.has(path) ? [{ path, objectId }] : [],
+      );
       if (present.length) byMessage.set(reply, present);
     }
     return byMessage;
-  }, [files, value]);
+  }, [files, value, error]);
 }
 
 const PREVIEW = 3;
 
-export function RunFiles({ paths, open }: { paths: string[]; open: (path: string) => void }) {
+type SavedFile = { path: string; objectId: string };
+
+export function RunFiles({
+  paths,
+  open,
+  workspaceId,
+}: {
+  paths: SavedFile[];
+  open: (path: string) => void;
+  workspaceId: string;
+}) {
   const [expanded, setExpanded] = useState(false);
   return (
     <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted [&>button]:min-h-7">
       <span className="mr-1">Saved changes</span>
-      {(expanded ? paths : paths.slice(0, PREVIEW)).map((path) => (
-        <Ref key={path} path={path} folder onOpen={() => open(path)} />
+      {(expanded ? paths : paths.slice(0, PREVIEW)).map(({ path, objectId }) => (
+        <SavedLink
+          key={objectId}
+          workspaceId={workspaceId}
+          path={path}
+          objectId={objectId}
+          open={open}
+        />
       ))}
       {paths.length > PREVIEW && (
         <button
@@ -85,5 +137,40 @@ export function RunFiles({ paths, open }: { paths: string[]; open: (path: string
         </button>
       )}
     </div>
+  );
+}
+
+function SavedLink({
+  workspaceId,
+  path,
+  objectId,
+  open,
+}: SavedFile & { workspaceId: string; open: (path: string) => void }) {
+  const query = useWorkspaceQuery(useWorkspaceSession(), {
+    key: JSON.stringify([workspaceId, objectId, path]),
+    manual: true,
+    load: async (signal) => {
+      const page = await bridge().listEngineMoments({ workspaceId, objectId, limit: 1 });
+      signal.throwIfAborted();
+      const latest = "status" in page ? undefined : page.moments[0];
+      if (
+        !latest ||
+        latest.protected ||
+        latest.operation === "delete" ||
+        latest.objectId !== objectId ||
+        latest.path !== path
+      )
+        return false;
+      open(path);
+      return true;
+    },
+  });
+  return (
+    <>
+      <Ref path={path} folder onOpen={() => void query.retry()} />
+      {(query.error || query.value === false) && (
+        <span role="status">Couldn’t confirm this file. Try again.</span>
+      )}
+    </>
   );
 }

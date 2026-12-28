@@ -811,6 +811,40 @@ it("reads a previous conversation without posting or marking it read", async () 
   expect(chat.calls("markChatThreadRead")).toEqual([]);
 });
 
+it("keeps the private question while bringing a new Room draft into focus", async () => {
+  vi.stubGlobal("dohcDesktop", {
+    ...bridgeMock,
+    ...chat.port,
+    preparePrivateAsk: vi
+      .fn()
+      .mockResolvedValue({
+        preview: "Stock?",
+        work: [],
+        revision: "v1",
+        draftKey: "stock",
+        agents: [{ id: "nova", name: "Nova" }],
+      }),
+  });
+  chat.addThread("shop-thread", "Shop");
+  chat.post("shop-thread", "request", "Stock?");
+  const view = render(room("Shop"));
+  await screen.findByText("Stock?");
+  write("Keep this draft");
+  fireEvent.click(screen.getByRole("button", { name: "Ask my agent" }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Question" }), {
+    target: { value: "How many?" },
+  });
+  view.rerender(room("Shop", false, ["Notes.md"], vi.fn(), vi.fn()));
+  expect(input().value).toBe("Keep this draft");
+  expect(document.activeElement).toBe(input());
+  view.rerender(room("Shop"));
+  fireEvent.click(screen.getByRole("button", { name: "Resume private question" }));
+  expect(
+    ((await screen.findByRole("textbox", { name: "Question" })) as HTMLTextAreaElement).value,
+  ).toBe("How many?");
+  expect(started()).toEqual([]);
+});
+
 it("keeps private answers inert when added to a shared Room's draft", async () => {
   const preparePrivateAsk = vi.fn().mockResolvedValue({
     preview: "Stock?",

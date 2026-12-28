@@ -112,6 +112,7 @@ export const EngineMomentAuthor = z.union([
 ]);
 
 const EngineMomentFields = z.object({
+  objectId: OPAQUE_ID.optional(),
   fromOutsideFolder: z.literal(true).optional(),
   id: OPAQUE_ID,
   versionId: OPAQUE_ID,

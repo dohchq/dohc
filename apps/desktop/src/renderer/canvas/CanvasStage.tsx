@@ -79,6 +79,7 @@ import "./stage.css";
 export type CanvasPosition = { center: Point; zoom: number };
 
 export interface CanvasStageHandle {
+  focusWidget(id: string | null): void;
   restore(position: CanvasPosition | null, how?: "glide"): void;
   centerOn(bounds: Bounds): void;
   // Leave visible widgets in place. For a clipped widget, centre the frame or
@@ -684,6 +685,12 @@ function CanvasStageInner(props: Props) {
   const centerOn = (bounds: Bounds) =>
     glideTo(fitCamera(rect(), [{ bounds }], live.current.zoom, props.tabs));
   useImperativeHandle(props.ref, () => ({
+    focusWidget(id) {
+      const grip =
+        id &&
+        stage.current?.querySelector<HTMLElement>(`[data-cv-id="${CSS.escape(id)}"] .cv-grip`);
+      (grip || stage.current)?.focus({ preventScroll: true });
+    },
     restore(position, how) {
       const area = rect();
       if (!area.width || !area.height) return;

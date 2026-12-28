@@ -8,6 +8,7 @@ import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { BODY_SEQUENCE_FIELD, declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
+import { AskInRoom } from "./askInRoom";
 import { stubEditorLayout } from "./editorLayout.testSupport";
 
 type EditorElement = HTMLElement & { editor: Editor };
@@ -106,6 +107,21 @@ afterEach(() => {
 });
 
 describe("MarkdownEditor on a format-2 note", () => {
+  it("keeps hard breaks when quoting a passage into Room", async () => {
+    const ask = vi.fn();
+    render(
+      <AskInRoom value={ask}>
+        <LiveEditor ydoc={note("one  \ntwo")} />
+      </AskInRoom>,
+    );
+    const editor = await editorIn();
+    act(() => {
+      editor.commands.setTextSelection({ from: 1, to: editor.state.doc.content.size - 1 });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Ask in Room" }));
+    expect(ask).toHaveBeenCalledWith("one\ntwo");
+  });
+
   it("previews privately, applies plain text once, and undoes just the rewrite", async () => {
     const ydoc = note("Pack bags");
     render(<LiveEditor ydoc={ydoc} />);
