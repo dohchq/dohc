@@ -85,7 +85,7 @@ it("requires independent owner evidence for rebuild and recognizes an interrupte
   const dir = join(rootPath, ".dohc", "engine", "private-pull");
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, "..", "ROOT_BINDING"), token);
-  const witness = JSON.stringify({
+  const incomplete = {
     workspace: "w",
     binding: session.binding,
     nonce,
@@ -93,11 +93,21 @@ it("requires independent owner evidence for rebuild and recognizes an interrupte
     staged,
     sha256: digest("draft"),
     size: 5,
+  };
+  const witness = JSON.stringify({
+    ...incomplete,
+    path: "save.bin",
+    atMs: 123,
+    rescue: true,
+    dacl: "D:P",
+    fileId: "0".repeat(16) + "-" + "a".repeat(32),
   });
+  const scan = () => draftSnapshot(rootPath, async () => {}, "w", directory);
+  await writeFile(join(dir, nonce + ".draft"), JSON.stringify(incomplete));
+  await writeFile(join(dir, staged), "draft");
+  await expect(scan()).rejects.toThrow();
   await writeFile(join(dir, nonce + ".draft"), witness);
   await writeFile(join(dir, nonce + ".kept"), digest(witness));
-  await writeFile(join(dir, staged), "draft");
-  const scan = () => draftSnapshot(rootPath, "w", directory);
   expect((await scan()).versions).toEqual([nonce + "." + digest(witness)]);
   await writeFile(join(dir, nonce + ".discarding"), digest(witness));
   expect((await scan()).versions).toHaveLength(1);

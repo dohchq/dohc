@@ -111,10 +111,13 @@ struct Incident {
 }
 impl Incident {
     fn load(dir: &Path, nonce: &str) -> Result<Option<Self>> {
+        Self::load_as(dir, nonce, "draft")
+    }
+    fn load_as(dir: &Path, nonce: &str, suffix: &str) -> Result<Option<Self>> {
         if !is_hex(nonce, 32) {
             return Err(refuse());
         }
-        let Some(bytes) = read(&dir.join(format!("{nonce}.draft")))? else {
+        let Some(bytes) = read(&dir.join(format!("{nonce}.{suffix}")))? else {
             return Ok(None);
         };
         let original: Witness = serde_json::from_slice(&bytes).map_err(|_| refuse())?;
@@ -257,11 +260,11 @@ pub(super) fn stage(
         rescue,
     };
     let data = serde_json::to_vec(&w).map_err(|_| refuse())?;
-    write_once(&dir.join(format!("{nonce}.draft")), &data)?;
-    let incident = Incident::load(&dir, &nonce)?.ok_or_else(refuse)?;
-    if incident.id != hex_sha256(&data) {
-        return Err(refuse());
-    }
+    // The intent name proves no permission change or move could have started.
+    // Commit the journal first, then exclusively rename that same witness.
+    // A retry can run before Notices without stranding an earlier intent.
+    let intent = dir.join(format!("{nonce}.intent"));
+    write_once(&intent, &data)?;
     let moved = Moved::open(
         store,
         DisplacementSpec {
@@ -282,6 +285,11 @@ pub(super) fn stage(
         return Ok(JobOutcome::Crashed(
             FaultPoint::MaterializeAfterDisplacementJournal,
         ));
+    }
+    move_exclusively(&intent, &dir.join(format!("{nonce}.draft")), None)?;
+    let incident = Incident::load(&dir, &nonce)?.ok_or_else(refuse)?;
+    if incident.id != hex_sha256(&data) {
+        return Err(refuse());
     }
     file.restrict().map_err(|_| refuse())?;
     file.move_to(&moved.path).map_err(|_| refuse())?;
@@ -357,6 +365,17 @@ pub(super) fn recover(
 ) -> Result<bool> {
     let _held = hold(dir)?;
     let (_, nonce) = row.job_id.rsplit_once('_').ok_or_else(refuse)?;
+    if let Some(intent) = Incident::load_as(dir, nonce, "intent")? {
+        if intent.job() != row.job_id
+            || intent.original.workspace != row.workspace_id
+            || intent.original.path != row.target_path
+            || intent.original.staged != row.displaced_name
+        {
+            return Err(refuse());
+        }
+        intent.cancel_unstarted(store, now_ms, &binding(store)?)?;
+        return Ok(false);
+    }
     let item = Incident::load(dir, nonce)?.ok_or_else(refuse)?;
     let w = &item.original;
     if row.displaced_name != w.staged
@@ -396,13 +415,10 @@ pub(super) fn recover(
         let source = PullFile::open(&target).map_err(|_| refuse())?;
         // Before the move a person may have saved again. Never restore old
         // permissions onto a replacement or discard the user's newer bytes.
-        let same_file = source.identity() == w.file_id;
-        if item.has("returning")? && (!same_file || digest(source.file())? != w.sha256) {
+        if source.identity() != w.file_id
+            || (item.has("returning")? && digest(source.file())? != w.sha256)
+        {
             return Err(refuse());
-        }
-        if !same_file {
-            item.complete(store, id, now_ms, "returned")?;
-            return Ok(false);
         }
         // A crash can fall between restoration and the terminal marker.
         if source.dacl().map_err(|_| refuse())? != w.dacl {
@@ -487,6 +503,88 @@ impl Incident {
         Ok(file)
     }
 
+    // Only the atomic rename from .intent to .draft permits touching the
+    // original. A remaining intent can be retired without accessing its path.
+    fn cancel_unstarted(&self, store: &EngineStore, now: i64, binding: &str) -> Result<()> {
+        if self.original.binding != binding || entry_exists(&self.staged())? {
+            return Err(refuse());
+        }
+        for phase in [
+            "draft",
+            "placing",
+            "returning",
+            "returned",
+            "kept",
+            "settling",
+            "settled",
+            "discarding",
+            "discarded",
+        ] {
+            if entry_exists(&self.phase(phase))? {
+                return Err(refuse());
+            }
+        }
+        let path = self.phase("intent");
+        let data = read(&path)?.ok_or_else(refuse)?;
+        if hex_sha256(&data) != self.id {
+            return Err(refuse());
+        }
+        self.retire_rows(store, now)?;
+        if !dohc_windows_files::in_place::remove_if_unchanged(&path, &data).map_err(|_| refuse())? {
+            return Err(refuse());
+        }
+        Ok(())
+    }
+
+    fn review(
+        &self,
+        store: &EngineStore,
+        workspace: &str,
+        binding: &str,
+        proof: Option<&str>,
+        now: i64,
+        present: bool,
+    ) -> Result<Option<Draft>> {
+        let w = &self.original;
+        if w.workspace != workspace || w.binding != binding {
+            return Err(refuse());
+        }
+        for phase in ["placing", "returning", "discarding", "settling", "kept"] {
+            self.has(phase)?;
+        }
+        if !present && (self.has("discarding")? || self.has("settling")?) && !self.ended()? {
+            self.record(if self.has("discarding")? {
+                "discarded"
+            } else {
+                "settled"
+            })?;
+        }
+        if self.ended()? {
+            if present {
+                return Err(refuse());
+            } else {
+                self.retire_rows(store, now)?;
+                self.compact()?;
+            }
+            return Ok(None);
+        }
+        if !present
+            || !self.authorized(workspace, binding, proof.unwrap_or_default())
+            || self.locked().is_err()
+        {
+            return Err(refuse());
+        }
+        // Rowless originals cannot prove a safe return. Make their
+        // keep-only status durable before offering either action.
+        self.record("kept")?;
+        Ok(Some(Draft {
+            id: self.key(),
+            path: w.path.clone(),
+            kept_at_ms: w.at_ms,
+            bytes: w.size,
+        }))
+    }
+
     fn retire_rows(&self, store: &EngineStore, now: i64) -> Result<()> {
         for row in store.list_displacements_for_job(&self.job())? {
             if row.displaced_name != self.original.staged {
@@ -538,6 +636,21 @@ pub fn inventory(
                 .map_err(|_| refuse())?,
         );
     }
+    let intents: Vec<_> = names
+        .iter()
+        .filter_map(|n| n.strip_suffix(".intent").map(String::from))
+        .collect();
+    for nonce in intents {
+        if let Ok(Some(intent)) = Incident::load_as(&dir, &nonce, "intent")
+            && intent.original.workspace == workspace
+            && intent.cancel_unstarted(store, now, &binding).is_ok()
+        {
+            names.remove(&format!("{nonce}.intent"));
+            pending.remove(&intent.original.staged);
+        } else {
+            inventory.blocked = true;
+        }
+    }
     let nonces: Vec<_> = names
         .iter()
         .filter_map(|name| name.strip_suffix(".draft").map(String::from))
@@ -562,62 +675,13 @@ pub fn inventory(
             names.remove(&format!("{nonce}.{phase}"));
         }
         let present = names.remove(&w.staged);
-        let journaled = pending.remove(&w.staged);
-        if !present
-            && !journaled
-            && !item.ended()?
-            && !item.has("placing")?
-            && !item.has("returning")?
-            && !item.has("kept")?
-            && !item.has("discarding")?
-            && !item.has("settling")?
-            && w.workspace == workspace
-            && w.binding == binding
-        {
-            // The independent witness may have flushed just before the journal
-            // opened. Only the intact, untouched source can settle this case.
-            let target = resolve_target(&root, &w.path)?;
-            let _parent = pin(&root, &target)?;
-            if let Ok(original) = PullFile::open(&target)
-                && original.identity() == w.file_id
-                && digest(original.file())? == w.sha256
-                && original.dacl().map_err(|_| refuse())? == w.dacl
-            {
-                item.record("returned")?;
-            }
+        pending.remove(&w.staged);
+        // A damaged incident blocks removal but cannot hide unrelated drafts.
+        match item.review(store, workspace, &binding, proof, now, present) {
+            Ok(Some(draft)) => inventory.drafts.push(draft),
+            Ok(None) => {}
+            Err(_) => inventory.blocked = true,
         }
-        if !present && (item.has("discarding")? || item.has("settling")?) && !item.ended()? {
-            item.record(if item.has("discarding")? {
-                "discarded"
-            } else {
-                "settled"
-            })?;
-        }
-        if item.ended()? {
-            if present {
-                inventory.blocked = true;
-            } else {
-                item.retire_rows(store, now)?;
-                item.compact()?;
-            }
-            continue;
-        }
-        if !present
-            || !item.authorized(workspace, &binding, proof.unwrap_or_default())
-            || item.locked().is_err()
-        {
-            inventory.blocked = true;
-            continue;
-        }
-        // Rowless originals cannot prove a safe return. Make their
-        // keep-only status durable before offering either action.
-        item.record("kept")?;
-        inventory.drafts.push(Draft {
-            id: item.key(),
-            path: w.path.clone(),
-            kept_at_ms: w.at_ms,
-            bytes: w.size,
-        });
     }
     // Compact terminal markers grant no authority. An extra staged file
     // or a surviving row still blocks removal independently of a marker.
@@ -629,6 +693,31 @@ pub fn inventory(
         });
     inventory.drafts.sort_by_key(|entry| entry.kept_at_ms);
     Ok(inventory)
+}
+
+/// Verify the desktop's list without opening the database it needs to rebuild.
+/// Only a digest leaves the process. No filenames, owner evidence or new grants.
+pub fn verified_versions(root: &Path) -> Result<String> {
+    let root = std::fs::canonicalize(root).map_err(|_| refuse())?;
+    let dir = root.join(PRIVATE_PULL_DIR);
+    ensure_target_symlink_free(&root, &dir)?;
+    let _held = hold(&dir)?;
+    let mut versions = Vec::new();
+    for entry in std::fs::read_dir(&dir).map_err(|_| refuse())? {
+        let name = entry.map_err(|_| refuse())?.file_name();
+        let Some(nonce) = name.to_str().ok_or_else(refuse)?.strip_suffix(".draft") else {
+            continue;
+        };
+        let item = Incident::load(&dir, nonce)?.ok_or_else(refuse)?;
+        if entry_exists(&item.staged())? {
+            let _original = item.locked()?;
+            versions.push(item.key());
+        } else if !item.ended()? && !item.has("discarding")? && !item.has("settling")? {
+            return Err(refuse());
+        }
+    }
+    versions.sort_unstable();
+    Ok(hex_sha256(versions.join("\n").as_bytes()))
 }
 
 pub struct PreparedDraft {

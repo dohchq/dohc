@@ -443,6 +443,9 @@ it("requires an enrolled home's engine inventory even when its private folder is
   const target = { workspaceId: "w", rootPath, attachmentId: session.attachmentId };
   const review = createPrivateDraftReview({
     actions,
+    checkOriginals: async () => {
+      throw new Error("no originals expected");
+    },
     connected: () => false,
     directory: dependencies.enrollmentDirectory,
     window: () => window,

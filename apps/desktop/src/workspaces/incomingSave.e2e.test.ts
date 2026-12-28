@@ -16,7 +16,7 @@ import {
   type Device,
 } from "./twoDaemonSync.fixture";
 import { waitForCapturedContents } from "./waitForPathMoments";
-import { draftSnapshot } from "./privateDraftReview";
+import { checkDraftOriginals, draftSnapshot } from "./privateDraftReview";
 import { createTestScratch } from "./testTemp";
 import { readLocalStateFrom } from "./workspaceLocalState";
 
@@ -97,8 +97,34 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
             });
             const id = list.drafts[0]!.id;
             expect(
-              (await draftSnapshot(there.root, there.daemon.workspace.workspaceId)).versions,
+              (
+                await draftSnapshot(
+                  there.root,
+                  checkDraftOriginals(engine.require),
+                  there.daemon.workspace.workspaceId,
+                )
+              ).versions,
             ).toEqual([id]);
+            const dir = join(there.root, ".dohc", "engine", "private-pull");
+            const staged = join(
+              dir,
+              (await readdir(dir)).find((n) => n.endsWith(".0"))!,
+            );
+            const parked = join(there.root, ".dohc", "engine", "parked");
+            await rename(staged, parked);
+            try {
+              await writeFile(staged, local);
+              await expect(
+                draftSnapshot(
+                  there.root,
+                  checkDraftOriginals(engine.require),
+                  there.daemon.workspace.workspaceId,
+                ),
+              ).rejects.toThrow();
+            } finally {
+              await rm(staged, { force: true });
+              await rename(parked, staged);
+            }
             await expect(adapter.discardPrivateDraft({ proof: wrong, id })).rejects.toThrow();
             await expect(
               adapter.preparePrivateDraft({
@@ -126,7 +152,9 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
             await adapter.discardPrivateDraft({ proof, id });
             await expect(adapter.discardPrivateDraft({ proof, id })).rejects.toThrow();
             expect(await privateOriginals(there)).toEqual([]);
-            expect((await draftSnapshot(there.root)).versions).toEqual([]);
+            expect(
+              (await draftSnapshot(there.root, checkDraftOriginals(engine.require))).versions,
+            ).toEqual([]);
             expect(await adapter.privateDrafts({ proof })).toEqual({ drafts: [], blocked: false });
             expect(await readFile(destination)).toEqual(local);
           });

@@ -847,7 +847,7 @@ import {
   systemKeyCipherFor,
   type TokenCipher,
 } from "./workspaces/cloudCredentialStore";
-import { createPrivateDraftReview } from "./workspaces/privateDraftReview";
+import { checkDraftOriginals, createPrivateDraftReview } from "./workspaces/privateDraftReview";
 import { createPrivateDraftActions } from "./workspaces/privateDraftActions";
 import {
   checkPrivateDraftDestination,
@@ -3348,6 +3348,13 @@ const keptTypingRemoval = createKeptTypingRemoval({
 
 const privateDraftOwner = createPrivateDraftReview({
   actions: privateDraftActions,
+  checkOriginals: checkDraftOriginals(() =>
+    defaultEngineBinaryPath({
+      isPackaged: app.isPackaged,
+      appPath: app.getAppPath(),
+      resourcesPath: process.resourcesPath,
+    }),
+  ),
   connected: ({ workspaceId }) => {
     const home = findWorkspace(workspaceId);
     return !!home && !shareViewIsPresent(home.shareView) && !!(home.remote || home.pausedRemote);

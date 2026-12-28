@@ -7314,7 +7314,7 @@ mod tests {
                 }
             }
         }
-        for changed in [false, true] {
+        for case in ["unchanged", "edit", "retry", "orphan-edit"] {
             let scratch = Scratch::new("pull-intent");
             let root = &scratch.root;
             let target = root.join("save.bin");
@@ -7343,7 +7343,7 @@ mod tests {
                 .unwrap(),
                 JobOutcome::Crashed(_)
             ));
-            if changed {
+            if case == "edit" {
                 std::fs::write(&target, b"modified").unwrap();
                 recover_displacements(&store, root, Some("ws"), &options(3, &StdReplacer)).unwrap();
                 assert!(store.list_unsettled_displacements().unwrap().is_empty());
@@ -7351,14 +7351,88 @@ mod tests {
                 // Same state as losing power after the witness but before the row.
                 drop(store);
                 store = EngineStore::open(&scratch.db().with_file_name("empty.db"), 3).unwrap();
+                if case == "orphan-edit" {
+                    std::fs::write(&target, b"modified").unwrap();
+                } else if case == "retry" {
+                    enqueue_write_job(&mut store, id, "save.bin", b"incoming", 3);
+                    let job = store.load_materialization_job(id).unwrap().unwrap();
+                    materialize_checked_pull(
+                        &store,
+                        root,
+                        &job,
+                        &original,
+                        &options(3, &StdReplacer),
+                        &PreparedTemps::default(),
+                    )
+                    .unwrap();
+                }
             }
             let list = private_draft::inventory(&store, root, "ws", Some(&proof), 4).unwrap();
-            assert!(!list.blocked && list.drafts.is_empty());
+            assert!(!list.blocked, "{case}");
+            assert_eq!(list.drafts.len(), usize::from(case == "retry"));
             assert_eq!(
                 std::fs::read(target).unwrap(),
-                if changed { b"modified" } else { b"original" }
+                match case {
+                    "edit" | "orphan-edit" => b"modified",
+                    "retry" => b"incoming",
+                    _ => b"original",
+                }
             );
         }
+    }
+
+    #[cfg(all(windows, feature = "fault-injection"))]
+    #[test]
+    fn private_pull_missing_original_is_not_a_return() {
+        struct Staged;
+        impl FaultInjector for Staged {
+            fn poll(&self, point: FaultPoint) -> FaultAction {
+                if point == FaultPoint::MaterializeAfterDisplaceBeforePlace {
+                    FaultAction::Crash
+                } else {
+                    FaultAction::Continue
+                }
+            }
+        }
+        let scratch = Scratch::new("pull-missing");
+        let root = &scratch.root;
+        let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
+        let id = "version-switch-mat_missing-pull";
+        enqueue_write_job(&mut store, id, "save.bin", b"incoming", 1);
+        let job = store.load_materialization_job(id).unwrap().unwrap();
+        let target = root.join("save.bin");
+        std::fs::write(&target, b"original").unwrap();
+        let mut opts = options(2, &StdReplacer);
+        opts.faults = &Staged;
+        let original = PullOriginal {
+            sha256: hex_sha256(b"original"),
+            rescue: true,
+            stamp: Some("c".repeat(32)),
+        };
+        assert!(matches!(
+            materialize_checked_pull(
+                &store,
+                root,
+                &job,
+                &original,
+                &opts,
+                &PreparedTemps::default()
+            )
+            .unwrap(),
+            JobOutcome::Crashed(_)
+        ));
+        let row = store.list_unsettled_displacements().unwrap().remove(0);
+        let staged = root.join(PRIVATE_PULL_DIR).join(&row.displaced_name);
+        std::fs::rename(&staged, root.join("elsewhere")).unwrap();
+        std::fs::write(&target, b"original").unwrap();
+        recover_displacements(&store, root, Some("ws"), &options(3, &StdReplacer)).unwrap();
+        assert!(
+            private_draft::inventory(&store, root, "ws", None, 4)
+                .unwrap()
+                .blocked
+        );
+        assert_eq!(store.list_unsettled_displacements().unwrap().len(), 1);
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
     }
 
     #[cfg(windows)]
@@ -7392,6 +7466,34 @@ mod tests {
         let (nonce, digest) = id.split_once('.').unwrap();
         let dir = root.join(PRIVATE_PULL_DIR);
         let staged = dir.join(&store.list_kept_displacements("ws").unwrap()[0].displaced_name);
+        // A broken marker on another incident blocks Forget, not recovery of this one.
+        let broken = "d".repeat(32);
+        let bad_record = dir.join(format!("{broken}.draft"));
+        let bad_marker = dir.join(format!("{broken}.placing"));
+        let witness = std::fs::read_to_string(dir.join(format!("{nonce}.draft")))
+            .unwrap()
+            .replace(nonce, &broken)
+            .replace(
+                &dohc_engine_storage::hex(nonce.as_bytes()),
+                &dohc_engine_storage::hex(broken.as_bytes()),
+            );
+        std::fs::write(&bad_record, witness).unwrap();
+        std::fs::write(&bad_marker, b"").unwrap();
+        let mixed = list();
+        assert!(mixed.blocked);
+        assert_eq!(mixed.drafts.len(), 1);
+        std::fs::remove_file(bad_marker).unwrap();
+        std::fs::write(
+            &bad_record,
+            std::fs::read_to_string(&bad_record)
+                .unwrap()
+                .replace("save.bin", "missing/save.bin"),
+        )
+        .unwrap();
+        let missing = list();
+        assert!(missing.blocked);
+        assert_eq!(missing.drafts.len(), 1);
+        std::fs::remove_file(bad_record).unwrap();
         std::fs::write(dir.join(format!("{nonce}.discarding")), digest).unwrap();
         let mut permissions = std::fs::metadata(&staged).unwrap().permissions();
         permissions.set_readonly(true);
