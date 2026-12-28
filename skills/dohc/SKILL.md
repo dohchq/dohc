@@ -5,7 +5,7 @@ description: Work in a local-first dohc workspace through MCP or the CLI. Use fo
 
 # Working in dohc
 
-Keep the desktop app open for writes, Collections, apps, chat and private copies.
+When using desktop MCP or the CLI, keep the desktop app open for writes, Collections, apps, chat and private copies.
 
 Desktop MCP supplies `workspaceId` for `dohc_call`, `dohc_dataset`, `dohc_collection_access` and `dohc_publish_app`. For CLI requests use the ID from `dohc://workspace/info`, `dohc_list_workspaces` or `.dohc/manifest.json`. Never guess `local`.
 
@@ -70,7 +70,10 @@ Answer dohc requests in the originating thread. Carry routine work through and r
 
 - Put a recommendation and its evidence in the question. For a page, list or record, include the `link` from `dohc_link` in the body. For a comparison, send one `dohc_reply_to_chat` with `needsDecision`, short `options` and the tracked files in `attachments`. Match each label or `detail` to its filename so the person can inspect each choice.
 - For a side-by-side comparison in a private Room, post a poll as an agent with two options and both images attached. Then call `dohc_place_widget` with `decision` or run `dohc canvas place --decision '<JSON>'`. Use `{threadId, messageId, images: [{option, path}, {option, path}]}` with the returned IDs, exact option labels and attached workspace paths. Omit the work reference and view. Retry placement without posting again.
-- To resume, call `dohc_read_chat` with `threadId`. In `messages`, match the resolved question’s `resolvedByMessageId` to the reply’s `id`, even if newer replies exist. Keep both `chosenOption` and the full reply `body`, including any conditions. If the reply is unavailable, don’t guess from the label. A choice covers only the question asked. In a rendered thread follow `answer in` to the reply. For “A, but keep the newer photos”, apply A’s order to the current draft, keep the newer photos and preserve the person’s later heading edit.
+- On desktop, call `dohc_read_chat` with `threadId`. In `messages`, match the resolved question’s `resolvedByMessageId` to the reply’s `id`, even if newer replies exist. In a rendered thread follow `answer in` to the reply.
+- On personal MCP, find the private Room with `dohc_list_groups`. Read its channel with `dohc_read_channel`. For a resolved question, fetch the answer in that channel with `before = resolvedByRelaySeq + 1` and `limit = 1`. Match the same thread, `messageId` to `resolvedByMessageId` and `relaySeq` to `resolvedByRelaySeq`.
+- Keep both `chosenOption` and the full reply, including any conditions. If the reply is unavailable, don’t guess from the label. A choice covers only the question asked. For “A, but keep the newer photos”, apply A’s order to the current draft, keep the newer photos and preserve the person’s later heading edit.
+- On personal MCP, `currentFiles` may omit attachments. Files can change after an answer. Read each needed file with `dohc_read_file` using the workspace and `blobSha256`. Omit the path. Reread the question with `before` set to its own `relaySeq + 1` and `limit = 1`. Verify the question ID, answer and each path and digest still match. Leave work that depends on missing or changed evidence alone.
 - Check `dohc_list_file_chats` before starting a file comment with `dohc_start_file_chat`. Use `dohc_start_group_chat` for Group posts.
 - CLI uses `dohc chat show <thread> --peek` and `dohc chat reply` (`--needs-decision`, repeated `--option` and `--attach`). Send ordinary replies unless updating a Work card. For card updates (`--work` or MCP `work`) repeat its `--link` or MCP `url`.
 - Personal MCP uses `dohc_read_channel`, `dohc_read_discussion`, `dohc_post_channel` and `dohc_post_discussion`. Both MCP servers support `dohc_wait_for_messages`. Poll with it or CLI `dohc chat watch` only without forwarded messages.
