@@ -1,3 +1,8 @@
+import {
+  createPrivateDraftChooser,
+  createPrivateDraftRemovalGate,
+  mayHoldPrivateDrafts,
+} from "./workspaces/privateDraftLifecycle";
 import { sleepUnlessAborted } from "./sleepUnlessAborted";
 import { documentWords } from "@dohc/interface-words/documents";
 import { activityAffectsFiles, ISLAND_APP_ROOT } from "./ipc/bridgeConstants";
@@ -632,6 +637,7 @@ import {
   completePendingEngineStoreMove,
   EngineStoreRecoveryFailedError,
   moveEngineStoreAside,
+
 } from "./workspaces/engineStoreRebuild";
 import {
   completeWorkspaceJoinBootstrap,
@@ -838,6 +844,7 @@ import {
   systemKeyCipherFor,
   type TokenCipher,
 } from "./workspaces/cloudCredentialStore";
+import { createPrivateDraftReview } from "./workspaces/privateDraftReview";
 import { createPrivateDraftActions } from "./workspaces/privateDraftActions";
 import { checkPrivateDraftDestination, PrivateDraftDestinationError, withSafePrivateDraftDestination } from "./workspaces/privateDraftDestination";
 import { draftEnrollment } from "./workspaces/privateDraftEnrollment";
@@ -1214,6 +1221,7 @@ const crashReports = createCrashReportStore({
 // again. Main's own record, in this computer's dohc profile.
 const forgottenShareViews = createForgottenShareViews({
   file: join(stateDir(), "forgotten-share-views.json"),
+  holdsPrivateDrafts: (rootPath) => mayHoldPrivateDrafts(rootPath),
 });
 // The secrets agents you run prove themselves with (settings/agentSecrets.ts).
 const agentSecrets = createAgentSecrets(join(stateDir(), "agent-secrets.json"));
@@ -3269,7 +3277,32 @@ const keptTypingRemoval = createKeptTypingRemoval({
   },
 });
 
+const privateDraftOwner=createPrivateDraftReview({
+  actions:privateDraftActions,
+  directory:draftOwnersDirectory,
+  generation:()=>credentialCacheGeneration,
+  window:()=>BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(window=>desktopWindows.showsNotices(window)) ?? null,
+  current:target=>target.attachmentId!==null && workspaceAuthorities.isCurrentAttachment(target.workspaceId,target.attachmentId),
+});
+
 const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
+  privateDrafts: createPrivateDraftRemovalGate({
+    fencePulls: (target) =>
+      workspaceAuthorities.withAuthority(target.workspaceId, async (lease) => {
+        const workspace = canonicalWorkspaceFor(lease);
+        if (workspace.attachmentId !== target.attachmentId)
+          throw new Error("This workspace was opened again. Try again.");
+        const release = await workspaceActivity.fencePulls(workspace, lease.state.activity);
+        // A pull for an agent run has its own engine, and starts none once fenced.
+        await lease.state.dispatchSync?.catch(() => undefined);
+        return release;
+      }),
+    list: (target, phase) => privateDraftOwner.list(target, phase),
+    choose: createPrivateDraftChooser({ showMessageBox: (options) => showMessageBox(options) }),
+    act: (target, draft, action) => privateDraftOwner.act(target, draft, action),
+    onError: (workspaceId, error) =>
+      console.warn(`[desktop] could not resume sync for ${workspaceId}:`, error),
+  }),
   retireBinding: (binding, retirement) => workspaceAuthorities.retireBinding(binding, retirement),
   removeSecrets: removeWorkspaceSecrets,
   findWorkspace,
@@ -5079,6 +5112,7 @@ function completePendingEngineStoreMoveForWorkspace(
 ): Promise<void> {
   const sessions = requireEngineSessions();
   return completePendingEngineStoreMove(workspace.rootPath, {
+    privateDraftsSurvive: privateDraftOwner.surviveRebuild,
     rebuildGate: {
       begin: () => sessions.beginRebuild(workspace),
       end: () => sessions.endRebuild(workspace),
@@ -5102,6 +5136,7 @@ async function syncWorkspaceForDispatch(
       try {
         return await withEngineStoreRecoveredForAuthority(lease, async () => {
           lease.assertCurrent();
+          if (workspaceActivity.pullsFenced(lease.state.activity)) return false;
           if (activity.listOpenWorkspaceIds().includes(workspaceId)) {
             const activityRootPath = activity.workspaceRootPath(workspaceId);
             if (
@@ -11743,7 +11778,11 @@ function registerIpcHandlers(): AgentDoors {
     isOnline: () => net.isOnline(),
     closeDispatchRunActivity,
     probeEngineStoreRefusal,
-    moveEngineStoreAside,
+    moveEngineStoreAside: (rootPath, options) =>
+      moveEngineStoreAside(rootPath, {
+        ...options,
+        privateDraftsSurvive: privateDraftOwner.surviveRebuild,
+      }),
     openWorkspaceActivityUnderEngineStoreLock,
     engineYDocSessionIpc,
   });

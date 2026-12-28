@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { atomicCreateFile } from "../atomicReplaceFile";
 import { workspaceRemoteMatchesCredentials } from "./chatRelayIdentity";
@@ -23,6 +23,16 @@ export interface DraftSession {
 }
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+
+/** A missing paired folder cannot be inventoried from the desktop alone. */
+export async function mayHaveDraftOwner(directory: string, workspaceId:string) {
+  try {
+    const prefix=digest(workspaceId)+".";
+    return (await readdir(directory)).some(name=>name.startsWith(prefix));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
 
 function ownerKey({ home, credentials, binding }: DraftSession, enroll: boolean) {
   if (
@@ -62,7 +72,7 @@ export async function draftEnrollment(
   if (!session) return null;
   const key = ownerKey(session, enrolling);
   if (key === null) return null;
-  const path = join(directory, key);
+  const path = join(directory, digest(session.home.workspaceId) + "." + key);
   const stillCurrent = () => {
     const next = current();
     return (

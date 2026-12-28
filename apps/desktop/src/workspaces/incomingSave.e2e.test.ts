@@ -15,6 +15,7 @@ import {
   type Device,
 } from "./twoDaemonSync.fixture";
 import { waitForCapturedContents } from "./waitForPathMoments";
+import { draftSnapshot } from "./privateDraftReview";
 import { createTestScratch } from "./testTemp";
 import { readLocalStateFrom } from "./workspaceLocalState";
 
@@ -77,6 +78,7 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
             const list=await adapter.privateDrafts({proof});
             expect(list).toEqual({drafts:[{id:expect.any(String),path,bytes:local.length,keptAtMs:expect.any(Number)}],blocked:false});
             const id=list.drafts[0]!.id;
+            expect((await draftSnapshot(there.root,there.daemon.workspace.workspaceId)).versions).toEqual([id]);
             await expect(adapter.discardPrivateDraft({proof:wrong,id})).rejects.toThrow();
             await expect(adapter.preparePrivateDraft({proof,id,destination:join(there.root,"synced.png")})).rejects.toThrow();
             const destination=join(await createTestScratch("local-export-"),"saved.png");
@@ -94,6 +96,7 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
             await adapter.discardPrivateDraft({proof,id});
             await expect(adapter.discardPrivateDraft({proof,id})).rejects.toThrow();
             expect(await privateOriginals(there)).toEqual([]);
+            expect((await draftSnapshot(there.root)).versions).toEqual([]);
             expect(await adapter.privateDrafts({proof})).toEqual({drafts:[],blocked:false});
             expect(await readFile(destination)).toEqual(local);
           });

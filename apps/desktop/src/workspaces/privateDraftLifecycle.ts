@@ -171,7 +171,7 @@ export function createPrivateDraftRemovalGate(dependencies: {
       } catch (error) {
         throw new PrivateDraftsKeptError("uncertain", error);
       }
-      if (status === "saved" && action === "saveAs") saved.set(draft.id, draft);
+      if (status === "saved") saved.set(draft.id, draft);
       else if (status === "discarded" && action === "discard") discarded.add(draft.id);
       else if (status === "changed" || status === "unavailable") previous = status;
       else if (status !== "cancelled") throw new PrivateDraftsKeptError("uncertain");

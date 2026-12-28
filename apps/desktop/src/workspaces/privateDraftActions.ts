@@ -54,7 +54,7 @@ export type PrivateDraftStatus =
 export type PrivateDraftPurpose = "notices" | "forget";
 
 export interface PrivateDraftInventory {
-  drafts: PrivateDraft[];
+  drafts: (PrivateDraft & { versionId: string })[];
   /** Something is kept that this account can't account for, or the check failed. Main only. */
   blocked: boolean;
   /** Equal only for the same drafts under the same proof. Null when the check failed. Main only. */
@@ -456,7 +456,9 @@ export function createPrivateDraftActions<Window extends object>(
       if (!found || dependencies.windowAuthority(window, workspaceId, "forget") !== authority)
         return failed;
       return {
-        drafts: issue(window, workspaceId, "forget", authority, found),
+        drafts: issue(window, workspaceId, "forget", authority, found).map((draft,index)=>({
+          ...draft,versionId:found.drafts[index]!.id,
+        })),
         blocked: found.blocked,
         fingerprint: fingerprintOf(found),
       };
