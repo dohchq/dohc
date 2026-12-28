@@ -128,6 +128,8 @@ export class SeenCanvas {
   private readonly pending = new Set<string>();
   private readonly changes = new Set<() => void>();
   private returning = false;
+  // A token check is a hint, never a persisted unread change.
+  private readonly hints = new Set<string>();
   private savingReturn = false;
   private pages: z.infer<typeof ReturnState>["pages"] = [];
   private visit = 0;
@@ -151,7 +153,7 @@ export class SeenCanvas {
 
   /** A late read must never put back a mark after a visit or a repoint. */
   closedPages(cards: readonly Placed[]) {
-    if (!this.pages.length || this.changed()) return [];
+    if (!this.pages.length || this.returning || this.pending.size) return [];
     const links = new Map(cards.map((card) => [card.id, card.reference]));
     const visit = this.visit;
     return this.pages.flatMap(([id, link, path]) => {
@@ -163,16 +165,18 @@ export class SeenCanvas {
         {
           path,
           compare: (token: string) => {
-            if (this.closed || visit !== this.visit || this.changed() || token === shown) return;
-            this.returning = true;
-            this.changedSince(false);
+            if (this.closed || visit !== this.visit) return;
+            const before = this.changed();
+            if (token === shown) this.hints.delete(id);
+            else this.hints.add(id);
+            if (before !== this.changed()) for (const listener of this.changes) listener();
           },
         },
       ];
     });
   }
 
-  changed = () => this.returning || this.pending.size > 0;
+  changed = () => this.returning || this.pending.size > 0 || this.hints.size > 0;
   onChange = (listener: () => void) => {
     this.changes.add(listener);
     return () => void this.changes.delete(listener);
@@ -191,8 +195,9 @@ export class SeenCanvas {
         this.savingReturn = false;
         if (this.closed) return;
         const key = this.prefix + RETURN;
-        if (this.changed() || this.pages.length)
-          keepEntry(key, JSON.stringify({ pending: this.changed(), pages: this.pages }));
+        const pending = this.returning || this.pending.size > 0;
+        if (pending || this.pages.length)
+          keepEntry(key, JSON.stringify({ pending, pages: this.pages }));
         else dropEntry(key);
       });
     }
@@ -677,6 +682,7 @@ export class SeenCanvas {
     // Once visibly back, only actual differences count. Returning never acknowledges a widget.
     if (isMain(version)) {
       this.visit++;
+      this.hints.clear();
       this.returning = false;
     }
     for (const id of this.widgets.keys())
@@ -752,6 +758,7 @@ export class SeenCanvas {
   private tell(id: string) {
     if (!id.includes("@")) {
       const before = this.changed();
+      this.hints.delete(id);
       if (this.widgets.get(id)?.beat) this.pending.add(id);
       else this.pending.delete(id);
       this.changedSince(before);

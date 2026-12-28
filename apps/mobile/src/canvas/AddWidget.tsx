@@ -189,7 +189,8 @@ export function AddWidget({
               backgroundColor: theme.panel,
               borderRadius: 14,
               paddingHorizontal: 14,
-              fontSize: 16,
+              paddingVertical: 10,
+              fontSize: 17,
               minHeight: TOUCH,
             }}
           />

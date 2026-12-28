@@ -276,7 +276,7 @@ body {
 
 /* A click places the caret. Keyboard navigation also marks the field,
  * including borderless editors. Framed fields and grid cells own their mark. */
-:is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='button'], [type='submit'], [type='reset']), textarea, select):not([data-grid-cell] *, [data-framed-input]):focus {
+:is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='button'], [type='submit'], [type='reset']), textarea, select):not([data-grid-cell] *, [data-framed-input], :where(.cv-room form:has([data-composer-actions]), .cv-thread-send) > textarea):focus {
   outline: none;
   &:where(.bg-bg.border-line) {
     background-color: color-mix(in srgb, var(--dohc-ink) 3%, var(--dohc-bg));

@@ -206,7 +206,7 @@
   & [data-swatch=Dusk] {background:linear-gradient(146deg,#3e3564 43%,#8b78d4 44% 66%,#6253ad 67%)}
   & [data-swatch=Custom] {background:linear-gradient(146deg,#ffd3e2 43%,#e07aa6 44% 66%,#7a4fc2 67%)}
   & [data-swatch=Lakeside] {background:linear-gradient(146deg,#a6ddff 43%,#78bcdc 44% 66%,#2570a2 67%)}
-  &[data-activity]:not([data-cv-reuse]) i {
+  &[data-activity]:where(:not([data-cv-reuse])) i {
     position:relative;
     &::after {
       content:"";position:absolute;left:-4px;top:-4px;
@@ -400,7 +400,7 @@
     box-shadow:0 2px 6px -3px var(--cv-depth);
   }
   & > textarea {caret-color:var(--cv-accent)}
-  & > textarea:focus {box-shadow:none}
+  & > textarea:focus {outline:none;box-shadow:none}
   [data-keyboard-nav] &:has(> textarea:focus-visible) {
     outline:2px solid var(--cv-accent);
     outline-offset:1px;

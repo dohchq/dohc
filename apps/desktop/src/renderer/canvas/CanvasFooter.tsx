@@ -42,7 +42,7 @@ import type { CanvasContext, Point } from "./types";
 import { CanvasPicture } from "./CanvasBackground";
 
 type Activity = {
-  watch: ReturnType<typeof createAgentWatch>;
+  watch: ReturnType<typeof createAgentWatch> | undefined;
   canvas: string;
   room: string;
   unread: boolean;
@@ -53,8 +53,8 @@ const quiet = () => () => {};
 const unchanged = () => false;
 
 function useActivity(activity: Activity | undefined) {
-  const doing = useSyncExternalStore(activity?.watch.subscribe ?? quiet, () => {
-    const state = activity?.watch.doing(activity.canvas, activity.room);
+  const doing = useSyncExternalStore(activity?.watch?.subscribe ?? quiet, () => {
+    const state = activity?.watch?.doing(activity.canvas, activity.room);
     return state?.waiting ? "waiting" : state?.working ? "working" : undefined;
   });
   const changed = useSyncExternalStore(

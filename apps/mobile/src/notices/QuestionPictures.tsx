@@ -355,7 +355,10 @@ function PicturePair({
       ) : null}
       {active && read ? (
         <View style={[styles.inspector, { backgroundColor: theme.panel }]}>
-          <View style={styles.preview}>{full ? null : preview}</View>
+          <View>
+            <View pointerEvents="none" style={styles.previewSize} />
+            <View style={styles.preview}>{full ? null : preview}</View>
+          </View>
           <View style={styles.header}>
             <Text style={[styles.label, { color: theme.ink }]} accessibilityLiveRegion="polite">
               {pictureTitle(active)}
@@ -458,7 +461,8 @@ export function QuestionPictures({
 const styles = StyleSheet.create({
   heading: { fontSize: 15, fontWeight: "600" },
   inspector: { borderRadius: 12, overflow: "hidden" },
-  preview: { width: "100%", aspectRatio: 1, maxHeight: 420, justifyContent: "center" },
+  previewSize: { width: "100%", maxWidth: 420, aspectRatio: 1 },
+  preview: { ...StyleSheet.absoluteFill, justifyContent: "center" },
   switch: { padding: 12, alignItems: "center" },
   caption: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4 },
   option: { fontSize: 17, fontWeight: "600", textAlign: "center" },

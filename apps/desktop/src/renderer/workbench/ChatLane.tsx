@@ -181,7 +181,7 @@ export function ChatLane(props: {
   // Only a run seen at work here settles, so opening a Room never replays one.
   const seenRuns = useRef(new Set<string>());
   const listRef = useRef<ChatMessageListHandle | null>(null);
-  const failureLine = useRef<HTMLDivElement | null>(null);
+  const failureLine = useRef<HTMLElement | null>(null);
   const composerHandle = useRef<MentionComposerHandle>(null);
   const focusComposer = room.focusComposer;
   useLayoutEffect(() => {
@@ -723,18 +723,19 @@ export function ChatLane(props: {
   const [failureVisible, setFailureVisible] = useState(false);
   const watchFailure = useCallback((line: HTMLDivElement | null) => {
     if (!line) return;
-    failureLine.current = line;
+    const target = line.querySelector<HTMLElement>("[data-recovery-actions]") ?? line;
+    failureLine.current = target;
     const observer =
       typeof IntersectionObserver === "undefined"
         ? null
         : new IntersectionObserver(
             (entries) => {
-              if (failureLine.current === line) setFailureVisible(!!entries.at(-1)?.isIntersecting);
+              if (failureLine.current === target) setFailureVisible((entries.at(-1)?.intersectionRatio ?? 0) >= 0.9);
             },
-            { root: line.closest("[data-chat-virtualized]") },
+            { root: line.closest("[data-chat-virtualized]"), threshold: 0.9 },
           );
     setFailureVisible(true);
-    observer?.observe(line);
+    observer?.observe(target);
     return () => {
       observer?.disconnect();
       failureLine.current = null;

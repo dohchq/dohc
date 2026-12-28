@@ -386,6 +386,7 @@ export function FailedRunLine(props: {
       {actions ? (
         <span
           data-testid={`${props.testIdPrefix}-run-actions`}
+          data-recovery-actions=""
           role={props.inThread && askAgain ? "status" : undefined}
           className="flex flex-wrap items-center gap-2 pl-[22px]"
         >

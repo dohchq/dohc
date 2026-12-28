@@ -1387,39 +1387,6 @@ function Desk({
   const stableFiles = useRef(listed.files);
   if (!sameFileEntries(stableFiles.current, listed.files)) stableFiles.current = listed.files;
   const files = stableFiles.current;
-  // Let the active canvas paint before checking pages on other tabs.
-  const home = isMain(initial.version.id) ? seenIn : null;
-  useWorkspaceQuery(session, {
-    key: JSON.stringify(["return", home]),
-    manual: home === null,
-    load: async (signal) => {
-      if (home === null) return;
-      await new Promise<void>((resolve) => {
-        const idle = window.requestIdleCallback?.(() => resolve());
-        if (idle === undefined) resolve();
-        else
-          signal.addEventListener(
-            "abort",
-            () => {
-              window.cancelIdleCallback(idle);
-              resolve();
-            },
-            { once: true },
-          );
-      });
-      if (signal.aborted) return;
-      await compareClosedPages(
-        workspaceId,
-        files,
-        records.flatMap(({ layout, channel }) =>
-          layout.id === id || settledSet.has(layout.id) || agentOff(channel)
-            ? []
-            : [{ seen: seenCanvas(home, layout.id), cards: layout.cards }],
-        ),
-        signal,
-      );
-    },
-  });
   const nextFolders = listed.folders ?? EMPTY_FOLDERS;
   const stableFolders = useRef(nextFolders);
   if (!sameStringList(stableFolders.current, nextFolders)) stableFolders.current = nextFolders;
@@ -1479,6 +1446,56 @@ function Desk({
       unsavedInk.includes(r.layout.id) ||
       running.some((v) => v.canvas === r.layout.id),
   );
+  // Check previously viewed pages once after paint, then only named saves.
+  // retry reads the latest tabs and listing even if someone switched during idle.
+  const home = isMain(initial.version.id) ? seenIn : null;
+  const pageChecks = useMemo(() => ({ initial: true, paths: new Set<string>() }), [home]);
+  const { retry: checkPages } = useWorkspaceQuery(session, {
+    key: JSON.stringify(["return", home]),
+    manual: true,
+    load: async (signal) => {
+      if (home === null) return;
+      const changed = pageChecks.initial
+        ? files
+        : Array.from(pageChecks.paths, (path) => ({ path, kind: "file" }));
+      pageChecks.initial = false;
+      pageChecks.paths.clear();
+      await compareClosedPages(
+        workspaceId,
+        changed,
+        records.flatMap(({ layout }) =>
+          layout.id === selected.current || settledSet.has(layout.id) || warmCanvases.includes(layout.id)
+            ? []
+            : [{ seen: seenCanvas(home, layout.id), cards: layout.cards }],
+        ),
+        signal,
+      );
+    },
+  });
+  const pageUpdates = useMemo(() => {
+    let busy = false;
+    const batch = createActivityCoalescer(read);
+    function read() {
+      if (busy) return;
+      busy = true;
+      void checkPages().finally(() => {
+        busy = false;
+        if (pageChecks.paths.size) batch.schedule();
+      });
+    }
+    return { read, ...batch };
+  }, [checkPages, pageChecks]);
+  useEffect(() => {
+    if (home === null) return;
+    pageChecks.initial = true;
+    const idle = window.requestIdleCallback?.(pageUpdates.read, {timeout: 2000});
+    if (idle === undefined) pageUpdates.read();
+    return () => {
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+      pageUpdates.cancel();
+      pageChecks.paths.clear();
+    };
+  }, [home, pageUpdates, pageChecks]);
   const references = Array.from(
     new Set(workReferences(visited.flatMap((r) => r.layout.cards))),
   ).sort();
@@ -1916,6 +1933,11 @@ function Desk({
       // A sync notice in the same batch as a save leaves the save's paths in namedPaths.
       const named = paths ?? e.namedPaths?.filter((p) => !markerId(p));
       if (named?.length) {
+        if (home !== null) {
+          for (const path of named)
+            if (fileKindForPath(path).displayKind === "markdown") pageChecks.paths.add(path);
+          if (pageChecks.paths.size) pageUpdates.schedule();
+        }
         reread(named.filter((p) => !shown.has(p)));
         if (paths) held.current.push(...named.filter((p) => shown.has(p)));
       }
@@ -1934,7 +1956,7 @@ function Desk({
       stop();
       refs.cancel();
     };
-  }, [workspaceId, listing, refreshLayouts, lookup.retry, present.retry]);
+  }, [workspaceId, listing, refreshLayouts, lookup.retry, present.retry, home, pageChecks, pageUpdates]);
   useEffect(() => {
     try {
       localStorage.setItem(localKey, JSON.stringify(prefs));
@@ -2579,13 +2601,13 @@ function Desk({
       id: record.layout.id,
       title: record.layout.title,
       activity:
-        seenIn !== null && !agentOff(record.channel)
+        seenIn !== null && !record.layout.deleted
           ? {
-              watch: agentWatch,
+              watch: agentOff(record.channel) ? undefined : agentWatch,
               canvas: record.layout.id,
               room: record.channel.id,
-              unread: !status.error && !!runs.get(record.channel.id)?.unreadCount,
-              seen: isMain(initial.version.id) ? seenCanvas(seenIn, record.layout.id) : undefined,
+              unread: !!runs.get(record.channel.id)?.unreadCount,
+              seen: home !== null && !settledSet.has(record.layout.id) ? seenCanvas(home, record.layout.id) : undefined,
             }
           : undefined,
       actions: () => canvasActions(record),
@@ -4635,9 +4657,9 @@ const CanvasLayer = memo(function CanvasLayer({
     privateRoom,
   ]);
   useEffect(() => {
-    if (visible && privateRoom && !loading && isMain(versionId) && resolved)
+    if (visible && !loading && isMain(versionId) && resolved)
       seen.rememberPages(placements);
-  }, [visible, privateRoom, loading, versionId, resolved, seen, placements]);
+  }, [visible, loading, versionId, resolved, seen, placements]);
   const root = useRef<HTMLDivElement>(null);
   useSparks(root, seen, workspaceId, placements, visible);
   const visit = useCallback<Visit>((questions) => deskRef.current.visit(questions), [deskRef]);

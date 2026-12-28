@@ -8,7 +8,7 @@ import { hash, RUN_MS, useSeenWidget, type SeenCanvas } from "./seen";
 
 const RETRY_MS = 2_000;
 
-/** Once on return, compare previously visible pages against this home's
+/** On return or a named save, compare previously visible pages against this home's
  * current listing. A hint never writes a widget fingerprint or marks it read.
  * The widget checks its actual reference again when the person opens it. */
 export async function compareClosedPages(
@@ -28,7 +28,9 @@ export async function compareClosedPages(
   const pages = files.filter((file) => file.kind === "file" && wanted.has(hash(file.path)));
   for (let start = 0; start < pages.length && !signal.aborted; start += MAX_FILE_TOKENS) {
     const paths = pages.slice(start, start + MAX_FILE_TOKENS).map((file) => file.path);
-    const { tokens } = await bridge().fileTokens({ workspaceId, paths });
+    const answer = await bridge().fileTokens({ workspaceId, paths }).catch(() => null);
+    if (!answer) continue;
+    const { tokens } = answer;
     if (signal.aborted) return;
     paths.forEach((path, i) => {
       const token = tokens[i];

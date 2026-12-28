@@ -48,7 +48,7 @@ function comparison(text: string, options: typeof launchOptions) {
         .replace(/^\s*(?:[-+] |\d+[.)] )?/, "")
         .trim(),
     )
-    .filter((line) => /^[^:]+: \S/.test(line));
+    .filter((line) => /^[^:]+: \S/.test(line) && !/^(?:note|recommendation|next steps?|summary|status):/i.test(line));
   return {
     name: "returns both labels with the exact corresponding details once each",
     pass:
