@@ -145,6 +145,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod prepared;
+mod pull;
+pub use pull::{materialize_checked_pull, pull_target_held};
 #[cfg(windows)]
 mod readonly_link;
 #[cfg(windows)]
@@ -4509,6 +4511,16 @@ fn recover_displacement(
     if !is_staged_name(&displacement.displaced_name) {
         return Err(MaterializeError::UnsafeTargetPath);
     }
+    let exclusive;
+    let options = if displacement.job_id.starts_with("pull-original_") {
+        exclusive = MaterializeOptions {
+            replacer: &pull::Exclusive,
+            ..*options
+        };
+        &exclusive
+    } else {
+        options
+    };
     let moved = Moved::from_row(displacement, staging);
     if !entry_exists(&moved.path)? {
         store.resolve_displacement(
@@ -7137,6 +7149,85 @@ mod tests {
                 Ok::<_, StorageError>(())
             })
             .expect("enqueue materialization job");
+    }
+
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    fn private_pull_recovers_the_original_without_clobbering_a_new_occupant() {
+        use FaultPoint::{
+            MaterializeAfterDisplaceBeforePlace as Staged,
+            MaterializeAfterDisplacementJournal as Intent,
+            MaterializeAfterRenameBeforeComplete as Placed,
+        };
+        struct Stop(FaultPoint);
+        impl FaultInjector for Stop {
+            fn poll(&self, point: FaultPoint) -> FaultAction {
+                if point == self.0 {
+                    FaultAction::Crash
+                } else {
+                    FaultAction::Continue
+                }
+            }
+        }
+        for (point, occupant) in [
+            (Intent, false),
+            (Staged, false),
+            (Staged, true),
+            (Placed, false),
+        ] {
+            let scratch = Scratch::new("pull-original");
+            let target = scratch.root.join("save.bin");
+            let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
+            enqueue_write_job(&mut store, "pull", "save.bin", b"incoming", 1);
+            let job = store.load_materialization_job("pull").unwrap().unwrap();
+            // Empty bytes are recoverable work even if the store knows them.
+            std::fs::write(&target, b"").unwrap();
+            let stop = Stop(point);
+            let mut opts = options(2, &StdReplacer);
+            opts.faults = &stop;
+            let outcome = pull::materialize_with_kept_original(
+                &store,
+                &scratch.root,
+                &job,
+                &hex_sha256(b""),
+                &opts,
+                &PreparedTemps::default(),
+            )
+            .unwrap();
+            assert!(matches!(outcome, JobOutcome::Crashed(p) if p==point));
+            drop(store);
+            if occupant {
+                assert!(!target.exists());
+                std::fs::write(&target, b"newer").unwrap();
+            }
+            let store = EngineStore::open(&scratch.db(), 3).unwrap();
+            let opts = options(4, &StdReplacer);
+            for _ in 0..2 {
+                recover_displacements(&store, &scratch.root, Some("ws"), &opts).unwrap();
+            }
+            let rows = store.list_kept_displacements("ws").unwrap();
+            if occupant || point == Placed {
+                assert_eq!(rows.len(), 1);
+                let KeptCopySave::Saved(copy) = save_kept_displacement(
+                    &store,
+                    &scratch.root,
+                    "ws",
+                    rows[0].displacement_id,
+                    &opts,
+                )
+                .unwrap() else {
+                    panic!("missing original")
+                };
+                assert!(std::fs::read(scratch.root.join(copy)).unwrap().is_empty());
+                assert_eq!(
+                    std::fs::read_to_string(&target).unwrap(),
+                    if occupant { "newer" } else { "incoming" }
+                );
+            } else {
+                assert!(rows.is_empty());
+                assert!(std::fs::read(&target).unwrap().is_empty());
+            }
+        }
     }
 
     struct ContendedOnce(AtomicUsize);

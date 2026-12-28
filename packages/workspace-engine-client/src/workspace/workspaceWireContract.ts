@@ -547,7 +547,12 @@ export type WorkspaceMethodParamsMap = {
     );
   /** `diskSha256` is the file's digest the caller approved, or null for no file. */
   [WORKSPACE_METHOD.filesMaterializeHeads]: WorkspaceJsonObject & {
-    files: { path: string; diskSha256: string | null }[];
+    files: {
+      path: string;
+      diskSha256: string | null;
+      /** Bind a pull to the version and ordinary head inspected by the desktop. */
+      pull?: { versionId: string; target: string; keepOriginal: boolean };
+    }[];
   };
   [WORKSPACE_METHOD.filesLarge]: WorkspaceEmptyParams;
   [WORKSPACE_METHOD.filesLargeSync]: WorkspaceJsonObject & { references: string[] };

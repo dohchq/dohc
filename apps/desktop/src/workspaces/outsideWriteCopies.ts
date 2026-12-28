@@ -700,7 +700,9 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       admitCopy: (path: string) => boolean,
       isRecorded: (path: string, sha256: string) => Promise<boolean>,
       keepOriginal?: KeepOriginal,
+      privatePullLimit?: number,
     ): Promise<{
+      keepPrivately?: boolean;
       kept: boolean;
       useHead: boolean;
       diskSha256: string | null;
@@ -734,12 +736,21 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         // History failures stop the write without suggesting a folder-access fix.
         if (same || (!moved && (await isRecorded(path, diskSha256))))
           return { kept: false, useHead: plain, diskSha256 };
+        // No new shared path for an unobserved save, including on redelivery.
+        // Keep existing move receipts on their original recovery path.
+        if (
+          plain &&
+          !moved &&
+          privatePullLimit !== undefined &&
+          source.entry.size <= privatePullLimit
+        )
+          return { kept: false, useHead: true, diskSha256, keepPrivately: true };
         return {
           kept: await keepCopy(
             path,
             source,
             admitCopy,
-            stored || moved ? keepOriginal : undefined,
+            stored || moved || (plain && privatePullLimit !== undefined) ? keepOriginal : undefined,
             moved,
           ).catch((cause) => copyFailure(path, cause)),
           useHead: false,

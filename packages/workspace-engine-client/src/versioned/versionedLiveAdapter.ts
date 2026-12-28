@@ -1964,8 +1964,10 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     });
   }
 
-  /** Writes each text or large file's head where the disk still holds `diskSha256`, or no file for null. */
-  async materializeHeads(files: { path: string; diskSha256: string | null }[]): Promise<void> {
+  /** Apply approved heads and guarded pull removals in the workspace writer. */
+  async materializeHeads(
+    files: WorkspaceMethodParamsMap[typeof WORKSPACE_METHOD.filesMaterializeHeads]["files"],
+  ): Promise<void> {
     const answer = await this.workspaceRequest(WORKSPACE_METHOD.filesMaterializeHeads, { files });
     if ("blocked" in answer)
       throw new VersionFilesError({ kind: "blocked", files: answer.blocked });

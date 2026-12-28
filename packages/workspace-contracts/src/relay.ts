@@ -34,7 +34,11 @@ export interface SetAsideFiles {
 // Called once for each relay pull page. The pull commits that page's cursor
 // only after this resolves, so a failed or interrupted disk projection makes
 // the relay offer the same page again on the next pass.
-export type MaterializeRelayPullPage = (paths: readonly RelayMaterializedPath[]) => Promise<void>;
+export type MaterializeRelayPullPage = (
+  paths: readonly RelayMaterializedPath[],
+  // A mixed page can contain a redelivered path with a newer head of another kind.
+  replayPossible?: boolean,
+) => Promise<void>;
 
 // Apply, project, reconcile, and commit one fetched batch on the capture chain.
 export type RunRelayPullBatch = <T>(

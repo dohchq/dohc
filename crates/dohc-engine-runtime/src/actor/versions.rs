@@ -308,7 +308,23 @@ impl ActorHandle {
     }
 }
 
+pub struct ApprovedHead {
+    pub disk: Preimage,
+    pub pull: Option<PullTarget>,
+}
+
+pub struct PullTarget {
+    pub version_id: String,
+    /// None requires the path to have no head.
+    pub head: Option<String>,
+    pub keep_original: bool,
+}
+
 pub(super) struct SwitchProjection {
+    /// Only the current actor turn may move this exact original. A pending
+    /// job on its own can only place into an empty name.
+    checked_pull: bool,
+    keep_original: Option<String>,
     pub(super) spec: MaterializationJobSpec,
     pub(super) operation: MaterializationOperation,
 }
@@ -720,7 +736,11 @@ fn run_relay_batch(
         return Err(RuntimeError::OperationCrashed);
     }
     let mut selected = HashSet::new();
+    let mut originals = HashMap::new();
     for projection in batch {
+        if projection.checked_pull {
+            originals.insert(projection.spec.job_id.clone(), projection.keep_original);
+        }
         if projection.operation == MaterializationOperation::Delete {
             deleted.push(projection.spec.target_path);
         }
@@ -739,6 +759,7 @@ fn run_relay_batch(
             holds: Some(holds),
             self_writes: Some(self_writes),
             planned_against_active_heads: true,
+            pull_originals: Some(&originals),
             ..MaterializationReplayScope::new(workspace_id)
         },
         now_ms,
@@ -775,6 +796,8 @@ fn planned_projection(
     secret: bool,
 ) -> SwitchProjection {
     SwitchProjection {
+        checked_pull: false,
+        keep_original: None,
         spec: MaterializationJobSpec {
             job_id: switch_projection_job_id(
                 workspace_id,
@@ -1970,13 +1993,33 @@ impl ActorHandle {
         self_writes: Arc<dyn SelfWriteRecorder>,
         now_ms: i64,
     ) -> Result<(), RuntimeError> {
+        let approved = approved
+            .into_iter()
+            .map(|(path, disk)| (path, ApprovedHead { disk, pull: None }))
+            .collect();
+        self.materialize_pull_heads(workspace_id, root_dir, approved, self_writes, now_ms)
+            .await
+    }
+
+    pub async fn materialize_pull_heads(
+        &self,
+        workspace_id: String,
+        root_dir: PathBuf,
+        approved: HashMap<String, ApprovedHead>,
+        self_writes: Arc<dyn SelfWriteRecorder>,
+        now_ms: i64,
+    ) -> Result<(), RuntimeError> {
         self.run(move |store, _cache| {
             let active = VersionedTextStore::new(store)
                 .get_active_version(&workspace_id)?
                 .version_id;
             let changes = approved
-                .keys()
-                .map(|path| {
+                .iter()
+                .map(|(path, approval)| {
+                    let pull = approval.pull.as_ref();
+                    if pull.is_some_and(|p| p.version_id != active) {
+                        return Err(RuntimeError::from(DomainError::ConflictStaleTarget));
+                    }
                     let binary = store.read_with(|conn| {
                         conn.prepare_cached(
                             "SELECT EXISTS(SELECT 1 FROM path_aliases a JOIN snapshots s \
@@ -1992,7 +2035,11 @@ impl ActorHandle {
                     Ok(dohc_engine_sync::MomentMaterializationChange {
                         version_id: active.clone(),
                         path: path.clone(),
-                        operation: "write",
+                        operation: if pull.is_some_and(|p| p.head.is_none()) {
+                            "delete"
+                        } else {
+                            "write"
+                        },
                         content_kind: if binary { "binary" } else { "text" },
                     })
                 })
@@ -2100,7 +2147,13 @@ pub(super) fn materialize_relay_page_on_store(
         let approved = (change.content_kind == "secret").then(|| {
             let stands = recorded_secret_on_disk(store, workspace_id, root_dir, &path);
             let stands = stands.ok().flatten().unwrap_or(Preimage::Absent);
-            HashMap::from([(path.clone(), stands)])
+            HashMap::from([(
+                path.clone(),
+                ApprovedHead {
+                    disk: stands,
+                    pull: None,
+                },
+            )])
         });
         let arrived = materialize_page_on_store(
             store,
@@ -2265,7 +2318,7 @@ fn materialize_page_on_store(
     workspace_id: &str,
     root_dir: &std::path::Path,
     changes: Vec<dohc_engine_sync::MomentMaterializationChange>,
-    approved: Option<&HashMap<String, Preimage>>,
+    approved: Option<&HashMap<String, ApprovedHead>>,
     self_writes: &dyn SelfWriteRecorder,
     now_ms: i64,
     token: &CancellationToken,
@@ -2318,6 +2371,32 @@ fn materialize_page_on_store(
                 reason: "ordinary materialization operation is invalid",
             }
             .into());
+        }
+        let pull = approved
+            .and_then(|files| files.get(&change.path))
+            .and_then(|file| file.pull.as_ref());
+        if let Some(pull) = pull {
+            if policy.is_degraded()
+                || has_head(store, workspace_id, &active, &change.path, true)?
+                || dohc_engine_files::materialize::pull_target_held(
+                    store,
+                    root_dir,
+                    workspace_id,
+                    &change.path,
+                    &holds,
+                )?
+            {
+                return Err(DomainError::ConflictStaleTarget.into());
+            }
+            let current = relay_ordinary_head_sha(store, workspace_id, &active, &change.path)?;
+            if pull.head != current {
+                // A captured save can supersede a redelivered deletion. Its
+                // new head owns the path, so this removal has nothing to do.
+                if pull.head.is_none() {
+                    continue;
+                }
+                return Err(DomainError::ConflictStaleTarget.into());
+            }
         }
         let tracked = admitted
             || change.content_kind == "secret"
@@ -2425,7 +2504,14 @@ fn materialize_page_on_store(
         } else {
             probe_page_target(store, probe.as_ref(), &change.path)?
         };
+        let approval = approved.and_then(|files| files.get(&change.path));
+        let pull = approval.and_then(|file| file.pull.as_ref());
         let state = match state {
+            ProjectionTargetState::UntrackedContent if pull.is_some() => probe_target(
+                probe.as_ref(),
+                &change.path,
+                ProjectionTargetKind::LargeFile,
+            ),
             ProjectionTargetState::UntrackedContent
                 if approved.is_some() && held.is_none() && change.content_kind == "text" =>
             {
@@ -2434,16 +2520,30 @@ fn materialize_page_on_store(
             state => state,
         };
         let head = relay_head(store, workspace_id, &active, &change, &mut secret_key)?;
-        if let Some(approved) = approved {
-            let Some(head) = head.as_ref() else {
-                return Err(DomainError::ConflictStaleTarget.into());
-            };
-            if held.is_none() && approved.get(&change.path) != projection_preimage(&state).as_ref()
-            {
-                if head.current(&state, secret) {
-                    continue;
+        let mut keep_original = None;
+        if let Some(approval) = approval {
+            let observed = projection_preimage(&state);
+            if let Some(pull) = pull {
+                if head.as_ref().map(|head| &head.sha) != pull.head.as_ref() {
+                    return Err(DomainError::ConflictStaleTarget.into());
                 }
-                return Err(DomainError::ConflictStaleTarget.into());
+                if let Some(Preimage::Present(sha)) = &observed {
+                    if pull.keep_original || observed.as_ref() != Some(&approval.disk) {
+                        keep_original = Some(sha.clone());
+                    }
+                } else if head.is_some() && observed.as_ref() != Some(&approval.disk) {
+                    return Err(DomainError::ConflictStaleTarget.into());
+                }
+            } else {
+                let Some(head) = head.as_ref() else {
+                    return Err(DomainError::ConflictStaleTarget.into());
+                };
+                if held.is_none() && Some(&approval.disk) != observed.as_ref() {
+                    if head.current(&state, secret) {
+                        continue;
+                    }
+                    return Err(DomainError::ConflictStaleTarget.into());
+                }
             }
         }
         // A path with no head needs no file there, and a folder is none.
@@ -2471,6 +2571,10 @@ fn materialize_page_on_store(
                 .as_ref()
                 .map(|heads| heads.owners(root_dir, &change.path))
                 .unwrap_or_default();
+            if !owners.is_empty() && pull.is_some() {
+                // Never retarget an approved removal to another spelling.
+                continue;
+            }
             if !owners.is_empty() {
                 // An owner the file already holds, spelled as it is, keeps it.
                 // Otherwise the file takes the first owner it holds the bytes
@@ -2573,17 +2677,24 @@ fn materialize_page_on_store(
             None => (MaterializationOperation::Delete, hex_sha256(&[])),
         };
         batch_aliases.insert(key);
-        projections.push(planned_projection(
+        let mut projection = planned_projection(
             workspace_id,
             &active,
             change.path,
             operation,
             sha,
-            preimage,
+            if keep_original.is_some() {
+                Preimage::Absent
+            } else {
+                preimage
+            },
             now_ms,
             now_ms,
             secret,
-        ));
+        );
+        projection.checked_pull = pull.is_some();
+        projection.keep_original = keep_original;
+        projections.push(projection);
     }
     if !changed && token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
@@ -2977,9 +3088,17 @@ pub(super) mod tests {
             })
             .unwrap();
         let mut run = |approved: &[(&str, Preimage)]| {
-            let approved: std::collections::HashMap<String, Preimage> = approved
+            let approved: std::collections::HashMap<String, super::ApprovedHead> = approved
                 .iter()
-                .map(|(path, preimage)| ((*path).to_owned(), preimage.clone()))
+                .map(|(path, preimage)| {
+                    (
+                        (*path).to_owned(),
+                        super::ApprovedHead {
+                            disk: preimage.clone(),
+                            pull: None,
+                        },
+                    )
+                })
                 .collect();
             let changes = approved.keys().map(|path| change(path, "write")).collect();
             materialize_page_on_store(

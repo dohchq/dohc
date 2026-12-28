@@ -593,6 +593,7 @@ impl MaterializationReplaySummary {
 
 #[derive(Clone, Copy)]
 pub(super) struct MaterializationReplayScope<'a> {
+    pub(super) pull_originals: Option<&'a std::collections::HashMap<String, Option<String>>>,
     pub(super) holds: Option<&'a dohc_engine_files::PlacementHolds>,
     pub(super) workspace_id: &'a str,
     pub(super) self_writes: Option<&'a dyn SelfWriteRecorder>,
@@ -613,6 +614,7 @@ impl<'a> MaterializationReplayScope<'a> {
     pub(super) fn new(workspace_id: &'a str) -> Self {
         Self {
             workspace_id,
+            pull_originals: None,
             holds: None,
             self_writes: None,
             progress: None,
@@ -1583,9 +1585,23 @@ fn replay_materializations(
             if let Some(recorder) = scope.self_writes {
                 recorder.record(scope.workspace_id, &job.target_path, &job.content_sha256);
             }
-            let outcome = dohc_engine_files::materialize::materialize_one_ordinary_prepared(
-                store, root_dir, job, &options, &prepared,
-            );
+            let outcome = if let Some(sha) = scope
+                .pull_originals
+                .and_then(|originals| originals.get(&job.job_id))
+            {
+                dohc_engine_files::materialize::materialize_checked_pull(
+                    store,
+                    root_dir,
+                    job,
+                    sha.as_deref(),
+                    &options,
+                    &prepared,
+                )
+            } else {
+                dohc_engine_files::materialize::materialize_one_ordinary_prepared(
+                    store, root_dir, job, &options, &prepared,
+                )
+            };
             if !matches!(
                 outcome,
                 Ok(JobOutcome::Completed | JobOutcome::AlreadyMaterialized)

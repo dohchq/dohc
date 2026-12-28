@@ -95,7 +95,7 @@ pub use versioned::{
     BinaryWriteExecutionResult, MergeExecutionResult, PathClearSince, RollbackExecutionResult,
     TextWriteExecutionResult, WriteConditions,
 };
-pub use versions::{ActiveVersionSwitch, FileHead, HistoryPageRead};
+pub use versions::{ActiveVersionSwitch, ApprovedHead, FileHead, HistoryPageRead, PullTarget};
 pub use ydoc::{
     ArtifactAssetDescriptor, YdocAppend, YdocCloseMaterialization, YdocCloseSessionOutcome,
     YdocOpenProbe, YdocOpenState, YdocPutSceneAsset, YdocResyncState, YdocSeedMaterialization,

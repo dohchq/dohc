@@ -120,6 +120,15 @@ struct MaterializeHeadsParams {
 struct ApprovedFile {
     path: String,
     disk_sha256: Option<String>,
+    pull: Option<PullTarget>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PullTarget {
+    version_id: String,
+    target: String,
+    keep_original: bool,
 }
 
 #[derive(Deserialize)]
@@ -450,13 +459,25 @@ impl EngineService {
         for file in params.files {
             let path = dohc_engine_domain::validate_addressable_plaintext_path(&file.path)
                 .map_err(|error| map_runtime(error.into()))?;
-            approved.insert(
-                path,
-                file.disk_sha256.map_or(
+            let approval = dohc_engine_runtime::actor::ApprovedHead {
+                disk: file.disk_sha256.map_or(
                     dohc_engine_storage::Preimage::Absent,
                     dohc_engine_storage::Preimage::Present,
                 ),
-            );
+                pull: file
+                    .pull
+                    .map(|pull| dohc_engine_runtime::actor::PullTarget {
+                        version_id: pull.version_id,
+                        head: (pull.target != "delete").then_some(pull.target),
+                        keep_original: pull.keep_original,
+                    }),
+            };
+            if approved.insert(path, approval).is_some() {
+                return Err(WireError::new(
+                    ErrorCode::InvalidParams,
+                    "duplicate placement path",
+                ));
+            }
         }
         let cancellation = OperationCancellation::new(ctx);
         let _gate = tokio::select! {
@@ -465,7 +486,7 @@ impl EngineService {
         };
         let written = open
             .actor
-            .materialize_approved_heads(
+            .materialize_pull_heads(
                 open.workspace_id.clone(),
                 open.root.clone(),
                 approved,
