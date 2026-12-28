@@ -2,6 +2,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { signOutBody } from "../account/signOutBody";
 import { createDraftStore } from "../conversation/drafts";
 import { createUnsentCaptures } from "../home/unsentCapture";
+import { createAnswerDrafts } from "../notices/answerDrafts";
 import { createAccount } from "../server/account";
 import { createOutbox } from "../server/outbox";
 import { pendingSignOuts, readGeneration, saveRegistration } from "../server/pushRegistration";
@@ -210,6 +211,37 @@ it("says a reply isn't in a draft yet until the drafts count it", async () => {
   expect(await counted()).toEqual([false, 1]);
 });
 
+it("warns about a staged answer, a recovered reply and a share together at Sign out", async () => {
+  const f = await launch();
+  const signIn = f.signedIn()!;
+  const answerDrafts = createAnswerDrafts({ store: f.store, signIn, held: f.outbox.holding });
+  await answerDrafts.load();
+  answerDrafts.set(JSON.stringify(["w1", "t2", "q2"]), { selection: null, otherText: "Friday" });
+  f.tapped.hold(alert("r1", "t1", "Tuesday"));
+  await vi.waitFor(() => expect(f.tapped.words("r1", signIn)).toBe("Tuesday"));
+  const empty = { count: async () => 0 };
+  const stores = {
+    sketchDrafts: empty,
+    answerDrafts,
+    pageDrafts: empty,
+    keptChanges: empty,
+    keptShares: { count: async () => 1 },
+    drafts: f.drafts,
+    tappedReplies: f.tapped,
+    outbox: f.outbox,
+    captureQueue: { signOutCount: () => 0 },
+    unsentCaptures: createUnsentCaptures(),
+  };
+  const warning = await signOutBody(signIn, stores);
+  expect(warning).toContain("2 messages haven't been sent");
+  expect(warning).toContain("1 item you shared to dohc hasn't been added");
+  for (const unavailable of [null, { count: async () => null }]) {
+    expect(await signOutBody(signIn, { ...stores, answerDrafts: unavailable })).toContain(
+      "could not check this phone",
+    );
+  }
+});
+
 it.each(["draft only", "withheld", "separate draft", "failed discard"])(
   "counts a reply once when tapped while Sign out counts shared files (%s)",
   async (scenario) => {
@@ -241,6 +273,7 @@ it.each(["draft only", "withheld", "separate draft", "failed discard"])(
     const empty = { count: async () => 0 };
     const stores = {
       sketchDrafts: empty,
+      answerDrafts: empty,
       pageDrafts: empty,
       keptChanges: empty,
       keptShares: { count: () => files },
