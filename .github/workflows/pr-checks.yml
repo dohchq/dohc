@@ -1018,22 +1018,27 @@ jobs:
         with:
           shared-key: windows-package
           save-if: false
-      - name: Build the desktop
+      # The desktop build writes its bundles and helpers, while Cargo writes the
+      # engine in its own folder. Both have to finish before electron-builder.
+      - name: Build the desktop and Windows engine
+        shell: bash
         env:
           DOHC_DESKTOP_DIST: win-x64
-        run: pnpm build:desktop
-      # A pull request compiles dohc's own crates without optimization, which takes
-      # about a quarter of the time. Every other run builds the engine that ships.
-      # This job saves no cache, so that engine never reaches another run.
-      - name: Build the engine
-        if: steps.windows-engine-bin.outputs.cache-hit != 'true'
-        run: pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc ${{ github.event_name == 'pull_request' && '--unoptimized' || '' }}
-      - name: Verify cached engine binary
-        if: steps.windows-engine-bin.outputs.cache-hit == 'true'
-        shell: bash
+          ENGINE_CACHED: ${{ steps.windows-engine-bin.outputs.cache-hit }}
         run: |
-          test -s apps/desktop/resources/workspace-engine/dohc-workspace-engine.exe
-          echo "Workspace engine: restored from main's cache, optimized." | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$ENGINE_CACHED" == true ]]; then
+            test -s apps/desktop/resources/workspace-engine/dohc-workspace-engine.exe
+            echo "Workspace engine: restored from main's cache, optimized." | tee -a "$GITHUB_STEP_SUMMARY"
+            DOHC_DESKTOP_PARALLEL_BUILD=1 pnpm build:desktop
+          else
+            # Only PRs use the faster unoptimized engine. No check saves a cache.
+            pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc ${{ github.event_name == 'pull_request' && '--unoptimized' || '' }} &
+            engine=$!
+            desktop_status=0
+            pnpm build:desktop || desktop_status=$?
+            wait "$engine"
+            exit "$desktop_status"
+          fi
       - name: Check the package's settings
         run: pnpm smoke:package:desktop
       # The unpacked app only: no installer and no signing, which the release owns.
