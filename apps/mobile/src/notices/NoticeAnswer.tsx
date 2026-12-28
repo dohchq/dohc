@@ -19,6 +19,7 @@ import { useTheme } from "../theme";
 import type { NoticeAnswerView } from "./phoneNotice";
 import type { EvidenceScope } from "./decisionStack";
 import { linkedQuestion, QuestionEvidence } from "./QuestionEvidence";
+import { QuestionPages } from "./QuestionPages";
 import { QuestionPictures } from "./QuestionPictures";
 import type { ChatAttachment } from "../server/workspaceReads";
 import { symbolFallback } from "../symbolFallback";
@@ -142,11 +143,14 @@ export function NoticeAnswer({
       ) : null}
       {linked && evidence ? <QuestionEvidence scope={evidence} links={linked.links} /> : null}
       {stacked && evidence && attachments?.length ? (
-        <QuestionPictures
-          scope={evidence}
-          attachments={attachments}
-          compare={decision.options.length === 2}
-        />
+        <>
+          <QuestionPages key={stackedAs} scope={evidence} attachments={attachments} />
+          <QuestionPictures
+            scope={evidence}
+            attachments={attachments}
+            compare={decision.options.length === 2}
+          />
+        </>
       ) : null}
       {open && polls && !stacked ? <ReplyContext to={to} onCancel={cancelPoll} /> : null}
       <DecisionCard

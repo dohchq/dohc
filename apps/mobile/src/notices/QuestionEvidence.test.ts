@@ -17,6 +17,7 @@ vi.mock("react-native", () => {
   const Pass = ({ children }: { children: ReactNode }) => h("span", null, children);
   return {
     Text: Pass,
+    ScrollView: Pass,
     Image: ({ source, onError }: { source: { uri: string }; onError(): void }) =>
       h("img", { src: source.uri, onError }),
     Modal: ({ children, onRequestClose }: { children: ReactNode; onRequestClose(): void }) =>
@@ -48,6 +49,7 @@ vi.mock("../server/binaryFiles", async (original) => ({
   }),
 }));
 vi.mock("../icons", () => ({
+  FileText: () => null,
   Link2: () => null,
   ChevronDown: () => null,
   ChevronRight: () => null,
@@ -72,7 +74,7 @@ vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
 vi.mock("../SpringPressable", () => ({ WIDE_GIVE: 0 }));
 vi.mock("react-native-keyboard-controller", () => ({ KeyboardController: { dismiss: vi.fn() } }));
 vi.mock("../backCloses", () => ({ useBackCloses: () => {} }));
-vi.mock("../haptics", () => ({}));
+vi.mock("../haptics", () => ({ haptics: { landed: vi.fn() } }));
 vi.mock("../Landed", () => ({}));
 vi.mock("../symbolFallback", () => ({ symbolFallback: () => null }));
 vi.mock("../conversation/MessageRow", () => ({}));
@@ -655,6 +657,55 @@ it("doesn't carry a matching reference or a late answer across workspaces or Ski
   expect(screen.textContent).toContain("Unavailable");
   expect(screen.textContent).not.toContain("Camellia");
   expect(server.calls).toHaveLength(4);
+});
+
+it("reads the attached pages without sending the note or revealing a replacement at the same path", async () => {
+  const { server, screen, show, answer, drafts, tap } = await mount("Which train?");
+  const submit = vi.fn().mockResolvedValue({ kind: "kept" });
+  const poll: NoticeAnswerView = {
+    ...answer,
+    decision: { state: { kind: "open" }, options: ["Early", "Late"], details: [] },
+    submit,
+  };
+  drafts.set("ask", {
+    selection: { kind: "option", option: "Late" },
+    notes: [{ option: "Late", text: "Only with seats" }],
+    otherText: "",
+  });
+  const late = { pathHint: "Late/Plan.md", objectId: "late" };
+  const early = { pathHint: "Early/Plan.md", objectId: "early" };
+  const copy = (objectId: string, markdown: string): Answer => ({
+    status: 200,
+    body: { ok: true, cursor: "1.0.0", result: { ok: true, objectId, markdown } },
+  });
+  server.on(
+    "POST",
+    "/sync/trip/ops/documentRead",
+    copy("early", "No seats"),
+    copy("late", "Two seats"),
+    copy("different", "Private replacement"),
+  );
+  await show(1, "trip", poll, [late, early]);
+  const note = screen.querySelector("textarea");
+  expect(note?.value).toBe("Only with seats");
+  expect(server.calls).toHaveLength(0);
+  await tap(early.pathHint);
+  expect(screen.textContent).toContain("No seats");
+  await tap(late.pathHint);
+  expect(screen.textContent).toContain("Two seats");
+  expect(screen.textContent).not.toContain("No seats");
+  await show(2, "trip", poll, [late, early]);
+  expect(screen.textContent).toContain("Unavailable");
+  expect(screen.textContent).not.toMatch(/Two seats|Private replacement/);
+  expect(server.calls.map((call) => call.body)).toEqual([
+    { path: early.pathHint },
+    { path: late.pathHint },
+    { path: late.pathHint },
+  ]);
+  expect(screen.querySelector("textarea")).toBe(note);
+  expect(submit).not.toHaveBeenCalled();
+  await tap("Send answer");
+  expect(submit).toHaveBeenCalledExactlyOnceWith("Late\n\nOnly with seats", "Late");
 });
 
 it("stops at the reference if the session ends mid-read", async () => {
