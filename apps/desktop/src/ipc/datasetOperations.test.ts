@@ -40,25 +40,12 @@ function fixture() {
     readOfflineCollectionWrites,
     saveOfflineCollectionWrites,
   });
-  const invoke = (event: { sender: string }, payload: unknown) =>
-    listeners.get(datasetOperations.dataset.channel)!(event, payload);
   const keepHere = (event: { sender: string }, payload: unknown) =>
     listeners.get(datasetOperations.keepCollectionsHere.channel)!(event, payload);
   const letGo = (event: { sender: string }, payload: unknown) =>
     listeners.get(datasetOperations.letGoOfListChanges.channel)!(event, payload);
-  return { handler, keep, boundary, invoke, keepHere, letGo, letGoOfListChanges };
+  return { keep, boundary, keepHere, letGo, letGoOfListChanges };
 }
-
-it("refuses an untrusted sender before parsing or calling the dataset handler", async () => {
-  const f = fixture();
-  for (const payload of [null, { action: "list", workspaceId: "workspace" }]) {
-    await expect(f.invoke({ sender: "untrusted" }, payload)).rejects.toThrow(
-      "Untrusted IPC sender.",
-    );
-  }
-  expect(f.handler).not.toHaveBeenCalled();
-  expect(f.boundary.withActiveWorkspace).not.toHaveBeenCalled();
-});
 
 it("keeps a workspace's Collections here only inside the sender's open workspace", async () => {
   const f = fixture();

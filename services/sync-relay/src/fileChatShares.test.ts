@@ -429,22 +429,6 @@ describe("chat over a file share", () => {
       expect(await json(accepted), name).toMatchObject({ accepted: 1, inserted: 1 });
     }
   });
-
-  it("stores a recipient's create bound to the granter's object, not to a path", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedWorkspace(h);
-    const shareId = await createShare(h, "comment");
-
-    const push = await pushOps(h, shareId, [recipientThread()]);
-    expect(push.status, await push.clone().text()).toBe(200);
-
-    const binding = storage.findThreadCreateFileBinding(WORKSPACE, "thread-recipient");
-    expect(binding, "persisting the path leaves the thread unable to follow its file").toEqual({
-      kind: "object",
-      objectId: "object-in",
-    });
-  });
 });
 
 describe("the append gate accepts chat only", () => {

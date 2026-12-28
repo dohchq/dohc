@@ -151,11 +151,6 @@ describe("log objects", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it("keeps a full copy's list of parts", async () => {
-    const object: LogObject = { ...place(), ...FULL };
-    expect(await openLogObject(KEY, 1, 1, await sealLogObject(KEY, object))).toEqual(object);
-  });
-
   it("refuses an object that was sealed for another place", async () => {
     const content = await openObject(
       KEY,

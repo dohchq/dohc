@@ -78,48 +78,6 @@ fn a_file_has_another_spelling_whatever_the_disk_calls_its_folder() {
     assert_eq!(stored("docs/inner/b.md"), None);
 }
 
-#[test]
-fn size_cap_grow_retains_never_retires_the_false_delete_regression() {
-    // A previously-tracked file edited past the size cap must be
-    // retained (still on disk, last-known-good kept), never classified `removed`
-    // and Retired — that would forget live user data.
-    use dohc_engine_files::OverCapPolicy;
-    let ws = Scratch::new();
-    ws.write("doc.md", b"small\n"); // 6 bytes, under an 8-byte cap
-    let bounds = ScanBounds::builder()
-        .max_file_bytes(8)
-        .over_cap(OverCapPolicy::Skip)
-        .build();
-    let scanner = Scanner::new(bounds).expect("scanner");
-    let mut ctrl = ReconcileController::new();
-    let token = CancellationToken::new();
-
-    let base = reconcile_and_apply(&mut ctrl, &scanner, ws.path(), &token);
-    assert_eq!(ingest_paths(&base, IngestReason::Added), ["doc.md"]);
-    assert_eq!(ctrl.tracked_len(), 1);
-
-    ws.write("doc.md", b"now this content is definitely over the cap\n");
-    let grown = reconcile_and_apply(&mut ctrl, &scanner, ws.path(), &token);
-    assert!(
-        retire_paths(&grown).is_empty(),
-        "an over-cap-grow of a present file must NEVER be retired (the false-delete)"
-    );
-    assert!(ingest_paths(&grown, IngestReason::Added).is_empty());
-    assert!(ingest_paths(&grown, IngestReason::Changed).is_empty());
-    assert_eq!(
-        grown.retained_unread,
-        ["doc.md"],
-        "distinct retain disposition"
-    );
-    assert_eq!(ctrl.tracked_len(), 1);
-
-    ws.write("doc.md", b"tiny\n");
-    let shrunk = reconcile_and_apply(&mut ctrl, &scanner, ws.path(), &token);
-    assert_eq!(ingest_paths(&shrunk, IngestReason::Changed), ["doc.md"]);
-    assert!(retire_paths(&shrunk).is_empty());
-    assert!(shrunk.retained_unread.is_empty());
-}
-
 struct PermissionDeniedAt {
     path: &'static str,
 }

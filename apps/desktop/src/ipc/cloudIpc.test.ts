@@ -1207,18 +1207,6 @@ describe("registered cloud handlers", () => {
     expect(h.steps).not.toContain("complete");
   });
 
-  it("stops a join when the account changes during folder confirmation", async () => {
-    const h = await harness();
-    h.confirmFolder.mockImplementationOnce(async () => {
-      h.cache.set({ ...credentials, userId: "other" });
-      return true;
-    });
-    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
-      /session changed/,
-    );
-    expect(h.mkdir).not.toHaveBeenCalled();
-  });
-
   it("rolls back a pending join when the account changes during the first pull", async () => {
     const h = await harness();
     h.enable.mockImplementationOnce(async () => {

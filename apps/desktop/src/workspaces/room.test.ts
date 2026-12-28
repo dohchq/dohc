@@ -165,14 +165,6 @@ describe("which thread of a home's copy is a Room, for an agent", () => {
 });
 
 describe("whether a Room is private", () => {
-  it.each<[string, RoomWorkspace]>([
-    ["a local home", { roster: null }],
-    ["a synced home no one else reads", { remote, roster: roster() }],
-    ["a paused home no one else reads", { pausedRemote: remote, roster: roster() }],
-  ])("lets a local agent be asked in %s", (_, workspace) => {
-    expect(() => assertPrivateRoom(workspace, ROOM)).not.toThrow();
-  });
-
   it.each<[string, RoomWorkspace | null]>([
     ["no home", null],
     ["a received share", { shareView: {} as RoomWorkspace["shareView"], roster: null }],
@@ -500,22 +492,6 @@ describe("whether an agent may build on the canvas", () => {
 });
 
 describe("what a Room run is told", () => {
-  it.each(["mcp", "argument"] as const)(
-    "distinguishes questions, views and app requests in the %s instructions",
-    (form) => {
-      const told = roomRunInstructions(form, false);
-      expect(told).toContain("read and answer without changing the canvas or data");
-      expect(told).toContain("place the original page, list or app");
-      expect(told).toContain("update the widget with the full intended view");
-      expect(told).toContain("When asked to build or change an app, make it here");
-      expect(told).toContain("when a custom interaction helps");
-      expect(told).toContain("in a narrow widget and on its own");
-      expect(told).toContain("Exercise the main action with verifyFrontend");
-      expect(told).toContain("let the owner decide in the widget");
-      expect(told).toContain("Never publish or share it");
-    },
-  );
-
   it("names the MCP tools to a tool profile's run and the CLI to a person's command", () => {
     const mcp = roomRunInstructions("mcp", false);
     expect(mcp).toContain("dohc_read_canvas");

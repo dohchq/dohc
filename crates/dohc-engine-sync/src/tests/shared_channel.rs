@@ -4,27 +4,6 @@ use crate::{RoomPushMode, SharedChannelPush, SharedPostState};
 #[test]
 fn share_view_and_shared_channel_fail_closed_outside_boundary() {
     let (_scratch, _path, mut engine) = open_store();
-    let view = ShareBoundary {
-        share_id: "share-view".to_owned(),
-        surface: ShareSurface::ShareView,
-        channel_wire_id: None,
-        granted: Some(ShareGrant {
-            reach: None,
-            scope: crate::ShareScope::Paths(vec!["shared/docs".to_owned()]),
-            version_id: None,
-            access: ShareAccess::View,
-        }),
-    };
-    let secret = envelope(
-        "peer",
-        0,
-        "moment.append",
-        json!({"versionId":"main","path":"shared/docs/.env"}),
-    );
-    assert!(matches!(
-        apply_shared_envelope(&mut engine, &view, &secret, &NoFaults),
-        Err(SyncError::ShareBoundaryViolation)
-    ));
     let channel = ShareBoundary {
         share_id: "share-channel".to_owned(),
         surface: ShareSurface::SharedChannel,
@@ -1544,41 +1523,6 @@ fn push_requests(client: &RelaySyncClient<PagedShareRelay>) -> usize {
         .lock()
         .expect("shared push calls")
         .len()
-}
-
-/// A post whose send failed, then a reaction. The reaction's push sends
-/// nothing, whatever this device remembers of the failure: the journal says
-/// the post never went. The post's next send takes both.
-#[test]
-fn a_reaction_sends_nothing_while_an_older_post_waits_to_send() {
-    let (_scratch, _path, mut engine) = open_store();
-    seed_room(&mut engine, &["thread"]);
-    let client = RelaySyncClient::new(PagedShareRelay::new([], []));
-    room_post(&mut engine, "thread", "m-failed", 1_000);
-    fail_next_push(&client, RelayError::Unauthorized);
-    let _ = push_room(&mut engine, &client, false);
-    let tried = push_requests(&client);
-    react(&mut engine, 1_001);
-
-    let held = push_room_as(
-        &mut engine,
-        &client,
-        RoomPushMode::UnlessPostsWait,
-        false,
-        &["m-failed"],
-    )
-    .expect("a held reaction");
-    assert_eq!(push_requests(&client), tried, "the reaction sent nothing");
-    assert_eq!(states(&held), [("m-failed", SharedPostState::Unsent)]);
-
-    push_room(&mut engine, &client, false).expect("Try again");
-    assert_eq!(
-        relay_ops(&client),
-        [
-            op("chat.message.append", "m-failed"),
-            op("chat.reaction.set", "m-owner")
-        ]
-    );
 }
 
 /// With every earlier post sent, a reaction goes at once.

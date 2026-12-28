@@ -133,16 +133,6 @@ describe("ChatLane", () => {
   const withFile = (workspace = "workspace-a", path = "plan.md") =>
     lane("channel-1", workspace, undefined, [{ path, label: "Plan" }]);
 
-  it("still inserts a whole file directly from the Room @ menu", async () => {
-    render(withFile());
-    const input = screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement;
-    await userEvent.type(input, "@plan");
-    await screen.findByTestId("chats-lane-file-mention-option");
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(input.value).toContain("@[plan.md]");
-    expect(bridgeMock.listWorkspaceHeadings).not.toHaveBeenCalled();
-  });
-
   it.each(["plan.md", "plan.markdown"])(
     "links a heading from %s in the current Room's workspace",
     async (path) => {

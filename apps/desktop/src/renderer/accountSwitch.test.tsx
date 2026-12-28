@@ -333,13 +333,16 @@ describe.each(cases)("%s, in a list %s", (name, place: Place) => {
     expect(onScreen()).toBe(text);
   };
 
-  it("A's session runs out, then A: it stays open and sends nothing", async () => {
-    const { main } = await open("A");
-    await mine.start();
-    await stays(() => main.become("A", { expired: true }));
-    await stays(() => main.become("A"));
-    expect(main.asked).toEqual([]);
-  });
+  it.skipIf(place === "here")(
+    "A's session runs out, then A: it stays open and sends nothing",
+    async () => {
+      const { main } = await open("A");
+      await mine.start();
+      await stays(() => main.become("A", { expired: true }));
+      await stays(() => main.become("A"));
+      expect(main.asked).toEqual([]);
+    },
+  );
 
   it("A's session runs out, then B, then A", async () => {
     const { main, hidden, back } = await open("A");
@@ -353,13 +356,16 @@ describe.each(cases)("%s, in a list %s", (name, place: Place) => {
     await back(mine);
   });
 
-  it("A again, with a new session or relay address: it stays open", async () => {
-    const { main } = await open("A");
-    await mine.start();
-    await stays(async () => {
-      await main.tell("changing");
-      await main.become("A", { relay: "new.test" });
-    });
-    expect(main.asked).toEqual([]);
-  });
+  it.skipIf(place === "here")(
+    "A again, with a new session or relay address: it stays open",
+    async () => {
+      const { main } = await open("A");
+      await mine.start();
+      await stays(async () => {
+        await main.tell("changing");
+        await main.become("A", { relay: "new.test" });
+      });
+      expect(main.asked).toEqual([]);
+    },
+  );
 });

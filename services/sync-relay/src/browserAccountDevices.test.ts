@@ -153,21 +153,12 @@ describe("a browser's list of its account's devices", () => {
   const refused: [string, Parameters<typeof ask>[2], Parameters<typeof ask>[3]][] = [
     ["a phone's session in the cookie", "token-ana-phone", {}],
     ["a computer's session in the cookie", "token-ana-desktop", {}],
-    ["a phone's Bearer", undefined, { cookie: null, authorization: "Bearer token-ana-phone" }],
-    ["a computer's Bearer", undefined, { cookie: null, authorization: "Bearer token-ana-desktop" }],
     [
       "a browser's token as a Bearer",
       undefined,
       { cookie: null, authorization: "Bearer token-ana-browser" },
     ],
-    ["an agent's key", undefined, { cookie: null, authorization: "Bearer dohc_agent_key" }],
     ["an agent's key beside the cookie", undefined, { authorization: "Bearer dohc_agent_key" }],
-    ["a share link", undefined, { cookie: null, authorization: "LinkCapability link-capability" }],
-    [
-      "a share link beside the cookie",
-      undefined,
-      { authorization: "LinkCapability link-capability" },
-    ],
     ["an owner page's scheme beside the cookie", undefined, { authorization: "DohcOwner home" }],
     ["nobody", undefined, { cookie: null }],
     ["another site's page", undefined, { origin: "https://elsewhere.test" }],

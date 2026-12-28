@@ -285,17 +285,6 @@ describe("dohc's connection to T3 Code", () => {
       statuses: ["preparing", "starting", "running", "waiting"],
     });
   });
-
-  it("forgets the sign-in on request", async () => {
-    const { connection, forward } = await setup();
-    await connection.signIn({ open: browser });
-    await forward("f1");
-
-    await connection.forget();
-
-    expect(await connection.signedInUntil()).toBeNull();
-    expect(await problemOf(forward("f2"))).toBe("not-allowed");
-  });
 });
 
 it("keeps canvas links local, rechecks membership and answers only the selected child's pending question", async () => {

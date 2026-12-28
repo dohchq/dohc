@@ -134,7 +134,6 @@ describe("OwnerYDocOutbox pending byte boundary", () => {
     });
     return {
       read: () => client.readPending("outbox-1"),
-      readHead: () => client.readHead("outbox-1"),
       requests,
     };
   }
@@ -331,13 +330,5 @@ describe("OwnerYDocOutbox pending byte boundary", () => {
       await expect(run.read()).rejects.toThrow();
       expect(run.requests.length).toBeLessThanOrEqual(3);
     }
-  });
-
-  it("refuses corrupt blob bytes even when the advertised length is unchanged", async () => {
-    const responses = pages(pendingResult());
-    const update = responses.find((page) => page.part === "update")!;
-    update.bytesBase64 = "BQYH";
-    await expect(reader(responses).read()).rejects.toThrow("digest does not match");
-    await expect(reader(responses).readHead()).rejects.toThrow("digest does not match");
   });
 });

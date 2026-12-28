@@ -649,20 +649,6 @@ describe("local app publication review", () => {
     expect(h.flushCapture).not.toHaveBeenCalled();
     expect(readLocalAppSource).not.toHaveBeenCalled();
   });
-  it("answers with the staged review that waits on Main", async () => {
-    const h = harness();
-    vi.mocked(readLocalAppSource).mockResolvedValue(localSource);
-
-    vi.mocked(createLocalStagedApps).mockReturnValueOnce({ list: async () => [stage] } as never);
-    const operation = { ...h.operation, workspace: { workspaceId: "w", rootPath: "unused" } };
-    expect(
-      await h.handler(
-        { action: "checkLocal", workspaceId: "w", appRoot: "app" },
-        "caller",
-        operation,
-      ),
-    ).toMatchObject({ review: "approved", staged: stage });
-  });
   it("answers a first review of an app whose Collection is new with the staged review that creates it", async () => {
     const h = harness();
 

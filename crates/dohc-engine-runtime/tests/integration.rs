@@ -48,14 +48,10 @@ mod relay_materialization;
 mod search;
 #[path = "search_index_build.rs"]
 mod search_index_build;
-#[path = "search_performance.rs"]
-mod search_performance;
 #[path = "secret_queued_jobs.rs"]
 mod secret_queued_jobs;
 #[path = "set_aside_files.rs"]
 mod set_aside_files;
-#[path = "switch_bench.rs"]
-mod switch_bench;
 #[path = "switch_file_holds.rs"]
 mod switch_file_holds;
 #[path = "switch_unwritten_files.rs"]

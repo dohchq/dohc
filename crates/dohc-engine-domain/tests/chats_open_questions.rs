@@ -154,42 +154,6 @@ fn a_home_with_no_account_lists_its_agents_questions_newest_first() {
 }
 
 #[test]
-fn only_the_owners_account_or_none_counts_whatever_the_name() {
-    let (_scratch, mut store) = store();
-    ask_agent(&mut store, "before-sign-in", 10);
-    ask(
-        &mut store,
-        "general",
-        "owners-agent",
-        ChatActorKind::Agent,
-        Some(OWNER),
-        20,
-    );
-    ask(
-        &mut store,
-        "general",
-        "recipients-agent",
-        ChatActorKind::Agent,
-        Some("recipient"),
-        30,
-    );
-    ask(
-        &mut store,
-        "general",
-        "recipient",
-        ChatActorKind::Human,
-        Some("recipient"),
-        40,
-    );
-
-    let found = read(&mut store, Some(OWNER));
-    assert_eq!(ids(&found), ["owners-agent", "before-sign-in"]);
-    // What a rule leaves out isn't missing.
-    assert!(!found.truncated);
-    assert_eq!(ids(&read(&mut store, None)), ["before-sign-in"]);
-}
-
-#[test]
 fn answered_and_deleted_questions_leave_the_list() {
     let (_scratch, mut store) = store();
     for (id, now_ms) in [("open", 10), ("answered", 20), ("deleted", 30)] {

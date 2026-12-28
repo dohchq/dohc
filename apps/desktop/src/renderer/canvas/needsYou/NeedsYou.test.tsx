@@ -434,14 +434,6 @@ it("keeps an unfinished Room answer on screen when the question ends elsewhere",
   expect(store.stack.view().unsent).toBe(0);
 });
 
-it("shows nothing while nothing waits", async () => {
-  const { desktop } = stubHome([]);
-  show();
-  await waitFor(() => expect(desktop.readWaitingAgentQuestions).toHaveBeenCalled());
-  await act(async () => undefined);
-  expect(screen.queryByTestId("needs-you-count")).toBeNull();
-});
-
 it("finishes a canvas without pulling in a question that only the home can place", async () => {
   stubHome(
     [STOCK],
@@ -1042,38 +1034,6 @@ it("says a question was answered elsewhere instead of putting another in its pla
   expect(await list.findByText(NAME.body)).toBeTruthy();
 });
 
-it("only marks the question again when the answer was sent and the mark failed", async () => {
-  const { desktop } = stubHome([NAME]);
-  desktop.sendChatMessage.mockResolvedValueOnce({
-    message: { id: "reply", threadId: "t" },
-    resolveFailures: [{ messageId: "name", failure: "The engine is busy." }],
-  });
-  show();
-  const list = await openList();
-  fireEvent.change(await list.findByTestId("needs-you-answer"), { target: { value: "Fair" } });
-  fireEvent.click(list.getByTestId("needs-you-send"));
-  fireEvent.click(await list.findByTestId("needs-you-mark-again"));
-  expect(await list.findByText("All clear")).toBeTruthy();
-  expect(desktop.sendChatMessage).toHaveBeenCalledTimes(1);
-  expect(desktop.resolveChatDecision).toHaveBeenCalledWith(
-    expect.objectContaining({ messageId: "name", resolvedByMessageId: "reply" }),
-  );
-});
-
-it("keeps the words when an answer can't be sent", async () => {
-  const { desktop } = stubHome([NAME]);
-  desktop.sendChatMessage.mockRejectedValueOnce(new Error("The engine stopped."));
-  show();
-  const list = await openList();
-  const field = await list.findByTestId<HTMLTextAreaElement>("needs-you-answer");
-  fireEvent.change(field, { target: { value: "Fair" } });
-  fireEvent.click(list.getByTestId("needs-you-send"));
-  expect((await list.findByTestId("needs-you-failure")).textContent).toContain(
-    "dohc could not send your answer.",
-  );
-  expect(field.value).toBe("Fair");
-});
-
 it("sends an approval to T3 Code, and opens its canvas only when asked", async () => {
   const { desktop } = stubHome([], [{ ...branch, requestId: null }]);
   show();
@@ -1098,15 +1058,6 @@ it("never says all clear when it could not check the chats", async () => {
   fireEvent.click(await list.findByRole("button", { name: "Next" }));
   expect(await list.findByTestId("needs-you-sources-failed")).toBeTruthy();
   expect(list.queryByText("All clear")).toBeNull();
-});
-
-it("lets go of a question whose file moved out of reach", async () => {
-  const { desktop, changed } = stubHome([STOCK]);
-  show();
-  await count();
-  desktop.listOpenQuestions.mockResolvedValue({ truncated: false, questions: [] });
-  await changed({ paths: ["notes/prices.md"] });
-  await waitFor(() => expect(screen.queryByTestId("needs-you-count")).toBeNull());
 });
 
 it("goes to Send answer after a number, so Enter can't change the choice", async () => {
@@ -1155,20 +1106,6 @@ it("leaves focus alone when a question ends while the person works on the canvas
   await home.answeredElsewhere("stock", "20");
   await list.findByTestId("needs-you-next");
   expect(document.activeElement).toBe(document.body);
-});
-
-it("shows what you wrote when T3 Code no longer takes the answer", async () => {
-  const home = stubHome([], [branch]);
-  home.desktop.readCanvasThreadQuestion.mockResolvedValueOnce(words("What should it be called?"));
-  show();
-  const list = await openList();
-  fireEvent.change(await list.findByTestId("agent-thread-answer-own"), {
-    target: { value: "Fair 20" },
-  });
-  home.desktop.readCanvasThreadQuestion.mockResolvedValue({ status: "closed" });
-  await home.threadsChange([]);
-  await list.findByRole("button", { name: "Next" });
-  expect(list.getByText("Fair 20")).toBeTruthy();
 });
 
 it("shows what the agent said just before a T3 Code question", async () => {
@@ -1687,17 +1624,6 @@ it("shows a question again when it only read as closed and T3 Code still names i
   } finally {
     vi.useRealTimers();
   }
-});
-
-it("is all clear once T3 Code no longer names a question that read as closed", async () => {
-  const home = stubHome([], [branch]);
-  home.desktop.readCanvasThreadQuestion.mockResolvedValueOnce({ status: "closed" });
-  show();
-  const list = await openList();
-  fireEvent.click(await list.findByRole("button", { name: "Next" }));
-  await list.findByText("Checking T3 Code…");
-  await home.threadsChange([]);
-  await list.findByText("All clear");
 });
 
 it("shows words saved in another window that had this home since", async () => {

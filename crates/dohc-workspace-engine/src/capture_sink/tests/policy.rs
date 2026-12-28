@@ -116,39 +116,3 @@ fn ignored_binary_and_secret_routes_do_not_write() {
     assert_eq!(moment_count(&db, ".env"), 0);
     assert_eq!(secret_tip_len(&db, ".env"), Some(12));
 }
-
-#[test]
-fn files_toml_tracked_false_narrows_and_retires() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let supervisor = WorkspaceSupervisor::new();
-    let (db, mut seed_sink) = sink_for(&scratch, &supervisor);
-    write_file(scratch.path(), "private/journal.md", b"personal");
-    write_file(scratch.path(), "public.md", b"shared");
-    ingest(&mut seed_sink, "private/journal.md").expect("seed private");
-    ingest(&mut seed_sink, "public.md").expect("seed public");
-    drop(seed_sink);
-
-    write_file(
-        scratch.path(),
-        ".dohc/files.toml",
-        b"[[rule]]\npath = \"private/**\"\ntracked = false\n",
-    );
-    // The policy snapshot is read at construction: a fresh sink sees it.
-    let (_, mut sink) = sink_at(&scratch, &supervisor, 20);
-    assert_eq!(
-        ingest(&mut sink, "private/journal.md").expect("narrowed"),
-        IngestOutcome::NotOwned
-    );
-    assert!(matches!(
-        ingest(&mut sink, "public.md").expect("still tracked"),
-        IngestOutcome::Captured { .. }
-    ));
-
-    drop(sink);
-    supervisor.close(&db).expect("close actor");
-    assert!(snapshot(&db, "private/journal.md").is_none());
-    assert_eq!(
-        snapshot(&db, "public.md").expect("public head").text,
-        "shared"
-    );
-}

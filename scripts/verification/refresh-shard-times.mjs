@@ -46,6 +46,8 @@ export function refreshShardTimes(records, current = {}, exists = () => true) {
     }),
   );
   for (const [key, values] of samples) {
+    const file = testFile(key);
+    if (file !== null && !exists(file)) continue;
     values.sort((a, b) => a - b);
     const middle = Math.floor(values.length / 2);
     const median = values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;

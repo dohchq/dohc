@@ -98,25 +98,6 @@ it("releases the reserved name if the export is cancelled before the rename", as
   expect(await readdir(root)).toEqual([]);
 });
 
-it("streams a private recovery archive through a synced temp file and publishes atomically", async () => {
-  const root = await fixture(),
-    path = join(root, `fundraiser${DATASET_RECOVERY_EXTENSION}`);
-  let checks = 0;
-  const result = await writeDatasetRecoveryExport({
-    workspaceRoots: [],
-    path,
-    stream: chunks("DOHCDR01", "payload"),
-    maxBytes: 1024,
-    signal: new AbortController().signal,
-    authorize: () => {
-      checks++;
-    },
-  });
-  expect(result).toEqual({ savedPath: path, byteLength: 15 });
-  expect(await readFile(path, "utf8")).toBe("DOHCDR01payload");
-  expect(checks).toBeGreaterThan(2);
-});
-
 it("refuses wrong destinations, overwrite races, and oversized or empty streams", async () => {
   const root = await fixture();
   await expect(

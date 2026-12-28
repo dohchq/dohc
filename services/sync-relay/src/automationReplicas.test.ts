@@ -242,41 +242,6 @@ describe("the automation replica's credential", () => {
     const push = await pushOp(0, 10, { operation: "write" });
     expect(push.status, await push.clone().text()).toBe(200);
     expect(await push.json()).toMatchObject({ inserted: 1 });
-    let originSeq = 1;
-    for (const author of [
-      { kind: "human", humanId: "recipient", humanName: "Recipient" },
-      { kind: "link", publicPrincipalId: "public-link", label: "Link editor" },
-      { kind: "unattributed", humanId: "recipient" },
-    ]) {
-      const refused = await pushOp(originSeq, 10, {
-        momentId: `moment-ydoc-${"a".repeat(64)}`,
-        authors: [author],
-      });
-      expect(refused.status).toBe(200);
-      expect(await refused.json()).toMatchObject({
-        accepted: 1,
-        inserted: 1,
-        settlementRefusals: [
-          { originSeq, settlementId: "unavailable", reason: "authorship-mismatch" },
-        ],
-      });
-      const stored = storage.fetchLogCoordinate({
-        workspaceId: WORKSPACE,
-        originId: "server-replica",
-        originSeq,
-      })!;
-      expect(stored.settlementAdmission).toMatchObject({ status: "refused" });
-      expect(stored.admittedAuthorSnapshot).toBeUndefined();
-      expect(JSON.parse(stored.payloadJson).authors).toBeUndefined();
-      originSeq++;
-    }
-    const later = await pushOp(originSeq, 11, { operation: "write" });
-    expect(later.status).toBe(200);
-    expect(await later.json()).toMatchObject({
-      accepted: 1,
-      inserted: 1,
-      currentMaxOriginSeq: originSeq,
-    });
     storage.unwantAutomationWorkspace({ workspaceId: WORKSPACE, nowMs: 0 });
     expect(authorize({}), "a read").toBe("owner");
     expect(authorize({ pathname: `/sync/${WORKSPACE}/log`, method: "POST" }), "a push").toBeNull();

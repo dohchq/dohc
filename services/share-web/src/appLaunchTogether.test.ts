@@ -192,9 +192,9 @@ it("keeps one slow app from holding up another, and builds two apps at most at o
   const answerOther = f.slow(other),
     second = f.open(other);
   await f.downloading(small, third, other);
-  const waiting = f.open(large);
+  const waiting = f.open(update);
   await settle();
-  expect(f.downloads).not.toContain(large);
+  expect(f.downloads).not.toContain(update);
   // A build that fails gives up its turn too.
   answerSmall(new Response(null, { status: 404 }));
   expect((await first).status).toBe(404);

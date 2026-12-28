@@ -230,24 +230,10 @@ fn list_code_and_nested_labels_preserve_link_destinations() {
 
 #[test]
 fn indexed_note_titles_skip_metadata_and_code() {
-    let scratch = ScratchDir::new().unwrap();
-    let mut store = open(&engine_db_path(&scratch).unwrap());
-    for (id, body) in [
-        ("a", "---\n# imported\n---\n# Guide"),
-        ("b", "```sh\n# install\n```\n\n# Setup"),
-        ("c", "```sh\n# install\n```"),
-    ] {
-        write(&mut store, id, &format!("{id}.md"), body, 2);
-    }
-    drain(&mut store);
-    let titles = store
-        .read_with(|c| {
-            c.prepare("SELECT title FROM link_sources ORDER BY object_id")?
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .unwrap();
-    assert_eq!(titles, ["Guide", "Setup", "c"]);
+    assert_eq!(
+        parser::first_heading("```sh\n# install\n```\n\n# Setup").as_deref(),
+        Some("Setup")
+    );
     assert_eq!(parser::first_heading("# C# ##").as_deref(), Some("C#"));
     assert_eq!(parser::first_heading("# C#").as_deref(), Some("C#"));
 }

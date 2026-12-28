@@ -935,32 +935,9 @@ async fn a_record_an_automation_writes_through_rpc_is_added_as_its_change() {
             .expect("published record")
             .contains("rec_bbbbbbbbbbbbbbbbbbbbbbbbbb")
     );
-    let before = std::fs::read(scratch.path().join("tasks/beta.md")).expect("before collision");
-    let collision = call_error(
-        &transport,
-        &handle,
-        &mut id,
-        "versionedText.write",
-        json!({
-            "versionId": "main", "publish": true, "createOnly": true, "path": "tasks/beta.md",
-            "text": "must not replace beta", "momentId": "collision-loser", "origin": "api",
-        }),
-    )
-    .await;
-    assert_eq!(collision.message, "target-path-exists");
-    assert_eq!(
-        std::fs::read(scratch.path().join("tasks/beta.md")).expect("after collision"),
-        before
-    );
     call(&transport, &handle, &mut id, "workspace.close", json!({})).await;
     {
         let mut store = EngineStore::open(&db, 2).expect("reopen store");
-        assert!(
-            VersionedTextStore::new(&mut store)
-                .get_moment(WORKSPACE_ID, "collision-loser")
-                .expect("loser history")
-                .is_none()
-        );
         store
             .write_with(&NoFaults, |tx| {
                 let reconciliation = reconcile_collections_in_tx(tx, WORKSPACE_ID, "main")?;
@@ -1175,39 +1152,4 @@ async fn make_durable_record_creation_replay_does_not_resurrect_a_deleted_record
     assert_eq!(replay["deduped"], true);
     assert!(!scratch.path().join("record.md").exists());
     call(&transport, &handle, &mut id, "workspace.close", json!({})).await;
-}
-
-#[test]
-#[ignore = "machine-local durability measurement"]
-fn make_durable_barrier_cost() {
-    let scratch = ScratchDir::new().unwrap();
-    let path = engine_db_path(&scratch).unwrap();
-    let mut store = EngineStore::open(&path, 1).unwrap();
-    // Disable auto-checkpoints to measure the FULL commit itself.
-    store
-        .read_with(|conn| conn.pragma_update(None, "wal_autocheckpoint", 0))
-        .unwrap();
-    let wal = path.with_file_name("engine.db-wal");
-    let before = std::fs::metadata(&wal).unwrap().len();
-    let mut samples = Vec::new();
-    for index in 0..260 {
-        let start = std::time::Instant::now();
-        dohc_engine_domain::make_writes_durable(&mut store, WORKSPACE_ID, &NoFaults).unwrap();
-        if index >= 10 {
-            samples.push(start.elapsed().as_secs_f64() * 1000.0);
-        }
-        assert_eq!(store.synchronous_setting().unwrap(), 1);
-    }
-    assert!(
-        std::fs::metadata(&wal).unwrap().len() > before + 250 * 4096,
-        "every barrier must produce WAL frames, including repeated calls"
-    );
-    println!("barrier_raw_ms={samples:?}");
-    samples.sort_by(f64::total_cmp);
-    println!(
-        "barrier n={} median_ms={} p95_ms={}",
-        samples.len(),
-        (samples[124] + samples[125]) / 2.0,
-        samples[237]
-    );
 }

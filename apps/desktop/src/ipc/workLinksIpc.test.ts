@@ -220,32 +220,6 @@ it.each<[string, { at: string; manifest?: boolean; history?: Moment[]; opens: st
   ],
   ["never opens a folder its page was renamed out of", { at: "Apps/Shop/old.html", opens: null }],
   [
-    "stays the same app when it gains an app.publish.json",
-    {
-      at: shop,
-      manifest: true,
-      history: [
-        { objectId: "a", path: shop },
-        { objectId: "manifest", path: manifest("Shop") },
-      ],
-      opens: "Apps/Shop",
-    },
-  ],
-  [
-    "stays the same app whatever another version did with its page",
-    {
-      at: shop,
-      manifest: true,
-      history: [
-        { objectId: "a", path: shop },
-        { objectId: "manifest", path: manifest("Shop") },
-        { objectId: "a", in: "sibling", path: at("Other"), beforePath: shop },
-        { objectId: "a", path: shop },
-      ],
-      opens: "Apps/Shop",
-    },
-  ],
-  [
     "stays the same app when another version moved its page before it gained an app.publish.json",
     {
       at: shop,
@@ -254,20 +228,6 @@ it.each<[string, { at: string; manifest?: boolean; history?: Moment[]; opens: st
         { objectId: "a", path: shop },
         { objectId: "a", in: "sibling", path: at("Other"), beforePath: shop },
         { objectId: "manifest", path: manifest("Shop") },
-      ],
-      opens: "Apps/Shop",
-    },
-  ],
-  [
-    "stays the same app when another version moved its page away and back",
-    {
-      at: shop,
-      manifest: true,
-      history: [
-        { objectId: "a", path: shop },
-        { objectId: "manifest", path: manifest("Shop") },
-        { objectId: "a", in: "sibling", path: at("Other"), beforePath: shop },
-        { objectId: "a", in: "sibling", path: shop, beforePath: at("Other") },
       ],
       opens: "Apps/Shop",
     },

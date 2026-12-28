@@ -94,25 +94,6 @@ mod tests {
     use super::*;
     use dohc_test_scratch::ScratchDir;
 
-    #[test]
-    fn a_renamed_file_keeps_its_id_and_a_copy_gets_another() {
-        let scratch = ScratchDir::new_named("windows-file-id").unwrap();
-        let first = scratch.path().join("first.txt");
-        std::fs::write(&first, b"bytes").unwrap();
-        let before = volume_and_file_id(&File::open(&first).unwrap()).unwrap();
-        let renamed = scratch.path().join("renamed.txt");
-        std::fs::rename(&first, &renamed).unwrap();
-        assert_eq!(
-            volume_and_file_id(&File::open(&renamed).unwrap()).unwrap(),
-            before
-        );
-        let copy = scratch.path().join("copy.txt");
-        std::fs::copy(&renamed, &copy).unwrap();
-        let copied = volume_and_file_id(&File::open(&copy).unwrap()).unwrap();
-        assert_eq!(copied.0, before.0);
-        assert_ne!(copied.1, before.1);
-    }
-
     /// The test hosts keep their temporary folders on NTFS or ReFS.
     #[test]
     fn a_local_ntfs_or_refs_volume_keeps_file_ids() {

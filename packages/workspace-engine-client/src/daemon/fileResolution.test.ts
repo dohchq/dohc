@@ -50,7 +50,7 @@ describe("files.resolve", () => {
     expect(engine.requests.map((request) => request.method)).toEqual(["files.resolve"]);
   });
   it("selects the active version, pins explicit versions, and enforces request bounds", async () => {
-    const { adapter } = fixture();
+    const { engine, adapter } = fixture();
     const draft = await adapter.createNamedVersion({
       workspaceId: "ws",
       fromVersionId: "main",
@@ -63,6 +63,8 @@ describe("files.resolve", () => {
     expect(
       (await adapter.resolveFiles({ workspaceId: "ws", versionId: "main", targets: [] })).versionId,
     ).toBe("main");
+    // The engine has the same caps, so a refusal alone would not show that nothing was sent.
+    const sent = engine.requests.length;
     await expect(
       adapter.resolveFiles({
         workspaceId: "ws",
@@ -72,6 +74,7 @@ describe("files.resolve", () => {
     await expect(
       adapter.resolveFiles({ workspaceId: "ws", targets: [{ path: "x".repeat(49152) }] }),
     ).rejects.toThrow("cap");
+    expect(engine.requests).toHaveLength(sent);
     await expect(adapter.resolveFiles({ workspaceId: "foreign", targets: [] })).rejects.toThrow();
     await expect(
       adapter.resolveFiles({ workspaceId: "ws", targets: [], signal: AbortSignal.abort() }),

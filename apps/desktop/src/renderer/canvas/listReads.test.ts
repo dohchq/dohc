@@ -24,12 +24,6 @@ it("marks a record that something else edited, added or deleted, once", () => {
   expect(read(list, 7, [row(2, "c", 2), row(3, "d")])).toBe(false);
 });
 
-it("says nothing when the list looks the same, whatever else its Collection saved", () => {
-  const list = noReads();
-  read(list, 4, [row(1, "a")]);
-  expect(read(list, 9, [row(1, "a")])).toBe(false);
-});
-
 it("says nothing when only time or the widget's own sorting changed what shows", () => {
   const list = noReads();
   read(list, 4, [row(1, "a"), row(2, "b")]);

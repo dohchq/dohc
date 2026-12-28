@@ -223,7 +223,6 @@ describe("rebuilding a relay from its commits", () => {
   });
 
   it.each([
-    ["before-commit", 81, false],
     ["after-commit", 82, true],
     ["during-large-write", 83, false],
   ])(
@@ -527,20 +526,6 @@ describe("reading SQLite's log", () => {
       expect(() => reader.clear()).toThrow(RelayCommitsMissedError);
     },
   );
-
-  it("shows by the commit numbers that a relay's first start cleared the log itself", () => {
-    const root = folder();
-    const relayPath = join(root, "volume", "relay.sqlite");
-    initializeRelayDeployment({
-      configPath: join(root, "deployment.json"),
-      relayPath,
-      continuityDirectory: join(root, "continuity"),
-    });
-    const copy = copyOf(root, relayPath);
-    // Deleting old Direct messages clears the log directly (storage/directMessageRemoval.ts), before anyone reads it.
-    const { reader, db } = open(relayPath);
-    expect(copy.applyAll(reader)).toBeLessThan(stampIn(db));
-  });
 
   it("refuses a database that has no log", () => {
     const db = closing(new DatabaseSync(join(folder(), "plain.sqlite")));

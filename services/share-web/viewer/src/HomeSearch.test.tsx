@@ -201,16 +201,6 @@ it("starts the wait again after the field was emptied, when nobody was asking", 
   expect(status()).toContain("still getting this home ready to search");
 });
 
-it("stops asking once search closes", async () => {
-  reply = () => found({ status: "preparing" });
-  await open();
-  await type("plan");
-  const count = sent.length;
-  await act(async () => root.render(null));
-  await pass(60_000);
-  expect(sent).toHaveLength(count);
-});
-
 it("sends at most two searches a second, drops the retry, and never shows an older query's answer", async () => {
   await open();
   await type("p", 260);

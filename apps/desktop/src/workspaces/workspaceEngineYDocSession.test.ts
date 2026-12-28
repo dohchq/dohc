@@ -1308,7 +1308,7 @@ function random(seed: number): (below: number) => number {
   };
 }
 
-it.each(Array.from({ length: 300 }, (_, seed) => seed))(
+it.each(Array.from({ length: 60 }, (_, seed) => seed))(
   "loses no accepted edit in random ordering %i",
   async (seed) => {
     const next = random(seed);

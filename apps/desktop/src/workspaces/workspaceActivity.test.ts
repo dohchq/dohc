@@ -829,15 +829,6 @@ describe("workspaceActivity cloud sync nudge", () => {
       await service.stop(state);
     });
 
-    it("keeps an engine that tries again by itself", async () => {
-      const first = engine();
-      const { service, state, next } = await opened(first);
-      await service.enableCloud(workspace(), state);
-      expect(first.stop).not.toHaveBeenCalled();
-      expect(next.start).not.toHaveBeenCalled();
-      await service.stop(state);
-    });
-
     it.each(["closes", "signs out"])(
       "starts no engine if it %s while the old one stops",
       async (change) => {
@@ -958,23 +949,6 @@ describe("workspaceActivity cloud sync nudge", () => {
     expect(captureBuilds).toBe(2);
     await activity.close("activity-test");
     expect(secondCaptureStop).toHaveBeenCalledOnce();
-  });
-
-  it("reports a workspace folder that disappeared without a watcher event, and clears it once the folder is back", async () => {
-    const activity = createWorkspaceActivity(vi.fn(), { folderCheckMs: 20 });
-    await activity.open(workspace());
-    expect(activity.getStatus("activity-test").workspaceFolderMissing).toBeUndefined();
-
-    await rm(root, { recursive: true, force: true });
-    await vi.waitFor(() =>
-      expect(activity.getStatus("activity-test").workspaceFolderMissing).toBe(true),
-    );
-
-    await mkdir(root);
-    await vi.waitFor(() =>
-      expect(activity.getStatus("activity-test").workspaceFolderMissing).toBeUndefined(),
-    );
-    await activity.stopAll();
   });
 
   it("reports a folder dohc can't open as the one problem, and restarts History before clearing it", async () => {

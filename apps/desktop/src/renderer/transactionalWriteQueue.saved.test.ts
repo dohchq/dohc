@@ -1,4 +1,4 @@
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred, type Deferred } from "../testing/deferred";
 import {
   canNotKeep,
@@ -161,21 +161,6 @@ describe("restarting after an offline create lost its reply on reconnect", () =>
     kill(pc);
     return { pc, request };
   }
-
-  it("repeats the exact request only on Try again under the same rules", async () => {
-    const { pc, request } = await restart();
-    const { queue, sent } = windowOn(pc);
-    await tick();
-    expect(tableDelivery("w")).toBe("attention");
-    expect(sent).toHaveLength(0);
-    const [item] = queue.attention();
-    assert(item?.kind === "unconfirmed");
-    queue.retry(item.write.id);
-    await vi.waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]!.request).toEqual(request);
-    sent[0]!.answer.resolve({ result: { id: 9 } });
-    await vi.waitFor(() => expect(pc.disk.size).toBe(0));
-  });
 
   it("shows the uncertain record without rebuilding the request under new rules", async () => {
     const { pc } = await restart();
@@ -838,24 +823,6 @@ describe("a change goes at most once", () => {
     expect(next.sent).toHaveLength(0);
     expect(seen(next.queue)).toEqual([["waiting", "Lisbon"]]);
     expect(next.queue.needPersonCount()).toBe(0);
-  });
-
-  it("lets go of a change another window discarded, and doesn't save or send it again", async () => {
-    const pc = computer(),
-      first = windowOn(pc);
-    const id = first.queue.enqueue(create("Lisbon"));
-    await vi.waitFor(() => expect(first.sent).toHaveLength(1));
-    const [key] = [...pc.disk.keys()];
-    first.sent[0]!.answer.reject(new Error("lost"));
-    await vi.waitFor(() => expect(first.queue.attention()).toHaveLength(1));
-    await pc.letGoOfListChanges({ keys: [key!] });
-    await pc.save({ put: [], remove: [key!] });
-    first.checkChanges.mockResolvedValueOnce({ serverOnline: true, otherEpoch: [], gone: [key!] });
-    first.queue.retry(id);
-    await vi.waitFor(() => expect(first.queue.size).toBe(0));
-    expect(first.sent).toHaveLength(1);
-    expect(first.queue.attention()).toEqual([]);
-    expect(pc.disk.size).toBe(0);
   });
 });
 

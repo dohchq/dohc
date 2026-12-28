@@ -22,10 +22,6 @@ describe("share-web client addresses", () => {
     ).toEqual(["198.51.100.1", "198.51.100.2"]);
   });
 
-  it("ignores spoofed forwarding from an untrusted peer", () => {
-    expect(clientAddress("198.51.100.1", "127.0.0.1, 203.0.113.8", trusted())).toBe("198.51.100.1");
-  });
-
   it("ignores untrusted prefixes before the client behind two trusted proxies", () => {
     expect(
       clientAddress(

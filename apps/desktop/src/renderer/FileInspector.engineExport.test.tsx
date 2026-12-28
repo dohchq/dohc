@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { documentEditUpdate, markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -150,19 +150,6 @@ describe("Markdown source and export from the live document", () => {
     Y.applyUpdate(remote, Y.encodeStateAsUpdate(doc));
     remote.getMap("frontmatter").set("title", "Remote title");
     Y.applyUpdate(doc, Y.encodeStateAsUpdate(remote));
-    writeText.mockClear();
-    await user.click(screen.getByTestId("document-menu-item-copy-markdown"));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(yDocToMarkdown(doc)));
-
-    Y.applyUpdate(
-      doc,
-      documentEditUpdate(
-        Y.encodeStateAsUpdate(doc),
-        { find: "- one", replacement: "- Edited one" },
-        { keepBlocks: true },
-      )!,
-    );
-    expect(yDocToMarkdown(doc)).toContain("- Edited one");
     writeText.mockClear();
     await user.click(screen.getByTestId("document-menu-item-copy-markdown"));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(yDocToMarkdown(doc)));

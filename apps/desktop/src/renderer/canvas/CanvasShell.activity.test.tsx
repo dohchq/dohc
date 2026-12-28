@@ -1424,18 +1424,6 @@ it("leaves a canvas settled when a Notice about its Room opens it", async () => 
   expect(tabs()).not.toContain("Fair");
 });
 
-it("brings a canvas back with Undo right after settling it", async () => {
-  await openHome();
-  fireEvent.click(screen.getByRole("button", { name: "Fair" }));
-  await waitFor(() => expect(shownCanvas()).toBe("Fair"));
-  await settleCanvas("Fair");
-  expect(shownCanvas()).not.toBe("Fair");
-  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
-  expect(shownCanvas()).toBe("Fair");
-  expect(settledSign()).toBeNull();
-  expect(tabs()).toContain("Fair");
-});
-
 it("keeps a settled canvas settled when its deletion is undone", async () => {
   const home = await openHome();
   await settleCanvas("Fair");

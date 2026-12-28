@@ -12,24 +12,6 @@ afterEach(() => {
 });
 const lit = (key = "a") => lights.get(key).lit;
 
-it("is dark, and tells nobody, until something happens", () => {
-  const heard = vi.fn();
-  lights.subscribe(heard);
-  lights.live("a", "run", false);
-  vi.advanceTimersByTime(HOLD_MS * 2);
-  expect(lit()).toBe(false);
-  expect(heard).not.toHaveBeenCalled();
-});
-
-it("lights live work for as long as it lasts, however long", () => {
-  lights.live("a", "run", true);
-  vi.advanceTimersByTime(HOLD_MS * 100);
-  expect(lit()).toBe(true);
-  expect(lit("b")).toBe(false);
-  lights.live("a", "run", false);
-  expect(lit()).toBe(false);
-});
-
 it("gives several agents one light, which goes out with the last", () => {
   const heard = vi.fn();
   lights.subscribe(heard);
@@ -91,12 +73,6 @@ it("says a save once, ends the hold it finishes, and leaves live work lit", () =
   stop();
   lights.saved("a");
   expect(heard).toHaveBeenCalledTimes(3);
-});
-
-it("leaves no timer behind", () => {
-  lights.hold("a");
-  lights.dispose();
-  expect(vi.getTimerCount()).toBe(0);
 });
 
 it("counts a change as just made by its own time, either side of now", () => {

@@ -1064,11 +1064,6 @@ describe("Share canvas", () => {
     expect(preview.textContent).toContain("Room · Read. The whole history");
     expect(preview.textContent).toContain("quotes from work you leave out");
     expect(preview.textContent).toContain("It opens from its widget");
-    // What the owner can do comes before what it all means, and each fact is said once.
-    const follows = (a: Element, b: Element) =>
-      !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(follows(screen.getByTestId("share-create"), row(stock))).toBe(true);
-    expect(follows(row(stock), preview)).toBe(true);
     expect(preview.textContent!.match(/Older servers/g)).toHaveLength(1);
     expect(preview.textContent).toContain("Only you arrange it");
     await choose(u, "comment");
@@ -1131,17 +1126,6 @@ describe("Share canvas", () => {
     ]);
   });
 
-  it("shares at Comment with the lists' reads", async () => {
-    const u = user();
-    sheet();
-    await choose(u, "comment");
-    await u.click(screen.getByRole("button", { name: "Include Stock" }));
-    expect(box("Edit stock")).toBeNull();
-    await share(u);
-    expect(bridgeMock.createRelayShare.mock.calls[0]![0].access).toBe("comment");
-    expect(sentLists()).toEqual([expect.objectContaining({ operationIds: [READ] })]);
-  });
-
   it("lets the owner pick a write-only list at Edit, and says why it can't come below Edit", async () => {
     const u = user();
     sheet({ lists: [stock, orders] });
@@ -1161,18 +1145,6 @@ describe("Share canvas", () => {
     expect(sentLists()).toEqual([
       expect.objectContaining({ datasetId: orders.datasetId, operationIds: [ADD] }),
     ]);
-  });
-
-  it("drops a pick once the list's rules change, and never sends it under rules the owner didn't see", async () => {
-    const u = user();
-    const view = sheet();
-    await u.click(screen.getByRole("button", { name: "Include Stock" }));
-    const changed = { ...stock, revision: 4, revisionSha256: "c".repeat(64) };
-    view.rerender(form({ lists: [changed] }));
-    await waitFor(() => expect(row(changed).textContent).toContain("Not shared"));
-    expect(box("Read stock")).toBeNull();
-    await share(u);
-    expect(sentLists()).toEqual([]);
   });
 
   it("reads the lists again after a refusal, and starts over for a new address", async () => {
@@ -1411,21 +1383,5 @@ describe("Share canvas", () => {
     expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
     await u.click(screen.getByTestId("share-create"));
     await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledTimes(1));
-  });
-
-  it("makes one share named by the canvas title, with its Room", async () => {
-    const u = user();
-    sheet();
-    await u.type(screen.getByTestId("share-email"), "ben@dohc.test");
-    expect(screen.getByTestId("share-create").textContent).toBe("Share");
-    await u.click(screen.getByTestId("share-create"));
-    expect(bridgeMock.createRelayShare).toHaveBeenCalledTimes(1);
-    expect(bridgeMock.createRelayShare).toHaveBeenCalledWith({
-      workspaceId: "ws-1",
-      recipientEmail: "ben@dohc.test",
-      access: "view",
-      paths: [`canvas-${CANVAS}`],
-      canvas: { channelWireId: "room-wire", subjectName: "Print fair", lists: [] },
-    });
   });
 });

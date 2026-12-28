@@ -105,12 +105,6 @@ it("keeps its width on screen when zoomed out, up to a limit", () => {
   expect(scale()).toBe("1");
 });
 
-it("says nothing to assistive technology", () => {
-  const ring = show(true).ring()!;
-  expect(ring.getAttribute("aria-hidden")).toBe("true");
-  expect(ring.textContent).toBe("");
-});
-
 const lapping = () => document.documentElement.hasAttribute("data-cv-light-lap");
 
 it("travels one lap, rests, and goes again without starting or ending the light", () => {

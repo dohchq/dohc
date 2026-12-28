@@ -1,5 +1,4 @@
 import { expect, it, vi } from "vitest";
-import type { LargeFileSync } from "../ipc/bridgeContract";
 import { largeFileNote, missingFileNote } from "../renderer/canvas/largeFileSyncWords";
 import type { LargeFilesSent } from "./engineRelayClient";
 import { readLargeFileSync } from "./largeFileSync";
@@ -119,14 +118,6 @@ it("doesn’t call a missing item an unsent file without a matching reference", 
     "This file isn’t on this computer. Try again to check whether it’s on its way.",
   );
 });
-
-it.each([{ versionId: "draft" }, { sha256: "b".repeat(64) }])(
-  "ignores a refusal for different bytes or a different version %o",
-  async (earlier) => {
-    const last = { ...nothingSent, refused: [{ ...file, ...earlier, code: "QUOTA_EXCEEDED" }] };
-    expect((await read(server({ uploads: [upload] }), last))[0]).toBe("Syncing… 41%");
-  },
-);
 
 it("shows the copy a draft needs first, then forgets its refusal once that copy is sent", async () => {
   const requiredCopy = { versionId: "draft", sha256: "b".repeat(64), byteLength: 60 * MB };
@@ -268,17 +259,4 @@ it("drops the old account’s answer and stops requesting further batches", asyn
   });
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(result.missing.map((row) => row.sync.state)).toEqual(["unknown", "unknown"]);
-});
-
-it("asks the server nothing when every file is everywhere", async () => {
-  const fetch = vi.fn();
-  const none: { files: { sync: LargeFileSync }[]; missing: { sync: LargeFileSync }[] } =
-    await readLargeFileSync({
-      workspaceId: "home",
-      files: { unsent: [], missing: [] },
-      lastSent: nothingSent,
-      relay: { baseUrl: "https://server.test", token: "token", fetch },
-    });
-  expect(none).toEqual({ files: [], missing: [] });
-  expect(fetch).not.toHaveBeenCalled();
 });

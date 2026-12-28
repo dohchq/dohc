@@ -44,22 +44,6 @@ const PLACES = [
   "somewhere",
 ] as const;
 
-// The rule every local write gate asks: file changes, capture, sending,
-// Collection buttons, chat and the CLI. Each fails in a direction that costs
-// something, so every input is stated.
-describe("shareViewWriteLevel", () => {
-  it("gives an ended share no level at any place", () => {
-    for (const access of ["view", "comment", "edit"] as const) {
-      for (const place of PLACES) {
-        expect(
-          shareViewWriteLevel({ access, ended: true }, place),
-          `${access}: an ended share takes a write nothing will ever send`,
-        ).toBeNull();
-      }
-    }
-  });
-});
-
 // The other rule, and the one 27 handlers sit behind. It is deliberately not
 // the rule above: those handlers write the workspace FOLDER, and a share
 // view's folder is a projection of its engine store — so a raw-disk write

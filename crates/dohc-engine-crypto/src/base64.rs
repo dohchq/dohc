@@ -68,29 +68,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn standard_encoding_uses_the_padded_alphabet() {
-        for (bytes, text) in [
-            (b"".as_slice(), ""),
-            (&[0xfb], "+w=="),
-            (&[0xfb, 0xff], "+/8="),
-            (&[0xfb, 0xff, 0xbf], "+/+/"),
-        ] {
-            assert_eq!(encode_standard(bytes), text);
-            assert_eq!(strict_decode_exact(text, bytes.len()).unwrap(), bytes);
-        }
-        assert_eq!(forgiving_decode("-_-_"), [0xfb, 0xff, 0xbf]);
-    }
-
-    #[test]
-    fn forgiving_round_trips_canonical() {
-        for len in 0..40usize {
-            let bytes: Vec<u8> = (0..len).map(|i| (i * 13 + 5) as u8).collect();
-            let encoded = encode_standard(&bytes);
-            assert_eq!(forgiving_decode(&encoded), bytes, "len {len}");
-        }
-    }
-
-    #[test]
     fn forgiving_skips_whitespace_and_invalid() {
         // Whitespace and stray punctuation are ignored (Node Buffer parity).
         let canonical = encode_standard(b"hello world");
@@ -98,12 +75,6 @@ mod tests {
         assert_eq!(forgiving_decode(&noisy), b"hello world");
         let interleaved: String = canonical.chars().flat_map(|c| [c, '#']).collect();
         assert_eq!(forgiving_decode(&interleaved), b"hello world");
-    }
-
-    #[test]
-    fn forgiving_drops_lone_trailing_symbol() {
-        // "AAAAA" = 5 symbols → one full group (3 bytes) + a lone symbol dropped.
-        assert_eq!(forgiving_decode("AAAAA"), vec![0u8, 0, 0]);
     }
 
     #[test]

@@ -47,20 +47,6 @@ fn next_page_params(page: &Value) -> Value {
     json!({"workspaceId":"history-benchmark","limit":50,(key):cursor})
 }
 
-#[test]
-fn continue_history_from_the_cursor_returned_by_the_engine() {
-    let legacy = json!({"textMomentPage":{"moments":[{}],"nextBeforeMomentOrder":17}});
-    assert_eq!(
-        next_page_params(&legacy),
-        json!({"workspaceId":"history-benchmark","limit":50,"beforeMomentOrder":17})
-    );
-    let page = json!({"moments":[],"nextCursor":{"textFence":123,"after":50}});
-    assert_eq!(
-        next_page_params(&page),
-        json!({"workspaceId":"history-benchmark","limit":50,"cursor":{"textFence":123,"after":50}})
-    );
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "manual benchmark; see tools/perf-profiling/README.md"]
 async fn history_page_benchmark() {

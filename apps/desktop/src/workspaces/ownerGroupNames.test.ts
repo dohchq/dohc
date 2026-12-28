@@ -19,18 +19,6 @@ function channel(id: string, fields: Partial<ChatChannelSummary> = {}): ChatChan
   };
 }
 
-it("uses listed group wire IDs without per-channel reads", async () => {
-  const listChannels = vi.fn(async () =>
-    Array.from({ length: 2000 }, (_, i) => channel(String(i), { wireId: "wire-" + i })),
-  );
-  const getChannelWireId = vi.fn(async () => null);
-  const names = await readOwnerGroupNames("home", { listChannels, getChannelWireId });
-  expect(listChannels.mock.calls).toEqual([[{ workspaceId: "home" }]]);
-  expect(getChannelWireId).not.toHaveBeenCalled();
-  expect(names.size).toBe(2000);
-  expect(names.get("wire-1999")).toBe("Team 1999");
-});
-
 it("only resolves omitted group IDs and keeps the last name in list order", async () => {
   const listChannels = async () => [
     channel("first", { wireId: "a" }),

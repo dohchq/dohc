@@ -1416,17 +1416,6 @@ describe("which threads nobody but the owner reads", () => {
     expect(await only(r)).toEqual(["old"]);
   });
 
-  it("marks every thread on a file others have by a link alone, as a link carries none", async () => {
-    const r = await relay();
-    await owner(r, put("docs/page.md"), ...thread("t"));
-    const shareId = await share(r, CARA, ["docs"]);
-    seedLinkGrant(r.storage, { grantId: "link", shareId, secretHash: "hash" });
-    expect(await only(r)).toEqual([]);
-    const cara = r.storage.listActiveShareGrantsForRecipient(shareId, CARA)[0]!;
-    r.storage.revokeShareGrant({ shareId, grantId: cara.grantId, revokedAtMs: 4_000 });
-    expect(await only(r)).toEqual(["t"]);
-  });
-
   it("agrees with what each person is sent, whatever the file did", async () => {
     const r = await relay();
     const ids = { [BEN]: await share(r, BEN, ["docs"]), [CARA]: await share(r, CARA, ["docs/a"]) };

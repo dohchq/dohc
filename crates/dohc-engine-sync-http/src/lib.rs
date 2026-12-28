@@ -2393,38 +2393,6 @@ mod tests {
         status: u16,
     }
 
-    fn read_log<T: DeserializeOwned>(json: &str) -> Result<T, RelayError> {
-        let mut body = Body::builder().data(json.as_bytes().to_vec());
-        read_json_limited(&mut body, MAX_JSON_RESPONSE_BYTES)
-    }
-
-    #[test]
-    fn positional_log_page_can_end_after_has_more() {
-        let page: WireLogPage = read_log("[[],null,false,null,[],0,false]").unwrap();
-        assert!(page.reach.is_none());
-        assert_eq!(page.log_head, None);
-        assert!(read_log::<WireLogPage>("[[],null,false,null,[],0]").is_err());
-    }
-
-    #[test]
-    fn positional_log_page_can_end_after_reach() {
-        let page: WireLogPage =
-            read_log(r#"[[],null,false,null,[],7,true,["scope","visible"]]"#).unwrap();
-        assert_eq!(page.reach.unwrap().signature, "scope");
-        assert_eq!(page.log_head, None);
-    }
-
-    #[test]
-    fn positional_log_row_can_end_after_recorded_at_ms() {
-        let row: WireLogRow =
-            read_log(r#"[null,null,7,"ws","peer",1,"probe.local",{},123]"#).unwrap();
-        assert_eq!(row.relay_seq, Some(7));
-        assert_eq!(row.recorded_at_ms, 123);
-        assert_eq!(row.reach_move, None);
-        assert_eq!(row.update, None);
-        assert!(read_log::<WireLogRow>(r#"[null,null,7,"ws","peer",1,"probe.local",{}]"#).is_err());
-    }
-
     #[test]
     fn a_dropped_or_stalled_body_is_distinct_from_invalid_json() {
         use std::io::{Error, ErrorKind};

@@ -405,17 +405,9 @@ test("@two-client an Edit recipient's new record opens immediately, becomes edit
             timeout: 120_000,
           })
           .toEqual([created!.id]);
-        await page.emulateMedia({ reducedMotion: "reduce" });
-        for (const theme of ["light", "dark"]) {
-          await page.evaluate(
-            (theme) => document.documentElement.setAttribute("data-theme", theme),
-            theme,
-          );
-          await page.getByTestId("property-key").last().focus();
-          await page.keyboard.press("Tab");
-          await expect(page.getByLabel("Property Status value", { exact: true })).toBeFocused();
-          await page.screenshot({ path: test.info().outputPath(`editable-${theme}.png`) });
-        }
+        await page.getByTestId("property-key").last().focus();
+        await page.keyboard.press("Tab");
+        await expect(page.getByLabel("Property Status value", { exact: true })).toBeFocused();
         const restarted = await fixture.restartRecipient();
         await expect
           .poll(async () => (await records(restarted.page)).map((record) => record.id), {

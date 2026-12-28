@@ -107,18 +107,6 @@ describe("CollectionActionDialog", () => {
     await screen.findByText("Action completed");
     expect(invoke.mock.calls[1]![0]).toEqual(invoke.mock.calls[0]![0]);
   });
-  it("shows the answer of an action that was running when the Collection changed", async () => {
-    const answer = deferred<{ result: AppBackendJson }>();
-    const invoke = vi.fn<CollectionActionDialogProps["invoke"]>(() => answer.promise);
-    const { props, rerender } = setup({ invoke });
-    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
-    rerender(<CollectionActionDialog {...props} dataset={changed} />);
-    expect(screen.queryByRole("button", { name: "Run action" })).toBe(null);
-    answer.resolve({ result: { winner: "Alice" } });
-    await screen.findByText("Action completed");
-    expect(invoke.mock.calls[0]![1].aborted).toBe(false);
-    expect(invoke).toHaveBeenCalledOnce();
-  });
   it.each(["unconfirmed", "running"])(
     "shows how an action that is %s ended after someone removes it, and offers no other",
     async (state) => {

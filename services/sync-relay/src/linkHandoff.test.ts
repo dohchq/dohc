@@ -476,26 +476,18 @@ describe("single-use authenticated link handoff", () => {
     expect(codeCount(database)).toBe(0);
   });
 
-  it.each(["rotation"] as const)("refuses a stale code after %s", async (transition) => {
+  it("refuses a stale code after rotation", async () => {
     const state = await setup();
     const database = inspect(state.dbPath);
     const minted = await mint(state);
-    if (transition === "rotation") {
-      const rotated = await state.h(
-        request(
-          OWNER,
-          `/sync/shares/${SHARE_ID}/links/${String(state.link.grantId)}/rotate`,
-          jsonBody({ workspaceId: WORKSPACE, expectedDependentGrantIds: [] }),
-        ),
-      );
-      expect(rotated.status).toBe(200);
-    } else {
-      database
-        .prepare(
-          "UPDATE sync_relay_share_grants SET generation = generation + 1 WHERE grant_id = ?",
-        )
-        .run(String(state.link.grantId));
-    }
+    const rotated = await state.h(
+      request(
+        OWNER,
+        `/sync/shares/${SHARE_ID}/links/${String(state.link.grantId)}/rotate`,
+        jsonBody({ workspaceId: WORKSPACE, expectedDependentGrantIds: [] }),
+      ),
+    );
+    expect(rotated.status).toBe(200);
 
     await expectGeneric(await state.h(redeemRequest(RECIPIENT, minted.code)));
     expect(codeCount(database)).toBe(0);

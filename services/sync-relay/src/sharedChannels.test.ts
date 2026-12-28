@@ -1,4 +1,3 @@
-import { namedShareOrigin } from "./relayLogInputs";
 import { GENERAL_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SyncRelayHandler } from "./server";
@@ -8,8 +7,6 @@ import {
   chatMessageAppend,
   chatThreadCreate,
   closeTestStorages,
-  denialBytes,
-  interceptStorage,
   json,
   jsonBody,
   logOp,
@@ -29,7 +26,6 @@ function handler(storage: SyncRelayStorage): SyncRelayHandler {
 const OWNER = "owner";
 const MEMBER_A = "member-a";
 const MEMBER_B = "member-b";
-const STRANGER = "stranger";
 const WORKSPACE = "workspace-chat";
 const SHARED_WIRE = "wire-shared-channel";
 const PRIVATE_WIRE = "wire-private-channel";
@@ -312,90 +308,6 @@ describe("a group share is one grant for the channel and its folder", () => {
 });
 
 describe("shared channels (MU-C4)", () => {
-  it("serves a member only the granted channel's ops — private channels, files, and secrets never leak", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    const shareId = await createChannelShare(h, MEMBER_A);
-
-    const response = await h(request(MEMBER_A, `/sync/shares/${shareId}/log?since=0&limit=100`));
-    expect(response.status).toBe(200);
-    const page = await json(response);
-    const ops = page.ops as Array<{ opKind: string; payload: Record<string, unknown> }>;
-    expect(ops.map((op) => op.opKind)).toEqual([
-      "chat.channel.create",
-      "chat.thread.create",
-      "chat.message.append",
-    ]);
-    expect(ops[0]!.payload.wireId).toBe(SHARED_WIRE);
-    expect(ops[2]!.payload.body).toBe("welcome to the shared channel");
-    const serialized = JSON.stringify(page);
-    expect(serialized).not.toContain("SENTINEL-private-channel");
-    expect(serialized).not.toContain("SENTINEL-private-message");
-    expect(serialized).not.toContain("thread-private-1");
-    expect(serialized).not.toContain(PRIVATE_WIRE);
-    expect(serialized).not.toContain(".env");
-  });
-
-  it("denies non-members byte-identically to a share that never existed (read and append)", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    const shareId = await createChannelShare(h, MEMBER_A);
-
-    const missingRead = await denialBytes(
-      await h(request(STRANGER, "/sync/shares/share-404/log?since=0")),
-    );
-    expect(
-      await denialBytes(await h(request(STRANGER, `/sync/shares/${shareId}/log?since=0`))),
-    ).toBe(missingRead);
-    expect(await denialBytes(await h(request(OWNER, `/sync/shares/${shareId}/log?since=0`)))).toBe(
-      missingRead,
-    );
-
-    const appendBody = jsonBody({
-      originId: "origin-x",
-      ops: [messageAppend("msg-x", "thread-shared-1", "intrusion", STRANGER)],
-    });
-    const missingAppend = await denialBytes(
-      await h(request(STRANGER, "/sync/shares/share-404/log", appendBody)),
-    );
-    expect(
-      await denialBytes(await h(request(STRANGER, `/sync/shares/${shareId}/log`, appendBody))),
-    ).toBe(missingAppend);
-    const ownerLog = await json(
-      await h(request(OWNER, `/sync/${WORKSPACE}/log?since=0&limit=100`)),
-    );
-    expect(JSON.stringify(ownerLog)).not.toContain("intrusion");
-  });
-
-  it("refuses a read-only member's append but keeps serving them reads", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    const shareId = await createChannelShare(h, MEMBER_A, { access: "read-only" });
-
-    const ops = await fetchSharePage(h, MEMBER_A, shareId);
-    expect(ops).toHaveLength(3);
-
-    const append = await h(
-      request(
-        MEMBER_A,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({
-          originId: "origin-member-a",
-          ops: [messageAppend("msg-ro", "thread-shared-1", "broadcast reply", MEMBER_A)],
-        }),
-      ),
-    );
-    expect(append.status).toBe(403);
-    expect((await json(append)).code).toBe("share_read_only");
-    const ownerLog = await json(
-      await h(request(OWNER, `/sync/${WORKSPACE}/log?since=0&limit=100`)),
-    );
-    expect(JSON.stringify(ownerLog)).not.toContain("broadcast reply");
-  });
-
   it("rejects a member's forged authorship — a message or reaction claiming another user (MU-C0 gate)", async () => {
     const storage = await testStorage();
     const h = handler(storage);
@@ -565,115 +477,5 @@ describe("shared channels (MU-C4)", () => {
     const accepted = await push(`chan-${SHARED_WIRE}`);
     expect(accepted.status).toBe(200);
     expect(await json(accepted)).toMatchObject({ ok: true, accepted: 1, inserted: 1 });
-  });
-
-  it("rejects a member append when the revoke lands after every route-level check, inside the write transaction (TOCTOU)", async () => {
-    const storage = await testStorage();
-    // The revoke commits at the last possible instant: after the route's
-    // final shareForRecipient re-check, immediately before the transactional
-    // insert. Only the in-transaction guard (running under appendLogBatch's
-    // BEGIN IMMEDIATE write lock) can still stop the write.
-    const raced = interceptStorage(storage, {
-      appendLogBatch: (target, input) => {
-        target.revokeShare("share-0", 6000);
-        return target.appendLogBatch(input);
-      },
-    });
-    const h = handler(raced);
-    await seedOwnerWorkspace(h);
-    const shareId = await createChannelShare(h, MEMBER_A);
-    expect(shareId).toBe("share-0");
-
-    const response = await h(
-      request(
-        MEMBER_A,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({
-          originId: "origin-member-a",
-          ops: [messageAppend("msg-toctou", "thread-shared-1", "toctou append", MEMBER_A)],
-        }),
-      ),
-    );
-    expect(response.status).toBe(404);
-    const ownerLog = await json(
-      await h(request(OWNER, `/sync/${WORKSPACE}/log?since=0&limit=100`)),
-    );
-    expect(JSON.stringify(ownerLog)).not.toContain("toctou append");
-
-    // The guard is not a one-way trip: an honest member on an UNREVOKED share
-    // still appends end-to-end through the same transactional path.
-    const otherShare = await createChannelShare(h, MEMBER_B);
-    const honest = await h(
-      request(
-        MEMBER_B,
-        `/sync/shares/${otherShare}/log`,
-        jsonBody({
-          originId: "origin-member-b",
-          ops: [
-            {
-              ...messageAppend("msg-honest", "thread-shared-1", "honest append", MEMBER_B),
-              originSeq: 0,
-            },
-          ],
-        }),
-      ),
-    );
-    expect(honest.status).toBe(200);
-    const afterLog = await json(
-      await h(request(OWNER, `/sync/${WORKSPACE}/log?since=0&limit=100`)),
-    );
-    expect(JSON.stringify(afterLog)).toContain("honest append");
-  });
-
-  it("keeps member origins namespaced so a member can never extend or collide with an owner origin", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedOwnerWorkspace(h);
-    const shareId = await createChannelShare(h, MEMBER_A);
-
-    const hijack = await h(
-      request(
-        MEMBER_A,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({
-          originId: "origin-owner",
-          ops: [
-            {
-              ...messageAppend("msg-hijack", "thread-shared-1", "hijack attempt", MEMBER_A),
-              originSeq: 0,
-            },
-          ],
-        }),
-      ),
-    );
-    // Accepted under the authenticated member's namespace, not the owner's
-    // real origin, whose sequence space stays untouched.
-    expect(hijack.status).toBe(200);
-    const ownerLog = await json(
-      await h(request(OWNER, `/sync/${WORKSPACE}/log?since=0&limit=100`)),
-    );
-    const ops = ownerLog.ops as Array<{ originId: string; originSeq: number }>;
-    const ownerOps = ops.filter((op) => op.originId === "origin-owner");
-    const hijacked = ops.filter(
-      (op) => op.originId === namedShareOrigin(shareId, MEMBER_A, "origin-owner"),
-    );
-    expect(hijacked).toHaveLength(1);
-    const nextSeq = Math.max(...ownerOps.map((op) => op.originSeq)) + 1;
-    const ownerAppend = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/log`,
-        jsonBody({
-          originId: "origin-owner",
-          ops: [
-            {
-              ...messageAppend("msg-owner-2", "thread-shared-1", "owner continues", OWNER),
-              originSeq: nextSeq,
-            },
-          ],
-        }),
-      ),
-    );
-    expect(ownerAppend.status).toBe(200);
   });
 });

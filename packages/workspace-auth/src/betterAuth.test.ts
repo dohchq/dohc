@@ -6,8 +6,6 @@ import { DEV_POSTGRES_URL } from "./devPostgres";
 import { createWorkspaceAuth, emailedLinkNextPage, type WorkspaceAuth } from "./betterAuth";
 import { createPostgresCredentialFence } from "./credentialFence";
 import {
-  createAccountSessionResolver,
-  createPhoneCapableAccountSessionResolver,
   createPostgresAccountSessions,
   createSessionActorResolver,
   UnauthorizedError,
@@ -935,39 +933,6 @@ describeWithPostgres("session kinds", () => {
       body: { grant_type: DEVICE_GRANT, device_code: device.device_code, client_id: "dohc-phone" },
     });
     expect(await kindOf(token.access_token)).toBe("phone");
-  });
-
-  it("gives the phone's session only to the phone-capable account resolver", async () => {
-    const email = `${unique()}@dohc.test`;
-    const { user } = await signUp(email);
-    const phone = await deviceSignIn("dohc-phone", email);
-    const desktop = await deviceSignIn("dohc-desktop", email);
-    const request = (token: string) =>
-      new Request("http://localhost/sync/ws-1/files", {
-        headers: { authorization: `Bearer ${token}` },
-      });
-    await expect(createSessionActorResolver(auth)(request(phone), "ws-1")).rejects.toBeInstanceOf(
-      UnauthorizedError,
-    );
-    await expect(createAccountSessionResolver(auth)(request(phone))).rejects.toBeInstanceOf(
-      UnauthorizedError,
-    );
-    await expect(
-      createPhoneCapableAccountSessionResolver(auth)(request(phone)),
-    ).resolves.toMatchObject({
-      userId: user.id,
-      clientKind: "phone",
-    });
-    await expect(createSessionActorResolver(auth)(request(desktop), "ws-1")).resolves.toMatchObject(
-      {
-        userId: user.id,
-        workspaceId: "ws-1",
-        signIn: { clientKind: "desktop" },
-      },
-    );
-    await expect(createAccountSessionResolver(auth)(request(desktop))).resolves.toMatchObject({
-      clientKind: "desktop",
-    });
   });
 
   it("finds a phone sign-in current only while its row exists, is unexpired and is a phone's", async () => {

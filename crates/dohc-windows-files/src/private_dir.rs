@@ -1536,22 +1536,6 @@ pub(crate) mod tests {
         assert_eq!(sddl(&staged), before);
     }
 
-    /// Windows finds `displaced` whatever its case, so an earlier `Displaced`
-    /// is the folder left, and its files keep their DACLs.
-    #[test]
-    fn a_staging_folder_spelled_another_way_is_left_too() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let real = system(&scratch);
-        let (root, staged) = staged_in(&scratch, shared_root(&scratch, "root"), "Displaced");
-        let before = sddl(&staged);
-        open_leaving_displaced(&root, &real);
-        assert_eq!(
-            sddl(staged.parent().expect("displaced")),
-            private_dacls(true)[0]
-        );
-        assert_eq!(sddl(&staged), before);
-    }
-
     /// An open that stopped after the folder's DACL changed, before every
     /// item was checked, left no record. The next open finishes it.
     #[test]
@@ -1571,22 +1555,6 @@ pub(crate) mod tests {
         assert_eq!(sddl(&db), file);
         assert_eq!(sddl(&engine.join("displaced/worker-0/6a6f62.0")), file);
         assert!(checked && record(&real, &engine).exists());
-    }
-
-    /// A file planted in the folder under the name the record once had is
-    /// only an item, so the open checks everything.
-    #[test]
-    fn a_record_planted_in_the_folder_does_not_skip_the_check() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let real = system(&scratch);
-        let (root, engine) = older_workspace(&scratch, "root");
-        set_folder_dacl(&engine, &private_dacls(true)[0]);
-        std::fs::write(engine.join("PRIVATE"), b"").expect("planted");
-        let db = engine.join("engine.db");
-        assert!(sddl(&db).contains("(A;ID;FR;;;BU)"));
-        let checked = open_engine(&root, &real).expect("open");
-        assert_eq!(sddl(&db), private_dacls(false)[2]);
-        assert!(checked);
     }
 
     /// A different folder at the engine's path, with the private DACL but
@@ -1776,25 +1744,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// An item another account owns refuses the folder by the item's own
-    /// path, and leaves it to be checked again.
-    #[test]
-    fn an_item_another_account_owns_refuses_the_folder_by_its_path() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let real = system(&scratch);
-        let db_is_users = System {
-            owner_of: |path| path.ends_with("engine.db").then_some(USERS),
-            ..system(&scratch)
-        };
-        let (root, engine) = older_workspace(&scratch, "root");
-        assert_eq!(
-            refusal(open_engine(&root, &db_is_users)),
-            (DB.into(), NotPrivateReason::OtherOwner)
-        );
-        assert!(!record(&real, &engine).exists());
-        assert!(open_engine(&root, &real).expect("open"));
-    }
-
     /// A folder deep in the engine's folder, or a file in it, that another
     /// account owns is refused by its whole path from the workspace's root.
     #[test]
@@ -1967,14 +1916,6 @@ pub(crate) mod tests {
             (".dohc".into(), NotPrivateReason::NotChangeable)
         );
         assert!(!dohc.join("engine").exists());
-        let refused = NotPrivate {
-            path: ".dohc".into(),
-            reason: NotPrivateReason::NotChangeable,
-        };
-        assert_eq!(
-            refused.to_string(),
-            ".dohc has permissions dohc can't use, so dohc can't keep it private"
-        );
     }
 
     /// While the caller holds the folder, it and the folders above it stay

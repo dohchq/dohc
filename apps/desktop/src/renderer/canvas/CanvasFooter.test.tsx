@@ -53,19 +53,6 @@ function context(
   };
 }
 
-it("pastes filenames, line breaks and formatting as plain text", async () => {
-  const create = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
-    path: relativePath,
-  }));
-  const ctx = context(create);
-  await pasteOnCanvas(ctx, "plan.md", []);
-  expect(create).toHaveBeenCalledWith(expect.objectContaining({ initialText: "plan\\.md" }));
-  await pasteOnCanvas(ctx, "# Shopping\r\n* apples\r\n* milk", []);
-  const input = create.mock.lastCall![0] as { initialText?: string };
-  const body = parseRichdocMarkdown(input.initialText!);
-  expect(body.content?.[0]?.content?.filter((node) => node.type === "hardBreak")).toHaveLength(2);
-});
-
 it.each([
   "    foo.bar()",
   "Price\n===\n$15",

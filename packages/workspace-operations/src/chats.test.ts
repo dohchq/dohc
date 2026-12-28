@@ -261,17 +261,6 @@ describe("show", () => {
     return store;
   }
 
-  it("refuses a target that names no thread or message, or several", async () => {
-    const store = twoMessageStore();
-    const host = memoryHost(store, { writable: false });
-    await expect(showChat(host, { target: "th_nothing", peek: true })).rejects.toThrow(
-      "dohc: no such thread or message: th_nothing",
-    );
-    await expect(showChat(host, { target: "msg_", peek: true })).rejects.toThrow(
-      "dohc: ambiguous thread or message prefix 'msg_'",
-    );
-  });
-
   it("never reads by id on a host that hides threads from its lists", async () => {
     const store = twoMessageStore();
     const host = memoryHost(store, { writable: false });

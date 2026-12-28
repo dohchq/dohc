@@ -119,15 +119,16 @@ export async function runBounded(tasks, execute, concurrency = 2, more, availabi
       widening = undefined;
     },
   );
-  let ready = availability?.changed.then(
-    () => {
-      ready = undefined;
-    },
-    (error) => {
-      failure ??= error;
-      ready = undefined;
-    },
-  );
+  // Each of these can make waiting tasks runnable, so look again as each one ends.
+  const readiness = new Set();
+  for (const change of [availability?.changed ?? []].flat()) {
+    const ready = change
+      .catch((error) => {
+        failure ??= error;
+      })
+      .finally(() => readiness.delete(ready));
+    readiness.add(ready);
+  }
   while (pending.length || active.size) {
     while (!failure && slotsInUse < limit) {
       const index = nextRunnable(
@@ -157,7 +158,7 @@ export async function runBounded(tasks, execute, concurrency = 2, more, availabi
       active.add(work);
     }
     if (failure && !active.size) break;
-    const changes = [...active, widening, ready].filter(Boolean);
+    const changes = [...active, widening, ...readiness].filter(Boolean);
     if (!changes.length) break;
     await Promise.race(changes);
   }

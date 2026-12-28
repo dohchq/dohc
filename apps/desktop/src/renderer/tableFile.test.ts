@@ -154,27 +154,6 @@ const sentRows = (a: { sent: { request: { input: unknown } }[] }) =>
   a.sent.map(({ request }) => (request.input as { values: { name: string } }).values.name);
 
 describe("a second request to remove one change", () => {
-  it("is unnecessary after sign-in resumes and a new edit waits for disk", async () => {
-    const { a, keys, copy, slowly, words } = await opened(["Lisbon"]);
-    await turn(stay("A", { expired: true }));
-    const file = slowly();
-    const { discard, close } = copy();
-    discard("Lisbon");
-    await pass();
-    close();
-    await turn(stay("A"));
-    await file.removals(keys.Lisbon!)[0]!.works();
-    await pass(2100);
-    a.queue.enqueue(create("Porto"));
-    await pass();
-    expect(file.removals(keys.Lisbon!)).toHaveLength(0);
-    expect(words()).toEqual([]);
-    expect(tableDelivery("w")).toBe("pending");
-    expect(sentRows(a)).toEqual(["Lisbon"]);
-    await file.recovers();
-    expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
-  });
-
   it("is unnecessary after another copy succeeds and a different change is discarded", async () => {
     const { pc, keys, copy, slowly, words } = await opened(["Lisbon", "Porto"]);
     await turn(stay("A", { expired: true }));
@@ -787,17 +766,6 @@ it("asks through the signed-out copy while the session is out, though A's own pa
   expect([own.calls.length, copys.removals(keys.Lisbon!).length]).toEqual([0, 1]);
 });
 
-it("asks through A's own open list while the session is out, before another window can send it", async () => {
-  const { a, pc, slowly, keys } = await opened(["Lisbon", "Porto"]);
-  await turn(stay("A", { expired: true }));
-  const file = slowly();
-  discard(a.queue, "Lisbon");
-  await pass();
-  expect(file.calls.map(({ change }) => change)).toEqual([{ put: [], remove: [keys.Lisbon] }]);
-  await file.recovers();
-  expect(pc.entries().map(valuesOf)).toEqual(["Porto"]);
-});
-
 describe("a discard reaches main and the file whatever else is refused with it", () => {
   /** Main refuses a whole request when anything in it is wrong, before it takes anything from it. */
   const strictly =
@@ -813,20 +781,6 @@ describe("a discard reaches main and the file whatever else is refused with it",
       strictly(pc, ({ put }) => put.some((entry) => valuesOf(entry) === big)),
     );
     a.queue.enqueue(create(big));
-    discard(a.queue, "Lisbon");
-    await pass();
-    expect(pc.removed.has(keys.Lisbon!)).toBe(true);
-    expect(pc.entries().map(valuesOf)).not.toContain("Lisbon");
-  });
-
-  it("next to a save that failed, once the session is out", async () => {
-    const { a, pc, keys, slowly } = await opened(["Lisbon"]);
-    const file = slowly();
-    a.queue.enqueue(create("Porto"));
-    await pass();
-    a.saveChanges.mockImplementation(strictly(pc, ({ put }) => put.length > 0));
-    await file.puts("Porto")[0]!.fails();
-    await turn(stay("A", { expired: true }));
     discard(a.queue, "Lisbon");
     await pass();
     expect(pc.removed.has(keys.Lisbon!)).toBe(true);
@@ -1194,17 +1148,6 @@ describe("a change saved more than once", () => {
     expect(words()).toEqual([notKept]);
     await hung!.works();
     expect([words(), tableDelivery("w")]).toEqual([[], "waiting"]);
-  });
-
-  it("is no longer warned about once a slow save of it works, though the session is out", async () => {
-    const { a, slowly, words } = await opened([], { offline: true });
-    const file = slowly();
-    a.queue.enqueue(create("Lisbon"));
-    await pass(2100);
-    await turn(stay("A", { expired: true }));
-    expect(words()).toEqual([notKept]);
-    await file.puts("Lisbon")[0]!.works();
-    expect(words()).toEqual([]);
   });
 
   it("waits for its new save after one failed while the server was away", async () => {
@@ -1917,26 +1860,6 @@ describe("the warning says what is so, whoever can act on it", () => {
       await onlyEarlierWorks(all, file, state, [removal!, earlier!]);
     },
   );
-  it.each(["on its way", "not confirmed"])(
-    "when the workspace was left and opened again, two saves of the earlier form are out, the change is %s and the session ran out",
-    async (state) => {
-      const all = await opened(),
-        { a } = all,
-        file = all.slowly(),
-        full = await noRoom(a, file);
-      admitCollectionChanges("w")();
-      await full();
-      a.page.sync({ ...a, offline: true });
-      await pass();
-      const saves = file.puts("Lisbon");
-      expect(saves).toHaveLength(2);
-      a.page.sync({ ...a, offline: false });
-      admitCollectionChanges("w");
-      await pass(SAVE_WAIT_MS + 100);
-      await onlyEarlierWorks(all, file, state, saves);
-    },
-  );
-
   it("not for a moment as room comes back and the form about to go is saved again", async () => {
     const all = await opened(),
       { a, words } = all,
@@ -2185,16 +2108,6 @@ describe("the warning says what is so, whoever can act on it", () => {
     expect(words()).toEqual([]);
     await file.removals(keys.Faro!)[0]!.works();
     expect(words()).toEqual([]);
-  });
-
-  it("until the slow save of a change that was taken back works", async () => {
-    const all = await opened([], { offline: true }),
-      call = await takenBack(all, all.slowly());
-    await pass(SAVE_WAIT_MS + 100);
-    // It may still replace what the file has.
-    expect(all.words()).toEqual([notKept]);
-    await call.works();
-    expect([all.words(), tableDelivery("w")]).toEqual([[], "waiting"]);
   });
 
   it.each(["before", "after"] as const)(

@@ -143,6 +143,7 @@ it("writes a new app that passes its own check, and never over files", async () 
   ].flatMap((call) => ["--call", call]);
   const made = start("tasks", "--new", "--check", "--json", ...calls);
   expect(await made.done).toBe(1);
+  expect(await readFile(join(root, "tasks/README.md"), "utf8")).toContain("\ndohc-dev\n");
   expect(made.lines.map((line) => JSON.parse(line) as DevEvent)).toMatchObject([
     { event: "created", folder: join(root, "tasks") },
     { event: "call", operation: "addTask", ok: true },
@@ -186,7 +187,6 @@ it("tells a new app's reader how to run it where it is", async () => {
     expect(await start(...argv, "--new", "--check").done).toBe(0);
     return readFile(join(root, argv[0]!, "README.md"), "utf8");
   };
-  expect(await readme("tasks")).toContain("\ndohc-dev\n");
   const nested = await readme("apps/tasks", "--root", ".");
   expect(nested).toContain("\ndohc-dev --root ../..\n");
   expect(nested).toContain("Its paths start at `../..`");

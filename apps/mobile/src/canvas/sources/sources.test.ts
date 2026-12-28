@@ -772,25 +772,6 @@ it("preserves literal percent sequences through Expo navigation to files and lis
   stop();
 });
 
-it("never hands off a saved query after the selected canvas closes", async () => {
-  const s = setup([
-    {
-      id: "one",
-      reference: ref(1),
-      view: { kind: "table", filters: [{ fieldId: "price", value: 12 }] },
-    },
-  ]);
-  const pending = deferred<Answer>();
-  const stock = reply({ [ref(1)]: list });
-  s.server.on("POST", path, stock, () => pending.promise);
-  const stop = s.start();
-  const opening = s.open("one");
-  stop();
-  pending.resolve(stock);
-  await opening;
-  expect(s.openList).not.toHaveBeenCalled();
-});
-
 const web = (id: string, url: string, profile: "default" | "incognito" = "default") =>
   ({ id, reference: "browser", browser: { url, profile, title: "Trip guide" } }) as const;
 

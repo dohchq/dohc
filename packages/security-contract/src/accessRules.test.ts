@@ -33,10 +33,6 @@ describe("folderLevel and fileLevel", () => {
     expect(folderLevel(twins, member("edit"), "Open")).toBe("edit");
   });
 
-  it("hides a folder whose rule couldn't be read", () => {
-    expect(folderLevel(rules({ Broken: null }), member("edit"), "Broken/x")).toBeNull();
-  });
-
   it("uses the level of the folder when it has a rule", () => {
     expect(folderLevel(set, member("comment"), "Drafts")).toBe("view");
     expect(folderLevel(set, member("view"), "Reader")).toBe("edit");

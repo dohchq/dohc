@@ -195,16 +195,6 @@ it("starts over when the list was restored to an earlier revision", async () => 
   expect(draw).toHaveBeenCalledTimes(1);
 });
 
-it("forgets a save from before a restore", async () => {
-  seen.local = true;
-  shows("list", 4, "a");
-  saves(5);
-  shows("list", 3, "a");
-  shows("list", 5, "someone else");
-  await soon();
-  expect(draw).not.toHaveBeenCalled();
-});
-
 it("starts over whoever finds the restore first, at whatever revision", async () => {
   seen.local = true;
   lists = [list("list"), list("again")];

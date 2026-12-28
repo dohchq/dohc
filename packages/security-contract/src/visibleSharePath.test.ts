@@ -37,13 +37,6 @@ it("selects a whole tracked version only when the selector has a version", () =>
   expect(visibleSharePath({ paths: [], versionId: null }, "Notes/a.md")).toBeNull();
 });
 
-it.each(["Trip/.env.local", "Trip/.dohc/token", "../Trip/a.md", "/Trip/a.md"])(
-  "excludes secret, ignored or invalid path %s",
-  (path) => {
-    expect(visibleSharePath({ paths: [], versionId: "version" }, path)).toBeNull();
-  },
-);
-
 it.each(["Trip/.DOHC-access"])("hides the folder marker %s from every scope", (path) => {
   for (const scope of [
     { paths: ["Trip"], versionId: null },

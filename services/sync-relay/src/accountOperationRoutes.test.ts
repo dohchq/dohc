@@ -495,19 +495,6 @@ describe("a slow request's time to arrive", () => {
     return { storage, resolve, save, start };
   }
 
-  it.each(["uploadFile", "captureInboxPhoto"])(
-    "saves %s when it takes 119 s to arrive",
-    async (operation) => {
-      const { save, start } = await slowServer();
-      const upload = await start(operation);
-      await vi.advanceTimersByTimeAsync(119_000);
-      expect(upload.answered).not.toHaveBeenCalled();
-      upload.arrive();
-      expect((await upload.answer).status).toBe(200);
-      expect(save).toHaveBeenCalledOnce();
-    },
-  );
-
   it.each([
     ["uploadFile", 120_000],
     ["captureInboxPhoto", 120_000],

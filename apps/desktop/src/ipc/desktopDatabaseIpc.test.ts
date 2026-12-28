@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyRendererRetirement } from "../testing/emptyRendererRetirement";
 import { registerDesktopDatabaseIpcHandlers } from "./desktopDatabaseIpc";
@@ -196,13 +196,14 @@ describe("desktop database IPC composition", () => {
 
   it("rejects an import escape in sourceRelativePath", async () => {
     const h = await harness();
-    await writeFile(join(h.workspace.rootPath, "data.csv"), "id,value\n1,local\n");
+    const outside = await createTestScratch("desktop-database-ipc-outside-");
+    await writeFile(join(outside, "escape.csv"), "id,value\n1,outside\n");
     await expect(
       h.invoke(databaseImportOperations.importToDatabase.channel, {
         ...importPayload,
-        sourceRelativePath: "../escape.csv",
+        sourceRelativePath: `../${basename(outside)}/escape.csv`,
       }),
-    ).rejects.toThrow();
+    ).rejects.toThrow("Invalid asset path");
     expect(existsSync(join(h.workspace.rootPath, "data.sqlite"))).toBe(false);
   });
 });

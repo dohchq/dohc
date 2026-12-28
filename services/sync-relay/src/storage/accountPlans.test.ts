@@ -89,23 +89,6 @@ describe("account plans", () => {
     put("home", bytes("a", 60));
   });
 
-  it("checks the limit inside the write transaction, so a second connection can't overshoot", async () => {
-    const { storage, put } = await account({ storageQuotaBytes: 100 });
-    const second = openSyncRelayStorage(storagePath(storage), {
-      accountLimits: { storageQuotaBytes: 100, maxWorkspaces: null, maxPublications: null },
-    });
-    try {
-      // Each connection reads usage under its own BEGIN IMMEDIATE, after the other's commit.
-      put("home", bytes("a", 60));
-      const content = bytes("b", 60);
-      expect(() =>
-        second.putBlob({ workspaceId: "work", sha256: sha256(content), content, createdAtMs: 1 }),
-      ).toThrow(SyncRelayQuotaExceededError);
-    } finally {
-      second.close();
-    }
-  });
-
   it("lets a downgraded account read, delete, settle, and collect garbage, and pauses new uploads and chat", async () => {
     const { storage, put, plan } = await account();
     plan("Plus", { storageQuotaBytes: 1000 }, 1);

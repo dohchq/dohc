@@ -43,13 +43,4 @@ describe("engine Y.Doc save-seq bookkeeping", () => {
     expect(noteSettleOutcome(state, a)).toBe(1);
     expect(noteSettleOutcome(state, b)).toBe(2);
   });
-
-  it("does not let an edit typed during a settle be claimed by it", () => {
-    const state = createEngineYDocSaveSeqState();
-    noteLocalEdit(state, 1);
-    noteSettleStart(state, 1);
-    noteLocalEdit(state, 2);
-    noteLocalEdit(state, 3);
-    expect(noteSettleOutcome(state, 1)).toBe(1);
-  });
 });

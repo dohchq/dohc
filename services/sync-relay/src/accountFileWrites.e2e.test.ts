@@ -2689,44 +2689,6 @@ describe.skipIf(engine.missing)(
         expect(rows).toEqual([
           expect.objectContaining({ path, objectId, deleteMomentId: removed.deleteMomentId }),
         ]);
-        if (rows[0]?.blocked && late === "rename") {
-          const replica = stack.copies().replica(WORKSPACE)!;
-          const server = new VersionedLiveAdapter(replica.client, replica.workspace, {
-            workspaceId: WORKSPACE,
-          });
-          const details = async (files: VersionedLiveAdapter) => ({
-            names: await files.listTextFileMetadata({ workspaceId: WORKSPACE, versionId: "main" }),
-            moments: (
-              await files.listMoments({
-                workspaceId: WORKSPACE,
-                versionId: "main",
-                metadataOnly: true,
-              })
-            ).moments.map((m) => [
-              m.momentOrder,
-              m.operation,
-              m.objectId,
-              m.path,
-              m.beforePath,
-              m.syncRecordOnly,
-              m.metadataOrigin,
-            ]),
-          });
-          const log = stack.storage.db
-            .prepare(`SELECT m.relay_seq,m.object_id,m.path,json_extract(l.payload_json,'$.operation') AS operation,r.relay_seq IS NOT NULL AS refused
-          FROM sync_relay_object_moments m JOIN sync_relay_log l USING(relay_seq)
-          LEFT JOIN sync_relay_refused_changes r USING(relay_seq) WHERE m.workspace_id=? ORDER BY m.relay_seq`)
-            .all(WORKSPACE);
-          console.error(
-            "Late rename diagnostics",
-            JSON.stringify({
-              objectId,
-              desktop: await onDesktop(details),
-              server: await details(server),
-              log,
-            }),
-          );
-        }
         expect(rows[0]).not.toHaveProperty("blocked");
         expect(
           await stack.phoneOp("restoreDeletedFile", {
@@ -2992,6 +2954,16 @@ describe.skipIf(engine.missing)(
             objectId: page.objectId,
             deleteMomentId: del.deleteMomentId,
             requestId: "req-stale-undo",
+          }),
+        ).toMatchObject({ ok: false, refusal: "restore-unavailable" });
+
+        // Edge case 2: unavailable/mismatched deleteMomentId returns restore-unavailable (never 500).
+        expect(
+          await stack.phoneOp("restoreDeletedFile", {
+            path: "notes/undo-me.md",
+            objectId: page.objectId,
+            deleteMomentId: "nonexistent-moment-id",
+            requestId: "req-bad-moment",
           }),
         ).toMatchObject({ ok: false, refusal: "restore-unavailable" });
 

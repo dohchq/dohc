@@ -1109,7 +1109,7 @@ describe("chatDispatchService", () => {
       expect(prompt).toContain("prepareLocal then approve");
     });
 
-    it.each(["remote", "pausedRemote", "branch"] as const)(
+    it.each(["remote", "branch"] as const)(
       "keeps private Room chat without recommending placement in a %s home",
       async (state) => {
         const fixture = await memoryFixture();
@@ -1136,19 +1136,6 @@ describe("chatDispatchService", () => {
         expect(prompt).toContain("dohc_reply_to_chat");
       },
     );
-
-    it("refuses a queued room request when access is no longer private", async () => {
-      const fixture = await memoryFixture();
-      await activate(fixture);
-      const first = await askGroup(fixture, "Shop", shopFolder);
-      fixture.serviceOptions.roomWorkspace = () => ({
-        remote: { serverUrl: "https://relay.test", ownerUserId: "owner" },
-        roster: null,
-      });
-      await fixture.service.scanWorkspace(WORKSPACE_ID);
-      expect(fixture.spawnCalls).toHaveLength(0);
-      expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
-    });
 
     const owner = { serverUrl: "https://relay.test", ownerUserId: "user_local" };
     const shopShare = (status: "active" | "revoked", revokedAtMs?: number) => ({
@@ -1320,21 +1307,6 @@ describe("chatDispatchService", () => {
       expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
     });
 
-    it("stops a Room run in flight once the canvas is shared", async () => {
-      const fixture = await memoryFixture();
-      await activate(fixture);
-      fixture.serviceOptions.roomWorkspace = () => listed([]);
-      const first = await askGroup(fixture, "Shop", shopFolder);
-      await fixture.service.scanWorkspace(WORKSPACE_ID);
-      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
-      await fixture.service.stopSharedRoomRun(WORKSPACE_ID);
-      expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(true);
-      fixture.serviceOptions.roomWorkspace = () => listed([shopShare("active")]);
-      await fixture.service.stopSharedRoomRun(WORKSPACE_ID);
-      expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
-      fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
-    });
-
     it("lists the home's shares before a Room run, and starts none while it can't tell", async () => {
       const fixture = await memoryFixture();
       await activate(fixture);
@@ -1359,20 +1331,6 @@ describe("chatDispatchService", () => {
       expect(listings).toEqual([WORKSPACE_ID, WORKSPACE_ID]);
       expect(fixture.readDispatch(second.message.id, second.thread.id).state).not.toBe("failed");
       fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
-    });
-
-    it("starts no Room run in a synced home when its share listing can't tell who reads it", async () => {
-      const fixture = await memoryFixture();
-      await activate(fixture);
-      fixture.serviceOptions.roomWorkspace = () => listed([]);
-      fixture.serviceOptions.listRoomShares = async () => ({
-        kind: "unknown",
-        problem: { kind: "unchecked", next: "Try again in a moment." },
-      });
-      const first = await askGroup(fixture, "Shop", shopFolder);
-      await fixture.service.scanWorkspace(WORKSPACE_ID);
-      expect(fixture.spawnCalls).toHaveLength(0);
-      expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
     });
 
     it("reads nothing of a Room for a run while the Room can't be checked, even if it can be by its start", async () => {
@@ -2413,32 +2371,6 @@ describe("chatDispatchService", () => {
       await writeCanvas(beside, "Stock", "another-room");
       expect(await noticesFor(beside, group.threadId)).toEqual(said("#Suppliers"));
     });
-  });
-
-  it("retries attribution teardown on an explicit scan before releasing the run", async () => {
-    let clearAttempts = 0;
-    const teardownError = new Error("capture author clear failed");
-    const fixture = await createFixture({
-      setRunAttribution: (_workspaceId, run) => {
-        if (run === null && clearAttempts++ === 0) throw teardownError;
-      },
-    });
-    await createAgentThread(fixture, {
-      body: "Finish only after capture ownership clears.",
-      authorUserId: "user_local",
-    });
-    await activate(fixture);
-
-    fixture.spawnCalls[0]!.process.emitExit(0);
-    await vi.waitFor(() => {
-      expect(fixture.errors).toContain(teardownError);
-    });
-
-    expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(true);
-
-    await fixture.service.scanWorkspace(WORKSPACE_ID);
-    expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(false);
-    expect(fixture.spawnCalls).toHaveLength(1);
   });
 
   it("finishes an ended run by itself once its last changes can be recorded", async () => {

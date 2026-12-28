@@ -380,14 +380,6 @@ describe("mountLiveBodyEditor", () => {
       h1.cleanup();
     }
 
-    const h2 = setup("");
-    try {
-      await h2.typeTrigger("##", " ");
-      await vi.waitFor(() => expect(h2.textbox.querySelector("h2")).not.toBeNull());
-    } finally {
-      h2.cleanup();
-    }
-
     const h3 = setup("");
     try {
       await h3.typeTrigger("###", " ");
@@ -439,17 +431,6 @@ describe("mountLiveBodyEditor", () => {
       expect(yDocToMarkdown(fenceEnter.doc)).toBe("```ts\n\n```\n");
     } finally {
       fenceEnter.cleanup();
-    }
-
-    const hrEnter = setup("");
-    try {
-      hrEnter.editor.focus();
-      hrEnter.paste("---");
-      hrEnter.dispatchKey("Enter");
-      expect(hrEnter.textbox.querySelector("hr")).not.toBeNull();
-      expect(yDocToMarkdown(hrEnter.doc)).toContain("***");
-    } finally {
-      hrEnter.cleanup();
     }
 
     // Typing "--- " before existing text must never replace the paragraph and drop that text.

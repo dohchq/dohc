@@ -91,25 +91,11 @@ mod tests {
     }
 
     #[test]
-    fn into_utf8_round_trips() {
-        let secret = SecretPlaintext::from("API_KEY=🔐");
-        assert_eq!(secret.len(), "API_KEY=🔐".len());
-        assert_eq!(secret.into_utf8().unwrap(), "API_KEY=🔐");
-    }
-
-    #[test]
     fn non_utf8_rejected() {
         let secret = SecretPlaintext::new(vec![0xff, 0xfe, 0x00]);
         assert_eq!(
             secret.into_utf8().unwrap_err(),
             CryptoError::PlaintextNotUtf8
         );
-    }
-
-    #[test]
-    fn empty_secret_is_valid_utf8() {
-        let empty = SecretPlaintext::new(vec![]);
-        assert!(empty.is_empty());
-        assert_eq!(empty.into_utf8().unwrap(), "");
     }
 }

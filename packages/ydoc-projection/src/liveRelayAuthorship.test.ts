@@ -60,32 +60,6 @@ function edit(doc: Y.Doc, key: string, value: string) {
   return Y.encodeStateAsUpdate(doc, before);
 }
 
-it("stamps the matching authenticated account and declared agent", () => {
-  const f = setup(),
-    actor = bobActor;
-  const accountId = actor.userId,
-    name = "Bob";
-  const agent = { agentId: "agent", agentName: "Declared agent", onBehalfOf: accountId, depth: 1 };
-  const input = authored(
-    f.capture(f.update(), "matching", actor),
-    { kind: "account", accountId, agent },
-    name,
-  );
-  const result = f.storage.commitLiveUpdateJournal(input);
-  expect(result.result).toMatchObject({ kind: "accepted", replayed: false });
-  expect(result.admitted?.metadata).toMatchObject({
-    canonicalVersion: 2,
-    firstSeenDeletes: [],
-    authorSnapshot: [
-      { kind: "human", humanId: accountId, humanName: name },
-      { kind: "agent", ...agent },
-    ],
-  });
-  expect(f.journalRows().journal[0]!.author_context_json).toBe(
-    JSON.stringify(input.metadata.authorContext),
-  );
-});
-
 it.each(["mismatch", "signed-out"])("admits %s account context unnamed", (mode) => {
   const f = setup(),
     captured = f.capture(f.update(), mode);

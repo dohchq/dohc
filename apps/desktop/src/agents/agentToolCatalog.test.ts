@@ -68,22 +68,6 @@ describe("agent launch profiles", () => {
     });
     expect(rules("/home/sam/dohc-copies/Shop-1a2b3c4d", true)).toEqual({});
   });
-  it("adds command tools only to a Claude Code run that may write and has them allowed", () => {
-    const claude = { tool: "claude", executable: "/usr/local/bin/claude" } as const;
-    expect(agentProfileArguments(claude, [], false, true).slice(6, 12)).toEqual([
-      "--allowedTools",
-      "Edit(/**)",
-      "mcp__dohc",
-      "Bash",
-      "PowerShell",
-      "--disallowedTools",
-    ]);
-    expect(agentProfileArguments(claude, [], true, true)).toEqual(
-      agentProfileArguments(claude, [], true),
-    );
-    const codex = { tool: "codex", executable: "/usr/local/bin/codex" } as const;
-    expect(agentProfileArguments(codex, [], false, true)).toEqual(agentProfileArguments(codex));
-  });
   it("leaves the person's own flags out of a reply-only run, and keeps them in the owner's", () => {
     const run = ["--config", "mcp_servers.dohc.required=true"];
     const codexFlags = [

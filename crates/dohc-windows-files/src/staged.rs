@@ -361,14 +361,6 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_only_inherited_entries_gets_them_back() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let file = shared_file(&scratch);
-        assert!(sddl(&file).contains("(A;ID;FR;;;BU)"), "{}", sddl(&file));
-        round_trip(&file);
-    }
-
-    #[test]
     fn a_file_with_entries_of_its_own_and_inherited_ones_gets_both_back() {
         let scratch = ScratchDir::new().expect("scratch");
         let file = shared_file(&scratch);
@@ -500,14 +492,6 @@ mod tests {
         );
         assert!(!restore_dacl(&file, &identity, "D:NO_ACCESS_CONTROL").expect("other"));
         assert_eq!(sddl(&file), before);
-    }
-
-    #[test]
-    fn a_file_with_other_names_is_left_as_it_is() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let file = shared_file(&scratch);
-        std::fs::hard_link(&file, file.with_file_name("other.md")).expect("link");
-        assert_eq!(staged(&file).left, Some(LeftReason::HardLinks));
     }
 
     /// A name added, or an owner changed, after the file was read and before

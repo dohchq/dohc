@@ -32,39 +32,3 @@ fn p0_main_proof_held_descriptor_stays_reachable() {
         "main unlinks an inode still open for writing"
     );
 }
-
-#[cfg(target_os = "linux")]
-#[test]
-#[ignore = "run only in the task-owned Docker container with DOHC_P0_CONTAINER=1"]
-fn p0_real_cross_volume_save_uses_sibling_staging() {
-    assert_eq!(std::env::var("DOHC_P0_CONTAINER").as_deref(), Ok("1"));
-    let scratch = ScratchDir::new_named("p0-real-mount").unwrap();
-    let name = scratch.path().file_name().unwrap().to_str().unwrap();
-    let parent = format!("dev/shm/{name}");
-    let rel = format!("{parent}/notes.md");
-    let root = std::path::Path::new("/");
-    std::fs::create_dir(root.join(&parent)).unwrap();
-    std::fs::write(root.join(&rel), b"before").unwrap();
-    let mut store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
-    let j = job(&mut store, &rel);
-    assert_eq!(
-        materialize_one(&store, root, &j, &options()).unwrap(),
-        JobOutcome::Completed
-    );
-    let sibling = root.join(&parent).join(".dohc-write-displaced");
-    assert!(sibling.is_dir(), "no same-volume staging directory");
-    assert_ne!(
-        std::fs::metadata(root.join(".dohc/engine/displaced"))
-            .unwrap()
-            .dev(),
-        std::fs::metadata(&sibling).unwrap().dev()
-    );
-    assert_eq!(std::fs::read(root.join(&rel)).unwrap(), b"after");
-    // These explicit names belong to this test's unique directory in the container.
-    for item in std::fs::read_dir(&sibling).unwrap() {
-        std::fs::remove_file(item.unwrap().path()).unwrap();
-    }
-    std::fs::remove_dir(&sibling).unwrap();
-    std::fs::remove_file(root.join(&rel)).unwrap();
-    std::fs::remove_dir(root.join(&parent)).unwrap();
-}

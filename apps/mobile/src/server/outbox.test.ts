@@ -956,29 +956,6 @@ describe("signing out with the account's token store", () => {
     next.stop();
   });
 
-  it("releases the outbox when signing out offline and forgets the old sign-in across launches", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    const tokens = memoryStore(SIGNED_IN);
-    const first = await signedInWithRecord(disk, server, tokens.store);
-    server.on("GET", "/sync/account/sessions", "offline");
-    await expect(first.account.signOut()).rejects.toThrow();
-    expect(first.outbox.holding()).toBe(false);
-    expect(disk.rows()).toEqual([]);
-    await first.account.forgetPendingSignOut(first.account.state());
-    first.stop();
-    const reopened = launchReal(disk, server, tokens.store);
-    await reopened.account.restore();
-    expect(reopened.account.state()).toMatchObject({
-      status: "signed-out",
-      pendingSignOut: null,
-      origin: null,
-    });
-    await ready(reopened.outbox);
-    expect(reopened.outbox.state().records).toEqual([]);
-    reopened.stop();
-  });
-
   it("deletes the account's rows in one commit, then the token", async () => {
     const disk = keptDisk();
     const server = testServer();

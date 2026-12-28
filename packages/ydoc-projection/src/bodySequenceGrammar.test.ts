@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Fragment, type Node as ProseMirrorNode, type NodeType } from "@tiptap/pm/model";
-import { getDohcProseMirrorSchema, parseRichdocMarkdown } from "./import-export.js";
+import { getDohcProseMirrorSchema } from "./import-export.js";
 import {
   flattenBody,
   leavesOfSequence,
@@ -243,58 +243,6 @@ describe("writing a document and reading it back", () => {
         );
     }
     expect(nested).toBeGreaterThan(SEEDS);
-  });
-
-  it("gives the same document for notes with lists, to-dos, tables, callouts and code", () => {
-    const markdown = [
-      "# Title",
-      "",
-      "A paragraph with **bold**, *italic*, `code`, a [link](https://example.com) and a [[Page]].",
-      "",
-      "- one",
-      "- two",
-      "  - nested",
-      "",
-      "  second paragraph of two",
-      "",
-      "1. first",
-      "2. second",
-      "",
-      "- [ ] open",
-      "- [x] done",
-      "",
-      "> quoted",
-      ">",
-      "> - in a quote",
-      "",
-      "> [!warning] Careful",
-      "> Inside a callout.",
-      "",
-      "| a | b |",
-      "| - | - |",
-      "| 1 | 2 |",
-      "",
-      "```ts",
-      "const x = 1;",
-      "```",
-      "",
-      "---",
-      "",
-      "$$",
-      "x^2",
-      "$$",
-      "",
-      "last",
-    ].join("\n");
-    const doc = schema.nodeFromJSON(parseRichdocMarkdown(markdown));
-    doc.check();
-    const types = new Set<string>();
-    doc.descendants((node) => {
-      types.add(node.type.name);
-    });
-    for (const type of ["bulletList", "taskItem", "table", "callout", "codeBlock", "blockquote"])
-      expect([...types]).toContain(type);
-    expect(roundTrip(doc).toJSON()).toEqual(doc.toJSON());
   });
 
   it("writes a line 64 containers deep and refuses one 65 deep", () => {

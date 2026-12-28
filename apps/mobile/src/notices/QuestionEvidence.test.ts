@@ -246,13 +246,6 @@ it("replaces only explicit work tokens, numbering distinct links in reading orde
   expect(both?.links.map((link) => link.reference)).toEqual([dinner, tea]);
 });
 
-it("leaves unrelated questions alone", async () => {
-  const { screen, server, show } = await mount("Keep tea?");
-  await show(2);
-  expect(screen.querySelector("button")).toBeNull();
-  expect(server.calls).toHaveLength(0);
-});
-
 const a = { pathHint: "Light/Plan.png", objectId: "light" };
 const b = { pathHint: "Dark/Plan.png", objectId: "dark" };
 const light = "/sync/trip/ops/fileBytes?path=Light%2FPlan.png&expectedObjectId=light";

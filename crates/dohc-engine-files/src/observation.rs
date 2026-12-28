@@ -1781,33 +1781,4 @@ mod tests {
             scoped_after_incomplete + 1
         );
     }
-
-    #[test]
-    #[ignore = "manual deep, narrow tree cost measurement"]
-    fn observation_deep_workspace_cost() {
-        const DEPTH: usize = 400;
-        let f = Fixture::new();
-        let mut folder = String::new();
-        for depth in 0..DEPTH {
-            folder.push_str("d/");
-            f.write(&format!("{folder}file-{depth}.md"), "abc");
-        }
-        let cursor = f.cursor();
-        f.scan(&cursor);
-        f.scan(&cursor);
-        let mut times = Vec::new();
-        for _ in 0..21 {
-            let start = std::time::Instant::now();
-            f.scanner
-                .observe(f.root.path(), &CancellationToken::new())
-                .unwrap();
-            times.push(start.elapsed());
-        }
-        times.sort();
-        assert_eq!(f.feed.state.lock().unwrap().listing.len(), DEPTH);
-        eprintln!(
-            "OBSERVATION_DEEP_COST folders={DEPTH} files={DEPTH} observed_scan_median_ms={:.3}",
-            times[10].as_secs_f64() * 1000.0,
-        );
-    }
 }

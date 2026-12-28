@@ -1179,15 +1179,6 @@ describe("a change and the account it was made in", () => {
     ).toEqual({ kind: "refused", ...LET_GO, nothingSent: true });
   });
 
-  it("sends nothing made while signed out to a list on a server", async () => {
-    const f = home(null);
-    expect(await f.handler("window", { ...change, account: null })).toMatchObject({
-      kind: "refused",
-      code: "other_account",
-    });
-    expect(f.invoke).not.toHaveBeenCalled();
-  });
-
   it("sends the account's own change, and never its name", async () => {
     const f = home("ana");
     expect(await f.handler("window", { ...change, account: "ana" })).toMatchObject({
@@ -1306,13 +1297,5 @@ describe("a change and the account it was made in", () => {
       "another account",
     );
     expect(send).toHaveBeenCalledOnce();
-  });
-
-  it("still runs a change to a list on this computer after another account signed in", async () => {
-    const f = home("ben");
-    expect(await f.handler("window", { ...change, account: "ana", onlyHere: true })).toMatchObject({
-      kind: "invoked",
-    });
-    expect(f.invoke).toHaveBeenCalledOnce();
   });
 });

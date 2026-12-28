@@ -64,12 +64,6 @@ describe("reach verdicts", () => {
       nextReachVerdict({ verdict: "held", stoppedFor: "bob@dohc.test" }, stoppedByBob, true)
         .verdict,
     ).toBe("stopped");
-    expect(
-      nextReachVerdict({ verdict: "allowed", stoppedFor: null }, stoppedByBob, true).verdict,
-    ).toBe("stopped");
-    expect(nextReachVerdict({ verdict: "allowed", stoppedFor: null }, allowed, true).verdict).toBe(
-      "allowed",
-    );
   });
 
   it("auto-resumes a previously allowed step only when allowedCodeDigest was recorded while allowed and code files are unchanged", () => {

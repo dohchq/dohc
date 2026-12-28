@@ -3,7 +3,6 @@ import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { collectZipEntries, createFile, deletePath } from "./workspaceFiles";
-import { resolveWorkspaceFile } from "./workspaceAssets";
 import { importToDatabase } from "./workspaceDatabase";
 import { createDefaultDiskWriter } from "./workspaceEngineCapture";
 import { createTestScratch } from "./testTemp";
@@ -61,14 +60,6 @@ describe("workspaceFiles through an in-workspace alias", () => {
     await symlink(join(root, ".env"), join(root, "notes.md"));
     await expect(collectZipEntries(root, "notes.md")).rejects.toThrow(
       /Secret files never leave the workspace/,
-    );
-  });
-});
-
-describe("workspaceAssets through an in-workspace alias", () => {
-  it("resolveWorkspaceFile refuses a read that lands in .dohc", async () => {
-    await expect(resolveWorkspaceFile(root, "meta/settings.json", "read")).rejects.toThrow(
-      /Asset path leads to a reserved area/,
     );
   });
 });

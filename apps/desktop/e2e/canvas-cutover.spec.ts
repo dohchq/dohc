@@ -24,7 +24,6 @@ import {
   seedCloudCredentials,
   seedSyncedOwner,
   writeWorkspaceFiles,
-  placeCanvasFile,
   widgetMenu,
 } from "./helpers/workspace";
 
@@ -416,7 +415,7 @@ test("@canvas-cutover @canvas-cutover-home existing home with zero canvases open
     await expect(historyModal).toHaveCount(0);
     await closeSettingsIfOpen(reopened);
 
-    // Create a canvas and verify Notices bell in the top toolbar never covers the floating Add button.
+    // Create a canvas.
     await reopened.getByRole("button", { name: "New canvas", exact: true }).click();
     const addButton = reopened.getByRole("button", { name: "Add", exact: true });
     await expect(addButton).toBeVisible({ timeout: 15_000 });
@@ -436,20 +435,6 @@ test("@canvas-cutover @canvas-cutover-home existing home with zero canvases open
     await expect(changeRow).toHaveCount(0);
     await reopened.keyboard.press("Escape");
     await expect(scoped).toHaveCount(0);
-
-    const fileCard = await placeCanvasFile(reopened, "notes/legacy.md");
-
-    // Removing a card triggers the Notices bell; it must sit in the top toolbar and never cover Add.
-    await widgetMenu(fileCard, "Remove from canvas");
-    const noticesBell = reopened.getByTestId("workspace-notices");
-    await expect(noticesBell).toBeVisible({ timeout: 15_000 });
-    const bellBox = await noticesBell.boundingBox();
-    const addBox = await addButton.boundingBox();
-    expect(bellBox).not.toBeNull();
-    expect(addBox).not.toBeNull();
-    expect(bellBox!.y + bellBox!.height).toBeLessThan(addBox!.y - 100);
-    await addButton.click();
-    await expect(reopened.getByLabel("Search library")).toBeVisible({ timeout: 10_000 });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

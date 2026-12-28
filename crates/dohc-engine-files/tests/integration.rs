@@ -1,7 +1,5 @@
 mod common;
 
-#[path = "actor.rs"]
-mod actor;
 #[path = "capture.rs"]
 mod capture;
 #[path = "differential.rs"]
@@ -18,7 +16,5 @@ mod moves;
 mod reconcile;
 #[path = "scan.rs"]
 mod scan;
-#[path = "scan_performance.rs"]
-mod scan_performance;
 #[path = "watch.rs"]
 mod watch;

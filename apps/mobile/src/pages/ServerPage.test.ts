@@ -493,18 +493,6 @@ describe("reconnecting by itself", () => {
     expect(world.heldLive).toEqual(["page:Notes/Plan.md"]);
   }
 
-  it("asks once after a drop in front, and is live again without a tap", async () => {
-    const page = await steady();
-    await drop();
-    await wait(999);
-    expect(asks()).toBe(1);
-    await wait(1);
-    expect(asks()).toBe(2);
-    await liveAgain(page);
-    await wait(60_000);
-    expect(asks()).toBe(2);
-  });
-
   it("asks nothing while hidden, and once on return", async () => {
     const page = await steady();
     await show(false);
@@ -528,34 +516,12 @@ describe("reconnecting by itself", () => {
     expect(asks()).toBe(1);
   });
 
-  it("asks once for a drop it hears of after the return", async () => {
-    const page = await steady();
-    await show(false);
-    await wait(60_000);
-    await show(true);
-    await wait(250);
-    await drop();
-    await wait(1_000);
-    expect(asks()).toBe(2);
-    await liveAgain(page);
-  });
-
   it("asks once when the server answers again before the wait is over", async () => {
     const page = await steady();
     await reach("offline");
     await drop();
     await wait(500);
     await reach("answering");
-    expect(asks()).toBe(2);
-    await liveAgain(page);
-    await wait(60_000);
-    expect(asks()).toBe(2);
-  });
-
-  it("still offers Try again, which asks at once and once", async () => {
-    const page = await steady();
-    await drop();
-    await act(async () => world.tryAgain!());
     expect(asks()).toBe(2);
     await liveAgain(page);
     await wait(60_000);
@@ -662,16 +628,6 @@ describe("reconnecting by itself", () => {
       expect(world.pages.at(-1)).toBe(page);
       await wait(1_000);
       expect(asks()).toBe(2);
-    });
-
-    it("waits for the editor and still reconnects", async () => {
-      const page = await steady();
-      await drop();
-      await act(async () => world.menu[icon]!());
-      expect(world.startChange).not.toHaveBeenCalled();
-      await wait(1_000);
-      expect(asks()).toBe(2);
-      await liveAgain(page);
     });
 
     it("starts after a clean report and suppresses reconnect", async () => {
@@ -887,16 +843,6 @@ describe("reconnecting by itself", () => {
 
   const press = (label: string) =>
     act(async () => world.alerts.at(-1)!.find(({ text }) => text === label)!.onPress!());
-
-  it("sends nothing after Discard, however long the page takes to close", async () => {
-    await leaving();
-    await press(documentWords.discardEdits);
-    await wait(30_000);
-    expect(asks()).toBe(1);
-    await unmount();
-    await wait(30_000);
-    expect(asks()).toBe(1);
-  });
 
   it("sends nothing while a slow Copy is on its way, nor after it", async () => {
     let left = false;

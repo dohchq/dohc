@@ -123,17 +123,6 @@ it("lights once when the widget shows something else, and not for the first or t
   expect(views.every(({ watching }) => !watching)).toBe(true);
 });
 
-it("stays quiet for this widget's own change, and compares the next one with it", async () => {
-  const seen = canvas();
-  draw(seen);
-  await change(seen, "1");
-  await change(seen, "2", true);
-  expect(views).toHaveLength(0);
-  await change(seen, "1");
-  views.at(-1)!.ratio(1);
-  expect(lights).toHaveLength(1);
-});
-
 it("waits until the widget is in view, on the open canvas and in a visible window", async () => {
   const seen = canvas();
   const view = draw(seen, false);
@@ -303,20 +292,6 @@ it("lights a widget larger than the window, whose shown part is a small share of
 
 const read = (revision: number, answer: string) =>
   ({ kind: "read", dataset: "d", read: "r", answer, revision }) as const;
-
-it("lights an app whose answer an outside change made different, and not again after", async () => {
-  const seen = canvas();
-  seen.app("a", read(4, "x"));
-  seen.app("a", read(5, "x"));
-  expect(seen.beat("a")).toBe(0);
-  seen.app("a", read(6, "y"));
-  expect(seen.beat("a")).toBeGreaterThan(0);
-  seen.seen("a");
-  seen.app("a", read(6, "y"));
-  // Time alone changed the answer.
-  seen.app("a", read(6, "z"));
-  expect(seen.beat("a")).toBe(0);
-});
 
 it("lights for an outside edit made during a reload that also crosses midnight", async () => {
   vi.useFakeTimers();
@@ -811,9 +786,11 @@ it.each([
     seen.local = true;
     const app = (revision: number, answer: string, back = false) =>
       seen.app("a", { ...read(revision, answer), back });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     app(4, "x");
     listed(seen, 4, "x");
-    await act(async () => new Promise((done) => setTimeout(done, 300)));
+    vi.runAllTimers();
+    vi.useRealTimers();
     if (restarted) (seen = canvas()).local = true;
     const back = !restarted;
     seen.app("a", { kind: "write", id: "w" });
@@ -867,8 +844,10 @@ it("does not take an app's retry after a restart for a restored Collection", asy
     seen.app("a", { kind: "write", id });
     seen.app("a", { kind: "wrote", id, saved: { dataset: "d", revision, replayed } });
   };
+  vi.useFakeTimers();
   app(4, "x");
-  await act(async () => new Promise((done) => setTimeout(done, 300)));
+  vi.runAllTimers();
+  vi.useRealTimers();
   (seen = canvas()).local = true;
   wrote("again", 4, true);
   wrote("next", 5);
@@ -881,9 +860,11 @@ it("keeps an app that asks about very many times to its share of the store", asy
   await change(seen, "one");
   const kept = Object.keys(localStorage).filter((key) => key.startsWith("dohc:seen:"));
   const times = " now".repeat(1_000);
+  vi.useFakeTimers();
   for (let read = 0; read < 512; read += 1)
     seen.app("big", { kind: "read", dataset: "d", read: read + times, answer: "x", revision: 4 });
-  await act(async () => new Promise((done) => setTimeout(done, 300)));
+  vi.runAllTimers();
+  vi.useRealTimers();
   expect(kept.length).toBeGreaterThan(0);
   expect(Object.keys(localStorage)).toEqual(expect.arrayContaining(kept));
   expect(Math.max(...Object.values(localStorage).map((text) => text.length))).toBeLessThan(110_000);

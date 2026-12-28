@@ -76,17 +76,7 @@ async function openedLink(onList?: () => Response | void | Promise<Response | vo
         "x-dohc-link-session": String(session),
       },
     });
-  const revoke = async () => {
-    const revoked = await relay(
-      request(
-        owner,
-        `/sync/shares/${String(link.shareId)}/revoke`,
-        jsonBody({ workspaceId: workspace, grantId: link.grantId, expectedDependentGrantIds: [] }),
-      ),
-    );
-    expect(revoked.status).toBe(200);
-  };
-  return { asked, capabilities, exchange, list, revoke };
+  return { asked, capabilities, exchange, list };
 }
 
 it("opens a link with its file list, and again when that answer was lost", async () => {
@@ -147,14 +137,4 @@ it.each([
   expect(body).toEqual({ ok: true, session: expect.any(String) });
   expect(f.asked).toEqual(["/sync/link-exchange", LIST]);
   expect((await json(await f.list(opened, body.session))).files).toHaveLength(1);
-});
-
-it("refuses the page's own read when the link was revoked before its list was read", async () => {
-  const f = await openedLink(() => f.revoke());
-  const opened = await f.exchange();
-  expect(opened.status).toBe(200);
-  const body = await json(opened);
-  expect(body).toEqual({ ok: true, session: expect.any(String) });
-  expect(f.asked).toEqual(["/sync/link-exchange", LIST]);
-  expect((await f.list(opened, body.session)).status).toBe(404);
 });

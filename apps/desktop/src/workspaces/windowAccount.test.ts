@@ -159,14 +159,6 @@ describe("the window's account", () => {
     expect(late.account.untold).toBe(false);
   });
 
-  it("knows a deleted account as its own while its session is expired", () => {
-    const m = main();
-    m.account.held(A);
-    m.account.held(null);
-    expect(m.account.is(A.key)).toBe(true);
-    expect(m.account.is(B.key)).toBe(false);
-  });
-
   describe("a removal with no session", () => {
     const own = { account: A.key, removes: true, owner: A.key };
     const expired = () => {

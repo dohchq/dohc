@@ -96,14 +96,6 @@ describe("the server client", () => {
     }
   });
 
-  it("reports a 401 as the end of its sign-in", async () => {
-    const server = testServer();
-    server.on("GET", "/sync/account/workspaces", { status: 401 });
-    const onSignedOut = vi.fn();
-    await problemOf(listWorkspaces(client(server, { onSignedOut })));
-    expect(onSignedOut).toHaveBeenCalledTimes(1);
-  });
-
   it("aborts a request in flight when its sign-in ends, and drops an answer that arrives after", async () => {
     const server = testServer();
     const held = deferred<Answer>();

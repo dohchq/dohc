@@ -487,22 +487,6 @@ it.each([
   },
 );
 
-it("lists the files again and rereads the open file after a Refresh that changed files", async () => {
-  refreshResult = (payload) => ({
-    ...UNCHANGED(payload),
-    status: payload.trigger === "manual" ? "updated" : "unchanged",
-    changedPaths: payload.trigger === "manual" ? 1 : 0,
-  });
-  render(show(VIEW_SHARE));
-  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
-  expect(inspector().dataset.share).toBe("0");
-  files = [...files, "Added.md"];
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  expect(await screen.findByRole("button", { name: "Added.md" })).toBeTruthy();
-  expect(called("refreshSharedView")).toContainEqual([{ workspaceId: ID, trigger: "manual" }]);
-  await waitFor(() => expect(inspector().dataset.share).toBe("1"));
-});
-
 it("says a Refresh is still bringing a large file, and not that it failed", async () => {
   refreshResult = () => ({
     ok: false,

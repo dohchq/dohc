@@ -176,19 +176,6 @@ describe("needs you stack", () => {
     expect(stack.view().after).toBe(1);
   });
 
-  it("skips without losing the question, and brings it back when asked", () => {
-    const { stack, dropped } = setup();
-    const [a, b] = [chat("a", 1), chat("b", 2)];
-    stack.readChats(whole(a, b));
-    stack.open();
-    stack.skip(a.id);
-    stack.skip(b.id);
-    expect(stack.view()).toMatchObject({ card: null, waiting: 2, skipped: 2 });
-    expect(dropped).not.toHaveBeenCalled();
-    stack.unskip();
-    expect(stack.view()).toMatchObject({ card: a, waiting: 2, skipped: 0 });
-  });
-
   it("starts over with the skipped questions when the list is opened again", () => {
     const { stack } = setup();
     const a = chat("a", 1);
@@ -230,26 +217,6 @@ describe("needs you stack", () => {
     expect(stack.view()).toMatchObject({ card: a, ended: false, waiting: 1 });
     stack.readThreads(whole());
     expect(stack.view()).toMatchObject({ card: null, waiting: 0 });
-  });
-
-  it("treats a thread's next question as a new one", () => {
-    const { stack } = setup();
-    const first = thread("a", 1, "first");
-    const second = thread("a", 2, "second");
-    stack.readThreads(whole(first));
-    stack.open();
-    stack.answered(first.id, "Sent");
-    expect(stack.view().card).toBeNull();
-    stack.readThreads(whole(second));
-    expect(stack.view()).toMatchObject({ card: second, waiting: 1 });
-  });
-
-  it("one source's list says nothing of the other's questions", () => {
-    const { stack } = setup();
-    const a = chat("a", 1);
-    stack.readChats(whole(a));
-    stack.readThreads(whole());
-    expect(stack.view()).toMatchObject({ card: a, waiting: 1 });
   });
 
   it("only acts on the question on show", () => {

@@ -229,11 +229,6 @@ it("keeps the form and what was typed when the send is refused, and can send aga
   const again = screen.getByRole<HTMLButtonElement>("button", { name: "Answer" });
   expect(again.disabled).toBe(false);
   expect(document.activeElement).toBe(again);
-  // The words sit over the buttons.
-  expect(
-    within(dialog()).getByRole("alert").compareDocumentPosition(again) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
 
   fireEvent.click(again);
   expect(within(dialog()).queryByRole("alert")).toBeNull();

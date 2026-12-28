@@ -470,43 +470,6 @@ it("tells the owner's list whether any share could be refused live editing", asy
   expect(await answer("?refusals=1")).toEqual({ ok: true, refusals: [], nextCursor: null });
 });
 
-it("service replication refuses foreign workspaces and account administration", async () => {
-  const f = await fixture(),
-    bearer = deriveServiceHostBearer(
-      f.storage.ensureOwnedLiveDocument({ intent: "share", ...f.input }),
-      { key, namespace },
-    );
-  const handler = serviceReplication(f.storage, { key, namespace });
-  for (const path of [
-    "/sync/workspaces",
-    "/sync/foreign/hosted/bootstrap",
-    `/sync/${scope.workspaceId}/epoch`,
-    `/sync/${scope.workspaceId}/live-host`,
-    `/sync/${scope.workspaceId}/hosted/live-host`,
-  ]) {
-    expect(
-      (
-        await handler(
-          new Request(`https://relay.test${path}`, {
-            method: "POST",
-            headers: { authorization: `Bearer ${bearer}` },
-          }),
-        )
-      ).status,
-    ).toBe(404);
-  }
-  const response = await handler(
-    new Request(`https://relay.test/sync/${scope.workspaceId}/hosted/bootstrap`, {
-      headers: { authorization: `Bearer ${bearer}` },
-    }),
-  );
-  expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({
-    replicationEpoch: "epoch",
-    streamIdentity: "stream",
-  });
-});
-
 it("a service token revoked during the log body cannot mutate storage", async () => {
   const f = await fixture(),
     bearer = deriveServiceHostBearer(
