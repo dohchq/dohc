@@ -1107,8 +1107,10 @@ jobs:
             echo "Workspace engine: restored from main's cache, optimized." | tee -a "$GITHUB_STEP_SUMMARY"
             DOHC_DESKTOP_PARALLEL_BUILD=1 pnpm build:desktop
           else
-            # Only PRs use the faster unoptimized engine. No check saves a cache.
-            pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc ${{ github.event_name == 'pull_request' && '--unoptimized' || '' }} &
+            # PRs and pushes to main use the faster unoptimized engine. On main, Warm CI
+            # caches builds the one that ships at the same time, and later runs restore
+            # that. No check saves a cache.
+            pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && '--unoptimized' || '' }} &
             engine=$!
             desktop_status=0
             pnpm build:desktop || desktop_status=$?

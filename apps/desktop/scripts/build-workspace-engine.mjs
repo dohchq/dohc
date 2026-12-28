@@ -56,8 +56,9 @@ async function repositoryCrates(repoRoot, env, runCargo) {
 
 /**
  * Builds the engine that ships, and stages it for packaging. `unoptimized` is only for the
- * pull request check: it compiles this repository's crates without optimization, in about a
- * quarter of the time. Dependencies stay optimized, so a restored Cargo cache still serves them.
+ * checks of pull requests and pushes to main: it compiles this repository's crates without
+ * optimization, in about a quarter of the time. Dependencies stay optimized, so a restored
+ * Cargo cache still serves them.
  */
 export async function buildWorkspaceEngine({
   repoRoot = defaultRepoRoot,
@@ -97,7 +98,7 @@ export async function buildWorkspaceEngine({
 
   copyFileSync(builtBinary, stagedBinary);
   if (!binaryName.endsWith(".exe")) chmodSync(stagedBinary, 0o755);
-  const kind = unoptimized ? "NOT optimized, for a pull request check only" : "optimized";
+  const kind = unoptimized ? "NOT optimized, for a check only" : "optimized";
   console.log(
     `[workspace-engine] staged ${stagedBinary}${target ? ` from target ${target}` : ""} (${kind})`,
   );
