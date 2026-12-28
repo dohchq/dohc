@@ -6,8 +6,8 @@ import type {
   CollectionRecord,
   CollectionRecordGroup,
   CollectionSummary,
-  CollectionValue,
 } from "@dohc/workspace-contracts";
+import { valueKey } from "./values";
 
 /**
  * Runs one `collections.query` request. Hosts bind this to their transport:
@@ -60,12 +60,6 @@ export interface CollectionStoreOptions {
   onReuseRecord?: (kept: CollectionRecord, fresh: CollectionRecord) => void;
 }
 
-function groupKey(value: CollectionValue): string {
-  return JSON.stringify(value, (_key, raw: unknown) =>
-    typeof raw === "bigint" ? `bigint:${raw}` : raw,
-  );
-}
-
 function mergeGroups(
   existing: CollectionRecordGroup[] | null,
   incoming: CollectionRecordGroup[] | null,
@@ -73,9 +67,9 @@ function mergeGroups(
   if (!existing) return incoming;
   if (!incoming) return existing;
   const merged = existing.map((group) => ({ ...group }));
-  const byKey = new Map(merged.map((group) => [groupKey(group.value), group]));
+  const byKey = new Map(merged.map((group) => [valueKey(group.value), group]));
   for (const group of incoming) {
-    const match = byKey.get(groupKey(group.value));
+    const match = byKey.get(valueKey(group.value));
     if (match) {
       match.records = [...match.records, ...group.records];
     } else {
