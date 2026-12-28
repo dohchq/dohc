@@ -1672,6 +1672,21 @@ describe("a value that arrives behind an open editor", () => {
     expect(sent(invoke, edit)[0]!.input).toMatchObject({ expectedVersion: 3 });
   });
 
+  it("never saves a panel name over a value hidden by the person's own edit", async () => {
+    const { invoke, arrive } = await opened();
+    holdFirstEdit(invoke);
+    type("Name", "Mine");
+    fireEvent.click(screen.getByRole("button", { name: /^Open (Alice|Mine)$/ }));
+    fireEvent.click(within(panel()).getByRole("button", { name: "Mine" }));
+    await arrive({ [name]: "Theirs" });
+    const input = within(panel()).getByRole("textbox", { name: "Name" });
+    fireEvent.change(input, { target: { value: "Mine again" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(mark("Name")).toBe("refused"));
+    expect(cell("Name").textContent).toMatch(/^TheirsNot saved: Mine again/);
+    expect(sent(invoke, edit)).toHaveLength(1);
+  });
+
   it("never saves over a value that came back behind text left in an open editor", async () => {
     const { invoke, arrive, leave } = await opened();
     fireEvent.click(cell("Name"));

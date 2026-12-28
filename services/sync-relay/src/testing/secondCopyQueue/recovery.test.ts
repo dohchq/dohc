@@ -254,7 +254,16 @@ const unfinished = [
   "file-durable",
   "chunk",
 ];
-it.each([...unfinished, "manifest", "ready", "stage-retired", "bound"])(
+it.each([
+  ...unfinished,
+  "manifest",
+  "ready",
+  "stage-retired",
+  "bound",
+  "part-staged",
+  "part-stored",
+  "retired",
+])(
   "recovers a protected capture after exit at %s",
   async (phase) => {
     const { root, pair, remote } = crash(phase, "protected");

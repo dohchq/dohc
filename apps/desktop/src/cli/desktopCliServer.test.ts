@@ -1122,7 +1122,7 @@ describe("a received copy that takes no writes, through the CLI", () => {
     ).rejects.toThrow("Editing a page isn't possible here. Your membership ended.");
   });
 
-  it("refuses a page edit in a received share while another account is signed in", async () => {
+  it("refuses every page and record write in a received share while another account is signed in", async () => {
     const f = joinedFixture("edit");
     f.dependencies.sharedViewOf = vi.fn(() => ({
       access: "edit" as const,
@@ -1133,6 +1133,23 @@ describe("a received copy that takes no writes, through the CLI", () => {
     const context = await f.create().openCliWorkspace(f.joined);
     const why =
       "isn't possible here. This computer is signed in to a different account than the one the owner invited.";
+    await expect(
+      context.collections!.writes.createRecord({
+        collectionPath: "tasks",
+        name: "b",
+        author: AGENT_AUTHOR,
+      }),
+    ).rejects.toThrow(`Adding a Collection record ${why}`);
+    await expect(
+      context.collections!.writes.setFields({
+        recordPath: "tasks/a.md",
+        fields: { title: "A" },
+        author: AGENT_AUTHOR,
+      }),
+    ).rejects.toThrow(`Changing a Collection record ${why}`);
+    await expect(
+      context.documents!.create({ path: "top.md", markdown: "Top", origin: AGENT_ORIGIN }),
+    ).rejects.toThrow(`Adding a page ${why}`);
     await expect(
       context.documents!.edit({
         path: "notes/plan.md",

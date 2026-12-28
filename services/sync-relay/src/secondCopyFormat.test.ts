@@ -1,6 +1,10 @@
 import { randomBytes } from "node:crypto";
+import { closeSync, copyFileSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import type { RelayCommit } from "./secondCopyCommits";
+import { applyRelayCommit, RelayCommitReader, type RelayCommit } from "./secondCopyCommits";
 import {
   assertFollows,
   logName,
@@ -14,6 +18,7 @@ import {
   type LogObject,
   type LogPlace,
 } from "./secondCopyFormat";
+import type { SqliteDb } from "./storage/types";
 
 const KEY = randomBytes(32);
 const NAMESPACE = "a-relay-namespace";
@@ -90,6 +95,65 @@ describe("log objects", () => {
     for (const index of [0, -1, 1.5, 1e12, Number.NaN])
       expect(() => logName(1, index)).toThrow("Not a place");
     expect(() => logPrefix(1_000_000)).toThrow("Not a place");
+  });
+
+  it("rebuilds a database from commits that went through sealed objects", async () => {
+    const root = mkdtempSync(join(tmpdir(), "relay-format-"));
+    const path = join(root, "relay.sqlite");
+    const copyPath = join(root, "copy.sqlite");
+    const db = new DatabaseSync(path);
+    const reader = new RelayCommitReader(path);
+    try {
+      db.exec("PRAGMA journal_mode = WAL; CREATE TABLE notes (id INTEGER PRIMARY KEY, body)");
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      copyFileSync(path, copyPath);
+      reader.hold(db as unknown as SqliteDb);
+      const insert = db.prepare("INSERT INTO notes (body) VALUES (randomblob(?))");
+      for (const size of [10, 9_000, 300_000]) insert.run(size);
+      db.exec("DELETE FROM notes WHERE id = 3");
+      db.exec("VACUUM");
+      const commits: RelayCommit[] = [];
+      for (let next = reader.next(); next; next = reader.next()) commits.push(next);
+      expect(commits.length).toBe(5);
+
+      // Several commits in one object, one in the next, and one object that only keeps the place.
+      const batches = [commits.slice(0, 4), commits.slice(4), []];
+      const file = openSync(copyPath, "r+");
+      let object: LogObject = { ...place(), ...FULL };
+      let sealed = await sealLogObject(KEY, object);
+      assertFollows(NAMESPACE, null, await openLogObject(KEY, 1, 1, sealed));
+      for (const batch of batches) {
+        const previous: { place: LogObject; hash: string } = {
+          place: object,
+          hash: objectHash(sealed),
+        };
+        const stamp: number = object.stamp + batch.length;
+        object = {
+          ...place({ index: object.index + 1, previous: previous.hash, stamp }),
+          nonce: `nonce-${stamp}`,
+          kind: "commits",
+          from: object.stamp,
+          commits: batch,
+        };
+        sealed = await sealLogObject(KEY, object);
+        const opened = await openLogObject(KEY, 1, object.index, sealed);
+        expect(opened).toEqual(object);
+        assertFollows(NAMESPACE, previous, opened);
+        if (opened.kind === "commits")
+          for (const each of opened.commits) applyRelayCommit(file, each);
+      }
+      closeSync(file);
+    } finally {
+      reader.close();
+      db.close();
+    }
+    expect(readFileSync(copyPath).equals(readFileSync(path))).toBe(true);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("keeps a full copy's list of parts", async () => {
+    const object: LogObject = { ...place(), ...FULL };
+    expect(await openLogObject(KEY, 1, 1, await sealLogObject(KEY, object))).toEqual(object);
   });
 
   it("refuses an object that was sealed for another place", async () => {

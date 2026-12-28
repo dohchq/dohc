@@ -735,6 +735,16 @@ describe("What this invitation includes", () => {
       expect(at).toEqual(["Trips/Lisbon plan.md"]);
     });
 
+    it("asks main again when a link or person changes in the same dialog", async () => {
+      place("Trips/Lisbon plan.md");
+      const sheet = live();
+      await button("Move Lisbon plan here");
+      stays["Trips/Lisbon plan.md"] = "canvas-linked";
+      sheet.sharesChanged("a link was made");
+      await waitFor(noButtons);
+      expect((await section()).textContent).toContain("This canvas is shared by a link");
+    });
+
     it("offers nothing on the old answer while main is asked again", async () => {
       const u = userEvent.setup();
       place("Trips/Lisbon plan.md", "Trips/Budget.md");

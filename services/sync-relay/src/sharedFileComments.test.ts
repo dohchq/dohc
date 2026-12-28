@@ -673,76 +673,74 @@ describe("sharing something shares its comments", () => {
 
 // Someone who opened a link in dohc holds a copy of the link's share, which reads no comments.
 describe("a link's copy", () => {
-  for (const [access, limit] of [
-    ["comment", 500],
-    ["edit", 1],
-  ] as const)
-    it(`reads the threads that start once its person is named, and every edit all along: ${access}, ${limit}`, async () => {
-      const r = await relay();
-      const shareId = await share(r, CARA, ["docs"]);
-      await owner(r, put("docs/page.md"), ...thread("a"));
-      let at: readonly [string, string] = ["docs/page.md", TEXT];
-      const change = async (path = at[0]) => {
-        const content = `${at[1]}, changed`;
-        await putBlob(r.h, OWNER, WS, content);
-        const before = { objectId: FILE, beforePath: at[0], beforeContent: at[1] };
-        const operation = path === at[0] ? "write" : "rename";
-        await owner(r, moment(path, content, { ...before, operation }));
-        at = [path, content];
-      };
-      const first = open(r, shareId, access);
-      const second = open(r, shareId, access);
-      const ben = copyOf(r, BEN, shareId, limit);
-      const pull = async () => {
-        const messages = await ben.pull();
-        expect(ben.holds()).toEqual({ [at[0]]: sha256(at[1]) });
-        expect(ben.refused).toEqual([]);
-        return messages;
-      };
-      expect(await pull()).toEqual([]);
+  for (const access of ["comment", "edit"] as const)
+    for (const limit of [500, 1])
+      it(`reads the threads that start once its person is named, and every edit all along: ${access}, ${limit}`, async () => {
+        const r = await relay();
+        const shareId = await share(r, CARA, ["docs"]);
+        await owner(r, put("docs/page.md"), ...thread("a"));
+        let at: readonly [string, string] = ["docs/page.md", TEXT];
+        const change = async (path = at[0]) => {
+          const content = `${at[1]}, changed`;
+          await putBlob(r.h, OWNER, WS, content);
+          const before = { objectId: FILE, beforePath: at[0], beforeContent: at[1] };
+          const operation = path === at[0] ? "write" : "rename";
+          await owner(r, moment(path, content, { ...before, operation }));
+          at = [path, content];
+        };
+        const first = open(r, shareId, access);
+        const second = open(r, shareId, access);
+        const ben = copyOf(r, BEN, shareId, limit);
+        const pull = async () => {
+          const messages = await ben.pull();
+          expect(ben.holds()).toEqual({ [at[0]]: sha256(at[1]) });
+          expect(ben.refused).toEqual([]);
+          return messages;
+        };
+        expect(await pull()).toEqual([]);
 
-      // Renamed, named and saved before the copy asks again.
-      await change("docs/new.md");
-      first.name();
-      await change();
-      await owner(r, say("a-2", "a"));
-      expect(await pull()).toEqual([]);
-      await owner(r, ...thread("b"));
-      expect(await pull()).toEqual(["b-1"]);
-      const reply = (id: string) => say(`ben-${id}`, id, { authorUserId: BEN });
-      expect(await write(r, BEN, shareId, reply("a"))).toBe(403);
-      expect(await write(r, BEN, shareId, reply("b"))).toBe(200);
+        // Renamed, named and saved before the copy asks again.
+        await change("docs/new.md");
+        first.name();
+        await change();
+        await owner(r, say("a-2", "a"));
+        expect(await pull()).toEqual([]);
+        await owner(r, ...thread("b"));
+        expect(await pull()).toEqual(["b-1"]);
+        const reply = (id: string) => say(`ben-${id}`, id, { authorUserId: BEN });
+        expect(await write(r, BEN, shareId, reply("a"))).toBe(403);
+        expect(await write(r, BEN, shareId, reply("b"))).toBe(200);
 
-      // Named through a second link too. When the first name ends, the second one goes on.
-      await change();
-      second.name();
-      await owner(r, say("b-2", "b"), ...thread("c"));
-      const named = ["b-1", "b-2", "ben-b", "c-1"];
-      expect(await pull()).toEqual(named);
-      await change();
-      first.end();
-      await owner(r, say("b-3", "b"));
-      expect(await pull()).toEqual(["b-1", "b-2", "b-3", "ben-b", "c-1"]);
+        // Named through a second link too. When the first name ends, the second one goes on.
+        await change();
+        second.name();
+        await owner(r, say("b-2", "b"), ...thread("c"));
+        const named = ["b-1", "b-2", "ben-b", "c-1"];
+        expect(await pull()).toEqual(named);
+        await change();
+        first.end();
+        await owner(r, say("b-3", "b"));
+        expect(await pull()).toEqual(["b-1", "b-2", "b-3", "ben-b", "c-1"]);
 
-      // Nobody named any more: the link opened again gives files alone.
-      await change();
-      second.end();
-      const again = open(r, shareId, access);
-      await owner(r, say("b-4", "b"), ...thread("d"));
-      const kept = ["b-1", "b-2", "b-3", "ben-b", "c-1"];
-      expect(await pull()).toEqual(kept);
-      await change("docs/page.md");
-      again.name();
-      await change();
-      await owner(r, say("d-2", "d"), say("b-5", "b"));
-      expect(await pull()).toEqual(kept);
-      await owner(r, ...thread("e"));
-      expect(await pull()).toEqual([...kept, "e-1"].sort());
-      await change();
-      await pull();
-      expect(await threads(r, BEN, shareId)).toEqual(["e"]);
-      expect(await threads(r, CARA, shareId)).toEqual(["a", "b", "c", "d", "e"]);
-    });
+        // Nobody named any more: the link opened again gives files alone.
+        await change();
+        second.end();
+        const again = open(r, shareId, access);
+        await owner(r, say("b-4", "b"), ...thread("d"));
+        const kept = ["b-1", "b-2", "b-3", "ben-b", "c-1"];
+        expect(await pull()).toEqual(kept);
+        await change("docs/page.md");
+        again.name();
+        await change();
+        await owner(r, say("d-2", "d"), say("b-5", "b"));
+        expect(await pull()).toEqual(kept);
+        await owner(r, ...thread("e"));
+        expect(await pull()).toEqual([...kept, "e-1"].sort());
+        await change();
+        await pull();
+        expect(await threads(r, BEN, shareId)).toEqual(["e"]);
+        expect(await threads(r, CARA, shareId)).toEqual(["a", "b", "c", "d", "e"]);
+      });
 
   it("takes nothing from someone invited by name, on the same share or on their own", async () => {
     const r = await relay();
@@ -1176,39 +1174,49 @@ function copyOf(r: Relay, as: string, shareId: string, limit = 500) {
 }
 
 describe("a copy of a share", () => {
-  for (const [access, limit] of [
-    ["view", 8],
-    ["comment", 500],
-    ["edit", 8],
-  ] as const)
-    it(`holds every comment that comes with the file, at ${access}, ${limit} ops at a time`, async () => {
-      const r = await relay();
-      // Comments sent before their file, then a move in, then edits after the comments.
-      await owner(r, ...thread("first"), put("private/page.md"), ...thread("private"));
-      await owner(
-        r,
-        moment("docs/other.md", TEXT, { objectId: "other" }),
-        start("other", { linkedObjectId: "other" }),
-        say("other-1", "other"),
-        moment("docs/other.md", TEXT, {
-          objectId: "other",
-          beforePath: "docs/other.md",
-          beforeContent: TEXT,
-        }),
-      );
-      await owner(
-        r,
-        move("private/page.md", "docs/page.md"),
-        saveFile("docs/page.md"),
-        ...thread("here"),
-        saveFile("docs/page.md"),
-      );
-      const copy = copyOf(r, BEN, await share(r, BEN, ["docs"], access), limit);
-      const all = ["first-1", "here-1", "other-1", "private-1"];
-      expect(await copy.pull()).toEqual(all);
-      await owner(r, say("newer", "private"));
-      expect(await copy.pull()).toEqual([...all, "newer"].sort());
-    });
+  for (const access of ["view", "comment", "edit"])
+    for (const limit of [500, 8])
+      it(`holds every comment that comes with the file, at ${access}, ${limit} ops at a time`, async () => {
+        const r = await relay();
+        // Comments sent before their file, then a move in, then edits after the comments.
+        await owner(r, ...thread("first"), put("private/page.md"), ...thread("private"));
+        await owner(
+          r,
+          moment("docs/other.md", TEXT, { objectId: "other" }),
+          start("other", { linkedObjectId: "other" }),
+          say("other-1", "other"),
+          moment("docs/other.md", TEXT, {
+            objectId: "other",
+            beforePath: "docs/other.md",
+            beforeContent: TEXT,
+          }),
+        );
+        await owner(
+          r,
+          move("private/page.md", "docs/page.md"),
+          saveFile("docs/page.md"),
+          ...thread("here"),
+          saveFile("docs/page.md"),
+        );
+        const copy = copyOf(r, BEN, await share(r, BEN, ["docs"], access), limit);
+        const all = ["first-1", "here-1", "other-1", "private-1"];
+        expect(await copy.pull()).toEqual(all);
+        await owner(r, say("newer", "private"));
+        expect(await copy.pull()).toEqual([...all, "newer"].sort());
+      });
+
+  it("holds a version's comments when its file was merged and then shared, and not the other way", async () => {
+    const r = await relay();
+    const ben = await share(r, BEN, ["docs"]);
+    // The file keeps its identity when the version is merged.
+    await owner(r, put("docs/page.md", "draft"), ...thread("draft"), put("docs/page.md"));
+    await owner(r, ...thread("merged"));
+    expect(await copyOf(r, BEN, ben).pull()).toEqual(["merged-1"]);
+    await revoke(r, ben);
+    await owner(r, moment("notes/other.md", TEXT, { objectId: "other" }));
+    const cara = await share(r, CARA, ["docs"]);
+    expect(await copyOf(r, CARA, cara).pull()).toEqual(["draft-1", "merged-1"]);
+  });
 
   // The rule decides which threads a returned file shows. How its comments reach a copy is the feed's,
   // and this is what the feed did before the rule. A copy that asked in between never gets some

@@ -29,6 +29,22 @@ async function ownedLog(activity = new DiscussionActivityHub()) {
 }
 
 describe("held device log reads", () => {
+  it("answers when another device appends, without serving the op", async () => {
+    const { h, activity } = await ownedLog();
+    let answered = false;
+    const held = h(request("owner", "/sync/workspace/log?since=1&hold=30000")).finally(() => {
+      answered = true;
+    });
+    await vi.waitFor(() => expect(activity.stats()).toEqual({ shares: 1, waiters: 1 }));
+    expect(answered).toBe(false);
+
+    await appendLog(h, "owner", "workspace", [firstOp], { originId: "origin-b" });
+    const response = await held;
+    expect(response.status).toBe(200);
+    expect(await json(response)).toEqual({ ok: true, ops: [], nextCursor: 1, hasMore: true });
+    expect(activity.stats()).toEqual({ shares: 0, waiters: 0 });
+  });
+
   it("tells a session revoked during the hold nothing about the log", async () => {
     const revoked = new Set<string>();
     const storage = await testStorage();

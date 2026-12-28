@@ -47,16 +47,16 @@ const RECIPIENT = "recipient";
 const WORKSPACE = "workspace-a";
 const CONTENT = "what each file says";
 
-function fileMoment(objectId: string, path: string) {
+function fileMoment(objectId: string, path: string, beforePath?: string) {
   const originSeq = nextOpSeq();
   return moment(path, CONTENT, {
     originSeq,
     momentId: `moment-${objectId}-${originSeq}`,
     objectId,
-    operation: "write",
-    beforePath: null,
-    beforeContent: null,
-    payload: {},
+    operation: beforePath ? "rename" : "write",
+    beforePath: beforePath ?? null,
+    beforeContent: beforePath ? CONTENT : null,
+    payload: beforePath ? { beforePath, beforePresent: "null" } : {},
   });
 }
 
@@ -210,6 +210,22 @@ describe("chat over a file share", () => {
       ),
       linkedPathHint: "docs/in.md",
     });
+  });
+
+  it("stops serving a file's threads the moment it is renamed out of the selector", async () => {
+    const storage = await testStorage();
+    const h = handler(storage);
+    const append = await seedWorkspace(h);
+    const shareId = await createShare(h, "view");
+    expect(chatOps(await readShareLog(h, shareId))).toHaveLength(2);
+
+    await append(fileMoment("object-in", "notes/moved.md", "docs/in.md"));
+
+    const after = await readShareLog(h, shareId);
+    expect(
+      chatOps(after),
+      "a file renamed out of the selector must stop serving its threads",
+    ).toHaveLength(0);
   });
 
   it("accepts a comment recipient's own thread and message, and serves them back", async () => {

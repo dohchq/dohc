@@ -525,33 +525,35 @@ it("restores a Personal app only within its access, when asked by terminal", asy
   expect(await m.active()).toEqual({ runs: ["read", "edit"], by: "person" });
 }, 60_000);
 
-it("opens a Personal app that asks for nothing, when asked by agent", async () => {
-  const m = await tripApp();
-  const folder = await m.writeApp("trip", { operations: ["read"] });
-  await rm(join(folder, "trip"), { recursive: true });
-  await mkdir(join(folder, "trip"));
-  await writeFile(join(folder, "trip", "index.html"), "<!doctype html><p>Hi</p>");
-  const { publicationId } = await m.approve("trip", "agent");
-  expect(await m.active()).toEqual({ runs: [], by: "agent" });
-  expect(await m.invoke({ action: "launchLocal", publicationId }, "agent")).toMatchObject({
-    kind: "localLaunched",
-  });
-  await expect(
-    m.apps.backend.request(publicationId, "invoke", {
-      authorityRevision: 1,
-      operation: "read",
-      input: {},
-      idempotencyKey: "read-1",
-    }),
-  ).rejects.toThrow("This app is not approved for workspace data.");
-  // Once it asks for a list, it waits like any other.
-  await rm(join(folder, "trip", "index.html"));
-  await m.save(["read"]);
-  await expect(m.approve("trip", "agent")).rejects.toThrow(APP_ACCESS);
-  await m.approve("trip");
-  expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
-  expect(m.apps.list("trip").filter((row) => row.active)).toHaveLength(1);
-}, 60_000);
+for (const door of ["agent", "terminal"] as const) {
+  it(`opens a Personal app that asks for nothing, when asked by ${door}`, async () => {
+    const m = await tripApp();
+    const folder = await m.writeApp("trip", { operations: ["read"] });
+    await rm(join(folder, "trip"), { recursive: true });
+    await mkdir(join(folder, "trip"));
+    await writeFile(join(folder, "trip", "index.html"), "<!doctype html><p>Hi</p>");
+    const { publicationId } = await m.approve("trip", door);
+    expect(await m.active()).toEqual({ runs: [], by: door === "agent" ? "agent" : "unknown" });
+    expect(await m.invoke({ action: "launchLocal", publicationId }, door)).toMatchObject({
+      kind: "localLaunched",
+    });
+    await expect(
+      m.apps.backend.request(publicationId, "invoke", {
+        authorityRevision: 1,
+        operation: "read",
+        input: {},
+        idempotencyKey: "read-1",
+      }),
+    ).rejects.toThrow("This app is not approved for workspace data.");
+    // Once it asks for a list, it waits like any other.
+    await rm(join(folder, "trip", "index.html"));
+    await m.save(["read"]);
+    await expect(m.approve("trip", door)).rejects.toThrow(APP_ACCESS);
+    await m.approve("trip");
+    expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
+    expect(m.apps.list("trip").filter((row) => row.active)).toHaveLength(1);
+  }, 60_000);
+}
 
 it("leaves a list's changed rules to the person, who sees them wait without a new source", async () => {
   const m = await tripApp();

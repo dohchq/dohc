@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { LINE_END } from "./helpers/keys";
+import { textFileTrackedByEngine } from "./helpers/engineDb";
 import { startSelfHostOnboardingStack, trustFixtureCa } from "./helpers/selfHostOnboarding";
 import {
   sharedDatasetViewerOrigin,
@@ -15,6 +16,7 @@ import {
   createHomeNote,
   createTempWorkspace,
   closeCanvasSyncSettings,
+  openHomeFile,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
@@ -22,10 +24,11 @@ import {
 
 // On a self-hosted server, an owner shares notes by Edit link. Two notes are
 // made with New page, so their files did not exist before their editors
-// opened: one is closed before it is shared and one stays open. Each must go
-// live once its tab is closed. For the note shared with its tab closed, a link
-// holder types into it in a browser, and the edit must reach the owner's
-// file. A note shared with its tab open has no
+// opened: one is closed before it is shared and one stays open. The
+// third, the control, is a file the app wrote and captured before its editor
+// opened. Each must go live once its tab is closed. For the notes shared with
+// their tabs closed, a link holder types into each in a browser, and the
+// edit must reach the owner's file. A note shared with its tab open has no
 // file on the server until the tab closes, so this spec does not test a link
 // holder's edit while it is open.
 
@@ -162,6 +165,38 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
         .toBe(true);
       await browserPage.close();
     };
+
+    const written = "notes/written.md";
+    const writtenBody = "Written by the app. Then typed.";
+    await page.evaluate(
+      ({ workspaceId, path }) =>
+        window.dohcDesktop!.createWorkspaceFile({
+          workspaceId,
+          relativePath: path,
+          initialText: "Written by the app.\n",
+        }),
+      { workspaceId, path: written },
+    );
+    await expect
+      .poll(() => textFileTrackedByEngine(temp.rootPath, written), { timeout: 30_000 })
+      .toBe(true);
+    await openHomeFile(page, written);
+    await expect(page.getByTestId("markdown-edit-toggle")).toHaveCount(0, { timeout: 30_000 });
+    await expect(editor(page)).toBeVisible();
+    await editor(page).getByText("Written by the app.").click();
+    await page.keyboard.press(LINE_END);
+    await page.keyboard.type(" Then typed.");
+    await expect
+      .poll(async () => await ownerFile(written), { timeout: 30_000 })
+      .toContain(writtenBody);
+    await closeHomeFile(page);
+    await expect(editor(page)).toHaveCount(0);
+    await shareAndEdit(
+      "control, a file written and captured before it opened",
+      written,
+      writtenBody,
+      true,
+    );
 
     const closedBody = "Typed, closed, then shared.";
     const closed = await createHomeNote(page, closedBody);

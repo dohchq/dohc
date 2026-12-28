@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { listWorkspaces } from "./api";
 import { createServerClient, requestGenerations, ServerError } from "./client";
-import { testServer, type Answer } from "./testServer";
+import { deferred, testServer, type Answer } from "./testServer";
 
 const WORKSPACES = {
   ok: true,
@@ -10,12 +10,16 @@ const WORKSPACES = {
   ],
 };
 
-function client(server: ReturnType<typeof testServer>) {
+function client(
+  server: ReturnType<typeof testServer>,
+  options: { signal?: AbortSignal; onSignedOut?: () => void; timeoutMs?: number } = {},
+) {
   return createServerClient({
     origin: server.origin,
     token: "tok",
     fetch: server.fetch,
-    signal: new AbortController().signal,
+    signal: options.signal ?? new AbortController().signal,
+    ...options,
   });
 }
 
@@ -56,6 +60,21 @@ describe("the server client", () => {
       }),
     ).rejects.toBe(failure);
   });
+  it("sends the Bearer token without cookies, and reads a checked answer", async () => {
+    const server = testServer();
+    server.on("GET", "/sync/account/workspaces", { status: 200, body: WORKSPACES });
+    expect(await listWorkspaces(client(server))).toEqual([
+      {
+        workspaceId: "ws-1",
+        name: "Trip",
+        canOpen: true,
+        showOnPhone: true,
+        photoCaptureAvailable: false,
+      },
+    ]);
+    expect(server.calls[0]!.headers.authorization).toBe("Bearer tok");
+  });
+
   it("maps each failure to its problem", async () => {
     const cases: [Answer, string][] = [
       [{ status: 401, body: { ok: false, code: "unauthorized" } }, "signed-out"],
@@ -75,6 +94,19 @@ describe("the server client", () => {
       server.on("GET", "/sync/account/workspaces", answer);
       expect(await problemOf(listWorkspaces(client(server)))).toBe(problem);
     }
+  });
+
+  it("aborts a request in flight when its sign-in ends, and drops an answer that arrives after", async () => {
+    const server = testServer();
+    const held = deferred<Answer>();
+    server.on("GET", "/sync/account/workspaces", () => held.promise);
+    const signIn = new AbortController();
+    const pending = listWorkspaces(client(server, { signal: signIn.signal }));
+    await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+    signIn.abort();
+    expect(server.calls[0]!.signal.aborted).toBe(true);
+    held.resolve({ status: 200, body: WORKSPACES });
+    expect(await problemOf(pending)).toBe("cancelled");
   });
 
   it("streams a slow body past the header timeout when chunks keep arriving, and aborts a stalled body", async () => {

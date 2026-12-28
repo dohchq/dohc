@@ -62,6 +62,52 @@ it("stages HexClash, enforces server-side fog of war, runs turns, and replays a 
     gameId: demo.gameId,
     playerToken: seat1!.playerToken,
   });
+  expect(p1View.viewer.seat).toBe(1);
+  expect(p1View.viewer.foggedTiles).toBeGreaterThan(0);
+  const enemyCapital = p1View.tiles.find((tile) => tile.q === 3 && tile.r === 0);
+  expect(enemyCapital).toMatchObject({ visible: false, ownerSeat: null, units: null });
+  expect(JSON.stringify(p1View)).not.toContain(seat1!.playerToken);
+  expect(JSON.stringify(p1View)).not.toContain(seat2!.playerToken);
+
+  await expect(
+    invoke("submitMove", {
+      gameId: demo.gameId,
+      playerToken: "a".repeat(64),
+      actionType: "pass",
+    }),
+  ).rejects.toMatchObject({ refusal: { code: "unauthorized_player" } });
+
+  await expect(
+    invoke("submitMove", {
+      gameId: demo.gameId,
+      playerToken: seat2!.playerToken,
+      actionType: "pass",
+    }),
+  ).rejects.toMatchObject({ refusal: { code: "not_your_turn" } });
+
+  await expect(
+    invoke("submitMove", {
+      gameId: demo.gameId,
+      playerToken: seat1!.playerToken,
+      actionType: "pass",
+      expectedTurn: p1View.game.turnNumber + 1,
+    }),
+  ).rejects.toMatchObject({ refusal: { code: "stale_turn" } });
+
+  await expect(
+    invoke("submitMove", {
+      gameId: demo.gameId,
+      playerToken: seat1!.playerToken,
+      actionType: "march",
+      expectedTurn: p1View.game.turnNumber,
+      fromQ: -3,
+      fromR: 0,
+      toQ: -1,
+      toR: 0,
+      units: 2,
+    }),
+  ).rejects.toMatchObject({ refusal: { code: "not_adjacent" } });
+
   const marched = await invoke<SubmitMoveReply>("submitMove", {
     gameId: demo.gameId,
     playerToken: seat1!.playerToken,

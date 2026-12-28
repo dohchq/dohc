@@ -2720,7 +2720,7 @@ describe.skipIf(engine.missing)(
     );
 
     it(
-      "Proofs 3-4 (PR 8c): restoreDeletedFile preserves objectId, re-seeds live lineage for immediate live editing, is idempotent, and maps unavailable refusals",
+      "Proofs 3-4 (PR 8c): restoreDeletedFile preserves objectId, re-seeds live lineage for immediate live editing, restores sketches, is idempotent, and maps occupied/unavailable refusals",
       async () => {
         const stack = await startRealStack();
         const { desktop, desktopRoot, desktopCapture, push, pull } = await openDesktop(stack);
@@ -2855,6 +2855,87 @@ describe.skipIf(engine.missing)(
         expect(desktopResolved.res).toMatchObject({ status: "found", objectId: page.objectId });
         expect(desktopResolved.conflicts).toEqual([]);
 
+        // Sketch (.excalidraw) delete + restore preserves exact objectId and scene JSON.
+        const sketchScene = '{"type":"excalidraw","version":2,"elements":[{"id":"box-1"}]}\n';
+        const sketchObjId = await desktop.sessions.run(
+          desktop.workspace,
+          async ({ client, workspace: handle }) =>
+            (
+              await new VersionedLiveAdapter(client, handle, {
+                workspaceId: WORKSPACE,
+              }).writeTextFile({
+                workspaceId: WORKSPACE,
+                versionId: "main",
+                path: "sketches/undo.excalidraw",
+                text: sketchScene,
+                publish: true,
+                createOnly: true,
+                metadata: { origin: "api" },
+              })
+            ).object.id,
+        );
+        await push();
+        const delSketch = await stack.phoneOp<{
+          ok: true;
+          path: string;
+          objectId: string;
+          deleteMomentId: string;
+        }>("deleteFile", {
+          path: "sketches/undo.excalidraw",
+          expectedObjectId: sketchObjId,
+          requestId: "req-del-sketch",
+        });
+        expect(
+          await stack.phoneOp("restoreDeletedFile", {
+            path: "sketches/undo.excalidraw",
+            objectId: sketchObjId,
+            deleteMomentId: delSketch.deleteMomentId,
+            requestId: "req-restore-sketch",
+          }),
+        ).toEqual({ ok: true, path: "sketches/undo.excalidraw", objectId: sketchObjId });
+        await pull();
+        expect(await readFile(join(desktopRoot, "sketches/undo.excalidraw"), "utf8")).toBe(
+          sketchScene,
+        );
+
+        // Edge case 1: occupied path returns path-exists (never 500).
+        const occ = await stack.phoneOp<{ ok: true; path: string; objectId: string }>(
+          "createPage",
+          {
+            path: "notes/occupied.md",
+            requestId: "req-occ-1",
+          },
+        );
+        const delOcc = await stack.phoneOp<{
+          ok: true;
+          path: string;
+          objectId: string;
+          deleteMomentId: string;
+        }>("deleteFile", {
+          path: "notes/occupied.md",
+          expectedObjectId: occ.objectId,
+          requestId: "req-occ-del",
+        });
+        await stack.phoneOp("createPage", { path: "notes/occupied.md", requestId: "req-occ-2" });
+        expect(
+          await stack.phoneOp("restoreDeletedFile", {
+            path: "notes/occupied.md",
+            objectId: occ.objectId,
+            deleteMomentId: delOcc.deleteMomentId,
+            requestId: "req-occ-restore",
+          }),
+        ).toMatchObject({ ok: false, refusal: "path-exists" });
+
+        // Edge case 2: unavailable/mismatched deleteMomentId returns restore-unavailable (never 500).
+        expect(
+          await stack.phoneOp("restoreDeletedFile", {
+            path: "notes/occupied.md",
+            objectId: occ.objectId,
+            deleteMomentId: "nonexistent-moment-id",
+            requestId: "req-bad-moment",
+          }),
+        ).toMatchObject({ ok: false, refusal: "restore-unavailable" });
+
         // Edge case 3 (B5): stale Undo cannot resurrect an older revision after a later restore, edit, and delete.
         const del2 = await stack.phoneOp<{
           ok: true;
@@ -2906,6 +2987,11 @@ describe.skipIf(engine.missing)(
           `${stack.origin}/sync/${WORKSPACE}/ops/fileBytes?path=${encodeURIComponent("assets/photo.png")}`,
           { headers: { authorization: `Bearer session:${OWNER}:phone-1` } },
         );
+        expect(downloaded.status).toBe(200);
+        expect(downloaded.headers.get("content-type")).toBe("application/octet-stream");
+        expect(downloaded.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(downloaded.headers.get("cache-control")).toBe("private, no-cache");
+        expect(downloaded.headers.get("etag")).toMatch(/^"[0-9a-f]{64}"$/);
         expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(pngBytes);
 
         const video = randomBytes(10 * 1024 * 1024);

@@ -218,6 +218,16 @@ test("an owner finds a page at phone width", async ({ browser }, testInfo) => {
     ])
       expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(40);
     await shoot(page, "search-phone");
+    home.copy.state.preparing = true;
+    await dialog.getByRole("textbox").fill("shoes");
+    await expect(dialog.getByRole("status")).toContainText("still getting this home ready", {
+      timeout: 15_000,
+    });
+    await shoot(page, "search-preparing-phone");
+    home.copy.state.preparing = false;
+    await expect(dialog.getByRole("link", { name: /Packing/ })).toBeVisible({ timeout: 15_000 });
+    await dialog.getByRole("textbox").fill("metro");
+    await expect(dialog.getByRole("link")).toHaveCount(2);
     // The screen below the results is still search.
     await page.touchscreen.tap(195, 700);
     await expect(dialog.getByRole("link")).toHaveCount(2);

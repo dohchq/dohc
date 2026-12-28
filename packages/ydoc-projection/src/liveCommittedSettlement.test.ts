@@ -56,6 +56,28 @@ function fixture() {
   return { f, consumer, sendRequest, settlement, document: f.input.evidence.document };
 }
 
+it("settles acknowledged progress without advancing delivery edges", async () => {
+  const t = fixture();
+  try {
+    const before = t.f.raw
+      .prepare("SELECT COUNT(*) n FROM sync_relay_live_delivery_edges")
+      .get()!.n;
+    expect(await t.consumer.settle(t.document)).toEqual(t.settlement);
+    expect(t.sendRequest.mock.calls.map(([r]) => r.method)).toEqual([
+      "liveApplication.register",
+      "liveApplication.settle",
+    ]);
+    expect(t.sendRequest.mock.calls[1]![0]).toMatchObject({
+      params: { registrationId: 1, terminalReceipt: null },
+    });
+    expect(t.f.raw.prepare("SELECT COUNT(*) n FROM sync_relay_live_delivery_edges").get()!.n).toBe(
+      before,
+    );
+  } finally {
+    t.f.close();
+  }
+});
+
 it("refuses a native result for another terminal cursor", async () => {
   const t = fixture();
   try {

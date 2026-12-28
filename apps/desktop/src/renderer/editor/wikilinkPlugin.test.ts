@@ -122,6 +122,28 @@ describe("wikilinkPlugin incremental decorations", () => {
     expect(decos).toHaveLength(expectedCount);
   });
 
+  it("keeps downstream widget keys stable when inserting a new wikilink earlier in the document", () => {
+    const knownFiles = new Map<string, WikilinkFile>([
+      ["first", { path: "first.md", title: "First" }],
+      ["second", { path: "second.md", title: "Second" }],
+    ]);
+    let state = stateFor(["Intro", "Downstream [[second]]"], () => knownFiles);
+    const keyBefore = wikilinkPluginKey
+      .getState(state)!
+      .decorations.find()
+      .find((d) => d.from === d.to)?.spec.key;
+    expect(keyBefore).toBeTruthy();
+
+    // Insert [[first]] into paragraph 0
+    state = state.apply(state.tr.insertText(" [[first]]", 6));
+    const widgets = wikilinkPluginKey
+      .getState(state)!
+      .decorations.find()
+      .filter((d) => d.from === d.to);
+    expect(widgets).toHaveLength(2);
+    expect(widgets[1]!.spec.key).toBe(keyBefore);
+  });
+
   it("refreshes link titles when knownFiles map is replaced or meta refresh is dispatched", () => {
     let knownFiles = new Map<string, WikilinkFile>([
       ["doc", { path: "doc.md", title: "Old Title" }],

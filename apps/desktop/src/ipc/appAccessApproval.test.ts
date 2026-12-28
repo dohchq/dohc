@@ -409,6 +409,14 @@ describe("who may widen what an app reaches", () => {
     expect(await h.active()).toMatchObject({ runs: [], by: "person" });
   });
 
+  it("counts sign-in as access", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    h.save([LIST], { signIn: true });
+    await expect(h.open(h.scout)).rejects.toThrow("let visitors sign in");
+  });
+
   it("keeps an approval a person removed removed, before and after an agent prepared the app", async () => {
     const h = await home();
     h.save([LIST]);
@@ -920,6 +928,41 @@ describe("a review a person approves in the window", () => {
     expect(fresh.change?.adds).toEqual(['run "listAll" in Trip costs']);
     await h.person.approve(fresh);
     expect(await h.active()).toMatchObject({ runs: ["listCosts", "listAll"] });
+  });
+
+  it("is refused when the approval was removed after the build was compared", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    h.save([LIST]);
+    const prepared = await h.person.prepare();
+    await h.withdraw();
+    await expect(h.person.approve(prepared)).rejects.toThrow(moved);
+    expect(await h.active()).toBeNull();
+  });
+
+  it("is refused for another version's preview too", async () => {
+    const { h, review } = await narrowed((h) => h.person.prepare({ versionId: "draft" }));
+    await expect(h.person.approve(review)).rejects.toThrow(moved);
+  });
+
+  it("is refused for an earlier version", async () => {
+    const h = await home();
+    h.save([LIST, LIST_ALL]);
+    await h.open(h.person);
+    h.save([LIST, LIST_ALL]);
+    await h.open(h.person);
+    const [earlier] = (await h.check()).history!;
+    const prepared = await h.person.call({
+      action: "reviewReactivation",
+      workspaceId: "w",
+      publicationId: earlier!.publicationId,
+    });
+    if (prepared?.kind !== "prepared") throw new Error("Expected preparation.");
+    h.save([LIST]);
+    await h.open(h.scout);
+    await expect(h.person.approve(prepared)).rejects.toThrow(moved);
+    expect(await h.active()).toMatchObject({ runs: ["listCosts"] });
   });
 
   it("is refused for a staged review before any list changes, and when it doesn't say what it saw", async () => {

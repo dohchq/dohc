@@ -226,6 +226,19 @@ describe("a relay with a second copy", () => {
     expect(kinds(await startAgain(crashed, other.s3))).toEqual(["full"]);
   });
 
+  it("sends one full copy when something else cleared SQLite's log", async () => {
+    const { relay, s3 } = await startedBefore();
+    const started = await start(relay, s3);
+    claim(started, "one");
+    await started.saved();
+    outsideOnce(relay, "PRAGMA wal_checkpoint(TRUNCATE)");
+    for (const id of ["two", "three"]) claim(started, id);
+    await started.saved();
+    claim(started, "four");
+    await started.saved();
+    expect(kinds(await expectComplete(relay, s3))).toEqual(["full", "commits", "full", "commits"]);
+  });
+
   it.each(["COMMIT", "record"])("never reads SQLite's log again after a failed %s", async (at) => {
     const { relay, s3 } = await startedBefore();
     const started = await start(relay, s3);
@@ -1108,6 +1121,20 @@ describe("storage that lost something", () => {
     await expect(start(relay, s3)).rejects.toThrow(/The storage lost objects.*still there/);
     s3.objects.set(newest, body);
     expect(await startAgain(relay, s3)).toEqual([]);
+  });
+
+  it("is refused when it was emptied while the relay ran, although its newest object is right", async () => {
+    const { relay, s3 } = await startedBefore();
+    const started = await start(relay, s3);
+    claim(started);
+    await started.saved();
+    s3.objects.clear();
+    claim(started);
+    // Nothing notices this while the relay runs.
+    await started.saved();
+    await started.close();
+    expect(logNames(s3)).toHaveLength(1);
+    await expect(start(relay, s3)).rejects.toThrow("The storage lost objects");
   });
 
   it.each(["a commit", "the full copy", "a part of the full copy"])(

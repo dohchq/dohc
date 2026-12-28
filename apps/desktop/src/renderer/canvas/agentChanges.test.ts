@@ -147,6 +147,16 @@ it("finds a list change made while it read an earlier one's pages", async () => 
   expect(onList.mock.calls).toEqual([["l", "t1"]]);
 });
 
+it("replays no older change of a list when its canvas is opened", async () => {
+  lists([entry(1)]);
+  changes.listChanged("later");
+  await vi.advanceTimersByTimeAsync(30_000);
+  placed.add("later");
+  changes.placed();
+  await vi.advanceTimersByTimeAsync(SOON);
+  expect(reads()).toBe(0);
+});
+
 it.each([
   ["a change it left alone", 30_000, 0],
   ["a person's change just before", 28_000, 2_000],

@@ -659,6 +659,7 @@ it("keeps the rows before one whose accounting refuses, with no trace of the lat
 
 it.each([
   { when: "before it starts", ran: 0 },
+  { when: "while a row runs", ran: 3 },
   { when: "just before its save", ran: 3 },
   { when: "while its last row is saved", ran: 3 },
 ])(
@@ -671,7 +672,7 @@ it.each([
     };
     const f = await fixture({
       launch: launcher((command, controls) => {
-        if (command.command.kind === "prepare") ++ran;
+        if (command.command.kind === "prepare" && ++ran === 2) lose("while a row runs");
         controls.deliver();
       }),
     });

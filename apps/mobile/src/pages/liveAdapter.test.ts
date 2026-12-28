@@ -371,6 +371,7 @@ describe("the page's live connection", () => {
   });
 
   it.each([
+    ["drops at once", 0, 1],
     ["drops after a while", 12_000, 1],
     ["asks for the edit again, then drops", 12_000, 2],
   ])("stops with sends to spare for Try again when the relay %s", async (_what, after, each) => {

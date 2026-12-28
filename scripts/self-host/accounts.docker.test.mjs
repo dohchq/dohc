@@ -527,11 +527,30 @@ test(
       }),
     });
     pool.on("error", () => undefined);
+    const held = async () =>
+      (
+        await pool.query(
+          "select pg_backend_pid() as pid, current_setting('synchronous_commit') as mode",
+        )
+      ).rows[0];
     try {
       // Raising off must not make an account change wait for a standby that isn't there.
       await configure("synchronous_standby_names", "absent");
       await pool.query('delete from "session" where id = $1', [control.session]);
       await configure("synchronous_standby_names", "");
+      await admin("alter database " + name + " reset synchronous_commit");
+      await configure("synchronous_commit", "on");
+      (await pool.connect()).release(true);
+
+      const before = await held();
+      assert.equal(before.mode, "on");
+      await configure("synchronous_commit", "off");
+      assert.deepEqual(await held(), before);
+
+      (await pool.connect()).release(true);
+      await configure("fsync", "off");
+      await assert.rejects(pool.query('delete from "session"'), /fsync/);
+      assert.equal(await present(owner), 1);
     } finally {
       await pool.end();
     }

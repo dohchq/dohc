@@ -1098,6 +1098,18 @@ describe("relaySyncEngine", () => {
     expect(sync.snapshot().lastSyncedAtMs).toBe(Date.now());
   });
 
+  it("names a server that no longer has the workspace, and keeps trying", async () => {
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(0);
+    pushMock.mockRejectedValueOnce(new RelayWorkspaceUnavailableError());
+    await sync.retryNow({ countsAsAttempt: true });
+    expect(sync.snapshot().syncFailure?.cause).toBe("workspace-unavailable");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sync.snapshot().syncFailure).toBeNull();
+    await sync.stop();
+  });
+
   it("says the same when it has to claim again first, and never claims meanwhile", async () => {
     const sync = engine({ capture: capture() });
     await sync.start();

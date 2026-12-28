@@ -262,6 +262,38 @@ describeWithPostgres("emailed sign-in links", () => {
     ).rejects.toMatchObject({ statusCode: 401 });
   });
 
+  it("drops a desktop sign-in the unverified account approved before its owner opened the link", async () => {
+    const auth = authWith();
+    const email = unique();
+    const squatter = await auth.api.signUpEmail({
+      body: { email, password: "squatter-password-1", name: "Squatter" },
+      returnHeaders: true,
+    });
+    const squatterCookie = squatter.headers.get("set-cookie")?.split(";")[0] ?? "";
+    const device = await auth.api.deviceCode({ body: { client_id: "dohc-desktop" } });
+    const claimed = await auth.handler(
+      new Request(`${BASE}/api/auth/device?user_code=${encodeURIComponent(device.user_code)}`, {
+        headers: { cookie: squatterCookie, [CLIENT_IP_HEADER]: clientIp() },
+      }),
+    );
+    expect(claimed.status).toBe(200);
+    expect(
+      (await post(auth, "/device/approve", { userCode: device.user_code }, squatterCookie)).status,
+    ).toBe(200);
+
+    await post(auth, "/sign-in/magic-link", { email });
+    expect((await openLink(auth, email)).status).toBe(302);
+
+    const collected = await post(auth, "/device/token", {
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: device.device_code,
+      client_id: "dohc-desktop",
+    });
+    expect(collected.status).toBeGreaterThanOrEqual(400);
+    const owner = await user(email);
+    expect(await sessionKinds(owner!.id)).toEqual(["browser"]);
+  });
+
   it("refuses a racing device token exchange that consumed an unverified code before magic-link verification finished", async () => {
     const auth = authWith();
     const email = unique();

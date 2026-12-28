@@ -24,6 +24,21 @@ describe("agent launch profiles", () => {
       "Edit(/.dohc/**)",
       "Edit(/.codex/**)",
     ]);
+    expect(agentProfileArguments(profile, [], true)).toEqual([
+      "-p",
+      "--permission-prompts",
+      "none",
+      "--no-session-persistence",
+      "--setting-sources",
+      "user",
+      "--strict-mcp-config",
+      "--restricted",
+      "--disable-slash-commands",
+      "--tools",
+      "Read,Grep,Glob",
+      "--allowedTools",
+      "mcp__dohc",
+    ]);
     expect(launchCommand(profile)).toBe("/usr/local/bin/claude");
   });
   it("lets Claude Code work in its workspace's private copies, but not in what dohc keeps there", () => {

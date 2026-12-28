@@ -13,11 +13,12 @@ const input = {
   submitId: "switch-1",
 };
 function fixture(access: "view" | "comment" | "edit" = "edit", content = source) {
+  const writes: unknown[] = [];
   const controls = createSharedAutomationControls({
     metadata: { access, effectiveSelector: { paths: ["Tasks"], versionId: null } },
     signal: new AbortController().signal,
     deadlineAtMs: Date.now() + 60_000,
-    request: async (path) => {
+    request: async (path, init) => {
       if (path === "/api/view/current?collectionPath=Tasks")
         return Response.json({
           ok: true,
@@ -32,12 +33,13 @@ function fixture(access: "view" | "comment" | "edit" = "edit", content = source)
         });
       if (path.startsWith("/api/view/blob/")) return new Response(content);
       if (path === "/api/view/collection-writes") {
+        writes.push(JSON.parse(String(init?.body)));
         return Response.json({ ok: true, outcome: "accepted", submitId: input.submitId });
       }
       throw new Error(path);
     },
   });
-  return { controls };
+  return { controls, writes };
 }
 it.each(["view", "edit"] as const)(
   "lists shared definitions for %s and permits only Edit switches",
@@ -54,3 +56,13 @@ it.each(["view", "edit"] as const)(
     });
   },
 );
+it("exposes personal steps read-only and refuses them before the link write", async () => {
+  const personal = `${source}      - wake-agent: Check\n        person: user_ana\n`;
+  const f = fixture("edit", personal);
+  const listed = await f.controls.list("Tasks");
+  expect(listed.file.status === "read" && listed.file.entries[0]?.canSwitch).toBe(false);
+  await expect(
+    f.controls.switch("Tasks", { ...input, expectedContentHash: hash(personal) }),
+  ).resolves.toMatchObject({ status: "unavailable" });
+  expect(f.writes).toEqual([]);
+});

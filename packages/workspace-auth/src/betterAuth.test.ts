@@ -5,7 +5,11 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 import { DEV_POSTGRES_URL } from "./devPostgres";
 import { createWorkspaceAuth, emailedLinkNextPage, type WorkspaceAuth } from "./betterAuth";
 import { createPostgresCredentialFence } from "./credentialFence";
-import { createPostgresAccountSessions, createSessionActorResolver } from "./session";
+import {
+  createPostgresAccountSessions,
+  createSessionActorResolver,
+  UnauthorizedError,
+} from "./session";
 import { SIGN_UP_INVITE_LINK_HEADER, type SignUpAdmission } from "./signUp";
 import type { EmailMessage } from "./smtp";
 
@@ -436,6 +440,65 @@ describeWithPostgres("account email", () => {
     const email = `${unique()}@dohc.test`;
     await auth.api.requestPasswordReset({ body: { email } });
     expect(sent.some((message) => message.to === email)).toBe(false);
+  });
+});
+
+describeWithPostgres("device authorization flow (desktop login)", () => {
+  it("denies the token when the user denies the code", async () => {
+    const email = `${unique()}@dohc.test`;
+    await signUp(email);
+    const device = await auth.api.deviceCode({ body: { client_id: "dohc-desktop" } });
+
+    const cookie = await sessionCookieFor(email);
+    await auth.api.deviceVerify({
+      query: { user_code: device.user_code },
+      headers: { cookie },
+    });
+    await auth.api.deviceDeny({
+      body: { userCode: device.user_code },
+      headers: { cookie },
+    });
+
+    await expect(
+      auth.api.deviceToken({
+        body: {
+          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+          device_code: device.device_code,
+          client_id: "dohc-desktop",
+        },
+      }),
+    ).rejects.toMatchObject({ body: { error: "access_denied" } });
+  });
+});
+
+describeWithPostgres("session validation middleware shape", () => {
+  it("ResolveActor maps a Bearer session to the downstream Actor and 401s everything else", async () => {
+    const email = `${unique()}@dohc.test`;
+    const signup = await signUp(email);
+    const signin = await auth.api.signInEmail({
+      body: { email, password: PASSWORD },
+    });
+    const resolve = createSessionActorResolver(auth);
+
+    const actor = await resolve(
+      new Request("http://localhost/workspaces/ws-1/files", {
+        headers: { authorization: `Bearer ${signin.token}` },
+      }),
+      "ws-1",
+    );
+    expect(actor).toMatchObject({ userId: signup.user.id, workspaceId: "ws-1" });
+
+    // Missing/expired/invalid tokens are rejected with the unauthorized shape
+    // the API layer maps to a 401 — identity never falls back to client input.
+    await expect(
+      resolve(new Request("http://localhost/workspaces/ws-1/files"), "ws-1"),
+    ).rejects.toBeInstanceOf(UnauthorizedError);
+    await expect(
+      resolve(
+        new Request("http://localhost/x", { headers: { authorization: "Bearer bogus" } }),
+        "ws-1",
+      ),
+    ).rejects.toMatchObject({ statusCode: 401, message: "unauthorized" });
   });
 });
 

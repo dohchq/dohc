@@ -26,7 +26,7 @@ import { Overlay } from "../Overlay";
 import { Menu } from "../ui/Menu";
 import { LIVE_EDITING_PAUSED_REASON, LIVE_EDITS_WAITING_REASON } from "../readOnlyReasons";
 import { useFileViewHost, type FileViewHost } from "../fileViewHost";
-import { registerPendingEditorDraft } from "../pendingEditorDrafts";
+import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEditorDrafts";
 import { LazyCollectionPage } from "../shell/lazyViews";
 import { reportTextSave } from "../shell/useDocumentSaveNotices";
 import { openWorkLinkInDohc } from "../workLinkOpener";
@@ -607,6 +607,46 @@ describe("CanvasRuntimeHost", () => {
       hue: "teal",
     });
     await act(async () => {});
+  });
+
+  it("answers version rounds ready when edits settle and refuses when an open draft cannot settle", async () => {
+    const { api, emitVersionRound } = setupBridge();
+    renderHost();
+
+    await act(async () => {
+      emitVersionRound({ kind: "begin", roundId: 1, workspaceId: WORKSPACE.workspaceId });
+    });
+    await waitFor(() =>
+      expect(api.answerVersionRound).toHaveBeenCalledWith({ roundId: 1, ready: true }),
+    );
+    await act(async () => {
+      emitVersionRound({ kind: "end", roundId: 1, changed: true, activeVersionId: "main" });
+    });
+
+    let dirty = true;
+    const unregister = registerPendingEditorDraft(
+      () => dirty,
+      async () => {
+        throw new Error("disk full");
+      },
+      () => undefined,
+    );
+    try {
+      await act(async () => {
+        emitVersionRound({ kind: "begin", roundId: 2, workspaceId: WORKSPACE.workspaceId });
+      });
+      await waitFor(() =>
+        expect(api.answerVersionRound).toHaveBeenCalledWith({
+          roundId: 2,
+          ready: false,
+          reason: expect.stringContaining("could not be saved"),
+        }),
+      );
+    } finally {
+      dirty = false;
+      unregister();
+    }
+    expect(hasPendingEditorDrafts()).toBe(false);
   });
 
   it("keeps the version when a file's save failed, although a recovery copy holds the text", async () => {
@@ -1844,6 +1884,31 @@ describe("CanvasRuntimeHost", () => {
     });
     expect(screen.queryByTestId("file-comment-draft")).toBeNull();
     expect(screen.getByTestId("canvas-file-modal")).toBeTruthy();
+  });
+
+  it("asks again whether this viewer may comment once a sign-in settles", async () => {
+    const sessions = new Set<(event: { phase: "changing" | "ready" }) => void>();
+    let canComment = false;
+    setupBridge({
+      onCloudSessionChanged: vi.fn((listener: (event: { phase: "changing" | "ready" }) => void) => {
+        sessions.add(listener);
+        return () => sessions.delete(listener);
+      }),
+      listFileComments: vi.fn(async () => ({ fileObjectId: "object-1", canComment, comments: [] })),
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+    fireEvent.click(await screen.findByTestId("file-comments-toggle"));
+    await screen.findByTestId("file-comments-empty");
+    expect(screen.queryByTestId("file-comment-new")).toBeNull();
+
+    canComment = true;
+    act(() => {
+      for (const listener of sessions) listener({ phase: "ready" });
+    });
+    await screen.findByTestId("file-comment-new");
   });
 
   it("tells a signed-out reader to sign in to comment, in place of No comments", async () => {

@@ -598,6 +598,38 @@ describe("ShareViewFiles", () => {
       else await expect(change).rejects.toThrow(JOINED_BY_ANOTHER_ACCOUNT);
     },
   );
+
+  it("writes nothing in a copy left from a membership, whoever is signed in", async () => {
+    const rootPath = await workspaceRoot();
+    const store = mutableTextStore({ initial: [] });
+    const relayUrl = "https://relay.example";
+    for (const account of [
+      { userId: "recipient-a", relayUrl },
+      { userId: "someone-else", relayUrl },
+      null,
+    ]) {
+      const files = createShareViewFiles({
+        ...unusedReconcilePorts,
+        signedInAccount: { settle: async () => undefined, current: () => account },
+        resolveTarget: () => ({
+          ...target(rootPath),
+          relayUrl,
+          grantedSelector: { paths: [], versionId: null, access: "edit", wholeWorkspace: true },
+        }),
+        openStore: () => store,
+      });
+      await expect(
+        withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
+          files.change(
+            lease,
+            { kind: "standalone", workspaceId: "workspace-a" },
+            { kind: "create", path: "ideas/new.md", initialText: "Idea\n" },
+          ),
+        ),
+      ).rejects.toBeInstanceOf(SharedFileReadOnlyError);
+    }
+    expect(store.writeTextFile).not.toHaveBeenCalled();
+  });
 });
 
 it("keeps link reads inside the share target gate and tracked-path floor, including ended local shares", async () => {

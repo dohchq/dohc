@@ -311,6 +311,23 @@ describe("heavy check slots", { concurrency: 4 }, () => {
   );
 
   test(
+    "a closed terminal leaves the slot to the stale sweep, since detached commands can outlive it",
+    posix,
+    async (t) => {
+      const host = fixture(t);
+      const detaches = parentCommand.replace('stdio: "ignore"', 'stdio: "ignore", detached: true');
+      const run = host.check(["-e", detaches, join(host.root, "worker"), workerCommand]);
+      await until(() => host.started("worker"), "the worker");
+      const worker = Number(readFileSync(join(host.root, "worker.started"), "utf8"));
+      t.after(() => alive(worker) && process.kill(worker, "SIGKILL"));
+      process.kill(-Number(run.child.pid), "SIGHUP");
+      assert.deepEqual(await run.closed, [129, null]);
+      assert.equal(alive(worker), true);
+      assert.deepEqual(host.held(), ["check-slot-1"]);
+    },
+  );
+
+  test(
     "a check that cannot confirm its command stopped leaves its slot to the stale sweep",
     posix,
     async (t) => {

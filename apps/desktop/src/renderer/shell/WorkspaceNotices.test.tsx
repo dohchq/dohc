@@ -302,6 +302,25 @@ describe("WorkspaceNotices", () => {
     expect(setAside.textContent).toContain("stock/list.md");
   });
 
+  it("reads the set-aside edits again when main changes them for this home only", async () => {
+    const user = userEvent.setup();
+    render(<Owner />);
+    await waitFor(() => expect(draftsChanged).not.toBeNull());
+    expect(screen.queryByTestId("workspace-notices")).toBeNull();
+
+    answers.listLiveDraftRecovery = async ({ workspaceId }) =>
+      workspaceId === HOME_A.workspaceId ? [draftRecord("deleted.md", "kept text")] : [];
+    act(() => draftsChanged?.({ workspaceId: HOME_B.workspaceId }));
+    // Another home's change reads nothing here.
+    expect(screen.queryByTestId("workspace-notices")).toBeNull();
+    act(() => draftsChanged?.({ workspaceId: HOME_A.workspaceId }));
+
+    const center = await openNotices(user);
+    expect(within(center).getByTestId("notice-set-aside-edits").textContent).toContain(
+      "deleted.md",
+    );
+  });
+
   it("names the page whose last edits a version change kept, once and for this home only", async () => {
     const user = userEvent.setup();
     render(<Owner />);

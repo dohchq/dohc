@@ -738,6 +738,26 @@ describe("a change let go of in the signed-out copy", () => {
     await waitFor(() => expect(tableChangesAtRisk()).toEqual([]));
     expect(main.asked).toEqual([]);
   });
+  it("leaves nothing of A's for B, its record's name included", async () => {
+    const { main } = await open("server");
+    main.gate = async ({ operationId }) => {
+      if (operationId === "edit") throw new Error("lost");
+    };
+    const input = await hand.editCell("Code");
+    type(input, "secret");
+    key(input, "Enter");
+    await waitFor(() => expect(hand.mark("Code")).toBe("unconfirmed"));
+    await waitFor(() => expect(main.disk.size).toBe(1));
+    await main.become(null);
+    await waitFor(() => expect(hand.mark("Code")).toBe("unconfirmed"));
+    hand.press("Discard");
+    await waitFor(() => expect(main.disk.size).toBe(0));
+    await main.become("B");
+    await listReady();
+    await quiet();
+    expect(tableChangesAtRisk()).toEqual([]);
+    expect(tableDelivery("home")).toBeNull();
+  });
   it.each([
     ["B", false],
     ["A", false],

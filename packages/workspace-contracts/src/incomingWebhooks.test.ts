@@ -1,7 +1,29 @@
 import { describe, expect, it } from "vitest";
-import { formatIncomingWebhookRecord, MAX_INCOMING_WEBHOOK_BODY_BYTES } from "./incomingWebhooks";
+import {
+  extractAllowedIncomingWebhookHeaders,
+  formatIncomingWebhookRecord,
+  MAX_INCOMING_WEBHOOK_BODY_BYTES,
+} from "./incomingWebhooks";
 
 describe("incomingWebhooks contracts", () => {
+  it("retains only allowlisted metadata headers and strips authorization/cookie", () => {
+    const headers = new Headers({
+      "Content-Type": "application/json",
+      "Idempotency-Key": "evt_123",
+      "X-Event-Type": "invoice.paid",
+      "User-Agent": "Stripe/1.0",
+      Authorization: "Bearer super-secret-token",
+      Cookie: "session=abc",
+      "X-Custom-Secret": "nope",
+    });
+    expect(extractAllowedIncomingWebhookHeaders(headers)).toEqual({
+      "content-type": "application/json",
+      "idempotency-key": "evt_123",
+      "x-event-type": "invoice.paid",
+      "user-agent": "Stripe/1.0",
+    });
+  });
+
   it("quarantines untrusted webhook payloads with safe YAML frontmatter and dynamic code fences", () => {
     const { title, filename, markdown } = formatIncomingWebhookRecord({
       recordId: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa",

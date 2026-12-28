@@ -292,25 +292,22 @@ describe.each(cases)("%s, in a list %s", (name, place: Place) => {
     expect(main.asked).toEqual([]);
   });
 
-  it.skipIf(place === "server")(
-    "A signs out, someone types, then B: only that is B's",
-    async () => {
-      const { main, hidden, back } = await open("A");
-      await mine.start();
-      await main.become(null);
-      await listReady();
-      await other.start();
-      await main.become("B");
-      await listReady();
-      await back(other);
-      hidden(mine);
-      expect(parkedWork()).toHaveLength(1);
-      await main.become("A");
-      await back(mine);
-      hidden(other);
-      expect(parkedWork()).toHaveLength(1);
-    },
-  );
+  it("A signs out, someone types, then B: only that is B's", async () => {
+    const { main, hidden, back } = await open("A");
+    await mine.start();
+    await main.become(null);
+    await listReady();
+    if (place === "here") await other.start();
+    await main.become("B");
+    await listReady();
+    if (place === "here") await back(other);
+    hidden(mine);
+    expect(parkedWork()).toHaveLength(1);
+    await main.become("A");
+    await back(mine);
+    hidden(other);
+    expect(parkedWork()).toHaveLength(place === "here" ? 1 : 0);
+  });
 
   it.skipIf(place === "server")("never signed in, then A, then B: it is A's", async () => {
     const { main, hidden, back } = await open(null);
@@ -347,7 +344,7 @@ describe.each(cases)("%s, in a list %s", (name, place: Place) => {
     },
   );
 
-  it.skipIf(place === "here")("A's session runs out, then B, then A", async () => {
+  it("A's session runs out, then B, then A", async () => {
     const { main, hidden, back } = await open("A");
     await mine.start();
     await main.become("A", { expired: true });

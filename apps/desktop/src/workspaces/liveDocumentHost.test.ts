@@ -141,3 +141,15 @@ describe("closeSessions", () => {
     expect(trace).toEqual(["settle a.md", "settle b.md", "close b.md"]);
   });
 });
+
+describe("forget", () => {
+  it("cancels the pending write at exactly one path", () => {
+    const { host, trace, owe } = harness();
+    owe("a.md");
+    owe("a.md/child.md");
+    host.forget("a.md", "an external delete of a.md");
+    host.forget("missing.md", "an external delete of missing.md");
+    expect(trace).toEqual(["discard a.md"]);
+    expect([...host.pendingWrites.keys()]).toEqual(["a.md/child.md"]);
+  });
+});

@@ -538,6 +538,18 @@ test(
   },
 );
 
+test("memory bound stops an allocator and the process it started", ownerOnly, async (t) => {
+  const context = await fixture(
+    t,
+    `import{spawn}from'node:child_process';import{existsSync,writeFileSync}from'node:fs';${markerLine}${proceedLine}const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});child.once('spawn',()=>{writeFileSync(marker,JSON.stringify({worker:process.pid,descendant:child.pid}));proceed(()=>{const held=[];for(;;)held.push(Buffer.alloc(32<<20,1));});});`,
+  );
+  const running = runOwnedCompilerProcess(context.runtime, { input: Buffer.alloc(0), bounds });
+  const ids = await waitForMarker(context);
+  await proceed(context);
+  await assert.rejects(running, { reason: "memory" });
+  for (const pid of [ids.worker, ids.descendant])
+    assert.equal(await exited(pid), true, `process ${pid} exited`);
+});
 test("process bound stops a spawn loop and leaves no member of the group", ownerOnly, async (t) => {
   const { runtime } = await fixture(
     t,

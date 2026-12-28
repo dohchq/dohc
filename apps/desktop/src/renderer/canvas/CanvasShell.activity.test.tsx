@@ -540,6 +540,12 @@ it("stops polling a file that never starts uploading and still responds to Try a
   expect(await screen.findByText(/has sent 31%/)).toBeTruthy();
 });
 
+it("says a widget's missing page is not in the open version", async () => {
+  await openHome([card], undefined, "Cheaper trip");
+  expect(await screen.findByText("Not in the version “Cheaper trip”.")).toBeTruthy();
+  expect(screen.queryByText(/A file over 10 MB/)).toBeNull();
+});
+
 it("opens an app placed in a version as that version's, never as Main's, even when lookups fail", async () => {
   const home = await openHome([], undefined, "Cheaper trip");
   fireEvent.click(screen.getByRole("button", { name: "Add" }));

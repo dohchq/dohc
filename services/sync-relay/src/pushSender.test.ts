@@ -8,6 +8,7 @@ import {
   preparePushRequest,
   sendPushRequest,
   validatePushEndpoint,
+  isPublicPushAddress,
   type PushTransport,
 } from "./pushSender";
 
@@ -326,6 +327,16 @@ it("encrypts only the bounded label, reference, reason, stable tag, delivery id,
   expect(seen).toHaveLength(2);
   expect(seen[0]).toEqual(seen[1]);
   expect(rows(f.storage)[0]!.state).toBe("sent");
+});
+
+it.each(["::ffff:7f00:1"])("refuses destination %s", async (address) => {
+  expect(isPublicPushAddress(address)).toBe(false);
+  await expect(
+    validatePushEndpoint("https://push.example.test/a", config.hosts, async () => [
+      publicAddress,
+      { address, family: address.includes(":") ? 6 : 4 },
+    ]),
+  ).rejects.toThrow();
 });
 
 it("keeps retries durable through transport errors and rechecks access on the next attempt", async () => {

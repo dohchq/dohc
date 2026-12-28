@@ -367,7 +367,22 @@ describe("share discussion HTTP boundary", () => {
     expect(await genericRefusal(malformedProfileRead)).toBe(refusal);
     expect(await genericRefusal(invalidCredential)).toBe(refusal);
 
-    const forbiddenFields = ["principalId", "authorKind", "displayName"];
+    const forbiddenFields = [
+      "profileTokenHash",
+      "principalId",
+      "authorKind",
+      "authorId",
+      "displayName",
+      "linkGrantId",
+      "messageId",
+      "provenance",
+      "attachment",
+      "reaction",
+      "decision",
+      "anchor",
+      "markupMode",
+      "urlMetadata",
+    ];
     for (const field of forbiddenFields) {
       const response = await test.handler(
         trustedAppend(test.comment, { ...validBody, [field]: `forged-${field}` }),

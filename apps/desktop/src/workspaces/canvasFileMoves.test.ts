@@ -436,6 +436,13 @@ describe("a file the owner moves into a canvas before sharing it", () => {
       },
     );
 
+    it.each(["index.html", "app.publish.json"])(
+      "leaves an app's %s at the top of the home",
+      async (name) => {
+        await (await home(name)).stays("part-of");
+      },
+    );
+
     it.each([
       ["logo.png", "index.html", "<img src=logo.png>"],
       ["src/view.tsx", "app.publish.json", '{"version":1,"entryPath":"src/App.tsx"}'],
@@ -639,6 +646,17 @@ describe("a file the owner moves into a canvas before sharing it", () => {
       expect(await h.move()).toEqual({ stays: "changed" });
       expect(h.has("Trips/Menu.md")).toBe(true);
       await h.stays("changed");
+    });
+
+    it("isn't made again when it was deleted meanwhile", async () => {
+      const h = await home();
+      h.sharesNow.mockImplementationOnce(async () => {
+        await rm(join(h.rootPath, folder), { recursive: true });
+        return shares();
+      });
+      expect(await h.move()).toEqual({ stays: "changed" });
+      expect(h.has("Trips/Menu.md")).toBe(true);
+      expect(h.has(folder)).toBe(false);
     });
 
     it("takes no file while the server leaves its folder out of every share", async () => {

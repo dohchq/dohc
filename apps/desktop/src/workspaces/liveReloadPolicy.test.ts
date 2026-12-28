@@ -348,6 +348,26 @@ describe("checkLiveReloadSourceProvenance", () => {
     ).toBe("allow");
   });
 
+  it("latches remote changes before or during capture and unread changes", () => {
+    expect(
+      check({
+        baselineRemoteChanges: 5,
+        beforeCaptureRemoteChanges: 6,
+        afterCaptureRemoteChanges: 6,
+      }),
+    ).toBe("needs-review-latched");
+    expect(
+      check({
+        baselineRemoteChanges: 5,
+        beforeCaptureRemoteChanges: 5,
+        afterCaptureRemoteChanges: 6,
+      }),
+    ).toBe("needs-review-latched");
+    expect(check({ matchesApproved: true, beforeCaptureRemoteChanges: null })).toBe(
+      "needs-review-latched",
+    );
+  });
+
   it("allows remote changes only with complete evidence back to the start of the session", () => {
     const capture = {
       baselineRemoteChanges: 4,

@@ -241,6 +241,18 @@ function findShortestPassablePath(
 }
 
 describe("HexClash authoritative strategy game", () => {
+  it("stages and approves one formatVersion:2 multi-table Collection and compiles cleanly with omitted inputs", async () => {
+    const { summary, approved, invoke } = await openStagedHexClash();
+    expect(summary.appRoot).toBe("hex-tactics");
+    expect(summary.collections).toHaveLength(1);
+    expect(summary.collections[0]!.name).toBe("HexClash");
+    expect(approved.collectionsApplied).toHaveLength(1);
+
+    const listed = await invoke<{ games: GameSummary[] }>("listGames", {});
+    expect(listed.ok).toBe(true);
+    if (listed.ok) expect(listed.result).toEqual({ games: [] });
+  });
+
   it("enforces server-side Fog of War and hides seeds, join codes, opponent supply, tokens, and out-of-vision moves", async () => {
     const { call } = await openLinkHost();
 

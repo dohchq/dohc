@@ -291,40 +291,49 @@ describe("copyWorkspace", () => {
     expect(switched.register).not.toHaveBeenCalled();
   });
 
-  it("lists nothing and changes nothing when it stops at start, and copies into another folder next", async () => {
-    const orders = collectionFiles("Orders", 1);
-    for (const [path, text] of Object.entries(orders.files)) await put(from, path, text);
-    const layout = { ...newCanvas("Plan", CANVAS), cards: [card(1, reference("a"))] };
-    await put(from, layoutPath, JSON.stringify(Layout.parse(layout)));
-    const before = await contents(from);
-    const setUp = () => {
-      const made = host({ [reference("a")]: found("notes/a.md") });
-      made.value.collections.kept.mockImplementation(async () => keptWithRecords(orders.revision));
-      return made;
-    };
-    const stopped = setUp();
-    const stop = new AbortController();
-    // As a real step does when dohc cancels it.
-    stopped.engine.startCollection.mockImplementationOnce(async () => {
-      stop.abort(new Error("Stopped."));
-      throw stop.signal.reason;
-    });
-    await expect(
-      copyWorkspace(stopped.value, { rootPath: from, destination: to, signal: stop.signal }),
-    ).rejects.toThrow("Stopped.");
-    expect(stopped.register).not.toHaveBeenCalled();
-    expect(stopped.release).toHaveBeenCalledTimes(stopped.order.includes("hold") ? 1 : 0);
-    expect(await contents(from)).toEqual(before);
+  it.each(["start", "room"] as const)(
+    "lists nothing and changes nothing when it stops at %s, and copies into another folder next",
+    async (at) => {
+      const orders = collectionFiles("Orders", 1);
+      for (const [path, text] of Object.entries(orders.files)) await put(from, path, text);
+      const layout = { ...newCanvas("Plan", CANVAS), cards: [card(1, reference("a"))] };
+      await put(from, layoutPath, JSON.stringify(Layout.parse(layout)));
+      const before = await contents(from);
+      const setUp = () => {
+        const made = host({ [reference("a")]: found("notes/a.md") });
+        made.value.collections.kept.mockImplementation(async () =>
+          keptWithRecords(orders.revision),
+        );
+        return made;
+      };
+      const stopped = setUp();
+      const stop = new AbortController();
+      const steps = {
+        start: stopped.engine.startCollection,
+        room: stopped.engine.createRoom,
+      };
+      // As a real step does when dohc cancels it.
+      (steps[at] as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+        stop.abort(new Error("Stopped."));
+        throw stop.signal.reason;
+      });
+      await expect(
+        copyWorkspace(stopped.value, { rootPath: from, destination: to, signal: stop.signal }),
+      ).rejects.toThrow("Stopped.");
+      expect(stopped.register).not.toHaveBeenCalled();
+      expect(stopped.release).toHaveBeenCalledTimes(stopped.order.includes("hold") ? 1 : 0);
+      expect(await contents(from)).toEqual(before);
 
-    const next = setUp();
-    const report = await copyWorkspace(next.value, {
-      rootPath: from,
-      destination: join(scratch, "next"),
-    });
-    expect(report).toMatchObject({ canvases: 1, widgetsLeft: 0, collectionsLeft: [] });
-    expect(next.register).toHaveBeenCalledTimes(1);
-    expect(await contents(from)).toEqual(before);
-  });
+      const next = setUp();
+      const report = await copyWorkspace(next.value, {
+        rootPath: from,
+        destination: join(scratch, "next"),
+      });
+      expect(report).toMatchObject({ canvases: 1, widgetsLeft: 0, collectionsLeft: [] });
+      expect(next.register).toHaveBeenCalledTimes(1);
+      expect(await contents(from)).toEqual(before);
+    },
+  );
 
   it("refuses a folder that already had something in it", async () => {
     const { value } = host();

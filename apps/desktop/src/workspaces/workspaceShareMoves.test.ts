@@ -169,6 +169,11 @@ it.each(systems)(
 
 it.each([
   ["the server can't be reached", new TypeError("fetch failed")],
+  ["an approval takes too long", new TypeError("The server did not answer in time.")],
+  [
+    "a busy server's answer is wrapped",
+    new Error("The app is published.", { cause: Object.assign(new Error(), { status: 503 }) }),
+  ],
   ["the server refuses", refused],
 ])(
   "keeps a move without a notice when %s, and follows it after the next sync",

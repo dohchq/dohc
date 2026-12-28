@@ -541,6 +541,13 @@ describe("local app publication review", () => {
       likelySecrets: [],
     });
     await expect(h.prepare()).resolves.toMatchObject({ external: [usage] });
+    await expect(
+      h.handler(
+        { action: "prepareLocal", workspaceId: "w", appRoot: "app" },
+        localOwnerCliCaller("w"),
+        h.operation,
+      ),
+    ).rejects.toThrow("Approve it in the dohc window");
   });
 
   it("shows the work summary for review here, and refuses it to the CLI", async () => {

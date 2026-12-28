@@ -86,6 +86,14 @@ describe("which thread is a Room", () => {
   ) =>
     roomOf(roomChannel({ thread: { lane }, channel: channel && { ...group, ...channel } }), wireId);
 
+  it("is the chat lane of a Workspace Group of type chat in a canvas folder", () => {
+    expect(at("chat", {})).toEqual({ wireId: WIRE, folder: FOLDER });
+    expect(roomChannel({ thread: { lane: "chat" }, channel: group })).toEqual({
+      channelId: "channel",
+      folder: FOLDER,
+    });
+  });
+
   it.each([
     ["the posts lane", at("posts", {})],
     ["a thread with no lane", at(undefined, {})],

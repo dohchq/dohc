@@ -60,13 +60,29 @@ test("@canvas-camera zooming glides, letting go of a pan coasts, and any press o
     );
     await cameraStill(page);
 
+    // Two quick presses add up, and the zoom passes through the sizes in between.
+    const start = await camera(page);
+    const zooming = await frames(page, async () => {
+      await button("Zoom out").click();
+      await button("Zoom out").click();
+    });
+    const zoomed = await camera(page);
+    expect(zoomed.zoom).toBeCloseTo(start.zoom / 1.44, 2);
+    expect(
+      new Set(
+        zooming
+          .map((c) => c.zoom)
+          .filter((zoom) => zoom < start.zoom - 0.001 && zoom > zoomed.zoom + 0.001),
+      ).size,
+    ).toBeGreaterThan(2);
+
     // Empty paper under the bottom left of the canvas.
     const stage = (await page.locator("[data-current-canvas] .cv-stage").boundingBox())!;
     const paper = { x: stage.x + stage.width * 0.12, y: stage.y + stage.height * 0.7 };
-    // Moves the canvas right and lets go, still moving. Returns where it let go. Each event says
+    // Moves the canvas right and lets go, still moving unless it pauses first. Returns where it let go. Each event says
     // when it happened, so a slow computer can't turn a flick into a pause.
     const input = await page.context().newCDPSession(page);
-    const pan = async () => {
+    const pan = async (pause = 8) => {
       const from = await camera(page);
       await page.mouse.move(paper.x, paper.y);
       let at = Date.now();
@@ -86,11 +102,16 @@ test("@canvas-camera zooming glides, letting go of a pan coasts, and any press o
         });
       await send("mousePressed", 0, 0);
       for (let i = 1; i <= 6; i++) await send("mouseMoved", i * 14, 16);
-      await send("mouseReleased", 6 * 14, 8);
+      await send("mouseReleased", 6 * 14, pause);
       return from.x + 6 * 14;
     };
 
-    // Let go mid-move, the canvas keeps going the same way and slows to a stop.
+    // A pause before letting go leaves the canvas exactly there.
+    const paused = await pan(200);
+    await cameraStill(page);
+    expect((await camera(page)).x).toBeCloseTo(paused, 1);
+
+    // Without one the canvas keeps going the same way and slows to a stop.
     const flickThen = async (act?: () => Promise<unknown>) => {
       await button("Fit to canvas").click();
       await cameraStill(page);
@@ -112,7 +133,12 @@ test("@canvas-camera zooming glides, letting go of a pan coasts, and any press o
     expect(free.coast.length).toBeGreaterThan(5);
     expect(free.last).toBeLessThan(1);
 
-    // Scrolling over the page in a widget stops it. Chromium may keep that one from the page, which scrolls again after.
+    // A double-click whose first press catches the canvas stops it and makes no note.
+    const pressed = await flickThen(() => page.mouse.dblclick(paper.x, paper.y));
+    expect(pressed.last).toBeGreaterThan(1);
+    await expect(page.locator("[data-current-canvas] .cv-card")).toHaveCount(1);
+
+    // So does scrolling over the page in a widget. Chromium may keep that one from the page, which scrolls again after.
     const wheeled = await flickThen(async () => {
       const box = (await web.boundingBox())!;
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -124,6 +150,15 @@ test("@canvas-camera zooming glides, letting go of a pan coasts, and any press o
     const before = await scrolled();
     await page.mouse.wheel(0, 240);
     await expect.poll(scrolled).toBeGreaterThan(before);
+
+    // Leaving in the middle of a zoom keeps where it was going.
+    const left = await camera(page);
+    await button("Zoom in").click();
+    await button("New canvas").click();
+    await expect(page.locator("[data-current-canvas] .cv-card")).toHaveCount(0);
+    await page.locator(".cv-tabs button:not([aria-current])").click();
+    await expect(page.locator("[data-current-canvas] .cv-card")).toHaveCount(1);
+    expect((await camera(page)).zoom).toBeCloseTo(left.zoom * 1.2, 2);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
     server.close();

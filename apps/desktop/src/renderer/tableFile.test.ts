@@ -154,6 +154,46 @@ const sentRows = (a: { sent: { request: { input: unknown } }[] }) =>
   a.sent.map(({ request }) => (request.input as { values: { name: string } }).values.name);
 
 describe("a second request to remove one change", () => {
+  it("is unnecessary after sign-in resumes and a new edit waits for disk", async () => {
+    const { a, keys, copy, slowly, words } = await opened(["Lisbon"]);
+    await turn(stay("A", { expired: true }));
+    const file = slowly();
+    const { discard, close } = copy();
+    discard("Lisbon");
+    await pass();
+    close();
+    await turn(stay("A"));
+    await file.removals(keys.Lisbon!)[0]!.works();
+    await pass(2100);
+    a.queue.enqueue(create("Porto"));
+    await pass();
+    expect(file.removals(keys.Lisbon!)).toHaveLength(0);
+    expect(words()).toEqual([]);
+    expect(tableDelivery("w")).toBe("pending");
+    expect(sentRows(a)).toEqual(["Lisbon"]);
+    await file.recovers();
+    expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
+  });
+
+  it("is unnecessary after another copy succeeds and a different change is discarded", async () => {
+    const { pc, keys, copy, slowly, words } = await opened(["Lisbon", "Porto"]);
+    await turn(stay("A", { expired: true }));
+    const file = slowly(),
+      [one, two] = [copy(), copy()];
+    one.discard("Lisbon");
+    await pass();
+    two.discard("Lisbon");
+    await pass();
+    await file.removals(keys.Lisbon!)[0]!.works();
+    await pass(2100);
+    two.discard("Porto");
+    await pass();
+    expect(file.removals(keys.Lisbon!)).toHaveLength(0);
+    expect(words()).toEqual([]);
+    await file.recovers();
+    expect([pc.disk.size, words(), tableChangesAtRisk()]).toEqual([0, [], []]);
+  });
+
   it("by Try again worked, and the one that hung fails: a new edit is neither warned about nor sent early", async () => {
     const { a, keys, slowly, words, tryAgain } = await opened(["Lisbon"]);
     const file = slowly();
@@ -322,6 +362,31 @@ describe("the warning about this computer's file", () => {
 });
 
 describe("a change waits for its own save, and for nothing else", () => {
+  it("at most 2 seconds each on a disk that hangs", async () => {
+    const { a, slowly, pc } = await opened();
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    a.queue.enqueue(create("Porto"));
+    await pass(1900);
+    expect(sentRows(a)).toEqual([]);
+    await pass(200);
+    expect(sentRows(a)).toEqual(["Lisbon"]);
+    a.queue.enqueue(create("Faro"));
+    a.sent[0]!.answer.resolve({ result: { id: 9 } });
+    // It is saved once more with its request before it goes.
+    await pass(1900);
+    expect(sentRows(a)).toEqual(["Lisbon"]);
+    await pass(200);
+    expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
+    a.sent[1]!.answer.resolve({ result: { id: 10 } });
+    await pass(1900);
+    expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
+    await pass(200);
+    expect(sentRows(a)).toEqual(["Lisbon", "Porto", "Faro"]);
+    await file.recovers();
+    expect(pc.entries().map(valuesOf)).toEqual(["Faro"]);
+  });
+
   it.each(["fails", "hangs", "has no room"] as const)(
     "though the save of an earlier one %s",
     async (how) => {

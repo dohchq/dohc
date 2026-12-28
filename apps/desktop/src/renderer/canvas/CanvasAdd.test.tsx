@@ -914,6 +914,14 @@ it("creates a Markdown file without replacing an existing file or folder", async
   expect(close).toHaveBeenCalledOnce();
 });
 
+it("dismisses on Escape without placing anything", async () => {
+  const { ctx, close } = picker();
+  await screen.findByText("Place order");
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
+  expect(ctx.open).not.toHaveBeenCalled();
+});
+
 it("Find distinguishes each saved view of a list and leaves a click inert during lookup", async () => {
   const ctx = context();
   const request = deferred<unknown>();

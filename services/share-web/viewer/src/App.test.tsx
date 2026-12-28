@@ -920,6 +920,37 @@ describe("App", () => {
     });
   });
 
+  it("shows an app's source file as plain text without running it", async () => {
+    const file: SharedFile = {
+      path: "reading-list/index.html",
+      blobSha256: "3".repeat(64),
+      contentKind: "text",
+    };
+    const source = [
+      "<!doctype html>",
+      "<script>window.__sharedSourceRan = true;</script>",
+      '<img src="x" onerror="window.__sharedSourceRan = true">',
+      '<p id="shared-source-marker">Reading list</p>',
+    ].join("\n");
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const path = requestPath(input);
+      if (path === "/api/view/meta") return jsonResponse(DEFAULT_META);
+      if (path === "/api/view/current") return currentPage([file], 0);
+      if (path === "/api/view/log?since=0&limit=500") return logPage([file]);
+      if (path === `/api/view/blob/${file.blobSha256}`) return new Response(source);
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await renderApp();
+
+    const content = container.querySelector("main.content");
+    expect(content?.querySelector("pre.source-text")?.textContent).toBe(source);
+    expect(content?.querySelector("script, img, #shared-source-marker")).toBeNull();
+    expect(content?.querySelector(".download-card")).toBeNull();
+    expect(Reflect.has(window, "__sharedSourceRan")).toBe(false);
+  });
+
   it("loads Comment access without widening file authority", async () => {
     let activitySignal: AbortSignal | undefined;
     let unexpectedRequests = 0;

@@ -9,6 +9,8 @@ import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { createDatasetJournal } from "./journal.ts";
 import { createDatasetSupervisor } from "./supervisor.ts";
 import { createDatasetHost } from "./dataset-host.ts";
+import { createDatasetReplica, type DatasetReplicaSource } from "./replica.ts";
+import { createDatasetReplicaHost } from "./replica-host.ts";
 import { privateFolder } from "./private-folder.test-helper";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -133,7 +135,7 @@ async function setupHost() {
     schemaSql,
     operationSource,
   });
-  return { host, rev };
+  return { dir, db, journal, host, rev };
 }
 
 describe("dataset inspector SQL and trace", () => {
@@ -294,4 +296,62 @@ describe("dataset inspector SQL and trace", () => {
       diagnostic: "TypeError: x is undefined",
     });
   }, 60_000);
+
+  it("supports read-only SQL and EXPLAIN on a synced DatasetReplica copy", async () => {
+    const { dir, journal, host, rev } = await setupHost();
+    await host.invoke("owner", {
+      workspaceId: "ws1",
+      datasetId: rev.datasetId,
+      revision: rev.revision,
+      revisionSha256: rev.revisionSha256,
+      operationId: id(15),
+      input: { id: "r1", memo: "Synced", cents: 999 },
+      idempotencyKey: "sync-1",
+    });
+
+    const replicaHost = createDatasetReplicaHost({ journal, owner: () => "u1" });
+    const scope = { workspaceId: "ws1", datasetId: rev.datasetId };
+    const source: DatasetReplicaSource = {
+      capture: async () => replicaHost.replicaCapture("owner", scope),
+      page: async ({ through, after, limit }) =>
+        replicaHost.replicaPage("owner", { ...scope, through, after, limit }),
+      blob: async ({ record, offset, length }) =>
+        replicaHost.replicaBlob("owner", { ...scope, record, offset, length }),
+    };
+    const replicaDir = await mkdtemp(join(dir, "replica-"));
+    const replica = await createDatasetReplica({
+      directory: replicaDir,
+      scope,
+      ownerKey: "u1",
+      origin: "https://sync.example.test",
+      assertOwner: () => {},
+    });
+    cleanups.push(() => replica.close());
+
+    await replica.catchUp(source);
+
+    const queried = await replica.querySql({
+      sql: "SELECT id, memo, cents FROM ledger WHERE cents = ?",
+      params: [999],
+    });
+    expect(queried.rows).toEqual([["r1", "Synced", 999]]);
+    expect(queried.revision).toBe(1);
+
+    const plan = await replica.querySql({
+      sql: "SELECT id FROM ledger WHERE cents = ?",
+      params: [999],
+      explain: true,
+    });
+    expect(plan.explain).toBe(true);
+    expect(plan.rows.length).toBeGreaterThan(0);
+
+    await expect(replica.querySql({ sql: "DELETE FROM ledger" })).rejects.toThrow(
+      /Only read-only SELECT queries/,
+    );
+    await expect(replica.querySql({ sql: "SELECT * FROM dohc_applied" })).rejects.toThrow(
+      /Only read-only SELECT queries/,
+    );
+    const stillWarm = await replica.querySql({ sql: "SELECT count(*) AS n FROM ledger" });
+    expect(stillWarm.rows).toEqual([[1]]);
+  }, 30_000);
 });
