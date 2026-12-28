@@ -1,4 +1,5 @@
 import type { MenuItem } from "../ui/Menu";
+import { TriangleAlert } from "lucide-react";
 import { choiceReplyBody } from "@dohc/interface-words/notices";
 import {
   useCallback,
@@ -30,7 +31,7 @@ import {
 import { useSeenWidget } from "../canvas/seen";
 import { decisionOn, decisionImages, type DecisionCard } from "@dohc/workspace-contracts/canvas";
 import { CompareOnCanvas, QuestionAttachments } from "../canvas/needsYou/QuestionAttachments";
-import { RetryRow } from "../ui/controls";
+import { GhostButton, RetryRow } from "../ui/controls";
 import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./ChatThreadPanel";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { ThreadedChat } from "./ThreadedChat";
@@ -75,8 +76,8 @@ const NO_RUNS: Readonly<Record<string, ChatRunRecord>> = {};
 // message goes on in the oldest. The first message starts it. Any message can
 // start a thread, which opens beside the conversation.
 export function ChatLane(props: {
-  /** Only the private home can read question pictures from the local workspace. */
-  previewQuestionFiles?: boolean;
+  /** Only a private Room can preview local question files and recover local runs. */
+  privateRoom?: boolean;
   canCompare?: (message: ChatMessageRecord) => boolean;
   comparisons?: readonly DecisionCard[];
   compare?: (decision: DecisionCard["decision"], inRoom?: boolean) => void;
@@ -180,6 +181,7 @@ export function ChatLane(props: {
   // Only a run seen at work here settles, so opening a Room never replays one.
   const seenRuns = useRef(new Set<string>());
   const listRef = useRef<ChatMessageListHandle | null>(null);
+  const failureLine = useRef<HTMLDivElement | null>(null);
   const composerHandle = useRef<MentionComposerHandle>(null);
   const focusComposer = room.focusComposer;
   useLayoutEffect(() => {
@@ -267,8 +269,17 @@ export function ChatLane(props: {
         flash.from === undefined ||
         document.activeElement === flash.from ||
         document.activeElement === document.body
-      )
-        focusMessage(document, flash.messageId);
+      ) {
+        // Centering a long reply can leave its recovery controls below the list.
+        const line = failureLine.current;
+        if (
+          line?.closest<HTMLElement>("[data-message-id]")?.dataset.messageId === flash.messageId
+        ) {
+          focusMessage(line.closest("[data-chat-virtualized]") ?? document, flash.messageId);
+          const nearest = { block: "nearest", container: "nearest" } as const;
+          line.scrollIntoView?.(nearest);
+        } else focusMessage(document, flash.messageId);
+      }
     });
     const timer = window.setTimeout(() => setFlash(null), TARGET_FLASH_MS);
     return () => {
@@ -554,7 +565,6 @@ export function ChatLane(props: {
     // Stop leaves with the strip, so the reader goes on in the composer.
     if (await stop()) composerHandle.current?.focus();
   }, [stop]);
-  const failedRun = dispatch?.failedRun ?? null;
 
   // The agent at work on this computer. Its answer lands in the thread it was
   // asked in, or at the end of the conversation. Anyone who can post here can
@@ -700,10 +710,37 @@ export function ChatLane(props: {
     });
   }, [batchPolls, clearBatch, sendPollAnswers]);
 
-  const failedEnd = useMemo(
-    () => (failedRun ? failedRunEnd(failedRun, runs, messages) : null),
-    [failedRun, messages, runs],
-  );
+  const failedRun = props.privateRoom && !readOnly ? dispatch?.failedRun : undefined;
+  const failedEnd = useMemo(() => {
+    if (!failedRun) return null;
+    // A deleted row has no footer. Use the last remaining reply, then the request.
+    const available = shownMessages.filter((message) => message.deletedAtMs === undefined);
+    const id = failedRunEnd(failedRun, runs, available);
+    return available.some((message) => message.id === id) ? id : null;
+  }, [failedRun, shownMessages, runs]);
+  // A reply can be folded, virtualized away, or still mounted just outside
+  // the list. Watch only the recovery line, in its own scrolling pane.
+  const [failureVisible, setFailureVisible] = useState(false);
+  const watchFailure = useCallback((line: HTMLDivElement | null) => {
+    if (!line) return;
+    failureLine.current = line;
+    const observer =
+      typeof IntersectionObserver === "undefined"
+        ? null
+        : new IntersectionObserver(
+            (entries) => {
+              if (failureLine.current === line) setFailureVisible(!!entries.at(-1)?.isIntersecting);
+            },
+            { root: line.closest("[data-chat-virtualized]") },
+          );
+    setFailureVisible(true);
+    observer?.observe(line);
+    return () => {
+      observer?.disconnect();
+      failureLine.current = null;
+      setFailureVisible(false);
+    };
+  }, []);
   const runFiles = useRunFiles(
     workspaceId,
     channelId,
@@ -716,11 +753,40 @@ export function ChatLane(props: {
       ? props.fileCandidates
       : undefined,
   );
-  // A failed run's ask-again readies this composer; it never sends.
-  const askAgain = useCallback((agentId: string, mention: boolean) => {
-    if (mention) composerHandle.current?.mention(agentMentionId(agentId));
-    else composerHandle.current?.focus();
-  }, []);
+  // In a narrow thread, reveal the Room composer before inserting the
+  // mention. The reply keeps its own draft. Neither draft is sent.
+  const [mentionAgain, setMentionAgain] = useState<string>();
+  useLayoutEffect(() => {
+    if (!mentionAgain) return;
+    composerHandle.current?.mention(agentMentionId(mentionAgain));
+    setMentionAgain(undefined);
+  }, [mentionAgain]);
+  const recovery = useCallback(
+    (inThread: boolean) =>
+      failedRun && (
+        <FailedRunLine
+          ref={failedEnd ? watchFailure : undefined}
+          inThread={inThread}
+          testIdPrefix="chats-lane"
+          failed={failedRun}
+          busy={retrying}
+          className={failedEnd ? "mt-1" : "mx-3 my-2 max-h-[40%] overflow-y-auto"}
+          onRetry={failedRun.retryable ? () => void retryRun() : undefined}
+          onOpenAgentSettings={props.onOpenAgentSettings}
+          onAskAgain={!props.asking && !sending ? setMentionAgain : undefined}
+        />
+      ),
+    [
+      failedRun,
+      failedEnd,
+      watchFailure,
+      retrying,
+      retryRun,
+      props.onOpenAgentSettings,
+      props.asking,
+      sending,
+    ],
+  );
   const renderFooter = useCallback(
     (
       message: ChatMessageRecord,
@@ -807,7 +873,7 @@ export function ChatLane(props: {
         comparison && !Object.hasOwn(batch.stored, message.id) && decision?.state === "open";
       return (
         <>
-          {props.previewQuestionFiles &&
+          {props.privateRoom &&
           !linked &&
           decision?.state === "open" &&
           changeFile === undefined &&
@@ -879,19 +945,11 @@ export function ChatLane(props: {
           {saved && props.onOpenPath && (
             <RunFiles workspaceId={workspaceId} paths={saved} open={props.onOpenPath} />
           )}
-          {failedRun && message.id === failedEnd ? (
-            <FailedRunLine
-              testIdPrefix="chats-lane"
-              failed={failedRun}
-              busy={retrying}
-              className="mt-1"
-              {...(failedRun.retryable ? { onRetry: () => void retryRun() } : {})}
-              {...(props.onOpenAgentSettings
-                ? { onOpenAgentSettings: props.onOpenAgentSettings }
-                : {})}
-              {...(!sending && place === "stream" ? { onAskAgain: askAgain } : {})}
-            />
-          ) : null}
+          {/* A wide thread repeats its parent beside the stream. Keep one recovery line. */}
+          {message.id === failedEnd &&
+          (place === "stream" || revealStream || message.parentMessageId)
+            ? recovery(place === "thread")
+            : null}
           {waiting && waitingIds.has(message.id) ? (
             <WaitingLine
               testIdPrefix="chats-lane"
@@ -916,7 +974,7 @@ export function ChatLane(props: {
     },
     [
       readOnly,
-      props.previewQuestionFiles,
+      props.privateRoom,
       props.compare,
       props.canCompare,
       comparisonFor,
@@ -929,7 +987,6 @@ export function ChatLane(props: {
       jumpToMessage,
       workspaceId,
       props.onOpenPath,
-      props.onOpenAgentSettings,
       onError,
       props.onNotice,
       room.title,
@@ -945,11 +1002,8 @@ export function ChatLane(props: {
       chooseOption,
       answerPollFreeForm,
       declinePoll,
-      failedRun,
       failedEnd,
-      retrying,
-      retryRun,
-      askAgain,
+      recovery,
       waiting,
       busyCanvas,
       waitingIds,
@@ -980,7 +1034,7 @@ export function ChatLane(props: {
         key={`${workspaceId}:${channelId}`}
         deleteAction={messageDelete.action}
         asking={props.asking}
-        revealComposer={!!focusComposer && !props.asking}
+        revealComposer={(!!focusComposer || !!mentionAgain) && !props.asking}
         onAskAgent={props.asking ? undefined : props.onAskAgent}
         canAskAgent={props.canAskAgent}
         replyNotice={
@@ -1014,15 +1068,30 @@ export function ChatLane(props: {
           ) : null
         }
         banner={
-          computerPausedStrip ? (
-            <PausedDispatchLine
-              testIdPrefix="chats-lane"
-              computer
-              locked={false}
-              resuming={resuming}
-              onResume={() => resumeDispatch()}
-            />
-          ) : null
+          <>
+            {computerPausedStrip ? (
+              <PausedDispatchLine
+                testIdPrefix="chats-lane"
+                computer
+                locked={false}
+                resuming={resuming}
+                onResume={() => resumeDispatch()}
+              />
+            ) : null}
+            {!failedEnd ? (
+              recovery(false)
+            ) : failedRun && !failureVisible ? (
+              <GhostButton
+                size="toolbar"
+                className="mx-3 my-1 shrink-0"
+                onClick={() => jumpToMessage(failedEnd)}
+              >
+                <TriangleAlert size={14} className="shrink-0 text-danger" aria-hidden />
+                <span className="truncate">{failedRun.words}</span>
+                <span className="ml-auto shrink-0 font-medium text-ink">Show failure</span>
+              </GhostButton>
+            ) : null}
+          </>
         }
         belowList={
           <>

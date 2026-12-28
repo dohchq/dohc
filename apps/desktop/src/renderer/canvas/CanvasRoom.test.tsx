@@ -446,7 +446,7 @@ it("attaches a file to the draft where it was dropped even if the copy finishes 
   expect(screen.queryByText("clip.mp4")).toBeNull();
 });
 
-it("returns from a narrow thread to the Room composer without losing the reply", async () => {
+function narrowRoom() {
   vi.stubGlobal(
     "ResizeObserver",
     class extends ResizeObserverStub {
@@ -459,6 +459,138 @@ it("returns from a narrow thread to the Room composer without losing the reply",
       }
     },
   );
+}
+
+const stopped = {
+  runId: "stopped",
+  triggerMessageId: "ask",
+  words: "Nova did not reply. Its run ended with an error.",
+  retryable: true,
+};
+
+it("opens a stopped run at its last reply and prepares the Room draft without sending", async () => {
+  narrowRoom();
+  chat.addThread("talk", "Shop");
+  chat.post("talk", "ask", "Check the plan");
+  for (const id of ["first", "last", "later"]) {
+    chat.post("talk", id);
+    chat.change("talk", id, { authorKind: "agent", parentMessageId: "ask" });
+  }
+  const run = {
+    runId: stopped.runId,
+    threadId: "talk",
+    triggerMessageId: "ask",
+    command: "agent",
+    startedAtMs: 1,
+    endedAtMs: 5,
+  };
+  Object.assign(window.dohcDesktop!, {
+    chatRunRecordsForThread: async () => ({
+      runs: { first: run, last: run, later: { ...run, runId: "other" } },
+    }),
+  });
+  chat.setDispatch({
+    failedRun: {
+      ...stopped,
+      words: "Nova stopped before finishing. Its run ended with an error.",
+      retryable: false,
+      nextStep: { kind: "message", agentId: "default", name: "Nova", handle: "Nova" },
+    },
+  });
+  render(room("Shop"));
+  await screen.findByText("Check the plan");
+  write("Keep this");
+  fireEvent.click(screen.getByRole("button", { name: /Show failure/ }));
+  const line = await screen.findByTestId("chats-lane-run-failed");
+  const row = line.closest("[data-message-id]");
+  expect(row?.getAttribute("data-message-id")).toBe("last");
+  await waitFor(() => expect(document.activeElement).toBe(row));
+  expect(screen.queryByRole("button", { name: /Show failure/ })).toBeNull();
+  expect(within(line).queryByText("Try again")).toBeNull();
+  fireEvent.change(screen.getByTestId("chats-lane-thread-composer"), {
+    target: { value: "Keep reply" },
+  });
+  fireEvent.click(within(line).getByRole("button", { name: "Mention @Nova to ask again." }));
+  expect(input().value).toBe("Keep this @Nova ");
+  expect(document.activeElement).toBe(input());
+  fireEvent.click(screen.getByTestId("chats-lane-thread-summary"));
+  expect(screen.getByTestId<HTMLTextAreaElement>("chats-lane-thread-composer").value).toBe(
+    "Keep reply",
+  );
+  expect(chat.calls("sendChatMessage")).toEqual([]);
+  expect(chat.calls("retryStoppedRun")).toEqual([]);
+});
+
+it.each(["absent", "deleted"])("keeps a safe retry when the request is %s", async (state) => {
+  chat.addThread("talk", "Shop");
+  if (state === "deleted") {
+    chat.post("talk", "ask");
+    chat.remove("talk", "ask");
+  }
+  chat.post("talk", "later", "Another message");
+  chat.setDispatch({ failedRun: stopped });
+  render(room("Shop"));
+  await screen.findByText("Another message");
+  expect(screen.getByText(stopped.words)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Show failure/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(chat.calls("retryStoppedRun")).toEqual([
+    { workspaceId: "home", threadId: "talk", runId: "stopped" },
+  ]);
+  await waitFor(() => expect(screen.queryByText(stopped.words)).toBeNull());
+});
+
+it("keeps a single failure under the request when its thread opens beside it", async () => {
+  chat.addThread("talk", "Shop");
+  chat.post("talk", "ask");
+  chat.setDispatch({ failedRun: stopped });
+  const view = render(room("Shop"));
+  fireEvent.click(await screen.findByTestId("chats-lane-reply-in-thread"));
+  expect(screen.getAllByText(stopped.words)).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: /Show failure/ })).toBeNull();
+  view.rerender(room("Shop", "canvas"));
+  expect(screen.queryByText(stopped.words)).toBeNull();
+});
+
+it("offers a jump only while the failure is outside the list and still unresolved", async () => {
+  let visible: (showing: boolean) => void;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(private notify: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(node: HTMLElement) {
+        if (node.dataset.testid === "chats-lane-run-failed")
+          visible = (isIntersecting) => act(() => this.notify([{ isIntersecting }]));
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  chat.addThread("talk", "Shop");
+  chat.post("talk", "ask");
+  chat.post("talk", "later");
+  chat.setDispatch({ failedRun: stopped });
+  render(room("Shop"));
+  const line = await screen.findByTestId("chats-lane-run-failed");
+  visible!(true);
+  expect(screen.queryByRole("button", { name: /Show failure/ })).toBeNull();
+  visible!(false);
+  const jump = screen.getByRole("button", { name: /Show failure/ });
+  jump.focus();
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(document.activeElement).toBe(line.closest("[data-message-id]")));
+  visible!(true);
+  expect(screen.queryByRole("button", { name: /Show failure/ })).toBeNull();
+  visible!(false);
+  chat.setDispatch({});
+  await act(async () => chat.emit());
+  expect(screen.queryByTestId("chats-lane-run-failed")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Show failure/ })).toBeNull();
+  expect(chat.calls("retryStoppedRun")).toEqual([]);
+});
+
+it("returns from a narrow thread to the Room composer without losing the reply", async () => {
+  narrowRoom();
   chat.addThread("Shop-thread", "Shop");
   chat.post("Shop-thread", "message-1", "Opening");
   const view = render(room("Shop"));

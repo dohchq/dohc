@@ -572,7 +572,7 @@ const Room = memo(function Room({
       )}
       <WorkReferences.Provider value={links}>
         <ChatLane
-          previewQuestionFiles={!shared}
+          privateRoom={!shared}
           comparisons={comparisons}
           compare={shared ? undefined : compare}
           canCompare={canCompare}
