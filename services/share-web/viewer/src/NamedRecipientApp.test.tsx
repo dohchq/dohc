@@ -443,6 +443,8 @@ it("warns before an unsaved List edit goes when another account signs in, and se
   await signInAs("bob@example.test");
   expect(container.querySelector("dialog")?.textContent).toContain("Discard this draft?");
   await click("Keep reviewing");
+  expect(container.querySelector("main.layout")?.hasAttribute("hidden")).toBe(true);
+  await signInAs("alice@example.test");
   expect(cell()?.value).toBe("1010");
   expect(state.edits).toHaveLength(0);
 });

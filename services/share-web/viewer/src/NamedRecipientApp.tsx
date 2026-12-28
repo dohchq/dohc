@@ -165,8 +165,13 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
       if (!waiting) setError(SESSION_ENDED);
       return setWaiting(true);
     }
+    if (user?.id !== account?.id) {
+      // Keep the previous account's table and pending picker suspended even
+      // if the person cancels the discard question. Refresh clears selection.
+      setWaiting(true);
+      return leave(refresh);
+    }
     setWaiting(false);
-    if (user?.id !== account?.id) leave(refresh);
   };
   const recheck = async (signal: AbortSignal) => {
     const user = accountUser(await namedRequest("/api/account/session", signal));
