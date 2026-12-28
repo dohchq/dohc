@@ -2601,11 +2601,31 @@ export function createWorkspaceEngineCapture(
     };
   }
 
+  // Both open paths run on the capture chain. Only an open that acquired
+  // a provider and failed before handing it out can leave an eviction here.
+  const failedOpenEvictions = new Map<string, () => Promise<void>>();
+  async function releaseFailedOpen(
+    path: string,
+    failure?: { cause: unknown; evict: () => Promise<void> },
+  ): Promise<void> {
+    const evict = failure?.evict ?? failedOpenEvictions.get(path);
+    if (!evict) return;
+    try {
+      await evict();
+      failedOpenEvictions.delete(path);
+    } catch (error) {
+      failedOpenEvictions.set(path, evict);
+      onError(`ydoc evict of ${path}`, error);
+      throw new YDocSessionUnreleasedError(path, failure ? failure.cause : error);
+    }
+  }
+
   // What every live Page session this capture opens needs from it.
   const ydocSessionDeps: RestartSafeYDocSessionDeps = {
     workspace: { workspaceId, rootPath, attachmentId },
     sessions: options.rustEngineSessions,
     openProvider: options.openRustYDocProviderSession ?? openEngineYdocProviderSession,
+    evictFailedOpen: (path, cause, evict) => releaseFailedOpen(path, { cause, evict }),
     settleDebounceMs: options.settleDebounceMs,
     createId,
     onError,
@@ -4066,6 +4086,7 @@ export function createWorkspaceEngineCapture(
       // Only an orphan. A failing-close session someone still holds is
       // converged by its holder and by the version ops, and a second open
       // of it must keep refusing.
+      await releaseFailedOpen(input.path);
       const retained = liveYDocSessions.get(input.path);
       if (retained?.status === "failing-close" && retained.orphaned) {
         try {
@@ -4785,6 +4806,7 @@ export function createWorkspaceEngineCapture(
             armDetachedLockedRetry();
             return;
           }
+          await releaseFailedOpen(input.path);
           const { session: retrySession } = await openRestartSafeRustYDocSession(ydocSessionDeps, {
             versionId,
             path: input.path,
@@ -9471,6 +9493,10 @@ export function createWorkspaceEngineCapture(
         daemonCaptureHealthTimer = null;
       }
       await chain;
+      // A failed eviction must not prevent the remaining stores from closing.
+      for (const path of failedOpenEvictions.keys()) {
+        await releaseFailedOpen(path).catch(() => undefined);
+      }
       await discardObsoleteDrafts();
       try {
         if (store) {

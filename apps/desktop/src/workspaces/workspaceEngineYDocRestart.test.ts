@@ -12,7 +12,7 @@ import * as Y from "yjs";
 import { insertElementRevision } from "@dohc/excalidraw-scene";
 import { createHash, randomUUID } from "node:crypto";
 import { getEventListeners } from "node:events";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import * as nodeFs from "node:fs";
 import { Readable } from "node:stream";
 import { join } from "node:path";
@@ -1331,6 +1331,7 @@ async function openSessionAlone(
       },
       sessions: fixture.sessions,
       openProvider: fixture.openProvider,
+      evictFailedOpen: (_path, _cause, evict) => evict(),
       createId: randomUUID,
       onError: (context) => errors.push(context),
       stopped: () => false,
@@ -1391,6 +1392,77 @@ it("a refused open leaves no quit listener behind for the next attempt", async (
   ).rejects.toBe(refusal);
   expect(getEventListeners(quitSignal, "abort")).toHaveLength(0);
   expect(fixture.relaunchListeners()).toBe(0);
+});
+
+it("evicts a provider when its opening disk read fails and retries only its lease", async () => {
+  const fixture = await daemonDeathCapture("open-disk-error-", "open-disk-error");
+  const refusal = new Error("eviction refused");
+  const evict = vi
+    .fn(async () => {})
+    .mockRejectedValueOnce(refusal)
+    .mockRejectedValueOnce(refusal);
+  const close = vi.fn(async () => {});
+  const secondEvict = vi.fn(async () => {});
+  const capture = captureOn(fixture, {
+    writeTypingCheckpoint: async () => {},
+    openRustYDocProviderSession: async (options) => {
+      const provider = await fixture.openProvider(options);
+      return fixture.state.generation === 1
+        ? { ...provider, close, evict }
+        : { ...provider, evict: secondEvict };
+    },
+  });
+  const path = join(fixture.rootPath, "note.md");
+  const open = () => capture.openYDocSession({ path: "note.md", onRemoteUpdate: () => {} });
+  try {
+    await mkdir(path);
+    await expect(open()).rejects.toMatchObject({
+      code: "session-unreleased",
+      cause: { code: "EISDIR" },
+    });
+    expect(evict).toHaveBeenCalledOnce();
+    await rmdir(path);
+    await expect(open()).rejects.toMatchObject({ code: "session-unreleased", cause: refusal });
+    expect(fixture.state.generation).toBe(1);
+    const reopened = await open();
+    expect(evict).toHaveBeenCalledTimes(3);
+    expect(close).not.toHaveBeenCalled();
+    expect(fixture.state.generation).toBe(2);
+    await reopened.close({ settle: false });
+  } finally {
+    await capture.stop();
+  }
+  expect(secondEvict).not.toHaveBeenCalled();
+});
+
+it("preserves an opening delivery error and retries a refused eviction at stop", async () => {
+  const fixture = await daemonDeathCapture("open-delivery-error-", "open-delivery-error");
+  const evict = vi.fn(async () => {});
+  const capture = captureOn(fixture, {
+    openRustYDocProviderSession: async (options) => {
+      const provider = await fixture.openProvider(options);
+      options.onRemoteUpdate(provider.initialUpdate);
+      return { ...provider, evict };
+    },
+  });
+  const failure = new Error("delivery failed");
+  const open = () =>
+    capture.openYDocSession({
+      path: "note.md",
+      onRemoteUpdate: () => {
+        throw failure;
+      },
+    });
+  try {
+    await expect(open()).rejects.toBe(failure);
+    expect(evict).toHaveBeenCalledOnce();
+    evict.mockRejectedValueOnce(new Error("eviction refused"));
+    await expect(open()).rejects.toMatchObject({ code: "session-unreleased", cause: failure });
+    expect(evict).toHaveBeenCalledTimes(2);
+  } finally {
+    await capture.stop();
+  }
+  expect(evict).toHaveBeenCalledTimes(3);
 });
 
 it("keeps every keystroke typed while the daemon is dead and replays them into the replacement", async () => {
