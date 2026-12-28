@@ -95,12 +95,21 @@ if (stagesReaderNode()) process.env.DOHC_READER_TEST_NODE = readerTestNode();
 function run(cmd) {
   // shell:true so `cargo`/`cargo.exe` resolve identically under PowerShell,
   // Git Bash, and a Linux/WSL shell. stdio inherited so output streams live.
-  return timedResult(() => spawnSync(cmd, { cwd: repoRoot, shell: true, stdio: "inherit" }));
+  const startedAt = Date.now();
+  const res = spawnSync(cmd, { cwd: repoRoot, shell: true, stdio: "inherit" });
+  return gateResult(res, startedAt);
 }
 
-function timedResult(spawn) {
+async function runWithDownload(cmd) {
+  // On a developer's machine a slow connection may finish, and stopping it could leave a lock behind.
+  if (!process.env.CI) return run(cmd);
+  const [command, ...args] = cmd.split(" ");
   const startedAt = Date.now();
-  const res = spawn();
+  const res = await runDownloading(command, args, { cwd: repoRoot });
+  return gateResult(res, startedAt);
+}
+
+function gateResult(res, startedAt) {
   const durationMs = Date.now() - startedAt;
   if (res.error) return { ok: false, code: null, error: res.error, durationMs };
   return { ok: res.status === 0, code: res.status, durationMs };
@@ -171,8 +180,8 @@ const required = [
 
 // Optional supply-chain checks: run only when the tool is installed. Both download the advisory database.
 const optional = [
-  { name: "cargo-deny", probe: "cargo deny --version", args: ["deny", "check"] },
-  { name: "cargo-audit", probe: "cargo audit --version", args: ["audit"] },
+  { name: "cargo-deny", probe: "cargo deny --version", cmd: "cargo deny check" },
+  { name: "cargo-audit", probe: "cargo audit --version", cmd: "cargo audit" },
 ];
 
 const results = [];
@@ -280,7 +289,7 @@ for (const step of native.ok ? optional : []) {
     results.push({ name: step.name, status: "SKIP" });
     continue;
   }
-  const r = timedResult(() => runDownloading("cargo", step.args, { cwd: repoRoot }));
+  const r = await runWithDownload(step.cmd);
   readTreeAfter(step.name);
   if (!r.ok) failed = true;
   results.push({

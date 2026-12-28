@@ -436,12 +436,13 @@ export async function javascriptTasks({
   // Match Vitest's CLI before the first Vite server chooses development mode.
   const nodeEnvironment = process.env.NODE_ENV;
   process.env.NODE_ENV ??= "test";
+  let selfHostProofs;
   try {
     const { createVitest, parseCLI } = await import("vitest/node");
     // Listing the self-host proofs mostly waits for their imports, so the rest is planned meanwhile.
-    const selfHostProofs = proofs ? selfHostNativeTasks(createVitest) : [];
+    if (proofs) selfHostProofs = selfHostNativeTasks(createVitest);
     // A failure is thrown where the list is used below.
-    if (proofs) selfHostProofs.catch(() => {});
+    selfHostProofs?.catch(() => {});
     const packages = readWorkspacePackages(repoRoot);
     const selected =
       changed && affectedPackages(changed, packages, packageReferences(repoRoot, packages));
@@ -539,6 +540,8 @@ export async function javascriptTasks({
       throw new Error("Duplicate JavaScript verification tasks.");
     return tasks;
   } finally {
+    // After an earlier error, close that Vitest before the environment changes back.
+    await selfHostProofs?.catch(() => {});
     if (nodeEnvironment === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = nodeEnvironment;
   }
