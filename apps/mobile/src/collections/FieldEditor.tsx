@@ -24,6 +24,7 @@ import {
   type WorkspaceCollections,
 } from "./collectionStore";
 import { FieldInput, useAttachmentUpload } from "./FieldInput";
+import { attachmentRoute } from "./collectionRoute";
 import { keyOf } from "./KeptChangeLine";
 import { RelationPicker } from "./RelationPicker";
 import { SpringPressable } from "../SpringPressable";
@@ -290,18 +291,16 @@ function Editor(props: {
             draft.length > 0 &&
             draft === current
               ? () =>
-                  router.push({
-                    pathname: "/file",
-                    params: {
+                  router.push(
+                    attachmentRoute(store.workspaceId, {
                       datasetId,
                       tableId,
-                      recordId: String(recordId),
-                      ...(typeof recordId === "number" ? { recordIdNum: "1" } : {}),
+                      recordId,
                       fieldId: field.fieldId,
                       fileId: draft,
                       name: files[draft] ?? collectionWords.attachedFile,
-                    },
-                  })
+                    }),
+                  )
               : null
           }
         />

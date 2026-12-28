@@ -1,6 +1,7 @@
 import { useNavigation, useRouter } from "expo-router";
 import { useCallback, useRef } from "react";
 import { useAccountStores } from "../account/AccountProvider";
+import { collectionRoute } from "../collections/collectionRoute";
 import { currentApp } from "../home/homeModel";
 import type { OnShown } from "./Arrival";
 import { bootstrapSays, collectionRequest, type LoadRequest } from "./appNavigation";
@@ -67,10 +68,7 @@ export function useAppRequests(app: RunningApp, leaving: AbortSignal, onShown: O
         const reached = review.reach.find((each) => (each.alias ?? undefined) === asked.dataset);
         if (!reached || !here()) return;
         if (asked.record === undefined)
-          router.push({
-            pathname: "/collection",
-            params: { id: reached.datasetId, table: asked.table },
-          });
+          router.push(collectionRoute(app.workspaceId, reached.datasetId, asked.table));
         else if (
           (await collections.openRecordAt(reached.datasetId, asked.table, asked.record, here)) &&
           here()
