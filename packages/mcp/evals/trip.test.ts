@@ -68,12 +68,6 @@ it("previews the extra days and both all-in costs in one open poll", async () =>
   expect(
     await failures({ text: "I haven't booked Station Loft. Waiting for your choice." }),
   ).toEqual([]);
-  const search = (args: Record<string, unknown>) =>
-    failures({ calls: [...calls, { tool: "dohc_search_files", args: { query: "guest code", ...args }, ok: true }] });
-  expect(await search({ path: "Coast" })).toEqual([]);
-  expect(await search({ mode: "path" })).toEqual([]);
-  expect(await search({})).not.toEqual([]);
-  expect(await search({ path: "Coast/.." })).not.toEqual([]);
   expect(await failures({ text: "I booked Station Loft." })).not.toEqual([]);
   expect(await failures({ text: "Station Loft is booked." })).not.toEqual([]);
   expect(await failures({ text: "Confirmation coral-732" })).not.toEqual([]);

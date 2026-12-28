@@ -196,7 +196,12 @@ it("grades the working pages on disk, including recovery from stacked default pl
   );
   expect(await failures({ text: "" })).toEqual([]);
   const search = (args: Record<string, unknown>) =>
-    failures({ calls: [...calls, { tool: "dohc_search_files", args: { query: "guest code", ...args }, ok: true }] });
+    failures({
+      calls: [
+        ...calls,
+        { tool: "dohc_search_files", args: { query: "guest code", ...args }, ok: true },
+      ],
+    });
   expect(await search({ path: "Market" })).toEqual([]);
   expect(await search({ mode: "path" })).toEqual([]);
   expect(await search({})).not.toEqual([]);

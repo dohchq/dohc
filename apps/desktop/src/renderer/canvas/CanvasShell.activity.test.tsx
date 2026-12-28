@@ -757,8 +757,11 @@ it("excludes the tab opened before the idle check and tracks later named edits o
   const home = await openHome([card], undefined, undefined, LOCAL);
   fireEvent.click(screen.getByRole("button", { name: "Fair" }));
   await home.settle();
-  let idle!: () => void;
-  vi.stubGlobal("requestIdleCallback", (callback: () => void) => { idle = callback; return 1; });
+  const idle = new Set<() => void>();
+  vi.stubGlobal("requestIdleCallback", (callback: () => void) => {
+    idle.add(callback);
+    return idle.size;
+  });
   vi.stubGlobal("cancelIdleCallback", vi.fn());
   const path = "Plans/Train.md";
   home.known.set(reference, path);
@@ -768,22 +771,31 @@ it("excludes the tab opened before the idle check and tracks later named edits o
   const checked = vi.spyOn(shop, "closedPages");
   fireEvent.click(screen.getByRole("button", { name: "Shop" }));
   await home.settle();
-  await home.after(() => idle());
-  expect(checked).not.toHaveBeenCalled();
   const notes = seenCanvas(HOME.workspaceId, home.ids[2]!);
+  const cold = vi.spyOn(notes, "closedPages");
+  await home.after(() => {
+    for (const run of idle) run();
+  });
+  expect(cold).toHaveBeenCalled();
+  expect(checked).not.toHaveBeenCalled();
   notes.rememberPages([{ ...card, source: { kind: "file", path } }]);
   notes.file(card.id, "before");
   const tokens = vi.fn(async () => ({ tokens: ["after"] }));
   home.named.fileTokens = tokens;
-  const save = (file: string) => home.after(() => home.notifyRenderer({
-    workspaceId: HOME.workspaceId, paths: [file], pathSetChanged: false,
-  }));
+  const save = (file: string) =>
+    home.after(() =>
+      home.notifyRenderer({
+        workspaceId: HOME.workspaceId,
+        paths: [file],
+        pathSetChanged: false,
+      }),
+    );
   await save("Plans/Other.md");
   expect(tokens).not.toHaveBeenCalled();
   await save(path);
   expect(tokens).toHaveBeenCalledWith({ workspaceId: HOME.workspaceId, paths: [path] });
   expect(notes.changed()).toBe(true);
-  tokens.mockResolvedValue({tokens: ["before"]});
+  tokens.mockResolvedValue({ tokens: ["before"] });
   await save(path);
   expect(notes.changed()).toBe(false);
 });
@@ -795,7 +807,9 @@ it("keeps unread Room activity on an owned canvas with sharing on", async () => 
   home.held.shared = "room-1";
   home.held.unread = "room-1";
   await home.restart();
-  expect(document.querySelector('[data-cv-tab="' + home.ids[1] + '"]')?.getAttribute("title")).toBe("Shop · Unread in Room");
+  expect(document.querySelector('[data-cv-tab="' + home.ids[1] + '"]')?.getAttribute("title")).toBe(
+    "Shop · Unread in Room",
+  );
 });
 
 it("points back to the right tab for Room and linked thread activity without opening other canvases", async () => {

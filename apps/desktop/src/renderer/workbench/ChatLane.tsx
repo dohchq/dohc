@@ -730,7 +730,8 @@ export function ChatLane(props: {
         ? null
         : new IntersectionObserver(
             (entries) => {
-              if (failureLine.current === target) setFailureVisible((entries.at(-1)?.intersectionRatio ?? 0) >= 0.9);
+              if (failureLine.current === target)
+                setFailureVisible((entries.at(-1)?.intersectionRatio ?? 0) >= 0.9);
             },
             { root: line.closest("[data-chat-virtualized]"), threshold: 0.9 },
           );

@@ -1458,17 +1458,21 @@ function Desk({
       const changed = pageChecks.initial
         ? files
         : Array.from(pageChecks.paths, (path) => ({ path, kind: "file" }));
+      const named = !pageChecks.initial;
       pageChecks.initial = false;
       pageChecks.paths.clear();
       await compareClosedPages(
         workspaceId,
         changed,
         records.flatMap(({ layout }) =>
-          layout.id === selected.current || settledSet.has(layout.id) || warmCanvases.includes(layout.id)
+          layout.id === selected.current ||
+          settledSet.has(layout.id) ||
+          warmCanvases.includes(layout.id)
             ? []
             : [{ seen: seenCanvas(home, layout.id), cards: layout.cards }],
         ),
         signal,
+        named,
       );
     },
   });
@@ -1488,7 +1492,7 @@ function Desk({
   useEffect(() => {
     if (home === null) return;
     pageChecks.initial = true;
-    const idle = window.requestIdleCallback?.(pageUpdates.read, {timeout: 2000});
+    const idle = window.requestIdleCallback?.(pageUpdates.read, { timeout: 2000 });
     if (idle === undefined) pageUpdates.read();
     return () => {
       if (idle !== undefined) window.cancelIdleCallback(idle);
@@ -1956,7 +1960,16 @@ function Desk({
       stop();
       refs.cancel();
     };
-  }, [workspaceId, listing, refreshLayouts, lookup.retry, present.retry, home, pageChecks, pageUpdates]);
+  }, [
+    workspaceId,
+    listing,
+    refreshLayouts,
+    lookup.retry,
+    present.retry,
+    home,
+    pageChecks,
+    pageUpdates,
+  ]);
   useEffect(() => {
     try {
       localStorage.setItem(localKey, JSON.stringify(prefs));
@@ -2607,7 +2620,10 @@ function Desk({
               canvas: record.layout.id,
               room: record.channel.id,
               unread: !!runs.get(record.channel.id)?.unreadCount,
-              seen: home !== null && !settledSet.has(record.layout.id) ? seenCanvas(home, record.layout.id) : undefined,
+              seen:
+                home !== null && !settledSet.has(record.layout.id)
+                  ? seenCanvas(home, record.layout.id)
+                  : undefined,
             }
           : undefined,
       actions: () => canvasActions(record),
@@ -4657,8 +4673,7 @@ const CanvasLayer = memo(function CanvasLayer({
     privateRoom,
   ]);
   useEffect(() => {
-    if (visible && !loading && isMain(versionId) && resolved)
-      seen.rememberPages(placements);
+    if (visible && !loading && isMain(versionId) && resolved) seen.rememberPages(placements);
   }, [visible, loading, versionId, resolved, seen, placements]);
   const root = useRef<HTMLDivElement>(null);
   useSparks(root, seen, workspaceId, placements, visible);

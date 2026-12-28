@@ -152,11 +152,13 @@ export class SeenCanvas {
   }
 
   /** A late read must never put back a mark after a visit or a repoint. */
-  closedPages(cards: readonly Placed[]) {
+  closedPages(cards: readonly Placed[], changed?: ReadonlySet<string>) {
     if (!this.pages.length || this.returning || this.pending.size) return [];
+    if (changed && !this.pages.some(([, , path]) => changed.has(path))) return [];
     const links = new Map(cards.map((card) => [card.id, card.reference]));
     const visit = this.visit;
     return this.pages.flatMap(([id, link, path]) => {
+      if (changed && !changed.has(path)) return [];
       const reference = links.get(id);
       if (!reference || hash(reference) !== link) return [];
       const shown = this.widgets.get(id)?.shown.file ?? read(this.prefix + id)?.shown.file;

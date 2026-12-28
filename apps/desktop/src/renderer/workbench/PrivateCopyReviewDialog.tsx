@@ -138,7 +138,10 @@ function FileChange(props: { workspaceId: string; reviewId: string; file: Review
     );
   if (!value) return <PendingState label="Loading this file…" className="px-3 py-2" />;
   if (value.state !== "text") {
-    if (value.state !== "changed" && ((view === "Current" && change === "added") || (view === "Proposed" && change === "deleted")))
+    if (
+      value.state !== "changed" &&
+      ((view === "Current" && change === "added") || (view === "Proposed" && change === "deleted"))
+    )
       return <FileSide view={view} path={props.file.path} text={null} />;
     const inWorkspace = change === "deleted" || (view === "Current" && change !== "added");
     return (

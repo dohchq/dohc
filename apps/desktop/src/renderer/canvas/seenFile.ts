@@ -16,10 +16,12 @@ export async function compareClosedPages(
   files: readonly { kind: string; path: string }[],
   canvases: readonly { seen: SeenCanvas; cards: Parameters<SeenCanvas["closedPages"]>[0] }[],
   signal: AbortSignal,
+  named = false,
 ) {
+  const changed = named ? new Set(files.map(({ path }) => hash(path))) : undefined;
   const wanted = new Map<string, ((token: string) => void)[]>();
   for (const { seen, cards } of canvases)
-    for (const { path, compare } of seen.closedPages(cards)) {
+    for (const { path, compare } of seen.closedPages(cards, changed)) {
       const checks = wanted.get(path) ?? [];
       checks.push(compare);
       wanted.set(path, checks);
@@ -28,7 +30,9 @@ export async function compareClosedPages(
   const pages = files.filter((file) => file.kind === "file" && wanted.has(hash(file.path)));
   for (let start = 0; start < pages.length && !signal.aborted; start += MAX_FILE_TOKENS) {
     const paths = pages.slice(start, start + MAX_FILE_TOKENS).map((file) => file.path);
-    const answer = await bridge().fileTokens({ workspaceId, paths }).catch(() => null);
+    const answer = await bridge()
+      .fileTokens({ workspaceId, paths })
+      .catch(() => null);
     if (!answer) continue;
     const { tokens } = answer;
     if (signal.aborted) return;

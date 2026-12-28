@@ -557,10 +557,13 @@ it("offers a jump only while the failure is outside the list and still unresolve
   vi.stubGlobal(
     "IntersectionObserver",
     class {
-      constructor(private notify: (entries: { isIntersecting: boolean; intersectionRatio: number }[]) => void) {}
+      constructor(
+        private notify: (entries: { isIntersecting: boolean; intersectionRatio: number }[]) => void,
+      ) {}
       observe(node: HTMLElement) {
         if (node.dataset.testid === "chats-lane-run-actions")
-          visible = (intersectionRatio) => act(() => this.notify([{ isIntersecting: intersectionRatio > 0, intersectionRatio }]));
+          visible = (intersectionRatio) =>
+            act(() => this.notify([{ isIntersecting: intersectionRatio > 0, intersectionRatio }]));
       }
       unobserve() {}
       disconnect() {}
