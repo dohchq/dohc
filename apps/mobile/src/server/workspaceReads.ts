@@ -146,6 +146,74 @@ export function readChats(
   );
 }
 
+/**
+ * `previous` with only the threads in `changed` read again. The server answers every Group, so a rename, a new order or
+ * a deleted Group shows too. Rejects as `invalid` when the answer doesn't add up to a whole list: a Group `previous`
+ * lacks, or one whose thread count says something else changed. A server too old for the argument refuses with a 400.
+ */
+export function readChangedChats(
+  client: ServerClient,
+  workspaceId: string,
+  previous: readonly ChatGroup[],
+  changed: ReadonlySet<string>,
+  signal: AbortSignal,
+): Promise<Read<readonly ChatGroup[]>> {
+  return operation(
+    client,
+    workspaceId,
+    "groupsFull",
+    { threads: [...changed] },
+    (result) => {
+      const answer = parse(PHONE_READS.groupsFull, result);
+      if (!answer?.ok) return null;
+      const before = new Map(previous.map((group) => [group.id, group]));
+      const groups = answer.groups.map((group) => {
+        const last = before.get(group.id);
+        const next = chatGroup(group);
+        const merged = last && next && mergeThreads(last, next, changed);
+        return merged && merged.threadIds.length === group.threadCount ? merged : null;
+      });
+      return groups.every((group) => group !== null) ? groups : null;
+    },
+    signal,
+  );
+}
+
+/** `next`, which lists only the threads in `changed`, with every other thread of `last`. */
+function mergeThreads(
+  last: ChatGroup,
+  next: ChatGroup,
+  changed: ReadonlySet<string>,
+): ChatGroup | null {
+  const ids = (from: readonly string[] = [], to: readonly string[] = []) => [
+    ...to,
+    ...from.filter((id) => !changed.has(id)),
+  ];
+  const byThread = <V>(
+    from: Readonly<Record<string, V>> = {},
+    to: Readonly<Record<string, V>> = {},
+  ) =>
+    Object.fromEntries([
+      ...Object.entries(to),
+      ...Object.entries(from).filter(([id]) => !changed.has(id)),
+    ]);
+  const postThreadIds = ids(last.postThreadIds, next.postThreadIds);
+  const unreadByThread = byThread(last.unreadByThread, next.unreadByThread);
+  const unreadCount = Object.values(unreadByThread).reduce((sum, count) => sum + count, 0);
+  if (!Number.isSafeInteger(unreadCount)) return null;
+  return {
+    ...next,
+    threadIds: ids(last.threadIds, next.threadIds),
+    ...(postThreadIds.length > 0
+      ? { postThreadIds, postTitles: byThread(last.postTitles, next.postTitles) }
+      : {}),
+    unreadCount,
+    unreadThreadIds: ids(last.unreadThreadIds, next.unreadThreadIds),
+    unreadByThread,
+    messagesByThread: byThread(last.messagesByThread, next.messagesByThread),
+  };
+}
+
 type GroupAnswer = Extract<z.output<typeof PHONE_READS.groupsFull>, { ok: true }>["groups"][number];
 
 /** A group as the phone keeps it, or null when its unread count is past a safe integer. */

@@ -19,6 +19,7 @@ import type { CapabilityId } from "@dohc/workspace-contracts/capabilities";
 import type { WriteDeclaration } from "@dohc/workspace-contracts/write-declaration";
 import { HeldChange } from "@dohc/workspace-contracts/held-changes";
 import { LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
+import { PHONE_CHAT_THREADS_MAX } from "@dohc/workspace-contracts/phone-reads";
 import {
   COLLECTION_SCHEMA_REASON_CODES,
   FIELD_VALUE_REASON_CODES,
@@ -471,7 +472,13 @@ export const serverOperationArgsSchemas = {
   readText: z.object({ path: documentPathArg }).strict(),
   groups: noInputArgsSchema.omit(callerArgs).strict(),
   threads: threadsArgsSchema.omit(callerArgs).strict(),
-  groupsFull: noInputArgsSchema.omit(callerArgs).strict(),
+  // `threads` lists only those threads, by engine ID, under every Group. The CLI's verb has no such argument.
+  groupsFull: noInputArgsSchema
+    .omit(callerArgs)
+    .extend({
+      threads: z.array(z.string().min(1).max(256)).min(1).max(PHONE_CHAT_THREADS_MAX).optional(),
+    })
+    .strict(),
   fileChats: documentReadArgsSchema.omit(callerArgs).strict(),
   chat: z.union([
     chatArgsSchema.options[0].omit(callerArgs).strict(),

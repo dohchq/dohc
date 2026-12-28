@@ -1,5 +1,6 @@
 import { sameFields } from "../sameFields";
 import type { ServerProblemKind } from "@dohc/interface-words/account";
+import { PHONE_CHAT_THREADS_MAX } from "@dohc/workspace-contracts/phone-reads";
 import { z } from "zod";
 import { canvasView } from "../canvas/connected/marker";
 import type { AccountState, SignIn } from "./account";
@@ -20,6 +21,7 @@ import {
   isCursor,
   laterCursor,
   markThreadRead,
+  readChangedChats,
   readChanges,
   readChats,
   readFileChats,
@@ -1305,6 +1307,43 @@ export function createWorkspaceData(options: {
     );
   const clearing = new Map<string, { messageId: string; taken: boolean }>();
   let chatsRead: readonly ChatGroup[] | null = null;
+  // The threads the feed named since `chatsRead`, so the feed's next read asks only for them, or null when only a whole
+  // read will do: a change named no thread, a read failed, or a screen marked the list stale.
+  let chatsChanged: Set<string> | null = null;
+  // The same since the latest chats read started, which becomes `chatsChanged` once that read lands.
+  let chatsChangedSinceRead: Set<string> | null = null;
+  let readsChangedChats = true;
+  function noteChangedChats(threadIds: readonly string[]) {
+    if (threadIds.length === 0) chatsChanged = chatsChangedSinceRead = null;
+    for (const id of threadIds) {
+      chatsChanged?.add(id);
+      chatsChangedSinceRead?.add(id);
+    }
+  }
+  /** The chats with only `changed` read again, or the whole list when the server or its answer calls for that. */
+  async function readChats(
+    changed: ReadonlySet<string>,
+    previous: readonly ChatGroup[],
+    from: string,
+    signal: AbortSignal,
+  ): Promise<Read<readonly ChatGroup[]>> {
+    try {
+      const { value, cursor: at } = await readChangedChats(
+        signIn.client,
+        workspaceId,
+        previous,
+        changed,
+        signal,
+      );
+      // It holds only the changes the feed has named, so it is no newer than the feed was as it started.
+      if (floorOf(at) === floorOf(from)) return { value, cursor: earlierCursor(at, from) };
+    } catch (error) {
+      if (!(error instanceof ServerError && ["refused", "invalid"].includes(error.problem)))
+        throw error;
+      if (error.status === 400) readsChangedChats = false;
+    }
+    return views.chats.read(signIn.client, workspaceId, signal);
+  }
   const withCleared = (groups: readonly ChatGroup[] | null) =>
     clearing.size === 0
       ? groups
@@ -1382,6 +1421,8 @@ export function createWorkspaceData(options: {
       target.prefetched = cached.prefetched;
       shown(target);
       noteCursor(cached.cursor);
+      if (cached.view.id === views.chats.id)
+        chatsChanged = stale || cached.cursor === null ? null : new Set();
     }
     for (const meta of lazy) {
       if (meta.stale && meta.prefetched) continue;
@@ -1689,14 +1730,32 @@ export function createWorkspaceData(options: {
       for (const [threadId, found] of retiring)
         if (clearing.get(threadId) === found) clearing.delete(threadId);
     };
+    let readView: View<unknown>["read"] = (...args) => target.view.read(...args);
+    if (target.view.id === views.chats.id) {
+      // A mark the server took shows once this read lands, so its thread is asked for too.
+      const changed = new Set([...(chatsChanged ?? []), ...retiring.map(([threadId]) => threadId)]);
+      const previous = chatsRead;
+      if (
+        by === "feed" &&
+        readsChangedChats &&
+        previous !== null &&
+        from !== null &&
+        chatsChanged !== null &&
+        changed.size > 0 &&
+        changed.size <= PHONE_CHAT_THREADS_MAX
+      )
+        readView = (_client, _workspaceId, signal) => readChats(changed, previous, from, signal);
+      chatsChanged = null;
+      chatsChangedSinceRead = new Set();
+    }
     if (!isAhead) {
       target.hydrating = false;
       set(target, { ...target.state, loading: true });
     }
     const reading = ahead
-      ? target.view.read(signIn.client, workspaceId, ahead.signal)
+      ? readView(signIn.client, workspaceId, ahead.signal)
       : lane.screen(
-          () => target.view.read(signIn.client, workspaceId, active?.signal ?? everything.signal),
+          () => readView(signIn.client, workspaceId, active?.signal ?? everything.signal),
           by === "person",
         );
     if (ahead) {
@@ -1757,6 +1816,8 @@ export function createWorkspaceData(options: {
           );
           filesChangedSinceRead = covered && answer.cursor !== null ? new Set() : null;
         }
+        if (target.view.id === views.chats.id)
+          chatsChanged = covered ? new Set() : chatsChangedSinceRead;
         retire();
         set(target, {
           value: received(target.view, value),
@@ -2187,6 +2248,7 @@ export function createWorkspaceData(options: {
       )
         continue;
       if (!target.view.affectedBy(answer.changed, known, target.state.value)) continue;
+      if (target.view.id === views.chats.id) noteChangedChats(answer.changed.chats ?? []);
       if (target.listeners.size > 0 || (target.closing && target.inFlight && onlyContent)) {
         markOpenStale(target);
         reread(target, false, answer.cursor, onlyContent);
@@ -2291,6 +2353,7 @@ export function createWorkspaceData(options: {
       };
     },
     invalidate(view, drop = false) {
+      if (view.id === views.chats.id) chatsChanged = chatsChangedSinceRead = null;
       if (view.id.startsWith("page:")) tried.delete(view.id.slice("page:".length));
       if (restoring) {
         const prior = pendingInvalidations.get(view.id);
