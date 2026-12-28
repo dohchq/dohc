@@ -2456,14 +2456,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         }
                         Some(op.relay_seq.ok_or(RelayError::InvalidResponse)?)
                     }
-                    LogCoordinateResponse::Absent
-                        if !passive
-                            && (repair.origin_id == identity.origin_id
-                                && local_pushed_seq < repair.origin_seq
-                                || line_unpushed(&repair.origin_id, repair.origin_seq)) =>
-                    {
-                        None
-                    }
                     LogCoordinateResponse::Absent => None,
                 };
                 if let Some(relay_seq) = relay_seq {
@@ -3015,9 +3007,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     &mut progress.registered_references,
                     &response,
                 )?;
-                if response.current_max_origin_seq > local_max {
-                    return Err(RelayError::OriginDiverged);
-                }
                 if crashes(faults, FaultPoint::SyncAfterPushBeforeCursorPersist) {
                     return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
                 }
