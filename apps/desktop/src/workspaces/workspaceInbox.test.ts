@@ -279,7 +279,7 @@ describe("workspaceInbox", () => {
   });
 
   it("keeps completed notes and their attachments when a later note fails", async () => {
-    const { rootPath, operation, host } = await makeWorkspace();
+    const { operation, host } = await makeWorkspace();
     const write = host.capture.writeAuthoredFile;
     const notes: string[] = [];
     host.capture.writeAuthoredFile = async (...args) => {
