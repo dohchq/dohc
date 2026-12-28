@@ -280,17 +280,25 @@ export function SharedCanvas(props: Props) {
     () => (checked && unchecked ? { ...checked, access: "read-only" as const } : checked),
     [checked, unchecked],
   );
+  // Box selection checks every card on each pointer move. Keep the first source for each id.
+  const sourceById = useMemo(() => {
+    const sources = new Map<string, Source | null>();
+    for (const { id, source } of cards) {
+      if (!sources.has(id)) sources.set(id, source);
+    }
+    return sources;
+  }, [cards]);
   // Only what opens here moves. The server refuses the rest.
   const canMove = useCallback(
     (id: string) => {
-      const source = cards.find((card) => card.id === id)?.source;
+      const source = sourceById.get(id);
       if (source?.kind === "room") return checked != null;
       const app = apps.get(id);
       return (
         source?.kind === "file" || lists.has(id) || (app !== undefined && available.get(id) === app)
       );
     },
-    [cards, lists, apps, available, checked],
+    [sourceById, lists, apps, available, checked],
   );
   const roomUnchecked = unchecked ? (
     <RetryRow testId="shared-room-unchecked" onRetry={() => void askRoom()}>
