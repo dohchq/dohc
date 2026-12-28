@@ -5,6 +5,7 @@ import type {
   WorkReferenceResolution,
   WorkTargetInput,
 } from "@dohc/workspace-engine-client/daemon";
+import type { CopiedCollection } from "../ipc/workspaceCopyOperations";
 import { errorMessage } from "./workspaceError";
 import {
   assertSeparateDestination,
@@ -16,6 +17,7 @@ import {
   type CopySource,
 } from "./copyWorkspaceFiles";
 import {
+  copiedCollection,
   namesCollection,
   planCollections,
   type CollectionComing,
@@ -68,7 +70,7 @@ export interface WorkspaceCopyReport {
   workspace: CreatedWorkspace;
   files: number;
   canvases: number;
-  collections: Omit<CollectionComing, "start" | "files" | "datasetId">[];
+  collections: CopiedCollection[];
   collectionsLeft: CollectionLeft[];
   /** Automation files that came along, all switched off. */
   automationsOff: string[];
@@ -274,10 +276,9 @@ export async function copyWorkspace(
           await removeCopied(to, path, text);
         }
       }
-      report.collections = started.map(({ collection: { name, unsent }, savedAtMs }) => ({
-        name,
+      report.collections = started.map(({ collection, savedAtMs }) => ({
+        ...copiedCollection(collection),
         savedAtMs,
-        unsent,
       }));
       report.files = came.size;
       const collections = new Set(started.map(({ collection }) => collection.datasetId));

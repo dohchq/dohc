@@ -32,8 +32,9 @@ export const CopiedCollection = z
     name: COLLECTION_NAME,
     /** When this computer last brought its records up to date. */
     savedAtMs: z.number().int().nonnegative(),
-    /** Changes made offline that the server never had. They stay behind. */
+    /** Known pending changes that stay in the original workspace. */
     unsent: z.number().int().nonnegative(),
+    unsentIncomplete: z.literal(true).optional(),
   })
   .strict();
 export type CopiedCollection = z.infer<typeof CopiedCollection>;

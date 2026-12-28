@@ -225,13 +225,16 @@ it("starts changed rules with their records in a new workspace, which then goes 
   });
 
   const paths = await put(now.files);
+  expect(await copy.kept(signal)).not.toHaveProperty("unsentIncomplete");
+  // A damaged older file may hold more changes. The committed records still come along.
+  await writeFile(join(scratch, "copy", "offline-writes.json"), "{");
   const plan = await planCollections(root, paths, {
     notMoved: async () => new Set(),
     kept: () => copy.kept(signal),
   });
   expect(plan.left).toEqual([]);
   const [coming] = plan.coming;
-  expect(coming).toMatchObject({ name: "Orders", unsent: 1 });
+  expect(coming).toMatchObject({ name: "Orders", unsent: 1, unsentIncomplete: true });
 
   // The new workspace, on this computer only.
   const workspaceRoot = join(scratch, "new");
