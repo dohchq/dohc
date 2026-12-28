@@ -96,15 +96,23 @@ function Tasks() {
   const edit = useDatasetMutation("editTask");
   const remove = useDatasetMutation("deleteTask");
   const clear = useDatasetMutation("clearDone");
-  const [title, setTitle] = useState("");
+  const [draft, setDraft] = useState({ title: "" });
+  const [submitted, setSubmitted] = useState<typeof draft>();
   const tasks = list.data?.flatMap((page) => page.rows) ?? [];
   const error = [list, add, edit, remove, clear].find((call) => call.error)?.error;
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    // What someone types while it saves stays.
-    const added = () => setTitle((now) => (now === title ? "" : now));
-    add.mutate({ values: { Title: title } }).then(added, shown);
+    if (add.pending) return;
+    // Only retry an unchanged draft. A new task can have the same title.
+    const added = () => setDraft((now) => (now === draft ? { title: "" } : now));
+    if (add.uncertain && submitted === draft) {
+      add.retry().then(added, shown);
+      return;
+    }
+    if (add.uncertain) add.discardPending();
+    setSubmitted(draft);
+    add.mutate({ values: { Title: draft.title } }).then(added, shown);
   }
 
   return (
@@ -115,8 +123,8 @@ function Tasks() {
           aria-label="New task"
           placeholder="New task"
           required
-          value={title}
-          onChange={(event) => setTitle(event.target.value)}
+          value={draft.title}
+          onChange={(event) => setDraft({ title: event.target.value })}
         />
         <button disabled={add.pending}>Add</button>
       </form>
