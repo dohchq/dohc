@@ -88,11 +88,11 @@ interface EditingCell {
   value: unknown;
 }
 
-function editableCell(key: EditKey | null, column: string, value: unknown): boolean {
+function editableCell(keyColumn: string | null, column: string, value: unknown): boolean {
   // A single-line input removes line breaks even when editing another character.
   return (
-    key !== null &&
-    key.pkColumn !== column &&
+    keyColumn !== null &&
+    keyColumn !== column &&
     (value === null ||
       typeof value === "number" ||
       (typeof value === "string" && !/[\r\n]/.test(value)))
@@ -101,7 +101,7 @@ function editableCell(key: EditKey | null, column: string, value: unknown): bool
 
 function editOf(table: Table, row: Row, column: string): EditingCell | null {
   const key = editKeyFor(table, row);
-  if (!key || !editableCell(key, column, row[column])) return null;
+  if (!key || !editableCell(key.pkColumn, column, row[column])) return null;
   return { rowKey: editIdentity(key), column, key, value: row[column] };
 }
 
@@ -656,7 +656,11 @@ function DatabaseGrid(props: {
       rows.map(({ row, sourceIndex }) => {
         const label = rowLabelOf(table, row, sourceIndex);
         const key = editKeyFor(table, row);
-        return { label, key: key ? editIdentity(key) : `${label}-${sourceIndex}` };
+        return {
+          label,
+          key: key ? editIdentity(key) : `${label}-${sourceIndex}`,
+          keyColumn: key?.pkColumn ?? null,
+        };
       }),
     [table, rows],
   );
@@ -801,17 +805,16 @@ function DatabaseGrid(props: {
             </tr>
           ) : null}
           {rows.map(({ row }, index) => {
-            const editKey = editKeyFor(table, row);
-            const editingHere =
-              editor !== null && editKey !== null && editor.rowKey === editIdentity(editKey);
+            const { key, label, keyColumn } = rowIds[index]!;
+            const editingHere = editor !== null && keyColumn !== null && editor.rowKey === key;
             return (
               <DatabaseRow
-                key={rowIds[index]!.key}
-                table={table}
+                key={key}
+                columns={table.columns}
                 row={row}
-                rowLabel={rowIds[index]!.label}
+                rowLabel={label}
                 index={index}
-                editable={!props.readOnly}
+                keyColumn={props.readOnly ? null : keyColumn}
                 activeColumn={activeRow === index ? activeColumn : -1}
                 editor={
                   editingHere
@@ -871,30 +874,44 @@ function DatabaseHeader(props: {
   );
 }
 
-// A row of cells. Only the row holding the tab stop or the editor renders
-// again when either moves.
-const DatabaseRow = memo(function DatabaseRow(props: {
-  table: Table;
+interface DatabaseRowProps {
+  columns: Column[];
   row: Row;
   rowLabel: string;
   index: number;
-  editable: boolean;
+  keyColumn: string | null;
   activeColumn: number;
   editor: {
     column: string;
     draftRef: { current: string };
     onEnd: (draft: string | null, fromKeyboard: boolean) => void;
   } | null;
-}) {
-  const { table, row, editor } = props;
-  const editKey = props.editable ? editKeyFor(table, row) : null;
+}
+
+// A pending write keeps the other row objects. Its reply replaces the whole
+// page, so compare the actual cell values too, including changes from triggers.
+const DatabaseRow = memo(
+  DatabaseRowCells,
+  (before, after) =>
+    before.columns === after.columns &&
+    before.keyColumn === after.keyColumn &&
+    before.rowLabel === after.rowLabel &&
+    before.index === after.index &&
+    before.activeColumn === after.activeColumn &&
+    before.editor === after.editor &&
+    (before.row === after.row ||
+      before.columns.every(({ name }) => Object.is(before.row[name], after.row[name]))),
+);
+
+function DatabaseRowCells(props: DatabaseRowProps) {
+  const { columns, row, editor } = props;
   return (
     <DataGridRow data-testid="db-row">
       <DataGridGutter wide number={props.index + 1} />
-      {table.columns.map((column, index) => {
+      {columns.map((column, index) => {
         const value = row[column.name];
         const text = cellText(value);
-        const editable = editableCell(editKey, column.name, value);
+        const editable = editableCell(props.keyColumn, column.name, value);
         return (
           <DataGridCell
             key={column.name}
@@ -923,7 +940,7 @@ const DatabaseRow = memo(function DatabaseRow(props: {
       })}
     </DataGridRow>
   );
-});
+}
 
 // A cell's editor. It fills the cell, which draws the focus outline, and adds
 // no width of its own. It draws the thin underline of a focused text field

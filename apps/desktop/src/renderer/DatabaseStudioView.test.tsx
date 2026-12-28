@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   DatabaseEditResult,
   DatabaseSnapshotResult,
   DohcDesktopBridge,
 } from "../ipc/bridgeContract";
 import { DatabaseStudioView } from "./DatabaseStudioView";
+import * as grid from "./ui/DataGrid";
 import { deferred } from "../testing/deferred";
 
 const baseSnapshot: DatabaseSnapshotResult = {
@@ -181,6 +182,55 @@ describe("DatabaseStudioView", () => {
     expect(editor().value).toBe("<blob 1 bytes>");
   });
 
+  it("renders just the edited row on commit and skips a fresh page of matching values", async () => {
+    const user = userEvent.setup();
+    const [answer] = writeAnswers(1);
+    const renderRow = vi.spyOn(grid, "DataGridRow");
+    onTestFinished(() => renderRow.mockRestore());
+    renderStudio();
+    await user.click(await screen.findByText("Food"));
+    renderRow.mockClear();
+    await user.keyboard("s{Enter}");
+    expect(cell("category", "txn_001").textContent).toBe("Foods");
+    expect(renderRow).toHaveBeenCalledTimes(1);
+
+    renderRow.mockClear();
+    await act(async () => answer!.resolve(walletPage("Foods")));
+    expect(renderRow).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(cell("category", "txn_001"));
+  });
+
+  it("shows server changes to the edited row and siblings, even when the text stays the same", async () => {
+    const user = userEvent.setup();
+    const [answer] = writeAnswers(1);
+    renderStudio();
+    await user.click(await screen.findByText("Food"));
+    await user.keyboard("s{Enter}");
+    const transport = cell("category", "txn_002");
+    expect(transport.className).toContain("cursor-text");
+    const reply = walletPage("FOODS");
+    reply.page.rows[1]!.category = { preview: "Transport" };
+    reply.page.rows[2]!.amount = "NULL";
+    await act(async () => answer!.resolve(reply));
+    expect(cell("category", "txn_001").textContent).toBe("FOODS");
+    expect(transport.className).not.toContain("cursor-text");
+    expect(cell("amount", "txn_003").firstElementChild!.className).not.toContain("italic");
+    await user.click(transport);
+    expect(screen.queryByTestId("db-cell-input")).toBeNull();
+  });
+
+  it("keeps grid positions and edit targets current after sorting and filtering", async () => {
+    const user = userEvent.setup();
+    renderStudio();
+    await user.click(await screen.findByTestId("db-sort-amount"));
+    expect(cell("category", "txn_001").dataset.gridRow).toBe("1");
+    await user.type(screen.getByTestId("db-filter-input"), "food");
+    expect(cell("category", "txn_001").dataset.gridRow).toBe("0");
+    await user.click(cell("category", "txn_001"));
+    await user.keyboard("s{Enter}");
+    expect(bridgeMock.applyDatabaseEdit).toHaveBeenCalledWith(categoryEdit("Foods"));
+  });
+
   it("shows a new value at once, and a failed write puts the old value back and reports it with Try again", async () => {
     const user = userEvent.setup();
     const write = deferred<DatabaseEditResult>();
@@ -248,8 +298,11 @@ describe("DatabaseStudioView", () => {
 
   it("offers no editor in a database shared to read, and says why with one read-only mark", async () => {
     const user = userEvent.setup();
-    render(<DatabaseStudioView workspaceId="ws-1" path="imports/wallet.sqlite" readOnly />);
-    await screen.findByTestId("db-cell-category-txn_001");
+    const { rerender } = renderStudio();
+    const category = await screen.findByTestId("db-cell-category-txn_001");
+    expect(category.className).toContain("cursor-text");
+    rerender(<DatabaseStudioView workspaceId="ws-1" path="imports/wallet.sqlite" readOnly />);
+    expect(category.className).not.toContain("cursor-text");
 
     const mark = screen.getByTestId("db-read-only");
     expect(mark.textContent).toBe("Read-only");
@@ -264,7 +317,6 @@ describe("DatabaseStudioView", () => {
     expect(screen.queryByTestId("db-cell-input")).toBeNull();
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(cell("category", "txn_002"));
-    expect(cell("category", "txn_001").className).not.toContain("cursor-text");
     expect(bridgeMock.applyDatabaseEdit).not.toHaveBeenCalled();
   });
 });
