@@ -1,5 +1,5 @@
 import type { OutboxRecord } from "../conversation/conversationWrites";
-import type { PollDraft } from "../conversation/pollDrafts";
+import { stagedChoice, type PollDraft } from "../conversation/pollDrafts";
 import type { OpenQuestionStore } from "../server/openQuestions";
 import type { AnswerDrafts } from "./answerDrafts";
 import type { NoticeEditor } from "./noticeAnswers";
@@ -221,8 +221,9 @@ export function createDecisionStack(options: {
     if (!record || record.withheld || record.write.operation !== "reply") return;
     const { body, threadId, resolves } = record.write.args;
     if (threadId !== question.threadId || resolves?.messageId !== question.messageId) return;
-    const { selection, otherText } = draft;
-    const held = selection?.kind === "option" ? selection.option : otherText;
+    const choice = stagedChoice(draft);
+    if (choice?.option !== resolves.chosenOption) return;
+    const held = choice?.body ?? draft.otherText;
     if (held.trim() === body.trim()) drafts.clear(question.id);
   };
   const meet = (target: MessageTarget, askedAtMs: number | null) => {
@@ -364,7 +365,7 @@ export function createDecisionStack(options: {
           draft?.selection?.kind === "option" &&
           !verified.question.options.includes(draft.selection.option)
         )
-          drafts.set(question.id, { selection: null, otherText: draft.otherText });
+          drafts.set(question.id, { ...draft, selection: null });
         if (!open) editor.open(question.id);
       }
       // Keep focus during a shared thread reread. Send still needs the new verification.

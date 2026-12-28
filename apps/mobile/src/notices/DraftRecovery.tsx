@@ -43,7 +43,7 @@ export function DraftRecovery({
           <View key={id} style={[styles.card, { borderColor: theme.outline }]}>
             {!draft ? (
               <Text style={body}>{noticesWords.draftDamaged}</Text>
-            ) : choice ? (
+            ) : choice || draft.notes?.length ? (
               <Text style={body}>{noticesWords.draftChoice}</Text>
             ) : !draft.otherText.trim() ? (
               <Text style={body}>{noticesWords.draftEmpty}</Text>
@@ -53,6 +53,11 @@ export function DraftRecovery({
                 {draft.otherText}
               </Text>
             ) : null}
+            {draft?.notes?.map(({ text }, index) => (
+              <Text key={index} selectable style={body}>
+                {text}
+              </Text>
+            ))}
             <View style={styles.actions}>
               <ActionPill
                 label={noticesWords.discardDraft}

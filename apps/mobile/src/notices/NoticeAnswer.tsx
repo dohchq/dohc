@@ -102,7 +102,7 @@ export function NoticeAnswer({
   const choices: AnswerActions = {
     blocked: !answer.answerable || actions.blocked,
     problems: new Map<string, string>(problem !== null && question ? [[question.id, problem]] : []),
-    choose: (_message, option) => submitChoice(option, option),
+    choose: (_message, option, body) => submitChoice(body, option),
     answerFreeForm: (_message, body) => submitChoice(body),
     decline: () => submitChoice(chatWords.declineBody),
     answer: () => undefined,

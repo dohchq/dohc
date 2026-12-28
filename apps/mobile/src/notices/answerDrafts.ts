@@ -1,5 +1,10 @@
 import { z } from "zod";
-import type { PollDraft, PollDraftStore } from "../conversation/pollDrafts";
+import {
+  hasPollDraft,
+  stagedChoice,
+  type PollDraft,
+  type PollDraftStore,
+} from "../conversation/pollDrafts";
 import type { SignIn } from "../server/account";
 import type { KeptStore } from "../server/keptStore";
 import type { NoticeAnswerView } from "./phoneNotice";
@@ -14,6 +19,7 @@ const answer = z.strictObject({
     z.strictObject({ kind: z.literal("option"), option: z.string() }),
   ]),
   otherText: z.string(),
+  notes: z.array(z.strictObject({ option: z.string(), text: z.string() })).optional(),
 });
 
 type Status = "loading" | "read-failed" | "ready" | "save-failed";
@@ -118,7 +124,7 @@ export function createAnswerDrafts(
 
   function change(key: string, draft: PollDraft | null) {
     const before = drafts.size;
-    if (draft && (draft.selection || draft.otherText)) drafts.set(key, draft);
+    if (draft && hasPollDraft(draft)) drafts.set(key, draft);
     else if (!drafts.delete(key)) return;
     if (kept) {
       dirty.add(key);
@@ -147,11 +153,10 @@ export function createAnswerDrafts(
       if (!available() || !loaded() || submitting.has(key) || drafts.get(key) === null)
         return { kind: "blocked" } as const;
       const draft = drafts.get(key);
-      if (
-        option !== undefined &&
-        (draft?.selection?.kind !== "option" || draft.selection.option !== option)
-      )
-        return { kind: "blocked" } as const;
+      if (option !== undefined) {
+        const choice = draft && stagedChoice(draft);
+        if (choice?.option !== option || choice.body !== body) return { kind: "blocked" } as const;
+      }
       submitting.add(key);
       try {
         const result = await send(body, option);

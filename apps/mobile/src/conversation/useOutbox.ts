@@ -222,7 +222,7 @@ export interface AnswerActions {
   /** A choice the outbox couldn't keep, by question, shown under its card. */
   readonly problems: ReadonlyMap<string, string>;
   /** Sends a poll's choice as its answer; resolves false when nothing was kept. */
-  choose(message: Message, option: string): Promise<boolean> | void;
+  choose(message: Message, option: string, body: string): Promise<boolean> | void;
   /** Sends a free-form answer to a poll without picking a preset choice; resolves false when nothing was kept. */
   answerFreeForm(message: Message, body: string): Promise<boolean> | void;
   /** Declines an open poll; resolves false when nothing was kept. */
@@ -251,8 +251,8 @@ export function useChoose(writes: ConversationWrites, workspaceId: string | null
     [writes, workspaceId, setProblem],
   );
   const choose = useCallback(
-    (place: AnswerPlace, questionId: string, option: string) =>
-      send(place, questionId, option, option),
+    (place: AnswerPlace, questionId: string, option: string, body: string) =>
+      send(place, questionId, body, option),
     [send],
   );
   const answerFreeForm = useCallback(

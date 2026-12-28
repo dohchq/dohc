@@ -44,6 +44,30 @@ it("restores a half-written answer, a poll pick and a custom answer after restar
   expect(last.get(id("three"))).toEqual(custom);
 });
 
+it("restores choice notes separately from custom text and rejects a stale send for the same choice", async () => {
+  const disk = keptDisk();
+  const key = id("poll");
+  const noted = {
+    ...poll,
+    notes: [{ option: "Tuesday", text: "  After lunch\nif possible  " }],
+  };
+  const first = await launch(disk);
+  first.set(key, noted);
+  await first.save();
+  disk.crash();
+  const next = await launch(disk);
+  expect(next.get(key)).toEqual(noted);
+  const send = vi.fn(async () => ({ kind: "kept" }) as const);
+  expect(await next.submit(key, send, "Tuesday", "Tuesday")).toEqual({ kind: "blocked" });
+  expect(send).not.toHaveBeenCalled();
+  const body = "Tuesday\n\nAfter lunch\nif possible";
+  await next.submit(key, async () => ({ kind: "not-kept" }), body, "Tuesday");
+  expect(next.get(key)).toEqual(noted);
+  await next.submit(key, send, body, "Tuesday");
+  expect(send).toHaveBeenCalledExactlyOnceWith(body, "Tuesday");
+  expect(next.get(key)).toBeUndefined();
+});
+
 it("isolates every target and deletes only the signing-out account, even with old callbacks", async () => {
   const disk = keptDisk();
   const other = { ...me, userId: "other" };
