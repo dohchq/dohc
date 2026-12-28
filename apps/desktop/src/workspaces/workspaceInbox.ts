@@ -1,7 +1,7 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { recordIdFromBytes } from "@dohc/automation-executor/record-ids";
-import { constants, type BigIntStats } from "node:fs";
-import { lstat, open, readdir, realpath, rmdir, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
 import {
   setCollectionRecordFields,
@@ -58,7 +58,6 @@ import {
 import {
   createLocalChangeAuthor,
   isSharedWithMePath,
-  sameFsEntry,
   validateUserMaterializePath,
   type FsEntryIdentity,
 } from "@dohc/workspace-core";
@@ -80,8 +79,6 @@ import {
 } from "./workspaceFiles";
 import { extractInboxAttachmentLinks, rewriteInboxMovedNoteMarkdown } from "./workspaceInboxLinks";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
-import { absentAsNull } from "./diskSpelling";
-import { checkedFileSha256, discardUnchangedFile } from "./discardUnchangedFile";
 import { withErrorWords } from "../ipc/errorWords";
 
 const MAX_FALLBACK_SCAN_FILES = 250;
@@ -847,62 +844,6 @@ function decodePastedImage(image: InboxPastedImage): {
   return { bytes, ext, baseName };
 }
 
-interface InboxBatchFile {
-  path: string;
-  entry: BigIntStats | null;
-  sha256: string;
-}
-
-async function cleanupUnlinkedFiles(
-  rootPath: string,
-  created: readonly InboxBatchFile[],
-  folders: ReadonlyMap<string, FsEntryIdentity>,
-): Promise<string[]> {
-  const kept: string[] = [];
-  const removeEmptyFolder = async (path: string) => {
-    const original = folders.get(path);
-    if (!original) return;
-    const absolute = join(rootPath, path);
-    const current = await lstat(absolute, { bigint: true }).catch(() => null);
-    if (current?.isDirectory() && sameFsEntry(original, current) === "same")
-      await rmdir(absolute).catch(() => undefined);
-  };
-  for (const { path, entry, sha256 } of [...created].reverse()) {
-    const absolute = join(rootPath, path);
-    try {
-      await assertInsideResolvedSubtree(
-        rootPath,
-        INBOX_COLLECTION_PATH,
-        path,
-        "entry",
-        "Incoming file",
-      );
-      // The schema was created first. Keep the collection usable if anything
-      // remains, including files that arrived outside this batch.
-      if (path === INBOX_SCHEMA_PATH) {
-        await removeEmptyFolder(INBOX_FILES_DIR);
-        const names = await readdir(join(rootPath, INBOX_COLLECTION_PATH));
-        if (kept.length || names.some((name) => name !== basename(path))) {
-          kept.push(path);
-          continue;
-        }
-      }
-      if (!entry || (await checkedFileSha256(absolute, entry)) !== sha256) {
-        kept.push(path);
-        continue;
-      }
-      const staged = join(dirname(absolute), `.dohc-write-${randomUUID()}.tmp`);
-      const left = await discardUnchangedFile(absolute, entry, sha256, staged);
-      if (left)
-        kept.push(left === absolute ? path : `${path} (kept at ${relative(rootPath, left)})`);
-    } catch {
-      kept.push(path);
-    }
-  }
-  if (!kept.length) await removeEmptyFolder(INBOX_COLLECTION_PATH);
-  return kept;
-}
-
 function computeNormalizedAttachmentParts(leafName: string): {
   baseName: string;
   ext: string;
@@ -1055,31 +996,14 @@ export async function captureFilesToInbox(
     let createdInbox = false;
     const writtenAttachments: Array<{ path: string; isImage: boolean; label: string }> = [];
     const items: InboxCapturedItem[] = [];
-    const batchCreatedFiles: InboxBatchFile[] = [];
-    const folders = new Map<string, FsEntryIdentity>();
-    const rememberFolder = async (path: string) => {
-      const entry = await lstat(join(rootPath, path), { bigint: true }).catch(() => null);
-      if (entry?.isDirectory()) folders.set(path, entry);
-    };
-    const remember = async (path: string, content: string | Uint8Array) => {
-      // An editor can save before the engine replies. The bytes we submitted,
-      // not a read back from disk, identify the version we may undo.
-      const entry = await lstat(join(rootPath, path), { bigint: true }).catch(() => null);
-      batchCreatedFiles.push({
-        path,
-        entry,
-        sha256: createHash("sha256").update(content).digest("hex"),
-      });
-    };
+    const changedPaths: string[] = [];
     const write = async (path: string, content: string | Uint8Array) => {
       const outcome = await host.capture.writeAuthoredFile(join(rootPath, path), content, author, {
         createOnly: true,
         signal: operation.signal,
       });
       requirePublishedWrite(path, outcome);
-      await remember(path, content);
-      if (createdInbox && isInboxAttachmentPath(path) && !folders.has(INBOX_FILES_DIR))
-        await rememberFolder(INBOX_FILES_DIR);
+      changedPaths.push(path);
     };
 
     const ensureInboxReady = async (needsFilesDir: boolean): Promise<void> => {
@@ -1094,12 +1018,8 @@ export async function captureFilesToInbox(
         filesDirChecked = true;
       }
       if (!inboxEnsured) {
-        const folder = await lstat(join(rootPath, INBOX_COLLECTION_PATH)).catch(absentAsNull);
         createdInbox = await ensureInboxCollection(operation, author, host);
-        if (createdInbox) {
-          await remember(INBOX_SCHEMA_PATH, INBOX_COLLECTION_YAML);
-          if (!folder) await rememberFolder(INBOX_COLLECTION_PATH);
-        }
+        if (createdInbox) changedPaths.push(INBOX_SCHEMA_PATH);
         inboxEnsured = true;
       }
     };
@@ -1280,21 +1200,23 @@ export async function captureFilesToInbox(
         }
       }
     } catch (error) {
-      const kept = await cleanupUnlinkedFiles(rootPath, batchCreatedFiles, folders);
-      if (kept.length) {
-        throw new Error(
+      if (changedPaths.length === 0) throw error;
+      // Publication is per file. The engine gives us no disk identity, so
+      // even an identical file here may already be someone else's replacement.
+      return {
+        changedPaths,
+        failure: new Error(
           withErrorWords(
-            `Incoming could not finish the capture. Check these paths before retrying: ${kept.join(", ")}.`,
+            `Incoming could not finish the capture. Check the files already saved before retrying: ${changedPaths.join(", ")}.`,
             error,
           ),
           { cause: error },
-        );
-      }
-      throw error;
+        ),
+      };
     }
 
     return {
-      changedPaths: batchCreatedFiles.map(({ path }) => path),
+      changedPaths,
       result: {
         items,
         skipped: skippedSources.length + extraSkippedCount,
@@ -1303,6 +1225,14 @@ export async function captureFilesToInbox(
       },
     };
   });
+  if (captured.failure) {
+    try {
+      host.onChanged?.(captured.changedPaths);
+    } catch (error) {
+      console.error("Could not report the partially saved Incoming files.", error);
+    }
+    throw captured.failure;
+  }
   if (captured.result.items.length > 0) {
     await waitForInboxIndexed(
       operation,
