@@ -1,6 +1,6 @@
 /* These fills must stay opaque when columns move behind the frozen field. */
 .dohc-collection-grid {
-  --grid-key: var(--dohc-hue-teal);
+  --grid-key: var(--dohc-hue-teal, currentColor);
   --grid-hover: color-mix(in srgb, var(--dohc-ink) 4%, var(--dohc-bg));
   --grid-tint: color-mix(in srgb, var(--grid-key) 6%, var(--dohc-bg));
   --grid-range: color-mix(in srgb, var(--grid-key) 13%, var(--dohc-bg));
@@ -18,6 +18,16 @@
 .dohc-grid-head > [role="columnheader"] > button {
   font-weight: 500;
   padding-inline: 10px;
+}
+
+.dohc-collection-grid:not([aria-activedescendant]):focus-visible,
+.dohc-grid-head > [role="columnheader"] > button:focus-visible {
+  outline: 2px solid var(--dohc-focus, currentColor);
+  outline-offset: -2px;
+}
+
+.dohc-collection-grid[aria-activedescendant]:focus {
+  outline: none;
 }
 
 .dohc-grid-head [aria-sort],
@@ -104,16 +114,31 @@
 .dohc-grid-cell[data-edges*="l"]::after { border-left-width: 1px; }
 .dohc-grid-cell[data-edges*="r"]::after { border-right-width: 1px; }
 
+/* Selection survives a click away. Only the grid's keyboard target or
+ * the editor above it needs the heavier edge. */
 .dohc-grid-cell[data-active],
 .dohc-collection-grid [data-grid-cell] {
-  outline: 2px solid var(--grid-key);
-  outline-offset: -2px;
+  outline: 1px solid var(--grid-key);
+  outline-offset: -1px;
   border-radius: 3px;
   background-color: var(--dohc-bg);
 }
 
-.dohc-collection-grid:not(:focus-within) .dohc-grid-cell[data-active] {
+.dohc-collection-grid:where(:focus-visible) .dohc-grid-cell[data-active],
+.dohc-collection-grid [data-grid-cell] {
+  outline-width: 2px;
+  outline-offset: -2px;
+}
+
+.dohc-collection-grid:where(:not(:focus-within)) .dohc-grid-cell[data-active] {
   outline-color: color-mix(in srgb, var(--grid-key) 55%, var(--dohc-bg));
+}
+
+/* The date picker keeps focus on the grid. Its cursor can coincide with
+ * the stored day, which already has a solid fill. */
+[data-cell-editor] [role="grid"]:focus-visible [role="gridcell"][data-active] {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
 }
 
 .dohc-collection-grid[data-scrolled] .dohc-grid-cell.sticky {
@@ -151,5 +176,26 @@
 @media (hover: none) {
   .dohc-field-menu {
     opacity: 1;
+  }
+}
+
+@media (forced-colors: active) {
+  [data-cell-editor] [role="listbox"] [data-active] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  [data-cell-editor] [role="gridcell"][aria-current="date"] {
+    text-decoration: underline;
+  }
+
+  .dohc-grid-cell[data-edges]::after {
+    border-color: Highlight;
+  }
+
+  .dohc-collection-grid .dohc-grid-cell[data-active],
+  .dohc-collection-grid [data-grid-cell] {
+    outline-color: Highlight;
+    outline-offset: -3px;
   }
 }

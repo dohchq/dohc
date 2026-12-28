@@ -254,6 +254,16 @@
     outline-offset: 2px;
   }
 
+  .kit-tab:focus-visible {
+    outline-offset: 0;
+  }
+
+  /* Keep the first and last rows' focus inside the scroll frame. */
+  .kit-table-row-clickable:focus-visible {
+    outline-offset: -2px;
+    background-color: var(--kit-hover);
+  }
+
   .kit-btn {
     appearance: none;
     display: inline-flex;
@@ -274,8 +284,10 @@
     transition: transform 80ms ease, opacity 100ms ease, box-shadow 120ms ease;
   }
 
-  .kit-btn:active:not(:disabled) {
-    transform: scale(0.98);
+  @media (prefers-reduced-motion: no-preference) {
+    .kit-btn:active:not(:disabled) {
+      transform: scale(0.98);
+    }
   }
 
   .kit-btn-sm {
@@ -401,10 +413,12 @@
     border-color: var(--kit-muted);
   }
 
-  :is(.kit-input, .kit-select, .kit-textarea):focus-visible {
-    outline: 2px solid var(--kit-focus);
-    outline-offset: 1px;
+  /* Text inputs match :focus-visible even on a pointer press. Mark the
+   * field itself, keeping its invalid color and the surrounding space. */
+  :is(.kit-input, .kit-select, .kit-textarea):focus {
+    outline: none;
     border-color: var(--kit-focus);
+    box-shadow: inset 0 -1px 0 var(--kit-focus);
   }
 
   :is(.kit-input, .kit-select, .kit-textarea)[aria-invalid="true"] {
@@ -860,6 +874,11 @@
   }
 
   @media (forced-colors: active) {
+    :is(.kit-input, .kit-select, .kit-textarea):focus {
+      outline: 2px solid Highlight;
+      outline-offset: 1px;
+    }
+
     .kit-checkbox,
     .kit-select {
       appearance: auto;
