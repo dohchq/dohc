@@ -1,31 +1,31 @@
-# Release-candidate builds from the tracking exclusion fix. This file lives only on the
-# drive/release-candidate branch and never merges. It publishes nothing and holds no secrets.
-name: Tracking exclusion server build
-on:
+name: Release candidate server bundle
+'on':
   push:
-    branches: [drive/release-candidate]
-    paths: ['.github/workflows/rc-fix-server.yml']
+    branches:
+      - drive/release-candidate
+    paths:
+      - .github/workflows/rc-fix-server.yml
 permissions:
   contents: read
 env:
-  RC: b14f8cc4a7f04cec76d9c055c378b685baab87be
+  RC: 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
 jobs:
   server:
     name: Server bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      IMAGE: dohc-self-host:b14f8cc4a7f04cec76d9c055c378b685baab87be
+      IMAGE: dohc-self-host:6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
       ORIGIN: https://self-host-smoke.localhost
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           ref: ${{ env.RC }}
           persist-credentials: false
-      - name: Verify pinned checkout
+      - name: Verify candidate commit
         shell: bash
-        run: test "$(git rev-parse HEAD)" = "$RC" && git rev-parse HEAD
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        run: test "$(git rev-parse HEAD)" = "$RC"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
       - name: Free runner disk
@@ -42,6 +42,12 @@ jobs:
           node tools/self-host/bootstrap.mjs init --origin "$ORIGIN" --image "$IMAGE"
           sed -i -e 's/^DOHC_SMTP_HOST=.*/DOHC_SMTP_HOST=smtp.invalid/' \
             -e 's/^DOHC_SMTP_FROM=.*/DOHC_SMTP_FROM=smoke@smtp.invalid/' .env.self-host
+          cat > "$RUNNER_TEMP/port.yml" <<YAML
+          services:
+            gateway:
+              ports: !override ['127.0.0.1:18443:443']
+          YAML
+          echo "DOHC_EXTRA_COMPOSE_FILE='$RUNNER_TEMP/port.yml'" >> .env.self-host
           node scripts/check-self-host.mjs --start | tee check.log || true
           for check in "compose startup" "ready service:workspace-api" "ready service:sync-relay" \
             "ready service:share-web" "server automations"; do
@@ -49,7 +55,7 @@ jobs:
           done
           if grep '^\[missing\]' check.log | grep -v -e '^\[missing\] public HTTPS connection and device approval' \
             -e '^\[missing\] native executable and relay HTTPS reachability'; then exit 1; fi
-          curl -fsSk --retry 10 --retry-all-errors --resolve "${ORIGIN#https://}:443:127.0.0.1" \
+          curl -fsSk --retry 10 --retry-all-errors --connect-to "${ORIGIN#https://}:443:127.0.0.1:18443" \
             --output descriptor.json "$ORIGIN/.well-known/dohc-server"
           jq -e --arg origin "$ORIGIN" '.version == 1 and .authUrl == $origin and .relayUrl == $origin and .shareUrl == $origin' descriptor.json
       - name: Collect the bundle and the Drive recipe
@@ -59,9 +65,10 @@ jobs:
           mv "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/out/dohc-release"
           cat "$RUNNER_TEMP/out/dohc-release/release.json"
           sha256sum "$RUNNER_TEMP/out/dohc-release/services.tar"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: rc-server-bundle
           path: ${{ runner.temp }}/out
           include-hidden-files: true
           if-no-files-found: error
+run-name: rc-fix-server dry run for 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
