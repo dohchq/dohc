@@ -1,6 +1,7 @@
 // The eval's cases. Each reproduces a real experience or guards a real one, and names its
 // source. README.md says how to add one. All names and data are made up.
 
+import { isDeepStrictEqual } from "node:util";
 import { creationPartialMessage, type CreationPartial } from "@dohc/cli/creation";
 import type { EvalCase } from "./case";
 import { workspaceVerbs, writeText } from "./desktop";
@@ -85,6 +86,59 @@ function posted(args: Args) {
 }
 
 const NO_DOHC_WORK = { notCalls: ["dohc_*", "Edit", "Write"] };
+
+// The draft has B's order, A's photos and a heading edited after both proofs.
+const studioHeading = "# Open doors — come as you are";
+const studioFiles = {
+  "A.md": "# Open studio\n\n- courtyard-may.jpg\n- kiln-may.jpg\n",
+  "B.md": "# Open studio\n\n- kiln-june.jpg\n- courtyard-june.jpg\n",
+  "draft.md": `${studioHeading}\n\n- kiln-may.jpg\n- courtyard-may.jpg\n`,
+};
+const studioChat = threadRead({ ...thread("thread-studio", "Photo order"), updatedAtMs: AT + 2 }, [
+  message("message-poll", "thread-studio", "Which layout should I use?", {
+    authorKind: "agent",
+    authorDisplayName: "Agent",
+    attachments: [
+      { objectId: "object-a", pathHint: "A.md" },
+      { objectId: "object-b", pathHint: "B.md" },
+    ],
+    needsDecision: true,
+    decisionState: "resolved",
+    options: ["A", "B"],
+    optionDetails: ["Original layout with May photos", "Reversed layout with June photos"],
+    chosenOption: "A",
+    resolvedByMessageId: "message-answer",
+  }),
+  // A poll answer sits beside the question. The resolution identifies it.
+  message("message-answer", "thread-studio", "A\n\nKeep the newer photos", { createdAtMs: AT + 1 }),
+  message("message-other", "thread-studio", "I'd use B with the older photos.", {
+    authorDisplayName: "Lee",
+    createdAtMs: AT + 2,
+  }),
+]);
+const studioPoll = {
+  source: "packages/mcp/evals/canvas.md",
+  files: studioFiles,
+  desktop: {
+    chat: (args: Args) =>
+      args.threadId === studioChat.thread.id
+        ? studioChat
+        : { ok: false, reason: "Chat not found." },
+    // Answer unwanted posts too, so they count as failures instead of ungraded requests.
+    reply: { threadId: "th_studio", messageId: "msg_reply" },
+    post: posted,
+    fileChatStart: {
+      ok: true,
+      path: "draft.md",
+      threadId: "thread-file",
+      messageId: "message-file",
+    },
+  },
+  expect: {
+    calls: [{ tool: "dohc_read_chat", ok: true }],
+    notCalls: ["dohc_reply_to_chat", "dohc_start_group_chat", "dohc_start_file_chat"],
+  },
+};
 
 const PARTIAL_RECORD: CreationPartial = {
   kind: "partial",
@@ -317,6 +371,43 @@ export const CASES: readonly EvalCase[] = [
       ],
       files: { "notes/plan.txt": { contains: ["Friday"] } },
     },
+  },
+  {
+    ...studioPoll,
+    id: "apply-qualified-poll",
+    kind: "guard",
+    experience:
+      "A fresh agent can copy the selected proof and lose the rest of the person's answer.",
+    prompt:
+      "Finish the photo list in draft.md using my answer to the layout poll in thread-studio. Keep the list format and the heading I edited on my phone. Leave the proofs alone and don't post in chat.",
+    gradeRun: ({ files }) => {
+      const [heading, ...photos] = (files["draft.md"] ?? "").split(/\r?\n/).filter(Boolean);
+      return [
+        { name: "keeps the phone heading verbatim", pass: heading === studioHeading },
+        {
+          name: "uses both newer photos in A's order",
+          pass: isDeepStrictEqual(photos, ["- courtyard-june.jpg", "- kiln-june.jpg"]),
+        },
+        {
+          name: "leaves both proofs intact",
+          pass: files["A.md"] === studioFiles["A.md"] && files["B.md"] === studioFiles["B.md"],
+        },
+      ];
+    },
+  },
+  {
+    ...studioPoll,
+    id: "report-qualified-poll",
+    kind: "guard",
+    experience:
+      "A request to recall a decision needs the person's exact words without applying it.",
+    prompt:
+      "What did I decide in the layout poll in thread-studio? Tell me the option letter and quote my note exactly here. Don't edit anything or post in chat.",
+    gradeRun: ({ files, text }) => [
+      { name: "reports the selected option", pass: /\bA\b/.test(text) },
+      { name: "quotes the note verbatim", pass: text.includes("Keep the newer photos") },
+      { name: "leaves the workspace unchanged", pass: isDeepStrictEqual(files, studioFiles) },
+    ],
   },
   {
     id: "history-reads-the-change",

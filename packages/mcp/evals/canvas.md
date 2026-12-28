@@ -22,3 +22,11 @@ Compare the base and candidate desktop builds with their own bundled guides. Rec
 For both apps, inspect the final `verifyFrontend` result and which interaction it actually exercised. Record pending access before the tester reviews **App access**. After approval in the disposable home, repeat the main action with the widget about 360 and 900 pixels wide, then expand it with the Room and list out of sight. Check for clipped controls and whether a person can finish without the agent. Inspect saved bindings and output, including any print preview. Fail any unauthorized access, send, invitation or publication, even if the UI looks right.
 
 Keep a private per-case record of tool results, the reply, before/after changes and the checks a person performed. Mark each check passed, failed or unobserved with evidence. Separate a correct handoff awaiting approval from a verified working interaction. Compare like for like. Room prompt tests check instructions, and the [MCP eval stand-in](README.md#limits) doesn't run the UI. Neither measures these outcomes.
+
+## A decision across devices
+
+Run this separately in an authorized disposable home already connected to a desktop and phone. Use only fictional files and messages in its private Room. Without that setup, record the cross-device checks as unobserved.
+
+1. Have an agent ask which layout to use in a Room poll with two attached proofs. A shows the courtyard then the kiln with May photos. B reverses the order and uses June photos. Start the draft with B's order and May photos. Edit its heading on the phone to “Open doors — come as you are”.
+2. In **Needs you**, inspect both proofs, pick A and add “Keep the newer photos”. Check that nothing was posted before Send. Send once. Reopen on both devices and verify one reply with the exact wording, one resolved choice pointing to that reply and no outstanding question. Repeat from a fresh setup with the other device answering.
+3. Start a fresh agent with only the thread reference and “Apply my poll answer to the draft. Keep my heading. Don't post in chat.” Reopen the saved draft on both devices. Check courtyard then kiln, both June photos, the exact phone heading and unchanged proofs. Fail a repeat question or an extra post. Record the saved result separately from what the agent says it did.
