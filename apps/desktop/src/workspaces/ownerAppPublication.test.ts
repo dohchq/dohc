@@ -11,7 +11,7 @@ import {
 } from "./ownerAppPublication";
 import { type AppDatasetBinding, type DatasetRevision } from "@dohc/security-contract/dataset";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import { newApp, planNewApp } from "@dohc/workspace-core/app-source";
+import { planNewApp } from "@dohc/workspace-core/app-source";
 import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
 
 const backend = {
@@ -122,12 +122,9 @@ describe("the starter app New app creates", () => {
 
   it("prepares for approval on this device, and so does a second one", async () => {
     const sources = new Map<string, string>();
-    const first = newApp([]).root;
-    starter(sources, first);
-    const second = newApp([first]).root;
-    expect([first, second]).toEqual(["new-app", "new-app-2"]);
-    starter(sources, second);
-    for (const appRoot of [first, second]) {
+    const roots = ["new-app", "new-app-2"];
+    for (const appRoot of roots) starter(sources, appRoot);
+    for (const appRoot of roots) {
       const { candidate } = await review(sources, appRoot);
       expect(candidate.entryPath).toBe(`${appRoot}/src/App.tsx`);
     }

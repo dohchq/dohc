@@ -1,16 +1,11 @@
 import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
 
-interface AppSourceOptions {
-  title: string;
-  appRoot?: string;
-}
-
 interface AppSourceFile {
   path: string;
   content: string;
 }
 
-function generateAppSource({ title }: AppSourceOptions): AppSourceFile[] {
+function generateAppSource(title: string): AppSourceFile[] {
   return [
     {
       path: "app.publish.json",
@@ -59,18 +54,6 @@ export function appTitleFromRoot(root: string): string {
   return root.split("/").pop() || "App";
 }
 
-/**
- * A new app's folder and name. The folder keeps to the characters an app's
- * source path may hold; the name, in its dohc.json, is the one people see and change.
- */
-export function newApp(occupied: Iterable<string>): { root: string; title: string } {
-  const taken = new Set([...occupied].map((path) => path.toLowerCase()));
-  for (let index = 1; ; index += 1) {
-    const root = index === 1 ? "new-app" : `new-app-${index}`;
-    if (!taken.has(root)) return { root, title: index === 1 ? "New app" : `New app ${index}` };
-  }
-}
-
 export type NewAppFolder = "missing" | "file" | { entryCount: number };
 
 export type NewAppPlan =
@@ -96,7 +79,7 @@ export function planNewApp(input: {
   return {
     ok: true,
     appRoot,
-    files: [...config, ...generateAppSource({ title })].map((file) => ({
+    files: [...config, ...generateAppSource(title)].map((file) => ({
       ...file,
       path: `${appRoot}/${file.path}`,
     })),
