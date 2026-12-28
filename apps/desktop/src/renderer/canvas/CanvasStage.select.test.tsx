@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { card, mockStageBounds, renderStage, type StageProps } from "./CanvasStage.testSupport";
 import type { Bounds } from "./types";
@@ -53,6 +54,115 @@ function setup(more: Partial<StageProps> = {}) {
 
 const shift = { shiftKey: true };
 const selectAll = { key: "a", code: "KeyA", ctrlKey: true };
+const newCanvas = () => screen.queryByRole("button", { name: "New private canvas" });
+
+it("offers the action after a box lands, without starting a pan or clearing the selection", async () => {
+  const onNewCanvas = vi.fn();
+  const { stage, drag, selected, props } = setup({ onNewCanvas });
+  const box = drag(stage, [50, 50], [450, 150], shift);
+  expect(newCanvas()).toBeNull();
+  box.drop();
+  expect(newCanvas()?.textContent).toContain("2 linked");
+  await userEvent.click(newCanvas()!);
+  expect(onNewCanvas).toHaveBeenCalledExactlyOnceWith(["a", "b"]);
+  expect(selected()).toEqual(["a", "b"]);
+  expect(props.onCamera).not.toHaveBeenCalled();
+  expect(props.onMove).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Escape}");
+  expect(newCanvas()).toBeNull();
+  expect(document.activeElement).toBe(stage);
+});
+
+it("takes Ctrl+Enter only on the selection or paper and exposes a native Tab stop", async () => {
+  const onNewCanvas = vi.fn();
+  const { stage, grip, props } = setup({ onNewCanvas });
+  const create = { key: "Enter", ctrlKey: true };
+  fireEvent.keyDown(grip("b"), { key: "Enter", shiftKey: true });
+  fireEvent.keyDown(grip("b"), { ...create, repeat: true });
+  fireEvent.keyDown(grip("c"), create);
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "In b" }), create);
+  expect(onNewCanvas).not.toHaveBeenCalled();
+  expect(fireEvent.keyDown(grip("b"), create)).toBe(false);
+  expect(onNewCanvas).toHaveBeenCalledExactlyOnceWith(["b"]);
+  expect(props.onExpand).not.toHaveBeenCalled();
+  stage.focus();
+  await userEvent.tab();
+  expect(document.activeElement).toBe(newCanvas());
+  await userEvent.keyboard("{Enter}");
+  expect(onNewCanvas).toHaveBeenCalledTimes(2);
+});
+
+it("leaves the title below a selected card free for the next Shift-click", () => {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.matches(".cv-selection")
+      ? new DOMRect(0, 0, 204, 54)
+      : new DOMRect(0, 0, 1280, 800);
+  });
+  const { grip } = renderStage(
+    [card("top", 900, 72, 320, 280), card("below", 900, 368, 320, 280)],
+    { onNewCanvas: vi.fn() },
+  );
+  fireEvent.keyDown(grip("top"), { key: "Enter", shiftKey: true });
+  const y = parseFloat(newCanvas()!.parentElement!.style.translate.split(" ")[1]!);
+  expect(y).toBeGreaterThan(110);
+  expect(y + 54).toBeLessThanOrEqual(368);
+});
+
+it("keeps the action on screen above both tab rows while zooming a narrow canvas", () => {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.matches(".cv-selection") ? new DOMRect(0, 0, 240, 60) : new DOMRect(0, 0, 360, 480);
+  });
+  const { stage, show } = setup({ onNewCanvas: vi.fn() });
+  fireEvent.keyDown(stage, selectAll);
+  const panel = newCanvas()!.parentElement!;
+  expect(panel.style.translate).toBe("108px 280px");
+  show({ camera: { x: -300, y: 180, zoom: 0.5 } });
+  expect(panel.style.translate).toBe("12px 156px");
+});
+
+it("drops stale placements and never revives a hidden canvas's action", () => {
+  const onNewCanvas = vi.fn();
+  const { stage, show, selected } = setup({ onNewCanvas });
+  fireEvent.keyDown(stage, selectAll);
+  const stale = newCanvas()!;
+  show({ placements: [a, b] });
+  show({ placements: [a, b, c] });
+  fireEvent.click(stale);
+  expect(onNewCanvas).not.toHaveBeenCalled();
+  expect(selected()).toEqual(["a", "b"]);
+  fireEvent.click(newCanvas()!);
+  expect(onNewCanvas).toHaveBeenCalledExactlyOnceWith(["a", "b"]);
+  show({ visible: false });
+  show({ visible: true });
+  expect(newCanvas()).toBeNull();
+});
+
+it("explains the boundaries before opening a mixed selection, and never creates an empty canvas", () => {
+  const onNewCanvas = vi.fn();
+  const { stage, show } = setup({ onNewCanvas });
+  const thread = { ...a, privateThread: true, source: null };
+  const room = { ...b, source: { kind: "room" as const } };
+  const page = {
+    ...c,
+    source: { kind: "browser" as const, url: "https://example.org", profile: "incognito" as const },
+  };
+  show({ placements: [thread, room, page, { ...card("d", 10), source: null }] });
+  fireEvent.keyDown(stage, selectAll);
+  expect(newCanvas()?.textContent).toContain(
+    "1 saved address · Fresh Room · Private threads stay here · 1 unavailable",
+  );
+  fireEvent.click(newCanvas()!);
+  expect(onNewCanvas).toHaveBeenCalledExactlyOnceWith(["b", "c"]);
+  show({ placements: [thread, room] });
+  expect(newCanvas()).toBeNull();
+  expect(screen.getByRole("status").textContent).toContain("Private threads stay here");
+  fireEvent.keyDown(stage, { key: "Enter", ctrlKey: true });
+  expect(onNewCanvas).toHaveBeenCalledOnce();
+});
 
 it("selects the widgets a Shift drag on the paper touches, adding to the selection", () => {
   const { stage, drag, selected, props, click, grip } = setup();

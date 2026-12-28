@@ -1,0 +1,112 @@
+.cv-grip:has(> .cv-record-list) {
+  & .cv-title { flex: none; }
+  & .cv-heading > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+  & > .cv-record-list {
+    margin-left: 8px;
+    font-weight: 580;
+    font-size: 14px;
+    letter-spacing: -.02em;
+  }
+}
+
+.cv-record {
+  container: record / inline-size;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  color: var(--dohc-ink);
+  font-size: 13px;
+
+  & > footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    border-top: 1px solid var(--dohc-line);
+    color: var(--dohc-muted);
+    font-size: 12px;
+    line-height: 16px;
+
+    & button {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      font-weight: 540;
+      cursor: pointer;
+      &:hover { color: var(--dohc-ink); background: var(--dohc-hover); }
+    }
+    & button:first-child { min-width: 0; margin-right: auto; }
+    & button:last-child { flex-shrink: 0; }
+    & svg { flex-shrink: 0; }
+    & [role=status] { max-width: 58%; text-wrap: pretty; }
+  }
+}
+
+.cv-record-body {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 18px;
+  overflow: auto;
+  scrollbar-width: thin;
+  user-select: text;
+  & > p { margin: 8px 0; color: var(--dohc-muted); }
+}
+
+.cv-record-fields {
+  max-width: 640px;
+  margin: auto;
+  & [data-property] {
+    grid-template-columns: clamp(82px, 31%, 136px) minmax(0, 1fr) !important;
+    gap: 4px;
+    & > :first-child {
+      gap: 6px;
+      min-height: 32px;
+      height: auto;
+      & > span.truncate { white-space: normal; overflow-wrap: anywhere; }
+    }
+    & [data-property-value] { overflow-wrap: anywhere; }
+    & [data-cell-editor] { max-width: calc(100% + clamp(82px, 31cqi, 136px)) !important; }
+  }
+  & h2, &[data-has-title] [data-property]:first-child {
+    display: block;
+    margin: 0 -8px 7px;
+  }
+  & h2,
+  &[data-has-title] [data-property]:first-child [data-property-value] > span:first-child > span:first-child,
+  &[data-has-title] [data-property]:first-child [data-cell-value] > span,
+  &[data-has-title] [data-property]:first-child [data-cell-editor] input {
+    font-size: 19px;
+    letter-spacing: -.035em;
+    line-height: 1.25;
+    font-weight: 620;
+    text-wrap: pretty;
+  }
+  &[data-has-title] [data-property]:first-child [data-cell-editor] input { font-size: 17px; }
+  & h2 { padding: 4px 8px; overflow-wrap: anywhere; }
+  /* Keep the field name for assistive technology while its value is the heading. */
+  &[data-has-title] [data-property]:first-child > :first-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+@container record (width < 290px) {
+  .cv-record-body { padding-inline: 12px; }
+  .cv-record-fields [data-property] > :first-child > svg { display: none; }
+}
+
+@container record (width > 600px) {
+  .cv-record-body { padding: 32px; }
+}

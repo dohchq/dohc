@@ -287,7 +287,7 @@ export function DecisionCard({
               </View>
             </RipplePressable>
           ) : null}
-          {canAnswer && otherSelected ? (
+          {otherSelected && (canAnswer || (keepsDraft && open && answers)) ? (
             <View style={styles.otherField}>
               <TextInput
                 value={otherText}

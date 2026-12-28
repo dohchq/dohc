@@ -57,6 +57,7 @@ export const CACHE_FILE = "cache.db";
  * `sketch_drafts`: each sketch's unsaved changes, as JSON. `capture_photos`: a waiting capture's photo, as base64, written
  * and deleted with its row in `captures`.
  * `message_drafts`: each composer's unsent text, by the chat and the lane of it that the composer writes to.
+ * `answer_drafts`: only the person's staged answer in Needs you, by workspace, thread and question.
  * `page_drafts`: each open page's edits its server hasn't confirmed, as JSON, under the ID of the session that made them.
  * `list_changes`: each edit or new record of a Collection that the server hasn't confirmed, as JSON, by an ID the phone
  * made for it. `refusal` is the server's, if it refused the change's first try.
@@ -133,6 +134,13 @@ CREATE TABLE IF NOT EXISTS message_drafts (
   text TEXT NOT NULL,
   PRIMARY KEY (origin, account_id, workspace_id, chat_id, lane)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS answer_drafts (
+  origin TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  question TEXT NOT NULL,
+  draft TEXT NOT NULL,
+  PRIMARY KEY (origin, account_id, question)
+) STRICT;
 CREATE TABLE IF NOT EXISTS page_drafts (
   origin TEXT NOT NULL,
   account_id TEXT NOT NULL,
@@ -192,6 +200,7 @@ export async function deleteAccountRows(sql: Sql, account: { origin: string; use
     "capture_photos",
     "sketch_drafts",
     "message_drafts",
+    "answer_drafts",
     "page_drafts",
     "list_changes",
   ])

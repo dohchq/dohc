@@ -1,4 +1,5 @@
 import { useSeenWidget } from "./canvas/seen";
+import { CanvasRecord, type CanvasRecordTarget } from "./canvas/CanvasRecord";
 import type { DateChoice } from "./collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "./fieldRemoval";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
@@ -214,12 +215,14 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
   /** The fields switched-on automations set, by name, with those automations' names. */
   fieldMarks?: FieldMarks;
   activeView?: CollectionTableView | null;
+  canvasRecord?: CanvasRecordTarget;
   /** Canvas settings belong to this placement, outside the list's shared views. */
   placementView?: {
     compact?: boolean;
     value: CollectionTableView;
     change(view: CollectionTableView, defer?: DateChoice): void;
     offerHistory?(id: string, name: string, open: () => void): () => void;
+    addRecordToCanvas?(recordId: string | number, title: string): void;
     /** Answers once whether a table just made here may start its first record. */
     claimFirstRow?(): boolean;
   };
@@ -645,8 +648,14 @@ export function TransactionalCollectionPage(props: TransactionalCollectionPagePr
   const scope = JSON.stringify([props.workspaceId, props.dataset.datasetId, props.tableId]);
   const signedOut = props.copy?.signedOut === true;
   const ready = useSyncExternalStore(subscribeToTableChanges, () => tableReady(scope));
+  if (props.canvasRecord && !props.owner) return null;
   if (!ready && !signedOut) return <PendingState label="Loading records…" />;
-  return <ScopedCollectionPage key={`${scope}:${signedOut}`} {...props} />;
+  return (
+    <ScopedCollectionPage
+      key={JSON.stringify([scope, signedOut, props.canvasRecord?.id])}
+      {...props}
+    />
+  );
 }
 /** What the table's callbacks read when they run. They keep one identity, so the table's columns are built once. */
 interface Live {
@@ -750,7 +759,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       ),
     [dataset.operations, tableId, offline, canQueueOffline],
   );
-  const read = tableRead(operations, tableId);
+  const pinned = props.canvasRecord;
+  const primary = table?.primaryKeyFieldId;
+  const listRead = tableRead(operations, tableId);
+  // A pin can only read its own record. Never fall back to opening the list.
+  const read = pinned && (!primary || !listRead?.fieldIds.includes(primary)) ? undefined : listRead;
   const create = operations.find((operation) => operation.kind === "create" && !operation.readOnly);
   const remove = operations.find((operation) => operation.kind === "delete" && !operation.readOnly);
   const fields = useMemo(
@@ -793,7 +806,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // On a canvas the widget's head and … menu hold this list's controls. A list in a dialog keeps its own.
   const widget = useInWidget() && placement !== undefined;
   const [toolsOpen, setToolsOpen] = useState(false);
-  const selectedView = placement?.value ?? localView ?? props.activeView;
+  const selectedView = pinned ? undefined : (placement?.value ?? localView ?? props.activeView);
   useLayoutEffect(() => {
     setLocalView(null);
   }, [props.activeView]);
@@ -988,7 +1001,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     fieldIds: readonly string[],
     started: number,
   ): TransactionalPage {
-    const loaded = parsePage(result, fieldIds);
+    const loaded = parsePage(result, fieldIds, pinned ? 1 : undefined);
+    if (pinned && loaded.rows.some((row) => row.id !== pinned.id))
+      throw Error("This read returned a different record.");
     if (!copy?.offline)
       for (const [key, newest] of deleted.current)
         if (newest < started) deleted.current.delete(key);
@@ -1044,6 +1059,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     };
   }
   function pageInput(next: Query): AppBackendJson {
+    if (pinned && primary) return { limit: 1, filters: [{ fieldId: primary, value: pinned.id }] };
     const input: Record<string, AppBackendJson> = { limit: 50 };
     if (next.after) input.after = { id: next.after.id, value: next.after.value };
     if (next.search) input.search = next.search;
@@ -1081,7 +1097,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     if (next.after === null) keptRows?.keep(rowsKey(next), dataset.datasetId, loaded, since);
   }
   // One row in Notices for this table's failed loads: a newer failure replaces it, and a load that succeeds removes it.
-  const loadIdentity = `collection-load:${dataset.datasetId}:${tableId}`;
+  const loadIdentity =
+    `collection-load:${dataset.datasetId}:${tableId}` +
+    (pinned ? `:${JSON.stringify(pinned.id)}` : "");
   /** A read of records failed: the page says so in place, and Notices keeps one row for it. */
   function failLoad(words: string, cause: unknown, retry: () => void): void {
     lastRows?.forget(dataset.datasetId);
@@ -1383,7 +1401,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       (changed || JSON.stringify(value) !== JSON.stringify(initialValue(field))),
   );
   // One whose change is with the queue is not kept: the queue has the change, and reports how it ended.
-  const kept = useKeptRecords(queue, (untouched) =>
+  const kept = useKeptRecords(pinned ? null : queue, (untouched) =>
     editor &&
     awaitingRef.current === null &&
     (untouched ||
@@ -1808,6 +1826,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }
   /** The host confirmed a change. The table shows it once a read does. */
   function confirmed(write: QueuedWrite, receipt: AppBackendJson): void {
+    // All pages hear every receipt in the table. A pin only offers Undo for its own record.
+    if (pinned && write.record?.id !== pinned.id) return;
     // The read that leaves a deleted record out may have to wait for a share's server.
     if (write.kind === "delete" && !props.owner && write.record) {
       const { key } = write.record;
@@ -1854,6 +1874,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
    * The same goes for one the queue lists, which it keeps on this computer until the person lets go of it there.
    */
   function dropped(write: QueuedWrite, reason: string, refused: boolean, listed: boolean): boolean {
+    if (pinned) return false;
     if (rowCreates.current.delete(write.id)) return false;
     if (listed) {
       if (awaitingRef.current === write.id) closeEditor();
@@ -2119,7 +2140,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   undoByKey.current = () => {
     if (offline || writeDisabled) return false;
     if (queue.size > 0)
-      return !document.activeElement?.closest("[data-cell-editor]") && queue.undoOnceSaved(view);
+      return (
+        !pinned &&
+        !document.activeElement?.closest("[data-cell-editor]") &&
+        queue.undoOnceSaved(view)
+      );
     if (!undo) return false;
     undoLast();
     return true;
@@ -2405,7 +2430,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     // A row no read has shown yet opens as a link to its record does, with what the read finds.
     else if (now && !row) applyFocusRef.current({ lookup: { kind: "key", recordKey: record.id } });
   }, []);
-  // A row's menu: Open, and Delete record… where the record panel offers it.
+  // A row's menu follows the record panel's available actions.
   const [rowMenu, setRowMenu] = useState<{
     key: string;
     at: { x: number; y: number };
@@ -2988,7 +3013,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     }
   }, [page]);
   useEffect(() => {
-    if (!props.datasetPath) return;
+    if (!props.datasetPath || pinned) return;
     const focusScope = {
       workspaceId,
       datasetPath: props.datasetPath,
@@ -3010,7 +3035,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       tryConsume,
       groupId,
     });
-  }, [workspaceId, props.datasetPath, tableId, dataset.datasetId]);
+  }, [workspaceId, props.datasetPath, tableId, dataset.datasetId, pinned]);
   useEffect(() => {
     if (
       pendingLookup !== null &&
@@ -3069,6 +3094,16 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     if (editor !== null && historyOpen) props.history?.close(() => {});
   }, [editor !== null, historyOpen]);
 
+  if (pinned && (!table || !read))
+    return (
+      <CanvasRecord
+        target={pinned}
+        list={table?.name ?? dataset.name}
+        refresh={() => props.onRefresh?.()}
+      >
+        <p role="status">This record is unavailable. Check the source list and its access.</p>
+      </CanvasRecord>
+    );
   if (!table || !read)
     return (
       <section aria-label={placement ? "List" : "Collection"} className="p-4 text-sm text-muted">
@@ -3157,7 +3192,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const admitted = admittedRelations.get(field.fieldId);
       if (!admitted) return undefined;
       const isPrimaryKey = admitted.targetFieldId === admitted.targetTable.primaryKeyFieldId;
-      const sameTable = admitted.targetTable.tableId === table.tableId;
+      const sameTable = !pinned && admitted.targetTable.tableId === table.tableId;
       const canOpenCross = !sameTable && !!props.datasetPath && hasOpenRelatedTable;
       const onOpen =
         sameTable || canOpenCross
@@ -3231,6 +3266,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // What needs the person and has no cell to say so: on a board or calendar, on another page of records, or in a
   // field the table no longer shows or changes.
   const inCell = (recordKey: string, fieldId: string) =>
+    // A failed refresh can retain the last page while the pin shows only its retry panel.
+    (!pinned || failure === null) &&
     fields.some((field) => field.fieldId === fieldId) &&
     ((!visual && page !== null && rows.has(recordKey)) ||
       (recordKey === openKey && details !== null && failure === null && !otherPanelOpen));
@@ -3245,6 +3282,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     );
   const unshown = queue
     .attention()
+    .filter(
+      (item) =>
+        !pinned ||
+        (item.kind === "held" || item.kind === "deletion"
+          ? item.recordId === pinned.id
+          : item.kind !== "record" && item.write.record?.id === pinned.id),
+    )
     .filter((item) =>
       item.kind === "unconfirmed" || item.kind === "waiting"
         ? item.write.id !== awaiting &&
@@ -3252,6 +3296,76 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         : item.kind !== "held" ||
           !(inCell(item.recordKey, item.fieldId) && editableIds.includes(item.fieldId)),
     );
+  const recordFields = {
+    schema: panelSchema,
+    fieldLabel: names.fieldLabel,
+    fieldMarks: tableMarks,
+    onCellChange: changeCell,
+    onDraftAbandoned: keepDraft,
+    editingDisabled: readOnlyOffline,
+    canEditCell,
+    cellStatuses: view.statuses,
+    acknowledgedWriteId: view.acknowledged,
+    subscribeToDiscardedWrites: queue.subscribeToDiscarded,
+    hostCells,
+  };
+  const unsaved = unshown.length > 0 && (
+    <UnshownChanges
+      items={unshown}
+      onRetry={(id) => queue.retry(id)}
+      onDiscard={(id) => queue.discard(id)}
+      onDiscardQueued={(id) => queue.discardQueued(id)}
+      onClear={(recordKey, fieldId) => queue.dismiss(recordKey, fieldId)}
+      onClearRecord={(id) => queue.dismissRecord(id)}
+      onDismissDeletion={(id) => queue.dismissDeletion(id)}
+    />
+  );
+  if (pinned) {
+    const row = page?.rows[0];
+    const refresh = () => (props.onRefresh ? props.onRefresh() : void load(query));
+    return (
+      <div className="relative flex min-w-0 flex-1">
+        <CanvasRecord
+          target={pinned}
+          anchor={setPageAnchor}
+          name={row && recordName(row, fields)}
+          list={table.name}
+          titleField={nameFieldId}
+          properties={row && !failure ? { ...recordFields, record: records[0]! } : undefined}
+          status={
+            canQueueOffline
+              ? offlineLine(queue, props.copy?.host)
+              : offline
+                ? "Offline copy, read-only"
+                : row && !editableIds.length
+                  ? "Read-only"
+                  : undefined
+          }
+          refresh={refresh}
+          history={props.history?.onOpen}
+          undo={
+            undo && !offline
+              ? { disabled: writeDisabled || queue.size > 0, onClick: undoLast }
+              : undefined
+          }
+        >
+          {unsaved}
+          {failure ? (
+            <CollectionUnavailable
+              waiting={failure.wait !== null}
+              words={failure.wait?.ended ? WAIT_ENDED : failure.words}
+              onRetry={failure.retry}
+            />
+          ) : !page ? (
+            <PendingState label="Loading record…" />
+          ) : !row ? (
+            <p role="status">This record is no longer in the list.</p>
+          ) : null}
+        </CanvasRecord>
+        {props.panel?.({ tableId, fields, rows })}
+      </div>
+    );
+  }
   // A value its field can no longer take stays available to copy or clear.
   const changedValue = (entry: FormField) => {
     const id = `${errorIds}-${encodeURIComponent(entry.field.fieldId)}`;
@@ -3428,6 +3542,18 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       changeQuery({ after: null, search: "" });
     },
   };
+  // A record widget needs to be able to read this row again by its primary key.
+  const placeRecord =
+    props.owner &&
+    !offline &&
+    !failure &&
+    table.primaryKeyFieldId &&
+    read.fieldIds.includes(table.primaryKeyFieldId)
+      ? placement?.addRecordToCanvas
+      : undefined;
+  const addToCanvas = placeRecord
+    ? (row: TransactionalRow) => placeRecord(row.id, recordName(row, fields))
+    : undefined;
   // The open record, in the panel. It shows no key and no version: the record's name is its heading.
   const nameField = fields.find((field) => field.fieldId === nameFieldId);
   const shownPanel = (() => {
@@ -3516,6 +3642,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         unavailable={unavailable}
         {...(!visual && recordPanel.navigation(records, openRecord, disabled || editor !== null))}
         commands={commands}
+        onAddToCanvas={details && addToCanvas && !paused ? () => addToCanvas(details) : undefined}
         width={recordPanel.width}
         onWidthChange={recordPanel.setWidth}
         onClose={() => closePanel("opener")}
@@ -3532,21 +3659,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                   ))}
                 </div>
               ) : null}
-              <RecordProperties
-                schema={panelSchema}
-                record={panelRecord}
-                omitFields={nameOmitted}
-                fieldLabel={names.fieldLabel}
-                fieldMarks={tableMarks}
-                onCellChange={changeCell}
-                onDraftAbandoned={keepDraft}
-                editingDisabled={readOnlyOffline}
-                canEditCell={canEditCell}
-                cellStatuses={view.statuses}
-                acknowledgedWriteId={view.acknowledged}
-                subscribeToDiscardedWrites={queue.subscribeToDiscarded}
-                hostCells={hostCells}
-              />
+              <RecordProperties {...recordFields} record={panelRecord} omitFields={nameOmitted} />
               {recordActions.length ? (
                 <div className="mt-4 flex flex-col gap-2">
                   <p className="m-0 text-[12px] text-muted">
@@ -3749,6 +3862,16 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       width={208}
       items={[
         { id: "open", label: "Open", icon: icon(Maximize2), onSelect: rowPick(openPanel) },
+        ...(addToCanvas
+          ? [
+              {
+                id: "add-to-canvas",
+                label: "Add to canvas",
+                icon: icon(PanelsTopLeft),
+                onSelect: rowPick(addToCanvas),
+              },
+            ]
+          : []),
         ...(remove && confirmDelete
           ? [
               {
@@ -4095,19 +4218,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         {props.rulesNotice ? (
           <div className="shrink-0 px-5 first:pt-3">{props.rulesNotice}</div>
         ) : null}
-        {unshown.length > 0 ? (
+        {unsaved ? (
           // Many changes scroll here, so the records stay in view under them.
-          <div className="flex max-h-[40%] shrink-0 flex-col px-5 first:pt-3">
-            <UnshownChanges
-              items={unshown}
-              onRetry={(id) => queue.retry(id)}
-              onDiscard={(id) => queue.discard(id)}
-              onDiscardQueued={(id) => queue.discardQueued(id)}
-              onClear={(recordKey, fieldId) => queue.dismiss(recordKey, fieldId)}
-              onClearRecord={(id) => queue.dismissRecord(id)}
-              onDismissDeletion={(id) => queue.dismissDeletion(id)}
-            />
-          </div>
+          <div className="flex max-h-[40%] shrink-0 flex-col px-5 first:pt-3">{unsaved}</div>
         ) : null}
         {/* Lines stand in only for records not yet shown; a table already shown keeps its records under a loading line. */}
         {busy && !drawn ? <PendingState label="Loading records…" className="first:mt-3" /> : null}

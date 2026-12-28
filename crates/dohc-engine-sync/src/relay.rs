@@ -1219,6 +1219,22 @@ impl PreparedPullHydration {
     }
 }
 
+/// Append queued operations missing from the fetched page and return the original page length.
+fn append_queued(ops: &mut Vec<ReplicationEnvelope>, queued: &[ReplicationEnvelope]) -> usize {
+    let fetched = ops.len();
+    let fetched_coordinates: BTreeSet<_> = ops
+        .iter()
+        .map(|op| (op.origin_id.clone(), op.origin_seq))
+        .collect();
+    ops.extend(
+        queued
+            .iter()
+            .filter(|op| !fetched_coordinates.contains(&(op.origin_id.clone(), op.origin_seq)))
+            .cloned(),
+    );
+    fetched
+}
+
 /// A received canvas's recorded Comments that only this request has sent,
 /// as one batch or, with `singly`, one op at a time from the record's start.
 /// The transport holds the answer to that send for the request's next run,
@@ -1725,6 +1741,32 @@ pub(crate) fn push_identity(
 }
 
 impl PushWorkspaceProgress {
+    fn prepare_exports(
+        &mut self,
+        store: &mut EngineStore,
+        workspace_id: &str,
+        faults: &dyn FaultInjector,
+        leases: &dyn crate::LeaseProbe,
+        now_ms: i64,
+    ) -> Result<Vec<crate::SharingDeclined>, RelayError> {
+        let declined = crate::live_audit::enrollment::prepare_exports(
+            store,
+            workspace_id,
+            faults,
+            leases,
+            now_ms,
+            &mut self.writer_cache_reset_required,
+        )
+        .map_err(local)?;
+        select_file_versions(
+            &mut self.file_versions_selected,
+            store,
+            workspace_id,
+            faults,
+        )?;
+        Ok(declined)
+    }
+
     /// Begin a new call in an unfinished scan. Keep refusals and retry
     /// counts, never proof of upload, a list of files to send or a cursor.
     /// The first read checks the identity again and forgets an older feed.
@@ -2414,14 +2456,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         }
                         Some(op.relay_seq.ok_or(RelayError::InvalidResponse)?)
                     }
-                    LogCoordinateResponse::Absent
-                        if !passive
-                            && (repair.origin_id == identity.origin_id
-                                && local_pushed_seq < repair.origin_seq
-                                || line_unpushed(&repair.origin_id, repair.origin_seq)) =>
-                    {
-                        None
-                    }
                     LogCoordinateResponse::Absent => None,
                 };
                 if let Some(relay_seq) = relay_seq {
@@ -2663,21 +2697,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             .map_err(local)?;
         let mut sharing_declined = Vec::new();
         if !hosted {
-            sharing_declined = crate::live_audit::enrollment::prepare_exports(
-                store,
-                workspace_id,
-                faults,
-                leases,
-                now_ms,
-                &mut progress.writer_cache_reset_required,
-            )
-            .map_err(local)?;
-            select_file_versions(
-                &mut progress.file_versions_selected,
-                store,
-                workspace_id,
-                faults,
-            )?;
+            sharing_declined =
+                progress.prepare_exports(store, workspace_id, faults, leases, now_ms)?;
         }
         let mut origins = list_workspace_origins(store, workspace_id).map_err(local)?;
         let mut pushed = 0_usize;
@@ -2725,24 +2746,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
                 }
             }
-            sharing_declined.extend(
-                crate::live_audit::enrollment::prepare_exports(
-                    store,
-                    workspace_id,
-                    faults,
-                    leases,
-                    now_ms,
-                    &mut progress.writer_cache_reset_required,
-                )
-                .map_err(local)?,
-            );
-            enrollment_prepared = true;
-            select_file_versions(
-                &mut progress.file_versions_selected,
+            sharing_declined.extend(progress.prepare_exports(
                 store,
                 workspace_id,
                 faults,
-            )?;
+                leases,
+                now_ms,
+            )?);
+            enrollment_prepared = true;
             // Re-read so the probe's backfill enters the push loop.
             origins = list_workspace_origins(store, workspace_id).map_err(local)?;
         }
@@ -2996,9 +3007,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     &mut progress.registered_references,
                     &response,
                 )?;
-                if response.current_max_origin_seq > local_max {
-                    return Err(RelayError::OriginDiverged);
-                }
                 if crashes(faults, FaultPoint::SyncAfterPushBeforeCursorPersist) {
                     return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
                 }
@@ -3048,24 +3056,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         .map(|refusal| crate::hosted::push_refusal(workspace_id, refusal)),
                 );
                 if !enrollment_prepared {
-                    sharing_declined.extend(
-                        crate::live_audit::enrollment::prepare_exports(
-                            store,
-                            workspace_id,
-                            faults,
-                            leases,
-                            now_ms,
-                            &mut progress.writer_cache_reset_required,
-                        )
-                        .map_err(local)?,
-                    );
-                    enrollment_prepared = true;
-                    select_file_versions(
-                        &mut progress.file_versions_selected,
+                    sharing_declined.extend(progress.prepare_exports(
                         store,
                         workspace_id,
                         faults,
-                    )?;
+                        leases,
+                        now_ms,
+                    )?);
+                    enrollment_prepared = true;
                     for added in list_workspace_origins(store, workspace_id).map_err(local)? {
                         if seen_origins.insert(added.clone()) {
                             origins.push_back(added);
@@ -3641,19 +3639,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     }
                 };
 
-                let fetched_coordinates: BTreeSet<_> = ops
-                    .iter()
-                    .map(|op| (op.origin_id.clone(), op.origin_seq))
-                    .collect();
-                let fetched_op_count = ops.len();
-                ops.extend(
-                    queued
-                        .iter()
-                        .filter(|op| {
-                            !fetched_coordinates.contains(&(op.origin_id.clone(), op.origin_seq))
-                        })
-                        .cloned(),
-                );
+                let fetched_op_count = append_queued(&mut ops, &queued);
                 let mut repairs = BaseRepairAnswers::default();
                 self.repair_base_orders(
                     store,
@@ -3749,17 +3735,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let (queued, durable_origins) = crate::deferred::read(store, workspace_id, &identity)?;
         let mut held_ops = lock_or_recover(&prepared.ops);
         crate::deferred::check_redelivery(store, &held_ops)?;
-        let fetched = held_ops.len();
-        let fetched_coordinates: BTreeSet<_> = held_ops
-            .iter()
-            .map(|op| (op.origin_id.clone(), op.origin_seq))
-            .collect();
-        held_ops.extend(
-            queued
-                .iter()
-                .filter(|op| !fetched_coordinates.contains(&(op.origin_id.clone(), op.origin_seq)))
-                .cloned(),
-        );
+        let fetched = append_queued(&mut held_ops, &queued);
         let prepared_state = (|| {
             preflight_collisions(store, workspace_id, &identity.origin_id, &held_ops)?;
             let unadmitted = self.repair_base_orders(
@@ -4180,17 +4156,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         if !queued.is_empty() {
             crate::deferred::check_redelivery(store, &ops)?;
         }
-        let fetched_coordinates: BTreeSet<_> = ops
-            .iter()
-            .map(|op| (op.origin_id.clone(), op.origin_seq))
-            .collect();
-        let fetched_op_count = ops.len();
-        ops.extend(
-            queued
-                .iter()
-                .filter(|op| !fetched_coordinates.contains(&(op.origin_id.clone(), op.origin_seq)))
-                .cloned(),
-        );
+        let fetched_op_count = append_queued(&mut ops, &queued);
         preflight_collisions(store, workspace_id, &identity.origin_id, &ops)?;
         let unadmitted = self.repair_pending_ydoc_base_orders(
             store,

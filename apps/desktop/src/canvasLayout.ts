@@ -28,6 +28,8 @@ export type Source =
       path: string;
       datasetId: string;
       tableId: string;
+      /** A single record has its own work reference and no list view settings. */
+      recordId?: string | number;
       view?: CanvasView;
       name?: string;
     }
@@ -42,10 +44,14 @@ export const browserCardSource = ({ browser }: BrowserCard): Source => ({
 });
 
 export type SharedList = { kind: "list"; datasetId: string; tableId: string; view?: CanvasView };
-export const sharedSource = (open: WorkReferenceOpen | null): Source | SharedList | undefined =>
-  open?.to === "data" && open.datasetPath === undefined && open.recordId === undefined
-    ? { kind: "list", datasetId: open.datasetId, tableId: open.tableId }
-    : widgetSource(open);
+export function sharedSource(open: WorkReferenceOpen | null): Source | SharedList | undefined {
+  if (open?.to === "data") {
+    if (open.recordId !== undefined) return;
+    if (open.datasetPath === undefined)
+      return { kind: "list", datasetId: open.datasetId, tableId: open.tableId };
+  }
+  return widgetSource(open);
+}
 
 export type Point = { x: number; y: number };
 export type Bounds = Point & { width: number; height: number };
@@ -57,11 +63,12 @@ export function widgetSource(
   if (open?.to === "file") return { kind: "file", path: open.path };
   if (open?.to === "app")
     return { kind: "app", path: open.path, ...(isMain(versionId) ? {} : { versionId }) };
-  if (open?.to === "data" && open.datasetPath !== undefined && open.recordId === undefined)
+  if (open?.to === "data" && open.datasetPath !== undefined)
     return {
       kind: "table",
       path: open.datasetPath,
       tableId: open.tableId,
       datasetId: open.datasetId,
+      ...(open.recordId !== undefined && { recordId: open.recordId }),
     };
 }

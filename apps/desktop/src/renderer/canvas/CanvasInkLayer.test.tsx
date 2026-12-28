@@ -150,6 +150,7 @@ afterEach(() => {
 function Stage(props: {
   folder?: string;
   placements: readonly Placement[];
+  boundsRef?: { current: Bounds | undefined };
   active?: boolean;
   canAsk?: boolean;
   exists?: boolean;
@@ -168,7 +169,7 @@ function Stage(props: {
         close={() => {}}
         onUnsaved={props.onUnsaved ?? (() => {})}
         cards={props.cards ?? []}
-        boundsRef={{ current: undefined as Bounds | undefined }}
+        boundsRef={props.boundsRef ?? { current: undefined }}
         camera={camera}
         placements={props.placements}
       />
@@ -315,6 +316,40 @@ it.each(["switch", "settle"])(
 // the marks would cover the gap widget; each mark on its own touches nothing.
 const gap: Placement = { ...stock, id: "gap", bounds: { x: 400, y: 600, width: 100, height: 50 } };
 const widgets = [stock, orders, gap];
+
+it("keeps unrelated drags out of the drawing until a mark attaches to the widget", async () => {
+  const boundsRef = { current: undefined as Bounds | undefined };
+  const stage = (placements: readonly Placement[], here = folder) => (
+    <Stage folder={here} placements={placements} boundsRef={boundsRef} />
+  );
+  const { rerender } = render(stage(widgets));
+  const initial = boundsRef.current;
+  expect(initial).toBeDefined();
+  const moved = { ...gap, bounds: { ...gap.bounds, x: 900 } };
+  const next = [stock, orders, moved];
+  rerender(stage(next));
+  expect(boundsRef.current).toBe(initial);
+
+  const attached = new ArrowEnds().attach(arrowMark([400, 625], [600, 625]), [gap], folder, 10);
+  act(() => ink().write([attached]));
+  await waitFor(() => expect(drawn(attached.id)?.x).toBe(900));
+  expect(boundsRef.current!.width).toBeGreaterThan(initial!.width);
+  rerender(stage([stock, orders]));
+  await waitFor(() => expect(drawn(attached.id)).toMatchObject({ x: 400, strokeStyle: "dashed" }));
+  rerender(stage(next));
+  await waitFor(() => expect(drawn(attached.id)).toMatchObject({ x: 900, strokeStyle: "solid" }));
+  rerender(stage(next, "Other"));
+  await waitFor(() => expect(drawn(attached.id)).toMatchObject({ x: 400, strokeStyle: "solid" }));
+});
+
+it("keeps every widget available for snapping in Draw, including unbound ones", async () => {
+  const { rerender } = render(<Stage placements={widgets} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  const moved = { ...gap, bounds: { ...gap.bounds, x: 900 } };
+  rerender(<Stage placements={[moved, stock, orders]} active />);
+  expect((editor.props as DrawingEditorProps).placements).toEqual([moved, stock, orders]);
+});
+
 const cards = widgets.map((p) => ({
   id: p.id,
   z: p.z,

@@ -6,15 +6,7 @@ import {
   spokenRelativeTime,
 } from "@dohc/interface-words/notices";
 import { Stack, useIsFocused, useRouter } from "expo-router";
-import {
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   AccessibilityInfo,
   AppState,
@@ -46,11 +38,14 @@ import { useLocalActions, useOutboxState } from "../conversation/useOutbox";
 import { CircleMinus } from "../icons";
 import { QUICK_MS, SETTLE } from "../motion";
 import { readChats, readThread } from "../server/workspaceReads";
+import type { WorkspaceList } from "../server/workspaceList";
 import { useTheme } from "../theme";
 import { HoldRow } from "../workspace/ListStates";
 import { ActionPill } from "./ActionPill";
 import { AllClear } from "./AllClear";
+import type { AnswerDrafts } from "./answerDrafts";
 import { allClear, createDecisionStack, type StackView } from "./decisionStack";
+import { DraftRecovery } from "./DraftRecovery";
 import { NoticeAnswer } from "./NoticeAnswer";
 import {
   answerLookup,
@@ -69,11 +64,16 @@ import { SwipeRow, type SwipeRowMethods } from "./SwipeRow";
 // Skip, or a swipe left, keeps the question and its draft for later. It ends on Notices' All clear, and only when
 // nothing is skipped, on its way, unsent or unread. Until then it says what's left.
 
+function canShow(list: WorkspaceList, workspaceId: string) {
+  if (list.status !== "ready" || list.pending.has(workspaceId)) return false;
+  const entry = listedWorkspace(list.workspaces, workspaceId);
+  return entry?.showOnPhone === true && entry.canOpen;
+}
+
 function useDecisionStack() {
   const signIn = useSignIn();
-  const { questions, outbox, workspaces, reloadWorkspaces } = useAccount();
+  const { questions, outbox, workspaces, reloadWorkspaces, answerDrafts: drafts } = useAccount();
   const { answered } = useNotices();
-  const drafts = useContext(PollDrafts);
   if (!questions || !drafts) throw new Error("Needs you needs a signed-in account's Notices");
   const latest = useRef(workspaces);
   latest.current = workspaces;
@@ -99,12 +99,7 @@ function useDecisionStack() {
       outbox,
       answers,
       outstanding: () => outstandingQuestions(outbox.state(), scope),
-      shows: (workspaceId) => {
-        const list = latest.current;
-        if (list.status !== "ready" || list.pending.has(workspaceId)) return false;
-        const entry = listedWorkspace(list.workspaces, workspaceId);
-        return entry?.showOnPhone === true && entry.canOpen;
-      },
+      shows: (workspaceId) => canShow(latest.current, workspaceId),
       onUnplaced: reloadWorkspaces,
       onRetry: () => {
         reloadWorkspaces();
@@ -143,16 +138,32 @@ export function NeedsYou() {
   const outboxState = useOutboxState(outbox);
   const view = useSyncExternalStore(stack.subscribe, stack.state);
   const visit = useSyncExternalStore(editor.subscribe, editor.state);
+  const storage = useSyncExternalStore(drafts.subscribe, drafts.state);
+  const loaded = storage === "ready" || storage === "save-failed";
+  useEffect(() => {
+    if (!shown || !front) return;
+    void drafts.load();
+    return () => void drafts.save();
+  }, [drafts, shown, front]);
   // Only on screen: a chat opened over it, the background, or leaving stops its reads. Its skips and drafts stay.
-  useEffect(() => (shown && front ? stack.start() : undefined), [shown, front, stack]);
+  useEffect(
+    () => (shown && front && loaded ? stack.start() : undefined),
+    [shown, front, loaded, stack],
+  );
   // The workspaces show or hide apart from what the stack follows.
   useEffect(() => stack.refresh(), [stack, workspaces]);
 
-  const clear = allClear(view);
+  const clear = storage === "ready" && allClear(view);
   const met = useRef(false);
   if (view.kind === "question") met.current = true;
   // The card that had VoiceOver has gone, so what's left is said.
-  const said = view.kind === "question" ? "" : restLines(view).join(" ");
+  const said =
+    view.kind === "question" || !loaded
+      ? ""
+      : [
+          ...(clear ? [noticesWords.allClear] : restLines(view)),
+          ...(view.recovery.length ? [noticesWords.answerDrafts(view.recovery.length)] : []),
+        ].join(" ");
   useEffect(() => {
     if (said) AccessibilityInfo.announceForAccessibility(said);
   }, [said]);
@@ -168,7 +179,24 @@ export function NeedsYou() {
         bottomOffset={UNDER_FIELD}
         contentContainerStyle={{ paddingBottom: 24 + (Platform.OS === "android" ? bottom : 0) }}
       >
-        {view.kind === "question" ? (
+        {storage === "read-failed" || storage === "save-failed" ? (
+          <View style={styles.stack}>
+            <Text style={[styles.line, { color: theme.danger }]} accessibilityRole="alert">
+              {storage === "read-failed"
+                ? noticesWords.draftsUnavailable
+                : noticesWords.draftNotSaved}
+            </Text>
+            <ActionPill
+              label={noticesWords.tryAgain}
+              onPress={() => void (loaded ? drafts.save() : drafts.load())}
+            />
+          </View>
+        ) : null}
+        {!loaded ? (
+          storage === "loading" ? (
+            <HoldRow />
+          ) : null
+        ) : view.kind === "question" ? (
           <Animated.View
             key={view.question.id}
             entering={reduced ? undefined : RISES}
@@ -176,6 +204,7 @@ export function NeedsYou() {
           >
             <Card
               view={view}
+              visible={shown && front}
               editing={visit?.noticeId === view.question.id ? visit : null}
               editor={editor}
               drafts={drafts}
@@ -191,6 +220,9 @@ export function NeedsYou() {
             <Rest view={view} onUnskip={stack.unskip} onRetry={stack.retry} />
           </Animated.View>
         )}
+        {loaded && shown && front ? (
+          <DraftRecovery ids={view.recovery} drafts={drafts} discard={stack.discard} />
+        ) : null}
       </KeyboardAwareScrollView>
     </>
   );
@@ -198,6 +230,7 @@ export function NeedsYou() {
 
 function Card({
   view,
+  visible,
   editing,
   editor,
   drafts,
@@ -206,9 +239,10 @@ function Card({
   onRetry,
 }: {
   view: Extract<StackView, { kind: "question" }>;
+  visible: boolean;
   editing: AnswerVisit | null;
   editor: NoticeEditor;
-  drafts: PollDraftStore;
+  drafts: AnswerDrafts;
   blocked: boolean;
   onSkip(id: string): void;
   onRetry(): void;
@@ -234,7 +268,7 @@ function Card({
     noticeId: id,
     shown: view.shown,
     verified: view.verified,
-    showing: true,
+    showing: view.placed,
     named: question,
     answers: view.answers,
     editor,
@@ -242,12 +276,28 @@ function Card({
     actions,
   });
   // The draft outlives the visit, so a skipped question shows it again.
+  // A late native edit or clear from a previous card must never replace the new visit's work.
+  const field = useMemo<PollDraftStore>(() => {
+    const current = (key: string) =>
+      key === id && editing !== null && editor.state() === editing && view.placed;
+    return {
+      get: (key) => (current(key) ? drafts.get(key) : undefined),
+      set: (key, draft) => {
+        if (current(key)) drafts.set(key, draft);
+      },
+      clear: (key) => {
+        if (current(key)) drafts.clear(key);
+      },
+    };
+  }, [drafts, editing, editor, id, view.placed]);
   const answer = base && {
     ...base,
-    draft: () => drafts.get(id)?.otherText ?? "",
-    keepDraft: (text: string) => drafts.set(id, { selection: null, otherText: text }),
+    submit: (body: string, option?: string) => drafts.submit(id, base.submit, body, option),
+    draft: () => field.get(id)?.otherText ?? "",
+    keepDraft: (text: string) => field.set(id, { selection: null, otherText: text }),
     cancel: () => {
-      drafts.clear(id);
+      if (editor.state() !== editing) return;
+      field.clear(id);
       base.cancel();
     },
   };
@@ -301,15 +351,23 @@ function Card({
           }}
         >
           {answer ? (
-            <NoticeAnswer answer={answer} stackedAs={id} landing={landing} questionRef={asked} />
-          ) : view.unreadable ? (
-            // The question can't show, but what was written for it can.
-            drafts.get(id)?.otherText ? (
-              <Text selectable style={[styles.line, { color: theme.ink }]}>
-                {drafts.get(id)?.otherText}
-              </Text>
-            ) : null
-          ) : (
+            <PollDrafts value={field} key={JSON.stringify(answer.decision.options)}>
+              <NoticeAnswer
+                answer={answer}
+                stackedAs={id}
+                landing={landing}
+                questionRef={asked}
+                evidence={
+                  visible &&
+                  workspaces.status === "ready" &&
+                  !workspaces.problem &&
+                  canShow(workspaces, workspaceId)
+                    ? view.evidence
+                    : null
+                }
+              />
+            </PollDrafts>
+          ) : view.unreadable ? null : (
             <HoldRow />
           )}
           {view.unreadable ? (
@@ -344,7 +402,6 @@ function Card({
 /** What the stack says once no question is left to show. */
 function restLines(view: Extract<StackView, { kind: "rest" }>): readonly string[] {
   const { skipped, sending, list } = view;
-  if (allClear(view)) return [noticesWords.allClear];
   return [
     ...(sending > 0 ? [chatWords.answersSending(sending)] : []),
     ...(skipped > 0 ? [noticesWords.skippedQuestions(skipped)] : []),
@@ -365,9 +422,9 @@ function Rest({
 }) {
   const theme = useTheme();
   const lines = restLines(view);
-  if (lines.length === 0) return <HoldRow />;
+  if (lines.length === 0) return view.list === "checking" ? <HoldRow /> : null;
   return (
-    <View style={styles.rest}>
+    <View style={[styles.rest, view.recovery.length > 0 && styles.compact]}>
       {lines.map((line) => (
         <Text key={line} style={[styles.restText, { color: theme.ink }]}>
           {line}
@@ -428,5 +485,6 @@ const styles = StyleSheet.create({
   meta: { fontSize: 13, fontVariant: ["tabular-nums"] },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
   rest: { alignItems: "center", gap: 12, paddingTop: 160, paddingHorizontal: 32 },
+  compact: { paddingTop: 24 },
   restText: { fontSize: 17, lineHeight: 22, textAlign: "center" },
 });

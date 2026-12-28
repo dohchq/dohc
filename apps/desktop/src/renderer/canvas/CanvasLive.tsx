@@ -676,6 +676,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
       x.path === y.path &&
       x.datasetId === y.datasetId &&
       x.tableId === y.tableId &&
+      x.recordId === y.recordId &&
       JSON.stringify(x.view) === JSON.stringify(y.view) &&
       compactFor(a) === compactFor(b) &&
       a.offerHistory === b.offerHistory &&
@@ -692,18 +693,44 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
   const { source } = placement;
   const { open, changeView } = ctx;
   const compact = compactFor(props);
+  const table = source?.kind === "table" ? source : undefined;
+  const list = useMemo(
+    () =>
+      table && {
+        kind: "table" as const,
+        path: table.path,
+        datasetId: table.datasetId,
+        tableId: table.tableId,
+      },
+    [table?.path, table?.datasetId, table?.tableId],
+  );
   // Saved search, filters and sort live in the view too, so key on all of it.
   const viewKey = source?.kind === "table" ? JSON.stringify(source.view ?? null) : "";
   const placementView = useMemo(
-    () => ({
+    () =>
+      list && table?.recordId === undefined
+        ? {
+            compact,
+            offerHistory: props.offerHistory,
+            claimFirstRow: props.claimFirstRow,
+            addRecordToCanvas: (recordId: string | number, title: string) =>
+              open({ ...list, recordId, name: title }),
+            value: tableView(placement.id, JSON.parse(viewKey || "null") ?? undefined),
+            change: (view: CollectionTableView, defer?: DateChoice) =>
+              changeView?.(placement.id, savedView(view), defer),
+          }
+        : undefined,
+    [
+      list,
+      table?.recordId,
+      open,
       compact,
-      offerHistory: props.offerHistory,
-      claimFirstRow: props.claimFirstRow,
-      value: tableView(placement.id, JSON.parse(viewKey || "null") ?? undefined),
-      change: (view: CollectionTableView, defer?: DateChoice) =>
-        changeView?.(placement.id, savedView(view), defer),
-    }),
-    [compact, placement.id, viewKey, changeView, props.offerHistory, props.claimFirstRow],
+      placement.id,
+      viewKey,
+      changeView,
+      props.offerHistory,
+      props.claimFirstRow,
+    ],
   );
   const onOpenFile = useCallback((path: string) => open({ kind: "file", path }), [open]);
   const report = ctx.report;
@@ -725,21 +752,31 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
         versionId={source.versionId}
       />
     );
-  if (source?.kind !== "table") return null;
+  if (source?.kind !== "table" || !list) return null;
+  const record =
+    source.recordId === undefined
+      ? undefined
+      : {
+          id: source.recordId,
+          openList: () => open(list),
+          onTitle,
+        };
   return (
     <div className="cv-live cv-live-table">
       <AccountGate pending={<p role="status">Loading…</p>}>
         <PreloadableFallback fallback={<p role="status">Loading…</p>}>
           <LazyTransactionalCollection
+            key={JSON.stringify([source.recordId])}
             workspaceId={ctx.workspaceId}
             datasetPath={source.path}
             expectedDatasetId={source.datasetId}
             onKeepCollections={busy ? undefined : keep}
             tableId={source.tableId}
             placementView={placementView}
-            directFieldChanges
+            canvasRecord={record}
+            directFieldChanges={!record}
             onError={onListError}
-            onTitle={onTitle}
+            onTitle={record ? undefined : onTitle}
             onNotice={ctx.notice}
             onLifecycleChanged={ctx.refresh}
             onOpenFile={onOpenFile}

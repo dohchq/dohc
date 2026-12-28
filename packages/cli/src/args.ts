@@ -2931,7 +2931,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
       place: {
         verb: "canvasPlace",
         capabilityId: "canvas.widget.place",
-        summary: "Place a Markdown page, app or list without granting access.",
+        summary: "Place a Markdown page, app, list or record without granting access.",
         operands: "<reference>",
         flags: [
           { name: "--view", value: "json", text: "Show a list in this view." },
@@ -2939,7 +2939,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
           CANVAS_FLAG,
         ],
         notes: [
-          "Run dohc chat link --path <path> on the Markdown file or the app or list folder. For a list, supply --table there if needed. Use the 43 characters inside the work link. Repeating a placement returns the existing widget.",
+          "Run dohc chat link --path <path> on the Markdown file or the app or list folder. For one Data Collection record, add --record <JSON ID> to that command, preserving the ID's type. Add --table if needed. Place the 43 characters inside the work link. Omit --view for a record. Repeating a placement returns the existing widget.",
           "A view is { kind: table|board|calendar, field, search, filters, sort }. A calendar needs a date field and a board needs a field to group by, using a field id from dataset describe. With --view, the same list can have one widget per kind and field.",
         ],
         parse: (input) => {

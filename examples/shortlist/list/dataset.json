@@ -1,0 +1,45 @@
+{
+  "formatVersion": 2,
+  "datasetId": "7e2d9d21-433b-481d-87dd-f392fac0de74",
+  "name": "Shortlist plans",
+  "tables": [
+    {
+      "name": "Decisions",
+      "sqlName": "plans",
+      "primaryKey": "id",
+      "fields": [
+        { "name": "Plan", "sqlColumn": "title", "type": "text", "required": true },
+        { "name": "Stage", "sqlColumn": "stage", "type": "text", "required": true },
+        { "name": "Choice", "sqlColumn": "choice", "type": "text" },
+        { "name": "Message", "sqlColumn": "message", "type": "text" },
+        { "name": "Private follow-up", "sqlColumn": "follow_up", "type": "text" },
+        { "name": "Round", "sqlColumn": "id", "type": "number", "required": true, "unique": true }
+      ]
+    },
+    {
+      "name": "Replies",
+      "sqlName": "replies",
+      "primaryKey": "receipt_hash",
+      "fields": [
+        { "name": "Receipt hash", "sqlColumn": "receipt_hash", "type": "text", "required": true, "unique": true },
+        { "name": "Round", "sqlColumn": "plan_id", "type": "number", "required": true },
+        { "name": "Name", "sqlColumn": "name", "type": "text", "required": true },
+        { "name": "Ratings", "sqlColumn": "ratings", "type": "text", "required": true },
+        { "name": "Note", "sqlColumn": "note", "type": "text", "required": true }
+      ]
+    }
+  ],
+  "operations": [
+    { "name": "decisions", "label": "Read decision records", "table": "plans", "kind": "read", "access": "owner", "fields": ["title","stage","choice","message","follow_up","id"] },
+    { "name": "editFollowUp", "label": "Edit private follow-up", "table": "plans", "kind": "edit", "access": "owner", "fields": ["follow_up"], "reversible": true },
+    { "name": "plan", "label": "Read the private plan and replies", "table": "plans", "kind": "action", "access": "owner", "readOnly": true },
+    { "name": "saveDraft", "label": "Save a private draft", "table": "plans", "kind": "action", "access": "owner" },
+    { "name": "openBallot", "label": "Open selected options to guests", "table": "plans", "kind": "action", "access": "owner" },
+    { "name": "myVote", "label": "Rate choices as host", "table": "plans", "kind": "action", "access": "owner" },
+    { "name": "closeBallot", "label": "Stop accepting replies", "table": "plans", "kind": "action", "access": "owner" },
+    { "name": "choose", "label": "Show the decision to guests", "table": "plans", "kind": "action", "access": "owner" },
+    { "name": "newDraft", "label": "Retire this ballot and start a private draft", "table": "plans", "kind": "action", "access": "owner" },
+    { "name": "ballot", "label": "See the current ballot or decision", "table": "plans", "kind": "action", "access": "link", "readOnly": true },
+    { "name": "respond", "label": "Send or revise one reply", "table": "plans", "kind": "action", "access": "link" }
+  ]
+}

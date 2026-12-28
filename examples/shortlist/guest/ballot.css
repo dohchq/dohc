@@ -1,0 +1,395 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  font:
+    16px/1.35 "Segoe UI",
+    system-ui,
+    sans-serif;
+  color: #172f50;
+  background-color: #d3e7fc;
+  background-image: radial-gradient(#76a1ca4d 0.8px, transparent 1px);
+  background-size: 10px 10px;
+}
+body,
+p,
+h1,
+h2 {
+  margin: 0;
+}
+body {
+  min-height: 100svh;
+  display: grid;
+  align-items: center;
+}
+main {
+  margin: auto;
+  width: min(100%, 536px);
+  padding: 16px clamp(12px, 4vw, 24px) 28px;
+  overflow-wrap: anywhere;
+}
+header {
+  padding: 0 6px 16px;
+}
+button,
+input {
+  color: inherit;
+  font: inherit;
+}
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+button:disabled {
+  cursor: default;
+}
+:focus-visible {
+  outline: 3px solid #215db8;
+  outline-offset: 2px;
+}
+.top,
+.before,
+.summary,
+.item,
+.ratings,
+.identity,
+.progress {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.top {
+  font-size: 14px;
+}
+.top strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  letter-spacing: -0.02em;
+}
+.top span {
+  color: #cd3822;
+  font-size: 24px;
+  line-height: 1;
+}
+.top button {
+  font-size: 13px;
+  border-bottom: 1px solid;
+  padding: 5px 0 2px;
+}
+.hero {
+  display: flex;
+  align-items: center;
+}
+.rain {
+  width: 39%;
+  flex: none;
+  margin-right: -5px;
+}
+h1 {
+  flex: 1;
+  letter-spacing: -0.055em;
+  font:
+    bold clamp(32px, 9.8vw, 48px)/0.98 Georgia,
+    serif;
+  text-wrap: balance;
+}
+.intro {
+  font-size: 16px;
+  line-height: 1.35;
+  font-weight: 500;
+  text-wrap: pretty;
+}
+.ticket {
+  background: #fffdf5;
+  border-radius: 18px;
+  padding: 18px clamp(14px, 4vw, 24px);
+  box-shadow:
+    0 4px 0 #7a9bbe55,
+    0 14px 32px #29486912;
+  border: 1.5px solid #223854;
+}
+.before {
+  font-size: 15px;
+}
+.before span {
+  font: 600 13px/1 monospace;
+  flex: none;
+}
+.before small {
+  display: inline-block;
+  margin-left: 3px;
+}
+.progress {
+  gap: 4px;
+  margin: 10px 0 2px;
+}
+.progress i {
+  height: 4px;
+  flex: 1;
+  background: #dee3ea;
+  border-radius: 3px;
+}
+.progress .filled {
+  background: #285fb4;
+}
+.option {
+  padding: 14px 0;
+  border-bottom: 1.5px dashed #aec0cb;
+}
+.item {
+  align-items: start;
+  justify-content: start;
+  gap: 11px;
+}
+.item > b {
+  background: #ffe3a1;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  font:
+    bold 16px Georgia,
+    serif;
+  transform: rotate(-7deg);
+}
+.option:nth-of-type(3n + 2) .item > b {
+  background: #ffcdbb;
+  transform: rotate(7deg);
+}
+.option:nth-of-type(3n) .item > b {
+  background: #c2e6de;
+}
+h2 {
+  font-size: 18px;
+  letter-spacing: -0.035em;
+  line-height: 1.14;
+}
+.item p {
+  font-size: 14px;
+  color: #486079;
+  margin-top: 4px;
+}
+.ratings {
+  margin-top: 11px;
+  gap: 6px;
+}
+.ratings button {
+  flex: 1;
+  min-height: 43px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  border-radius: 10px;
+  border: 1px solid #c6ced5;
+  background: #fffefa;
+  font-size: 14px;
+}
+.ratings svg {
+  width: 17px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.love {
+  --color: #bd3831;
+}
+.yes {
+  --color: #166855;
+}
+.no {
+  --color: #354869;
+}
+.ratings button svg,
+.summary b {
+  color: var(--color);
+}
+.ratings button[aria-pressed="true"] {
+  background: var(--color);
+  color: white;
+  border-color: var(--color);
+}
+.ratings button[aria-pressed="true"] svg {
+  color: inherit;
+}
+.love[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+.identity {
+  align-items: stretch;
+  margin-top: 16px;
+  gap: 12px;
+}
+label {
+  font-weight: 650;
+  font-size: 14px;
+  flex: 1;
+  min-width: 0;
+}
+label span {
+  font-weight: 400;
+}
+input {
+  background: #fffefa;
+  border: 1px solid #abb9c8;
+  border-radius: 9px;
+  padding: 10px;
+  font-size: 16px;
+  font-weight: 400;
+  width: 100%;
+  margin-top: 5px;
+}
+.send {
+  color: white;
+  background: #173965;
+  border-radius: 12px;
+  min-height: 49px;
+  width: 100%;
+  margin: 16px 0 10px;
+}
+.send:disabled {
+  color: #556579;
+  background: #e1e7ea;
+}
+.send span {
+  margin-left: 5px;
+}
+small {
+  font-size: 13px;
+  color: #445873;
+  text-align: center;
+  display: block;
+}
+.saved {
+  text-align: center;
+  padding-block: 36px;
+}
+.saved h2 {
+  font:
+    bold 32px/1.1 Georgia,
+    serif;
+  margin: 18px auto 12px;
+}
+.saved p {
+  margin-bottom: 16px;
+}
+.stamp {
+  display: inline-block;
+  transform: rotate(-5deg);
+  font: bold 15px monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: #b83424;
+  border: 3px double;
+  border-radius: 6px;
+  padding: 5px 12px;
+}
+.summary {
+  padding: 12px 0;
+  text-align: left;
+  border-top: 1px dashed #a8bac7;
+}
+.summary b {
+  flex: none;
+}
+[role="alert"] {
+  color: #932f24;
+  margin-top: 8px;
+}
+@media (hover: hover) {
+  .ratings button:hover {
+    border-color: var(--color);
+    box-shadow: 0 0 0 1px var(--color);
+  }
+  .send:enabled:hover {
+    background: #1d508e;
+  }
+}
+@media (max-width: 360px) {
+  .ratings button {
+    font-size: 13px;
+    gap: 3px;
+  }
+  .ratings svg {
+    width: 14px;
+  }
+  .identity {
+    flex-direction: column;
+  }
+}
+@media (min-width: 850px) {
+  main {
+    width: min(100%, 1040px);
+    display: grid;
+    grid-template-columns: 4fr 5fr;
+    align-items: center;
+    gap: 6%;
+    padding: 32px;
+  }
+  header {
+    align-self: start;
+    position: sticky;
+    top: 30px;
+    padding: 12px 0 0;
+  }
+  .top {
+    margin-bottom: 24px;
+  }
+  .hero {
+    display: contents;
+  }
+  h1 {
+    font-size: clamp(56px, 6vw, 74px);
+  }
+  .rain {
+    display: block;
+    margin: 18px auto 10px;
+    width: 86%;
+  }
+  .intro {
+    font-size: 21px;
+    text-align: center;
+    text-wrap: balance;
+  }
+  .ticket {
+    padding: 28px;
+  }
+  .option {
+    padding: 18px 0;
+  }
+  .item h2 {
+    font-size: 20px;
+  }
+  .item p,
+  .ratings button {
+    font-size: 15px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .drops {
+    animation: drip 1.7s ease infinite;
+  }
+  @keyframes drip {
+    0% {
+      opacity: 0;
+      transform: translate(4px, -8px);
+    }
+    50% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+      transform: translate(-4px, 9px);
+    }
+  }
+}

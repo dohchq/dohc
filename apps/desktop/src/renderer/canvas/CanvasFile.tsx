@@ -2,7 +2,7 @@ import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { File, FolderOpen, Headphones, Video } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { LargeFileSync, WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import type { LargeFileSync } from "../../ipc/bridgeContract";
 import { largeFileNote } from "./largeFileSyncWords";
 import { revealInFileManagerLabel } from "../../workspaces/explorerMenu";
 import { bridge } from "../bridge";
@@ -59,8 +59,26 @@ type Props = {
   sync?: LargeFileSync;
 };
 
-function sameMarkdownFiles(a: readonly WorkspaceFileEntry[], b: readonly WorkspaceFileEntry[]) {
+type Listing = FileContext["files"];
+
+// Cards share immutable listing snapshots. Compare each pair once without keeping either alive.
+const markdownComparisons = new WeakMap<Listing, WeakMap<Listing, boolean>>();
+
+function sameMarkdownFiles(a: Listing, b: Listing) {
   if (a === b) return true;
+  let comparisons = markdownComparisons.get(a);
+  if (!comparisons) {
+    comparisons = new WeakMap();
+    markdownComparisons.set(a, comparisons);
+  }
+  const cached = comparisons.get(b);
+  if (cached !== undefined) return cached;
+  const same = compareMarkdownFiles(a, b);
+  comparisons.set(b, same);
+  return same;
+}
+
+function compareMarkdownFiles(a: Listing, b: Listing) {
   let i = 0;
   let j = 0;
   for (;;) {
@@ -97,10 +115,10 @@ const sameFile = (a: Props, b: Props) =>
       "openToEditFor",
     ] as const
   ).every((key) => a.ctx[key] === b.ctx[key]) &&
-  ((sameMarkdownFiles(a.ctx.files, b.ctx.files) &&
-    sameStringList(a.ctx.folders, b.ctx.folders) &&
-    a.ctx.canvasTitles === b.ctx.canvasTitles) ||
-    fileKindForPath(b.path).displayKind !== "markdown");
+  (fileKindForPath(b.path).displayKind !== "markdown" ||
+    (a.ctx.canvasTitles === b.ctx.canvasTitles &&
+      sameStringList(a.ctx.folders, b.ctx.folders) &&
+      sameMarkdownFiles(a.ctx.files, b.ctx.files)));
 
 export const CanvasFile = memo(function CanvasFile({
   ctx,

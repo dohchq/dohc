@@ -69,7 +69,8 @@ function destination(
   const { workspaceId, userId } = input;
   if (
     canvas &&
-    (!input.ownerPhone || !["file", "app", "transactionalCollection"].includes(target.kind))
+    (!input.ownerPhone ||
+      !["file", "app", "transactionalCollection", "transactionalRecord"].includes(target.kind))
   )
     return null;
   switch (target.kind) {
@@ -100,8 +101,18 @@ function destination(
     case "transactionalRecord": {
       if (canvas) {
         const { datasetId, tableId } = target;
-        const name = input.collections?.canvasTable(userId, workspaceId, datasetId, tableId);
-        return name ? { kind: "collection", datasetId, tableId, name } : null;
+        const recordId = target.kind === "transactionalRecord" ? target.recordId : undefined;
+        const name = input.collections?.canvasTable(
+          userId,
+          workspaceId,
+          datasetId,
+          tableId,
+          recordId,
+        );
+        if (!name) return null;
+        return recordId === undefined
+          ? { kind: "collection", datasetId, tableId, name }
+          : { kind: "record", datasetId, tableId, name, recordId };
       }
       const paths = collectionFilePaths(storage, workspaceId, target.datasetId);
       return paths !== null &&
@@ -181,10 +192,12 @@ export async function canvasReferences(
       : undefined;
   function target(source: Exclude<CanvasSource, { kind: "room" | "browser" }>): WorkTarget | null {
     if (source.kind === "table") {
-      const { datasetId, tableId } = source;
-      return library.phoneCollections?.canvasTable(userId, workspaceId, datasetId, tableId)
+      const { datasetId, tableId, recordId } = source;
+      if (!library.phoneCollections?.canvasTable(userId, workspaceId, datasetId, tableId, recordId))
+        return null;
+      return recordId === undefined
         ? { kind: "transactionalCollection", datasetId, tableId }
-        : null;
+        : { kind: "transactionalRecord", datasetId, tableId, recordId };
     }
     if (source.kind === "file")
       return objectAt(source.path) === source.objectId
@@ -226,6 +239,8 @@ export async function canvasReferences(
         workspaceId,
         reader: { kind: "user", userId },
         target: selected,
+        // A record may disappear while other additions and the final sign-in check run.
+        retainRecordCheck: (check) => checks.push(check),
         preferred: existing ? [existing.reference] : defaults,
         createdAtMs: Date.now(),
       });

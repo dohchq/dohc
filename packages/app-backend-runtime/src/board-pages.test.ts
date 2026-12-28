@@ -74,7 +74,8 @@ it.each([
     import { appendFileSync } from "node:fs";
     const prepare = DatabaseSync.prototype.prepare;
     DatabaseSync.prototype.prepare = function(sql) {
-      if (sql.includes("NULLS FIRST")) appendFileSync("plans", sql.includes("dohc_plan") ? "bounded " : "original ");
+      if (sql.includes("dohc_groups")) appendFileSync("plans", "groups ");
+      else if (sql.includes("NULLS FIRST")) appendFileSync("plans", sql.includes("dohc_plan") ? "bounded " : "original ");
       return prepare.call(this, sql);
     };
     await import(${JSON.stringify(new URL("../dist/persistent-child.mjs", import.meta.url).href)});
@@ -120,15 +121,16 @@ it.each([
         group: { fieldId: id(6), value: null },
         sort: { fieldId: id(5), direction: "asc" },
       };
-      const read = () =>
+      const read = (page: object = input) =>
         host.invoke("owner", {
           ...scope,
           revision: 1,
           revisionSha256: revision.revisionSha256,
           operationId: id(3),
-          input,
+          input: page,
           idempotencyKey: crypto.randomUUID(),
         });
+      if (generated) await read({ groupBy: id(5), limit: 8 });
       const first = await read();
       expect(await read()).toEqual(first);
       await supervisor.invoke({
@@ -147,6 +149,7 @@ it.each([
       expect(await read()).toEqual(first);
       const plan = generated ? "bounded" : "original";
       expect((await readFile(join(directory, "plans"), "utf8")).trim().split(" ")).toEqual([
+        ...(generated ? ["groups"] : []),
         plan,
         plan,
         "original",
@@ -217,6 +220,8 @@ it("keeps the generated rows, cursor, limits and grants on both sorted Board pla
     for (const input of [
       { ...page(null), search: "雪" },
       { ...page(null), limit: 30 },
+      { ...page(null), filters: [{ fieldId: id(5), value: null }] },
+      { ...page(null), after: { id: "00010", value: null } },
     ]) {
       await run(input, true);
       expect(prepare.mock.calls.at(-1)?.[0]).not.toContain("dohc_plan");

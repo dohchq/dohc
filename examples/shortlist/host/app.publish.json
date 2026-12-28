@@ -1,0 +1,22 @@
+{
+  "version": 8,
+  "entryPath": "index.tsx",
+  "inputs": [
+    "index.tsx",
+    "results.ts",
+    "plan.css"
+  ],
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "shortlist/list/dataset.json",
+    "operations": [
+      "plan",
+      "saveDraft",
+      "openBallot",
+      "myVote",
+      "closeBallot",
+      "choose",
+      "newDraft"
+    ]
+  }
+}

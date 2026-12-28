@@ -1,3 +1,4 @@
+import { collectionWords } from "@dohc/interface-words/collections";
 import { documentWords } from "@dohc/interface-words/documents";
 import { canvasWords } from "@dohc/interface-words/workspace";
 import { ActivityIndicator, StyleSheet, Text, View, useColorScheme } from "react-native";
@@ -9,6 +10,7 @@ import {
   FileText,
   Globe,
   MessageSquare,
+  PanelTop,
   PenTool,
   Table2,
 } from "../icons";
@@ -29,6 +31,7 @@ const icons = {
   page: FileText,
   sketch: PenTool,
   list: Table2,
+  record: PanelTop,
   room: MessageSquare,
   unavailable: CircleAlert,
 };
@@ -39,6 +42,7 @@ const hues = {
   page: "blue",
   sketch: "plum",
   list: "teal",
+  record: "teal",
   room: "rust",
 } as const;
 
@@ -92,7 +96,13 @@ export function Widget({
   const { kind } = source;
   const { name, Icon, ink } = widgetInfo(source, theme);
   const web = source.kind === "browser" ? source : null;
-  const disabled = kind === "loading" || web?.desktop === true;
+  const record = source.kind === "record" ? source : null;
+  const pending =
+    record?.pending === "saving"
+      ? collectionWords.saving
+      : record?.pending && collectionWords.notConfirmed;
+  const busy = kind === "loading" || record?.opening === true;
+  const disabled = busy || web?.desktop === true;
   const list = source.kind === "list" ? source : null;
   const caption = list
     ? list.caption
@@ -103,7 +113,13 @@ export function Widget({
   const note = sticky && kind === "page";
   const type =
     list?.presentation ??
-    ("name" in source ? (note ? canvasWords.note : canvasWords[source.kind]) : null);
+    (source.kind === "record"
+      ? source.table
+      : "name" in source
+        ? note
+          ? canvasWords.note
+          : canvasWords[source.kind]
+        : null);
   const changed = change && "name" in source ? canvasWords.changedSince(change.by) : null;
   const label = changed && !compact && (
     <>
@@ -118,16 +134,31 @@ export function Widget({
     <SpringPressable
       give={compact ? 0 : WIDE_GIVE}
       accessibilityRole="button"
-      accessibilityLabel={[name, caption, changed, agents && spokenState(agents)]
+      accessibilityLabel={[
+        name,
+        record?.table,
+        pending,
+        ...(!compact ? (record?.details?.flatMap((d) => [d.label, d.value]) ?? []) : []),
+        caption,
+        changed,
+        agents && spokenState(agents),
+      ]
         .filter(Boolean)
         .join(", ")}
-      accessibilityHint={kind === "unavailable" ? canvasWords.retryWidget : (type ?? undefined)}
+      accessibilityHint={
+        kind === "unavailable"
+          ? canvasWords.retryWidget
+          : record
+            ? collectionWords.openRecordOf
+            : (type ?? undefined)
+      }
       disabled={disabled}
-      accessibilityState={{ busy: kind === "loading", disabled }}
+      accessibilityState={{ busy, disabled }}
       onPress={onPress}
       android_ripple={ripple(theme)}
       style={({ pressed }) => [
         compact ? styles.line : styles.widget,
+        record && !compact && styles.record,
         {
           borderColor: theme.line,
           backgroundColor: compact ? theme.bg : widgetBackground(note, dark, theme),
@@ -136,7 +167,7 @@ export function Widget({
       ]}
     >
       <View style={styles.heading}>
-        {Icon ? (
+        {Icon && !busy ? (
           <Icon size={compact ? 22 : ICON} strokeWidth={1.8} color={ink} />
         ) : (
           <ActivityIndicator color={theme.muted} />
@@ -145,16 +176,58 @@ export function Widget({
           // Holds the label's place. The one that shows lies over the card, so a tap and a screen reader find it.
           <View style={[styles.change, onShowChange && styles.unseen]}>{label}</View>
         ) : !compact && type ? (
-          <Text style={[styles.kind, { color: theme.muted }]}>{type}</Text>
+          <Text
+            numberOfLines={record ? 1 : undefined}
+            style={[styles.kind, { color: record ? ink : theme.muted }]}
+          >
+            {type}
+          </Text>
         ) : null}
         {agents ? <AgentStateLabel {...agents} /> : null}
       </View>
       <View style={{ flexShrink: 1 }}>
-        <Text style={[styles.name, { color: kind === "unavailable" ? theme.muted : theme.ink }]}>
+        <Text
+          numberOfLines={record ? (compact ? 2 : 3) : undefined}
+          style={[styles.name, { color: kind === "unavailable" ? theme.muted : theme.ink }]}
+        >
           {compact ? name : (list?.name ?? name)}
         </Text>
+        {record && compact ? (
+          <Text numberOfLines={1} style={[styles.kind, { color: theme.muted }]}>
+            {record.table}
+          </Text>
+        ) : null}
         {caption ? <Text style={[styles.kind, { color: theme.muted }]}>{caption}</Text> : null}
+        {pending ? <Text style={[styles.kind, { color: theme.warning }]}>{pending}</Text> : null}
       </View>
+      {!compact && record?.details?.length ? (
+        <View style={[styles.details, { borderColor: theme.line }]}>
+          {record.details.map(({ fieldId, label, value, highlighted }) => (
+            <View key={fieldId} style={styles.detail}>
+              <Text numberOfLines={1} style={[styles.field, { color: theme.muted }]}>
+                {label}
+              </Text>
+              <View
+                style={[
+                  styles.value,
+                  highlighted && [styles.choice, { backgroundColor: ink + "18" }],
+                ]}
+              >
+                <Text
+                  numberOfLines={2}
+                  style={[
+                    styles.body,
+                    { color: highlighted ? ink : theme.ink },
+                    highlighted && styles.highlight,
+                  ]}
+                >
+                  {value}
+                </Text>
+              </View>
+            </View>
+          ))}
+        </View>
+      ) : null}
     </SpringPressable>
   );
   if (compact) return card;
@@ -206,6 +279,20 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   heading: { flexDirection: "row", alignItems: "center", gap: 9 },
+  record: { gap: 12, justifyContent: "flex-start" },
+  details: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 10,
+  },
+  detail: { flexGrow: 1, flexShrink: 1, flexBasis: 124, gap: 3 },
+  field: { fontSize: 14 },
+  value: { alignSelf: "flex-start", maxWidth: "100%" },
+  choice: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 9 },
+  body: { fontSize: 17 },
+  highlight: { fontWeight: "600" },
   // The heading's label again, over the card. A tap beside it reaches the card.
   over: {
     position: "absolute",

@@ -353,6 +353,7 @@ export async function referenceFor(workspaceId: string, source: Source) {
             datasetPath: source.path,
             tableId: source.tableId,
             expectedDatasetId: source.datasetId,
+            ...(source.recordId !== undefined && { recordId: source.recordId }),
           }
         : { kind: source.kind, path: source.path },
   });
@@ -447,7 +448,7 @@ export function listHistoryCards(
     if (!isWorkCard(card) || lookup.unread.has(card.reference)) return [];
     const history = offers.get(card.id);
     const source = lookup.sources.get(card.reference);
-    if (!history || source?.kind !== "table") return [];
+    if (!history || source?.kind !== "table" || source.recordId !== undefined) return [];
     const { path, datasetId, tableId } = source;
     const key = JSON.stringify([datasetId, tableId]);
     if (

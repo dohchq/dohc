@@ -13,6 +13,7 @@ import {
   FolderPlus,
   Globe,
   HardDrive,
+  PanelTop,
   PanelsTopLeft,
   Plus,
   Search,
@@ -65,6 +66,7 @@ import {
   findRecords,
   HomeUpdating,
   MOST_RECORD_SEARCH,
+  recordSource,
   widgetLocations,
   sourceKey,
   type WidgetLocation,
@@ -125,7 +127,7 @@ function useLastAnswer<T>(
   return value === undefined && error === null && !last?.failed ? last?.value : undefined;
 }
 
-const recordKey = (item: LibraryItem) => sourceKey(item.source) + item.recordId;
+const recordKey = (item: LibraryItem) => sourceKey(item.source, item.recordId);
 // Rows stay in place, with their newest match, and new ones come after them.
 function withNew(shown: LibraryItem[], more: LibraryItem[]) {
   return [...new Map([...shown, ...more].map((item) => [recordKey(item), item])).values()];
@@ -510,6 +512,7 @@ export function CanvasAdd({
     [],
   );
   const info = typeof selection === "object" ? selection : undefined;
+  const selectedRecord = info && recordSource(info);
   const selected = typeof selection === "string" ? selection : info?.source.path;
   const [expandedSources, expandSources] = useState(false);
   const [choosing, choose] = useState<{
@@ -572,6 +575,8 @@ export function CanvasAdd({
     [findCanvases, places.value],
   );
   const phrase = spotlight ? query : "";
+  const library = section === "Library" && !choosing;
+  const recordSearch = library && !noRoom ? query : phrase;
   // Ignore tab order and layout edits. A deleted or restored canvas changes
   // which conversations and records can compete for the first 50 results.
   const channelWireIds =
@@ -640,7 +645,10 @@ export function CanvasAdd({
   }, [content.value, lastContent, phrase, searchingText]);
   // Table records live outside the search index, so each table answers for its own.
   const canFindRecords =
-    !!phrase && phrase.length <= MOST_RECORD_SEARCH && !tables.error && !!tables.value?.length;
+    !!recordSearch &&
+    recordSearch.length <= MOST_RECORD_SEARCH &&
+    !tables.error &&
+    !!tables.value?.some((table) => spotlight || table.canPlaceRecord);
   // What the tables that have answered hold, while others still search, and
   // what tables held for the words typed before these.
   const [soFar, setSoFar] = useState<{
@@ -651,34 +659,39 @@ export function CanvasAdd({
     before: LibraryItem[];
   }>();
   const records = useWorkspaceQuery(session, {
-    key: phrase,
+    key: recordSearch,
     manual: true,
     load: async (signal) => {
       const answer = await findRecords(
         ctx.workspaceId,
-        phrase,
-        (path) => insideFolders(deletedFolders, path),
+        recordSearch,
+        (table) =>
+          !insideFolders(deletedFolders, table.source.path) &&
+          (!!spotlight || !!table.canPlaceRecord),
         signal,
         (items) => {
           if (signal.aborted) return;
           setSoFar((last) => ({
             session,
-            phrase,
+            phrase: recordSearch,
             asOf,
             items,
             before: last?.asOf === asOf ? last.before : [],
           }));
         },
       );
-      if (!signal.aborted) setSoFar({ session, phrase, asOf, items: answer.items, before: [] });
+      if (!signal.aborted)
+        setSoFar({ session, phrase: recordSearch, asOf, items: answer.items, before: [] });
       return answer;
     },
   });
-  if (soFar && (!phrase || soFar.session !== session || records.error !== null)) {
+  if (soFar && (!recordSearch || soFar.session !== session || records.error !== null)) {
     setSoFar(undefined);
-  } else if (soFar && soFar.phrase !== phrase) {
+  } else if (soFar && soFar.phrase !== recordSearch) {
     const before = soFar.asOf === asOf ? withNew(soFar.before, soFar.items) : [];
-    setSoFar(before.length ? { session, phrase, asOf, items: [], before } : undefined);
+    setSoFar(
+      before.length ? { session, phrase: recordSearch, asOf, items: [], before } : undefined,
+    );
   }
   const foundRecords = useMemo(() => {
     if (!canFindRecords) return;
@@ -695,11 +708,17 @@ export function CanvasAdd({
     );
     return withNew(older, soFar.items);
   }, [canFindRecords, records.value, records.pending, soFar, asOf, needle, tables.value]);
+  // A preview follows the exact result. Losing that result must never turn Add into a list placement.
+  if (info?.recordId !== undefined) {
+    const current = foundRecords?.find((item) => recordKey(item) === recordKey(info));
+    if (!current || (selectedRecord && !current.canPlaceRecord) || records.error) select(undefined);
+    else if (current !== info) select(current);
+  }
   useEffect(() => {
-    if (!phrase) return;
+    if (!phrase && !canFindRecords) return;
     const searchWork = () => {
       if (phrase.length > 1000) return;
-      void content.retry();
+      if (phrase) void content.retry();
       if (canRecall) void recall.retry();
       if (canFindRecords) void records.retry();
     };
@@ -708,7 +727,11 @@ export function CanvasAdd({
     const refresh = createActivityCoalescer(searchWork);
     const changed = () => setAsOf((now) => ({ ...now }));
     // Table records change without a word from the workspace.
-    const stopRecords = watchRecords(ctx.workspaceId, changed);
+    const refreshRecords = createActivityCoalescer(() => void records.retry());
+    const stopRecords = watchRecords(ctx.workspaceId, () => {
+      changed();
+      if (canFindRecords) refreshRecords.schedule();
+    });
     const stop = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== ctx.workspaceId) return;
       changed();
@@ -717,11 +740,13 @@ export function CanvasAdd({
     return () => {
       clearTimeout(timer);
       refresh.cancel();
+      refreshRecords.cancel();
       stop();
       stopRecords();
     };
   }, [
     phrase,
+    recordSearch,
     content.retry,
     ctx.workspaceId,
     canRecall,
@@ -741,7 +766,6 @@ export function CanvasAdd({
     if (results.current) results.current.scrollTop = 0;
   }, [needle]);
   const browsing = section === "Files";
-  const library = section === "Library" && !choosing;
   const suggest = library && !spotlight && !noRoom;
   const note = suggest
     ? /^(?:new\s+)?(?:markdown|md|notes?|pages?)(?:\s+(.+))?$/i.exec(query)
@@ -972,7 +996,12 @@ export function CanvasAdd({
     if (expandedSources) items.push(...grouped);
     const list: typeof items = [];
     for (const item of items) {
-      const hits = spotlight && "source" in item && locations.get(sourceKey(item.source));
+      // Prefer the record itself. When only its list is placed, keep opening the list.
+      const hits =
+        spotlight &&
+        "source" in item &&
+        (locations.get(recordKey(item)) ??
+          (item.recordId !== undefined && locations.get(sourceKey(item.source))));
       if (hits && "source" in item) {
         for (const location of hits) list.push({ ...item, location });
       } else list.push(item);
@@ -1282,10 +1311,18 @@ export function CanvasAdd({
         <>
           {info ? (
             <div className="cv-find-info">
-              {info.source.kind === "app" ? <AppWindow /> : <Table2 />}
+              {info.source.kind === "app" ? (
+                <AppWindow />
+              ) : selectedRecord ? (
+                <PanelTop />
+              ) : (
+                <Table2 />
+              )}
               <span>
-                {info.source.kind === "app" ? "App" : "Table"} · {info.detail}
+                {info.source.kind === "app" ? "App" : selectedRecord ? "Record" : "Table"} ·{" "}
+                {info.detail}
               </span>
+              {info.excerpt && <p>{info.excerpt}</p>}
               {info.fields?.length ? (
                 <p>{info.fields.map((field) => field.name).join(" · ")}</p>
               ) : null}
@@ -1305,7 +1342,7 @@ export function CanvasAdd({
               autoFocus={!spotlight}
               onClick={() =>
                 add(
-                  info?.source ?? { kind: "file", path: selected },
+                  selectedRecord ?? info?.source ?? { kind: "file", path: selected },
                   match?.path === selected ? match.line : undefined,
                 )
               }
@@ -1477,16 +1514,23 @@ export function CanvasAdd({
                   );
                 const { source, title, detail, location, excerpt } = item;
                 const kind = location?.view?.kind ?? source.kind;
-                const label = item.recordId
-                  ? [detail, location?.title].filter(Boolean).join(" · ")
-                  : location
-                    ? [
-                        kind === "file" ? "" : kind[0]!.toUpperCase() + kind.slice(1),
-                        location.title,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")
-                    : detail;
+                const record = recordSource(item);
+                const recordHere =
+                  record &&
+                  locations
+                    .get(recordKey(item))
+                    ?.some((place) => canvasFolder(place.canvas) === ctx.folder);
+                const label =
+                  item.recordId !== undefined
+                    ? [detail, location?.title].filter(Boolean).join(" · ")
+                    : location
+                      ? [
+                          kind === "file" ? "" : kind[0]!.toUpperCase() + kind.slice(1),
+                          location.title,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : detail;
                 const direct =
                   ctx.directOpen &&
                   !spotlight &&
@@ -1495,11 +1539,15 @@ export function CanvasAdd({
                   item.sourceFiles?.includes(source.path + "/index.html") &&
                   !item.sourceFiles.includes(source.path + "/app.publish.json");
                 const action = location || direct ? "Open" : spotlight ? "Preview" : "Add";
-                const second = spotlight
-                  ? label
-                  : [direct && "Can use the internet", repeated.has(foldCase(title)) && place(item)]
-                      .filter(Boolean)
-                      .join(" · ");
+                const second =
+                  spotlight || record
+                    ? label
+                    : [
+                        direct && "Can use the internet",
+                        repeated.has(foldCase(title)) && place(item),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
                 return (
                   <div
                     key={
@@ -1517,7 +1565,7 @@ export function CanvasAdd({
                       title={source.path}
                       aria-label={[
                         `${action} ${title}`,
-                        location ? undefined : source.kind,
+                        location ? undefined : record ? "record" : source.kind,
                         label,
                         direct ? "Can use the internet" : undefined,
                         excerpt,
@@ -1528,7 +1576,7 @@ export function CanvasAdd({
                         if (direct) {
                           ctx.open(source, undefined, "openApp");
                           close();
-                        } else if (!spotlight) add(source);
+                        } else if (!spotlight) add(record ?? source);
                         else if (location && item.line && source.kind === "file")
                           onOpenWidget?.(location, {
                             path: source.path,
@@ -1557,6 +1605,8 @@ export function CanvasAdd({
                               : undefined
                           }
                         />
+                      ) : record ? (
+                        <PanelTop size={17} />
                       ) : source.kind === "app" ? (
                         <AppWindow size={17} />
                       ) : kind === "board" ? (
@@ -1574,9 +1624,18 @@ export function CanvasAdd({
                       </span>
                       {second && <small>{second}</small>}
                     </button>
-                    {location && canvasFolder(location.canvas) !== ctx.folder && (
+                    {record && spotlight && !recordHere && (
                       <button
-                        aria-label={`Add ${item.recordId ? detail : title} from ${location.title} to this canvas`}
+                        aria-label={`Add ${title} from ${detail} to this canvas`}
+                        title="Add this record to the canvas"
+                        onClick={() => add(record)}
+                      >
+                        <Plus size={16} />
+                      </button>
+                    )}
+                    {!record && location && canvasFolder(location.canvas) !== ctx.folder && (
+                      <button
+                        aria-label={`Add ${item.recordId !== undefined ? detail : title} from ${location.title} to this canvas`}
                         title="Add to this canvas"
                         onClick={() =>
                           add(source.kind === "table" ? { ...source, view: location.view } : source)
@@ -1645,10 +1704,10 @@ export function CanvasAdd({
                     <button onClick={() => void records.retry()}>Try again</button>
                   </p>
                 )}
-              {spotlight && phrase.length > MOST_RECORD_SEARCH && !!tables.value?.length && (
+              {recordSearch.length > MOST_RECORD_SEARCH && !!tables.value?.length && (
                 <p role="status">
-                  Table searches accept {MOST_RECORD_SEARCH} characters. You entered {phrase.length}
-                  .
+                  Table searches accept {MOST_RECORD_SEARCH} characters. You entered{" "}
+                  {recordSearch.length}.
                 </p>
               )}
               {recall.value && !recall.value.complete && (
@@ -1706,7 +1765,7 @@ export function CanvasAdd({
                 !recall.error &&
                 !records.error &&
                 !(canFindRecords && records.value?.missed) &&
-                !(phrase.length > MOST_RECORD_SEARCH && tables.value?.length) &&
+                !(recordSearch.length > MOST_RECORD_SEARCH && tables.value?.length) &&
                 recall.value?.complete !== false &&
                 !content.value?.notice &&
                 !content.error &&

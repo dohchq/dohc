@@ -45,6 +45,10 @@ const EXAMPLE_TESTS = [
   "../../examples/family-supper/supper.test.mts",
   "../../examples/little-shop/little-shop.test.mts",
   "../../examples/my-corner/shelf.test.mts",
+  "../../examples/shortlist/shortlist.test.mts",
+  "../../examples/shortlist/browser.test.mts",
+  "../../examples/wayfarer/wayfarer.test.mts",
+  "../../examples/wayfarer/browser.test.mts",
 ];
 
 const common = {

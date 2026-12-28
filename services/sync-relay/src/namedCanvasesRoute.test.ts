@@ -5,6 +5,7 @@ import { BrowserCanvases, MAX_BROWSER_LAYOUT_BYTES } from "@dohc/workspace-contr
 import { afterEach, expect, it } from "vitest";
 import { errorResponse } from "./errors";
 import { createNamedCanvasesRoute, NAMED_CANVASES_PATH } from "./namedCanvasesRoute";
+import type { PhoneCollections } from "./phoneCollections";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import {
@@ -143,7 +144,7 @@ async function fixture() {
       .run(reference, ws, JSON.stringify(target));
 
   // Runs once, after the request is admitted and before its session is checked again.
-  const tables: string[][] = [];
+  const tables: Array<Parameters<PhoneCollections["canvasTable"]>> = [];
   let duringWait: (() => unknown) | undefined;
   let checks = 0;
   const route = createNamedCanvasesRoute({

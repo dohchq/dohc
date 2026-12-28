@@ -13,6 +13,7 @@ import {
   isKnownCard,
   isWorkCard,
   Layout,
+  widgetSize,
   workReferences,
 } from "./canvas";
 
@@ -183,6 +184,53 @@ it("moves and removes only the original widgets, preserving other desktop edits"
     [{ before: room, to, reference: work.reference }],
   ])
     expect(ArrangeCanvas.safeParse({ ...input, changes }).success).toBe(false);
+});
+
+it("places single records beside a screenshot using only opaque references", () => {
+  const saved = Layout.parse(layout([work]));
+  const table = { kind: "table", datasetId: "design", tableId: "decisions" } as const;
+  expect(widgetSize(table)).toEqual({ width: 748, height: 470 });
+  const additions = [0, 1, "1"].map((recordId, i) => {
+    const source = { ...table, recordId };
+    expect(widgetSize(source)).toEqual({ width: 360, height: 280 });
+    return {
+      id: crypto.randomUUID(),
+      source,
+      bounds: { ...widgetSize(source), x: 440, y: i * 300 },
+    };
+  });
+  const edit = ArrangeCanvas.parse({
+    id: saved.id,
+    objectId: "file",
+    roomId: saved.roomId,
+    channelName: saved.channelName,
+    requestId: crypto.randomUUID(),
+    changes: [],
+    additions,
+  });
+  expect(edit.additions).toEqual(additions);
+  const refs = new Map(additions.map(({ id }, i) => [id, String(i).repeat(43)]));
+  const next = arrangeCanvas(saved, edit, refs);
+  expect(JSON.parse(print(next))).toEqual({
+    ...saved,
+    cards: [
+      work,
+      ...additions.map(({ id, bounds }, i) => ({ id, bounds, reference: refs.get(id), z: 3 + i })),
+    ],
+  });
+  expect(arrangeCanvas(next, edit, refs)).toBe(next);
+  for (const extra of [
+    { recordId: null },
+    { recordId: "" },
+    { recordId: 0.1 },
+    { recordId: 0, view: { kind: "table" } },
+  ])
+    expect(
+      ArrangeCanvas.safeParse({
+        ...edit,
+        additions: [{ ...additions[0], source: { ...table, ...extra } }],
+      }).success,
+    ).toBe(false);
 });
 
 it("restores the Room and matches desktop's duplicate rule for work and web pages", () => {

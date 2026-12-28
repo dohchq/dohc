@@ -55,6 +55,7 @@ import {
   X,
   AppWindow,
   Table2,
+  Rows2,
   Waypoints,
   Palette,
   UserPlus,
@@ -1291,6 +1292,8 @@ function Desk({
   );
   const pendingPlan = pending?.plan;
   const creatingPlan = useRef<Creation | null>(pending ?? null);
+  // An app placed from a selection waits for Open, even if its reference resolves later.
+  const pausedPlacements = useRef(new Set<string>());
   useFieldRemovalBlocker(() => !!creatingPlan.current || !!appEdits.pending.size);
   const selected = useRef(id);
   selected.current = id;
@@ -1341,8 +1344,10 @@ function Desk({
     creatingPlan.current = null;
     setPending(undefined);
     localStorage.removeItem(pendingKey);
-    if (!saved.layout.deleted && saved.layout.channelName === pending.plan.channelName)
+    if (!saved.layout.deleted && saved.layout.channelName === pending.plan.channelName) {
+      pauseSelectedApps(pending);
       copyAppearance(pending);
+    }
   }, [pendingKey, pending]);
   const existing = useWorkspaceQuery(session, {
     key: "files",
@@ -1587,7 +1592,9 @@ function Desk({
       const background = keep.filter((v) => v.canvas !== id);
       const foreground = keep.filter((v) => v.canvas === id);
       const ordered = [...background, ...foreground];
-      const candidates = apps.filter((a) => a.canvas === id);
+      const candidates = apps.filter(
+        (a) => a.canvas === id && !pausedPlacements.current.has(a.key),
+      );
       const extra = candidates
         .filter((c) => !ordered.some((v) => v.key === c.key))
         .slice(0, Math.max(0, limit - ordered.length));
@@ -1646,6 +1653,7 @@ function Desk({
   function openApp(canvas: string, card: string, root: string, direct: boolean) {
     if (!limit || selected.current !== canvas) return;
     const key = appKey(canvas, card);
+    pausedPlacements.current.delete(key);
     startRunning({ key, canvas, kind: "app" });
     if (!direct) return;
     const request = ++openRequest.current;
@@ -2138,18 +2146,63 @@ function Desk({
       };
     });
   }
-  async function create(source?: Layout) {
+  function pauseSelectedApps({ plan, sourceId }: Creation) {
+    if (sourceId) return;
+    for (const card of plan.cards) {
+      if (!isWorkCard(card) || card.reference === "room") continue;
+      const source = sourceFor(card);
+      if (!source || source.kind === "app") pausedPlacements.current.add(appKey(plan.id, card.id));
+    }
+  }
+  function createFromSelection(canvas: string, ids: readonly string[]) {
+    if (
+      !current ||
+      current.layout.id !== canvas ||
+      selected.current !== canvas ||
+      creatingPlan.current
+    )
+      return;
+    // Only take saved placements from this canvas. A live placement may carry a
+    // private thread, a temporary z-order or a browser's live title and address.
+    const wanted = new Set(ids);
+    const cards: Card[] = [];
+    for (const card of current.layout.cards) {
+      if (!wanted.has(card.id) || !sourceFor(card)) continue;
+      if (!isKnownCard(card)) continue;
+      const place = {
+        id: crypto.randomUUID(),
+        bounds: card.bounds,
+        z: card.z,
+        sticky: card.sticky,
+      };
+      if (isBrowserCard(card)) {
+        const url = cleanStartPageUrl(card.browser.url);
+        if (url)
+          cards.push({
+            ...place,
+            reference: "browser",
+            browser: { url, profile: card.browser.profile },
+          });
+      } else if (isWorkCard(card)) {
+        cards.push({ ...place, reference: card.reference, view: card.view });
+      }
+    }
+    if (cards.length !== ids.length || !cards.some((card) => card.reference !== "room")) return;
+    void create(undefined, cards);
+  }
+  async function create(source?: Layout, cards?: Card[]) {
     if (inFlight.current || !live.current) return;
     inFlight.current = true;
     setCreating(true);
     navigateOnCreate.current = true;
     const creation = creatingPlan.current ?? {
-      plan: starterLayout(allRecords, source),
+      plan: cards ? { ...starterLayout(allRecords), cards } : starterLayout(allRecords, source),
       ...(source ? { sourceId: source.id } : {}),
     };
     creatingPlan.current = creation;
     const { plan, sourceId } = creation;
     try {
+      pauseSelectedApps(creation);
       localStorage.setItem(pendingKey, JSON.stringify(sourceId ? creation : plan));
       const result = await createCanvas(workspaceId, plan, versionId);
       if (!live.current) return;
@@ -2844,7 +2897,8 @@ function Desk({
         if (card.id !== target.card || !isWorkCard(card)) return card;
         found = true;
         const { view: _view, ...rest } = card;
-        const view = chosen.kind === "table" ? chosen.view : undefined;
+        const view =
+          chosen.kind === "table" && chosen.recordId === undefined ? chosen.view : undefined;
         return { ...rest, reference, ...(view ? { view } : {}) };
       }),
     }));
@@ -3138,6 +3192,7 @@ function Desk({
   const recordsById = useMemo(() => new Map(records.map((r) => [r.layout.id, r])), [records]);
   const layerDesk: LayerDeskBridge = {
     recordsById,
+    createFromSelection,
     context,
     edit,
     show,
@@ -3340,6 +3395,7 @@ function Desk({
             threadsError={visible ? threads.error !== null : false}
             offerThreads={visible ? Boolean(offerThreads) : false}
             pendingPlanMatches={pendingPlan?.id === canvas}
+            canCreate={visible && !creating && !pendingPlan}
             focusRoomHere={visible && focusRoom === canvas}
             roomFocusHere={visible && roomFocus?.canvasId === canvas ? roomFocus : null}
             roomRunning={Boolean(runFor(record))}
@@ -3636,6 +3692,7 @@ function Desk({
                     return (
                       isWorkCard(c) &&
                       s?.kind === "table" &&
+                      s.recordId === undefined &&
                       s.datasetId === source.datasetId &&
                       s.tableId === source.tableId &&
                       (!c.view || c.view.kind === "table")
@@ -4118,6 +4175,7 @@ function Desk({
 
 interface LayerDeskBridge {
   recordsById: Map<string, CanvasRecord>;
+  createFromSelection: (canvas: string, ids: readonly string[]) => void;
   context: (record: CanvasRecord) => CanvasContext;
   edit: (canvas: string, update: (layout: Layout) => Layout) => boolean;
   show: (next: Sheet) => void;
@@ -4202,6 +4260,7 @@ type CanvasLayerProps = {
   threadsError: boolean;
   offerThreads: boolean;
   pendingPlanMatches: boolean;
+  canCreate: boolean;
   focusRoomHere: boolean;
   roomFocusHere: { canvasId: string; threadId?: string; messageId?: string } | null;
   roomRunning: boolean;
@@ -4257,6 +4316,7 @@ const CanvasLayer = memo(function CanvasLayer({
   threadsError,
   offerThreads,
   pendingPlanMatches,
+  canCreate,
   focusRoomHere,
   roomFocusHere,
   roomRunning,
@@ -4423,6 +4483,10 @@ const CanvasLayer = memo(function CanvasLayer({
     },
     [canvas, threadsByKey, deskRef],
   );
+  const onNewCanvas = useCallback(
+    (ids: readonly string[]) => deskRef.current.createFromSelection(canvas, ids),
+    [canvas, deskRef],
+  );
   const onReuse = useCallback(
     async (key: string, target: string) => {
       const d = deskRef.current;
@@ -4555,7 +4619,9 @@ const CanvasLayer = memo(function CanvasLayer({
             ? AppWindow
             : source.kind === "browser"
               ? Globe
-              : Table2;
+              : source.kind === "table" && source.recordId !== undefined
+                ? Rows2
+                : Table2;
       const key = appKey(canvas, p.id);
       const name = cardHeading(source, runningKeys.has(key), canvasNames[key]);
       return (
@@ -4849,6 +4915,7 @@ const CanvasLayer = memo(function CanvasLayer({
           onFocus={onFocus}
           onMove={onMove}
           onReuse={onReuse}
+          onNewCanvas={canCreate ? onNewCanvas : undefined}
           onExpand={onExpand}
           onRemove={onRemove}
           onAppAccess={onAppAccess}

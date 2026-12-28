@@ -210,21 +210,28 @@ pub fn is_deleted_large_file(
     if !has_large_file_tables(conn)? {
         return Ok(false);
     }
+    // Without statistics SQLite can scan the version's entire history for each
+    // new path. If all tracked files still have aliases, none qualifies.
+    // Cap that shortcut at 16 alias probes and let SQLite plan larger joins.
     conn.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM large_files l \
+        "WITH unbound AS NOT MATERIALIZED ( \
+           SELECT l.workspace_id, l.object_id FROM large_files l WHERE l.workspace_id = ?1 \
+             AND NOT EXISTS (SELECT 1 FROM path_aliases a INDEXED BY conversation_file_link_alias \
+               WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.object_id = l.object_id)) \
+         SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM large_files WHERE workspace_id = ?1 LIMIT 1 OFFSET 16) \
+           AND NOT EXISTS (SELECT 1 FROM unbound) THEN 0 \
+         ELSE EXISTS(SELECT 1 FROM unbound l \
          JOIN moments m ON m.workspace_id = l.workspace_id AND m.object_id = l.object_id \
-         WHERE l.workspace_id = ?1 AND m.version_id = ?2 AND m.operation = 'delete' \
+         WHERE m.version_id = ?2 AND m.operation = 'delete' \
            AND (m.path = ?3 OR ?4 AND m.path = ?3 COLLATE NOCASE) \
            AND m.moment_order = (SELECT MAX(last.moment_order) FROM moments last \
              WHERE last.workspace_id = ?1 AND last.version_id = ?2 \
                AND last.object_id = l.object_id) \
-           AND NOT EXISTS (SELECT 1 FROM path_aliases a WHERE a.workspace_id = ?1 \
-             AND a.version_id = ?2 AND a.object_id = l.object_id) \
            AND NOT EXISTS (SELECT 1 FROM moments later WHERE later.workspace_id = ?1 \
              AND later.version_id = ?2 AND later.moment_order > m.moment_order \
              AND (later.path = ?3 OR ?4 AND later.path = ?3 COLLATE NOCASE) \
              AND later.object_id NOT IN (SELECT object_id FROM large_files \
-               WHERE workspace_id = ?1)))",
+               WHERE workspace_id = ?1))) END",
     )
     .and_then(|mut select| {
         select.query_row(

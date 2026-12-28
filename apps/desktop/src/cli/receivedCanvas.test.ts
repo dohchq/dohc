@@ -153,6 +153,29 @@ it.each(["view", "edit"] as const)("rechecks the received canvas grant at %s", a
     }),
   };
   session.describeList.mockResolvedValue(list);
+  // Even with Edit and a readable list, a record widget isn't a list grant or a move target.
+  const records = await readReceivedCanvas({
+    ...session,
+    describe: async (refs) => ({
+      links: refs.map((reference, i) => ({
+        reference,
+        kind: "data",
+        label: "Stock",
+        open: {
+          to: "data",
+          datasetId,
+          tableId: tables[0]!.tableId,
+          recordId: i === 0 ? 0 : "1",
+          ...(i === 0 && { datasetPath: "Stock/dataset.json" }),
+        },
+      })),
+    }),
+  });
+  expect(records.canvas.widgets).toEqual([]);
+  expect(records.canvas.references).toEqual([]);
+  expect(records.links.every((link) => link.open === null)).toBe(true);
+  expect(records.lists.size).toBe(0);
+  expect(session.describeList).not.toHaveBeenCalled();
   const selected = await readReceivedCanvas(lists, references.slice(0, 2));
   expect(selected.canvas.widgets).toEqual(
     [1, 2].map((i) => ({

@@ -60,14 +60,74 @@ const notAllowed = "App operations can't run this kind of SQL statement.";
 const implicitRowid =
   "Collection actions cannot use the implicit rowid. Use the table's primary key.";
 
+// Recognize only plain generated tables. Even an exact index can inherit a custom
+// collation, or contain mixed storage classes on a non-STRICT table.
+function plainGroupColumns(sql: string, table: string, id: string): Set<string> | undefined {
+  const lines = sql.split("\n");
+  if (
+    lines.shift() !== `CREATE TABLE "${table}" (` ||
+    lines.pop() !== ") STRICT" ||
+    lines.pop() !== '  "_record_version" INTEGER NOT NULL DEFAULT 1 CHECK ("_record_version" > 0)'
+  )
+    return;
+  const key = `  "${id}"`;
+  const text = new Set<string>();
+  for (const line of lines) {
+    if (
+      line === `${key} TEXT NOT NULL PRIMARY KEY,` ||
+      line ===
+        `${key} REAL NOT NULL PRIMARY KEY CHECK ("${id}" BETWEEN -9007199254740991 AND 9007199254740991 AND "${id}"=CAST("${id}" AS INTEGER)),`
+    )
+      continue;
+    const column = /^  "(\w+)" (TEXT|REAL)( NOT NULL)?,$/.exec(line);
+    if (!column) return;
+    if (column[2] === "TEXT") text.add(column[1]);
+  }
+  return text;
+}
+
 // Approved Collection operations are hashed verbatim. Choose an indexed plan at prepare time.
 function collectionPageSql(
   sql: string,
   params: readonly unknown[],
+  request: GuestRequest,
   indexes?: ReadonlySet<string>,
   generatedBoardRead?: boolean,
 ): string {
   if (!sql.endsWith(" LIMIT ?")) return sql;
+  if (params.length === 1 && indexes?.size && sql.startsWith("SELECT DISTINCT ")) {
+    // The desktop compiler wraps the generated rules in an IIFE. This prefix only
+    // skips unrelated scripts. The SQL and physical schema must match independently.
+    if (
+      !request.readOnly ||
+      !(
+        request.source.startsWith("const definition = {") ||
+        request.source.startsWith("(() => {\n  const definition = {")
+      )
+    )
+      return sql;
+    const [limit] = params;
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 2 || limit > 9) return sql;
+    const group =
+      /^SELECT DISTINCT ("\w+") AS value FROM ("\w+") ORDER BY \1 ASC NULLS FIRST LIMIT \?$/.exec(
+        sql,
+      );
+    if (!group) return sql;
+    const [, column, table] = group;
+    if (!indexes.has(`${table} (${column})`)) return sql;
+    // min skips NULL. Count that group against the same page before seeking past each run.
+    return `WITH RECURSIVE dohc_blank(value) AS (
+      SELECT NULL FROM ${table} WHERE ${column} IS NULL LIMIT 1
+    ), dohc_groups(v) AS (
+      SELECT min(${column}) FROM ${table}
+      UNION ALL
+      SELECT (SELECT min(${column}) FROM ${table} WHERE ${column} > dohc_groups.v)
+      FROM dohc_groups WHERE v IS NOT NULL LIMIT ?1 - EXISTS(SELECT value FROM dohc_blank)
+    )
+    SELECT value FROM dohc_blank
+    UNION ALL SELECT v AS value FROM dohc_groups WHERE v IS NOT NULL
+    ORDER BY value ASC NULLS FIRST`;
+  }
   if (params.length === 2 && indexes?.size) {
     const [after, limit] = params;
     if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 2) return sql;
@@ -79,14 +139,13 @@ function collectionPageSql(
     if (!indexes.has(`${table} (${column},${id})`)) return sql;
     const direction = sql.endsWith(" asc LIMIT ?") ? "asc" : "desc";
     const sort = ` ORDER BY ${column} ${direction} NULLS FIRST,${id} ${direction}`;
-    if (limit === 51 && sql[prefix.length] === '"') {
+    if (generatedBoardRead && request.readOnly && limit === 51 && sql[prefix.length] === '"') {
       const group = /^"\w+"/.exec(sql.slice(prefix.length))?.[0];
       if (
         !group ||
         group === column ||
         sql !== `${prefix}${group} IS ?${sort} LIMIT ?` ||
-        !indexes.has(`${table} (${group},${id})`) ||
-        !generatedBoardRead
+        !indexes.has(`${table} (${group},${id})`)
       )
         return sql;
       // Only try 512 sort-index lookups when the group has at least four times
@@ -702,16 +761,28 @@ export async function evaluate(
     // Migrations open a new connection. Match the whole CREATE INDEX from generateDatasetSchema
     // so a partial or differently ordered index never triggers two scans.
     const indexes = new Set<string>();
+    const groupTables = new Map<string, Set<string> | undefined>();
     const rows = db
-      .prepare("SELECT sql FROM main.sqlite_schema WHERE type='index' AND name GLOB 'idx_*'")
+      .prepare(
+        "SELECT name,sql FROM main.sqlite_schema WHERE type='table' OR (type='index' AND name GLOB 'idx_*') ORDER BY rowid",
+      )
       .all();
-    for (const { sql } of rows) {
+    for (const { name, sql } of rows) {
+      const tableName = String(name),
+        primary = primaryKeys.get(tableName);
+      if (primary && !/^dohc_/i.test(tableName)) {
+        groupTables.set(tableName, plainGroupColumns(String(sql), tableName, primary));
+        continue;
+      }
       const index = /^CREATE INDEX "idx_[0-9a-f]{32}" ON "(\w+)" \("(\w+)","(\w+)"\)$/.exec(
         String(sql),
       );
       if (!index) continue;
       const [, table, column, id] = index;
-      if (primaryKeys.get(table) === id) indexes.add(`"${table}" ("${column}","${id}")`);
+      if (primaryKeys.get(table) === id) {
+        indexes.add(`"${table}" ("${column}","${id}")`);
+        if (groupTables.get(table)?.has(column)) indexes.add(`"${table}" ("${column}")`);
+      }
     }
     persistentPageIndexes.set(db, indexes);
     persistentRowidTables.set(db, tables);
@@ -872,7 +943,8 @@ function run(
             code: "invalid_input",
             message: `SQL parameter ${invalid + 1} must be text, a finite number, or null.`,
           });
-        if (!write) sql = collectionPageSql(sql, params, pageIndexes, options.generatedBoardRead);
+        if (!write)
+          sql = collectionPageSql(sql, params, request, pageIndexes, options.generatedBoardRead);
         const reuse = last?.sql === sql ? last : undefined;
         authState.writable = write && request.readOnly === false;
         authState.sessionIntrospection = false;

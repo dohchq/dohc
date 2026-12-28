@@ -45,7 +45,7 @@ describe("a work link in a chat message", () => {
     expect(view.queryByRole("button")).toBeNull();
   });
 
-  it("peeks transactional Collection and record WorkRefs, enforces permissions, and arms focus only when open succeeds", async () => {
+  it("checks access and opens a record link without redirecting an existing list", async () => {
     const dataset = vi.fn(async (payload: { action: string; input?: unknown }) => {
       if (payload.action === "describe") {
         return {
@@ -147,21 +147,8 @@ describe("a work link in a chat message", () => {
       }),
     );
 
-    // Click arms transactionalRecordFocus when open succeeds.
     await act(async () => chip.click());
     expect(open).toHaveBeenCalledWith(recordView.open);
-    expect(
-      consumeTransactionalRecordFocus({
-        workspaceId: "ws",
-        datasetPath: "Expenses/dataset.json",
-        tableId: "tbl-1",
-        datasetId: "ds-1",
-      }),
-    ).toMatchObject({ lookup: { kind: "key", recordKey: "42" } });
-
-    // When open returns false (e.g. MAX_OPEN_TABS), focus is NOT armed.
-    open.mockReturnValueOnce(false);
-    await act(async () => chip.click());
     expect(
       consumeTransactionalRecordFocus({
         workspaceId: "ws",

@@ -1,7 +1,17 @@
 import { documentCollectionFolder } from "@dohc/workspace-contracts/collection";
 import { collectionWords } from "@dohc/interface-words/collections";
-import type { TableTarget } from "../../collections/collectionStore";
+import {
+  recordKey,
+  type TableTarget,
+  type WorkspaceCollections,
+} from "../../collections/collectionStore";
 import { documentCollectionName, type NamedFolder } from "../../collections/documentCollectionName";
+import {
+  readRecordPreviews,
+  sameRecord,
+  type RecordPreview,
+  type RecordTarget,
+} from "../../collections/recordPreview";
 import { fileRoute } from "../../workspace/fileRoute";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
@@ -19,6 +29,7 @@ import type { SignIn } from "../../server/account";
 import type { Model } from "../../server/api";
 import { requestGenerations } from "../../server/client";
 import { appName } from "../../server/phoneApps";
+import { collectionOperations } from "../../server/phoneCollections";
 import type { SketchReadResult } from "../../server/phoneSketches";
 import { views, type WorkspaceData } from "../../server/workspaceData";
 import {
@@ -36,11 +47,12 @@ type Card = Pick<Model<typeof WorkCard>, "id" | "reference" | "view"> | Web;
 const isWeb = (card: Card): card is Web => card.reference === "browser";
 export type Canvas = { workspaceId: string; instance: number; cards: readonly Card[] };
 export type Source =
+  | (RecordPreview & { opening?: true; pending?: "saving" | "unconfirmed" })
   | { kind: "browser"; name: string; host: string; desktop: boolean }
   | { kind: "loading" | "unavailable" }
   | { kind: "list"; name: string; presentation?: string; caption?: string }
   | { kind: "page" | "sketch" | "file" | "app"; name: string };
-type Route = ReturnType<typeof fileRoute> | "/app-run";
+type Route = ReturnType<typeof fileRoute> | "/app-run" | "/collection-record";
 type Host = {
   signIn: Pick<SignIn, "client" | "isCurrent">;
   data: Pick<
@@ -48,7 +60,10 @@ type Host = {
     "isOpen" | "instance" | "workspaceId" | "state" | "save" | "invalidate"
   >;
   apps: Pick<WorkspaceApps, "isLive" | "open" | "workspaceId"> | null;
-  lists: boolean;
+  collections: Pick<
+    WorkspaceCollections,
+    "workspaceId" | "openRecordAt" | "subscribe" | "changes"
+  > | null;
   push(route: Route): void;
   android: boolean;
   closeLibrary(): void;
@@ -87,7 +102,12 @@ function sourceOf(to: WorkDestination, host: Host): Source {
   if (to?.kind === "file" && to.objectId) {
     return fileSource(to.path, host.documentCollections());
   }
-  if (to?.kind === "collection" && to.name && host.lists) return { kind: "list", name: to.name };
+  if (
+    to?.kind === "collection" &&
+    to.name &&
+    host.collections?.workspaceId === host.data.workspaceId
+  )
+    return { kind: "list", name: to.name };
   if (to?.kind === "app" && host.apps?.workspaceId === host.data.workspaceId && host.apps.isLive())
     return { kind: "app", name: appName(to) };
   return { kind: "unavailable" };
@@ -100,6 +120,7 @@ const MAX_NAMES = 2000;
 export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   const { data, signIn, apps } = host;
   const { workspaceId, instance } = canvas;
+  const collections = host.collections?.workspaceId === workspaceId ? host.collections : null;
   const current = () =>
     data.workspaceId === workspaceId &&
     data.instance === instance &&
@@ -150,6 +171,9 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   const latest = new Map<string, number>();
   const shown = new Map<string, Source>();
   const targets = new Map<string, WorkDestination>();
+  // An opaque reference may stop resolving, but it can't turn into another row or the whole table.
+  const pins = new Map<string, RecordTarget>();
+  let checkRecords: ReturnType<typeof setTimeout> | undefined;
   const read = (refs: string[], signal: AbortSignal) =>
     readWorkReferences(signIn.client, workspaceId, refs, signal, "canvas").catch(() => null);
 
@@ -162,6 +186,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     refs: readonly string[],
     lookup: number,
     cursor: string | null,
+    records?: [string, RecordTarget][],
   ) {
     const saved = names();
     const next = { ...saved };
@@ -170,13 +195,24 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       if ((latest.get(ref) ?? 0) > lookup) continue;
       latest.set(ref, lookup);
       holds.set(ref, cursor);
-      const to = found[ref] ?? null;
-      const source = sourceOf(to, host);
+      const answer = found[ref] ?? null;
+      const pin = pins.get(ref);
+      const to = pin && !sameRecord(pin, answer) ? null : answer;
       targets.set(ref, to);
-      shown.set(ref, source);
       latestChanges.set(ref, to?.kind === "file" ? to.currentChange : undefined);
+      if (to?.kind === "record") {
+        // Record titles are field values. Nothing from a record goes into the saved widget names.
+        pins.set(ref, to);
+        delete next[ref];
+        if (collections && records) records.push([ref, to]);
+        if (shown.get(ref)?.kind !== "record")
+          shown.set(ref, { kind: collections && records ? "loading" : "unavailable" });
+        continue;
+      }
+      const source = sourceOf(to, host);
+      shown.set(ref, source);
       if (to === null) delete next[ref];
-      else if ("name" in source && source.kind !== "browser") {
+      else if ("name" in source && source.kind !== "browser" && source.kind !== "record") {
         const { kind, name } = source;
         const before = next[ref];
         if (before?.kind !== kind || before.name !== name) {
@@ -192,20 +228,44 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
 
   async function refresh() {
     if (!live()) return;
+    clearTimeout(checkRecords);
     const { id, signal } = reads.nextAbortable();
+    const records: [string, RecordTarget][] = [];
     for (let i = 0; i < references.length; i += PHONE_WORK_REFERENCE_BATCH) {
       const batch = references.slice(i, i + PHONE_WORK_REFERENCE_BATCH);
       const lookup = ++lookups;
       const found = await read(batch, signal);
       if (!live() || !reads.isLatest(id)) return;
-      if (found) answered(found.references, batch, lookup, found.cursor);
-      // The server didn't answer. A widget it named before keeps its name.
+      if (found) answered(found.references, batch, lookup, found.cursor, records);
+      // A saved name can stand while offline. Don't leave record values on screen without a fresh answer.
       else
         for (const ref of batch)
-          if (!shown.has(ref) && !names()?.[ref]) shown.set(ref, { kind: "unavailable" });
+          if (
+            (latest.get(ref) ?? 0) <= lookup &&
+            (targets.get(ref)?.kind === "record" || (!shown.has(ref) && !names()?.[ref]))
+          )
+            shown.set(ref, { kind: "unavailable" });
       changed();
     }
     void catchUp();
+    if (records.length)
+      await readRecordPreviews(
+        collectionOperations(signIn.client, workspaceId, signal),
+        records,
+        (ref, to) => live() && reads.isLatest(id) && targets.get(ref) === to,
+        (ref, source) => {
+          shown.set(ref, source ?? { kind: "unavailable" });
+          changed();
+        },
+      );
+    // The file feed doesn't name changes to rows. Recheck only while a record is on this canvas.
+    if (
+      live() &&
+      reads.isLatest(id) &&
+      collections &&
+      references.some((ref) => targets.get(ref)?.kind === "record")
+    )
+      checkRecords = setTimeout(refresh, views.collections.readsAgainMs);
   }
 
   /** Placed files whose last answer may predate what the feed said of them. */
@@ -302,12 +362,26 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     const named = shown.get(reference) ?? names()?.[reference];
     if (!found && named && "name" in named) {
       opening = null;
+      if (named.kind === "record") shown.set(reference, { kind: "unavailable" });
       changed();
       host.closeLibrary();
       return host.openFailed(named.name, () => void open(cardId));
     }
     if (found) answered(found.references, [reference], lookup, found.cursor);
     const to = (found && targets.get(reference)) ?? null;
+    if (to?.kind === "record" && collections) {
+      const active = () =>
+        here() &&
+        (targets.get(reference) === to ||
+          (sameRecord(to, targets.get(reference)) && shown.get(reference)?.kind === "record"));
+      const opened = await collections.openRecordAt(to.datasetId, to.tableId, to.recordId, active);
+      if (!here()) return;
+      opening = null;
+      if (active() && opened) return host.push("/collection-record");
+      if (targets.get(reference) === to) shown.set(reference, { kind: "unavailable" });
+      changed();
+      return;
+    }
     const source = sourceOf(to, host);
     if (to?.kind === "app" && source.kind === "app" && apps) {
       const opened = await apps.open({ ...to, name: source.name }, signal).catch(() => false);
@@ -377,7 +451,10 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   function source(cardId: string): Source {
     const card = cards.get(cardId);
     if (!card || !current()) return { kind: "unavailable" };
-    if (opening === cardId) return { kind: "loading" };
+    if (opening === cardId) {
+      const from = shown.get(card.reference);
+      return from?.kind === "record" ? { ...from, opening: true } : { kind: "loading" };
+    }
     const to = targets.get(card.reference);
     // Named as it shows, not as it was found: the list can arrive, or a Collection be renamed, after the lookup.
     const found =
@@ -387,6 +464,13 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
         : (shown.get(card.reference) ?? names()?.[card.reference]));
     const label = labels.get(cardId);
     if (found?.kind === "list" && label) return { ...found, ...label };
+    if (found?.kind === "record" && to?.kind === "record") {
+      const state = collections
+        ?.changes()
+        .get(recordKey(to.datasetId, to.tableId, to.recordId))?.state;
+      if (state && state.kind !== "saved")
+        return { ...found, pending: state.kind === "saving" ? "saving" : "unconfirmed" };
+    }
     return found ?? { kind: "loading" };
   }
   return {
@@ -425,9 +509,26 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     start() {
       closed = false;
       showingChange = false;
+      // Back can beat a save. Read the confirmed value when it lands, never a draft from the editor.
+      let last = collections?.changes();
+      const unsubscribe = collections?.subscribe(() => {
+        const changes = collections.changes();
+        const previous = last;
+        last = changes;
+        for (const to of targets.values()) {
+          if (to?.kind !== "record") continue;
+          const key = recordKey(to.datasetId, to.tableId, to.recordId);
+          const change = changes.get(key);
+          if (change?.state.kind === "saved" && change !== previous?.get(key))
+            return void refresh();
+          if (change?.state.kind !== previous?.get(key)?.state.kind) changed();
+        }
+      });
       changed();
       return () => {
         closed = true;
+        clearTimeout(checkRecords);
+        unsubscribe?.();
         reads.abort();
         taps.abort();
         follows.abort();
@@ -437,6 +538,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
         opening = null;
         shown.clear();
         targets.clear();
+        pins.clear();
       };
     },
   };
