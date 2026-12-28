@@ -743,13 +743,6 @@ fn validate_committed(
 ) -> Result<Validated, ValidationError> {
     let (doc, lineage, requested) = &job.key;
     let mut reader = open_reader(path).map_err(|_| ValidationError::Failed)?;
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(hook) = *READER_HOOK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-    {
-        hook(&mut reader);
-    }
     let stopped = Arc::clone(&shared.stopped);
     reader
         .progress_handler(
@@ -1197,30 +1190,6 @@ fn bound_restore_generation(
     }
 }
 
-/// How many times this process read a released window's tails from a store,
-/// on any connection, for measurements that compare revisions.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn released_tail_scans() -> u64 {
-    SCANS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Run `hook` on each connection a validation opens of its own, before it
-/// reads, for measurements that attribute its statements; none stops.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn on_released_tail_reader(hook: Option<fn(&mut Connection)>) {
-    *READER_HOOK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = hook;
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static READER_HOOK: std::sync::Mutex<Option<fn(&mut Connection)>> = std::sync::Mutex::new(None);
-
 /// The tails of the released window that protect the document's lineage, or
 /// none while nothing does. This is the one place a tail's unproven work is
 /// enumerated and committed to; decisions on kept tails reuse the commitment.
@@ -1229,8 +1198,6 @@ fn protected_tails(
     doc: &DocKey,
     lineage: &str,
 ) -> Result<Option<ProtectedTails>, ApplicationError> {
-    #[cfg(any(test, feature = "test-support"))]
-    SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(
         window_work(conn, doc, lineage, Stop::NEVER, &mut Stop::NEVER.working())?.map(|work| {
             match work {

@@ -773,29 +773,6 @@ impl ActorHandle {
         }
     }
 
-    #[cfg(feature = "fault-injection")]
-    pub async fn commit_count_for_harness(&self) -> Result<u64, RuntimeError> {
-        self.run(|store, _| Ok(store.commit_count_for_harness()))
-            .await
-    }
-
-    /// Run `hook` on the actor's own connection, for measurements that
-    /// attribute its statements.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub async fn on_connection(
-        &self,
-        hook: fn(&mut rusqlite::Connection),
-    ) -> Result<(), RuntimeError> {
-        self.run(move |store, _| {
-            store.hooks_with(|conn| {
-                hook(conn);
-                Ok(())
-            })
-        })
-        .await
-    }
-
     /// Run `sql` in a write of the actor's own, admitted as every write is,
     /// for tests that grow the store's WAL.
     #[cfg(feature = "test-support")]

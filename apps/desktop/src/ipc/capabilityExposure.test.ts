@@ -1,10 +1,7 @@
 // A PR that adds a hand-written channel or command edits the main inventory directly. Do not add
 // a delta file. A declared read or write (packages/workspace-contracts/src/*Declarations.ts) gets
 // its entries from `pnpm write:operation-pins`.
-import {
-  CLI_CAPABILITIES,
-  cliRequestSchema,
-} from "@dohc/cli/protocol";
+import { CLI_CAPABILITIES, cliRequestSchema } from "@dohc/cli/protocol";
 import { CLI_COMMANDS, parseCliArguments } from "@dohc/cli/args";
 import { renderCliHelp } from "@dohc/cli/help";
 import { advertisedCapabilityTools as advertisedTools } from "@dohc/mcp/capability-exposure-fixture";

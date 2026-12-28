@@ -1,9 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  createAccountFeedWaits,
-  currentAccountFeedCursor,
-  readAccountFeed,
-} from "./accountFeed";
+import { createAccountFeedWaits, currentAccountFeedCursor, readAccountFeed } from "./accountFeed";
 import { DiscussionActivityHub } from "./discussionActivity";
 import {
   appendLog,

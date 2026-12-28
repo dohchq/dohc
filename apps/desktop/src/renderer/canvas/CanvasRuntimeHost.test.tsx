@@ -1255,41 +1255,38 @@ describe("CanvasRuntimeHost", () => {
     Object.entries(CANVAS_TARGETS).filter(
       ([kind]) => !["conflicts", "server-connection", "sharing-declined"].includes(kind),
     ),
-  )(
-    "opens a %s Notice target, or says why it cannot",
-    async (_kind, { target, opens, says }) => {
-      setupBridge({
-        getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
-          ...SYNCED,
-          sharingDeclined: [declined("Plans/large.md", "object-1")],
-        })),
-      });
-      const desk = {
-        openChat: vi.fn(),
-        openAgentSettings: vi.fn(),
-        openCanvasSettings: vi.fn(),
-        openThreadWidget: vi.fn(() => null),
-      };
-      let runtime: CanvasRuntimeHandle | null = null;
-      renderHost(desk.openCanvasSettings, { ...desk, onRuntime: (next) => (runtime = next) });
-      // The status has loaded, so a too-large document's Notice can open.
-      await screen.findByTestId("sharing-declined-toast");
+  )("opens a %s Notice target, or says why it cannot", async (_kind, { target, opens, says }) => {
+    setupBridge({
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        sharingDeclined: [declined("Plans/large.md", "object-1")],
+      })),
+    });
+    const desk = {
+      openChat: vi.fn(),
+      openAgentSettings: vi.fn(),
+      openCanvasSettings: vi.fn(),
+      openThreadWidget: vi.fn(() => null),
+    };
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(desk.openCanvasSettings, { ...desk, onRuntime: (next) => (runtime = next) });
+    // The status has loaded, so a too-large document's Notice can open.
+    await screen.findByTestId("sharing-declined-toast");
 
-      act(() => runtime!.openNoticeTarget(target));
-      if (opens && "surface" in opens) {
-        const surface = await screen.findByTestId(opens.surface);
-        if (opens.shows !== undefined) expect(surface.textContent).toContain(opens.shows);
-        if (opens.query !== undefined)
-          expect(within(surface).getByLabelText<HTMLInputElement>("Filter files").value).toBe(
-            opens.query,
-          );
-      }
-      if (opens && "desk" in opens)
-        await waitFor(() => expect(desk[opens.desk]).toHaveBeenCalledWith(opens.with));
-      if (says !== undefined) expect(await screen.findByText(says)).toBeTruthy();
-      else expect(screen.queryByText(/dohc cannot open/)).toBeNull();
-    },
-  );
+    act(() => runtime!.openNoticeTarget(target));
+    if (opens && "surface" in opens) {
+      const surface = await screen.findByTestId(opens.surface);
+      if (opens.shows !== undefined) expect(surface.textContent).toContain(opens.shows);
+      if (opens.query !== undefined)
+        expect(within(surface).getByLabelText<HTMLInputElement>("Filter files").value).toBe(
+          opens.query,
+        );
+    }
+    if (opens && "desk" in opens)
+      await waitFor(() => expect(desk[opens.desk]).toHaveBeenCalledWith(opens.with));
+    if (says !== undefined) expect(await screen.findByText(says)).toBeTruthy();
+    else expect(screen.queryByText(/dohc cannot open/)).toBeNull();
+  });
 
   it("says why a thread's Notice can't open its canvas", async () => {
     setupBridge();

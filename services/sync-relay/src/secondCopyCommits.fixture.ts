@@ -10,7 +10,6 @@ for (let n = 0; n < 5; n += 1) claim(`before-${n}`);
 
 const exec = DatabaseSync.prototype.exec;
 DatabaseSync.prototype.exec = function (sql: string) {
-  if (sql === "COMMIT" && point === "before-commit") process.exit(81);
   exec.call(this, sql);
   if (sql === "COMMIT" && point === "after-commit") process.exit(82);
 };

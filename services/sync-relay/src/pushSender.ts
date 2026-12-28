@@ -1,6 +1,5 @@
 import { createCipheriv, createECDH, createHash, hkdfSync, randomBytes, sign } from "node:crypto";
 import {
-  isPublicInternetAddress,
   resolveSafeAddresses,
   resolveSafeOutboundDestination,
   SafeOutboundError,
@@ -63,10 +62,6 @@ const SEND_TIMEOUT_MS = 10_000;
 export const PUSH_DELIVERY_TTL_SECONDS = 60;
 export const PUSH_STREAMS = 4;
 export const APNS_PAUSE_MS = 20 * 60_000;
-
-export function isPublicPushAddress(address: string): boolean {
-  return isPublicInternetAddress(address);
-}
 
 export type PushLookup = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
 export type PushDestination = SafeOutboundDestination;

@@ -4,10 +4,7 @@ import * as ydocProjection from "@dohc/ydoc-projection";
 import commonmark from "../../../ydoc-projection/src/fixtures/commonmark-edit-meaning.json";
 import * as Y from "yjs";
 import { EngineRequestDeadlineError } from "../daemon/engineClient";
-import {
-  DaemonRefusalError,
-  YdocUpdateNotRecordedError,
-} from "../live/daemonLiveAdapter";
+import { DaemonRefusalError, YdocUpdateNotRecordedError } from "../live/daemonLiveAdapter";
 import type { JsonValue, Request, Response } from "../protocol";
 import {
   buildRichdocSeed,

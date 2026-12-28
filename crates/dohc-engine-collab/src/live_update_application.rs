@@ -60,9 +60,6 @@ pub use released_protection::{
     UnprovenCommitment, Validation, ValidationError, Work, HELD_PROOF_CLOSE_BOUND,
     HELD_PROOF_DEADLINE, MAX_PROOF_WAITERS,
 };
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub use released_protection::{on_released_tail_reader, released_tail_scans};
 mod budget;
 pub(crate) mod restore_fence;
 mod retirement;

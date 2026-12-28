@@ -32,8 +32,6 @@ pub struct EngineStore {
     conn: Connection,
     checkpoints: Option<crate::checkpoint::Checkpoints>,
     checkpoint_changes: u64,
-    #[cfg(feature = "fault-injection")]
-    harness_commits: u64,
     freshly_created: bool,
     database_path: PathBuf,
     passive: bool,
@@ -200,8 +198,6 @@ impl EngineStore {
             checkpoints: opened.checkpoints,
             freshly_created: opened.freshly_created,
             database_path: path.to_path_buf(),
-            #[cfg(feature = "fault-injection")]
-            harness_commits: 0,
             passive,
             completed_batch: Arc::default(),
             flushes,
@@ -286,8 +282,6 @@ impl EngineStore {
             checkpoint_changes: 0,
             freshly_created: false,
             database_path: path.to_path_buf(),
-            #[cfg(feature = "fault-injection")]
-            harness_commits: 0,
             passive,
             completed_batch: Arc::default(),
             flushes: crate::flush::Flushes::read_only(),
@@ -438,12 +432,6 @@ impl EngineStore {
         let result = f(&self.conn);
         self.request_checkpoint();
         result
-    }
-
-    /// Committed writer transactions, excluding schema initialization.
-    #[cfg(feature = "fault-injection")]
-    pub fn commit_count_for_harness(&self) -> u64 {
-        self.harness_commits
     }
 
     /// The path used to open this store. Higher layers use the canonical
@@ -724,10 +712,7 @@ impl EngineStore {
         ) {
             self.request_checkpoint_mode(background);
             #[cfg(feature = "fault-injection")]
-            {
-                self.harness_commits += 1;
-                crate::capture_phase::count("commits", 1);
-            }
+            crate::capture_phase::count("commits", 1);
         }
     }
 

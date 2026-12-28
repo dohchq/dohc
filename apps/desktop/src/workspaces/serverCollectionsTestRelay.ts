@@ -84,8 +84,8 @@ export const definition: DatasetDefinition = {
   ],
 };
 export const schemaSql = "CREATE TABLE entries(id INTEGER PRIMARY KEY,name TEXT NOT NULL);";
-// "add" takes the values a form sends, keyed by field, and refuses the name "Full".
-export const operationSource = `globalThis.operations={add(ctx,input){if(input.values['${id(4)}']==='Full')ctx.refuse('full','This list is full.');ctx.db.execute('INSERT INTO entries(name) VALUES(?)',[input.values['${id(4)}']]);return null;},read(ctx){return ctx.db.query('SELECT * FROM entries ORDER BY id');},rename(ctx,input){ctx.db.execute('UPDATE entries SET name=? WHERE id=?',[input.name,input.id]);return null;}};`;
+// "add" takes the values a form sends, keyed by field.
+export const operationSource = `globalThis.operations={add(ctx,input){ctx.db.execute('INSERT INTO entries(name) VALUES(?)',[input.values['${id(4)}']]);return null;},read(ctx){return ctx.db.query('SELECT * FROM entries ORDER BY id');},rename(ctx,input){ctx.db.execute('UPDATE entries SET name=? WHERE id=?',[input.name,input.id]);return null;}};`;
 export const revision = describeDatasetRevision({
   definition,
   revision: 1,

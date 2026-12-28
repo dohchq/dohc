@@ -226,23 +226,6 @@ export function momentTextsForPath(rootPath: string, path: string): string[] {
   );
 }
 
-// Does the engine still hold a HEAD for this path in the active version? A
-// retirement (deleteIfTracked) removes the snapshot row, so this goes false
-// the moment a reconcile pass decides the path is no longer engine-ownable.
-export function textFileTrackedByEngine(rootPath: string, path: string): boolean {
-  return (
-    withEngineDb(rootPath, (db) => {
-      // No join on active_versions: that table only gains a row once a
-      // version is explicitly switched, so joining it reports "untracked"
-      // for every ordinary single-version workspace.
-      const row = db.prepare("SELECT COUNT(*) AS n FROM snapshots WHERE path = ?").get(path) as
-        | { n: number }
-        | undefined;
-      return Number(row?.n ?? 0) > 0;
-    }) ?? false
-  );
-}
-
 // Whether the Y.Doc lineage of the file at `path` has claimed a replicated
 // base ("exact"), has not ("unclaimed"), or does not exist (null).
 export function ydocLineageClaimStatus(rootPath: string, path: string): string | null {

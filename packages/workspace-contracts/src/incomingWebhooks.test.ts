@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  formatIncomingWebhookRecord,
-  MAX_INCOMING_WEBHOOK_BODY_BYTES,
-} from "./incomingWebhooks";
+import { formatIncomingWebhookRecord, MAX_INCOMING_WEBHOOK_BODY_BYTES } from "./incomingWebhooks";
 
 describe("incomingWebhooks contracts", () => {
   it("quarantines untrusted webhook payloads with safe YAML frontmatter and dynamic code fences", () => {

@@ -381,23 +381,16 @@ const stopped =
 it("finishes a move that stopped after the server kept it, before its answer arrived, on the next read after a restart", async () => {
   let down = false,
     uploads = 0;
-  const {
-    collection,
-    address,
-    ownerInvoke,
-    sendUp,
-    restart,
-    controller,
-    transferStatus,
-  } = await collectionOnThisComputer({
-    async relay(path, init, send) {
-      if (down) throw Error("The server stopped answering.");
-      if (init.method !== "POST" || !path.includes("/imports/") || uploads++) return send(init);
-      down = true;
-      await send(init).catch(() => undefined);
-      throw Error("The server stopped answering.");
-    },
-  });
+  const { collection, address, ownerInvoke, sendUp, restart, controller, transferStatus } =
+    await collectionOnThisComputer({
+      async relay(path, init, send) {
+        if (down) throw Error("The server stopped answering.");
+        if (init.method !== "POST" || !path.includes("/imports/") || uploads++) return send(init);
+        down = true;
+        await send(init).catch(() => undefined);
+        throw Error("The server stopped answering.");
+      },
+    });
   expect(String((await sendUp()).get(id(1)))).toContain(stopped);
   expect(transferStatus(id(1))?.state).toBe("ready");
 

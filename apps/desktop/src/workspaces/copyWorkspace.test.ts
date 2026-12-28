@@ -299,9 +299,7 @@ describe("copyWorkspace", () => {
     const before = await contents(from);
     const setUp = () => {
       const made = host({ [reference("a")]: found("notes/a.md") });
-      made.value.collections.kept.mockImplementation(async () =>
-        keptWithRecords(orders.revision),
-      );
+      made.value.collections.kept.mockImplementation(async () => keptWithRecords(orders.revision));
       return made;
     };
     const stopped = setUp();

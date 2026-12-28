@@ -291,28 +291,29 @@ it("shows an edit to a property removed since, and never brings it back", async 
   expect(rows()).toBe(1);
 });
 
-it.each([
-  ["rename", new Map([["status", "draft"]]), ["stage"]],
-])("shows the %s of a property someone set again since", async (_, values, removed) => {
-  await changeAndClose(me, (doc) => {
-    patchFrontmatter(doc, new Map([["stage", "draft"]]));
-  });
-  const page = await open();
-  page.line.up = false;
-  patchFrontmatter(page.doc, values, removed);
-  page.type("Beside it. ");
-  await saved("Beside it.");
-  relaunch();
-  await changeAndClose(account("b"), (doc) => {
-    patchFrontmatter(doc, new Map([["stage", "desktop"]]));
-  });
+it.each([["rename", new Map([["status", "draft"]]), ["stage"]]])(
+  "shows the %s of a property someone set again since",
+  async (_, values, removed) => {
+    await changeAndClose(me, (doc) => {
+      patchFrontmatter(doc, new Map([["stage", "draft"]]));
+    });
+    const page = await open();
+    page.line.up = false;
+    patchFrontmatter(page.doc, values, removed);
+    page.type("Beside it. ");
+    await saved("Beside it.");
+    relaunch();
+    await changeAndClose(account("b"), (doc) => {
+      patchFrontmatter(doc, new Map([["stage", "desktop"]]));
+    });
 
-  const again = await open();
-  await vi.waitFor(() => expect(asked).toHaveLength(1));
-  expect(again.text()).toContain("stage: desktop");
-  expect(again.text()).not.toContain("Beside it.");
-  expect(rows()).toBe(1);
-});
+    const again = await open();
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    expect(again.text()).toContain("stage: desktop");
+    expect(again.text()).not.toContain("Beside it.");
+    expect(rows()).toBe(1);
+  },
+);
 
 it("shows an edit made at the end of a line deleted since, and leaves the page alone", async () => {
   const page = await open();

@@ -516,9 +516,7 @@ describe("while A's session has run out", () => {
 });
 
 describe("when main doesn't say at start who is signed in", () => {
-  it.each([
-    ["never answers", () => new Promise<never>(() => {})],
-  ])(
+  it.each([["never answers", () => new Promise<never>(() => {})]])(
     "and %s, a list on this computer opens and takes typing, which is the account's found later",
     async (_, status) => {
       const main = listMain("here");

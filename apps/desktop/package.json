@@ -16,7 +16,6 @@
     "package": "node scripts/ensure-electron-installed.mjs && pnpm run build:engine && node scripts/stage-app-compiler.mjs && node scripts/stage-engine-reader.mjs && node scripts/stage-agent-probe.mjs && node scripts/stage-app-backend-runtime.mjs && node scripts/build-cli-bin.mjs && electron-vite build && electron-builder --publish never",
     "smoke:package": "node scripts/package-smoke.mjs",
     "smoke:app-backend": "node scripts/smoke-app-backend-runtime.mjs",
-    "smoke:settings": "node ../../scripts/verification/verify.mjs e2e --grep @settings-smoke",
     "smoke:fuses": "node scripts/fuse-smoke.mjs",
     "test": "pnpm test:unit && pnpm test:scripts",
     "capture:ui-audit": "node scripts/capture-ui-audit.mjs",
