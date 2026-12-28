@@ -16,6 +16,10 @@ describe("what a forwarded thread is told", () => {
       body: "Add a restock column.",
       note: null,
     });
+    expect(text).toContain("answer in");
+    expect(text).toContain("--attach");
+    expect(text).toContain("--needs-decision");
+    expect(text).not.toContain("dohc_reply_to_chat");
     const commands = text.split("\n").filter((line) => line.includes("--agent-id chief"));
     expect(commands.length).toBeGreaterThan(0);
     for (const line of commands)

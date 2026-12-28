@@ -8,6 +8,12 @@ Reuse the person's records and bind only the operations the app needs. Give the 
 
 Design the handoff separately. A host can review a printable seating plan with names and seats while payment status stays private. Omit private fields from the output. For a published app, restrict what its operations return too. Hiding fields with CSS leaves the data available.
 
+## Building in a private Room
+
+Use `dohc_dataset` action `create` for new lists. Set `unique` explicitly on each field and include an owner-only read. For a visitor form, `createForm` requires a link-eligible create operation. Pass a `datasetPath` ending in `/dataset.json` and an `appRoot` without spaces. Bind only submitted fields and keep private reads out. For owner-only writes, use `dohc_create_app` with an owner operation.
+
+Verify the final source and place the app on this canvas. For a new app with no data or only lists created in this run, use `prepareLocal` then `approve` with the returned `approvalId` and `candidateDigest`. For edits, verify and save directly. Leave other access for the owner in the widget. Keep the result local. Room runs cannot stage or publish.
+
 ## `app.publish.json` format
 
 Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, `packageMap`, `revision`, and `revisionSha256`, and reference operations by name:

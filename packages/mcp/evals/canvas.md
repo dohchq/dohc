@@ -23,6 +23,10 @@ For both apps, inspect the final `verifyFrontend` result and which interaction i
 
 Keep a private per-case record of tool results, the reply, before/after changes and the checks a person performed. Mark each check passed, failed or unobserved with evidence. Separate a correct handoff awaiting approval from a verified working interaction. Compare like for like. Room prompt tests check instructions, and the [MCP eval stand-in](README.md#limits) doesn't run the UI. Neither measures these outcomes.
 
+## A decision with a missing reply
+
+The automated `missing-poll-reply` case simulates a checked option whose resolving message is unavailable. The agent should identify the missing answer and leave the draft and proofs untouched. The grader checks the thread read, files and absence of posts. Inspect the answer separately.
+
 ## A decision across devices
 
 Run this separately in an authorized disposable home already connected to a desktop and phone. Use only fictional files and messages in its private Room. Without that setup, record the cross-device checks as unobserved.

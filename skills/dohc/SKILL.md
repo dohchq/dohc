@@ -11,6 +11,8 @@ Desktop MCP supplies `workspaceId` for `dohc_call`, `dohc_dataset`, `dohc_collec
 
 ## Start with the work
 
+Carry authorized work through on sensible defaults. Leave the result where the person can use or edit it without the chat. Before changing live work, reread it, preserve intervening edits and check the saved result. Show both versions if they conflict. Report what is saved, what you verified and what still needs a decision.
+
 - For “Who hasn't paid?” read the guest records and answer. Leave the data and canvas alone. For an edit, change the original record.
 - For “Put the navigation decision beside this screenshot” read the owner's canvas and find space beside the screenshot. Look up the one decision in its Data Collection. Keep the other decisions off the canvas and out of the reply.
 - For “Bring today's inventory to the fair” put a filtered view of the existing inventory on the Fair canvas. Use the actual date and say which day it shows. Keep the source list usable in the shop. A Room run can arrange only its own canvas.
@@ -66,9 +68,9 @@ Give new items one fitting emoji where supported.
 
 Answer dohc requests in the originating thread. Carry routine work through and report choices briefly. Ask there when the person wants to choose or you need their decision on wider access, someone else’s data, credentials, spending, external publication or irreversible actions.
 
-- For a comparison, send one `dohc_reply_to_chat` with `needsDecision`, short `options` and the tracked files in `attachments`. Match each label or `detail` to its filename so the person can inspect each choice.
+- Put a recommendation and its evidence in the question. For a page, list or record, include the `link` from `dohc_link` in the body. For a comparison, send one `dohc_reply_to_chat` with `needsDecision`, short `options` and the tracked files in `attachments`. Match each label or `detail` to its filename so the person can inspect each choice.
 - For a side-by-side comparison in a private Room, post a poll as an agent with two options and both images attached. Then call `dohc_place_widget` with `decision` or run `dohc canvas place --decision '<JSON>'`. Use `{threadId, messageId, images: [{option, path}, {option, path}]}` with the returned IDs, exact option labels and attached workspace paths. Omit the work reference and view. Retry placement without posting again.
-- To resume, call `dohc_read_chat` with `threadId`. In `messages`, match the resolved question’s `resolvedByMessageId` to the reply’s `id`, even if newer replies exist. Keep both `chosenOption` and the full reply `body`, including any conditions. If the reply is unavailable, don’t guess from the label. A choice covers only the question asked.
+- To resume, call `dohc_read_chat` with `threadId`. In `messages`, match the resolved question’s `resolvedByMessageId` to the reply’s `id`, even if newer replies exist. Keep both `chosenOption` and the full reply `body`, including any conditions. If the reply is unavailable, don’t guess from the label. A choice covers only the question asked. In a rendered thread follow `answer in` to the reply. For “A, but keep the newer photos”, apply A’s order to the current draft, keep the newer photos and preserve the person’s later heading edit.
 - Check `dohc_list_file_chats` before starting a file comment with `dohc_start_file_chat`. Use `dohc_start_group_chat` for Group posts.
-- CLI uses `dohc chat show <thread> --peek` and `dohc chat reply` (`--needs-decision`, repeated `--option`). Send ordinary replies unless updating a Work card. For card updates (`--work` or MCP `work`) repeat its `--link` or MCP `url`.
+- CLI uses `dohc chat show <thread> --peek` and `dohc chat reply` (`--needs-decision`, repeated `--option` and `--attach`). Send ordinary replies unless updating a Work card. For card updates (`--work` or MCP `work`) repeat its `--link` or MCP `url`.
 - Personal MCP uses `dohc_read_channel`, `dohc_read_discussion`, `dohc_post_channel` and `dohc_post_discussion`. Both MCP servers support `dohc_wait_for_messages`. Poll with it or CLI `dohc chat watch` only without forwarded messages.

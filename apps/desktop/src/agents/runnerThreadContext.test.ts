@@ -100,7 +100,16 @@ describe("a run that may read only some of a thread", () => {
     const { read } = thread(5, [
       { messageId: "m0", resolvedByMessageId: "m2", chosenOption: "Thu", options: ["Wed", "Thu"] },
     ]);
-    expect(await read()).toContain("answer in m2");
+    const text = await read();
+    expect(text).toContain("answer in m2");
+    expect(text).toContain("Request starts at m4");
+    expect(text).not.toContain("Request starts at m2");
+  });
+
+  it("does not identify a trigger hidden by Room filtering", async () => {
+    const { read, messages } = thread(3);
+    messages[2]!.authorUserId = "ana";
+    expect(await read()).not.toMatch(/Request starts at|m2/);
   });
 
   it("leaves out the choice someone else's answer made", async () => {
