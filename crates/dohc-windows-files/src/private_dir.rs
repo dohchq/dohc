@@ -44,7 +44,7 @@ const ADMINISTRATORS: &str = "S-1-5-32-544";
 /// Open access that keeps a folder, and the folders above it, where they are
 /// while the handle is open. Access to metadata alone takes no part in
 /// sharing, so it would not.
-const HOLD: u32 = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES;
+pub(crate) const HOLD: u32 = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES;
 
 /// What is at a path that dohc refuses to keep private.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1173,7 +1173,7 @@ pub(crate) mod tests {
         run("icacls", &[&[path.as_os_str()][..], &args].concat());
     }
 
-    fn junction(at: &Path, to: &Path) {
+    pub(crate) fn junction(at: &Path, to: &Path) {
         // `mklink` takes a `/` in a path for a switch.
         let at: PathBuf = at.components().collect();
         let mklink = ["/c", "mklink", "/J"].map(OsStr::new);

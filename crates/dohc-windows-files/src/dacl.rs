@@ -115,6 +115,19 @@ pub(crate) fn change_time(file: &File) -> io::Result<i64> {
 /// new file has. Anything already at `path`, a link included, fails with
 /// `AlreadyExists`.
 pub fn create_new_with_dacl(path: &Path, dacl: Option<&Dacl>) -> io::Result<File> {
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    create_new(path, dacl, GENERIC_WRITE, share, 0)
+}
+
+/// [`create_new_with_dacl`], opened with `access`, `share` and, besides the
+/// flag that never follows a link, `flags`.
+pub(crate) fn create_new(
+    path: &Path,
+    dacl: Option<&Dacl>,
+    access: u32,
+    share: u32,
+    flags: u32,
+) -> io::Result<File> {
     let wide = crate::private_dir::wide(path)?;
     let attributes = dacl.map(|dacl| SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -127,13 +140,13 @@ pub fn create_new_with_dacl(path: &Path, dacl: Option<&Dacl>) -> io::Result<File
     let handle = unsafe {
         CreateFileW(
             wide.as_ptr(),
-            GENERIC_WRITE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            access,
+            share,
             attributes
                 .as_ref()
                 .map_or(std::ptr::null(), std::ptr::from_ref),
             CREATE_NEW,
-            FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_FLAG_OPEN_REPARSE_POINT | flags,
             std::ptr::null_mut(),
         )
     };

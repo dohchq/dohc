@@ -662,6 +662,61 @@ mod tests {
     }
 }
 
+/// Whether the file has one name and the private DACL dohc gives a file.
+pub(crate) fn check_private(file: &File) -> io::Result<()> {
+    let security = Security::read(file, &System::REAL)?;
+    if links(file)? == 1
+        && security.protected()?
+        && security.allows_only(&PrivateDescriptor::get()?.sids(), |flags| flags == 0)?
+    {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+/// Rename the open file, whose handle has `DELETE`, without replacing
+/// anything. The caller pins the destination's ancestors and supplies a
+/// canonical absolute path with a single new leaf.
+pub(crate) fn rename_no_replace(file: &File, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle,
+    };
+    let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
+    if !destination.is_absolute() || name.contains(&0) || name.len() > 32767 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // Word alignment covers the embedded HANDLE. Zeroing leaves
+    // ReplaceIfExists false, RootDirectory null and a trailing NUL.
+    let bytes = size_of::<FILE_RENAME_INFO>() + name.len() * 2;
+    let mut buffer = vec![0usize; bytes.div_ceil(size_of::<usize>())];
+    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: The aligned, zeroed allocation has the entire header
+    // plus space for every UTF-16 unit, disjoint from name. Windows
+    // borrows the open handle and buffer only during this call.
+    #[allow(unsafe_code)]
+    let ok = unsafe {
+        (*info).FileNameLength = (name.len() * 2) as u32;
+        let out = buffer
+            .as_mut_ptr()
+            .cast::<u8>()
+            .add(std::mem::offset_of!(FILE_RENAME_INFO, FileName))
+            .cast::<u16>();
+        std::ptr::copy_nonoverlapping(name.as_ptr(), out, name.len());
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileRenameInfo,
+            info.cast(),
+            bytes as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// The original held from observation through its exclusive rename. All
 /// checks, changes to permissions, and moves operate on this same file.
 pub struct PullFile {
@@ -724,15 +779,7 @@ impl PullFile {
     }
 
     pub fn check_private(&self) -> io::Result<()> {
-        let security = Security::read(&self.file, &System::REAL)?;
-        if links(&self.file)? == 1
-            && security.protected()?
-            && security.allows_only(&PrivateDescriptor::get()?.sids(), |flags| flags == 0)?
-        {
-            Ok(())
-        } else {
-            Err(io::ErrorKind::PermissionDenied.into())
-        }
+        check_private(&self.file)
     }
 
     /// Only after the original descriptor is durable.
@@ -763,43 +810,8 @@ impl PullFile {
     /// Move this exact file. The caller pins the destination's ancestors
     /// and supplies a canonical absolute path with a single new leaf.
     pub fn move_to(&self, destination: &Path) -> io::Result<()> {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_RENAME_INFO, FileRenameInfo, SetFileInformationByHandle,
-        };
         self.check_private()?;
-        let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
-        if !destination.is_absolute() || name.contains(&0) || name.len() > 32767 {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        // Word alignment covers the embedded HANDLE. Zeroing leaves
-        // ReplaceIfExists false, RootDirectory null and a trailing NUL.
-        let bytes = size_of::<FILE_RENAME_INFO>() + name.len() * 2;
-        let mut buffer = vec![0usize; bytes.div_ceil(size_of::<usize>())];
-        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-        // SAFETY: The aligned, zeroed allocation has the entire header
-        // plus space for every UTF-16 unit, disjoint from name. Windows
-        // borrows the open handle and buffer only during this call.
-        #[allow(unsafe_code)]
-        let ok = unsafe {
-            (*info).FileNameLength = (name.len() * 2) as u32;
-            let out = buffer
-                .as_mut_ptr()
-                .cast::<u8>()
-                .add(std::mem::offset_of!(FILE_RENAME_INFO, FileName))
-                .cast::<u16>();
-            std::ptr::copy_nonoverlapping(name.as_ptr(), out, name.len());
-            SetFileInformationByHandle(
-                self.file.as_raw_handle(),
-                FileRenameInfo,
-                info.cast(),
-                bytes as u32,
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        rename_no_replace(&self.file, destination)
     }
 }
 

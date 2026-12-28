@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod dacl;
 #[cfg(windows)]
+mod draft_export;
+#[cfg(windows)]
 mod file_id;
 #[cfg(windows)]
 pub mod in_place;
@@ -12,6 +14,8 @@ mod private_dir;
 mod staged;
 #[cfg(windows)]
 pub use dacl::{Dacl, change_time_at, create_new_with_dacl};
+#[cfg(windows)]
+pub use draft_export::DraftExport;
 #[cfg(windows)]
 pub use file_id::{keeps_file_ids, volume_and_file_id};
 #[cfg(windows)]

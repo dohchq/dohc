@@ -41,7 +41,7 @@ pub fn open_root(path: &Path) -> io::Result<(File, PathBuf)> {
     Ok((folder, path))
 }
 
-fn final_path(file: &File) -> io::Result<PathBuf> {
+pub(crate) fn final_path(file: &File) -> io::Result<PathBuf> {
     let mut buffer = vec![0u16; 512];
     loop {
         let capacity = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
