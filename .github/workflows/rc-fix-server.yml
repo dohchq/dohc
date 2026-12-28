@@ -1,6 +1,6 @@
-# Release-candidate builds from the saved list changes fix. This file lives only on the
+# Release-candidate builds from the tracking exclusion fix. This file lives only on the
 # drive/release-candidate branch and never merges. It publishes nothing and holds no secrets.
-name: Row fix server build
+name: Tracking exclusion server build
 on:
   push:
     branches: [drive/release-candidate]
@@ -8,20 +8,23 @@ on:
 permissions:
   contents: read
 env:
-  RC: e096ee9f6b0649575e5dfde15c3d93e796c8c7b9
+  RC: b14f8cc4a7f04cec76d9c055c378b685baab87be
 jobs:
   server:
     name: Server bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      IMAGE: dohc-self-host:e096ee9f6b0649575e5dfde15c3d93e796c8c7b9
+      IMAGE: dohc-self-host:b14f8cc4a7f04cec76d9c055c378b685baab87be
       ORIGIN: https://self-host-smoke.localhost
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           ref: ${{ env.RC }}
           persist-credentials: false
+      - name: Verify pinned checkout
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$RC" && git rev-parse HEAD
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .node-version
