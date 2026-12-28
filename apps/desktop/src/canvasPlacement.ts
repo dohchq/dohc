@@ -24,6 +24,7 @@ export { nextZ, widgetSize };
 
 /** A Widget on the stage. `source` is null while its reference can't be opened. */
 export type Placement = Pick<Card, "id" | "bounds" | "z"> & {
+  reference?: Card["reference"];
   source: Source | null;
   privateThread?: boolean;
   decision?: DecisionCard["decision"];

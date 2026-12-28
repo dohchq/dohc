@@ -1,4 +1,13 @@
-import { Bot, FilePlus2, Globe, RotateCcw, ShieldCheck, Table2, X } from "lucide-react";
+import {
+  Bot,
+  FilePlus2,
+  Globe,
+  MessageCirclePlus,
+  RotateCcw,
+  ShieldCheck,
+  Table2,
+  X,
+} from "lucide-react";
 import {
   memo,
   type Ref,
@@ -56,7 +65,7 @@ import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types"
 import { isMain } from "../../canvasLayout";
 import { overlaps, widgetSize } from "./canvasPlacement";
 import { AgentLight } from "./AgentLight";
-import { SelectionCanvas } from "./SelectionCanvas";
+import { roomLink, SelectionCanvas } from "./SelectionCanvas";
 import { isTypingAhead } from "./typeAhead";
 import { WidgetFrame } from "./WidgetSettings";
 import type { MenuEntry } from "../ui/Menu";
@@ -121,6 +130,7 @@ interface Props {
   // Answers true once the canvas has it too.
   onReuse?(id: string, canvas: string): Promise<true | void>;
   onNewCanvas?(ids: readonly string[]): void;
+  onAskInRoom?(references: readonly string[]): void;
   onExpand(id: string): void;
   // A key gives no warning, so it leaves behind what the canvas mustn't close without one.
   onRemove?(ids: readonly string[], input?: "key"): void;
@@ -313,6 +323,7 @@ function CanvasStageInner(props: Props) {
   >(null);
   const [picked, setPicked] = useState(NONE);
   const newCanvasAction = useRef<HTMLButtonElement>(null);
+  const askAction = useRef<HTMLButtonElement>(null);
   const boxElement = useRef<HTMLDivElement>(null);
   const draftCamera = useRef<Camera | null>(null);
   const draftCards = useRef<ReadonlyMap<string, Bounds> | null>(null);
@@ -558,6 +569,11 @@ function CanvasStageInner(props: Props) {
   };
   const active = () =>
     stage.current && !stage.current.closest("[inert], [hidden]") && !hasBlockingModal();
+  function askInRoom(references: readonly string[]) {
+    if (!active() || gesture.current || peek.shown() || !props.onAskInRoom) return;
+    props.onAskInRoom(references);
+    setPicked(NONE);
+  }
 
   const cardMotion = useCardMotion({
     cards: cardElements,
@@ -1364,25 +1380,25 @@ function CanvasStageInner(props: Props) {
       return;
     const target = event.target as HTMLElement;
     if (event.key === "Escape") {
-      if (target === newCanvasAction.current) stage.current?.focus({ preventScroll: true });
+      if (target.closest(".cv-selection")) stage.current?.focus({ preventScroll: true });
       if (escape()) {
         event.preventDefault();
         event.stopPropagation();
       }
       return;
     }
+    const action = event.shiftKey ? askAction.current : newCanvasAction.current;
     if (
       event.key === "Enter" &&
       snapsFreely(event) &&
-      !event.shiftKey &&
       !event.altKey &&
       (target === stage.current || target.matches(".cv-grip[aria-current=true]")) &&
-      newCanvasAction.current &&
+      action &&
       !peek.shown() &&
       !isTypingAhead()
     ) {
       event.preventDefault();
-      if (!event.repeat) newCanvasAction.current.click();
+      if (!event.repeat) action.click();
       return;
     }
     if (
@@ -1555,23 +1571,38 @@ function CanvasStageInner(props: Props) {
       }}
     >
       {props.background}
-      {props.onNewCanvas && selection.length > 0 && !gestureKind && (
-        <SelectionCanvas
-          key={selection.map((p) => p.id).join(",")}
-          action={newCanvasAction}
-          selected={selection}
-          camera={cameraLink}
-          ink={!!props.ink}
-          onCreate={(ids) => {
-            if (active() && !gesture.current && !peek.shown()) props.onNewCanvas?.(ids);
-          }}
-        />
-      )}
+      {(props.onNewCanvas || (props.onAskInRoom && selection.some(roomLink))) &&
+        selection.length > 0 &&
+        !gestureKind && (
+          <SelectionCanvas
+            key={selection.map((p) => p.id).join(",")}
+            action={newCanvasAction}
+            askAction={askAction}
+            onAsk={props.onAskInRoom && askInRoom}
+            selected={selection}
+            camera={cameraLink}
+            ink={!!props.ink}
+            onCreate={
+              props.onNewCanvas &&
+              ((ids) => {
+                if (active() && !gesture.current && !peek.shown()) props.onNewCanvas?.(ids);
+              })
+            }
+          />
+        )}
       <div className="cv-plane" ref={plane}>
         {contents.map(({ p, body, title }) => {
           const expanded = expandedId === p.id;
           const b = p.bounds;
           const actions: MenuEntry[] = [];
+          const link = roomLink(p);
+          if (link && props.onAskInRoom)
+            actions.push({
+              id: "ask-in-room",
+              label: "Ask in Room",
+              icon: <MessageCirclePlus size={15} />,
+              onSelect: () => askInRoom([link]),
+            });
           if (p.source?.kind === "app" && props.onAppAccess) {
             const { path: appRoot, versionId } = p.source;
             actions.push({
@@ -1680,7 +1711,7 @@ function CanvasStageInner(props: Props) {
                       title={
                         expanded
                           ? "Double-click to restore"
-                          : onMove && props.onNewCanvas
+                          : onMove && (props.onNewCanvas || props.onAskInRoom)
                             ? "Shift-click to select · Double-click to expand"
                             : "Double-click to expand"
                       }

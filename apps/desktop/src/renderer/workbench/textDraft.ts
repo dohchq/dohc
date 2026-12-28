@@ -1,4 +1,20 @@
 import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
+import {
+  extractChatWorkReferenceTokens,
+  formatChatWorkReferenceToken,
+} from "@dohc/workspace-contracts/chat-mentions";
+
+export function withWorkLinks(value: string, references: readonly string[]): string {
+  const added = new Set(references);
+  for (const token of extractChatWorkReferenceTokens(value)) added.delete(token.reference);
+  if (!added.size) return value;
+  const { text, files } = splitComposerDraft(value);
+  return joinComposerDraft(text, [
+    ...files,
+    ...Array.from(added, (reference) => ({ text: formatChatWorkReferenceToken(reference) })),
+  ]);
+}
 
 // A composer's unsent text, held outside the view that sends it. A keystroke
 // renders the composer that shows the text, not the whole view around it.

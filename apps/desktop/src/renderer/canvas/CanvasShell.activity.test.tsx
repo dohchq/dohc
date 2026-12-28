@@ -178,6 +178,7 @@ async function openHome(
       return {
         channels: layouts.map((layout, index) => ({
           id: layout.roomId,
+          fileLinks: { kind: "any" },
           name: layout.channelName,
           folderPath: canvasFolder(layout.id),
           kind: "channel",
@@ -1109,6 +1110,20 @@ function allowCreation(home: Awaited<ReturnType<typeof openHome>>) {
   home.named.createChatChannel = async () => ({ channel: { id: "new-room" } });
   return folder;
 }
+
+it("brings selected work into a connected home's private Room even when Room is off the canvas", async () => {
+  const home = await openHome([card]);
+  home.known.set(reference, "Decision.md");
+  await home.after(() => home.sync({ files: false }));
+  const stage = screen.getByRole("region", { name: "Canvas" });
+  fireEvent.keyDown(stage.querySelector(".cv-grip")!, { key: "Enter", shiftKey: true });
+  fireEvent.click(screen.getByRole("button", { name: "Ask in Room" }));
+  await home.settle();
+  const composer = screen.getByTestId("chats-lane-composer");
+  expect(document.activeElement).toBe(composer);
+  expect(screen.getByRole("button", { name: "Open Decision.md" })).toBeTruthy();
+  expect(stage.querySelector("[data-cv-selected]")).toBeNull();
+});
 
 it("starts a private canvas with only the selected originals and saved address, without launching", async () => {
   const note = { ...card, sticky: true as const, z: 12 };

@@ -6,6 +6,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { WorkspaceSummary, DohcDesktopBridge } from "../../ipc/bridgeContract";
 import { settingsWithAgent } from "../../testing/agentSettings";
 import { deferred } from "../../testing/deferred";
+import { ResizeObserverStub } from "../layout.testSupport";
 import { bridgeMock, channel } from "../workbench/chatBridgeMock.testHarness";
 import { canvasContext } from "./canvasContext.testSupport";
 import { CanvasShell } from "./CanvasShell";
@@ -26,6 +27,7 @@ import {
 } from "@dohc/workspace-contracts/chat-mentions";
 import {
   appendDrawingDraft,
+  appendWorkToRoom,
   appendRoomDraft,
   CanvasRoom,
   EarlierChats,
@@ -63,12 +65,14 @@ function room(
   shared: boolean | "canvas" = false,
   paths = ["Notes.md"],
   report = vi.fn(),
+  focusComposer?: () => void,
 ) {
   return (
     <WorkspaceSessionProvider workspaceId="home">
       <ReactionStoreProvider workspaceId="home">
         <PendingSendsProvider workspaceId="home">
           <DeskRoom
+            focusComposer={focusComposer}
             ctx={canvasContext({
               canvasTitles: new Map([["shop-folder", "Shop"]]),
               folder: id,
@@ -223,6 +227,44 @@ it("shows record fields for a Room work link to a Markdown file in a Collection"
   await waitFor(() => expect(card.textContent).toContain("Party guests"));
   expect(card.textContent).toContain("Singapore");
   expect(getCollection).toHaveBeenCalledWith({ workspaceId: "home", collectionPath: "Guests" });
+});
+
+it("adds only new work chips to the live private draft, including edits that failed to save", async () => {
+  const one = "a".repeat(43);
+  const two = "b".repeat(43);
+  const ctx = canvasContext({
+    folder: "Shop",
+    channel: channel({ id: "Shop", type: "chat", fileLinks: { kind: "any" } }),
+  });
+  const key = 'dohc:room:["home","Shop"]';
+  localStorage.setItem(key, "Older text\n@[Notes.md]");
+  render(room("Shop"));
+  await emptyRoom();
+  const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+    throw new Error("Full");
+  });
+  write(`Compare @[work:${one}] with this`);
+  storage.mockRestore();
+  expect(localStorage.getItem(key)).toContain("Older text");
+  act(() => appendWorkToRoom(ctx, [one, two, two]));
+  expect(localStorage.getItem(key)).toBe(
+    `Compare @[work:${one}] with this\n@[Notes.md] @[work:${two}]`,
+  );
+  expect(ctx.open).toHaveBeenCalledWith({ kind: "room" });
+  expect(started()).toEqual([]);
+});
+
+it("never inserts work in a shared Room or before access is known", () => {
+  for (const destination of [
+    channel({ roomShared: true, fileLinks: { kind: "any" } }),
+    channel({ fileLinks: { kind: "shared", shares: [["Shop"]] } }),
+    channel(),
+  ]) {
+    const ctx = canvasContext({ folder: "Shop", channel: destination });
+    appendWorkToRoom(ctx, ["a".repeat(43)]);
+    expect(localStorage.length).toBe(0);
+    expect(ctx.open).not.toHaveBeenCalled();
+  }
 });
 
 it("keeps a web page from naming people, agents, files or work in the Room draft", () => {
@@ -387,6 +429,34 @@ it("attaches a file to the draft where it was dropped even if the copy finishes 
   expect(screen.getByText(/A video attaches/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Remove clip.mp4" }));
   expect(screen.queryByText("clip.mp4")).toBeNull();
+});
+
+it("returns from a narrow thread to the Room composer without losing the reply", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class extends ResizeObserverStub {
+      constructor(private notify: ResizeObserverCallback) {
+        super();
+      }
+      override observe(node?: Element) {
+        if (node?.getAttribute("data-testid") === "chats-lane")
+          this.notify([{ contentRect: new DOMRect(0, 0, 420, 400) } as ResizeObserverEntry], this);
+      }
+    },
+  );
+  chat.addThread("Shop-thread", "Shop");
+  chat.post("Shop-thread", "message-1", "Opening");
+  const view = render(room("Shop"));
+  const openReply = async () => {
+    fireEvent.click(await screen.findByTestId("chats-lane-reply-in-thread"));
+    return screen.findByTestId<HTMLTextAreaElement>("chats-lane-thread-composer");
+  };
+  fireEvent.change(await openReply(), { target: { value: "My reply" } });
+  expect(screen.queryByTestId("chats-lane-composer")).toBeNull();
+  view.rerender(room("Shop", false, [], vi.fn(), vi.fn()));
+  expect(document.activeElement).toBe(input());
+  view.rerender(room("Shop"));
+  expect((await openReply()).value).toBe("My reply");
 });
 
 it("keeps reply drafts separate and does not route them to a top-level agent", async () => {

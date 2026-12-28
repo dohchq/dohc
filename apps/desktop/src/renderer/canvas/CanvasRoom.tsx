@@ -58,7 +58,7 @@ import {
   MAX_POLL_CHOICE_LENGTH,
   type ComposerPollDraft,
 } from "../workbench/chatPoll";
-import type { TextDraft } from "../workbench/textDraft";
+import { withWorkLinks, type TextDraft } from "../workbench/textDraft";
 import type { CanvasContext, Report } from "./types";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 
@@ -109,18 +109,16 @@ function save(key: string, value: string, report: Report) {
 }
 
 // An import can finish while its room is closed, or after a new view of the room opened.
-const activeDrafts = new Map<string, Set<(value?: string) => void>>();
+// An append from outside the Room needs its live text, even when storage is full.
+const activeDrafts = new Map<string, { value: string; listeners: Set<() => void> }>();
 const draftImports = new Map<string, number>();
 export function roomDraft(key: string, report: Report, unsaved?: Map<string, string>): TextDraft {
-  const latest = () => unsaved?.get(key) ?? read(key);
-  let current = latest();
-  const subscribers = new Set<() => void>();
-  const update = (value?: string) => {
-    if (value !== undefined) current = value;
-    for (const listener of subscribers) listener();
-  };
+  const latest = () => activeDrafts.get(key)?.value ?? unsaved?.get(key) ?? read(key);
   const changed = (value?: string) => {
-    for (const receive of activeDrafts.get(key) ?? []) receive(value);
+    const active = activeDrafts.get(key);
+    if (!active) return;
+    if (value !== undefined) active.value = value;
+    for (const listener of active.listeners) listener();
   };
   const count = () => draftImports.get(key) ?? 0;
   return {
@@ -138,27 +136,19 @@ export function roomDraft(key: string, report: Report, unsaved?: Map<string, str
         };
       },
     },
-    get: () => (subscribers.size ? current : latest()),
+    get: latest,
     set(value) {
       if (save(key, value, report)) unsaved?.delete(key);
       else unsaved?.set(key, value);
       changed(value);
     },
     subscribe(listener) {
-      if (!subscribers.size) {
-        current = latest();
-        const listeners = activeDrafts.get(key) ?? new Set();
-        listeners.add(update);
-        activeDrafts.set(key, listeners);
-      }
-      subscribers.add(listener);
+      const active = activeDrafts.get(key) ?? { value: latest(), listeners: new Set<() => void>() };
+      activeDrafts.set(key, active);
+      active.listeners.add(listener);
       return () => {
-        subscribers.delete(listener);
-        if (!subscribers.size) {
-          const listeners = activeDrafts.get(key);
-          listeners?.delete(update);
-          if (!listeners?.size) activeDrafts.delete(key);
-        }
+        active.listeners.delete(listener);
+        if (!active.listeners.size) activeDrafts.delete(key);
       };
     },
   };
@@ -277,6 +267,21 @@ function resolveChoiceAgentId(
 // Anyone else reading the Room, or not knowing, turns the owner's agent off there.
 export const agentOff = (channel: CanvasContext["channel"]) =>
   channel.fileLinks?.kind === "shared" || channel.roomShared === true;
+
+export const canLinkInRoom = (channel: CanvasContext["channel"]) =>
+  channel.fileLinks?.kind === "any" && !agentOff(channel);
+
+export function appendWorkToRoom(
+  ctx: Pick<CanvasContext, "workspaceId" | "channel" | "report" | "open">,
+  references: readonly string[],
+) {
+  if (!references.length || !canLinkInRoom(ctx.channel)) return;
+  const draft = roomDraft(roomScope(ctx.workspaceId, ctx.channel), ctx.report);
+  const value = draft.get();
+  const next = withWorkLinks(value, references);
+  if (next !== value) draft.set(next);
+  ctx.open({ kind: "room" });
+}
 
 /** Selected local agent id for this canvas's private Room, or undefined when none is chosen or shared. */
 export function useRoomAgentId(

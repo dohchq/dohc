@@ -174,6 +174,8 @@ import { CanvasBrowser } from "./CanvasBrowser";
 import { cleanStartPageUrl } from "./browserUrl";
 import {
   addAnswerToRoom,
+  appendWorkToRoom,
+  canLinkInRoom,
   agentOff,
   CanvasRoom,
   EarlierChats,
@@ -4687,6 +4689,13 @@ const CanvasLayer = memo(function CanvasLayer({
     (ids: readonly string[]) => deskRef.current.createFromSelection(canvas, ids),
     [canvas, deskRef],
   );
+  const onAskInRoom = useCallback(
+    (references: readonly string[]) => {
+      deskRef.current.closeQuestion();
+      appendWorkToRoom(contextForCard, references);
+    },
+    [contextForCard, deskRef],
+  );
   const onReuse = useCallback(
     async (key: string, target: string) => {
       const d = deskRef.current;
@@ -5192,6 +5201,11 @@ const CanvasLayer = memo(function CanvasLayer({
             onMove={onMove}
             onReuse={onReuse}
             onNewCanvas={canCreate ? onNewCanvas : undefined}
+            onAskInRoom={
+              visible && drawHere && !pendingPlanMatches && canLinkInRoom(record.channel)
+                ? onAskInRoom
+                : undefined
+            }
             onExpand={onExpand}
             onRemove={onRemove}
             onAppAccess={onAppAccess}

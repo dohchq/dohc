@@ -978,6 +978,7 @@ export function ChatLane(props: {
         key={`${workspaceId}:${channelId}`}
         deleteAction={messageDelete.action}
         asking={props.asking}
+        revealComposer={!!focusComposer && !props.asking}
         onAskAgent={props.asking ? undefined : props.onAskAgent}
         canAskAgent={props.canAskAgent}
         replyNotice={
