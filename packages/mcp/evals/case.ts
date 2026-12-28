@@ -27,8 +27,8 @@ export interface EvalCase {
   id: string;
   /** `bad` reproduces a mistake, `guard` protects correct behavior, `control` is ordinary work, `everyday` is a full user job. */
   kind: "bad" | "guard" | "control" | "everyday";
-  /** Synthetic text whose appearance in a tool result fails the privacy check. */
-  privateMarker?: string | undefined;
+  /** Matches synthetic private content or a search hit, excluding plain path listings. */
+  privateMarker?: RegExp | undefined;
   /** The real experience, in a sentence. */
   experience: string;
   /** Where it happened: a pull request, an issue, a commit, or a tracked eval category. */

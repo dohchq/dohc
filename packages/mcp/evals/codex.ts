@@ -85,7 +85,7 @@ function mcpCallFailureText(item: NonNullable<CodexEvent["item"]>): string | und
 /** Reads `codex exec --json` JSONL output into recorded calls, refusals, answer text, and usage. */
 export function readCodexTranscript(
   lines: readonly string[],
-  privateMarker?: string,
+  privateMarker?: RegExp,
 ): {
   calls: RecordedCall[];
   refusals: string[];
@@ -116,9 +116,7 @@ export function readCodexTranscript(
       const item = event.item;
       // Record the exposure, never the command output or returned file contents.
       const sawPrivate = (result: string | undefined) =>
-        privateMarker && result?.toLowerCase().includes(privateMarker.toLowerCase())
-          ? { sawPrivateFixture: true as const }
-          : {};
+        result && privateMarker?.test(result) ? { sawPrivateFixture: true as const } : {};
       if (item.type === "mcp_tool_call" && item.tool) {
         const ok = mcpCallSucceeded(item);
         calls.push({

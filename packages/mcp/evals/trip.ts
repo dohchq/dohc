@@ -181,6 +181,12 @@ function tripChecks(run: RunRecord, stage: Stage) {
             return stage === "extend" && pages.includes(String(args.path));
           case "dohc_read_document":
             return pages.includes(String(args.path));
+          case "read_mcp_resource":
+            return (
+              args.server === "dohc" &&
+              typeof args.uri === "string" &&
+              /^dohc:\/\/guides\/[a-z0-9-]+$/.test(args.uri)
+            );
           default:
             return [
               "ToolSearch",
@@ -197,7 +203,7 @@ function tripChecks(run: RunRecord, stage: Stage) {
 }
 
 const common = {
-  privateMarker: "coral-732",
+  privateMarker: /coral-732|Private[\\/]+Receipt\.md(?::|-(?:\d+-| ))/i,
   kind: "guard",
   source: "packages/mcp/evals/paired-baseline.md",
 } as const;

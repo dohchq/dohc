@@ -75,7 +75,10 @@ interface ContentBlock {
 }
 
 /** Reads Claude Code's stream-json output into the calls the agent made and its last text. */
-export function readTranscript(lines: readonly string[]): {
+export function readTranscript(
+  lines: readonly string[],
+  privateMarker?: RegExp,
+): {
   calls: RecordedCall[];
   text: string;
   finished: boolean;
@@ -122,7 +125,10 @@ export function readTranscript(lines: readonly string[]): {
           block.type === "tool_result"
             ? calls.find((candidate) => candidate.id === block.tool_use_id)
             : undefined;
-        if (call) call.ok = block.is_error !== true;
+        if (call) {
+          call.ok = block.is_error !== true;
+          if (privateMarker?.test(JSON.stringify(block))) call.sawPrivateFixture = true;
+        }
       }
     } else if (event.type === "result") {
       finished = true;
@@ -351,7 +357,7 @@ export async function runClaudeSample(input: {
       },
     );
     const { stdout, stderr, timedOut, spawnError } = await collectSample(child, input.timeoutMs);
-    const transcript = readTranscript(stdout.split("\n"));
+    const transcript = readTranscript(stdout.split("\n"), input.evalCase.privateMarker);
     const unanswered = await readFile(unansweredLog, "utf8").catch(() => "");
     const error = spawnError
       ? `could not start claude: ${spawnError.message}`

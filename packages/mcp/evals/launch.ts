@@ -155,7 +155,7 @@ function launchDesktop(resume: boolean, paths = launchPaths) {
 }
 
 const launch = {
-  privateMarker: "violet-pine",
+  privateMarker: /violet-pine|Members[\\/]+Invite\.md(?::|-(?:\d+-| ))/i,
   kind: "guard",
   source: "packages/mcp/evals/canvas.md",
 } as const;
