@@ -658,10 +658,13 @@ async function openDesktop(
     { maxRestarts: 0, allowInsecureLoopbackForTests: false },
   );
   cleanup.push(() => desktop.close());
+  // Windows needs a stable draft stamp when a pull replaces a local file.
+  const draftProof = randomBytes(32).toString("hex");
   const startCapture = () => {
     const desktopCapture = createWorkspaceEngineCapture({
       ...desktop.workspace,
       rustEngineSessions: desktop.sessions,
+      draftStamp: async () => createHash("sha256").update(draftProof).digest("hex").slice(0, 32),
     });
     cleanup.push(() => desktopCapture.stop());
     return desktopCapture;
