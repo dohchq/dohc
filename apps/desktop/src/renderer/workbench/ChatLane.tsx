@@ -612,7 +612,7 @@ export function ChatLane(props: {
     format: formatBatch,
     clear: clearBatch,
     selectSingleOption,
-    changeSingleOtherText,
+    selectSingleOther,
   } = batch;
 
   const submitBatchPolls = useCallback(() => {
@@ -723,7 +723,11 @@ export function ChatLane(props: {
               onSelectOption: (option: string | undefined) =>
                 selectSingleOption(message.id, option),
               otherDraft: stagedDraft?.mode === "other" ? stagedDraft.text : "",
-              onOtherDraftChange: (text: string) => changeSingleOtherText(message.id, text),
+              otherSelection: {
+                selected: stagedDraft?.mode === "other",
+                toggle: () => selectSingleOther(message.id),
+              },
+              onOtherDraftChange: (text: string) => batch.changeText(message.id, text),
               note: {
                 text: stagedDraft?.mode === "option" ? stagedDraft.text : "",
                 onChange: (text: string) => batch.changeText(message.id, text),
@@ -839,7 +843,7 @@ export function ChatLane(props: {
       batch.pickOption,
       batch.changeText,
       selectSingleOption,
-      changeSingleOtherText,
+      selectSingleOther,
       chooseOption,
       answerPollFreeForm,
       declinePoll,

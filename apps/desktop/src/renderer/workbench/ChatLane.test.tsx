@@ -810,9 +810,37 @@ describe("ChatLane", () => {
           within(dock).getByRole("button", { name: kind === "choice" ? "A" : "Your own answer" })
             .dataset.chosen,
         ).toBe("true");
-        expect(
-          (within(dock).getByTestId("chats-lane-multi-poll-note") as HTMLTextAreaElement).value,
-        ).toBe("Only accounts and budgets");
+        const pick = (name: string) => fireEvent.click(within(dock).getByRole("button", { name }));
+        const field = () =>
+          within(dock).getByTestId<HTMLTextAreaElement>("chats-lane-multi-poll-note");
+        expect(field().value).toBe("Only accounts and budgets");
+        pick("B");
+        expect(field().value).toBe("");
+        fireEvent.change(field(), { target: { value: "Keep the colours" } });
+        pick("Your own answer");
+        expect(field().value).toBe(kind === "custom" ? "Only accounts and budgets" : "");
+        fireEvent.change(field(), { target: { value: "A different plan" } });
+        pick("A");
+        expect(field().value).toBe(kind === "choice" ? "Only accounts and budgets" : "");
+        pick("B");
+        expect(field().value).toBe("Keep the colours");
+        pick("Next question");
+        pick("Fresh");
+        bridgeMock.sendChatMessage.mockResolvedValueOnce({
+          message: message({ id: "answer", body: "1. B\n   Keep the colours\n\n2. Fresh" }),
+        });
+        fireEvent.click(within(dock).getByTestId("chats-lane-multi-poll-submit"));
+        await waitFor(() =>
+          expect(bridgeMock.sendChatMessage).toHaveBeenCalledWith(
+            expect.objectContaining({
+              body: "1. B\n   Keep the colours\n\n2. Fresh",
+              resolves: [
+                { messageId: "q1", chosenOption: "B" },
+                { messageId: "q2", chosenOption: "Fresh" },
+              ],
+            }),
+          ),
+        );
       },
     );
   });

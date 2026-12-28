@@ -472,6 +472,91 @@ it("keeps a single choice's note inline across Rooms and sends it with the origi
   expect(JSON.stringify({ ...localStorage })).not.toContain("Use newer photos");
 });
 
+it("keeps each choice's note and the custom answer separate through toggles, Escape and reopening", async () => {
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "size", "Which size?");
+  chat.ask("shop-talk", "size", ["Small box", "Large box"]);
+  const view = render(room("Shop"));
+  const pick = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  const note = () => screen.queryByLabelText<HTMLTextAreaElement>("Note for this choice");
+  const custom = () => screen.getByTestId<HTMLTextAreaElement>("chats-lane-poll-other-input");
+  const saved = () => JSON.stringify({ ...localStorage });
+
+  fireEvent.click(await screen.findByRole("button", { name: "Small box" }));
+  pick("Add a note");
+  fireEvent.change(note()!, { target: { value: "One per item" } });
+  pick("Large box");
+  expect(note()).toBeNull();
+  pick("Add a note");
+  fireEvent.change(note()!, { target: { value: "Pack together" } });
+  pick("Small box");
+  expect(note()?.value).toBe("One per item");
+  pick("Small box");
+  expect(note()).toBeNull();
+  pick("Small box");
+  expect(note()?.value).toBe("One per item");
+  fireEvent.keyDown(note()!, { key: "Escape" });
+  fireEvent.keyDown(screen.getByTestId("chats-lane-poll-send"), { key: "Escape" });
+  expect(note()).toBeNull();
+  pick("Your own answer");
+  expect(custom().value).toBe("");
+  fireEvent.change(custom(), { target: { value: "Use envelopes" } });
+  pick("Large box");
+  expect(note()?.value).toBe("Pack together");
+  expect(saved()).not.toMatch(/Small box|Large box|Which size/);
+  view.rerender(room("Fair"));
+  await emptyRoom();
+  view.rerender(room("Shop"));
+  await screen.findByDisplayValue("Pack together");
+  pick("Your own answer");
+  expect(custom().value).toBe("Use envelopes");
+  fireEvent.keyDown(custom(), { key: "Escape" });
+  pick("Small box");
+  expect(note()?.value).toBe("One per item");
+  fireEvent.click(screen.getByTestId("chats-lane-poll-send"));
+  await screen.findByTestId("chats-lane-decision-resolved");
+  expect(chat.calls("sendChatMessage")).toEqual([
+    expect.objectContaining({
+      body: "Small box\n\nOne per item",
+      resolves: [{ messageId: "size", chosenOption: "Small box" }],
+    }),
+  ]);
+  expect(saved()).not.toMatch(/One per item|Pack together|Use envelopes/);
+});
+
+it("restores older drafts without treating an unavailable choice's note as a custom answer", async () => {
+  chat.addThread("shop-talk", "Shop");
+  for (const id of ["size", "colour", "material"]) {
+    chat.post("shop-talk", id, `Which ${id}?`);
+    chat.automate("shop-talk", id, null);
+    chat.ask("shop-talk", id, ["First", "Second"]);
+  }
+  localStorage.setItem(
+    'dohc:room:["home","Shop"]:answers',
+    JSON.stringify({
+      size: { text: "For prints", choice: 0 },
+      colour: { text: "Blue" },
+      material: { text: "For a missing option", choice: 2 },
+    }),
+  );
+  render(room("Shop"));
+  const dock = within(await screen.findByTestId("chats-lane-multi-poll"));
+  expect(dock.getByDisplayValue("For prints")).toBeTruthy();
+  fireEvent.click(dock.getByRole("button", { name: "Next question" }));
+  expect(dock.getByDisplayValue("Blue")).toBeTruthy();
+  fireEvent.click(dock.getByRole("button", { name: "Next question" }));
+  expect(dock.getByTestId<HTMLTextAreaElement>("chats-lane-multi-poll-note").value).toBe("");
+  fireEvent.click(dock.getByTestId("chats-lane-multi-poll-submit"));
+  await waitFor(() =>
+    expect(chat.calls("sendChatMessage")).toEqual([
+      expect.objectContaining({
+        body: "1. First\n   For prints\n\n2. Blue",
+        resolves: [{ messageId: "size", chosenOption: "First" }, { messageId: "colour" }],
+      }),
+    ]),
+  );
+});
+
 it("keeps answers to several polls when their Room closes, and clears them once sent", async () => {
   chat.addThread("shop-talk", "Shop");
   for (const id of ["size", "colour"]) {

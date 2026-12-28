@@ -310,6 +310,7 @@ export function DecisionStatus(props: {
   declined?: boolean;
   sending?: boolean;
   otherDraft?: string;
+  otherSelection?: { selected: boolean; toggle: () => void };
   onOtherDraftChange?: (text: string) => void;
   onResolve?: (option?: string) => void;
   note?: ChoiceNoteDraft;
@@ -321,9 +322,10 @@ export function DecisionStatus(props: {
   testIdPrefix: string;
 }) {
   const [ownSelectedOption, setOwnSelectedOption] = useState<string | undefined>(undefined);
-  const [otherOpen, setOtherOpen] = useState(() =>
+  const [ownOtherOpen, setOtherOpen] = useState(() =>
     Boolean(props.otherDraft && !props.selectedOption),
   );
+  const otherOpen = props.otherSelection?.selected ?? ownOtherOpen;
   const [ownOtherText, setOwnOtherText] = useState("");
   const [otherError, setOtherError] = useState<string | null>(null);
   const otherInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -442,6 +444,7 @@ export function DecisionStatus(props: {
   const toggleOther = () => {
     if (sending) return;
     setOtherError(null);
+    if (props.otherSelection) return props.otherSelection.toggle();
     if (otherOpen && otherText.trim().length === 0) {
       setOtherOpen(false);
       return;
@@ -451,8 +454,8 @@ export function DecisionStatus(props: {
   };
   const cancelSelection = () => {
     if (sending) return;
+    if (otherOpen || !props.otherSelection) setOtherText("");
     setStagedOption(undefined);
-    setOtherText("");
     setOtherOpen(false);
     setOtherError(null);
   };
@@ -592,6 +595,7 @@ export function DecisionStatus(props: {
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
+                if (props.otherSelection) setStagedOption(undefined);
                 setOtherOpen(false);
                 setOtherError(null);
                 return;

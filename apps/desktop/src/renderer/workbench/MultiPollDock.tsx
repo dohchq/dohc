@@ -39,12 +39,25 @@ export interface BatchPollDraft {
   text: string;
 }
 
-// Unsent answers as their store keeps them, by question: the person's words,
-// and a marked choice by its place, so none of the question's text is kept.
-const UnsentAnswers = z.record(
-  z.string(),
-  z.object({ text: z.string(), choice: z.number().optional() }),
-);
+// Keep only the person's words and option positions. Switching away from a
+// choice hides its note, including from the send path, until it is picked again.
+const ChoiceIndex = z.number().int().nonnegative();
+const UnsentAnswer = z.object({
+  choice: z.union([ChoiceIndex, z.literal("other")]).optional(),
+  notes: z.record(z.string().regex(/^\d+$/), z.string()),
+  other: z.string(),
+});
+type UnsentAnswer = z.infer<typeof UnsentAnswer>;
+
+// Older Rooms kept just the active answer in one text field.
+const LegacyAnswer = z
+  .object({ text: z.string(), choice: ChoiceIndex.optional() })
+  .transform(({ text, choice }): UnsentAnswer => ({
+    choice: choice ?? "other",
+    notes: choice !== undefined && text ? { [choice]: text } : {},
+    other: choice === undefined ? text : "",
+  }));
+const UnsentAnswers = z.record(z.string(), z.union([UnsentAnswer, LegacyAnswer]));
 function readAnswers(saved: string): z.infer<typeof UnsentAnswers> {
   try {
     return UnsentAnswers.parse(JSON.parse(saved));
@@ -60,14 +73,16 @@ function openDrafts(
   decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>,
 ): Map<string, BatchPollDraft> {
   const open = new Map<string, BatchPollDraft>();
-  for (const [messageId, { text, choice }] of Object.entries(readAnswers(saved))) {
+  for (const [messageId, { choice, notes, other }] of Object.entries(readAnswers(saved))) {
     const decision = decisionsByMessage.get(messageId);
-    if (decision?.state !== "open") continue;
-    const option = choice === undefined ? undefined : decision.options?.[choice];
-    open.set(
-      messageId,
-      option === undefined ? { mode: "other", text } : { mode: "option", option, text },
-    );
+    if (decision?.state !== "open" || choice === undefined) continue;
+    if (choice === "other") {
+      open.set(messageId, { mode: "other", text: other });
+    } else {
+      const option = decision.options?.[choice];
+      if (option !== undefined)
+        open.set(messageId, { mode: "option", option, text: notes[choice] ?? "" });
+    }
   }
   return open;
 }
@@ -337,25 +352,25 @@ export function useBatchPolls(input: {
       closed.current = true;
     };
   }, []);
-  const writeDraft = useCallback(
-    (messageId: string, draft: BatchPollDraft | undefined) => {
+  const editDraft = useCallback(
+    (messageId: string, edit: (draft: UnsentAnswer) => void) => {
       if (closed.current) return;
-      const { [messageId]: _, ...next } = readAnswers(answers.get());
-      if (draft) {
-        const choice =
-          draft.option === undefined
-            ? -1
-            : (decisionsByMessage.get(messageId)?.options?.indexOf(draft.option) ?? -1);
-        next[messageId] = { text: draft.text, ...(choice >= 0 ? { choice } : {}) };
-      }
+      const next = readAnswers(answers.get());
+      const draft: UnsentAnswer = next[messageId] ?? { notes: {}, other: "" };
+      edit(draft);
+      if (draft.choice === undefined && !draft.other && !Object.keys(draft.notes).length)
+        delete next[messageId];
+      else next[messageId] = draft;
       saveAnswers(answers, next);
     },
-    [answers, decisionsByMessage],
+    [answers],
   );
   useEffect(() => {
-    for (const messageId of Object.keys(readAnswers(saved)))
-      if (decisionsByMessage.get(messageId)?.state === "resolved") writeDraft(messageId, undefined);
-  }, [decisionsByMessage, saved, writeDraft]);
+    const resolved = Object.keys(readAnswers(saved)).filter(
+      (id) => decisionsByMessage.get(id)?.state === "resolved",
+    );
+    if (resolved.length) takeAnswers(answers, resolved)();
+  }, [answers, decisionsByMessage, saved]);
 
   useEffect(() => {
     setSticky(null);
@@ -404,53 +419,63 @@ export function useBatchPolls(input: {
     prevIdsRef.current = ids;
   }, [drafts, inlineNotes, open, polls, sticky, stickyMatched]);
 
+  const selectSingleOption = useCallback(
+    (messageId: string, option: string | undefined) => {
+      const index =
+        option === undefined
+          ? -1
+          : (decisionsByMessage.get(messageId)?.options?.indexOf(option) ?? -1);
+      editDraft(messageId, (draft) => {
+        draft.choice = index >= 0 ? index : undefined;
+      });
+    },
+    [decisionsByMessage, editDraft],
+  );
+
   const pickOption = useCallback(
     (messageId: string, option: string) => {
       const drafts = latestDrafts();
-      const previous = drafts.get(messageId);
-      const wasAnswered = isBatchDraftAnswered(previous);
-      const draft: BatchPollDraft = { mode: "option", option, text: previous?.text ?? "" };
-      const next = drafts.set(messageId, draft);
-      writeDraft(messageId, draft);
+      const wasAnswered = isBatchDraftAnswered(drafts.get(messageId));
+      selectSingleOption(messageId, option);
       setCollapsed(false);
       setActiveId(
-        !wasAnswered ? (nextUnansweredPollId(polls, next, messageId) ?? messageId) : messageId,
+        !wasAnswered ? (nextUnansweredPollId(polls, drafts, messageId) ?? messageId) : messageId,
       );
     },
-    [latestDrafts, polls, writeDraft],
+    [latestDrafts, polls, selectSingleOption],
+  );
+
+  const selectSingleOther = useCallback(
+    (messageId: string) => {
+      editDraft(messageId, (draft) => {
+        draft.choice = draft.choice === "other" && !draft.other.trim() ? undefined : "other";
+      });
+    },
+    [editDraft],
   );
 
   const selectOther = useCallback(
     (messageId: string) => {
-      const previous = latestDrafts().get(messageId);
-      const off = previous?.mode === "other" && previous.text.trim().length === 0;
-      writeDraft(messageId, off ? undefined : { mode: "other", text: previous?.text ?? "" });
+      selectSingleOther(messageId);
       setCollapsed(false);
       setActiveId(messageId);
     },
-    [latestDrafts, writeDraft],
+    [selectSingleOther],
   );
 
   const changeText = useCallback(
     (messageId: string, text: string) => {
-      writeDraft(messageId, { mode: "other", ...latestDrafts().get(messageId), text });
+      editDraft(messageId, (draft) => {
+        if (typeof draft.choice === "number") {
+          if (text) draft.notes[draft.choice] = text;
+          else delete draft.notes[draft.choice];
+        } else {
+          if (text) draft.choice = "other";
+          draft.other = text;
+        }
+      });
     },
-    [latestDrafts, writeDraft],
-  );
-
-  const selectSingleOption = useCallback(
-    (messageId: string, option: string | undefined) => {
-      if (option !== undefined) writeDraft(messageId, { mode: "option", option, text: "" });
-      else if (latestDrafts().get(messageId)?.mode === "option") writeDraft(messageId, undefined);
-    },
-    [latestDrafts, writeDraft],
-  );
-
-  const changeSingleOtherText = useCallback(
-    (messageId: string, text: string) => {
-      writeDraft(messageId, text.length === 0 ? undefined : { mode: "other", text });
-    },
-    [writeDraft],
+    [editDraft],
   );
 
   const clear = useCallback(() => {
@@ -477,7 +502,7 @@ export function useBatchPolls(input: {
     selectOther,
     changeText,
     selectSingleOption,
-    changeSingleOtherText,
+    selectSingleOther,
     clear,
     format,
   };
