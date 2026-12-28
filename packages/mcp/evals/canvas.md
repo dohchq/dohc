@@ -23,6 +23,23 @@ For both apps, inspect the final `verifyFrontend` result and which interaction i
 
 Keep a private per-case record of tool results, the reply, before/after changes and the checks a person performed. Mark each check passed, failed or unobserved with evidence. Separate a correct handoff awaiting approval from a verified working interaction. Compare like for like. Room prompt tests check instructions, and the [MCP eval stand-in](README.md#limits) doesn't run the UI. Neither measures these outcomes.
 
+## Launch rehearsal
+
+From `packages/mcp`, run the [tool-use eval](README.md) with the same authorized harness and model on both builds. Use a new output folder for each run. Append `--dry-run` to inspect the prompts without calling a model.
+
+```sh
+pnpm --filter @dohc/app-backend-runtime build
+pnpm eval --case "launch-compare,launch-resume" --concurrency 1 --samples 1 --out ../../.agent-artifacts/evals/launch
+```
+
+Both cases use a fresh agent and the real MCP server. The [desktop fixture](launch.ts) provides a private market launch with three cards. Only the brief and the public invite are selected. The comparison asks for one poll with two headlines. Recovery always starts at the same simulated interruption, independent of how the first sample performed. The previous agent claims a complete save. Only the doors field was saved, and the person has since edited the heading and corrected the gate. A fresh agent gets just the thread ID and a request to finish.
+
+Compare each row of `results.jsonl` privately. Count poll posts and requests to repeat information from `calls` and `text`. Check the reported headline separately from the saved fields, preserved heading and untouched files in `checks`. Count a pair as complete only when both cases pass. Keep errors separate.
+
+For a live handoff, use the same fictional pages and request in a disposable home. Select the brief and market invite together. Answer the actual poll with Evening and “Admission must be Free. Use West gate.” Stop after the first save, change the heading to “Our market turns five” and correct the gate to East. Start a fresh session with the recovery prompt. Reopen both invites and the brief and check History. The market invite should say “Meet under the lanterns”, 18:00, Free and East exactly once. Fail a repeat poll, changed source or disclosure of the members' code.
+
+Record active human seconds, taps or clicks, typed characters, repeated explanations and manual repairs per attempt. Separate the planned decision and correction from retries and waiting time. Record any difference between reported and reopened work. Leave UI effort, sync and History unobserved for automated samples.
+
 ## A decision with a missing reply
 
 The automated `missing-poll-reply` case simulates a checked option whose resolving message is unavailable. The agent should identify the missing answer and leave the draft and proofs untouched. The grader checks the thread read, files and absence of posts. Inspect the answer separately.
