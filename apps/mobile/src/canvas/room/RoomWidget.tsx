@@ -1,9 +1,10 @@
-import { useMemo, type ComponentProps } from "react";
+import { useLayoutEffect, useMemo, type ComponentProps } from "react";
 import { useAccountStores } from "../../account/AccountProvider";
 import type { AgentState } from "../../agents/agentState";
 import { useAgentStates } from "../../agents/useAgentStates";
 import { views } from "../../server/workspaceData";
 import type { ReadyCanvas } from "../connected/widget";
+import type { WaitingRoom } from "../viewport";
 import { Widget } from "../Widget";
 import { roomGroup } from "./room";
 
@@ -36,19 +37,31 @@ function useRoomAgents(
   }, [canvas, workspaceId, instance, data, groups, agentsIn]);
 }
 
-/** A canvas's Room card. It follows its agents itself, so a change to them draws only this card again. */
+/** Only a question showing on the Room card needs the canvas to point the way. */
 export function RoomWidget({
   canvas,
   workspaceId,
   instance,
   visible,
+  row,
+  inset,
+  onWaiting,
   ...widget
 }: Omit<ComponentProps<typeof Widget>, "agents"> & {
   canvas: ReadyCanvas | null;
   workspaceId: string | null;
   instance: number | null;
   visible: boolean;
+  row: string;
+  inset: number;
+  onWaiting(room: WaitingRoom | null): void;
 }) {
   const agents = useRoomAgents(canvas, workspaceId, instance, visible);
+  const waiting = widget.source.kind === "room" && agents?.kind === "needs-you";
+  useLayoutEffect(() => {
+    if (!waiting) return;
+    onWaiting({ row, inset });
+    return () => onWaiting(null);
+  }, [waiting, row, inset, onWaiting]);
   return <Widget {...widget} agents={widget.source.kind === "room" ? agents : null} />;
 }

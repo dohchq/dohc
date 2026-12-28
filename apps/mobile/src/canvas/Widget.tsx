@@ -19,6 +19,7 @@ import { spokenState, type AgentState } from "../agents/agentState";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import type { WidgetChange } from "./sources/changes";
+import { WIDGET_ICON as ICON, WIDGET_PAD as PAD } from "./viewport";
 import type { useCanvasSources } from "./sources/useCanvasSources";
 import { SpringPressable, WIDE_GIVE } from "../SpringPressable";
 
@@ -160,7 +161,7 @@ export function Widget({
         compact ? styles.line : styles.widget,
         record && !compact && styles.record,
         {
-          borderColor: theme.line,
+          borderColor: agents?.kind === "needs-you" ? theme.danger : theme.line,
           backgroundColor: compact ? theme.bg : widgetBackground(note, dark, theme),
         },
         pressOpacity(pressed, 0.7),
@@ -252,9 +253,6 @@ export function Widget({
     </View>
   );
 }
-
-const PAD = 16;
-const ICON = 24;
 
 const styles = StyleSheet.create({
   holder: { flexGrow: 1 },
