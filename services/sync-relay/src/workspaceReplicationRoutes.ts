@@ -841,6 +841,12 @@ async function drainWorkspaceLiveNotesForRotation(input: {
   const drainedObjects = new Set<string>();
   const enrollments = storage.listWorkspaceLiveEnrollmentsForDrain(workspaceId);
   try {
+    // Retired notes can still have open sockets even when no note needs stopping.
+    if (enrollments.length === 0) {
+      signal.throwIfAborted();
+      if (reauthenticate) await reauthenticate();
+      guard();
+    }
     for (const row of enrollments) {
       signal.throwIfAborted();
       if (reauthenticate) await reauthenticate();

@@ -295,6 +295,36 @@ describe("workspace identity rotation auto-drain", () => {
     }
   });
 
+  it("rechecks the owner before closing sockets when only a retired note awaits release", async () => {
+    const resolveActor = vi.fn(resolveTestActor);
+    const stop = vi.fn();
+    const { storage, call } = await setupDrain({ stop, resolveActor });
+    storage.setServiceHostEnrollmentEnabled({
+      workspaceId: "ws-1",
+      path: "notes/hello.md",
+      ownerUserId: "owner",
+      enabled: false,
+      retire: true,
+      nowMs: Date.now(),
+      guard() {},
+    });
+    const rotate = () =>
+      call("owner", "/sync/ws-1/epoch", { replicationEpoch: EPOCH_2, streamIdentity: STREAM_2 });
+
+    resolveActor.mockImplementationOnce(resolveTestActor).mockReturnValueOnce({
+      userId: "other-user",
+      workspaceId: "ws-1",
+    });
+    expect((await rotate()).status).toBe(404);
+    expect(liveEditors(storage).liveObjects("ws-1").size).toBe(1);
+    expect(storage.workspaceHasLiveNote("ws-1")).toBe(true);
+
+    expect((await rotate()).status).toBe(200);
+    expect(liveEditors(storage).liveObjects("ws-1").size).toBe(0);
+    expect(storage.workspaceHasLiveNote("ws-1")).toBe(false);
+    expect(stop).not.toHaveBeenCalled();
+  });
+
   it("rechecks authorization after waiting on drain and refuses if the session was revoked", async () => {
     let revoked = false;
 
