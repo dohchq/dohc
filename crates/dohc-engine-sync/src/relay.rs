@@ -3251,7 +3251,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             )
             .map_err(local)?,
         );
-        let pass = match self.apply_pulled(
+        let result = self.apply_pulled(
             store,
             cache,
             workspace_id,
@@ -3262,26 +3262,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             None,
             faults,
             leases,
-        ) {
-            Ok(Applying::Done(pass)) => *pass,
-            Ok(Applying::Suspended(pending)) => {
-                self.continuation
-                    .keep(workspace_id, Fetched::Ordinary(fetch), progress);
-                return Err(RelayError::ValidationPending(pending));
-            }
-            Ok(Applying::Checking(check)) => {
-                self.continuation
-                    .keep(workspace_id, Fetched::Ordinary(fetch), progress);
-                return Err(self.local(check));
-            }
-            Err(error) => {
-                if lock_or_recover(&self.pending_preparation).is_some() {
-                    self.continuation
-                        .keep(workspace_id, Fetched::Ordinary(fetch), progress);
-                }
-                return Err(error);
-            }
-        };
+        );
+        let (fetch, pass) =
+            self.finish_apply(workspace_id, result, fetch, Fetched::Ordinary, progress)?;
         let reference_pages_remaining = fetch.reference_page.2;
         learn_work_reference_page(
             store,
@@ -3960,7 +3943,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
             },
         };
-        let pass = match self.apply_pulled(
+        let result = self.apply_pulled(
             store,
             cache,
             workspace_id,
@@ -3971,26 +3954,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             Some(relay_namespace),
             faults,
             leases,
-        ) {
-            Ok(Applying::Done(pass)) => *pass,
-            Ok(Applying::Suspended(pending)) => {
-                self.continuation
-                    .keep(workspace_id, Fetched::Hosted(fetch), progress);
-                return Err(RelayError::ValidationPending(pending));
-            }
-            Ok(Applying::Checking(check)) => {
-                self.continuation
-                    .keep(workspace_id, Fetched::Hosted(fetch), progress);
-                return Err(self.local(check));
-            }
-            Err(error) => {
-                if lock_or_recover(&self.pending_preparation).is_some() {
-                    self.continuation
-                        .keep(workspace_id, Fetched::Hosted(fetch), progress);
-                }
-                return Err(error);
-            }
-        };
+        );
+        let (fetch, pass) =
+            self.finish_apply(workspace_id, result, fetch, Fetched::Hosted, progress)?;
         let HostedFetch {
             replica,
             backfill,
@@ -4522,6 +4488,34 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             page_reads: Default::default(),
             reader: Default::default(),
             check_failed: false,
+        }
+    }
+
+    fn finish_apply<F>(
+        &self,
+        workspace_id: &str,
+        result: Result<Applying, RelayError>,
+        fetch: F,
+        wrap: fn(F) -> Fetched,
+        progress: ApplyProgress,
+    ) -> Result<(F, AppliedPass), RelayError> {
+        let keep = |fetch| self.continuation.keep(workspace_id, wrap(fetch), progress);
+        match result {
+            Ok(Applying::Done(pass)) => Ok((fetch, *pass)),
+            Ok(Applying::Suspended(pending)) => {
+                keep(fetch);
+                Err(RelayError::ValidationPending(pending))
+            }
+            Ok(Applying::Checking(check)) => {
+                keep(fetch);
+                Err(self.local(check))
+            }
+            Err(error) => {
+                if lock_or_recover(&self.pending_preparation).is_some() {
+                    keep(fetch);
+                }
+                Err(error)
+            }
         }
     }
 
