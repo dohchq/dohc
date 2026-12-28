@@ -451,6 +451,37 @@ describe("canvas file refresh", () => {
     });
   });
 
+  it("answers both callers of an invalidated in-flight walk without another walk or revision", async () => {
+    const h = await harness();
+    const { workspaceId, rootPath } = h.workspace;
+    await writeFile(join(rootPath, "a.md"), "before");
+    h.listing.mockImplementationOnce(async () => {
+      const listing = await listFiles(rootPath);
+      h.listings.invalidate({ workspaceId });
+      return listing;
+    });
+
+    const replies = await Promise.all([h.refresh(), h.refresh()]);
+    expect(h.listing).toHaveBeenCalledOnce();
+    for (const reply of replies) {
+      expect(reply).toEqual({
+        kind: "full",
+        listing: {
+          files: [{ path: "a.md", kind: "file" }],
+          folders: [],
+          visibility: expect.objectContaining({ status: "ready" }),
+        },
+      });
+    }
+    const next = await h.refresh();
+    expect(h.listing).toHaveBeenCalledTimes(2);
+    expect(next.revision).toBeDefined();
+    await expect(h.refresh(next.revision)).resolves.toMatchObject({
+      kind: "unchanged",
+      cached: true,
+    });
+  });
+
   it.each(["replacement", "unhealthy", "retired"])(
     "checks for %s during the visibility read",
     async (change) => {

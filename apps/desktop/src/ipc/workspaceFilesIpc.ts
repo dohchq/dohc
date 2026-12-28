@@ -375,6 +375,9 @@ export function createWorkspaceFilesIpc<
             return { kind: "unchanged", cached: true, visibility, revision };
           return { kind: "full", listing: { ...listing, visibility }, revision };
         }
+        // A fresh walk still answers its callers, including those that joined
+        // it. Drop the revision so the next refresh cannot reuse those names.
+        if (!listing.cached) return { kind: "full", listing: { ...listing, visibility } };
       }
       const listing = await load();
       const visibility = await readWorkspaceListingVisibility(workspace);
