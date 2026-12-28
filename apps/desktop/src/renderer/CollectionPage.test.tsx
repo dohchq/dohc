@@ -663,7 +663,7 @@ const CHECKBOX_SCHEMA: CollectionSchema = {
 };
 
 describe("cell write queue", () => {
-  it("settles a checkbox repair even when the previous value was a large integer", async () => {
+  it("settles a checkbox repair and restores the exact integer on Undo", async () => {
     const doc = new Y.Doc();
     doc.getMap("frontmatter").set("id", "rec-1");
     doc.getMap("frontmatter").set("done", 9007199254740993n);
@@ -676,6 +676,8 @@ describe("cell write queue", () => {
       page.rerender(pageWithHost());
     }
     expect(hasPendingCollectionFieldWrites()).toBe(false);
+    fireEvent.click(await screen.findByRole("button", { name: "Undo last edit" }));
+    expect(doc.getMap("frontmatter").get("done")).toBe(9007199254740993n);
   });
 
   it("keeps a queued edit and finishes it after the page unmounts", async () => {

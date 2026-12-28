@@ -41,25 +41,6 @@ export const RECORD_ADMISSION_WAIT_MS = 45_000;
 const OWNER_WAITING_MESSAGE = "Waiting for the owner's dohc";
 
 /**
- * Frontmatter values are what js-yaml round-trips. The one indexed shape it
- * cannot carry as-is is bigint (the engine's wire marker for big integers):
- * write it back as a number when exact, else as its decimal text.
- */
-export function frontmatterWriteValue(value: CollectionValue): unknown {
-  if (typeof value === "bigint") {
-    const max = BigInt(Number.MAX_SAFE_INTEGER);
-    return value <= max && value >= -max ? Number(value) : value.toString();
-  }
-  if (Array.isArray(value)) return value.map(frontmatterWriteValue);
-  if (value !== null && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [key, frontmatterWriteValue(entry)]),
-    );
-  }
-  return value;
-}
-
-/**
  * Applies a cell edit and holds its lease until the asynchronous save settles.
  * A `createOption` edit first writes its option to the collection's schema —
  * under the queue's ownership, so lineage gates wait for the whole edit and a
@@ -72,7 +53,7 @@ export function CollectionRecordFieldWrite({
   change,
   createOption,
   newRecord = false,
-  removesField = false,
+  undo,
   onPrepared,
   onPreparationStarted,
   onMutationStarted,
@@ -90,8 +71,7 @@ export function CollectionRecordFieldWrite({
   // undefined for a plain edit or once the schema write landed.
   createOption?: string;
   newRecord?: boolean;
-  // An undo of an edit to a field the record had none of: the field goes, rather than holding null.
-  removesField?: boolean;
+  undo?: CollectionFieldUndo;
   // The option's schema write landed: the queue clears it from the entry so
   // a later failure's retry does not redo a landed schema write.
   onPrepared: () => void;
@@ -294,6 +274,7 @@ export function CollectionRecordFieldWrite({
       return;
     }
     if (
+      !undo &&
       selectionChangedSinceEdit(
         doc.getMap(FRONTMATTER_FIELD).get(change.field),
         change.previousValues,
@@ -311,6 +292,16 @@ export function CollectionRecordFieldWrite({
     const before = Object.hasOwn(fields, change.field)
       ? (fields[change.field] as CollectionValue)
       : undefined;
+    const removesField = undo === "remove-field";
+    // Undo compares stored values. A missing field, null and [] all look empty in a picker.
+    if (
+      undo &&
+      !sameFrontmatterValue(before, removesField ? undefined : change.value) &&
+      !change.previousValues?.some((value) => sameFrontmatterValue(before, value))
+    ) {
+      onFailed(UNDO_CHANGED_MESSAGE);
+      return;
+    }
     if (removesField && before === undefined) {
       // The field is already gone, so no save follows: the write is done here.
       applied.current = true;
@@ -321,7 +312,7 @@ export function CollectionRecordFieldWrite({
     }
     try {
       if (removesField) patchFrontmatter(doc, new Map(), [change.field]);
-      else setFrontmatterValue(doc, change.field, frontmatterWriteValue(change.value));
+      else setFrontmatterValue(doc, change.field, change.value);
     } catch {
       onFailed(PROPERTIES_READ_ONLY_REASON);
       return;
@@ -330,7 +321,7 @@ export function CollectionRecordFieldWrite({
     appliedDoc.current = doc;
     onApplied?.(before);
   }, [
-    removesField,
+    undo,
     checkedClear,
     docState.opening,
     docState.available,
@@ -870,7 +861,7 @@ function failCollectionFieldWrite(
   settleNewRecordWrites(head);
   const key = keyFor(head.workspaceId, head.collectionPath);
   const current = statuses.get(key) ?? EMPTY_STATUS;
-  if (head.undo && message === CHANGED_SELECTION_MESSAGE) {
+  if (head.undo && message === UNDO_CHANGED_MESSAGE) {
     statuses.set(key, { ...current, error: UNDO_CHANGED_MESSAGE, waiting: null });
     head.onRetained?.();
     notify();
@@ -1450,7 +1441,7 @@ export function CollectionFieldWriteHost() {
           change={head.change}
           createOption={head.createOption}
           newRecord={head.opensNewRecord}
-          removesField={head.undo === "remove-field"}
+          undo={head.undo}
           onWaiting={(message) => {
             const key = keyFor(head.workspaceId, head.collectionPath);
             const status = statuses.get(key) ?? EMPTY_STATUS;

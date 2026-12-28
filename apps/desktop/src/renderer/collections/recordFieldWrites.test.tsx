@@ -112,13 +112,18 @@ describe("retained failures", () => {
     await waitFor(() => expect(doc.getMap("frontmatter").has("status")).toBe(false));
   });
 
-  it("ends an undo that finds the field changed since, so nothing waits for it", async () => {
+  it.each([
+    { saved: ["a", "b"], current: ["c"], original: ["a"] },
+    { saved: null, current: undefined, original: "done" },
+    { saved: [], current: null, original: ["a"] },
+    { saved: "done", current: null, original: undefined },
+  ])("keeps $current when undoing $saved", async ({ saved, current, original }) => {
     render(<CollectionFieldWriteHost />);
     const ended = vi.fn();
-    const undo = { ...CHANGE, value: ["a"], previousValues: [["a", "b"]] };
+    const undo = { ...CHANGE, value: original ?? null, previousValues: [saved] };
     const doc = new Y.Doc();
     doc.getMap("frontmatter").set("id", "rec-1");
-    doc.getMap("frontmatter").set("status", ["c"]);
+    if (current !== undefined) doc.getMap("frontmatter").set("status", current);
     docMock.current = engineDocState({ available: true, doc });
     const refused = vi.fn();
     const undoIt = () =>
@@ -132,10 +137,11 @@ describe("retained failures", () => {
         undefined,
         ended,
         false,
-        "put-back",
+        original === undefined ? "remove-field" : "put-back",
         refused,
       );
     act(undoIt);
+    expect(doc.getMap("frontmatter").get("status")).toEqual(current);
     await waitFor(() => expect(ended).toHaveBeenCalledOnce());
     expect(collectionWriteFailures()).toEqual([]);
     expect(refused).toHaveBeenCalledOnce();
