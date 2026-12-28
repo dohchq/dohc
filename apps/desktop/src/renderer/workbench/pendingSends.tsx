@@ -465,12 +465,6 @@ export function PendingSendNotices() {
         message: failedWords(row),
         quiet: announced.has(row.id),
         retry: () => store.retry(row.id),
-        action: {
-          label: chatWords.discard,
-          run: () => store.discard(row.id),
-          ends: true,
-          afterRetry: true,
-        },
         target: row.start ? { to: "chat-channel", channel: row.start.channelId } : row.target,
         identity: `chat-send:${row.id}`,
       });
