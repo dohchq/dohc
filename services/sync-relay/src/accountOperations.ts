@@ -353,8 +353,7 @@ async function answer(
         return phoneWire("fileChats", await listFileChats(chats, request.args.path, PLATFORM));
       case "chat": {
         const read = await readChat(chats, request.args, visitor.phone ? "phone" : "cli");
-        if (visitor.phone && replica.storageBlocked && read.ok)
-          hideUnpublishedAnswers(storage, replica, read);
+        if (visitor.phone && read.ok) hideUnpublishedAnswers(storage, replica, read);
         if ("stream" in read) return phoneWire("chatStream", read);
         return phoneWire(
           "chatThread",
@@ -425,9 +424,19 @@ function hideUnpublishedAnswers(
     }
     return pending.get(message.id) !== false;
   };
-  if ("stream" in read)
-    read.stream.items = read.stream.items.filter((item) => visible(item.message));
-  else {
+  if ("stream" in read) {
+    read.stream.items = read.stream.items.filter(({ message, post }) => {
+      if (
+        post &&
+        message.resolvedByMessageId &&
+        pending.get(message.resolvedByMessageId) === false
+      ) {
+        post.replyCount = Math.max(0, post.replyCount - 1);
+        delete post.lastReplyAtMs;
+      }
+      return visible(message);
+    });
+  } else {
     read.messages = read.messages.filter(visible);
     // The phone uses structured messages. The engine's Markdown includes local decisions.
     read.projection.text = "";

@@ -71,10 +71,8 @@ export interface AutomationReplica {
   /** Aborts when the replica closes or its engine exits. */
   readonly signal: AbortSignal;
   nextRequestId(): number;
-  /** A copy reopened for phone reads must finish its first push before hosting automations. */
-  readonly waitingForFirstPush?: boolean;
-  /** The last push hit storage quota. The phone must distinguish replica-local answers. */
-  readonly storageBlocked?: boolean;
+  /** A copy pulling past a quota failure must sync fully before hosting automations. */
+  readonly waitingForPush?: boolean;
   /** Only an owner phone read can use a completed pull when storage blocked the push. */
   sync(signal?: AbortSignal, purpose?: "phone-read"): Promise<void>;
   busy(): boolean;
@@ -678,7 +676,7 @@ export async function startAutomationReplicas(options: {
         const canPullForPhone = () =>
           replica.reasons.some((reason) => reason === "account" || reason === "publication") &&
           (!replica.reasons.includes("automation") ||
-            replica.waitingForFirstPush ||
+            replica.waitingForPush ||
             !replicas.has(row.workspaceId));
         let quota: EngineRequestError | undefined;
         const push = async () => {
@@ -687,21 +685,32 @@ export async function startAutomationReplicas(options: {
               pushMore = (await replication.push(callerSignal)).hasMore;
           } catch (error) {
             if (!pushQuotaExceeded(error) || !canPullForPhone()) throw error;
+            // The workspace can start requesting an executor while the pull is in flight.
+            replica.waitingForPush = true;
             quota = error;
           }
         };
         await push();
         // Each committed page is heard at once, so a later page that fails loses nothing already applied.
-        for (let round = 0; pullMore && round < rounds; round++) {
-          // A page with no file paths can still carry Group messages.
-          pullMore = (
-            await replication.pull(callerSignal, (page) => {
-              replica.holdsWork = page.holdsWork;
-              failuresSincePage.delete(row.workspaceId);
-              applied += page.applied;
-              options.onPulled?.(row.workspaceId, page.changedPaths);
-            })
-          ).hasMore;
+        try {
+          for (let round = 0; pullMore && round < rounds; round++) {
+            // A page with no file paths can still carry Group messages.
+            pullMore = (
+              await replication.pull(callerSignal, (page) => {
+                replica.holdsWork = page.holdsWork;
+                failuresSincePage.delete(row.workspaceId);
+                applied += page.applied;
+                options.onPulled?.(row.workspaceId, page.changedPaths);
+              })
+            ).hasMore;
+          }
+        } catch (error) {
+          // A failed inbound read must not turn a quota-blocked write into a final refusal.
+          if (!quota || purpose === "phone-read" || !replicas.has(row.workspaceId)) throw error;
+          replicaSignal.throwIfAborted();
+          callerSignal?.throwIfAborted();
+          current();
+          throw quota;
         }
         // What it applied can make the copy save a file of its own, as one that keeps a late edit of a replaced note.
         // The relay hears of it now, not at the next sync, so a phone that keeps its file list misses nothing.
@@ -713,7 +722,7 @@ export async function startAutomationReplicas(options: {
           syncRetries.delete(row.workspaceId);
           failedSyncs.delete(row.workspaceId);
           busyRefusals.delete(row.workspaceId);
-        }
+        } else current();
         // A copy left with more to pull is behind the relay, so it replays nothing until a sync catches it up.
         if ((!quota && pushMore) || pullMore) {
           replayAsked = false;
@@ -728,12 +737,11 @@ export async function startAutomationReplicas(options: {
         // Only this read can use the completed pull. Preserve the failure for retry,
         // ordinary sync, and replay, including when the second push hit the limit.
         if (quota) {
-          current();
           readAfterQuota = quota;
           throw quota;
         }
-        if (replica.waitingForFirstPush) {
-          replica.waitingForFirstPush = false;
+        if (replica.waitingForPush) {
+          replica.waitingForPush = false;
           options.onChanged?.(row.workspaceId);
         }
         // The first sync that catches a registered copy up since it fell behind, such as a request's, asks for the pass
@@ -801,10 +809,7 @@ export async function startAutomationReplicas(options: {
       nextRequestId,
       pulledHead: 0,
       filled: false,
-      waitingForFirstPush: false,
-      get storageBlocked() {
-        return pushQuotaExceeded(failedSyncs.get(row.workspaceId));
-      },
+      waitingForPush: false,
       holdsWork: true,
       withRecordWork,
       withSyncPaused,
@@ -845,9 +850,8 @@ export async function startAutomationReplicas(options: {
       // Its phone writes are looked at before the handle goes, as after any failed sync.
       if (!replicaSignal.aborted)
         await inspectAfterFailure(engineClient, handle, row.workspaceId, row.incarnation, error);
-      if (!replicaSignal.aborted && replica.filled && pushQuotaExceeded(error)) {
-        replica.waitingForFirstPush = true;
-      } else {
+      // Keep a quota-blocked phone copy, still filling if it exhausted this pass's pull budget.
+      if (replicaSignal.aborted || !replica.waitingForPush || !pushQuotaExceeded(error)) {
         await release();
         throw error;
       }

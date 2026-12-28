@@ -859,6 +859,7 @@ describe("the automation replicas", () => {
       "sync.push",
     );
     engine.failPush(quota);
+    engine.backlog(33); // One more page than the first pass can pull.
     const { running, pass } = await stepped(
       storage,
       () => new Map([[WORKSPACE, ["account"] as const]]),
@@ -867,13 +868,15 @@ describe("the automation replicas", () => {
     const copy = running.replica(WORKSPACE)!;
     expect(engine.methods()).toContain("sync.commitCursor");
     expect(running.failedSyncs().get(WORKSPACE)).toBe(quota);
-    expect(copy.waitingForFirstPush).toBe(true);
+    expect(copy.waitingForPush).toBe(true);
+    expect(running.filling(WORKSPACE)).toBe(true);
     await copy.sync(undefined, "phone-read");
+    expect(running.filling(WORKSPACE)).toBe(false);
     await expect(copy.sync()).rejects.toBe(quota);
     engine.failPush(false);
     await pass(WORKSPACE);
     expect(copy.pulledHead).toBeGreaterThan(0);
-    expect(copy.waitingForFirstPush).toBe(false);
+    expect(copy.waitingForPush).toBe(false);
     expect(running.failedSyncs().has(WORKSPACE)).toBe(false);
   });
 
