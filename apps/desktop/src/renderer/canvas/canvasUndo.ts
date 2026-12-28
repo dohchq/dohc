@@ -119,7 +119,7 @@ export function createCanvasUndo(session: WorkspaceSession) {
         cards: layout.cards.map((c) => (c === now ? card : c)),
       });
       if (!was) {
-        if (want && !now) next = restoreCard(layout, want);
+        if (want && !now) next = restoreCard(layout, want, before.cards);
       } else if (!now || now.reference !== was.reference) continue;
       else if (!want) {
         if (isOpen(now.id) || !same || !sameBounds(now.bounds, was.bounds)) continue;

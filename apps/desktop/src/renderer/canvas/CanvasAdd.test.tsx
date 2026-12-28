@@ -711,10 +711,11 @@ it.each([
 });
 
 it("keeps creation shortcuts out of Find and widget replacement", async () => {
-  for (const mode of [{ search: true }, { noRoom: true }]) {
+  for (const mode of [{ search: true }, { relink: true }]) {
     picker(context(), mode);
     await screen.findByText("Items");
-    if ("noRoom" in mode) expect(screen.getByText("Note")).toBeTruthy();
+    if ("relink" in mode) expect(screen.getByText("Note")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Browser" })).toBeNull();
     for (const value of ["notes", "calendar", "website", "plan.md"]) {
       fireEvent.change(screen.getByRole("textbox"), { target: { value } });
       expect(await screen.findByText("No matches")).toBeTruthy();

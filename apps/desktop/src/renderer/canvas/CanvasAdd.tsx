@@ -88,13 +88,14 @@ import {
 import type { CanvasContext, Source } from "./types";
 import "./add.css";
 
-const sections = [
+const relinkSections = [
+  { name: "Library", icon: LayoutGrid },
   { name: "Files", icon: Files },
   { name: "Table", icon: Table2 },
   { name: "Board", icon: SquareKanban },
   { name: "Calendar", icon: CalendarDays },
-  { name: "Browser", icon: Globe },
 ] as const;
+const sections = [...relinkSections, { name: "Browser", icon: Globe }] as const;
 // Whether `path` is one of `folders` or inside one: a lookup per ancestor
 // rather than a scan of every folder for every path.
 export function insideFolders(folders: ReadonlySet<string> | undefined, path: string): boolean {
@@ -196,7 +197,7 @@ function NewBrowser({
 }
 
 // Quick add opens Apps on its own. The Library already lists every app, so it has no category.
-type Section = (typeof sections)[number]["name"] | "Library" | "Apps";
+type Section = (typeof sections)[number]["name"] | "Apps";
 type Conversation = { thread: string; message?: string; room?: string };
 type ConversationItem = { conversation: Conversation; title: string; detail: string };
 type RecallQueue = { session: WorkspaceSession; active: number; resume?: () => void };
@@ -216,8 +217,8 @@ type PickerProps = {
   filePath?: string;
   // `landed` lets the file say a match has landed, so the preview is its own again.
   preview?: (path: string, match?: ScrollTarget, landed?: (nonce: number) => void) => ReactNode;
-  // A canvas has one Room, so a widget can't be replaced by it.
-  noRoom?: boolean;
+  // Choose again needs a work reference. A browser and the canvas's own Room have none.
+  relink?: boolean;
 };
 
 function NewFolder({
@@ -493,7 +494,7 @@ export function CanvasAdd({
   onOpenWidget,
   onOpenConversation,
   deletedFolders,
-  noRoom,
+  relink,
 }: PickerProps) {
   const [section, setSection] = useState<Section>(
     filePath
@@ -576,7 +577,7 @@ export function CanvasAdd({
   );
   const phrase = spotlight ? query : "";
   const library = section === "Library" && !choosing;
-  const recordSearch = library && !noRoom ? query : phrase;
+  const recordSearch = library && !relink ? query : phrase;
   // Ignore tab order and layout edits. A deleted or restored canvas changes
   // which conversations and records can compete for the first 50 results.
   const channelWireIds =
@@ -766,7 +767,7 @@ export function CanvasAdd({
     if (results.current) results.current.scrollTop = 0;
   }, [needle]);
   const browsing = section === "Files";
-  const suggest = library && !spotlight && !noRoom;
+  const suggest = library && !spotlight && !relink;
   const note = suggest
     ? /^(?:new\s+)?(?:markdown|md|notes?|pages?)(?:\s+(.+))?$/i.exec(query)
     : null;
@@ -1288,19 +1289,17 @@ export function CanvasAdd({
       )}
       {!spotlight && !selected && (
         <nav className="cv-categories" aria-label="Categories">
-          {[{ name: "Library" as const, icon: LayoutGrid }, ...sections].map(
-            ({ name, icon: Icon }) => (
-              <button
-                key={name}
-                disabled={savingList}
-                aria-pressed={section === name}
-                onClick={() => navigate(name)}
-              >
-                <Icon size={17} />
-                {name}
-              </button>
-            ),
-          )}
+          {(relink ? relinkSections : sections).map(({ name, icon: Icon }) => (
+            <button
+              key={name}
+              disabled={savingList}
+              aria-pressed={section === name}
+              onClick={() => navigate(name)}
+            >
+              <Icon size={17} />
+              {name}
+            </button>
+          ))}
           <button disabled={savingList} onClick={() => void importCanvasFiles(ctx)}>
             <HardDrive size={17} />
             Import files
@@ -1534,7 +1533,7 @@ export function CanvasAdd({
                 const direct =
                   ctx.directOpen &&
                   !spotlight &&
-                  !noRoom &&
+                  !relink &&
                   source.kind === "app" &&
                   item.sourceFiles?.includes(source.path + "/index.html") &&
                   !item.sourceFiles.includes(source.path + "/app.publish.json");

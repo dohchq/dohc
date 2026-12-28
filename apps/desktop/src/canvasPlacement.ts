@@ -128,11 +128,12 @@ export const settings = (view: CanvasView | undefined) => JSON.stringify(tableVi
 /**
  * Put a removed card back, unless it is already there or the same Widget is there with the same
  * saved search, filters and sort. Skipping for any other match would lose what this card saved.
+ * Check against the cards present before the step, so placements restored together can coexist.
  * Each browser is its own Widget, even at the same address.
  */
-export function restoreCard(layout: Layout, card: Card): Layout {
+export function restoreCard(layout: Layout, card: Card, existing = layout.cards): Layout {
   const work = isWorkCard(card);
-  const back = layout.cards.some(
+  const back = existing.some(
     (c) =>
       c.id === card.id ||
       (work &&

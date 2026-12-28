@@ -2888,7 +2888,7 @@ function Desk({
     await keepSource(reference, chosen);
     // The widget shows another source and view. Its place and size stay as they are.
     let found = false;
-    const { step } = change(target.canvas, (now) => ({
+    const { changed, step } = change(target.canvas, (now) => ({
       ...now,
       cards: now.cards.map((card) => {
         if (card.id !== target.card || !isWorkCard(card)) return card;
@@ -2899,7 +2899,7 @@ function Desk({
         return { ...rest, reference, ...(view ? { view } : {}) };
       }),
     }));
-    if (!found) return;
+    if (!found || !changed) return;
     seenOrStandIn(standIn, seenIn, target.canvas).restart(
       seenAs(target.card, chosen, initial.version.id),
     );
@@ -3773,7 +3773,7 @@ function Desk({
                     }
                   : ctx
               }
-              noRoom={!!relink}
+              relink={!!relink}
               close={close}
               initialSection={quick}
               search={sheet === "find"}

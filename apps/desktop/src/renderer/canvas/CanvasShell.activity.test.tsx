@@ -1081,7 +1081,18 @@ it("saves several widgets moved or removed together into the open version", asyn
   expect(moved.every(({ id, bounds }) => bounds.x > (id === other.id ? 500 : 0))).toBe(true);
   await press("Delete");
   await waitFor(() => expect(JSON.parse(last().text).cards).toEqual([]));
+  const undo = () => press("z", { code: "KeyZ", ctrlKey: true });
+  await undo();
+  await waitFor(() => expect(JSON.parse(last().text).cards).toEqual(moved));
+  await press("y", { code: "KeyY", ctrlKey: true });
+  await waitFor(() => expect(JSON.parse(last().text).cards).toEqual([]));
+  await undo();
+  await waitFor(() => expect(JSON.parse(last().text).cards).toEqual(moved));
   expect(home.writes.every(({ expectedVersionId }) => expectedVersionId === "v1")).toBe(true);
+  await home.restart();
+  const reopened = document.querySelector("[data-current-canvas]")!;
+  expect(reopened.getAttribute("data-current-canvas")).toBe(canvas.dataset.currentCanvas);
+  for (const { id } of moved) expect(reopened.querySelector(`[data-cv-id="${id}"]`)).toBeTruthy();
 });
 
 function allowCreation(home: Awaited<ReturnType<typeof openHome>>) {
