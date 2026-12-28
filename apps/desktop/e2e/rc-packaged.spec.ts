@@ -1775,6 +1775,7 @@ test("an emailed invitation opens dohc from a real browser", async () => {
   await test.step("a guest returns from Files and edits an included list without its source files", async () => {
     const files = guest.page.getByRole("tab", { name: "Files", exact: true });
     await files.click();
+    if (!stock.datasetPath) throw new Error("The fixture is missing the owner's Collection path.");
     const file = guest.page.getByRole("navigation", { name: "Shared files" })
       .getByRole("button", { name: stock.datasetPath, exact: true });
     await expect(guest.page.getByRole("navigation", { name: "Shared files" })).toBeVisible();
@@ -2294,4 +2295,350 @@ test("a local save is recoverable on both computers after one excludes an alread
   await record("without edits");
   expect(existsSync(join(home.rootPath,".dohc","files.toml"))).toBe(false);
   expect(both()).toEqual([["original","original","original"],["original","original","original"]]);
+});
+
+// Extra Windows cases. The original no-edit reproduction above runs independently.
+function inspectPolicy(root: string, path: string) {
+  const db = new DatabaseSync(join(root, ".dohc", "engine", "engine.db"), {
+    readOnly: true,
+    timeout: 5000,
+  });
+  try {
+    db.exec("BEGIN");
+    const identity = db.prepare("SELECT workspace_id,origin_id FROM sync_identity").get() as {
+      workspace_id: string;
+      origin_id: string;
+    };
+    const moments = db
+      .prepare(
+        "SELECT moment_id,object_id,path,operation,metadata_summary FROM moments WHERE version_id='main' AND path=? ORDER BY moment_order",
+      )
+      .all(path) as { moment_id: string; object_id: string; operation: string }[];
+    const object = moments.at(-1)?.object_id ?? "";
+    const local = db
+      .prepare(`SELECT origin_id,origin_seq,op_kind,json_extract(payload_json,'$.operation') AS operation
+      FROM replication_log WHERE imported=0 AND op_kind IN ('moment.append','ydoc.update','ydoc.base')
+      AND (json_extract(payload_json,'$.path')=? OR json_extract(payload_json,'$.objectId')=?) ORDER BY origin_seq`)
+      .all(path, object);
+    const aside = db
+      .prepare("SELECT reason FROM set_aside_files WHERE path=? AND version_id='main'")
+      .get(path)?.reason;
+    const updates = db
+      .prepare("SELECT seq,update_blob_sha256 FROM ydoc_updates WHERE object_id=? ORDER BY seq")
+      .all(object);
+    const queue = db
+      .prepare(
+        "SELECT outbox_id,next_sequence,pending_bytes FROM owner_ydoc_outboxes WHERE object_id=? ORDER BY outbox_id",
+      )
+      .all(object);
+    db.exec("COMMIT");
+    return { identity, path, object, moments, aside, local, updates, queue };
+  } finally {
+    db.close();
+  }
+}
+
+const exclusion = 'version = 1\n[[rule]]\npath = "renders/**"\ntracked = false\n';
+async function policyHome(label: string, account: string, initial: Record<string, string>) {
+  const sender = computer(label + "-sender");
+  const receiver = computer(label + "-receiver", APP_B);
+  for (const folder of ["Desktop", "Documents", "Downloads"])
+    mkdirSync(join(receiver.home, folder), { recursive: true });
+  const who = person(account);
+  const web = await (await browserFor()).newPage();
+  const { home } = await firstComputer(sender, who, web);
+  const a = home.rootPath;
+  mkdirSync(join(a, "renders"), { recursive: true });
+  for (const [path, bytes] of Object.entries(initial))
+    writeFileSync(join(a, path), bytes, { flag: "wx" });
+  const other = await secondComputer(receiver, who, web);
+  const b = other.rootPath;
+  expect(home.workspaceId).toBe(other.workspaceId);
+  expect(a).not.toBe(b);
+  await within("all original files on the other disk", 150, () =>
+    Object.entries(initial).every(([p, t]) => read(b, p) === t),
+  );
+  const rules = join(b, ".dohc", "files.toml");
+  expect(existsSync(rules)).toBe(false);
+  async function barrier(name: string, from = b, to = a) {
+    const path = label + "-" + name + ".md",
+      body = randomBytes(12).toString("hex") + "\n";
+    writeFileSync(join(from, path), body, { flag: "wx" });
+    await within(
+      "ordinary edit crossed from " + (from === b ? "receiver" : "sender") + " at " + name,
+      120,
+      () => read(to, path) === body,
+    );
+    expect(existsSync(join(a, ".dohc", "files.toml"))).toBe(false);
+  }
+  async function restart(pc: Computer) {
+    await stop(pc);
+    await launch(pc);
+    await ready(pc.page);
+    expect((await homeOf(pc)).workspaceId).toBe(home.workspaceId);
+  }
+  function save(phase: string) {
+    const pairs = Object.keys(initial).map((path) => ({
+      path,
+      sender: inspectPolicy(a, path),
+      receiver: inspectPolicy(b, path),
+      disk: [a, b].map((root) =>
+        existsSync(join(root, path))
+          ? createHash("sha256")
+              .update(readFileSync(join(root, path)))
+              .digest("hex")
+          : null,
+      ),
+    }));
+    writeFileSync(join(out, label + "-" + phase + ".json"), JSON.stringify(pairs, null, 2));
+    return pairs;
+  }
+  return { sender, receiver, a, b, workspaceId: home.workspaceId, rules, barrier, restart, save };
+}
+
+test("policy: an already open editor cannot send excluded typing", async () => {
+  test.skip(process.platform !== "win32");
+  const path = "renders/live.md",
+    original = "Shared paragraph " + randomBytes(6).toString("hex") + "\n";
+  const { sender, receiver, a, b, workspaceId, rules, barrier, restart, save } = await policyHome(
+    "editor",
+    "Ben",
+    { [path]: original },
+  );
+  const page = receiver.page;
+  const editor = (await openHomeFile(page, path)).getByTestId("markdown-editor");
+  await expect(editor).toContainText(original.trim());
+  await editor.click();
+  await page.keyboard.press(DOCUMENT_END);
+  const openEditor = await editor.elementHandle();
+  await page.evaluate(
+    ({ workspaceId, path }) => {
+      const messages: string[] = [];
+      Object.assign(window, { policyRefusals: messages });
+      (window as unknown as Api).dohcDesktop.onEngineYDocSaveState((event) => {
+        const r = event.editRefusal;
+        if (r?.workspaceId === workspaceId && r.path === path) messages.push(r.message);
+      });
+    },
+    { workspaceId, path },
+  );
+  await barrier("before");
+  writeFileSync(rules, exclusion, { flag: "wx" });
+  await within(
+    "the rule took effect with the editor still open",
+    90,
+    () => inspectPolicy(b, path).aside === "rules",
+  );
+  await barrier("excluded");
+  const [baseline] = save("excluded");
+  expect(baseline!.receiver.queue.every((q) => q.pending_bytes === 0)).toBe(true);
+  expect(baseline!.receiver.object).not.toBe("");
+  expect(baseline!.receiver.object).toBe(baseline!.sender.object);
+  expect(baseline!.receiver.moments.filter((m) => m.operation === "delete")).toEqual([]);
+  expect([read(a, path), read(b, path)]).toEqual([original, original]);
+  expect(await editor.evaluate((current, old) => old === current, openEditor)).toBe(true);
+  const marker = "PrivateText" + randomBytes(9).toString("hex");
+  await editor.click();
+  await page.keyboard.press(DOCUMENT_END);
+  await page.keyboard.insertText(marker);
+  const messages = () =>
+    page.evaluate(() => (window as unknown as { policyRefusals: string[] }).policyRefusals);
+  await expect
+    .configure({ soft: true })
+    .poll(messages, { timeout: 30000 })
+    .toContainEqual(expect.stringContaining("file rules exclude this file"));
+  const refusals = await messages();
+  writeFileSync(join(out, "editor-refusals.json"), JSON.stringify(refusals));
+  await shoot(page, "after-excluded-typing");
+  const draft = async () =>
+    receiver.page.evaluate(
+      async ({ workspaceId, path, marker }) => {
+        const records = await (window as unknown as Api).dohcDesktop.listLiveDraftRecovery({
+          workspaceId,
+        });
+        return records.some((r) => r.path === path && r.text.split(marker).length === 2);
+      },
+      { workspaceId, path, marker },
+    );
+  await barrier("after-typing");
+  const assertUnsent = (phase: string) => {
+    const [pair] = save(phase);
+    expect([read(a, path), read(b, path)]).toEqual([original, original]);
+    expect(pair!.receiver.aside).toBe("rules");
+    expect(pair!.receiver.local).toEqual(baseline!.receiver.local);
+    expect(pair!.receiver.updates).toEqual(baseline!.receiver.updates);
+    expect(pair!.receiver.queue).toEqual(baseline!.receiver.queue);
+    expect(pair!.sender.moments).toEqual(baseline!.sender.moments);
+    expect(pair!.sender.updates).toEqual(baseline!.sender.updates);
+    expect(readdirSync(join(a, "renders"))).toEqual(["live.md"]);
+  };
+  assertUnsent("after-typing");
+  await closeHomeFile(page);
+  await expect
+    .configure({ soft: true })
+    .poll(draft, { timeout: 30000, intervals: [2000] })
+    .toBe(true);
+  await restart(receiver);
+  await restart(sender);
+  await barrier("restart");
+  await barrier("return", a, b);
+  await delay(8000);
+  assertUnsent("restart");
+  await expect
+    .configure({ soft: true })
+    .poll(draft, { timeout: 30000, intervals: [2000] })
+    .toBe(true);
+  await openHomeFile(sender.page, path);
+  const peer = sender.page.getByTestId("canvas-file-modal").getByTestId("markdown-editor");
+  await expect(peer).toContainText(original.trim());
+  await expect(peer).not.toContainText(marker);
+  await shoot(sender.page, "peer-after-excluded-typing");
+  expect([...sender.errors, ...receiver.errors]).toEqual([]);
+});
+
+test("policy: private bytes survive a peer deletion and History restores the shared file", async () => {
+  test.skip(process.platform !== "win32");
+  const path = "renders/removed.md",
+    kept = "renders/kept.md";
+  const first = "Shared before delete " + randomBytes(6).toString("hex") + "\n";
+  const local = "Private during delete " + randomBytes(6).toString("hex") + "\n";
+  const privateKept = "Private during update " + randomBytes(6).toString("hex") + "\n";
+  const next = "Changed on the other computer\n";
+  const { sender, receiver, a, b, workspaceId, rules, barrier, restart, save } = await policyHome(
+    "history",
+    "Cleo",
+    { [path]: first, [kept]: "Before update\n" },
+  );
+  await stop(receiver);
+  writeFileSync(rules, exclusion, { flag: "wx" });
+  await launch(receiver);
+  await ready(receiver.page);
+  await within("receiver excluded both paths", 90, () =>
+    [path, kept].every((p) => inspectPolicy(b, p).aside === "rules"),
+  );
+  await barrier("excluded");
+  const before = save("excluded");
+  for (const pair of before) {
+    expect(pair.receiver.moments.some((m) => m.operation === "delete")).toBe(false);
+    expect(pair.receiver.object).toBe(pair.sender.object);
+    expect(pair.receiver.object).not.toBe("");
+  }
+  writeFileSync(join(b, path), local);
+  writeFileSync(join(b, kept), privateKept);
+  await barrier("private");
+  await restart(sender);
+  await barrier("roundtrip", a, b);
+  expect(read(a, path)).toBe(first);
+  expect(read(a, kept)).toBe("Before update\n");
+  expect(read(b, path)).toBe(local);
+  expect(read(b, kept)).toBe(privateKept);
+  save("before-delete");
+  // Only the sender's generated test file, after proving it still holds the initial bytes.
+  rmSync(join(a, path));
+  writeFileSync(join(a, kept), next);
+  await within(
+    "sender recorded a real deletion",
+    120,
+    () => inspectPolicy(a, path).moments.at(-1)?.operation === "delete",
+  );
+  const deletion = inspectPolicy(a, path).moments.at(-1)!;
+  await within("receiver imported that same deletion", 120, () =>
+    inspectPolicy(b, path).moments.some(
+      (m) => m.moment_id === deletion.moment_id && m.operation === "delete",
+    ),
+  );
+  await barrier("deleted", a, b);
+  await restart(receiver);
+  await restart(sender);
+  await barrier("still-private");
+  await delay(6000);
+  const after = save("deleted");
+  expect(existsSync(join(a, path))).toBe(false);
+  expect(read(a, kept)).toBe(next);
+  expect(read(b, path)).toBe(local);
+  expect(read(b, kept)).toBe(privateKept);
+  for (const pair of after)
+    expect(pair.receiver.local).toEqual(before.find((x) => x.path === pair.path)!.receiver.local);
+  const input = { workspaceId, momentId: deletion.moment_id };
+  const listed = await historyKeys(sender.page, workspaceId);
+  expect(listed.some((line) => line.includes(input.momentId) && line.endsWith(" " + path))).toBe(
+    true,
+  );
+  const detail = await sender.page.evaluate(
+    async (input) => (await (window as unknown as Api).dohcDesktop.readEngineMoment(input)).moment,
+    input,
+  );
+  expect(detail).toMatchObject({ path, operation: "delete", beforeText: first, afterText: null });
+  await shoot(sender.page, "before-history-recovery");
+  const restored = await sender.page.evaluate(
+    (input) => (window as unknown as Api).dohcDesktop.restoreEngineMomentFile(input),
+    input,
+  );
+  expect(restored).toMatchObject({ restored: "text", path });
+  await within("History restored the original shared bytes", 90, () => read(a, path) === first);
+  await within("receiver recorded restore while keeping private bytes", 120, () =>
+    inspectPolicy(b, path).moments.some((m) => m.moment_id === restored.restoredMomentId),
+  );
+  await barrier("restored", a, b);
+  expect(read(b, path)).toBe(local);
+  expect(read(b, kept)).toBe(privateKept);
+  save("restored");
+  // Re-admit only the updated path. The surviving file under the delete remains private.
+  writeFileSync(rules, exclusion.replace("renders/**", path));
+  await barrier("included", a, b);
+  await within("shared update materialized on re-inclusion", 150, () => read(b, kept) === next);
+  const drafts = () =>
+    receiver.page.evaluate(
+      async (workspaceId) =>
+        (await (window as unknown as Api).dohcDesktop.listPrivateDrafts({ workspaceId })).drafts,
+      workspaceId,
+    );
+  const rescued = async () =>
+    (await drafts()).find((d) => d.path === kept && d.bytes === Buffer.byteLength(privateKept));
+  await within("local version is recoverable", 100, async () => !!(await rescued()));
+  const version = (await rescued())!.version;
+  await restart(receiver);
+  await restart(sender);
+  await barrier("final");
+  await within("private version persisted", 90, async () => (await rescued())?.version === version);
+  expect([read(a, path), read(b, path), read(a, kept), read(b, kept)]).toEqual([
+    first,
+    local,
+    next,
+    next,
+  ]);
+  for (const root of [a, b])
+    expect(readdirSync(join(root, "renders")).sort()).toEqual(["kept.md", "removed.md"]);
+  save("restart");
+  await receiver.page.bringToFront();
+  await receiver.page.getByTestId("notice-center-toggle").click();
+  const row = receiver.page
+    .getByTestId("notice-center")
+    .locator("[data-notice-row]")
+    .filter({ hasText: "Kept your version of " + kept })
+    .first();
+  await expect(row).toBeVisible();
+  await shoot(receiver.page, "re-included-private-draft");
+  const target = join(out, "Recovered-history-kept.md");
+  expect(existsSync(target)).toBe(false);
+  await row.getByRole("button", { name: "Save As…" }).click();
+  await delay(1800);
+  execFileSync(
+    "powershell",
+    [
+      "-NoProfile",
+      "-File",
+      join(process.cwd(), "../../rc/save-dialog.ps1"),
+      String(receiver.child!.pid),
+      target,
+    ],
+    { timeout: 40000 },
+  );
+  await within(
+    "export matches the private bytes",
+    45,
+    () => existsSync(target) && readFileSync(target).equals(Buffer.from(privateKept)),
+  );
+  expect((await rescued())?.version).toBe(version);
+  expect([...sender.errors, ...receiver.errors]).toEqual([]);
 });
