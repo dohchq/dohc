@@ -802,7 +802,7 @@ fn classify_fingerprint(conn: &Connection) -> Result<Disposition, StorageError> 
 pub(crate) fn has_any_user_object(conn: &Connection) -> Result<bool, StorageError> {
     let count: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
+            "SELECT COUNT(*) FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
             [],
             |row| row.get(0),
         )

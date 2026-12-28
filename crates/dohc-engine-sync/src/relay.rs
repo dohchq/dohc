@@ -7935,10 +7935,7 @@ fn preflight_collisions(
                         )));
                     }
                 };
-                if op_kind != op.op_kind
-                    || recorded_at_ms != op.recorded_at_ms
-                    || !replication_payloads_match(&op.op_kind, &local_payload, &op.payload)?
-                {
+                if !relay_op_matches_journal(&op_kind, &local_payload, recorded_at_ms, op)? {
                     return Ok(Some(crate::hosted::is_own_line(
                         local_origin_id,
                         &op.origin_id,

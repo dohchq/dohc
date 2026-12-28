@@ -1728,7 +1728,10 @@ mod tests {
                 Err(OwnerOutboxError::StopConflict)
             ));
             assert_eq!(store.table_row_count("owner_live_stops").unwrap(), 1);
-            assert_eq!(store.get_binary_blob(&digest).unwrap().as_ref(), Some(&copy));
+            assert_eq!(
+                store.get_binary_blob(&digest).unwrap().as_ref(),
+                Some(&copy)
+            );
         }
     }
 

@@ -133,10 +133,23 @@ where
             }
             let retained = get_binary_blob(tx, &input.baseline_digest).map_err(E::from)?.ok_or_else(|| E::from(ApplicationError::Corrupt))?;
             if retained != bytes { return Err(E::from(ApplicationError::Corrupt)); }
+            // A reader bootstrap rewrote the exact file received before it. An ordinary
+            // bootstrap created a new file. Later edits may have advanced the snapshot.
+            let baseline = crate::Ydoc::wire();
+            baseline.apply(&retained).map_err(|_| E::from(ApplicationError::Corrupt))?;
+            let (before_present, before_digest) = if baseline.has_reader_source() {
+                (2, Some(&input.projected_markdown_digest))
+            } else {
+                (1, None)
+            };
             let retained_domain: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND moment_id=?4 AND path=?5 AND after_content_kind='text' AND before_present=1 AND metadata_origin='sync' AND recorded_at_ms=?6)
+                "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND moment_id=?4 AND path=?5
+                    AND after_content_kind='text' AND metadata_origin='sync' AND recorded_at_ms=?6
+                    AND before_present=?7 AND before_content_kind='text' AND before_blob_sha256 IS ?8
+                    AND (?8 IS NULL OR after_blob_sha256=?8))
                     AND EXISTS(SELECT 1 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND path=?5)",
-                params![binding.workspace_id,binding.main_version_id,binding.object_id,input.bootstrap_moment_id,binding.current_path,input.baseline_registered_at_ms], |row| row.get(0)
+                params![binding.workspace_id, binding.main_version_id, binding.object_id, input.bootstrap_moment_id,
+                    binding.current_path, input.baseline_registered_at_ms, before_present, before_digest], |row| row.get(0)
             ).map_err(read_sql).map_err(E::from)?;
             if !retained_domain { return Err(E::from(ApplicationError::Corrupt)); }
             return Ok(BootstrapResult::Bootstrapped(LiveApplicationBootstrapAck::new(&input, sequence, true)));
@@ -468,8 +481,20 @@ mod tests {
                     ))
                 );
                 assert_eq!(counts(&store), (1, 2, 1, 1));
-                for present in [1, 2] {
-                    reject_wrong_preimage(&mut store, &mut cache, &handle, &vector, present, None);
+                let digest = input(&vector).projected_markdown_digest;
+                let other = hex_sha256(b"other");
+                store
+                    .write_with(&NoFaults, |tx| {
+                        dohc_engine_storage::text::insert(tx, &other, 5, "other", false)
+                            .map_err(write_sql)
+                    })
+                    .unwrap();
+                for (before, after) in [
+                    (None, &digest),
+                    (Some(other.as_str()), &digest),
+                    (Some(digest.as_str()), &other),
+                ] {
+                    reject_wrong_moment(&mut store, &mut cache, &handle, &vector, before, after);
                 }
             }
             if case == "self-anchor" {
@@ -477,19 +502,26 @@ mod tests {
             }
         }
     }
-    fn reject_wrong_preimage(
+
+    fn reject_wrong_moment(
         store: &mut EngineStore,
         cache: &mut WriterDocCache,
         handle: &ApplicationHandle,
         vector: &Vector,
-        present: i64,
-        digest: Option<&str>,
+        before: Option<&str>,
+        after: &str,
     ) {
         store
             .write_with(&NoFaults, |tx| {
                 tx.execute(
-                    "UPDATE moments SET before_present=?1, before_blob_sha256=?2 WHERE moment_id=?3",
-                    params![present, digest, input(vector).bootstrap_moment_id],
+                    "UPDATE moments SET before_present=?1, before_blob_sha256=?2, after_blob_sha256=?3
+                     WHERE moment_id=?4",
+                    params![
+                        if before.is_some() { 2 } else { 1 },
+                        before,
+                        after,
+                        input(vector).bootstrap_moment_id
+                    ],
                 )
                 .map_err(write_sql)
             })
@@ -812,7 +844,14 @@ mod tests {
                 ))
             );
             let digest = input(&vector).projected_markdown_digest;
-            reject_wrong_preimage(&mut store, &mut cache, &handle, &vector, 2, Some(&digest));
+            reject_wrong_moment(
+                &mut store,
+                &mut cache,
+                &handle,
+                &vector,
+                Some(&digest),
+                &digest,
+            );
         }
     }
 }
