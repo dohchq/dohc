@@ -553,7 +553,7 @@ export interface CollectionAutomationsOptions {
   /** Set on the workspace's server, which checks a person's list operations again as it sends them a notice. */
   serverSends?: boolean;
   /**
-   * A drain ran runs to their end, done or failed, an Undo put records back,
+   * A drain settled claims, including skipped runs, an Undo put records back,
    * a press or the engine made a failed claim, or a retry cleared one: run
    * history re-reads, and so do tables whose records no file shows, as a
    * dataset's. A drain and a Stop and restore pass each tell it once.
@@ -1605,7 +1605,7 @@ export class CollectionAutomations {
   private reopenAfterRestart = false;
   private draining: Promise<void> | null = null;
   private redrain = false;
-  /** A run finished or failed in this drain; the drain tells the windows once, as it ends. */
+  /** A claim settled in this drain. The drain tells the windows once, as it ends. */
   private runsFinished = false;
   private busyTimer: ReturnType<typeof setTimeout> | null = null;
   private busyOpenRetry = false;
@@ -7626,7 +7626,7 @@ export class CollectionAutomations {
         // A failure sends its notice now; the windows hear once, as the drain ends.
         if (action.input.state === "failed") this.reportFailures();
         await action.settled();
-        if (action.input.state === "failed" || action.outcome === "done") this.runsFinished = true;
+        this.runsFinished = true;
         if (isPress(held)) {
           this.options.onPressSettled({
             claimId: id,

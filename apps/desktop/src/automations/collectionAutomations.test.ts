@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
-import { afterAll, describe, expect, it, onTestFinished } from "vitest";
+import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as Y from "yjs";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
 import type { CollectionRecord } from "@dohc/workspace-contracts/collection";
@@ -776,6 +776,59 @@ describe("personal automation steps", () => {
 });
 
 describe("Collection automations", () => {
+  const increment = `  - id: bump
+    name: Bump
+    when: {field-changed: Status, to: Done}
+    do: [{set: {Count: '=record.Count + 1'}}]`;
+
+  it("retries a busy durability check without another wake or a second edit", async () => {
+    const w = await world({ automations: { Tasks: increment } });
+    const task = w.addRecord("Tasks", "one", { Status: "Done", Count: 2 });
+    const claim = w.claim(TASKS, task);
+    const durable = vi
+      .spyOn(w.engine, "makeAutomationWritesDurable")
+      .mockRejectedValueOnce(
+        new DaemonRefusalError(
+          { code: "OVERLOADED", message: "engine-store-busy", retry: "afterBackoff" },
+          undefined,
+        ),
+      );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await w.executor.open();
+      await w.until(() => w.events.includes(`released ${claim.claimId}`));
+      await w.executor.idle();
+      expect(claim.state).toBe("pending");
+      expect(w.fieldsOf(task).Count).toBe(3);
+      expect(w.runsChanged).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(durable).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await w.executor.idle();
+      expect(claim.state).toBe("done");
+      expect(durable).toHaveBeenCalledTimes(2);
+      expect(w.journaled).toHaveLength(1);
+      expect(w.runsChanged).toHaveLength(1);
+    } finally {
+      await w.executor.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes history once when every claim in a drain skips its steps", async () => {
+    const w = await world({ automations: { Tasks: increment } });
+    onTestFinished(() => w.executor.dispose());
+    const task = w.addRecord("Tasks", "one", { Status: "Doing", Count: 2 });
+    w.claim(TASKS, task, { fields: [] });
+    const last = w.claim(TASKS, task, { fields: [] });
+    await w.executor.open();
+    await w.settledClaim(last);
+    await w.executor.idle();
+    expect((await w.executor.runs(TASKS)).runs.map((run) => run.state)).toEqual(["done", "done"]);
+    expect(w.journaled).toEqual([]);
+    expect(w.runsChanged).toHaveLength(1);
+  });
+
   it("refuses to apply a saved change, with the reason, once the person can no longer edit the shared file", async () => {
     const w = await world({
       automations: {
