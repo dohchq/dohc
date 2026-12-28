@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect } from "vitest";
 import type { Pool } from "pg";
+import type { NamedLiveConfig } from "../../../sync-relay/src/relay.js";
 import {
   initializeRelayDeployment,
   openRelayDeployment,
@@ -63,6 +64,43 @@ export const routeLimits = {
   drainTimeoutMs: 1000,
 };
 
+export const editorLimits = {
+  provider: {
+    frames,
+    maxPendingUpdateBytes: 2000000,
+    maxPendingUpdates: 4,
+    maxDeliveryAttempts: 3,
+  },
+  maxHttpResponseBytes: 8192,
+  maxSocketBufferedBytes: 2000000,
+  connectTimeoutMs: 30000,
+  sendTimeoutMs: 30000,
+  drainPollMs: 10,
+};
+export const hostBounds = {
+  maxClientVectorBytes: 100000,
+  maxSyncOutputBytes: 1000000,
+  maxAppliedUpdateBytes: 1000000,
+  maxSubmissionBytes: 1000000,
+  maxAdmissionBytes: 4000000,
+};
+const ticketLimits = { retainedTicketsPerPrincipalGrant: 4, expiredTicketCleanupBatchSize: 2 };
+
+export function proofLiveConfig(
+  transport: NamedLiveConfig["transport"],
+  validate: NamedLiveConfig["validate"],
+): NamedLiveConfig {
+  return {
+    tickets: ticketLimits,
+    transport,
+    frames,
+    host: hostBounds,
+    validation: validationPolicy,
+    validate,
+    maxListeners: 16,
+  };
+}
+
 export function namedProofInputs(proof: "owner" | "named network") {
   const executable = process.env.DOHC_SERVICE_HOST_PROOF_BINARY
     ? resolve(process.env.DOHC_SERVICE_HOST_PROOF_BINARY)
@@ -106,10 +144,16 @@ export async function createProofAccounts(pool: Pool, audience: string) {
   return { auth, relayAuth, ownerUser, password, users };
 }
 
+const seedTokens = {
+  owner: "owner-proof-seed",
+  "named network": "named-proof-seed",
+  mcp: "mcp-proof-seed",
+};
+
 export async function seedProofWorkspace(
   executable: string,
   workspace: string,
-  proof: "owner" | "named network",
+  proof: keyof typeof seedTokens,
 ) {
   const seed = await createEngineClient({
     command: executable,
@@ -121,7 +165,7 @@ export async function seedProofWorkspace(
             DOHC_ENGINE_OWNER_HOST_CONFIG: undefined,
           }
         : undefined,
-    authToken: proof === "owner" ? "owner-proof-seed" : "named-proof-seed",
+    authToken: seedTokens[proof],
     protocolVersion: 2,
     capabilities: ["core"],
     connectTimeoutMs: 30000,
@@ -148,20 +192,25 @@ export async function seedProofWorkspace(
   }
 }
 
-export function createProofDeployment(root: string, workspace: string, executable: string) {
+export function initializeProofRelay(root: string) {
   const configPath = join(root, "deployment.json");
   initializeRelayDeployment({
     configPath,
     relayPath: join(root, "relay", "relay.sqlite"),
     continuityDirectory: join(root, "continuity"),
   });
-  const deployment = openRelayDeployment(configPath, {
-    liveTickets: {
-      retainedTicketsPerPrincipalGrant: 4,
-      expiredTicketCleanupBatchSize: 2,
-      now: Date.now,
-    },
+  return configPath;
+}
+
+export function openProofRelay(configPath: string) {
+  return openRelayDeployment(configPath, {
+    liveTickets: { ...ticketLimits, now: Date.now },
   });
+}
+
+export function createProofDeployment(root: string, workspace: string, executable: string) {
+  const configPath = initializeProofRelay(root);
+  const deployment = openProofRelay(configPath);
   const serviceConfig = join(root, "service.json");
   writeFileSync(
     serviceConfig,
