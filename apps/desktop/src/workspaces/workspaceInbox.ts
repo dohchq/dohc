@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { recordIdFromBytes } from "@dohc/automation-executor/record-ids";
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
+import { basename, extname, isAbsolute, join, relative } from "node:path";
 import {
   setCollectionRecordFields,
   type CollectionRecordEditAdapter,
@@ -29,7 +29,6 @@ import {
   INBOX_STATUSES,
   isInboxAttachmentPath,
   isInboxRecordPath,
-  MAX_INBOX_IMAGE_BYTES,
   MAX_INBOX_LIST_LIMIT,
   MAX_INBOX_MOVE_ATTACHMENTS,
   MAX_INBOX_PATH_CHARS,
@@ -40,18 +39,12 @@ import {
   type InboxAddResult,
   type InboxArchiveInput,
   type InboxArchiveResult,
-  type InboxCapturedItem,
-  type InboxCaptureFilesInput,
-  type InboxCaptureFilesResult,
   type InboxItemSummary,
   type InboxKind,
   type InboxListInput,
   type InboxListResult,
   type InboxMoveInput,
   type InboxMoveResult,
-  type InboxPastedImage,
-  type InboxPastedImageMimeType,
-  type InboxSkippedFile,
   type InboxSource,
   type InboxStatus,
 } from "@dohc/workspace-contracts/inbox";
@@ -59,7 +52,6 @@ import {
   createLocalChangeAuthor,
   isSharedWithMePath,
   validateUserMaterializePath,
-  type FsEntryIdentity,
 } from "@dohc/workspace-core";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { desktopRecordEditContext, type LocalPersonAuthor } from "./desktopRecordEdits";
@@ -69,39 +61,14 @@ import {
   requirePublishedWrite,
   type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
-import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
-import {
-  openDroppedFile,
-  screenDroppedPaths,
-  screenPickedPaths,
-  type DroppedFolderCheck,
-  type DroppedSource,
-} from "./workspaceFiles";
 import { extractInboxAttachmentLinks, rewriteInboxMovedNoteMarkdown } from "./workspaceInboxLinks";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
-import { withErrorWords } from "../ipc/errorWords";
 
 const MAX_FALLBACK_SCAN_FILES = 250;
 const MAX_FRONTMATTER_HEAD_BYTES = 16 * 1024;
 const MAX_INBOX_NOTE_READ_BYTES = 2 * 1024 * 1024;
 const SOURCE_READ_CHUNK_BYTES = 64 * 1024;
 const INBOX_RECONCILE_TIMEOUT_MS = 5_000;
-const IMAGE_EXTENSIONS = new Set([
-  ".png",
-  ".jpg",
-  ".jpeg",
-  ".gif",
-  ".webp",
-  ".avif",
-  ".bmp",
-  ".svg",
-]);
-const MIME_TO_EXTENSION: Record<InboxPastedImageMimeType, string> = {
-  "image/png": ".png",
-  "image/jpeg": ".jpg",
-  "image/webp": ".webp",
-  "image/gif": ".gif",
-};
 
 export interface InboxWorkspaceLike {
   workspaceId: string;
@@ -130,7 +97,6 @@ export interface WorkspaceInboxHost {
   }): Promise<{ fromPath: string; toPath: string; operationId?: string }>;
   undoOperation?(operationId: string, author: MomentWriteAuthor): Promise<void>;
   personDisplayName?(): string;
-  registeredRoots?(): readonly string[];
   onChanged?(paths?: readonly string[]): void;
 }
 
@@ -152,37 +118,6 @@ function assertWritableInboxWorkspace(operation: InboxOperationLike): void {
   if (operation.workspace.readOnly || operation.workspace.shareView !== undefined) {
     throw new Error("Incoming requires the owning writable workspace. Open it to continue.");
   }
-}
-
-function hasSecretPathSegment(rawOrResolvedPath: string): boolean {
-  const normalized = rawOrResolvedPath.replaceAll("\\", "/");
-  const segments = normalized
-    .split("/")
-    .filter((segment) => segment && !/^[a-zA-Z]:$/u.test(segment));
-  if (segments.length === 0) return false;
-  if (classifyEngineFilePath(segments.join("/")).kind === "secret") return true;
-  for (const segment of segments) {
-    if (classifyEngineFilePath(segment).kind === "secret") return true;
-  }
-  return false;
-}
-
-export function isInboxSecretPath(sourceRelativePath: string, destinationPath: string): boolean {
-  if (hasSecretPathSegment(sourceRelativePath)) return true;
-  if (hasSecretPathSegment(destinationPath)) return true;
-  return false;
-}
-
-async function hasSecretRawOrResolvedPath(rawPath: string): Promise<boolean> {
-  if (hasSecretPathSegment(rawPath)) return true;
-  const parentReal = await realpath(dirname(rawPath)).catch(() => null);
-  if (parentReal !== null && hasSecretPathSegment(parentReal)) return true;
-  const info = await lstat(rawPath).catch(() => null);
-  if (info && !info.isSymbolicLink()) {
-    const selfReal = await realpath(rawPath).catch(() => null);
-    if (selfReal !== null && hasSecretPathSegment(selfReal)) return true;
-  }
-  return false;
 }
 
 function sameResolvedPath(left: string, right: string): boolean {
@@ -271,10 +206,6 @@ async function assertInsideResolvedSubtree(
       throw new Error(`${label} resolves outside ${subtreeRelative}/. Refusing to continue.`);
     }
   }
-}
-
-function isImagePath(path: string): boolean {
-  return IMAGE_EXTENSIONS.has(extname(path).toLowerCase());
 }
 
 async function pathExists(absolutePath: string): Promise<boolean> {
@@ -717,533 +648,6 @@ export async function addInboxItem(
   await waitForInboxIndexed(operation, host, [written.recordId]);
   host.onChanged?.(written.createdInbox ? [INBOX_SCHEMA_PATH, written.path] : [written.path]);
   return written;
-}
-
-interface VerifiedFileSource {
-  sourceAbsolute: string;
-  displayName: string;
-  leafName: string;
-  expectedIdentity: FsEntryIdentity;
-  parent?: DroppedFolderCheck;
-}
-
-async function parentCheckFor(filePath: string): Promise<DroppedFolderCheck | undefined> {
-  const parentPath = dirname(filePath);
-  const info = await lstat(parentPath, { bigint: true }).catch(() => null);
-  if (!info || info.isSymbolicLink() || !info.isDirectory()) return undefined;
-  return { path: parentPath, identity: { dev: info.dev, ino: info.ino } };
-}
-
-async function collectSafeDroppedFiles(
-  sources: readonly DroppedSource[],
-  skips: InboxSkippedFile[],
-): Promise<VerifiedFileSource[]> {
-  const collected: VerifiedFileSource[] = [];
-  for (const item of sources) {
-    const rootName = basename(item.source);
-    if (
-      hasSecretPathSegment(item.source) ||
-      isInboxSecretPath(rootName, `${INBOX_FILES_DIR}/${rootName}`)
-    ) {
-      skips.push({ name: rootName, reason: "secret-file" });
-      continue;
-    }
-    if (item.entries === null) {
-      collected.push({
-        sourceAbsolute: item.source,
-        displayName: rootName,
-        leafName: rootName,
-        expectedIdentity: item.identity,
-        parent: await parentCheckFor(item.source),
-      });
-      continue;
-    }
-
-    for (const entry of item.entries) {
-      const displayPath = `${rootName}/${entry.path}`;
-      const destCandidate = `${INBOX_FILES_DIR}/${displayPath}`;
-      if (isInboxSecretPath(displayPath, destCandidate)) {
-        if (!entry.folder) {
-          skips.push({ name: displayPath, reason: "secret-file" });
-        }
-        continue;
-      }
-      if (entry.folder) continue;
-      const leafName = entry.path.split("/").at(-1) ?? entry.path;
-      const sourceAbsolute = join(item.source, ...entry.path.split("/"));
-      collected.push({
-        sourceAbsolute,
-        displayName: displayPath,
-        leafName,
-        expectedIdentity: entry.identity,
-        parent: { path: dirname(sourceAbsolute), identity: entry.parent },
-      });
-    }
-  }
-  return collected;
-}
-
-async function readVerifiedSourceBytes(source: VerifiedFileSource): Promise<Buffer> {
-  const handle = await openDroppedFile(
-    source.sourceAbsolute,
-    source.expectedIdentity,
-    source.parent,
-  );
-  try {
-    const info = await handle.stat({ bigint: true });
-    if (info.size > BigInt(MAX_ENGINE_CAPTURE_BINARY_BYTES)) {
-      throw new SourceTooLargeError(source.displayName, info.size, MAX_ENGINE_CAPTURE_BINARY_BYTES);
-    }
-    const chunks: Buffer[] = [];
-    let total = 0;
-    const chunkBuf = Buffer.allocUnsafe(SOURCE_READ_CHUNK_BYTES);
-    while (true) {
-      const remaining = MAX_ENGINE_CAPTURE_BINARY_BYTES + 1 - total;
-      const toRead = Math.min(chunkBuf.length, remaining);
-      const { bytesRead } = await handle.read(chunkBuf, 0, toRead, null);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-      if (total > MAX_ENGINE_CAPTURE_BINARY_BYTES) {
-        const latest = await handle.stat({ bigint: true }).catch(() => info);
-        const reportedBytes = latest.size > BigInt(total) ? latest.size : BigInt(total);
-        throw new SourceTooLargeError(
-          source.displayName,
-          reportedBytes,
-          MAX_ENGINE_CAPTURE_BINARY_BYTES,
-        );
-      }
-      chunks.push(Buffer.from(chunkBuf.subarray(0, bytesRead)));
-    }
-    return Buffer.concat(chunks, total);
-  } finally {
-    await handle.close().catch(() => undefined);
-  }
-}
-
-function decodePastedImage(image: InboxPastedImage): {
-  bytes: Buffer;
-  ext: string;
-  baseName: string;
-} {
-  const bytes = Buffer.from(image.bytesBase64, "base64");
-  if (
-    bytes.byteLength === 0 ||
-    bytes.toString("base64") !== image.bytesBase64.replace(/\s+/gu, "")
-  ) {
-    throw new Error(`Pasted image ${image.name} is not valid base64.`);
-  }
-  const maxImageBytes = Math.min(MAX_INBOX_IMAGE_BYTES, MAX_ENGINE_CAPTURE_BINARY_BYTES);
-  if (bytes.byteLength > maxImageBytes) {
-    throw new Error(
-      `Pasted image ${image.name} exceeds ${Math.round(maxImageBytes / (1024 * 1024))} MiB.`,
-    );
-  }
-  const ext = MIME_TO_EXTENSION[image.mimeType];
-  const rawBase = basename(image.name, extname(image.name));
-  const baseName = safeInboxSlug(rawBase, "pasted-image", 48);
-  return { bytes, ext, baseName };
-}
-
-function computeNormalizedAttachmentParts(leafName: string): {
-  baseName: string;
-  ext: string;
-  candidatePath: string;
-} {
-  const rawExt = extname(leafName);
-  const rawBase = basename(leafName, rawExt);
-  const safeExt = rawExt.replace(/[^a-zA-Z0-9._-]/gu, "");
-  const safeBase = safeInboxSlug(rawBase, "file", 60);
-  return {
-    baseName: safeBase,
-    ext: safeExt,
-    candidatePath: `${INBOX_FILES_DIR}/${safeBase}${safeExt}`,
-  };
-}
-
-export async function captureFilesToInbox(
-  operation: InboxOperationLike,
-  input: Omit<InboxCaptureFilesInput, "pick"> & { pickedPaths?: readonly string[] },
-  author: MomentWriteAuthor,
-  host: WorkspaceInboxHost,
-): Promise<InboxCaptureFilesResult> {
-  assertWritableInboxWorkspace(operation);
-
-  const validatedUrl =
-    input.url !== undefined && input.url.trim() !== "" ? validateInboxUrl(input.url) : undefined;
-  const cleanedTitle = input.title ? sanitizeInboxSingleLine(input.title) : "";
-  const body = input.body ?? "";
-  const hasNoteContent = Boolean(cleanedTitle || validatedUrl || body.trim());
-
-  const skippedSources: InboxSkippedFile[] = [];
-  let extraSkippedCount = 0;
-  const verifiedFiles: VerifiedFileSource[] = [];
-  let sourceKind: InboxSource = "capture";
-
-  if (input.droppedPaths && input.droppedPaths.length > 0) {
-    sourceKind = "drop";
-    const safeDroppedInput: string[] = [];
-    for (const rawPath of input.droppedPaths) {
-      if (await hasSecretRawOrResolvedPath(rawPath)) {
-        skippedSources.push({ name: basename(rawPath) || rawPath, reason: "secret-file" });
-        continue;
-      }
-      safeDroppedInput.push(rawPath);
-    }
-    if (safeDroppedInput.length > 0) {
-      const roots = host.registeredRoots
-        ? [...host.registeredRoots()]
-        : [operation.workspace.rootPath];
-      const screened = await screenDroppedPaths(safeDroppedInput, roots, INBOX_FILES_DIR, {
-        onSecretSkipped: (secretPath) => {
-          skippedSources.push({ name: secretPath, reason: "secret-file" });
-        },
-      });
-      const skipOutcome = screened.skips.outcome();
-      for (const skipped of skipOutcome.skippedSources ?? []) {
-        skippedSources.push({ name: skipped.path, reason: skipped.reason });
-      }
-      extraSkippedCount += Math.max(
-        0,
-        skipOutcome.skipped - (skipOutcome.skippedSources?.length ?? 0),
-      );
-      verifiedFiles.push(...(await collectSafeDroppedFiles(screened.usable, skippedSources)));
-    }
-  }
-
-  if (input.pickedPaths && input.pickedPaths.length > 0) {
-    const safePickedInput: string[] = [];
-    for (const rawPath of input.pickedPaths) {
-      if (await hasSecretRawOrResolvedPath(rawPath)) {
-        skippedSources.push({ name: basename(rawPath) || rawPath, reason: "secret-file" });
-        continue;
-      }
-      safePickedInput.push(rawPath);
-    }
-    if (safePickedInput.length > 0) {
-      const picked = await screenPickedPaths(safePickedInput);
-      const skipOutcome = picked.skips.outcome();
-      for (const skipped of skipOutcome.skippedSources ?? []) {
-        skippedSources.push({ name: skipped.path, reason: skipped.reason });
-      }
-      extraSkippedCount += Math.max(
-        0,
-        skipOutcome.skipped - (skipOutcome.skippedSources?.length ?? 0),
-      );
-      for (const absolutePath of picked.usable) {
-        const leafName = basename(absolutePath) || absolutePath;
-        if (await hasSecretRawOrResolvedPath(absolutePath)) {
-          skippedSources.push({ name: leafName, reason: "secret-file" });
-          continue;
-        }
-        const info = await lstat(absolutePath, { bigint: true }).catch(() => null);
-        if (!info || info.isSymbolicLink() || !info.isFile()) {
-          skippedSources.push({
-            name: leafName,
-            reason: info?.isSymbolicLink() ? "link" : "unreadable",
-          });
-          continue;
-        }
-        verifiedFiles.push({
-          sourceAbsolute: absolutePath,
-          displayName: leafName,
-          leafName,
-          expectedIdentity: { dev: info.dev, ino: info.ino },
-          parent: await parentCheckFor(absolutePath),
-        });
-      }
-    }
-  }
-
-  const eligibleFiles: Array<{
-    source: VerifiedFileSource;
-    baseName: string;
-    ext: string;
-  }> = [];
-  for (const file of verifiedFiles) {
-    const parts = computeNormalizedAttachmentParts(file.leafName);
-    if (
-      isInboxSecretPath(file.displayName, parts.candidatePath) ||
-      isInboxSecretPath(file.leafName, parts.candidatePath)
-    ) {
-      skippedSources.push({ name: file.displayName, reason: "secret-file" });
-      continue;
-    }
-    eligibleFiles.push({ source: file, baseName: parts.baseName, ext: parts.ext });
-  }
-
-  const decodedImages = (input.pastedImages ?? []).map((image) => ({
-    ...decodePastedImage(image),
-    originalName: image.name,
-  }));
-
-  if (eligibleFiles.length === 0 && decodedImages.length === 0 && !hasNoteContent) {
-    return {
-      items: [],
-      skipped: skippedSources.length + extraSkippedCount,
-      skippedSources,
-      createdInbox: false,
-    };
-  }
-
-  const nowIso = new Date().toISOString();
-  const datePrefix = nowIso.slice(0, 10);
-
-  const captured = await withExclusiveWorkspaceOperation(operation.workspace.rootPath, async () => {
-    assertWritableInboxWorkspace(operation);
-    const rootPath = operation.workspace.rootPath;
-    let inboxEnsured = false;
-    let filesDirChecked = false;
-    let createdInbox = false;
-    const writtenAttachments: Array<{ path: string; isImage: boolean; label: string }> = [];
-    const items: InboxCapturedItem[] = [];
-    const changedPaths: string[] = [];
-    const write = async (path: string, content: string | Uint8Array) => {
-      const outcome = await host.capture.writeAuthoredFile(join(rootPath, path), content, author, {
-        createOnly: true,
-        signal: operation.signal,
-      });
-      requirePublishedWrite(path, outcome);
-      changedPaths.push(path);
-    };
-
-    const ensureInboxReady = async (needsFilesDir: boolean): Promise<void> => {
-      if (needsFilesDir && !filesDirChecked) {
-        await assertInsideResolvedSubtree(
-          rootPath,
-          INBOX_FILES_DIR,
-          INBOX_FILES_DIR,
-          "write",
-          "Incoming files folder",
-        );
-        filesDirChecked = true;
-      }
-      if (!inboxEnsured) {
-        createdInbox = await ensureInboxCollection(operation, author, host);
-        if (createdInbox) changedPaths.push(INBOX_SCHEMA_PATH);
-        inboxEnsured = true;
-      }
-    };
-
-    try {
-      if (hasNoteContent) {
-        for (const entry of eligibleFiles) {
-          operation.assertCurrent();
-          let bytes: Buffer;
-          try {
-            bytes = await readVerifiedSourceBytes(entry.source);
-          } catch (error) {
-            skippedSources.push({
-              name: entry.source.displayName,
-              reason: error instanceof SourceTooLargeError ? "too-large" : "unreadable",
-            });
-            continue;
-          }
-          await ensureInboxReady(true);
-          const attachmentPath = await allocateUniqueWorkspacePath(
-            rootPath,
-            INBOX_FILES_DIR,
-            entry.baseName,
-            entry.ext,
-          );
-          if (isInboxSecretPath(entry.source.leafName, attachmentPath)) {
-            skippedSources.push({ name: entry.source.displayName, reason: "secret-file" });
-            continue;
-          }
-          await write(attachmentPath, bytes);
-          writtenAttachments.push({
-            path: attachmentPath,
-            isImage: isImagePath(attachmentPath),
-            label: entry.source.leafName,
-          });
-        }
-
-        for (const image of decodedImages) {
-          operation.assertCurrent();
-          await ensureInboxReady(true);
-          const attachmentPath = await allocateUniqueWorkspacePath(
-            rootPath,
-            INBOX_FILES_DIR,
-            `${datePrefix}-${image.baseName}`,
-            image.ext,
-          );
-          await write(attachmentPath, image.bytes);
-          writtenAttachments.push({
-            path: attachmentPath,
-            isImage: true,
-            label: image.originalName,
-          });
-        }
-
-        await ensureInboxReady(false);
-        const title = defaultInboxCaptureTitle({
-          title: cleanedTitle,
-          url: validatedUrl,
-          body,
-          fallback: writtenAttachments[0]?.label ?? "Captured item",
-        });
-        const kind: InboxKind = validatedUrl
-          ? "link"
-          : writtenAttachments.length > 0
-            ? writtenAttachments.every((entry) => entry.isImage)
-              ? "image"
-              : "file"
-            : "note";
-        const recordId = mintInboxRecordId();
-        const markdown = formatInboxRecordMarkdown({
-          recordId,
-          title,
-          source: sourceKind,
-          kind,
-          receivedIso: nowIso,
-          status: "New",
-          url: validatedUrl,
-          attachments: writtenAttachments,
-          body,
-        });
-        const notePath = await allocateUniqueWorkspacePath(
-          rootPath,
-          INBOX_COLLECTION_PATH,
-          `${datePrefix}-${safeInboxSlug(title, kind)}`,
-          ".md",
-        );
-        await write(notePath, markdown);
-        items.push({
-          path: notePath,
-          recordId,
-          title,
-          attachments: writtenAttachments.map((entry) => entry.path),
-        });
-      } else {
-        const writeSingleAttachmentItem = async (entry: {
-          label: string;
-          baseName: string;
-          ext: string;
-          bytes: Buffer;
-          isImage: boolean;
-          displayName: string;
-        }): Promise<void> => {
-          await ensureInboxReady(true);
-          const attachmentPath = await allocateUniqueWorkspacePath(
-            rootPath,
-            INBOX_FILES_DIR,
-            entry.baseName,
-            entry.ext,
-          );
-          if (isInboxSecretPath(entry.label, attachmentPath)) {
-            skippedSources.push({ name: entry.displayName, reason: "secret-file" });
-            return;
-          }
-          await write(attachmentPath, entry.bytes);
-
-          const attachment = { path: attachmentPath, isImage: entry.isImage, label: entry.label };
-          const title = sanitizeInboxSingleLine(
-            basename(entry.label, extname(entry.label)) || entry.label,
-          );
-          const kind: InboxKind = entry.isImage ? "image" : "file";
-          const recordId = mintInboxRecordId();
-          const markdown = formatInboxRecordMarkdown({
-            recordId,
-            title,
-            source: sourceKind,
-            kind,
-            receivedIso: nowIso,
-            status: "New",
-            attachments: [attachment],
-          });
-          const notePath = await allocateUniqueWorkspacePath(
-            rootPath,
-            INBOX_COLLECTION_PATH,
-            `${datePrefix}-${safeInboxSlug(title, kind)}`,
-            ".md",
-          );
-          await write(notePath, markdown);
-          items.push({
-            path: notePath,
-            recordId,
-            title,
-            attachments: [attachmentPath],
-          });
-        };
-
-        for (const entry of eligibleFiles) {
-          operation.assertCurrent();
-          let bytes: Buffer;
-          try {
-            bytes = await readVerifiedSourceBytes(entry.source);
-          } catch (error) {
-            skippedSources.push({
-              name: entry.source.displayName,
-              reason: error instanceof SourceTooLargeError ? "too-large" : "unreadable",
-            });
-            continue;
-          }
-          await writeSingleAttachmentItem({
-            label: entry.source.leafName,
-            baseName: entry.baseName,
-            ext: entry.ext,
-            bytes,
-            isImage: isImagePath(entry.source.leafName),
-            displayName: entry.source.displayName,
-          });
-        }
-
-        for (const image of decodedImages) {
-          operation.assertCurrent();
-          await writeSingleAttachmentItem({
-            label: image.originalName,
-            baseName: `${datePrefix}-${image.baseName}`,
-            ext: image.ext,
-            bytes: image.bytes,
-            isImage: true,
-            displayName: image.originalName,
-          });
-        }
-      }
-    } catch (error) {
-      if (changedPaths.length === 0) throw error;
-      // Publication is per file. The engine gives us no disk identity, so
-      // even an identical file here may already be someone else's replacement.
-      return {
-        changedPaths,
-        failure: new Error(
-          withErrorWords(
-            `Incoming could not finish the capture. Check the files already saved before retrying: ${changedPaths.join(", ")}.`,
-            error,
-          ),
-          { cause: error },
-        ),
-      };
-    }
-
-    return {
-      changedPaths,
-      result: {
-        items,
-        skipped: skippedSources.length + extraSkippedCount,
-        skippedSources,
-        createdInbox,
-      },
-    };
-  });
-  if (captured.failure) {
-    try {
-      host.onChanged?.(captured.changedPaths);
-    } catch (error) {
-      console.error("Could not report the partially saved Incoming files.", error);
-    }
-    throw captured.failure;
-  }
-  if (captured.result.items.length > 0) {
-    await waitForInboxIndexed(
-      operation,
-      host,
-      captured.result.items.map((item) => item.recordId),
-    );
-  }
-  if (captured.changedPaths.length > 0) {
-    host.onChanged?.(captured.changedPaths);
-  }
-  return captured.result;
 }
 
 async function assertExistingInboxRecord(

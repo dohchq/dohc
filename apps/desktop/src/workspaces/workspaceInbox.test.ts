@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
@@ -11,7 +11,6 @@ import {
 import {
   addInboxItem,
   archiveInboxItem,
-  captureFilesToInbox,
   listInboxItems,
   moveInboxItem,
   type InboxOperationLike,
@@ -70,7 +69,6 @@ async function makeWorkspace(overrides?: Partial<InboxOperationLike["workspace"]
       await mkdir(dirname(join(rootPath, found.fromPath)), { recursive: true });
       await rename(join(rootPath, found.toPath), join(rootPath, found.fromPath));
     },
-    registeredRoots: () => [rootPath],
     onChanged: vi.fn(),
   };
   return { rootPath, operation, host };
@@ -155,157 +153,32 @@ describe("workspaceInbox", () => {
     await expect(readFile(join(rootPath, "Incoming", "collection.yaml"), "utf8")).rejects.toThrow();
   });
 
-  it("refuses .env files, secret ancestor directories, and nested .env.* before copying bytes or creating Incoming", async () => {
+  it("keeps outside saves to the schema and note when a failed add is retried", async () => {
     const { rootPath, operation, host } = await makeWorkspace();
-    const externalDir = await createTestScratch("dohc-drop-src-");
-
-    const envFile = join(externalDir, ".env");
-    await writeFile(envFile, "API_KEY=super-secret-value\n", "utf8");
-    const secretDir = join(externalDir, ".env.production");
-    await mkdir(secretDir, { recursive: true });
-    const fileUnderSecretDir = join(secretDir, "notes.txt");
-    await writeFile(fileUnderSecretDir, "PROD_SECRET=123\n", "utf8");
-
-    const nestedFolder = join(externalDir, "bundle");
-    await mkdir(join(nestedFolder, "config", ".env"), { recursive: true });
-    await writeFile(join(nestedFolder, "config", ".env.production"), "DB_PASS=nope\n", "utf8");
-    await writeFile(join(nestedFolder, "config", ".env", "inner.txt"), "INNER_SECRET=1\n", "utf8");
-    await writeFile(join(nestedFolder, "receipt.txt"), "Lunch $12\n", "utf8");
-
-    // Dropping ONLY .env or a file inside .env.production/ must NOT lazily create Inbox/.
-    const onlySecret = await captureFilesToInbox(
-      operation,
-      { droppedPaths: [envFile, fileUnderSecretDir] },
-      personAuthor,
-      host,
-    );
-    expect(onlySecret.createdInbox).toBe(false);
-    expect(onlySecret.items).toEqual([]);
-    expect(onlySecret.skipped).toBe(2);
-    expect(onlySecret.skippedSources).toEqual([
-      { name: ".env", reason: "secret-file" },
-      { name: "notes.txt", reason: "secret-file" },
-    ]);
-    await expect(readFile(join(rootPath, INBOX_SCHEMA_PATH), "utf8")).rejects.toThrow();
-
-    // Picking a file inside a secret ancestor directory is also refused before creating Inbox/.
-    const pickedSecret = await captureFilesToInbox(
-      operation,
-      { pickedPaths: [fileUnderSecretDir] },
-      personAuthor,
-      host,
-    );
-    expect(pickedSecret.createdInbox).toBe(false);
-    expect(pickedSecret.items).toEqual([]);
-    expect(pickedSecret.skippedSources).toEqual([{ name: "notes.txt", reason: "secret-file" }]);
-    await expect(readFile(join(rootPath, INBOX_SCHEMA_PATH), "utf8")).rejects.toThrow();
-
-    // Dropping a folder prunes nested secret files & secret directories, capturing only receipt.txt.
-    const mixed = await captureFilesToInbox(
-      operation,
-      { droppedPaths: [nestedFolder] },
-      personAuthor,
-      host,
-    );
-    expect(mixed.createdInbox).toBe(true);
-    expect(mixed.items).toHaveLength(1);
-    expect(mixed.items[0]!.attachments).toEqual([`${INBOX_FILES_DIR}/receipt.txt`]);
-    expect(mixed.skippedSources).toContainEqual({
-      name: "bundle/config/.env.production",
-      reason: "secret-file",
-    });
-    expect(mixed.skippedSources).toContainEqual({
-      name: "bundle/config/.env",
-      reason: "secret-file",
-    });
-    const capturedBytes = await readFile(join(rootPath, INBOX_FILES_DIR, "receipt.txt"), "utf8");
-    expect(capturedBytes).toBe("Lunch $12\n");
-    await expect(readFile(join(rootPath, INBOX_FILES_DIR, "inner.txt"), "utf8")).rejects.toThrow();
-  });
-
-  it("reports a partial capture and preserves outside saves through a retry", async () => {
-    const { rootPath, operation, host } = await makeWorkspace();
-    const source = await createTestScratch("inbox-source-");
-    const pickedPaths = ["edited.txt", "replaced.txt", "last.txt"].map((name) =>
-      join(source, name),
-    );
-    for (const path of pickedPaths) await writeFile(path, "sent");
-    const files = join(rootPath, INBOX_FILES_DIR);
-    const edited = join(files, "edited.txt");
-    const replaced = join(files, "replaced.txt");
     const schema = join(rootPath, INBOX_SCHEMA_PATH);
     const write = host.capture.writeAuthoredFile;
-    const failure = new Error("Last attachment failed");
+    const failure = new Error("Note write failed");
+    let original = "";
     host.capture.writeAuthoredFile = async (...args) => {
-      if (args[0] === join(files, "last.txt")) {
-        await writeFile(edited, "mine");
-        await writeFile(schema, "name: Personal\n");
-        throw failure;
-      }
-      const result = await write(...args);
-      // Even an identical replacement can land before the author receives the reply.
-      if (args[0] === replaced) {
-        await writeFile(join(rootPath, "replacement"), "sent");
-        await rename(join(rootPath, "replacement"), replaced);
-      }
-      return result;
+      if (args[0] === schema) return write(...args);
+      original = args[0];
+      await writeFile(schema, "name: Personal\n");
+      await writeFile(original, "Outside note", { flag: "wx" });
+      throw failure;
     };
 
-    const capture = () =>
-      captureFilesToInbox(operation, { title: "Receipts", pickedPaths }, personAuthor, host);
-    const published = [
-      INBOX_SCHEMA_PATH,
-      `${INBOX_FILES_DIR}/edited.txt`,
-      `${INBOX_FILES_DIR}/replaced.txt`,
-    ];
-    const result = capture();
-    await expect(result).rejects.toMatchObject({ cause: failure });
-    for (const detail of [failure.message, ...published])
-      await expect(result).rejects.toThrow(detail);
-    expect(host.onChanged).toHaveBeenCalledExactlyOnceWith(published);
-    await expect(lstat(join(files, "last.txt"))).rejects.toMatchObject({ code: "ENOENT" });
-
+    const add = () => addInboxItem(operation, { title: "Receipts" }, personAuthor, "cli", host);
+    await expect(add()).rejects.toBe(failure);
     host.capture.writeAuthoredFile = write;
-    const retry = await capture();
+    const retry = await add();
     expect(retry.createdInbox).toBe(false);
-    expect(retry.items[0]?.attachments).toEqual([
-      `${INBOX_FILES_DIR}/edited-2.txt`,
-      `${INBOX_FILES_DIR}/replaced-2.txt`,
-      `${INBOX_FILES_DIR}/last.txt`,
-    ]);
-    expect(await readFile(edited, "utf8")).toBe("mine");
-    expect(await readFile(replaced, "utf8")).toBe("sent");
+    expect(await readFile(join(rootPath, retry.path), "utf8")).toContain("Title: Receipts");
+    expect(host.onChanged).toHaveBeenCalledExactlyOnceWith([retry.path]);
+    expect(await readFile(original, "utf8")).toBe("Outside note");
     expect(await readFile(schema, "utf8")).toBe("name: Personal\n");
   });
 
-  it("keeps completed notes and their attachments when a later note fails", async () => {
-    const { operation, host } = await makeWorkspace();
-    const write = host.capture.writeAuthoredFile;
-    const notes: string[] = [];
-    host.capture.writeAuthoredFile = async (...args) => {
-      if (args[0].endsWith(".md") && notes.push(args[0]) === 2)
-        throw new Error("Second note failed");
-      return write(...args);
-    };
-    const pastedImages = ["first.png", "second.png"].map((name) => ({
-      name,
-      mimeType: "image/png" as const,
-      bytesBase64: Buffer.from([0x89, 0, 0x50]).toString("base64"),
-    }));
-    await expect(
-      captureFilesToInbox(operation, { pastedImages }, personAuthor, host),
-    ).rejects.toThrow("Second note failed");
-    expect(await readFile(notes[0]!, "utf8")).toContain("first.png");
-    await expect(lstat(notes[1]!)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(host.onChanged).toHaveBeenCalledExactlyOnceWith([
-      INBOX_SCHEMA_PATH,
-      expect.stringContaining("first.png"),
-      expect.stringMatching(/\.md$/u),
-      expect.stringContaining("second.png"),
-    ]);
-  });
-
-  it("refuses in-workspace symlinks at Incoming or Incoming/files across capture and move", async () => {
+  it("restores the note and leaves the target untouched when Incoming/files is a symlink", async () => {
     const { rootPath, operation, host } = await makeWorkspace();
     await mkdir(join(rootPath, "Projects"), { recursive: true });
     await writeFile(join(rootPath, "Projects", "important.txt"), "Do not steal\n", "utf8");
@@ -318,24 +191,10 @@ describe("workspaceInbox", () => {
 
     await symlink(join(rootPath, "Projects"), join(rootPath, INBOX_FILES_DIR), "junction");
 
-    const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
-    await expect(
-      captureFilesToInbox(
-        operation,
-        {
-          title: "Escape attempt",
-          pastedImages: [{ name: "escape.png", mimeType: "image/png", bytesBase64: pngBase64 }],
-        },
-        personAuthor,
-        host,
-      ),
-    ).rejects.toThrow(/not a real folder|symbolic link|outside/i);
-
-    await writeFile(
-      join(rootPath, INBOX_COLLECTION_PATH, "trick.md"),
-      "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\nTitle: Trick\nStatus: New\nAttachment: Incoming/files/important.txt\n---\n\n[important](files/important.txt)\n",
-      "utf8",
-    );
+    const note = join(rootPath, INBOX_COLLECTION_PATH, "trick.md");
+    const markdown =
+      "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\nTitle: Trick\nStatus: New\nAttachment: Incoming/files/important.txt\n---\n\n[important](files/important.txt)\n";
+    await writeFile(note, markdown);
     await expect(
       moveInboxItem(
         operation,
@@ -344,6 +203,7 @@ describe("workspaceInbox", () => {
         host,
       ),
     ).rejects.toThrow(/not a real folder|symbolic link|outside/i);
+    expect(await readFile(note, "utf8")).toBe(markdown);
     await expect(readFile(join(rootPath, "Projects", "important.txt"), "utf8")).resolves.toBe(
       "Do not steal\n",
     );
