@@ -89,10 +89,10 @@ import {
   type WorkspaceEngineYDocProviderSession,
 } from "./restartSafeYDocSession";
 import {
-  isYDocPathNotInVersionError,
-  isYDocRemovalInProgressError,
-  isYDocOutsideWriteWaitingError,
-  isYDocSessionUnreleasedError,
+  YDocPathNotInVersionError,
+  YDocRemovalInProgressError,
+  YDocOutsideWriteWaitingError,
+  YDocSessionUnreleasedError,
   isConflictStaleTargetCause,
   isVolumeSharesNewFilesCause,
   isDocumentTooDenseCause,
@@ -2084,12 +2084,12 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
 
   #openRefusal(error: unknown): OpenResult {
     if (isCaptureFileHeldRefusal(error)) return unavailableOpen({ captureHeld: true });
-    if (isYDocOutsideWriteWaitingError(error))
+    if (error instanceof YDocOutsideWriteWaitingError)
       return unavailableOpen({ outsideWriteWaiting: true });
-    if (isYDocPathNotInVersionError(error)) {
+    if (error instanceof YDocPathNotInVersionError) {
       return unavailableOpen({ notInVersion: true });
     }
-    if (isYDocRemovalInProgressError(error)) {
+    if (error instanceof YDocRemovalInProgressError) {
       return unavailableOpen({
         removalInProgress: {
           operation: error.removalOperation,
@@ -2100,7 +2100,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
     if (isYdocArtifactAssetsInvalidRefusal(error)) {
       return unavailableOpen({ artifactAssetsInvalid: true });
     }
-    if (isEngineWorkspaceOpenRefusedError(error) || isYDocSessionUnreleasedError(error)) {
+    if (isEngineWorkspaceOpenRefusedError(error) || error instanceof YDocSessionUnreleasedError) {
       return unavailableOpen({ engineMayHoldDocument: true });
     }
     const held = OPEN_REFUSALS_THAT_HOLD_EDITING.find(({ refused }) => refused(error));

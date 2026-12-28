@@ -33,7 +33,6 @@ function makeFakeHost(): WorkspaceInboxHost {
         await mkdir(dirname(absolutePath), { recursive: true });
         await writeFile(absolutePath, content, options?.createOnly ? { flag: "wx" } : undefined);
         return {
-          resolvedAbsolutePath: absolutePath,
           materializeOutcome: "applied",
           objectId: `obj-${createHash("sha256").update(absolutePath).digest("hex").slice(0, 8)}`,
           momentId: `mom-${createHash("sha256").update(absolutePath).digest("hex").slice(0, 8)}`,

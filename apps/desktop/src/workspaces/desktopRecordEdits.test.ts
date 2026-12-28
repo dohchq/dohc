@@ -36,8 +36,7 @@ async function scratchRoot(): Promise<string> {
 }
 
 function captureWrite(materializeOutcome: string) {
-  return vi.fn<DesktopRecordEditHost["capture"]["writeAuthoredFile"]>(async (absolutePath) => ({
-    resolvedAbsolutePath: absolutePath,
+  return vi.fn<DesktopRecordEditHost["capture"]["writeAuthoredFile"]>(async () => ({
     materializeOutcome,
     objectId: "object",
     momentId: "moment",

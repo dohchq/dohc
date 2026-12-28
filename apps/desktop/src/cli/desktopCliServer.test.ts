@@ -168,7 +168,6 @@ function fixture(
           throw new VersionedTextStoreError("target-path-exists", "File already exists");
         }
         return {
-          resolvedAbsolutePath: absolutePath,
           materializeOutcome: "applied",
           objectId: "object",
           momentId: "moment",
