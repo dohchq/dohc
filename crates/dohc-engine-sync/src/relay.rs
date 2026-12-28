@@ -686,18 +686,8 @@ const MAX_REFUSAL_PATH_UNITS: usize = 200;
 /// `detail`, and the coordinate stays exactly as served.
 const INVALID_OP_KIND: &str = "invalid-op-kind";
 
-/// A path cut to `budget`, with the cut marked and both ends kept.
-///
-/// A head-only cut was silent and lossy in the same stroke: two refused files
-/// that differ past the budget recorded identically, and the record is all the
-/// reader has once the cursor has committed past them. Since a healthy path
-/// outgrows this budget (see `MAX_REFUSAL_PATH_UNITS`), that was the ordinary
-/// case rather than a corner.
-///
-/// So the tail is taken first — the file name is the identifying part, and the
-/// stated recovery is to go ask the granter about a named file — and the
-/// marker carries how many units went, so two paths that share a head and a
-/// tail still read apart.
+/// Keep both ends of a long refusal path. Reserve half the UTF-16 budget for
+/// the tail to help identify the file, and mark the number of omitted units.
 fn elided_path(path: &str, budget: usize) -> String {
     let units = path.encode_utf16().count();
     if units <= budget {
@@ -2061,7 +2051,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     }
 
     /// The fetch phase keeps its answers in the phase and returns no bases.
-    #[allow(clippy::too_many_arguments)]
     fn repair_base_orders(
         &self,
         store: &mut EngineStore,
@@ -2265,8 +2254,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         } else {
             local_pushed_seq
         };
-        // A same-device push during reruns can make this maximum stale, as between main's lookup and push.
-        // Today's callers push before pulling.
+        // A push by this device during a rerun can make the relay maximum stale.
         let own_relay_bound = local_pushed_seq.max(relay_origin_max);
         let mut page_coordinates = BTreeMap::new();
         for op in page {
@@ -3469,7 +3457,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     }
 
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn pull_chat_workspace(
         &self,
         store: &mut EngineStore,
@@ -7864,23 +7851,9 @@ pub(crate) fn local_blob_bytes(
         })
 }
 
-/// Read the stored length; with `validate_ceiling`, refuse one over the kind's
-/// ceiling. Upload passes `false` and only needs the length;
-/// `local_blob_bytes` refuses its bytes.
-///
-/// Both questions, because they stopped being the same one. `Binary` and
-/// `Ydoc` share `binary_blobs` and no longer share a ceiling, so bare table
-/// membership would let a caller route around the tighter cap by referencing
-/// bytes some other kind already admitted: a Y.Doc base up to
-/// `MAX_YDOC_UPDATE_BYTES` hydrates legitimately, and a later `moment.append`
-/// naming the same sha as `binary` would be reported satisfied — skipping
-/// `hydrate_blob_content`, the only place `MAX_CAPTURE_BINARY_FILE_BYTES` is
-/// enforced — and materialize as an oversized captured file.
-///
-/// So pull's stored bytes over the requested kind's ceiling are refused here, by
-/// name, rather than reported present. Refused rather than re-fetched: the
-/// length is already known, and downloading identical bytes to reject them
-/// would only make the observed size less exact.
+/// Upload uses the stored length to size batches. Pull sets `validate_ceiling`
+/// to check even locally stored data against the requested kind's limit.
+/// Binary files and Y.Doc updates share `binary_blobs` but have different limits.
 fn local_blob_length(
     store: &EngineStore,
     sha256: &str,
