@@ -187,6 +187,37 @@ function schedulerFor(
 }
 
 describe("AutomationScheduler", () => {
+  it.each(["open", "closed"])(
+    "wakes immediately when a schedule comes due during a host lookup (%s workspace)",
+    async (state) => {
+      const start = NINE - 1_000;
+      const time = fakeClock(start);
+      const work = fakeSource([hourly], [markOf(hourly, start)]);
+      const scheduler = schedulerFor(time, async (id) => scheduler.add(id, work.source, here));
+      if (state === "closed")
+        scheduler.watch("ws", { schedules: [{ ...hourly, throughMs: start }] });
+      else scheduler.add("ws", work.source, here);
+      await scheduler.idle();
+      expect(time.timerAt()).toBe(NINE);
+      // The lookup takes us past nine, but only ws can set the timer.
+      scheduler.add("slow", fakeSource([daily]).source, {
+        ...elsewhere,
+        runsHere: async () => {
+          if (time.clock.now() === start) time.advance(2_000);
+          return false;
+        },
+      });
+      await scheduler.idle();
+      expect(work.steps).toEqual([]);
+      expect(time.timerAt()).toBe(time.clock.now());
+      time.fire();
+      await scheduler.idle();
+      expect(work.steps.flatMap((step) => step.run)).toEqual([NINE]);
+      expect(time.timerAt()).toBe(time.clock.now() + MAX_TIMER_MS);
+      scheduler.dispose();
+    },
+  );
+
   it("skips what was due while the computer slept, and runs what was due before it slept", async () => {
     const time = fakeClock(NINE - 30 * MINUTE);
     const scheduler = schedulerFor(time);
