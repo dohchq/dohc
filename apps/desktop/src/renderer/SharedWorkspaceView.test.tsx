@@ -442,9 +442,13 @@ it.each(["manual", "follow-up"])(
   },
 );
 
-it.each(["opening", "activity"])(
-  "checks a level change on the %s pull even when no files changed",
-  async (source) => {
+it.each([
+  ["opening", "edit"],
+  ["activity", "edit"],
+  ["activity", "view"],
+] as const)(
+  "checks a level change on the %s pull from %s even when no files changed",
+  async (source, access) => {
     const activity = new Set<(event: { workspaceId: string; pullShare: true }) => void>();
     fake("onWorkspaceActivity").mockImplementation((listener) => {
       activity.add(listener);
@@ -455,18 +459,28 @@ it.each(["opening", "activity"])(
     if (source === "activity") fake("refreshSharedView").mockResolvedValueOnce(unchanged);
     fake("refreshSharedView").mockReturnValueOnce(changed.promise);
     fake("checkSharedViewAccess")
-      .mockResolvedValueOnce({ status: "current", access: "edit" })
-      .mockResolvedValueOnce({ status: "current", access: "comment" });
-    render(show(withShare({ access: "edit" })));
+      .mockResolvedValueOnce({ status: "current", access })
+      .mockResolvedValueOnce(
+        access === "view"
+          ? { status: "current", access, relayStatesMore: true }
+          : { status: "current", access: "comment" },
+      );
+    render(show(withShare({ access })));
     fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
-    await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
+    await waitFor(() => expect(inspector().dataset.editable).toBe(String(access === "edit")));
     if (source === "activity") {
       act(() => {
         for (const listener of activity) listener({ workspaceId: ID, pullShare: true });
       });
     }
     await act(async () => changed.resolve({ ...unchanged, probed: true, levelChanged: true }));
-    expect(screen.getByTestId("shared-view-banner").dataset.access).toBe("comment");
+    if (access === "view") {
+      // Only a full refresh can confirm a raise. The check itself grants nothing.
+      expect(called("refreshSharedView")).toContainEqual([{ workspaceId: ID, trigger: "manual" }]);
+      expect(screen.getByTestId("shared-view-banner").dataset.access).toBe("view");
+    } else {
+      expect(screen.getByTestId("shared-view-banner").dataset.access).toBe("comment");
+    }
     expect(inspector().dataset.editable).toBe("false");
     expect(inspector().dataset.share).toBe("0");
     expect(called("listWorkspaceFiles")).toHaveLength(1);

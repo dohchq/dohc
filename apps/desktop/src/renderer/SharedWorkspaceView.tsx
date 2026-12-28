@@ -165,8 +165,10 @@ function View(props: SharedWorkspaceViewProps) {
   const pullQuietly = useCallback(async () => {
     // A pull after a widget move runs outside the scheduler. It can be the
     // first to hear of a changed level, even when no files changed.
-    if ((await refreshRef.current("background")) === "level-changed")
-      await latestAccessCheck.current();
+    if ((await refreshRef.current("background")) !== "level-changed") return;
+    const result = await latestAccessCheck.current();
+    if (result.status === "current" && result.relayStatesMore)
+      await refreshRef.current("stated-level");
   }, []);
   const notices = useShellError(workspaceId, retrySharedView);
   const { reportShellError, reportShellFailure, showSuccessNotice, showWarningNotice } = notices;
