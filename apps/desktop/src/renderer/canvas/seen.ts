@@ -1,5 +1,6 @@
 import { createContext, use, useEffect, useLayoutEffect } from "react";
 import { z } from "zod";
+import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { AppData } from "../../ipc/bridgeContract";
 import { isMain, type Source } from "../../canvasLayout";
@@ -109,9 +110,13 @@ export const SHOWN_MS = 300;
 export const hash = (text: string) => textHash(text).toString(36);
 
 const PREFIX = "dohc:seen:";
-// Reserved alongside the widget UUIDs and thread: ids. One bit lets a cold
-// Main tab point back here without loading any widgets or source fingerprints.
+// Reserved alongside widget UUIDs and thread: ids. Main tabs can point
+// back here without opening a widget. No paths, references or page text.
 const RETURN = "$return";
+const ReturnState = z.object({
+  pending: z.boolean(),
+  pages: z.array(z.tuple([z.string(), z.string(), z.string()])),
+});
 let beats = 0;
 
 /** The widgets of one canvas. A damaged, full or unavailable store leaves marks working from memory. */
@@ -124,6 +129,48 @@ export class SeenCanvas {
   private readonly changes = new Set<() => void>();
   private returning = false;
   private savingReturn = false;
+  private pages: z.infer<typeof ReturnState>["pages"] = [];
+  private visit = 0;
+
+  /** Only pages shown on Main participate in the background comparison. */
+  rememberPages(placements: readonly (Placed & { source: Source | null })[]) {
+    if (this.early || this.closed) return;
+    const pages: typeof this.pages = [];
+    for (const { id, reference, source } of placements) {
+      if (
+        reference &&
+        source?.kind === "file" &&
+        fileKindForPath(source.path).displayKind === "markdown"
+      )
+        pages.push([id, hash(reference), hash(source.path)]);
+    }
+    if (JSON.stringify(this.pages) === JSON.stringify(pages)) return;
+    this.pages = pages;
+    this.saveReturn();
+  }
+
+  /** A late read must never put back a mark after a visit or a repoint. */
+  closedPages(cards: readonly Placed[]) {
+    if (!this.pages.length || this.changed()) return [];
+    const links = new Map(cards.map((card) => [card.id, card.reference]));
+    const visit = this.visit;
+    return this.pages.flatMap(([id, link, path]) => {
+      const reference = links.get(id);
+      if (!reference || hash(reference) !== link) return [];
+      const shown = this.widgets.get(id)?.shown.file ?? read(this.prefix + id)?.shown.file;
+      if (!shown) return [];
+      return [
+        {
+          path,
+          compare: (token: string) => {
+            if (this.closed || visit !== this.visit || this.changed() || token === shown) return;
+            this.returning = true;
+            this.changedSince(false);
+          },
+        },
+      ];
+    });
+  }
 
   changed = () => this.returning || this.pending.size > 0;
   onChange = (listener: () => void) => {
@@ -133,17 +180,22 @@ export class SeenCanvas {
 
   private changedSince(before: boolean) {
     if (this.closed || this.early || before === this.changed()) return;
+    this.saveReturn();
+    for (const listener of this.changes) listener();
+  }
+
+  private saveReturn() {
     if (!this.savingReturn) {
       this.savingReturn = true;
       queueMicrotask(() => {
         this.savingReturn = false;
         if (this.closed) return;
         const key = this.prefix + RETURN;
-        if (this.changed()) keepEntry(key, "1");
+        if (this.changed() || this.pages.length)
+          keepEntry(key, JSON.stringify({ pending: this.changed(), pages: this.pages }));
         else dropEntry(key);
       });
     }
-    for (const listener of this.changes) listener();
   }
   // What lists and apps said before it was known whose record this is.
   private early: { say: (seen: SeenCanvas) => void; keep: boolean }[] | null;
@@ -161,7 +213,12 @@ export class SeenCanvas {
     this.prefix = `${PREFIX}${home}:${canvas}:`;
     this.early = home === null ? [] : null;
     try {
-      this.returning = !this.early && localStorage.getItem(this.prefix + RETURN) === "1";
+      const value = !this.early && localStorage.getItem(this.prefix + RETURN);
+      if (value) {
+        const saved = ReturnState.parse(JSON.parse(value));
+        this.returning = saved.pending;
+        this.pages = saved.pages;
+      }
     } catch {
       // In memory only.
     }
@@ -356,6 +413,7 @@ export class SeenCanvas {
   /** The person pointed this widget at another source, so what it shows next is where it starts. */
   restart(id: string): void {
     if (this.later((seen) => seen.restart(id), true)) return;
+    this.visit++;
     clearTimeout(this.widgets.get(id)?.elsewhere?.later);
     this.widgets.delete(id);
     forget((key) => key === this.prefix + id);
@@ -617,7 +675,10 @@ export class SeenCanvas {
       !ids.has(id) && (isMain(version) ? !id.includes("@") : id.endsWith(inVersion(version!)));
     const before = this.changed();
     // Once visibly back, only actual differences count. Returning never acknowledges a widget.
-    if (isMain(version)) this.returning = false;
+    if (isMain(version)) {
+      this.visit++;
+      this.returning = false;
+    }
     for (const id of this.widgets.keys())
       if (gone(id)) {
         this.widgets.delete(id);

@@ -101,7 +101,7 @@ import {
   useSeenCanvas,
   useStandIns,
 } from "./seen";
-import { SeenGone } from "./seenFile";
+import { compareClosedPages, SeenGone } from "./seenFile";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { closeTopMenu, useDismiss } from "../ui/useDismiss";
@@ -1387,6 +1387,39 @@ function Desk({
   const stableFiles = useRef(listed.files);
   if (!sameFileEntries(stableFiles.current, listed.files)) stableFiles.current = listed.files;
   const files = stableFiles.current;
+  // Let the active canvas paint before checking pages on other tabs.
+  const home = isMain(initial.version.id) ? seenIn : null;
+  useWorkspaceQuery(session, {
+    key: JSON.stringify(["return", home]),
+    manual: home === null,
+    load: async (signal) => {
+      if (home === null) return;
+      await new Promise<void>((resolve) => {
+        const idle = window.requestIdleCallback?.(() => resolve());
+        if (idle === undefined) resolve();
+        else
+          signal.addEventListener(
+            "abort",
+            () => {
+              window.cancelIdleCallback(idle);
+              resolve();
+            },
+            { once: true },
+          );
+      });
+      if (signal.aborted) return;
+      await compareClosedPages(
+        workspaceId,
+        files,
+        records.flatMap(({ layout, channel }) =>
+          layout.id === id || settledSet.has(layout.id) || agentOff(channel)
+            ? []
+            : [{ seen: seenCanvas(home, layout.id), cards: layout.cards }],
+        ),
+        signal,
+      );
+    },
+  });
   const nextFolders = listed.folders ?? EMPTY_FOLDERS;
   const stableFolders = useRef(nextFolders);
   if (!sameStringList(stableFolders.current, nextFolders)) stableFolders.current = nextFolders;
@@ -4601,6 +4634,10 @@ const CanvasLayer = memo(function CanvasLayer({
     versionId,
     privateRoom,
   ]);
+  useEffect(() => {
+    if (visible && privateRoom && !loading && isMain(versionId) && resolved)
+      seen.rememberPages(placements);
+  }, [visible, privateRoom, loading, versionId, resolved, seen, placements]);
   const root = useRef<HTMLDivElement>(null);
   useSparks(root, seen, workspaceId, placements, visible);
   const visit = useCallback<Visit>((questions) => deskRef.current.visit(questions), [deskRef]);

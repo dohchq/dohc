@@ -7,6 +7,7 @@ import { ENGINE_SOURCED_ORIGIN } from "../collab/engineYDocProvider";
 import { SeenWidgetProvider } from "./ChangeGlow";
 import { SeenCanvas } from "./seen";
 import {
+  compareClosedPages,
   SeenFolder,
   SeenGone,
   leaveSeenNotes,
@@ -566,4 +567,60 @@ it("lights a file changed elsewhere though the person types before its editor sa
   await type(doc, "mine");
   await pass(2_000);
   expect(lit()).toBe(true);
+});
+
+it("finds a page changed while closed without resolving other canvases or marking the page read", async () => {
+  const page = {
+    id: "a",
+    reference: "ref",
+    source: { kind: "file" as const, path: "Plans/Night train.md" },
+  };
+  seen.rememberPages([page]);
+  seen.file("a", "1");
+  await act(async () => {});
+  expect(JSON.stringify(localStorage)).not.toContain("Night train");
+  const files = [{ path: page.source.path, kind: "file" as const }];
+  const cold = new SeenCanvas("home", "canvas");
+  const compare = (reference: string) =>
+    compareClosedPages(
+      "home",
+      files,
+      [{ seen: cold, cards: [{ id: "a", reference }] }],
+      new AbortController().signal,
+    );
+  await compare("ref");
+  expect(cold.changed()).toBe(false);
+  token = "2";
+  await compare("other");
+  expect(cold.changed()).toBe(false);
+  await compare("ref");
+  expect(cold.changed()).toBe(true);
+  expect(cold.beat("a")).toBe(0);
+  cold.keep(new Set(["a"]));
+  cold.file("a", "2", true);
+  expect(cold.beat("a")).toBeGreaterThan(0);
+  cold.seen("a");
+  expect(cold.changed()).toBe(false);
+});
+
+it("drops a late page check once someone visits the canvas", async () => {
+  const page = { id: "a", reference: "ref", source: { kind: "file" as const, path: "page.md" } };
+  seen.rememberPages([page]);
+  seen.file("a", "1");
+  await act(async () => {});
+  let release!: () => void;
+  reading = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  token = "2";
+  const checked = compareClosedPages(
+    "home",
+    [{ path: "page.md", kind: "file" }],
+    [{ seen, cards: [page] }],
+    new AbortController().signal,
+  );
+  seen.keep(new Set(["a"]));
+  release();
+  await checked;
+  expect(seen.changed()).toBe(false);
 });

@@ -4,9 +4,38 @@ import type * as Y from "yjs";
 import { MAX_FILE_TOKENS } from "../../ipc/bridgeConstants";
 import { bridge } from "../bridge";
 import { ENGINE_SOURCED_ORIGIN } from "../collab/engineYDocProvider";
-import { hash, RUN_MS, useSeenWidget } from "./seen";
+import { hash, RUN_MS, useSeenWidget, type SeenCanvas } from "./seen";
 
 const RETRY_MS = 2_000;
+
+/** Once on return, compare previously visible pages against this home's
+ * current listing. A hint never writes a widget fingerprint or marks it read.
+ * The widget checks its actual reference again when the person opens it. */
+export async function compareClosedPages(
+  workspaceId: string,
+  files: readonly { kind: string; path: string }[],
+  canvases: readonly { seen: SeenCanvas; cards: Parameters<SeenCanvas["closedPages"]>[0] }[],
+  signal: AbortSignal,
+) {
+  const wanted = new Map<string, ((token: string) => void)[]>();
+  for (const { seen, cards } of canvases)
+    for (const { path, compare } of seen.closedPages(cards)) {
+      const checks = wanted.get(path) ?? [];
+      checks.push(compare);
+      wanted.set(path, checks);
+    }
+  if (!wanted.size) return;
+  const pages = files.filter((file) => file.kind === "file" && wanted.has(hash(file.path)));
+  for (let start = 0; start < pages.length && !signal.aborted; start += MAX_FILE_TOKENS) {
+    const paths = pages.slice(start, start + MAX_FILE_TOKENS).map((file) => file.path);
+    const { tokens } = await bridge().fileTokens({ workspaceId, paths });
+    if (signal.aborted) return;
+    paths.forEach((path, i) => {
+      const token = tokens[i];
+      if (token && token !== "gone") for (const check of wanted.get(hash(path))!) check(token);
+    });
+  }
+}
 
 /** Compares the file a widget shows with what it showed last. `revision` moves when the file may have changed. */
 export function useSeenFile(workspaceId: string, path: string | null, revision: unknown): void {
