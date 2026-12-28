@@ -1721,7 +1721,7 @@ fn materialize_ordinary_write(
             && respelled.is_none()
             && other_leaf_spelling(target).is_none()
             && !(cfg!(unix)
-                && is_pull_projection(&job.job_id)
+                && job.job_id.starts_with("version-switch-mat_")
                 && crate::reconcile::stored_spelling_in(root, &job.target_path).is_some())
         {
             prepared.discard(&job.job_id);
@@ -2945,16 +2945,20 @@ fn swap_back(
             options.now_ms,
         )
     };
+    // A checked pull already has the incoming bytes in History. Leave
+    // the occupant alone and retain only the displaced user's file.
     let aside = match &moved.content_sha256 {
-        Some(content) => match move_aside(store, target, moved, content, options)? {
-            Aside::Moved(aside) => Some(aside),
-            Aside::Empty => None,
-            Aside::Other => {
-                keep_moved(store)?;
-                return Ok(true);
+        Some(content) if !is_pull_projection(&moved.job_id) => {
+            match move_aside(store, target, moved, content, options)? {
+                Aside::Moved(aside) => Some(aside),
+                Aside::Empty => None,
+                Aside::Other => {
+                    keep_moved(store)?;
+                    return Ok(true);
+                }
             }
-        },
-        None => None,
+        }
+        _ => None,
     };
     if let Some(aside) = &aside
         && !matches!(
@@ -2998,7 +3002,6 @@ fn swap_back(
         let conflict_path = conflict_sibling(target, &aside.job_id);
         let resolution = if !entry_exists(&aside.path)?
             || (!aside.job_id.starts_with("ydoc-mat_")
-                && !is_pull_projection(&aside.job_id)
                 && staged_dacl::leave(store, &aside.path, options.now_ms, || {
                     Ok(std::fs::rename(&aside.path, &conflict_path).is_ok())
                 })?) {
@@ -4478,6 +4481,16 @@ fn recover_staged(
     job: &MaterializationJob,
     options: &MaterializeOptions<'_>,
 ) -> Result<bool, MaterializeError> {
+    let exclusive;
+    let options = if is_pull_projection(&job.job_id) {
+        exclusive = MaterializeOptions {
+            replacer: &pull::Exclusive,
+            ..*options
+        };
+        &exclusive
+    } else {
+        options
+    };
     let target = resolve_target(root, &job.target_path)?;
     ensure_target_symlink_free(root, &target)?;
     let staged = staging.join(name);
@@ -7213,6 +7226,58 @@ mod tests {
                 Ok::<_, StorageError>(())
             })
             .expect("enqueue materialization job");
+    }
+
+    #[test]
+    fn interrupted_pull_without_a_journal_returns_or_keeps_only_the_local_file() {
+        struct NoFallback;
+        impl AtomicReplacer for NoFallback {
+            fn place(&self, _: &Path, _: &Path) -> std::io::Result<Placement> {
+                panic!("recovery must use exclusive placement");
+            }
+        }
+        for placed in [false, true] {
+            let scratch = Scratch::new("pull-rowless");
+            let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
+            let id = "version-switch-mat_rowless-pull";
+            enqueue_write_job(&mut store, id, "save.bin", b"incoming", 1);
+            let job = store.load_materialization_job(id).unwrap().unwrap();
+            let target = scratch.root.join("save.bin");
+            let dir = staging_dir(store.database_path(), &scratch.root, true).unwrap();
+            let name = staged_name(id, 0);
+            std::fs::write(dir.join(&name), b"local").unwrap();
+            std::fs::write(
+                if placed {
+                    target.clone()
+                } else {
+                    temp_sibling(&target, id)
+                },
+                b"incoming",
+            )
+            .unwrap();
+            let kept = recover_staged(
+                &store,
+                &scratch.root,
+                &dir,
+                &name,
+                &job,
+                &options(2, &NoFallback),
+            )
+            .unwrap();
+            assert_eq!(kept, placed);
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                if placed { "incoming" } else { "local" }
+            );
+            assert_eq!(
+                store.list_kept_displacements("ws").unwrap().len(),
+                usize::from(placed)
+            );
+            if placed {
+                assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"local");
+            }
+            assert!(!conflict_sibling(&target, id).exists());
+        }
     }
 
     #[cfg(feature = "fault-injection")]

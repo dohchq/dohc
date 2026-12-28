@@ -318,6 +318,8 @@ pub struct PullTarget {
     /// None requires the path to have no head.
     pub head: Option<String>,
     pub keep_original: bool,
+    /// The disk identity and reserved kept name in a desktop move receipt.
+    pub move_original: Option<(String, String)>,
 }
 
 pub(super) struct SwitchProjection {
@@ -2390,7 +2392,7 @@ fn materialize_page_on_store(
             if pull.head != current {
                 // A captured save can supersede a redelivered deletion. Its
                 // new head owns the path, so this removal has nothing to do.
-                if pull.head.is_none() {
+                if pull.head.is_none() && pull.move_original.is_none() {
                     continue;
                 }
                 return Err(DomainError::ConflictStaleTarget.into());
@@ -2410,6 +2412,44 @@ fn materialize_page_on_store(
                 reason: "ordinary materialization path is not tracked",
             }
             .into());
+        }
+        if let Some((identity, name)) = pull.and_then(|p| p.move_original.as_ref()) {
+            // The desktop has flushed a move receipt. Verify the same head,
+            // version and holds as for private placements before moving the
+            // exact file, without loading the oversized original into memory.
+            let Some(Preimage::Present(sha256)) = approved
+                .and_then(|files| files.get(&change.path))
+                .map(|approval| &approval.disk)
+            else {
+                return Err(DomainError::ConflictStaleTarget.into());
+            };
+            let placement = dohc_engine_files::materialize::WholeFileTarget::Keep {
+                sha256: sha256.clone(),
+                identity: identity.clone(),
+                name: name.clone(),
+                receipt_id: None,
+            };
+            if let Some(sha) = pull.and_then(|p| p.head.as_ref()) {
+                if change.content_kind != "binary"
+                    || store.read_with(|conn| dohc_engine_storage::is_large_content(conn, sha))?
+                {
+                    return Err(DomainError::ConflictStaleTarget.into());
+                }
+                let bytes = store
+                    .get_materialization_blob(sha)?
+                    .ok_or(DomainError::ConflictStaleTarget)?;
+                let temporary = format!(".dohc-write-{}.tmp", hex_sha256(change.path.as_bytes()));
+                dohc_engine_files::materialize::replace_file_whole(
+                    root_dir,
+                    &change.path,
+                    &temporary,
+                    &bytes,
+                    placement,
+                )?;
+            } else {
+                dohc_engine_files::materialize::keep_file_whole(root_dir, &change.path, placement)?;
+            }
+            continue;
         }
         // Each head's body loads only when its change runs.
         let has_head = relay_has_head(store, workspace_id, &active, &change)?;
@@ -2526,13 +2566,18 @@ fn materialize_page_on_store(
                     return Err(DomainError::ConflictStaleTarget.into());
                 }
                 if let Some(Preimage::Present(sha)) = &observed {
+                    let stored = if pull.keep_original {
+                        dohc_engine_files::reconcile::stored_spelling(root_dir, &change.path)
+                    } else {
+                        None
+                    };
                     if observed.as_ref() != Some(&approval.disk)
                         || (pull.keep_original
                             && !dohc_engine_domain::last_placed_by_version(
                                 store,
                                 workspace_id,
                                 &active,
-                                &change.path,
+                                stored.as_deref().unwrap_or(&change.path),
                                 sha,
                             )?)
                     {
@@ -2675,7 +2720,7 @@ fn materialize_page_on_store(
             Some(head)
                 if head.current(&state, secret)
                     && !spelling_differs(probe.as_ref(), &spelling_aliases, &change.path)
-                    && !(pull.is_some()
+                    && !(approved.is_some()
                         && probe
                             .as_ref()
                             .is_some_and(|p| p.stored_under_other_spelling(&change.path))) =>

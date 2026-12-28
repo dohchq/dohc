@@ -3170,6 +3170,23 @@ export function createWorkspaceEngineCapture(
             incoming || guarded
               ? async (diskSha256, keepAs, diskIdentity, moveReceiptId) => {
                   copied = true;
+                  if (guarded && pull && !moveReceiptId) {
+                    const { engine } = await lookupContext();
+                    await engine.materializeHeads([
+                      {
+                        path: operation.path,
+                        diskSha256,
+                        pull: {
+                          versionId: pull.versionId,
+                          target: incoming instanceof Uint8Array ? sha256Bytes(incoming) : "delete",
+                          keepOriginal: false,
+                          moveOriginal: { diskIdentity, keepAs },
+                        },
+                      },
+                    ]);
+                    return;
+                  }
+                  if (!incoming) throw new Error("Cannot delete a moved original.");
                   const keep = {
                     diskSha256,
                     diskIdentity,
@@ -3178,16 +3195,15 @@ export function createWorkspaceEngineCapture(
                   };
                   await diskWriter.writeBinaryFile(
                     absolute,
-                    !incoming
-                      ? { keepOnly: true, ...keep }
-                      : incoming instanceof Uint8Array
-                        ? { bytes: incoming, ...keep }
-                        : { ...incoming, ...keep },
+                    incoming instanceof Uint8Array
+                      ? { bytes: incoming, ...keep }
+                      : { ...incoming, ...keep },
                   );
                 }
               : undefined,
             guarded ? MAX_ENGINE_CAPTURE_BINARY_BYTES : undefined,
           );
+          if (guarded && operation.kind === "delete") await diskWriter.clearTemporary(absolute);
           if (copied || checked.unchanged) continue;
           copied = checked.kept;
           // If the plain path was already absent, clear only the interrupted
@@ -3198,7 +3214,6 @@ export function createWorkspaceEngineCapture(
             checked.useHead &&
             checked.diskSha256 === null
           ) {
-            await diskWriter.clearTemporary(absolute);
             continue;
           }
           if (pull && checked.useHead) {

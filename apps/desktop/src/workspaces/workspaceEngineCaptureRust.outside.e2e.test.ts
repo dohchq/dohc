@@ -14,6 +14,51 @@ import {
 } from "./workspaceEngineCaptureRust.fixture";
 
 it.skipIf(engine.missing)(
+  "a newer captured head prevents moving the original on a stale delete",
+  async () => {
+    const home = await openRealCapture("stale-move");
+    readLocalStateFrom(home.sessions);
+    try {
+      const path = "film.mov";
+      const file = join(home.root, path);
+      await writeFile(file, "latest");
+      await waitForPathMoments(home.capture, path, 1);
+      await expect(
+        outsideWriteCopies({ ...home, rootPath: home.root }).beforeWrite(
+          path,
+          null,
+          () => true,
+          async () => false,
+          async (diskSha256, keepAs, diskIdentity) => {
+            await home.withEngine((client) =>
+              client.materializeHeads([
+                {
+                  path,
+                  diskSha256,
+                  pull: {
+                    versionId: "main",
+                    target: "delete",
+                    keepOriginal: false,
+                    moveOriginal: { diskIdentity, keepAs },
+                  },
+                },
+              ]),
+            );
+          },
+          0,
+        ),
+      ).rejects.toThrow("conflict-stale-target");
+      expect(await readFile(file, "utf8")).toEqual("latest");
+      expect(await readdir(home.root)).not.toContain("film (kept copy).mov");
+    } finally {
+      readLocalStateFrom(null);
+      await home.stop();
+    }
+  },
+  60000,
+);
+
+it.skipIf(engine.missing)(
   "rechecks the file named by a move receipt after an identical save and a lost reply",
   async () => {
     const home = await openRealCapture("kept-writer");

@@ -89,9 +89,10 @@ pub use capture_write::{
     capture_manifest_seed_with_last_look, capture_retire_absent_in_tx, capture_retire_in_tx,
     capture_retire_respelled_in_tx, captures_large_file, derive_capture_moment_id,
     derive_capture_object_id, ensure_capture_object_in_tx, head_on_disk_at, last_placed_by_version,
-    record_head_observed_in_tx, switch_projection_job_id, validate_write_input,
-    write_history_text_in_tx, write_projected_text_in_tx, write_published_history_text_in_tx,
-    write_published_text_in_tx, write_replicated_projected_text_in_tx, write_text_in_tx,
+    record_disk_observation, record_head_observed_in_tx, switch_projection_job_id,
+    validate_write_input, write_history_text_in_tx, write_projected_text_in_tx,
+    write_published_history_text_in_tx, write_published_text_in_tx,
+    write_replicated_projected_text_in_tx, write_text_in_tx,
 };
 
 pub(crate) use capture_write::{

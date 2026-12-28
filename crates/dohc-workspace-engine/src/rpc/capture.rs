@@ -99,8 +99,6 @@ struct CaptureMoveFileParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FilesReplaceParams {
-    #[serde(default)]
-    keep_only: bool,
     path: String,
     temporary: String,
     bytes_base64: Option<String>,
@@ -131,6 +129,14 @@ struct PullTarget {
     version_id: String,
     target: String,
     keep_original: bool,
+    move_original: Option<PullMove>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PullMove {
+    disk_identity: String,
+    keep_as: String,
 }
 
 #[derive(Deserialize)]
@@ -402,19 +408,6 @@ impl EngineService {
             (None, None, None, None) => WholeFileTarget::Replace,
             _ => return Err(invalid()),
         };
-        if params.keep_only {
-            if params.bytes_base64.is_some() || params.sha256.is_some() {
-                return Err(invalid());
-            }
-            let root = open.root.clone();
-            tokio::task::spawn_blocking(move || {
-                dohc_engine_files::materialize::keep_file_whole(&root, &params.path, approved)
-            })
-            .await
-            .map_err(|_| WireError::new(ErrorCode::Internal, "workspace operation failed"))?
-            .map_err(|err| map_runtime(dohc_engine_runtime::RuntimeError::Materialize(err)))?;
-            return Ok(json!({"replaced": true}));
-        }
         let bytes = match (params.bytes_base64, params.sha256) {
             (Some(bytes), None) => {
                 let bytes = base64::engine::general_purpose::STANDARD
@@ -485,6 +478,7 @@ impl EngineService {
                         version_id: pull.version_id,
                         head: (pull.target != "delete").then_some(pull.target),
                         keep_original: pull.keep_original,
+                        move_original: pull.move_original.map(|m| (m.disk_identity, m.keep_as)),
                     }),
             };
             if approved.insert(path, approval).is_some() {

@@ -526,7 +526,6 @@ export type WorkspaceMethodParamsMap = {
   /**
    * `temporary` is the `.dohc-write-<id>.tmp` name beside `path` that the write goes through.
    * `sha256` names content the engine holds, for a file too large for one message.
-   * keepOnly moves a checked original aside without placing new content.
    * Either form can keep the original under `keepAs`. Its digest and
    * `diskIdentity` (decimal device:inode from the move receipt) must match.
    * On a second move, `moveReceiptId` identifies the pending desktop receipt
@@ -539,7 +538,7 @@ export type WorkspaceMethodParamsMap = {
   } & (
       | { bytesBase64: string }
       | { sha256: string; diskSha256: null; keepAs: null }
-      | (({ bytesBase64: string } | { sha256: string } | { keepOnly: true }) & {
+      | (({ bytesBase64: string } | { sha256: string }) & {
           diskSha256: string;
           diskIdentity: string;
           moveReceiptId?: string;
@@ -552,7 +551,13 @@ export type WorkspaceMethodParamsMap = {
       path: string;
       diskSha256: string | null;
       /** Bind a pull to the version and ordinary head inspected by the desktop. */
-      pull?: { versionId: string; target: string; keepOriginal: boolean };
+      pull?: {
+        versionId: string;
+        target: string;
+        keepOriginal: boolean;
+        /** Keep an oversized or multiply linked original under its move receipt. */
+        moveOriginal?: { diskIdentity: string; keepAs: string };
+      };
     }[];
   };
   [WORKSPACE_METHOD.filesLarge]: WorkspaceEmptyParams;

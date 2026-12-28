@@ -54,6 +54,46 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
     60000,
   );
 
+  it.each(["plain.txt", "page.md"])(
+    "does not keep a locally captured %s when deleted by a peer",
+    async (name) => {
+      await twoDevices({
+        seed: (here) => writeAndCapture(here.daemon, here.root, name, "original\n"),
+        work: async (here, there) => {
+          await pull(there);
+          await rm(join(there.root, name));
+          await there.daemon.reconcileCapture();
+          await there.daemon.capture.flush();
+          expect((await pushUntilDrained(there.daemon.relay)).pushed).toBeGreaterThan(0);
+          await pull(here);
+          await expect(readFile(join(here.root, name))).rejects.toMatchObject({ code: "ENOENT" });
+          expect((await here.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
+        },
+      });
+    },
+    60000,
+  );
+
+  it("does not keep an untouched locally renamed file during a remote edit", async () => {
+    await twoDevices({
+      seed: (here) => writeAndCapture(here.daemon, here.root, path, base),
+      work: async (here, there) => {
+        await pull(there);
+        const renamed = "moved.png";
+        await rename(join(there.root, path), join(there.root, renamed));
+        await there.daemon.reconcileCapture();
+        await there.daemon.capture.flush();
+        expect((await pushUntilDrained(there.daemon.relay)).pushed).toBeGreaterThan(0);
+        await pull(here);
+        await writeAndCapture(here.daemon, here.root, renamed, remote);
+        await pushUntilDrained(here.daemon.relay);
+        await pull(there);
+        expect(await readFile(join(there.root, renamed))).toEqual(remote);
+        expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
+      },
+    });
+  }, 60000);
+
   it("preserves an older revision deliberately saved before disk inspection", async () => {
     const create = outside.outsideWriteCopies;
     let restore: (() => Promise<void>) | undefined;
@@ -93,19 +133,27 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
     });
   }, 60000);
 
-  it.runIf(process.platform === "win32" || process.platform === "darwin")(
-    "changes only the spelling of the incoming file",
-    async () => {
+  it
+    .runIf(process.platform === "win32" || process.platform === "darwin")
+    .each(["binary", "text", "binary edit"])(
+    "applies the incoming spelling for %s",
+    async (kind) => {
+      const path = kind === "text" ? "note.txt" : "photo.png";
       await twoDevices({
-        seed: (here) => writeAndCapture(here.daemon, here.root, path, base),
+        seed: (here) =>
+          writeAndCapture(here.daemon, here.root, path, kind === "text" ? "note\n" : base),
         work: async (here, there) => {
           await pull(there);
-          const renamed = "Photo.png";
+          const renamed = kind === "text" ? "Note.txt" : "Photo.png";
           await rename(join(here.root, path), join(here.root, renamed));
           await here.daemon.reconcileCapture();
           await here.daemon.capture.flush();
+          if (kind === "binary edit")
+            await writeAndCapture(here.daemon, here.root, renamed, remote);
           expect((await pushUntilDrained(here.daemon.relay)).pushed).toBeGreaterThan(0);
           await pull(there);
+          if (kind === "binary edit")
+            expect(await readFile(join(there.root, renamed))).toEqual(remote);
           expect(await readdir(there.root)).toContain(renamed);
           expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
         },

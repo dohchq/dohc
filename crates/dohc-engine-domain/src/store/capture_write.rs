@@ -1911,12 +1911,12 @@ pub fn last_placed_by_version(
     store.read_with(|conn| {
         let latest = conn
             .prepare_cached(
-                "SELECT j.job_id, j.workspace_id = ?1 AND j.status = 'complete'
-                AND j.operation = 'write' AND j.content_sha256 = ?3,
+                "SELECT j.job_id, j.workspace_id = ?1 AND j.operation = 'write' AND j.content_sha256 = ?3,
                 EXISTS (SELECT 1 FROM moments m WHERE m.workspace_id = ?1 AND m.version_id = ?4
                     AND m.moment_order = j.target_generation AND m.path = ?2
                     AND COALESCE(m.after_binary_sha256, m.after_blob_sha256) = ?3)
              FROM materialization_jobs j WHERE j.workspace_id IN (?1, '') AND j.target_path = ?2
+               AND j.status = 'complete'
              ORDER BY j.created_at_ms DESC, j.rowid DESC LIMIT 1",
             )
             .map_err(StorageError::corrupt_public)?
@@ -1992,6 +1992,29 @@ pub fn record_head_observed_in_tx(
     let Some((moment_id, moment_order)) = head else {
         return Ok(false);
     };
+    record_disk_observation(
+        tx,
+        workspace_id,
+        path,
+        observed_sha256,
+        &moment_id,
+        moment_order,
+        now_ms,
+    )?;
+    Ok(true)
+}
+
+/// Preserve the observation made by capture before replacing its snapshot
+/// with an incoming head. A normal text capture has no placement job.
+pub fn record_disk_observation(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    path: &str,
+    observed_sha256: &str,
+    moment_id: &str,
+    moment_order: i64,
+    now_ms: i64,
+) -> Result<(), StorageError> {
     // Job ids span workspaces; moment ids do not.
     let identity = format!("{workspace_id}\0{moment_id}");
     dohc_engine_storage::record_completed_job(
@@ -2005,8 +2028,7 @@ pub fn record_head_observed_in_tx(
             target_generation: moment_order,
             now_ms,
         },
-    )?;
-    Ok(true)
+    )
 }
 
 /// The id of a version switch's job that projects `content_sha256` to `path`
