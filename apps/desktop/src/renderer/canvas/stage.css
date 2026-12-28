@@ -88,6 +88,11 @@
   border-radius: inherit;
   opacity: 0;
   pointer-events: none;
+
+  /* An agent's change to it was just saved. */
+  &[data-cv-saved] {
+    border-color: var(--dohc-agent);
+  }
 }
 
 .cv-card:is([data-cv-kind="table"], [data-cv-kind="room"]),

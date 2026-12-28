@@ -2,6 +2,8 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AgentLightsContext } from "./AgentLight";
+import { createAgentLights } from "./agentLights";
 import { ChangeGlow, SeenWidgetProvider } from "./ChangeGlow";
 import {
   SeenCanvas,
@@ -885,4 +887,129 @@ it("keeps an app that asks about very many times to its share of the store", asy
   expect(kept.length).toBeGreaterThan(0);
   expect(Object.keys(localStorage)).toEqual(expect.arrayContaining(kept));
   expect(Math.max(...Object.values(localStorage).map((text) => text.length))).toBeLessThan(110_000);
+});
+
+const NOTE = { kind: "file", path: "a.md" } as const;
+function drawForAgent(seen: SeenCanvas) {
+  const agents = createAgentLights();
+  const at = (open: boolean) => (
+    <AgentLightsContext value={{ lights: agents, canvasId: "c", roomId: "r" }}>
+      <div className="cv-stage">
+        <article className="cv-card" data-testid="card">
+          <ChangeGlow seen={seen} id="a" open={open} source={{ ...NOTE }} />
+        </article>
+        <article className="cv-card" data-testid="other" />
+      </div>
+    </AgentLightsContext>
+  );
+  const view = render(at(true));
+  return {
+    ...view,
+    save: (path = "a.md", deleted = false) => act(() => agents.saved("file:" + path, deleted)),
+    open: (now: boolean) => view.rerender(at(now)),
+    ring: view.container.querySelector<HTMLElement>(".cv-glow")!,
+  };
+}
+const landed = () => lights.filter(({ frames }) => frames.length === 4).length;
+
+it("lands a line once for an agent's save, in place of the light for that change", async () => {
+  const seen = canvas();
+  const { save, ring } = drawForAgent(seen);
+  save("b.md");
+  expect(lights).toHaveLength(0);
+  await change(seen, "1");
+  await change(seen, "2");
+  views.at(-1)!.ratio(1);
+  expect(lights).toHaveLength(1);
+  save();
+  expect(lights[0]!.playState).toBe("idle");
+  expect(landed()).toBe(1);
+  expect(ring.hasAttribute("data-cv-saved")).toBe(true);
+  expect(seen.beat("a")).toBeGreaterThan(0);
+  finish();
+  expect(seen.beat("a")).toBe(0);
+  expect(ring.hasAttribute("data-cv-saved")).toBe(false);
+  expect(lights).toHaveLength(2);
+});
+
+it("lands a line for a save whose change was shown before, and covers one that shows during it", async () => {
+  const seen = canvas();
+  const { save } = drawForAgent(seen);
+  await change(seen, "1");
+  save();
+  expect(landed()).toBe(1);
+  lights[0]!.currentTime = 600;
+  await change(seen, "2");
+  views.at(-1)!.ratio(1);
+  // The line goes back to where it had landed, so that change is on screen for as long.
+  expect(lights[0]!.currentTime).toBe(210);
+  finish();
+  expect(seen.beat("a")).toBe(0);
+  expect(lights).toHaveLength(1);
+});
+
+it("keeps a change due when the line for it had not been up long enough", async () => {
+  const seen = canvas();
+  const { save, open } = drawForAgent(seen);
+  await change(seen, "1");
+  save();
+  await change(seen, "2");
+  lights[0]!.currentTime = 400;
+  open(false);
+  expect(seen.beat("a")).toBeGreaterThan(0);
+  // Back again it is a change like any other. The save is not played twice.
+  open(true);
+  views.at(-1)!.ratio(1);
+  expect(landed()).toBe(1);
+  expect(lights).toHaveLength(2);
+});
+
+it("lands no line where nobody could see it, then or later", async () => {
+  let over: Element | null = null;
+  place(new DOMRect(0, 0, 400, 300), new DOMRect(0, 0, 1000, 1000), () => over);
+  const { save, open, getByTestId } = drawForAgent(canvas());
+  open(false);
+  save();
+  open(true);
+  hide(true);
+  save();
+  hide(false);
+  over = getByTestId("other");
+  save();
+  over = null;
+  save("a.md", true);
+  expect(lights).toHaveLength(0);
+  place(new DOMRect(990, 0, 400, 300), new DOMRect(0, 0, 1000, 1000), () => null);
+  save();
+  expect(lights).toHaveLength(0);
+  place(new DOMRect(0, 0, 400, 300), new DOMRect(0, 0, 1000, 1000), () => null);
+  save();
+  expect(landed()).toBe(1);
+  // One that is up when the window goes away does not come back with it.
+  hide(true);
+  hide(false);
+  expect(lights).toHaveLength(1);
+});
+
+it("lands a line as a run of saves begins and once more when it is over", () => {
+  vi.useFakeTimers();
+  const { save } = drawForAgent(canvas());
+  for (let i = 0; i < 10; i += 1) {
+    save();
+    if (i === 0) finish();
+    act(() => vi.advanceTimersByTime(1_000));
+  }
+  expect(landed()).toBe(1);
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(landed()).toBe(2);
+  finish();
+  act(() => vi.advanceTimersByTime(60_000));
+  expect(landed()).toBe(2);
+});
+
+it("holds the line of a save still with reduced motion", () => {
+  document.documentElement.dataset.systemReducedMotion = "true";
+  const { save } = drawForAgent(canvas());
+  save();
+  expect(lights[0]).toMatchObject({ frames: [{ opacity: 1 }, { opacity: 1 }], ms: 1500 });
 });

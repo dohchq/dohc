@@ -72,6 +72,27 @@ it("keeps the hold when live work ends without success, and ends both with succe
   expect(lights.get("a")).toEqual({ lit: false, succeeded: true });
 });
 
+it("says a save once, ends the hold it finishes, and leaves live work lit", () => {
+  const heard = vi.fn();
+  const stop = lights.onSaved(heard);
+  lights.saved("new");
+  expect(lit("new")).toBe(false);
+  lights.hold("a");
+  lights.saved("a", true);
+  expect(lights.get("a")).toEqual({ lit: false, succeeded: false });
+  lights.live("b", "run", true);
+  lights.saved("b");
+  expect(lit("b")).toBe(true);
+  expect(heard.mock.calls).toEqual([
+    ["new", false],
+    ["a", true],
+    ["b", false],
+  ]);
+  stop();
+  lights.saved("a");
+  expect(heard).toHaveBeenCalledTimes(3);
+});
+
 it("leaves no timer behind", () => {
   lights.hold("a");
   lights.dispose();

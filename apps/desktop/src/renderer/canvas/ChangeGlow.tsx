@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { glow } from "../reducedMotion";
+import type { Placement } from "../../canvasPlacement";
+import { ACK_MS, EASE, flash, glow, prefersReducedMotion } from "../reducedMotion";
+import { useAgentSaves } from "./AgentLight";
 import { hash, SeenWidgetContext, SHOWN_MS, type SeenCanvas, type SeenWidget } from "./seen";
 
 // How much of the widget has to be in view, or of the window it has to fill when it is larger than
@@ -58,6 +60,47 @@ const veiled = (card: HTMLElement) => stageOf(card).matches("[data-cv-hand], [da
 /** Whether enough of a widget's edge shows, with no other widget or dialog over it. */
 export const clearNow = (card: HTMLElement) => !veiled(card) && edge(card) !== null;
 
+/** The same as `fills`, measured now. */
+function fillsNow(card: HTMLElement): boolean {
+  const box = card.getBoundingClientRect();
+  const stage = stageOf(card).getBoundingClientRect();
+  const width = Math.min(box.right, stage.right) - Math.max(box.left, stage.left);
+  const height = Math.min(box.bottom, stage.bottom) - Math.max(box.top, stage.top);
+  const least = IN_VIEW * Math.min(box.width * box.height, stage.width * stage.height);
+  return Math.max(0, width) * Math.max(0, height) >= least;
+}
+
+const SAVE_MS = 700;
+/** When the line of a save has come to rest on the widget's edge, and when it lets go. */
+const LANDS_MS = 210;
+const LETS_GO_MS = 420;
+/** How far outside the edge that line starts, and how wide it is, in screen pixels. */
+const OUTSIDE = 7;
+const LINE = 2;
+/** Zoomed out, both grow on the canvas to stay that size on screen, up to this. */
+const WIDEST = 4;
+
+/** A line that lands on the widget's edge, rests and goes: an agent's work here is saved. */
+function land(ring: HTMLElement): Animation | null {
+  const { offsetWidth: width, offsetHeight: height } = ring;
+  const zoom = ring.getBoundingClientRect().width / width || 1;
+  const scale = Math.min(WIDEST, Math.max(1, 1 / zoom));
+  ring.style.borderWidth = `${LINE * scale}px`;
+  const from = (size: number) => 1 + (2 * OUTSIDE * scale) / (size || 1);
+  const rest = { transform: "scale(1, 1)", opacity: 1 };
+  return flash(
+    ring,
+    [
+      { transform: `scale(${from(width)}, ${from(height)})`, opacity: 0, easing: EASE.settle },
+      { ...rest, offset: LANDS_MS / SAVE_MS },
+      { ...rest, offset: LETS_GO_MS / SAVE_MS },
+      { ...rest, opacity: 0 },
+    ],
+    SAVE_MS,
+    ACK_MS,
+  );
+}
+
 /** Without `seen` its children are drawn the same way, so they stay when it comes. */
 export function SeenWidgetProvider(props: {
   seen: SeenCanvas | undefined;
@@ -99,13 +142,23 @@ export function SeenWidgetProvider(props: {
  * Lights a widget's edge once when it shows something different from what it last showed here.
  * `open`: its canvas is on screen and no expanded widget covers it. Until then, while it is out of
  * view or while the window is hidden, the light waits.
+ *
+ * A change an agent saves while the widget can be seen gets its own light, in place of that one. It
+ * never waits: what nobody saw is a change like any other.
  */
-export function ChangeGlow({ seen, id, open }: { seen: SeenCanvas; id: string; open: boolean }) {
+export function ChangeGlow(props: {
+  seen: SeenCanvas;
+  id: string;
+  open: boolean;
+  source?: Placement["source"];
+}) {
+  const { seen, id, open, source = null } = props;
   const light = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState(false);
   const [awake, setAwake] = useState(!document.hidden);
   const [clear, setClear] = useState(true);
-  const playing = useRef<{ light: Animation; beat: number } | null>(null);
+  const playing = useRef<{ light: Animation; beat: number; from: number } | null>(null);
+  const [saved, setSaved] = useState(false);
   const beat = useSyncExternalStore(
     useMemo(() => (listener: () => void) => seen.subscribe(id, listener), [seen, id]),
     () => seen.beat(id),
@@ -137,16 +190,35 @@ export function ChangeGlow({ seen, id, open }: { seen: SeenCanvas; id: string; o
     const looking = setInterval(look, LOOK_MS);
     return () => clearInterval(looking);
   }, [ready]);
-  const shown = ready && clear;
+  useAgentSaves(source, open, () => {
+    const card = light.current!.parentElement!;
+    if (document.hidden || !fillsNow(card) || !clearNow(card)) return false;
+    setSaved(true);
+    return true;
+  });
+  useEffect(() => {
+    if (!saved) return;
+    const end = () => setSaved(false);
+    document.addEventListener("visibilitychange", end);
+    if (!open) end();
+    return () => document.removeEventListener("visibilitychange", end);
+  }, [saved, open]);
+  const shown = !open ? null : saved ? "save" : ready && clear ? "change" : null;
   useEffect(() => {
     if (!shown) return;
     const ring = light.current!;
     const inset = edge(ring.parentElement!);
-    if (inset === null || veiled(ring.parentElement!)) return;
+    if (inset === null || veiled(ring.parentElement!)) return setSaved(false);
     ring.style.inset = inset;
-    const animation = glow(ring);
-    if (!animation) return seen.seen(id);
-    const now = { light: animation, beat: seen.beat(id) };
+    const save = shown === "save";
+    const animation = save ? land(ring) : glow(ring);
+    if (!animation) {
+      setSaved(false);
+      return seen.seen(id);
+    }
+    // A line still on its way has not shown anything yet.
+    const from = save && !prefersReducedMotion() ? LANDS_MS : 0;
+    const now = { light: animation, beat: seen.beat(id), from };
     playing.current = now;
     // A change this light has not covered yet stays due.
     const done = () => {
@@ -156,13 +228,15 @@ export function ChangeGlow({ seen, id, open }: { seen: SeenCanvas; id: string; o
       // Covered by the time it ended, so it waits to be seen.
       if (!veiled(ring.parentElement!) && edge(ring.parentElement!) === null) setClear(false);
       else done();
+      setSaved(false);
     };
     return () => {
       playing.current = null;
       animation.onfinish = null;
-      if (animation.playState === "running" && Number(animation.currentTime) >= SHOWN_MS) done();
+      if (animation.playState === "running" && Number(animation.currentTime) >= from + SHOWN_MS)
+        done();
       animation.cancel();
-      ring.style.inset = "";
+      ring.style.inset = ring.style.borderWidth = "";
     };
   }, [seen, id, shown]);
   // Another change while the light is up brings it back to full, so it is not lost in the fade.
@@ -170,8 +244,8 @@ export function ChangeGlow({ seen, id, open }: { seen: SeenCanvas; id: string; o
     const now = playing.current;
     if (!now || now.beat === beat) return;
     now.beat = beat;
-    now.light.currentTime = 0;
+    now.light.currentTime = now.from;
     now.light.play();
   }, [beat]);
-  return <div ref={light} className="cv-glow" aria-hidden />;
+  return <div ref={light} className="cv-glow" data-cv-saved={saved || undefined} aria-hidden />;
 }

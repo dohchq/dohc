@@ -1757,6 +1757,7 @@ function CanvasStageInner(props: Props) {
                 <ChangeGlow
                   seen={seen}
                   id={p.seenAs ?? p.id}
+                  source={p.source}
                   open={props.visible !== false && (!expandedId || expanded)}
                 />
               )}
