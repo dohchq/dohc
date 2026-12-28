@@ -11182,9 +11182,8 @@ pub fn hosted_feed_only() -> RelayError {
 mod workspace_origins_tests {
     use super::*;
 
-    /// Not a check. Prints what the lookup costs on a log of
-    /// `DOHC_MEASURE_LOG_ROWS` rows, 500,000 without it, in a server's copy
-    /// and in a desktop's store, for the old statement and the new one.
+    /// Check the local origin on server and desktop logs. Set
+    /// `DOHC_MEASURE_LOG_ROWS` to override the 500,000 generated rows per log.
     #[test]
     #[ignore = "large replication logs"]
     fn workspace_origins_returns_only_local_origins_on_large_logs() {

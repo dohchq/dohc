@@ -21,17 +21,9 @@ pub(crate) fn push_op_bytes(op_kind: &str, payload_bytes: usize) -> usize {
 pub const MAX_PULL_OPS: usize = 500;
 /// How many net-changed files one share submit carries.
 ///
-/// Measured, not guessed (`AGENTS.md`, "Measure limits that reject work"):
-/// healthy work reaches 1,434 changed files (one share of a repository-sized
-/// folder), a week of ordinary work nets 519, and the relay stays linear past
-/// 5,000. 2,500 is 1.7x above the measured healthy maximum with 4x margin
-/// below where the relay starts to cost real time. The evidence is in
-/// the share-submit bound test in packages/security-contract.
-///
-/// Must equal `MAX_SHARE_PROPOSAL_OPS` in
-/// `packages/security-contract/src/shareProposalBound.ts`, which is what the
-/// relay route enforces. `the_submit_bound_matches_the_relay_contract`
-/// (`tests.rs`) reads that file and fails if the two drift.
+/// One repository-sized share reached 1,434 changed files. A week of
+/// ordinary work netted 519. The relay stayed linear through 5,000 changes.
+/// Keep this limit aligned with `packages/security-contract/src/shareProposalBound.ts`.
 pub const MAX_SHARE_PROPOSAL_OPS: usize = 2_500;
 pub const MAX_BLOB_HAVE_BATCH: usize = 2_000;
 /// Matches `services/sync-relay`'s per-operation canonical JSON limit.
