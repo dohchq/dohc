@@ -949,6 +949,71 @@ impl AliasHeads {
     }
 }
 
+/// Group previous placements once for this batch. Only a name the disk
+/// resolves to this exact entry can establish which bytes were here last.
+fn previous_placements(
+    store: &EngineStore,
+    workspace: &str,
+    approved: &HashMap<String, ApprovedHead>,
+) -> Result<HashMap<String, Vec<String>>, StorageError> {
+    let mut names: HashMap<String, Vec<String>> = approved
+        .iter()
+        .filter(|(_, file)| file.pull.as_ref().is_some_and(|pull| pull.keep_original))
+        .map(|(path, _)| (path_collision_key(path), Vec::new()))
+        .collect();
+    store.read_with(|conn| {
+        let mut query = conn.prepare_cached(
+            "SELECT DISTINCT target_path FROM materialization_jobs WHERE workspace_id IN (?1, '') AND status='complete'"
+        ).map_err(StorageError::corrupt_public)?;
+        let paths = query.query_map([workspace], |row| row.get::<_, String>(0)).map_err(StorageError::corrupt_public)?;
+        for path in paths {
+            let path = path.map_err(StorageError::corrupt_public)?;
+            if let Some(group) = names.get_mut(&path_collision_key(&path)) {
+                group.push(path);
+            }
+        }
+        Ok(names)
+    })
+}
+
+/// History may have several earlier names even when the current disk
+/// spelling matches the incoming one. A matching collision key alone is
+/// insufficient on case-sensitive volumes or for distinct hard links.
+fn placement_spellings<'a>(
+    root: &std::path::Path,
+    path: &'a str,
+    candidates: &'a [String],
+) -> Vec<&'a str> {
+    let mut paths = vec![path];
+    if candidates.iter().all(|candidate| candidate == path) {
+        return paths;
+    }
+    let Ok(Some(stored)) = dohc_engine_files::reconcile::disk_spelling(root, path) else {
+        return Vec::new();
+    };
+    let folder = stored.rsplit_once('/').map_or("", |(dir, _)| dir);
+    for candidate in candidates {
+        if candidate == path {
+            continue;
+        }
+        let parent = candidate.rsplit_once('/').map_or("", |(dir, _)| dir);
+        if dohc_engine_files::folder_names::only_respells(root, parent, folder)
+            && root
+                .join(candidate)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+            && dohc_engine_files::reconcile::disk_spelling(root, candidate)
+                .ok()
+                .flatten()
+                .as_ref()
+                == Some(&stored)
+        {
+            paths.push(candidate.as_str());
+        }
+    }
+    paths
+}
+
 /// Whether the disk might reach `path`'s file through another spelling. A
 /// path with other than ASCII characters can differ in Unicode case or
 /// normalization, which this can't test, so it counts. An ASCII segment has two
@@ -2375,6 +2440,7 @@ fn materialize_page_on_store(
     let hosted = dohc_engine_sync::is_hosted_replica(store, workspace_id)?;
     // Load at most once, including moves that run before the projection batches.
     let mut alias_heads: Option<AliasHeads> = None;
+    let mut placement_names = None;
     let mut page = Vec::new();
     for change in changes {
         // An older build's change at a path the floor now ignores (an old
@@ -2598,33 +2664,27 @@ fn materialize_page_on_store(
                     return Err(DomainError::ConflictStaleTarget.into());
                 }
                 if let Some(Preimage::Present(sha)) = &observed {
-                    let stored = if pull.keep_original {
-                        dohc_engine_files::reconcile::stored_spelling(root_dir, &change.path)
-                    } else {
-                        None
-                    };
-                    let name = stored.as_deref().unwrap_or(&change.path);
-                    let disk_path = if pull.keep_original && name.contains('/') {
-                        dohc_engine_files::reconcile::disk_spelling(root_dir, name)
-                            .ok()
-                            .flatten()
-                            .filter(|disk| {
-                                disk != name
-                                    && dohc_engine_files::folder_names::only_respells(
-                                        root_dir, name, disk,
-                                    )
-                            })
-                    } else {
-                        None
-                    };
+                    let mut paths = vec![change.path.as_str()];
+                    if pull.keep_original && reaches_other_spelling(root_dir, &change.path) {
+                        let names = match &mut placement_names {
+                            Some(names) => names,
+                            None => placement_names.insert(previous_placements(
+                                store,
+                                workspace_id,
+                                approved.ok_or(DomainError::ConflictStaleTarget)?,
+                            )?),
+                        };
+                        if let Some(candidates) = names.get(&path_collision_key(&change.path)) {
+                            paths = placement_spellings(root_dir, &change.path, candidates);
+                        }
+                    }
                     if observed.as_ref() != Some(&approval.disk)
                         || (pull.keep_original
                             && !dohc_engine_domain::last_placed_by_version(
                                 store,
                                 workspace_id,
                                 &active,
-                                name,
-                                disk_path.as_deref(),
+                                &paths,
                                 sha,
                             )?)
                     {

@@ -7255,9 +7255,11 @@ mod tests {
                 b"incoming",
             )
             .unwrap();
+            // Recovery works below a canonical root, including the verbatim
+            // prefix Windows adds when the existing target is resolved.
             let kept = recover_staged(
                 &store,
-                &scratch.root,
+                &scratch.root.canonicalize().unwrap(),
                 &dir,
                 &name,
                 &job,

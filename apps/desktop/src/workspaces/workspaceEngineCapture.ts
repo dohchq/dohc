@@ -3015,6 +3015,7 @@ export function createWorkspaceEngineCapture(
     pull?: {
       versionId: string;
       heads: Parameters<CaptureVersionedTextStore["materializeHeads"]>[0];
+      arrivals: Map<string, MaterializeOperation[]>;
     },
     nameTaken = reserveCopyNames(operations),
   ): Promise<void> {
@@ -3202,6 +3203,9 @@ export function createWorkspaceEngineCapture(
                 }
               : undefined,
             guarded ? MAX_ENGINE_CAPTURE_BINARY_BYTES : undefined,
+            operation.kind === "delete"
+              ? pull?.arrivals.get(pathCollisionKey(operation.path))
+              : undefined,
           );
           if (guarded && operation.kind === "delete") await diskWriter.clearTemporary(absolute);
           if (copied || checked.unchanged) continue;
@@ -9439,13 +9443,14 @@ export function createWorkspaceEngineCapture(
             return { path: snapshot.path, kind: "write", text: snapshot.text, fits: target.fits };
           };
           const nameTaken = reserveCopyNames(changed);
+          const arrivals = new Map<string, MaterializeOperation[]>();
           const write = async (operations: readonly MaterializeOperation[]) => {
             const heads: Parameters<typeof engine.materializeHeads>[0] = [];
             await materialize(
               operations,
               policy,
               "unrecorded",
-              { versionId: activeVersionId, heads },
+              { versionId: activeVersionId, heads, arrivals },
               nameTaken,
             );
             if (!heads.length) return;
@@ -9461,7 +9466,17 @@ export function createWorkspaceEngineCapture(
             // The engine records a file set aside as missing here, not deleted.
             if (change.placement === "setAside" || change.placement === "arriving") continue;
             const operation = await plan(change);
-            if (operation) materializations.push(operation);
+            if (!operation) continue;
+            materializations.push(operation);
+            if (
+              operation.kind === "write-binary" ||
+              (operation.kind === "write" && !operation.protected)
+            ) {
+              const key = pathCollisionKey(operation.path);
+              const group = arrivals.get(key) ?? [];
+              group.push(operation);
+              arrivals.set(key, group);
+            }
           }
           // Finish removals before checking a child of a former file, or a
           // direct write could race a delete queued for the same disk entry.

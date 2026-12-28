@@ -374,7 +374,11 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
   function isSwitch(row: SavedCopy) {
     return row.name.startsWith("switch-");
   }
-  async function switchTargets(copy: string, entry: BigIntStats, candidates: SwitchTarget[]) {
+  async function matchingEntries<T extends { path: string }>(
+    copy: string,
+    entry: BigIntStats,
+    candidates: readonly T[],
+  ) {
     const matching = candidates.filter((file) => file.path === copy);
     // NTFS can resolve a to A while keeping fullwidth Ａ separate.
     // A collision key narrows the list, but only the disk can pick the entry.
@@ -660,7 +664,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
               await forget(snapshot.rows, row);
               continue;
             }
-            const matching = await switchTargets(row.copy, entry, candidates);
+            const matching = await matchingEntries(row.copy, entry, candidates);
             const target = matching[0];
             if (!target) continue;
             if (row.name.endsWith(".moving")) {
@@ -701,6 +705,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       isRecorded: (path: string, sha256: string) => Promise<boolean>,
       keepOriginal?: KeepOriginal,
       privatePullLimit?: number,
+      arriving?: readonly { path: string }[],
     ): Promise<{
       keepPrivately?: boolean;
       kept: boolean;
@@ -721,6 +726,16 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
           if (keptName(path)) await beforeReuse(path).catch((cause) => copyFailure(path, cause));
           return { kept: false, useHead: plain, diskSha256: null };
         }
+        // A case-only rename can give the same entry both a removal and
+        // a write. Let the write keep the original under its new name.
+        // Match the directory entry itself, not just a folded string or inode.
+        if (
+          plain &&
+          !incoming &&
+          arriving?.length &&
+          (await matchingEntries(path, source.entry, arriving)).length
+        )
+          return { kept: false, useHead: false, diskSha256: source.sha256, unchanged: true };
         const diskSha256 = source.sha256;
         const moved = await movedOriginal(path, source).catch((cause) => copyFailure(path, cause));
         const incomingSha256 =

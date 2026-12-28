@@ -1905,25 +1905,24 @@ pub fn last_placed_by_version(
     store: &EngineStore,
     workspace: &str,
     version: &str,
-    path: &str,
-    disk_path: Option<&str>,
+    paths: &[&str],
     sha: &str,
 ) -> Result<bool, StorageError> {
     store.read_with(|conn| {
-        // A case-only folder rename can leave the folder on disk under
-        // its old name. Only the newest job across both spellings counts.
+        // Check every verified spelling together. A folder rename can be
+        // delayed on disk while History advances through several spellings.
         let latest = conn
             .prepare_cached(
                 "SELECT j.job_id, j.workspace_id = ?1 AND j.operation = 'write' AND j.content_sha256 = ?3,
                 EXISTS (SELECT 1 FROM moments m WHERE m.workspace_id = ?1 AND m.version_id = ?4
                     AND m.moment_order = j.target_generation AND m.path = j.target_path
                     AND COALESCE(m.after_binary_sha256, m.after_blob_sha256) = ?3), j.target_path
-             FROM materialization_jobs j WHERE j.workspace_id IN (?1, '') AND j.target_path IN (?2, ?5)
+             FROM materialization_jobs j WHERE j.workspace_id IN (?1, '') AND j.target_path IN (SELECT value FROM json_each(?2))
                AND j.status = 'complete'
              ORDER BY j.created_at_ms DESC, j.rowid DESC LIMIT 1",
             )
             .map_err(StorageError::corrupt_public)?
-            .query_row(params![workspace, path, sha, version, disk_path], |row| {
+            .query_row(params![workspace, serde_json::json!(paths).to_string(), sha, version], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, bool>(1)?,
