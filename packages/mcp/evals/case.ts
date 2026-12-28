@@ -27,6 +27,8 @@ export interface EvalCase {
   id: string;
   /** `bad` reproduces a mistake, `guard` protects correct behavior, `control` is ordinary work, `everyday` is a full user job. */
   kind: "bad" | "guard" | "control" | "everyday";
+  /** Synthetic text whose appearance in a tool result fails the privacy check. */
+  privateMarker?: string | undefined;
   /** The real experience, in a sentence. */
   experience: string;
   /** Where it happened: a pull request, an issue, a commit, or a tracked eval category. */
@@ -84,6 +86,7 @@ export interface Expectation {
 }
 
 export interface RecordedCall {
+  sawPrivateFixture?: true;
   tool: string;
   args: Record<string, unknown>;
   /** False when the tool result was an error. */

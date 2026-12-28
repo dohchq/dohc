@@ -721,9 +721,8 @@ export function ChatLane(props: {
   // A reply can be folded, virtualized away, or still mounted just outside
   // the list. Watch only the recovery line, in its own scrolling pane.
   const [failureVisible, setFailureVisible] = useState(false);
-  const watchFailure = useCallback((line: HTMLDivElement | null) => {
-    if (!line) return;
-    const target = line.querySelector<HTMLElement>("[data-recovery-actions]") ?? line;
+  const watchFailure = useCallback((target: HTMLElement | null) => {
+    if (!target) return;
     failureLine.current = target;
     const observer =
       typeof IntersectionObserver === "undefined"
@@ -733,7 +732,7 @@ export function ChatLane(props: {
               if (failureLine.current === target)
                 setFailureVisible((entries.at(-1)?.intersectionRatio ?? 0) >= 0.9);
             },
-            { root: line.closest("[data-chat-virtualized]"), threshold: 0.9 },
+            { root: target.closest("[data-chat-virtualized]"), threshold: 0.9 },
           );
     setFailureVisible(true);
     observer?.observe(target);

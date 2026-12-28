@@ -13,11 +13,14 @@ const { values } = parseArgs({
     samples: { type: "string", default: "1" },
     out: { type: "string" },
     "folder-only": { type: "boolean" },
+    "dohc-only": { type: "boolean" },
     "dry-run": { type: "boolean" },
   },
 });
 const { model, out } = values;
 const dry = values["dry-run"];
+if (values["folder-only"] && values["dohc-only"])
+  throw Error("Select one side or omit both flags for pairs.");
 if (!model?.trim() || /\bsol\b/i.test(model))
   throw Error("Specify an authorized non-Sol Codex --model");
 if (!values.case || (!dry && !out))
@@ -35,7 +38,11 @@ if (!dry) {
 }
 for (let sample = 1; sample <= samples; sample++) {
   for (const [index, pair] of pairs.entries()) {
-    const order: ("folder" | "dohc")[] = values["folder-only"] ? ["folder"] : ["dohc", "folder"];
+    const order: ("folder" | "dohc")[] = values["folder-only"]
+      ? ["folder"]
+      : values["dohc-only"]
+        ? ["dohc"]
+        : ["dohc", "folder"];
     if ((sample + index) % 2 === 0) order.reverse();
     for (const setting of order) {
       const evalCase = pair[setting];
@@ -52,7 +59,15 @@ for (let sample = 1; sample <= samples; sample++) {
         timeoutMs: 300_000,
       });
       const { run, usage } = outcome;
-      const checks = run && (await grade(evalCase.expect, run, evalCase.gradeRun));
+      // A blocked shell cannot be scored as a product advantage. Keep the
+      // transcript for review, including cases where the agent never tried.
+      const unobserved =
+        setting === "folder" && run && !run.calls.some((call) => call.tool === "Bash" && call.ok);
+      const error = unobserved
+        ? "No successful folder command recorded. Check shell availability and the agent response."
+        : outcome.error;
+      const checks =
+        run && !error ? await grade(evalCase.expect, run, evalCase.gradeRun) : undefined;
       const pass = checks?.every((check) => check.pass);
       const row = {
         case: evalCase.id,
@@ -64,13 +79,13 @@ for (let sample = 1; sample <= samples; sample++) {
         handoffChars: setting === "folder" ? pair.handoffChars : 0,
         pass,
         checks,
-        error: outcome.error,
+        error,
         calls: run?.calls,
         text: run?.text,
       };
       await appendFile(results, JSON.stringify(row) + "\n");
-      console.log(`${label} ${run ? (pass ? "pass" : "FAIL") : "error"} (${usage.durationMs} ms)`);
-      if (!run) process.exitCode = 1;
+      console.log(`${label} ${error ? "error" : pass ? "pass" : "FAIL"} (${usage.durationMs} ms)`);
+      if (error || !run) process.exitCode = 1;
     }
   }
 }

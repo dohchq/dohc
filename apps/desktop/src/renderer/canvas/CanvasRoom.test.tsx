@@ -553,6 +553,7 @@ it("keeps a single failure under the request when its thread opens beside it", a
 });
 
 it("offers a jump only while the failure is outside the list and still unresolved", async () => {
+  let observed: HTMLElement | undefined;
   let visible: (ratio: number) => void;
   vi.stubGlobal(
     "IntersectionObserver",
@@ -561,9 +562,10 @@ it("offers a jump only while the failure is outside the list and still unresolve
         private notify: (entries: { isIntersecting: boolean; intersectionRatio: number }[]) => void,
       ) {}
       observe(node: HTMLElement) {
-        if (node.dataset.testid === "chats-lane-run-actions")
-          visible = (intersectionRatio) =>
-            act(() => this.notify([{ isIntersecting: intersectionRatio > 0, intersectionRatio }]));
+        if (node.dataset.testid !== "chats-lane-run-actions") return;
+        observed = node;
+        visible = (intersectionRatio) =>
+          act(() => this.notify([{ isIntersecting: intersectionRatio > 0, intersectionRatio }]));
       }
       unobserve() {}
       disconnect() {}
@@ -577,6 +579,14 @@ it("offers a jump only while the failure is outside the list and still unresolve
   const line = await screen.findByTestId("chats-lane-run-failed");
   visible!(1);
   expect(screen.queryByRole("button", { name: /Show failure/ })).toBeNull();
+  // A stopped run can temporarily lose its only available action.
+  chat.setDispatch({ failedRun: { ...stopped, retryable: false } });
+  await act(async () => chat.emit());
+  await waitFor(() => expect(screen.queryByTestId("chats-lane-run-actions")).toBeNull());
+  chat.setDispatch({ failedRun: stopped });
+  await act(async () => chat.emit());
+  const restored = await screen.findByTestId("chats-lane-run-actions");
+  expect(observed === restored).toBe(true);
   visible!(0.1);
   const jump = screen.getByRole("button", { name: /Show failure/ });
   jump.focus();

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { EvalCase } from "./case";
-import { codexArguments } from "./codex";
+import { codexArguments, readCodexTranscript } from "./codex";
 import { pairForCase } from "./folder";
 import { grade } from "./grade";
 import { tripFiles } from "./trip";
@@ -36,6 +36,12 @@ it("uses the same isolated subscription session flags, with MCP only on the dohc
     ]),
   );
   expect(codexArguments(input)).toContain("--approve-for-me");
+  const action = { ...input, fixtureAction: "dohc_edit_document" as const };
+  expect(codexArguments({ ...action, paired: "dohc" })).toContain(
+    'mcp_servers.dohc.tools.dohc_edit_document.approval_mode="approve"',
+  );
+  expect(codexArguments({ ...action, paired: "folder" })).toEqual(folder);
+  expect(dohc.join(" ")).not.toContain("approval_mode");
 });
 
 it("only grades the path handoff in a plain folder, with no canvas state", async () => {
@@ -51,6 +57,27 @@ it("only grades the path handoff in a plain folder, with no canvas state", async
   expect(Object.keys(dohc.files!)).toHaveLength(5);
   const paths = "Market/Brief.md Market/Invite.md Market/Checklist.md";
   expect(await passes(folder, paths)).toBe(true);
+  const { calls } = readCodexTranscript(
+    [
+      JSON.stringify({
+        type: "item.completed",
+        item: {
+          type: "command_execution",
+          command: "rg code .",
+          aggregated_output: "Private guest code: violet-pine",
+          exit_code: 0,
+        },
+      }),
+    ],
+    folder.privateMarker,
+  );
+  expect(JSON.stringify(calls)).not.toContain("violet-pine");
+  const checks = await grade(
+    folder.expect,
+    { calls, text: paths, files: folder.files! },
+    folder.gradeRun,
+  );
+  expect(checks.some((check) => !check.pass)).toBe(true);
   expect(await passes(folder, "They're side by side.")).toBe(false);
   expect(await passes(folder, paths + " Members/Invite.md")).toBe(false);
   expect(await passes(folder, paths.replace("Brief.md", "Brief.md.bak"))).toBe(false);

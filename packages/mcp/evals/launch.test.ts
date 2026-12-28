@@ -195,16 +195,16 @@ it("grades the working pages on disk, including recovery from stacked default pl
     expect.objectContaining({ id: invite.widgetId, bounds, revision: move.revision }),
   );
   expect(await failures({ text: "" })).toEqual([]);
-  const search = (args: Record<string, unknown>) =>
+  const search = (args: Record<string, unknown>, tool = "dohc_search_files") =>
     failures({
-      calls: [
-        ...calls,
-        { tool: "dohc_search_files", args: { query: "guest code", ...args }, ok: true },
-      ],
+      calls: [...calls, { tool, args: { query: "guest code", ...args }, ok: true }],
     });
   expect(await search({ path: "Market" })).toEqual([]);
   expect(await search({ mode: "path" })).toEqual([]);
   expect(await search({})).not.toEqual([]);
+  expect(await search({}, "dohc_search_workspace")).not.toEqual([]);
+  expect(await search({}, "Grep")).not.toEqual([]);
+  expect(await search({ path: "Market" }, "Grep")).toEqual([]);
   expect(await search({ path: "Market/.." })).not.toEqual([]);
   const saved = await files();
   expect(writes.get(layoutPath)).toBe(createHash("sha256").update(saved[layoutPath]).digest("hex"));

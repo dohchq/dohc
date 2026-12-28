@@ -15,7 +15,7 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type Ref,
+  type RefCallback,
   type RefObject,
 } from "react";
 import {
@@ -335,7 +335,7 @@ export function WaitingLine(props: {
 }
 
 export function FailedRunLine(props: {
-  ref?: Ref<HTMLDivElement>;
+  ref?: RefCallback<HTMLElement> | undefined;
   inThread?: boolean;
   testIdPrefix: string;
   failed: ChatDispatchFailedRun;
@@ -360,7 +360,7 @@ export function FailedRunLine(props: {
     props.onRetry || askAgain || inSettings || Children.toArray(props.children).length > 0;
   return (
     <div
-      ref={props.ref}
+      ref={actions ? undefined : props.ref}
       data-testid={`${props.testIdPrefix}-run-failed`}
       className={`flex flex-col gap-1.5 rounded-lg border border-line bg-panel px-3 py-2 text-[13px] text-muted ${props.className ?? ""}`}
     >
@@ -386,7 +386,7 @@ export function FailedRunLine(props: {
       {actions ? (
         <span
           data-testid={`${props.testIdPrefix}-run-actions`}
-          data-recovery-actions=""
+          ref={props.ref}
           role={props.inThread && askAgain ? "status" : undefined}
           className="flex flex-wrap items-center gap-2 pl-[22px]"
         >

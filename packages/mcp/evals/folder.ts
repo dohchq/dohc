@@ -107,6 +107,7 @@ export async function pairForCase(id: string) {
   const folder: EvalCase = {
     id,
     kind: dohc.kind,
+    privateMarker: dohc.privateMarker,
     experience: dohc.experience,
     source: dohc.source,
     prompt,

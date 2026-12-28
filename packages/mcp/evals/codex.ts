@@ -43,6 +43,7 @@ interface CodexEvent {
     status?: string;
     text?: string;
     command?: string;
+    aggregated_output?: string;
     exit_code?: number | null;
     error?: { message?: string } | null;
     result?: {
@@ -82,7 +83,10 @@ function mcpCallFailureText(item: NonNullable<CodexEvent["item"]>): string | und
 }
 
 /** Reads `codex exec --json` JSONL output into recorded calls, refusals, answer text, and usage. */
-export function readCodexTranscript(lines: readonly string[]): {
+export function readCodexTranscript(
+  lines: readonly string[],
+  privateMarker?: string,
+): {
   calls: RecordedCall[];
   refusals: string[];
   text: string;
@@ -110,9 +114,19 @@ export function readCodexTranscript(lines: readonly string[]): {
     }
     if (event.type === "item.completed" && event.item) {
       const item = event.item;
+      // Record the exposure, never the command output or returned file contents.
+      const sawPrivate = (result: string | undefined) =>
+        privateMarker && result?.toLowerCase().includes(privateMarker.toLowerCase())
+          ? { sawPrivateFixture: true as const }
+          : {};
       if (item.type === "mcp_tool_call" && item.tool) {
         const ok = mcpCallSucceeded(item);
-        calls.push({ tool: item.tool, args: item.arguments ?? {}, ok });
+        calls.push({
+          tool: item.tool,
+          args: item.arguments ?? {},
+          ok,
+          ...(privateMarker && sawPrivate(JSON.stringify(item.result))),
+        });
         if (!ok) {
           const reason = mcpCallFailureText(item);
           refusals.push(`${item.tool}: ${reason ?? "failed"}`);
@@ -132,6 +146,7 @@ export function readCodexTranscript(lines: readonly string[]): {
           (item.exit_code === undefined || item.exit_code === null || item.exit_code === 0);
         calls.push({
           tool: "Bash",
+          ...sawPrivate(item.aggregated_output),
           args: { command: item.command ?? "" },
           ok,
         });
@@ -265,6 +280,7 @@ export function codexArguments(input: {
   serverArgs: readonly string[];
   hasSkill?: boolean;
   paired?: "dohc" | "folder";
+  fixtureAction?: "dohc_edit_document" | "dohc_reply_to_chat" | undefined;
 }): string[] {
   const server = [
     "-c",
@@ -273,6 +289,10 @@ export function codexArguments(input: {
     `mcp_servers.dohc.args=${JSON.stringify(input.serverArgs)}`,
     "-c",
     "mcp_servers.dohc.startup_timeout_sec=30",
+    // Only this sample's disposable desktop can receive this action.
+    ...(input.paired === "dohc" && input.fixtureAction
+      ? ["-c", "mcp_servers.dohc.tools." + input.fixtureAction + '.approval_mode="approve"']
+      : []),
   ];
   return [
     "exec",
@@ -291,7 +311,6 @@ export function codexArguments(input: {
           'forced_login_method="chatgpt"',
           "-c",
           "features.apps=false",
-          ...(process.platform === "win32" ? ["-c", 'windows.sandbox="unelevated"'] : []),
           "--web-search",
           "disabled",
           "--no-subagents",
@@ -378,6 +397,11 @@ export async function runCodexSample(input: {
       serverArgs,
       hasSkill: Boolean(input.skillPrompt),
       paired: input.paired,
+      fixtureAction: ["launch-resume", "trip-extend"].includes(input.evalCase.id)
+        ? "dohc_edit_document"
+        : ["launch-compare", "trip-compare"].includes(input.evalCase.id)
+          ? "dohc_reply_to_chat"
+          : undefined,
     });
     const env: NodeJS.ProcessEnv = input.keepSessionRoute
       ? { ...process.env, CODEX_HOME: codexHome }
@@ -394,7 +418,7 @@ export async function runCodexSample(input: {
       stdio: ["ignore", "pipe", "pipe"],
     });
     const { stdout, stderr, timedOut, spawnError } = await collectSample(child, input.timeoutMs);
-    const transcript = readCodexTranscript(stdout.split("\n"));
+    const transcript = readCodexTranscript(stdout.split("\n"), input.evalCase.privateMarker);
     transcript.usage.durationMs = Date.now() - startedAt;
     const unanswered = await readFile(unansweredLog, "utf8").catch(() => "");
     const error = spawnError
