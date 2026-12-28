@@ -72,6 +72,7 @@ import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStat
 import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { useFailureNotice, useView } from "../workspace/useView";
 import { useFileLifecycle } from "./FileNameSheet";
+import { CaptureActions } from "./CaptureActions";
 import { LandsOnCapture, useCaptureLanding } from "./captureLanding";
 import { QuickCaptureSheet } from "./QuickCaptureSheet";
 import { useStartUpload } from "./UploadProvider";
@@ -605,30 +606,10 @@ function Files({
                         (capture.stage === "withheld" ? workspaceWords.captureCouldntKeep : "")
                       }`}
               </Text>
-              {canEditFiles && capture.stage !== "queued" ? (
-                <SpringPressable
-                  onPress={() => onEditCapture(capture)}
-                  android_ripple={ripple(theme, true)}
-                  style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
-                  accessibilityRole="button"
-                >
-                  <Text style={[styles.discardText, { color: theme.accent }]}>
-                    {workspaceWords.edit}
-                  </Text>
-                </SpringPressable>
-              ) : null}
-              <SpringPressable
-                onPress={() =>
-                  void captureQueue.discard(capture.requestId).catch(() => haptics.refused())
-                }
-                android_ripple={ripple(theme, true)}
-                style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
-                accessibilityRole="button"
-              >
-                <Text style={[styles.discardText, { color: theme.ink }]}>
-                  {workspaceWords.discard}
-                </Text>
-              </SpringPressable>
+              <CaptureActions
+                capture={capture}
+                onEdit={canEditFiles && capture.stage !== "queued" ? onEditCapture : undefined}
+              />
             </View>
           );
         }
@@ -1038,6 +1019,4 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   captureText: { flex: 1, fontSize: 14, lineHeight: 19 },
-  discardBtn: { minHeight: TOUCH, justifyContent: "center", paddingHorizontal: 8 },
-  discardText: { fontSize: 14, fontWeight: "600" },
 });

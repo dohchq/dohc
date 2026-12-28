@@ -39,8 +39,8 @@ export interface LaunchRecord {
   // This launch is the relaunch its checking process allowed.
   readonly checked: boolean;
   finish(): void;
-  // Allows one relaunch to skip the check. Returns the pass it must carry.
-  grantCheckedRelaunch(): string;
+  // Returns the pass one relaunch must carry, or null if we couldn't save it.
+  grantCheckedRelaunch(): string | null;
 }
 
 const nodeFileSystem: MarkerFileSystem = { readFileSync, writeFileSync, rmSync };
@@ -62,13 +62,15 @@ function read(fs: MarkerFileSystem, path: string, version: string): MarkerState 
   }
 }
 
-function write(fs: MarkerFileSystem, path: string, version: string, state: MarkerState): void {
+function write(fs: MarkerFileSystem, path: string, version: string, state: MarkerState): boolean {
   try {
     if (state.unfinished > 0 || state.checked)
       fs.writeFileSync(path, JSON.stringify({ version, ...state }));
     else fs.rmSync(path, { force: true });
+    return true;
   } catch (error) {
     console.error("[desktop] launch marker:", error);
+    return false;
   }
 }
 
@@ -96,9 +98,9 @@ export function openLaunchMarker(
     },
     // The checking process never loaded main, so it does not count.
     grantCheckedRelaunch() {
-      open = false;
       const pass = globalThis.crypto.randomUUID();
-      write(fs, path, version, { unfinished: before.unfinished, checked: pass });
+      if (!write(fs, path, version, { unfinished: before.unfinished, checked: pass })) return null;
+      open = false;
       return pass;
     },
   };
@@ -121,11 +123,4 @@ export function beginLaunch(
 export function finishLaunch(): void {
   current?.finish();
   current = null;
-}
-
-/** Allows one relaunch of this launch to skip the check; null without a launch. */
-export function grantCheckedRelaunch(): string | null {
-  const pass = current?.grantCheckedRelaunch() ?? null;
-  current = null;
-  return pass;
 }

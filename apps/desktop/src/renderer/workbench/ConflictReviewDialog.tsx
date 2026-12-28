@@ -1,6 +1,6 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import { ChevronDown, FileArchive, FileText, Hourglass } from "lucide-react";
+import { ChevronDown, FileArchive, FileText, Hourglass, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ResolveWorkspaceVersionConflictResult,
@@ -15,6 +15,7 @@ import { exceedsUtf8Bytes } from "../../workspaces/workspaceTextLimits";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { Overlay } from "../Overlay";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { PrimaryButton, RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -33,6 +34,8 @@ const shownPath = (path: string) =>
   `${path.slice(0, path.lastIndexOf("/") + 1)}${fileDisplayName(path)}`;
 
 type OpenHistory = (path: string) => void;
+type CombinedDraft = { conflict: WorkspaceVersionConflict; applying: boolean };
+type OnDraft = (conflictId: string, draft: CombinedDraft | null) => void;
 
 type ConflictPage = Awaited<ReturnType<ReturnType<typeof bridge>["listWorkspaceVersionConflicts"]>>;
 
@@ -205,7 +208,7 @@ function ConflictResolver(props: {
   /// The question closed while the person was writing a combined copy.
   closed: boolean;
   onToggle: () => void;
-  onDraft: (conflictId: string, draft: WorkspaceVersionConflict | null) => void;
+  onDraft: OnDraft;
   onResolved: (remaining: ResolveWorkspaceVersionConflictResult) => void;
   onStale?: () => void;
   onOpenHistory?: OpenHistory;
@@ -221,12 +224,14 @@ function ConflictResolver(props: {
   const [error, setError] = useState<string | null>(null);
   const [combined, setCombined] = useState<string | null>(null);
   const [combineStart, setCombineStart] = useState("");
+  // A textarea reports LF even for a CRLF file. Undo should restore the original bytes.
+  const startInBox = useMemo(() => combineStart.replace(/\r\n?/g, "\n"), [combineStart]);
   // This card holds the only copy of what the person wrote.
   const { conflictId } = conflict;
   const hasDraft = combined !== null && combined !== combineStart;
   useEffect(() => {
-    onDraft(conflictId, hasDraft ? conflict : null);
-  }, [conflict, conflictId, hasDraft, onDraft]);
+    onDraft(conflictId, hasDraft ? { conflict, applying: busy } : null);
+  }, [busy, conflict, conflictId, hasDraft, onDraft]);
   useEffect(() => () => onDraft(conflictId, null), [conflictId, onDraft]);
   // A combined copy answers the copies it was started from. After a refusal
   // told the person that the file changed, it answers the newer copies they
@@ -302,7 +307,7 @@ function ConflictResolver(props: {
       return;
     }
     setRefusedBytes(null);
-    setCombined(change.text);
+    setCombined(change.text === startInBox ? combineStart : change.text);
   }
 
   async function resolve(
@@ -604,7 +609,7 @@ export function ConflictList(props: {
   // of their questions are known to be closed.
   unlistedDrafts: WorkspaceVersionConflict[];
   closedIds: readonly string[];
-  onDraft: (conflictId: string, draft: WorkspaceVersionConflict | null) => void;
+  onDraft: OnDraft;
   hasMore: boolean;
   onLoadMore: () => Promise<void>;
   namesFor: (conflict: WorkspaceVersionConflict) => readonly [source: string, target: string];
@@ -948,18 +953,18 @@ export function ConflictReviewDialog(props: {
     };
   }, [workspaceId, rereadQuery.retry]);
 
-  const [drafts, setDrafts] = useState<readonly WorkspaceVersionConflict[]>([]);
-  const onDraft = useCallback((conflictId: string, draft: WorkspaceVersionConflict | null) => {
+  const [drafts, setDrafts] = useState<readonly CombinedDraft[]>([]);
+  const onDraft = useCallback<OnDraft>((conflictId, draft) => {
     setDrafts((current) => {
-      const others = current.filter((held) => held.conflictId !== conflictId);
+      const others = current.filter((held) => held.conflict.conflictId !== conflictId);
       if (draft !== null) return [...others, draft];
       return others.length === current.length ? current : others;
     });
   }, []);
   const conflicts = state.status === "ready" ? state.conflicts : [];
-  const unlistedDrafts = drafts.filter(
-    (draft) => !conflicts.some((conflict) => conflict.conflictId === draft.conflictId),
-  );
+  const unlistedDrafts = drafts
+    .map((draft) => draft.conflict)
+    .filter((draft) => !conflicts.some((conflict) => conflict.conflictId === draft.conflictId));
   const hasMoreConflicts = state.status === "ready" && state.nextAfterConflictId !== null;
   // An answer or a reread can leave a file the person is writing about on a
   // later page. Read on until the list shows it, or ends without it. Once it
@@ -971,7 +976,7 @@ export function ConflictReviewDialog(props: {
     const ended = state.nextAfterConflictId === null;
     setEndedWithout((current) =>
       drafts
-        .map((draft) => draft.conflictId)
+        .map((draft) => draft.conflict.conflictId)
         .filter((id) => !listed.has(id) && (ended || current.includes(id))),
     );
   }, [state, drafts]);
@@ -988,10 +993,11 @@ export function ConflictReviewDialog(props: {
   const anyOpen = conflicts.length > 0 || hasMoreConflicts;
   // Require an explicit close so Escape cannot discard a hand-written combined copy.
   const canCloseByEscape = state.status !== "ready" || (!anyOpen && unlistedDrafts.length === 0);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
 
-  return (
+  const review = (
     <Overlay
-      scrim={!props.covered}
+      scrim={!props.covered && !confirmDiscard}
       onClose={() => (canCloseByEscape ? props.onClose() : undefined)}
     >
       <div
@@ -1059,11 +1065,37 @@ export function ConflictReviewDialog(props: {
         </div>
 
         <footer className="flex justify-end gap-2 border-t border-line px-6 py-4">
-          <SecondaryButton data-testid="conflict-review-done" onClick={props.onClose}>
+          <SecondaryButton
+            data-testid="conflict-review-done"
+            disabled={drafts.some((draft) => draft.applying)}
+            onClick={() => (drafts.length ? setConfirmDiscard(true) : props.onClose())}
+          >
             {anyOpen ? "Finish later" : "Done"}
           </SecondaryButton>
         </footer>
       </div>
     </Overlay>
+  );
+  return (
+    <>
+      {review}
+      {confirmDiscard ? (
+        <ConfirmDialog
+          title="Discard your combined edits?"
+          icon={Trash2}
+          intent="danger"
+          cancelLabel="Keep reviewing"
+          confirmLabel="Discard edits"
+          onCancel={() => setConfirmDiscard(false)}
+          onConfirm={props.onClose}
+          testId="conflict-review-discard"
+          cancelTestId="conflict-review-discard-cancel"
+          confirmTestId="conflict-review-discard-confirm"
+        >
+          {anyOpen ? "You can review unresolved files again. " : null}
+          The text you combined here isn't saved in History and can't be recovered.
+        </ConfirmDialog>
+      ) : null}
+    </>
   );
 }

@@ -1,4 +1,4 @@
-import { UNFINISHED_LAUNCHES_BEFORE_CHECK } from "./launchMarker";
+import { UNFINISHED_LAUNCHES_BEFORE_CHECK, type LaunchRecord } from "./launchMarker";
 
 // The relaunch after a check that found nothing carries this with a
 // single-use pass from the marker, so it loads main instead of checking
@@ -44,7 +44,10 @@ export async function runLaunchEntry(dependencies: {
   markerPath: string | null;
   // Counts this launch. Returns the unfinished launches before it, and
   // whether the pass the launch carries matched the marker's.
-  beginLaunch(path: string, checkedPass: string | null): { unfinished: number; checked: boolean };
+  beginLaunch(
+    path: string,
+    checkedPass: string | null,
+  ): Pick<LaunchRecord, "unfinished" | "checked" | "grantCheckedRelaunch">;
   loadMain(): Promise<unknown>;
   // Awaited before the check, so the report is kept even if the check ends
   // the process.
@@ -53,17 +56,15 @@ export async function runLaunchEntry(dependencies: {
   // or a quit it already made.
   checkForUpdate(failure: LaunchFailure): Promise<boolean>;
   quit(): void;
-  relaunchChecked(): void;
+  relaunchChecked(pass: string): void;
 }): Promise<{ recovery: Promise<void> | null }> {
   const { argv, markerPath } = dependencies;
-  const recover = async (failure: LaunchFailure): Promise<void> => {
+  const recover = async (failure: LaunchFailure, fallback: () => void): Promise<void> => {
     const handled = await dependencies.checkForUpdate(failure).catch((error: unknown) => {
       console.error("[desktop] update check before launch:", error);
       return false;
     });
-    if (handled) return;
-    if (failure === "startup") dependencies.quit();
-    else dependencies.relaunchChecked();
+    if (!handled) fallback();
   };
 
   // A second launch hands its arguments to the running instance, which
@@ -73,9 +74,13 @@ export async function runLaunchEntry(dependencies: {
     return { recovery: null };
   }
   if (markerPath) {
-    const { unfinished, checked } = dependencies.beginLaunch(markerPath, checkedPassFrom(argv));
-    if (unfinished >= UNFINISHED_LAUNCHES_BEFORE_CHECK && !checked) {
-      return { recovery: recover("unfinished-launch") };
+    const launch = dependencies.beginLaunch(markerPath, checkedPassFrom(argv));
+    if (launch.unfinished >= UNFINISHED_LAUNCHES_BEFORE_CHECK && !launch.checked) {
+      // After the check it's too late to load main. Only start it if the
+      // next process can skip this same check with a saved pass.
+      const pass = launch.grantCheckedRelaunch();
+      if (pass)
+        return { recovery: recover("unfinished-launch", () => dependencies.relaunchChecked(pass)) };
     }
   }
   try {
@@ -83,6 +88,6 @@ export async function runLaunchEntry(dependencies: {
     return { recovery: null };
   } catch (error) {
     await dependencies.reportFailure(error);
-    return { recovery: recover("startup") };
+    return { recovery: recover("startup", () => dependencies.quit()) };
   }
 }

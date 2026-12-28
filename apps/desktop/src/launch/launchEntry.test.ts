@@ -12,7 +12,11 @@ function fixture(options: { unfinished?: number; loadMain?: () => Promise<unknow
     markerPath: "/profile/dohc-launch.json",
     beginLaunch: vi.fn(() => {
       log.push("count");
-      return { unfinished: options.unfinished ?? 0, checked: false };
+      return {
+        unfinished: options.unfinished ?? 0,
+        checked: false,
+        grantCheckedRelaunch: () => "saved-pass",
+      };
     }),
     loadMain: vi.fn(
       options.loadMain ??
@@ -43,6 +47,7 @@ describe("launch entry", () => {
     const { recovery } = await f.run();
     await recovery;
     expect(f.dependencies.loadMain).not.toHaveBeenCalled();
+    expect(f.dependencies.relaunchChecked).toHaveBeenCalledWith("saved-pass");
     expect(f.log).toEqual(["lock", "count", "check:unfinished-launch", "relaunch"]);
   });
 

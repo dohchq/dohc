@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { startupFailureBox } from "./launch/startupFailureBox";
 import { nameApp } from "./appName";
 import { checkedRelaunchArguments, runLaunchEntry } from "./launch/launchEntry";
-import { beginLaunch, grantCheckedRelaunch, LAUNCH_MARKER_FILE } from "./launch/launchMarker";
+import { beginLaunch, LAUNCH_MARKER_FILE } from "./launch/launchMarker";
 import { updatesEnabled } from "./updates/electronUpdater";
 
 nameApp(app);
@@ -40,9 +40,8 @@ await runLaunchEntry({
     return await checkForUpdateBeforeMain(failure);
   },
   quit: () => app.quit(),
-  relaunchChecked: () => {
-    const pass = grantCheckedRelaunch();
-    if (pass) app.relaunch({ args: checkedRelaunchArguments(process.argv, pass) });
+  relaunchChecked: (pass) => {
+    app.relaunch({ args: checkedRelaunchArguments(process.argv, pass) });
     app.exit(0);
   },
 });
