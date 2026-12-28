@@ -315,6 +315,11 @@ const LISTED_CAPABILITIES = {
   "file.protected.discard": capability("Remove a protected file's kept change for good.", {
     mcp: { owner: ["dohc_discard_protected_copy"] },
   }),
+  "file.private.list": capability(
+    "List your saves that a pull replaced and dohc keeps privately on this computer.",
+  ),
+  "file.private.save": capability("Save a privately kept version to a place you choose."),
+  "file.private.discard": capability("Discard a privately kept version for good."),
   "file.retained.list": capability(
     "List old file copies kept on a drive that cannot tell whether a program uses them.",
     { mcp: { owner: ["dohc_list_retained_copies"] } },

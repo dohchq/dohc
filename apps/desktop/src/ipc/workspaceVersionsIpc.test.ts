@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { workspaceVersionOperations as ops } from "./bridgeContract";
 import { registerOperations } from "./operationTable";
 import { createWorkspaceVersionActions, type VersionOperation } from "./workspaceVersionActions";
-import { workspaceVersionHandlers } from "./workspaceVersionsIpc";
+import { workspaceVersionHandlers, type PrivateDrafts } from "./workspaceVersionsIpc";
 
 type Event = { openWorkspaceId: string };
 type Dependencies = Parameters<typeof workspaceVersionHandlers>[0];
@@ -23,13 +23,17 @@ const requests = [
   ],
   [ops.listKeptCopies.channel, { workspaceId }],
   [ops.saveKeptCopy.channel, { workspaceId, id: 7 }],
+  [ops.listPrivateDrafts.channel, { workspaceId }],
+  [ops.actOnPrivateDraft.channel, { workspaceId, id: "draft-1", action: "discard" }],
   [ops.listRetainedCopies.channel, { workspaceId }],
   [
     ops.deleteRetainedCopies.channel,
     { workspaceId, copies: [{ id: 3, revision: 10 }], acceptLateWriteRisk: true },
   ],
 ] as const;
-function harness() {
+type Window = { name: string };
+type PrivateDraftsForTest = PrivateDrafts<Window>;
+function harness(drafts: { window?: Window | null; privateDrafts?: PrivateDraftsForTest } = {}) {
   const handlers = new Map<string, (event: Event, payload: unknown) => Promise<unknown>>();
   const heldNoteChange = vi.fn<Operations["heldNoteChange"]>();
   const capture = {
@@ -71,7 +75,7 @@ function harness() {
       },
     },
     ops,
-    workspaceVersionHandlers({
+    workspaceVersionHandlers<Event, Window>({
       requireEngineCapture,
       notifyRenderer: unexpected,
       localPerson: async () => ({ kind: "human", humanId: "local-person" }),
@@ -87,6 +91,8 @@ function harness() {
       activity: { queueCloudSync: unexpected },
       windowOf: () => 1,
       versions,
+      draftWindowOf: () => drafts.window ?? null,
+      privateDrafts: drafts.privateDrafts,
     }),
   );
   const invoke = async (channel: string, payload: unknown, openWorkspaceId = workspaceId) => {
@@ -121,6 +127,47 @@ describe("registered workspace version handlers", () => {
     ).toMatchObject({
       authors: [{ name: "Ice" }, { name: "Codex" }, { name: "Stamp" }, { name: null }],
     });
+  });
+
+  it("hands private drafts to main's own methods with the asking window", async () => {
+    const window = { name: "asking" };
+    const list = vi.fn<PrivateDraftsForTest["list"]>(async () => ({
+      drafts: [
+        // Anything main adds by mistake stops here.
+        { id: "draft-1", path: "a.md", keptAtMs: 1, bytes: 2, stagedName: "private" } as never,
+      ],
+    }));
+    const act = vi.fn<PrivateDraftsForTest["act"]>(async () => ({ status: "saved" }));
+    const h = harness({ window, privateDrafts: { list, act } });
+    expect(await h.invoke(ops.listPrivateDrafts.channel, { workspaceId })).toEqual({
+      drafts: [{ id: "draft-1", path: "a.md", keptAtMs: 1, bytes: 2 }],
+    });
+    expect(list).toHaveBeenCalledExactlyOnceWith(window, workspaceId);
+    const request = { workspaceId, id: "draft-1", action: "saveAs" };
+    expect(await h.invoke(ops.actOnPrivateDraft.channel, request)).toEqual({ status: "saved" });
+    expect(act).toHaveBeenCalledExactlyOnceWith(window, workspaceId, "draft-1", "saveAs");
+    for (const refused of [
+      { ...request, action: "reveal" },
+      { ...request, path: "C:/elsewhere.md" },
+    ])
+      await expect(h.invoke(ops.actOnPrivateDraft.channel, refused)).rejects.toThrow();
+    expect(act).toHaveBeenCalledOnce();
+    expect(h.requireEngineCapture).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["no private drafts are wired", { window: { name: "asking" } }],
+    ["the window is gone", { privateDrafts: { list: unexpected, act: unexpected } }],
+  ])("lists nothing and does nothing when %s", async (_name, drafts) => {
+    const h = harness(drafts);
+    expect(await h.invoke(ops.listPrivateDrafts.channel, { workspaceId })).toEqual({ drafts: [] });
+    expect(
+      await h.invoke(ops.actOnPrivateDraft.channel, {
+        workspaceId,
+        id: "draft-1",
+        action: "discard",
+      }),
+    ).toEqual({ status: "unavailable" });
   });
 
   it.each(requests)(

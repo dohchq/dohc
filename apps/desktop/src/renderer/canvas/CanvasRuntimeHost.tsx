@@ -13,6 +13,7 @@ import {
   ENGINE_STORE_BACKUP_DIR,
   engineStoreRefusalRecovery,
   engineStoreRefusalSentence,
+  activityAffectsFiles,
 } from "../../ipc/bridgeConstants";
 import type {
   CloudSessionChangedEvent,
@@ -947,8 +948,16 @@ export function CanvasRuntimeHost(props: {
       if (event.paths?.length || event.pathSetChanged) {
         notices.refreshActivityNotices();
       }
+      // A large pull names no paths.
+      if (activityAffectsFiles(event)) notices.refreshPrivateDrafts();
     });
-  }, [ready, workspaceId, readCloudStatusAgainIfBusy, notices.refreshActivityNotices]);
+  }, [
+    ready,
+    workspaceId,
+    readCloudStatusAgainIfBusy,
+    notices.refreshActivityNotices,
+    notices.refreshPrivateDrafts,
+  ]);
 
   // Attach account deletion to this home's live notices & cloud status.
   useEffect(

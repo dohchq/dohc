@@ -349,7 +349,11 @@ import { createSettingsIpc } from "./ipc/settingsIpc";
 import { ownerOnlyThreadsReader, sentEverything } from "./workspaces/ownerOnlyThreads";
 import { createChatScopeCapability } from "./ipc/chatScope";
 import { registerChatsIpcHandlers } from "./ipc/chatsIpc";
-import { protectedCopyHandlers, workspaceVersionHandlers } from "./ipc/workspaceVersionsIpc";
+import {
+  protectedCopyHandlers,
+  workspaceVersionHandlers,
+  type PrivateDrafts,
+} from "./ipc/workspaceVersionsIpc";
 import {
   agentRunUndoOperations,
   liveNoteOperations,
@@ -14569,6 +14573,10 @@ function registerIpcHandlers(): AgentDoors {
   // requireWorkspace (renderer identity is never trusted) and is gated on the
   // engine capture being attached.
 
+  // Lists and acts on the saves a pull replaced. Until it is set, windows list
+  // none and every action is unavailable.
+  const privateDrafts: PrivateDrafts | undefined = undefined;
+
   registerOperations(
     operationBoundary,
     workspaceVersionOperations,
@@ -14594,6 +14602,8 @@ function registerIpcHandlers(): AgentDoors {
       onRefusalsChanged: notifyNoticesChanged,
       windowOf: ({ sender }: IpcMainInvokeEvent) => sender.id,
       versions: workspaceVersions,
+      draftWindowOf: ({ sender }: IpcMainInvokeEvent) => BrowserWindow.fromWebContents(sender),
+      privateDrafts,
     }),
     rendererUsage.version,
   );

@@ -204,6 +204,8 @@
     "desktop:list-joined-shared-channels",
     "desktop:list-kept-copies",
     "desktop:list-kept-typing",
+    "desktop:list-private-drafts",
+    "desktop:act-on-private-draft",
     "desktop:list-live-draft-recovery",
     "desktop:list-my-share-changes",
     "desktop:list-notices",

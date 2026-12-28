@@ -104,6 +104,7 @@ export type ShellErrorKind =
   | "share-capture"
   | "share-collision-record"
   | "share-editing-not-ready"
+  | "private-draft"
   | "kept-copies-summary"
   | "kept-copies-more"
   | "drive-no-atomic-placement"

@@ -176,6 +176,37 @@ export const DiscardProtectedCopyResult = z.object({
   path: z.string().min(1),
 });
 
+// Completed saves a pull replaced or removed, which dohc keeps privately on
+// this computer for the account that made them. Main lists only what it has
+// proved belongs to the signed-in owner of the asking window, and nothing
+// otherwise. `id` is opaque and short-lived: main issues it to one window, so
+// a window lists again before each action. Main shows the save dialog and the
+// discard warning. Answers carry no destination.
+// - saved: the copy was written; the kept version stays.
+// - discarded: the kept version is gone for good.
+// - cancelled: the person closed the dialog; nothing changed.
+// - changed: the kept version is not the one listed; nothing changed.
+// - unavailable: main could not act, or may not for this window; nothing changed.
+// - uncertain: main cannot tell whether the last step finished. Never retried.
+export const PrivateDraft = z.object({
+  id: OPAQUE_ID,
+  path: PATH_STRING,
+  keptAtMs: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(),
+});
+export type PrivateDraft = z.infer<typeof PrivateDraft>;
+export const ListPrivateDraftsResult = z.object({ drafts: z.array(PrivateDraft) });
+export type ListPrivateDraftsResult = z.infer<typeof ListPrivateDraftsResult>;
+export const PrivateDraftAction = z.enum(["saveAs", "discard"]);
+export type PrivateDraftAction = z.infer<typeof PrivateDraftAction>;
+export const ActOnPrivateDraftPayload = z
+  .object({ workspaceId: WORKSPACE_ID, id: OPAQUE_ID, action: PrivateDraftAction })
+  .strict();
+export const ActOnPrivateDraftResult = z.object({
+  status: z.enum(["saved", "discarded", "cancelled", "changed", "unavailable", "uncertain"]),
+});
+export type ActOnPrivateDraftResult = z.infer<typeof ActOnPrivateDraftResult>;
+
 // Old versions of files the engine keeps on a drive that cannot tell it
 // whether a program still has one open. dohc never deletes them itself. A
 // list names those a delete may remove now, each with the revision the
@@ -212,6 +243,14 @@ const versionGuard = {
   guard: "active-workspace",
   inactiveMessage:
     "Versions stopped because this window changed workspaces. Open the workspace and try again.",
+} as const;
+
+// A window sees and acts on private drafts only in the workspace open in it.
+const privateDraftsGuard = {
+  scope: "workspace",
+  guard: "active-workspace",
+  inactiveMessage:
+    "dohc stopped working on your kept versions because this window changed workspaces. Open the workspace and try again.",
 } as const;
 
 // A window deletes old file copies only in the workspace open in it.
@@ -304,6 +343,21 @@ export const workspaceVersionOperations = {
     payload: ProtectedCopyPayload,
     result: DiscardProtectedCopyResult,
     ...versionGuard,
+  },
+  listPrivateDrafts: {
+    capabilityId: "file.private.list",
+    channel: "desktop:list-private-drafts",
+    reads: true,
+    payload: WorkspaceIdPayload,
+    result: ListPrivateDraftsResult,
+    ...privateDraftsGuard,
+  },
+  actOnPrivateDraft: {
+    capabilityIdsByAction: { saveAs: "file.private.save", discard: "file.private.discard" },
+    channel: "desktop:act-on-private-draft",
+    payload: ActOnPrivateDraftPayload,
+    result: ActOnPrivateDraftResult,
+    ...privateDraftsGuard,
   },
   listRetainedCopies: {
     capabilityId: "file.retained.list",

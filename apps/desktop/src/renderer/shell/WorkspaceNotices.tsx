@@ -54,6 +54,7 @@ import { useOutgrownFileNotices } from "./useOutgrownFileNotices";
 import { useSetAsideFileNotices } from "./useSetAsideFileNotices";
 import { useOutsideChangeNotices } from "./useOutsideChangeNotices";
 import { usePhoneAppNotices } from "./usePhoneAppNotices";
+import { usePrivateDraftNotices } from "./usePrivateDraftNotices";
 import { useProtectedCopyNotices } from "./useProtectedCopyNotices";
 import { useReportsNotice } from "./useReportsNotice";
 import { useRetainedCopiesNotice } from "./useRetainedCopiesNotice";
@@ -118,6 +119,7 @@ export interface WorkspaceNoticesHandle {
   // Pages a live-editing step is running on, whose own Try again reads as working.
   busyPages: ReadonlySet<string>;
   refreshKeptCopies: ReturnType<typeof useKeptCopyNotices>;
+  refreshPrivateDrafts: () => void;
   refreshActivityNotices: () => void;
   onHistoryRestored: (momentId?: string) => void;
   onRestoreRefused: (path: string, error: unknown) => boolean;
@@ -332,6 +334,17 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     reportShellError,
     reportFailure: reportKeptCopyFailure,
     openFile,
+  });
+  const refreshPrivateDrafts = usePrivateDraftNotices({
+    workspaceId,
+    rootPath: workspace.rootPath,
+    enabled: ready && props.workspaceStopped !== true,
+    sessionKey: props.sessionKey,
+    sync: workspace.sync,
+    lastSyncedAtMs: syncStatus?.lastSyncedAtMs,
+    reportShellFailure,
+    clearIdentity,
+    clearKind,
   });
   const failedSaves = useDocumentSaveNotices({
     workspaceId,
@@ -1150,6 +1163,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       retryRefusedPage: liveSteps.retryRefusedPage,
       busyPages: liveSteps.busyPages,
       refreshKeptCopies,
+      refreshPrivateDrafts,
       refreshActivityNotices,
       onHistoryRestored,
       onRestoreRefused,
@@ -1183,6 +1197,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       liveSteps.retryRefusedPage,
       liveSteps.busyPages,
       refreshKeptCopies,
+      refreshPrivateDrafts,
       refreshActivityNotices,
       onHistoryRestored,
       onRestoreRefused,
