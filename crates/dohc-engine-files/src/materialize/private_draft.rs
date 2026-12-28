@@ -394,3 +394,226 @@ pub(super) fn recover(
     item.finish(store, file, id, now_ms)?;
     Ok(true)
 }
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Draft {
+    pub id: String,
+    pub path: String,
+    pub kept_at_ms: i64,
+    pub bytes: u64,
+}
+
+#[derive(Serialize, Default)]
+pub struct Inventory {
+    pub drafts: Vec<Draft>,
+    pub blocked: bool,
+}
+
+impl Incident {
+    fn job(&self) -> String {
+        format!(
+            "pull-original_{}_{}",
+            self.original.stamp, self.original.nonce
+        )
+    }
+
+    fn key(&self) -> String {
+        format!("{}.{}", self.original.nonce, self.id)
+    }
+
+    fn authorized(&self, workspace: &str, binding: &str, proof: &str) -> bool {
+        self.original.workspace == workspace
+            && self.original.binding == binding
+            && is_hex(proof, 64)
+            && hex_sha256(proof.as_bytes())[..32] == self.original.stamp
+    }
+
+    fn ended(&self) -> Result<bool> {
+        Ok(self.has("returned")? || self.has("settled")? || self.has("discarded")?)
+    }
+
+    fn locked(&self) -> Result<PullFile> {
+        if self.ended()? || self.has("discarding")? || self.has("settling")? {
+            return Err(refuse());
+        }
+        let file = PullFile::open(&self.staged()).map_err(|_| refuse())?;
+        self.verify(&file)?;
+        Ok(file)
+    }
+
+    fn retire_rows(&self, store: &EngineStore, now: i64) -> Result<()> {
+        for row in store.list_displacements_for_job(&self.job())? {
+            if row.displaced_name != self.original.staged {
+                return Err(refuse());
+            }
+            store.resolve_displacement(
+                row.displacement_id,
+                DisplacementResolution::Discard,
+                None,
+                now,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Independent records survive loss of the index. Never adopt an unknown
+/// file, or expose its name to a different account.
+pub fn inventory(
+    store: &EngineStore,
+    root: &Path,
+    workspace: &str,
+    proof: Option<&str>,
+    now: i64,
+) -> Result<Inventory> {
+    let root = std::fs::canonicalize(root).map_err(|_| refuse())?;
+    let dir = private_pull_dir(store.database_path(), &root, false)?;
+    let mut inventory = Inventory::default();
+    let mut pending: std::collections::HashSet<_> = store
+        .list_kept_displacements(workspace)?
+        .into_iter()
+        .chain(store.list_unsettled_displacements()?)
+        .filter(|row| is_private_pull(&row.job_id))
+        .map(|row| row.displaced_name)
+        .collect();
+    if !entry_exists(&dir)? {
+        inventory.blocked = !pending.is_empty();
+        return Ok(inventory);
+    }
+    let _held = hold(&dir)?;
+    let binding = binding(store)?;
+    let mut names = std::collections::HashSet::new();
+    for entry in std::fs::read_dir(&dir).map_err(|_| refuse())? {
+        names.insert(
+            entry
+                .map_err(|_| refuse())?
+                .file_name()
+                .into_string()
+                .map_err(|_| refuse())?,
+        );
+    }
+    let nonces: Vec<_> = names
+        .iter()
+        .filter_map(|name| name.strip_suffix(".draft").map(String::from))
+        .collect();
+    for nonce in nonces {
+        let Ok(Some(item)) = Incident::load(&dir, &nonce) else {
+            inventory.blocked = true;
+            continue;
+        };
+        let w = &item.original;
+        names.remove(&format!("{nonce}.draft"));
+        for phase in [
+            "placing",
+            "returning",
+            "returned",
+            "settling",
+            "settled",
+            "kept",
+            "discarding",
+            "discarded",
+        ] {
+            names.remove(&format!("{nonce}.{phase}"));
+        }
+        let present = names.remove(&w.staged);
+        pending.remove(&w.staged);
+        if !present && (item.has("discarding")? || item.has("settling")?) && !item.ended()? {
+            item.record(if item.has("discarding")? {
+                "discarded"
+            } else {
+                "settled"
+            })?;
+        }
+        if item.ended()? {
+            if present {
+                inventory.blocked = true;
+            } else {
+                item.retire_rows(store, now)?;
+            }
+            continue;
+        }
+        if !present
+            || !item.authorized(workspace, &binding, proof.unwrap_or_default())
+            || item.locked().is_err()
+        {
+            inventory.blocked = true;
+            continue;
+        }
+        // Rowless originals cannot prove a safe return. Make their
+        // keep-only status durable before offering either action.
+        item.record("kept")?;
+        inventory.drafts.push(Draft {
+            id: item.key(),
+            path: w.path.clone(),
+            kept_at_ms: w.at_ms,
+            bytes: w.size,
+        });
+    }
+    inventory.blocked |= !names.is_empty() || !pending.is_empty();
+    inventory.drafts.sort_by_key(|entry| entry.kept_at_ms);
+    Ok(inventory)
+}
+
+pub struct PreparedDraft {
+    export: dohc_windows_files::DraftExport,
+    source: PullFile,
+    _held: std::fs::File,
+}
+
+impl PreparedDraft {
+    pub fn commit(self) -> Result<()> {
+        self.source.check_private().map_err(|_| refuse())?;
+        self.export.commit().map_err(|_| refuse())
+    }
+}
+
+pub enum Action {
+    Prepare(PathBuf),
+    Discard(i64),
+}
+
+pub fn act(
+    store: &EngineStore,
+    root: &Path,
+    workspace: &str,
+    proof: &str,
+    id: &str,
+    action: Action,
+) -> Result<Option<PreparedDraft>> {
+    let root = std::fs::canonicalize(root).map_err(|_| refuse())?;
+    let dir = private_pull_dir(store.database_path(), &root, false)?;
+    let held = hold(&dir)?;
+    let (nonce, _) = id.split_once('.').ok_or_else(refuse)?;
+    let item = Incident::load(&dir, nonce)?.ok_or_else(refuse)?;
+    if item.key() != id
+        || !item.authorized(workspace, &binding(store)?, proof)
+        || !item.has("kept")?
+    {
+        return Err(refuse());
+    }
+    let file = item.locked()?;
+    match action {
+        Action::Prepare(path) => {
+            use std::io::Seek;
+            file.file().rewind().map_err(|_| refuse())?;
+            let export = dohc_windows_files::DraftExport::prepare(file.file(), &path)
+                .map_err(|_| refuse())?;
+            Ok(Some(PreparedDraft {
+                export,
+                source: file,
+                _held: held,
+            }))
+        }
+        Action::Discard(now) => {
+            item.record("discarding")?;
+            file.discard().map_err(|_| refuse())?;
+            if entry_exists(&item.staged())? {
+                return Err(refuse());
+            }
+            item.record("discarded")?;
+            item.retire_rows(store, now)?;
+            Ok(None)
+        }
+    }
+}

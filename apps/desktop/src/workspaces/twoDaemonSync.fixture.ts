@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -95,6 +95,9 @@ export async function pushUntilDrained(relay: EngineRelayWorkspaceClient) {
   return { ...result, pushed };
 }
 
+export const testDraftProof = "a".repeat(64);
+const draftStamp = async () => createHash("sha256").update(testDraftProof).digest("hex").slice(0,32);
+
 export async function openLiveDaemonCapture(input: {
   workspaceId: string;
   rootPath: string;
@@ -105,6 +108,7 @@ export async function openLiveDaemonCapture(input: {
     allowInsecureLoopbackForTests: new URL(input.relay.baseUrl).protocol === "http:",
   });
   const capture = createWorkspaceEngineCapture({
+    draftStamp,
     ...workspace.workspace,
     rustEngineSessions: workspace.sessions,
   });
@@ -147,6 +151,7 @@ export async function openJoinedDaemonCapture(input: {
     throw error;
   }
   const capture = createWorkspaceEngineCapture({
+    draftStamp,
     ...workspace.workspace,
     rustEngineSessions: workspace.sessions,
     ...(input.onProtectedFilesLocked

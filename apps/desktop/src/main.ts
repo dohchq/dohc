@@ -838,6 +838,7 @@ import {
   systemKeyCipherFor,
   type TokenCipher,
 } from "./workspaces/cloudCredentialStore";
+import { draftEnrollment } from "./workspaces/privateDraftEnrollment";
 import { createCloudSessionEnd } from "./workspaces/cloudSessionEnd";
 import { createCanvasThreads } from "./agentThreads/canvasThreads";
 import { createThreadWaits } from "./agentThreads/threadWaits";
@@ -4070,6 +4071,19 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
       requireEngineSessions(),
       {
         ...testSettleDebounce(),
+        draftStamp: async () => {
+          const generation = credentialCacheGeneration;
+          const { binding } = await runEngineAdapter(requireEngineSessions(), workspace, (adapter) => adapter.privateDraftBinding());
+          const enrollment = await draftEnrollment(join(stateDir(), "private-draft-owners"), () => {
+            const home = findWorkspace(workspace.workspaceId);
+            if (!home || generation !== credentialCacheGeneration ||
+                !workspaceRootsMatch(home.rootPath, workspace.rootPath) ||
+                workspaceAuthorities.currentBinding(workspace.workspaceId).attachmentId !== workspace.attachmentId) return null;
+            return { home, binding, generation, credentials:cachedCredentials, attachmentId:workspace.attachmentId };
+          }, "enroll");
+          if (!enrollment?.stillCurrent()) throw new Error("Sign in to the account that syncs this folder to keep local saves safe.");
+          return enrollment.stamp;
+        },
         onOutsideChangeTaken: () => {
           ownerLive.ownerEditLanded(workspace.workspaceId);
           ownerLive.retryOwnerDelivery(workspace.workspaceId);

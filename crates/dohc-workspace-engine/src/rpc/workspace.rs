@@ -58,6 +58,8 @@ pub(super) struct CaptureHold {
 pub(super) type CaptureHolds = Arc<Mutex<HashMap<String, CaptureHold>>>;
 
 pub(crate) struct OpenWorkspace {
+    #[cfg(windows)]
+    pub(super) draft_export: Mutex<Option<super::private_drafts::Pending>>,
     pub(super) root: PathBuf,
     pub(crate) workspace_id: String,
     pub(super) actor: ActorHandle,
@@ -181,6 +183,8 @@ impl OpenWorkspace {
             durability: self.durability.clone(),
             mode: WorkspaceOpenMode::ReadOnly,
             handle_kind: WorkspaceHandleKind::ReadOnlyAttach { owner },
+            #[cfg(windows)]
+            draft_export: Mutex::default(),
             relay: self.relay.clone(),
             capture_enabled: self.capture_enabled,
             observation: Arc::clone(&self.observation),
@@ -1378,6 +1382,8 @@ impl EngineService {
             durability: super::automations::DurabilityQueue::default(),
             mode: requested_mode,
             handle_kind: WorkspaceHandleKind::Owner,
+            #[cfg(windows)]
+            draft_export: Mutex::default(),
             relay: params
                 .relay
                 .map(|configuration| configuration.configuration()),

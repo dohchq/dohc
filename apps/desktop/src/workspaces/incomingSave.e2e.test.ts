@@ -7,6 +7,7 @@ import * as outside from "./outsideWriteCopies";
 import {
   engine,
   privateOriginals,
+  testDraftProof,
   pullCaptured,
   pushUntilDrained,
   twoDevices,
@@ -14,6 +15,7 @@ import {
   type Device,
 } from "./twoDaemonSync.fixture";
 import { waitForCapturedContents } from "./waitForPathMoments";
+import { createTestScratch } from "./testTemp";
 import { readLocalStateFrom } from "./workspaceLocalState";
 
 const path = "photo.png";
@@ -64,6 +66,38 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
         expect((await readFile(join(there.root, path))).equals(body)).toBe(true);
         expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
         expect(await privateOriginals(there)).toEqual([local]);
+        if (process.platform === "win32") {
+          await there.reopen();
+          await there.daemon.sessions.run(there.daemon.workspace, async binding => {
+            const adapter=new VersionedLiveAdapter(binding.client,binding.workspace,{workspaceId:there.daemon.workspace.workspaceId});
+            const proof=testDraftProof;
+            const wrong="b".repeat(64);
+            expect(await adapter.privateDraftBinding()).toMatchObject({binding:expect.stringMatching(/^[0-9a-f]{64}$/)});
+            for(const key of [wrong,null]) expect(await adapter.privateDrafts({proof:key})).toEqual({drafts:[],blocked:true});
+            const list=await adapter.privateDrafts({proof});
+            expect(list).toEqual({drafts:[{id:expect.any(String),path,bytes:local.length,keptAtMs:expect.any(Number)}],blocked:false});
+            const id=list.drafts[0]!.id;
+            await expect(adapter.discardPrivateDraft({proof:wrong,id})).rejects.toThrow();
+            await expect(adapter.preparePrivateDraft({proof,id,destination:join(there.root,"synced.png")})).rejects.toThrow();
+            const destination=join(await createTestScratch("local-export-"),"saved.png");
+            const prepare=()=>adapter.preparePrivateDraft({proof,id,destination});
+            const cancelled=await prepare();
+            await adapter.finishPrivateDraft({...cancelled,proof,commit:false});
+            await expect(readFile(destination)).rejects.toMatchObject({code:"ENOENT"});
+            const copy=await prepare();
+            await expect(adapter.finishPrivateDraft({...copy,proof:wrong,commit:true})).rejects.toThrow();
+            await adapter.finishPrivateDraft({...copy,proof,commit:true});
+            await expect(adapter.finishPrivateDraft({...copy,proof,commit:true})).rejects.toThrow();
+            expect(await readFile(destination)).toEqual(local);
+            await expect(prepare()).rejects.toThrow();
+            expect(await privateOriginals(there)).toEqual([local]);
+            await adapter.discardPrivateDraft({proof,id});
+            await expect(adapter.discardPrivateDraft({proof,id})).rejects.toThrow();
+            expect(await privateOriginals(there)).toEqual([]);
+            expect(await adapter.privateDrafts({proof})).toEqual({drafts:[],blocked:false});
+            expect(await readFile(destination)).toEqual(local);
+          });
+        }
         expect((await readdir(there.root)).filter((n) => n.includes("kept copy"))).toEqual([]);
       },
     });

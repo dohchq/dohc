@@ -62,6 +62,44 @@ impl SelfWriteRecorder for () {
 }
 
 impl ActorHandle {
+    #[cfg(windows)]
+    pub async fn private_drafts(
+        &self,
+        root: PathBuf,
+        workspace: String,
+        proof: Option<String>,
+        now: i64,
+    ) -> Result<dohc_engine_files::materialize::private_draft::Inventory, RuntimeError> {
+        self.run(move |store, _| {
+            Ok(dohc_engine_files::materialize::private_draft::inventory(
+                store,
+                &root,
+                &workspace,
+                proof.as_deref(),
+                now,
+            )?)
+        })
+        .await
+    }
+
+    #[cfg(windows)]
+    pub async fn private_draft_action(
+        &self,
+        root: PathBuf,
+        workspace: String,
+        proof: String,
+        id: String,
+        action: dohc_engine_files::materialize::private_draft::Action,
+    ) -> Result<Option<dohc_engine_files::materialize::private_draft::PreparedDraft>, RuntimeError>
+    {
+        self.run(move |store, _| {
+            Ok(dohc_engine_files::materialize::private_draft::act(
+                store, &root, &workspace, &proof, &id, action,
+            )?)
+        })
+        .await
+    }
+
     pub async fn recover_open_document_artifacts(
         &self,
         workspace_id: String,

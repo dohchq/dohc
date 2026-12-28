@@ -953,6 +953,7 @@ export interface WorkspaceEngineCapture {
 }
 
 export interface WorkspaceEngineCaptureOptions extends RestartSafeYDocSessionHooks {
+  draftStamp?: () => Promise<string>;
   workspaceId: string;
   rootPath: string;
   attachmentId: symbol;
@@ -9536,6 +9537,10 @@ export function createWorkspaceEngineCapture(
               nameTaken,
             );
             if (!heads.length) return;
+            if (process.platform === "win32" && options.draftStamp && heads.some(head => head.pull)) {
+              const draftStamp = await options.draftStamp();
+              for (const head of heads) if (head.pull) head.pull.draftStamp = draftStamp;
+            }
             await engine.materializeHeads(heads).catch((error: unknown) => {
               const target = heads.length === 1 ? heads[0]!.path : `${heads.length} files`;
               throw new Error(`Could not update ${target} on disk: ${errorMessage(error)}`, {
