@@ -17,7 +17,7 @@ vi.mock("react-native", () => {
   const Pass = ({ children }: { children: ReactNode }) => h("span", null, children);
   return {
     Text: Pass,
-    ScrollView: Pass,
+    ScrollView: ({ children }: { children: ReactNode }) => h("article", null, children),
     Image: ({ source, onError }: { source: { uri: string }; onError(): void }) =>
       h("img", { src: source.uri, onError }),
     Modal: ({ children, onRequestClose }: { children: ReactNode; onRequestClose(): void }) =>
@@ -678,12 +678,13 @@ it("reads the attached pages without sending the note or revealing a replacement
     status: 200,
     body: { ok: true, cursor: "1.0.0", result: { ok: true, objectId, markdown } },
   });
+  const refresh = deferred<Answer>();
   server.on(
     "POST",
     "/sync/trip/ops/documentRead",
     copy("early", "No seats"),
     copy("late", "Two seats"),
-    copy("different", "Private replacement"),
+    () => refresh.promise,
   );
   await show(1, "trip", poll, [late, early]);
   const note = screen.querySelector("textarea");
@@ -694,7 +695,11 @@ it("reads the attached pages without sending the note or revealing a replacement
   await tap(late.pathHint);
   expect(screen.textContent).toContain("Two seats");
   expect(screen.textContent).not.toContain("No seats");
+  const reading = screen.querySelector("article");
   await show(2, "trip", poll, [late, early]);
+  expect(screen.textContent).not.toContain("Two seats");
+  expect(screen.querySelector("article")).toBe(reading);
+  await act(async () => refresh.resolve(copy("different", "Private replacement")));
   expect(screen.textContent).toContain("Unavailable");
   expect(screen.textContent).not.toMatch(/Two seats|Private replacement/);
   expect(server.calls.map((call) => call.body)).toEqual([

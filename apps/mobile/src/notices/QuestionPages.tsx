@@ -60,6 +60,7 @@ function Preview({
   const [reads] = useState(() => requestGenerations());
   const [attempt, retry] = useState(0);
   const [part, turn] = useState(0);
+  const [height, remember] = useState(0);
   const [result, setResult] = useState<{ asOf: number; markdown: string | null }>();
   useLayoutEffect(() => {
     if (!signIn.isCurrent()) return;
@@ -78,12 +79,12 @@ function Preview({
     return reads.abort;
   }, [reads, signIn, workspaceId, path, objectId, asOf, attempt]);
   const text = result?.asOf === asOf ? result.markdown : undefined;
-  const last = text ? Math.ceil(text.length / PART) - 1 : 0;
+  const last = result?.markdown ? Math.ceil(result.markdown.length / PART) - 1 : 0;
   const current = Math.min(part, last);
   return (
-    <View accessibilityLiveRegion="polite" style={styles.preview}>
+    <View style={styles.preview}>
       {text === null ? (
-        <View style={styles.actions}>
+        <View accessibilityLiveRegion="polite" style={styles.actions}>
           <Text style={[styles.body, { color: theme.muted }]}>{chatWords.workLinkUnavailable}</Text>
           <ActionPill
             label={noticesWords.tryAgain}
@@ -93,28 +94,41 @@ function Preview({
             }}
           />
         </View>
-      ) : text === undefined ? (
-        <Text style={[styles.body, { color: theme.muted }]}>{documentWords.loading}</Text>
       ) : (
         <>
-          <Text style={[styles.caption, { color: theme.muted }]}>{chatWords.currentPage}</Text>
-          <ScrollView key={current} nestedScrollEnabled style={styles.scroll}>
-            <Text style={[styles.body, { color: theme.ink }]}>
-              {text
-                ? text.slice(boundary(text, current * PART), boundary(text, (current + 1) * PART))
-                : chatWords.emptyPage}
-            </Text>
+          <Text style={[styles.caption, { color: theme.muted }]}>
+            {text === undefined ? documentWords.loading : chatWords.currentPage}
+          </Text>
+          {/* During a list recheck keep the native scroll position and the field below still, without showing stale text. */}
+          <ScrollView
+            key={current}
+            nestedScrollEnabled
+            style={styles.scroll}
+            scrollEnabled={text !== undefined}
+            onContentSizeChange={(_, h) => {
+              if (text !== undefined) remember(h);
+            }}
+          >
+            {text === undefined ? (
+              <View style={{ height }} />
+            ) : (
+              <Text style={[styles.body, { color: theme.ink }]}>
+                {text
+                  ? text.slice(boundary(text, current * PART), boundary(text, (current + 1) * PART))
+                  : chatWords.emptyPage}
+              </Text>
+            )}
           </ScrollView>
           {last > 0 ? (
             <View style={styles.actions}>
               <ActionPill
                 label={sharingWords.previousPage}
-                disabled={!current}
+                disabled={text === undefined || !current}
                 onPress={() => turn(current - 1)}
               />
               <ActionPill
                 label={sharingWords.nextPage}
-                disabled={current === last}
+                disabled={text === undefined || current === last}
                 onPress={() => turn(current + 1)}
               />
             </View>
