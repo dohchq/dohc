@@ -553,14 +553,14 @@ it("keeps a single failure under the request when its thread opens beside it", a
 });
 
 it("offers a jump only while the failure is outside the list and still unresolved", async () => {
-  let visible: (showing: boolean) => void;
+  let visible: (ratio: number) => void;
   vi.stubGlobal(
     "IntersectionObserver",
     class {
-      constructor(private notify: (entries: { isIntersecting: boolean }[]) => void) {}
+      constructor(private notify: (entries: { isIntersecting: boolean; intersectionRatio: number }[]) => void) {}
       observe(node: HTMLElement) {
-        if (node.dataset.testid === "chats-lane-run-failed")
-          visible = (isIntersecting) => act(() => this.notify([{ isIntersecting }]));
+        if (node.dataset.testid === "chats-lane-run-actions")
+          visible = (intersectionRatio) => act(() => this.notify([{ isIntersecting: intersectionRatio > 0, intersectionRatio }]));
       }
       unobserve() {}
       disconnect() {}
@@ -572,16 +572,16 @@ it("offers a jump only while the failure is outside the list and still unresolve
   chat.setDispatch({ failedRun: stopped });
   render(room("Shop"));
   const line = await screen.findByTestId("chats-lane-run-failed");
-  visible!(true);
+  visible!(1);
   expect(screen.queryByRole("button", { name: /Show failure/ })).toBeNull();
-  visible!(false);
+  visible!(0.1);
   const jump = screen.getByRole("button", { name: /Show failure/ });
   jump.focus();
   await userEvent.keyboard("{Enter}");
   await waitFor(() => expect(document.activeElement).toBe(line.closest("[data-message-id]")));
-  visible!(true);
+  visible!(1);
   expect(screen.queryByRole("button", { name: /Show failure/ })).toBeNull();
-  visible!(false);
+  visible!(0);
   chat.setDispatch({});
   await act(async () => chat.emit());
   expect(screen.queryByTestId("chats-lane-run-failed")).toBeNull();

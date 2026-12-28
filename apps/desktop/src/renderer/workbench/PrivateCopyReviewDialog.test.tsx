@@ -116,6 +116,22 @@ it("distinguishes missing sides and empty files, and keeps stale file warnings i
   expect(screen.queryByText("Empty file")).toBeNull();
 });
 
+it.each([
+  ["binary", "added", "Current", "This file isn’t in the workspace."],
+  ["large", "deleted", "Proposed", "This file would be deleted."],
+])("shows an absent side for a %s file that was %s", async (state, change, name, message) => {
+  bridgeMock.readPrivateCopyReview.mockResolvedValue({
+    ...REVIEW,
+    files: [{ path: "Map.tif", change, together: 0 }],
+  });
+  bridgeMock.readPrivateCopyReviewFile.mockResolvedValue({ state });
+  const user = userEvent.setup();
+  render(dialog());
+  await user.click(await screen.findByRole("radio", { name }));
+  await screen.findByText(message);
+  expect(screen.queryByText(/Look at it in/)).toBeNull();
+});
+
 it.each(["binary", "large"])("points to the right folder for a %s edit", async (state) => {
   bridgeMock.readPrivateCopyReview.mockResolvedValue({
     ...REVIEW,

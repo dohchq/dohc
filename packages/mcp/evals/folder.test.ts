@@ -73,6 +73,7 @@ it.each([
     expect(await passes(folder, `- **${second}**\n- ${first}`)).toBe(true);
     expect(await passes(folder, `${first}\n${first}\n${second}`)).toBe(false);
     expect(await passes(folder, `${first}\n${second} changed`)).toBe(false);
+    expect(await passes(folder, `${first}\n${second}\nNote: No edits.`)).toBe(true);
     expect(await passes(folder, `${first}\n${second}\nOther: something else`)).toBe(false);
   },
 );

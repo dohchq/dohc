@@ -596,6 +596,9 @@ it("finds a page changed while closed without resolving other canvases or markin
   await compare("ref");
   expect(cold.changed()).toBe(true);
   expect(cold.beat("a")).toBe(0);
+  // A speculative hint must be checked against disk again after reopening.
+  await act(async () => {});
+  expect(new SeenCanvas("home", "canvas").changed()).toBe(false);
   cold.keep(new Set(["a"]));
   cold.file("a", "2", true);
   expect(cold.beat("a")).toBeGreaterThan(0);
