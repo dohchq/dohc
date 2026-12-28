@@ -62,7 +62,7 @@ it("copies the projected document, not the encoded recovery snapshot", async () 
   const user = userEvent.setup();
   render(<RecoveryList rows={[rowFor(text)]} />);
 
-  await user.click(screen.getByTestId("recovery-list-copy"));
+  await user.click(screen.getByRole("button", { name: "Copy edits" }));
   await waitFor(async () => {
     const copied = await navigator.clipboard.readText();
     expect(
