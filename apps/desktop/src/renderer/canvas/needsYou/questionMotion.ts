@@ -37,7 +37,9 @@ export function openFromBadge(panel: HTMLElement, button: HTMLElement) {
   const enter = animate(
     panel,
     [
-      { opacity: 0.35, transform: "translateY(6px) scale(.96)" },
+      // Toast clearance can be measured on the first frame. Keep the top edge
+      // within its 12px gap even at the panel's maximum height of 620px.
+      { opacity: 0.35, transform: "translateY(3px) scale(.96, .99)" },
       { opacity: 1, transform: "none" },
     ],
     "move",

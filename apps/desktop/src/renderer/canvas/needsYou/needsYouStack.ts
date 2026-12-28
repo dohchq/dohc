@@ -77,7 +77,7 @@ export interface NeedsYouStack {
   canvasesChanged(): void;
   close(): void;
   /** The question took this person's answer. The next one takes its place. `sent` says what went where. */
-  answered(id: string, sent: string, outcome?: "answered-elsewhere"): void;
+  answered(id: string, sent: string, outcome?: "sent-only"): void;
   /**
    * The card found that its question ended, before its list says so. It stays on show until the person moves on.
    * Unless `surely`, a list that goes on naming it is believed after a while: an approval beside a question reads the
@@ -263,9 +263,9 @@ export function createNeedsYouStack(options: {
       const question = cards.get(id);
       if (question) {
         // An answer that lands after the person moved on is no news about what they see now.
-        // A reply that arrived second still has a receipt but didn't settle this question.
+        // A saved reply can arrive second or lack confirmation of which reply won.
         if (shown && top?.id === id)
-          sent = { question: outcome === "answered-elsewhere" ? null : question, words };
+          sent = { question: outcome === "sent-only" ? null : question, words };
         settled.set(id, { kind: question.kind, until: Infinity });
         end(id);
         if (top?.id === id) next();

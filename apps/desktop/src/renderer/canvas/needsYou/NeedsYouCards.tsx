@@ -190,7 +190,7 @@ export function ChatQuestionCard({
       stack.answered(
         id,
         sentTo(chatAuthorLabel(asked.message), body),
-        second ? "answered-elsewhere" : undefined,
+        winner === result.message.id ? undefined : "sent-only",
       );
       return null;
     }, "dohc could not send your answer.");

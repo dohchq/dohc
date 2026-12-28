@@ -1256,6 +1256,22 @@ it("puts a written answer under the first message of the question's replies", as
   );
 });
 
+it("keeps a saved reply's receipt still when dohc couldn't read which reply settled the question", async () => {
+  const { desktop } = stubHome([NAME]);
+  desktop.sendChatMessage.mockResolvedValueOnce({
+    message: { id: "reply", threadId: "t" },
+    failure: "Could not show the saved reply.",
+  });
+  show();
+  const list = await openList();
+  fireEvent.change(await list.findByTestId("needs-you-answer"), { target: { value: "Fair" } });
+  const pop = vi.spyOn(motion, "popMark");
+  fireEvent.click(list.getByTestId("needs-you-send"));
+  expect((await list.findByTestId("needs-you-sent")).textContent).toBe("Sent to Nova: Fair");
+  expect(pop).not.toHaveBeenCalled();
+  expect(desktop.sendChatMessage).toHaveBeenCalledTimes(1);
+});
+
 it("still says the answer was sent after dohc restarts, and only marks it", async () => {
   const { desktop } = stubHome([NAME]);
   desktop.sendChatMessage.mockResolvedValueOnce({

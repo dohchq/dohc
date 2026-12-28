@@ -107,7 +107,7 @@ describe("needs you stack", () => {
     const a = chat("a", 1);
     stack.readChats(whole(a));
     stack.open();
-    stack.answered(a.id, "Sent", "answered-elsewhere");
+    stack.answered(a.id, "Sent", "sent-only");
     expect(stack.view().sent).toEqual({ question: null, words: "Sent" });
   });
 
