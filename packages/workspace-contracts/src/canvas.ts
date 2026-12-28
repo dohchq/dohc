@@ -575,7 +575,7 @@ export function boundsBesideRoom(
   const x = room ? room.x + room.width + 24 : 0;
   let y = room?.y ?? 0;
 
-  for (const { bounds: b } of cards.toSorted((a, b) => a.bounds.y - b.bounds.y)) {
+  for (const { bounds: b } of [...cards].sort((a, b) => a.bounds.y - b.bounds.y)) {
     if (
       b.x < x + width + 16 &&
       x < b.x + b.width + 16 &&
