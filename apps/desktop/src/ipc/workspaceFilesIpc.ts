@@ -108,7 +108,10 @@ export function createWorkspaceFilesIpc<
   exactRendererWorkspaceReferences: ReturnType<
     typeof createExactRendererWorkspaceReferenceOwner<Sender, Workspace, Operation>
   >;
-  workspaceFileListings: Pick<WorkspaceFileListingCache, "list"> &
+  workspaceFileListings: Pick<
+    WorkspaceFileListingCache,
+    "list" | "listWithRevision" | "isCurrent"
+  > &
     Partial<Pick<WorkspaceFileListingCache, "invalidate">>;
   canUseCachedFileListing?: (workspace: Workspace) => boolean;
   waitingList?: (
@@ -347,6 +350,35 @@ export function createWorkspaceFilesIpc<
       // registerOperations parses this against the operation's result schema
       // (ListWorkspaceFilesResult); a mature home lists thousands of entries.
       return { ...listing, visibility };
+    },
+
+    refreshCanvasFiles: async ({ previousRevision }, { operation }) => {
+      const workspace = operation.workspace;
+      const { workspaceId, attachmentId } = workspace;
+      const load = () => listOwnedWorkspaceFilesFor(workspace);
+      if (canUseCachedFileListing?.(workspace)) {
+        const { listing, revision } = await workspaceFileListings.listWithRevision({
+          workspaceId,
+          attachmentId,
+          allowCached: true,
+          load,
+        });
+        const visibility = await readWorkspaceListingVisibility(workspace);
+        operation.assertCurrent();
+        // A watcher failure or replacement while reading policy retires this
+        // snapshot. Only main's current settled walk can vouch for the names.
+        if (
+          canUseCachedFileListing(workspace) &&
+          workspaceFileListings.isCurrent(workspaceId, attachmentId, revision)
+        ) {
+          if (listing.cached && revision === previousRevision)
+            return { kind: "unchanged", cached: true, visibility, revision };
+          return { kind: "full", listing: { ...listing, visibility }, revision };
+        }
+      }
+      const listing = await load();
+      const visibility = await readWorkspaceListingVisibility(workspace);
+      return { kind: "full", listing: { ...listing, visibility } };
     },
 
     createWorkspaceFile: (input, { event }) => workspaceFileMutations.createFile(event, input),

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { activityAffectsFiles } from "../ipc/bridgeConstants";
 import {
   activityPathsAffectWorkspaceListing,
@@ -7,11 +8,17 @@ import {
 } from "../ipc/bridgeContract";
 import type { FileObservationFact } from "@dohc/workspace-engine-client/daemon";
 
-type ListingPromise = Promise<WorkspacePathListing>;
+type ListingOptions = {
+  workspaceId: string;
+  attachmentId: symbol;
+  allowCached: boolean;
+  load: () => Promise<WorkspacePathListing>;
+};
+type Snapshot = { listing: WorkspacePathListing; revision: string };
 interface ListingEntry {
   attachmentId: symbol;
-  listing: ListingPromise;
-  settled: boolean;
+  listing: Promise<Snapshot>;
+  revision?: string;
   paths: Set<string>;
   // Files that changed while the walk ran.
   changed: Set<string>;
@@ -26,40 +33,35 @@ export class WorkspaceFileListingCache {
   // in #listings still answers its own callers.
   readonly #walking = new Map<ListingEntry, string>();
 
-  list(options: {
-    workspaceId: string;
-    attachmentId: symbol;
-    allowCached: boolean;
-    load: () => ListingPromise;
-  }): ListingPromise {
+  async list(options: ListingOptions): Promise<WorkspacePathListing> {
+    return (await this.listWithRevision(options)).listing;
+  }
+
+  isCurrent(workspaceId: string, attachmentId: symbol, revision: string): boolean {
+    const entry = this.#listings.get(workspaceId);
+    return entry?.attachmentId === attachmentId && entry.revision === revision;
+  }
+
+  listWithRevision(options: ListingOptions): Promise<Snapshot> {
     if (options.allowCached) {
       const cached = this.#listings.get(options.workspaceId);
       if (cached?.attachmentId === options.attachmentId) {
         // Do not store the marker in the cached snapshot: it describes this
         // read, not the listing. An in-flight reuse is still the current walk,
         // so it stays unmarked and does not cause a redundant revalidation.
-        return cached.settled
-          ? cached.listing.then((listing) => ({ ...listing, cached: true }))
+        return cached.revision
+          ? cached.listing.then(({ listing, revision }) => ({
+              listing: { ...listing, cached: true },
+              revision,
+            }))
           : cached.listing;
       }
     }
     return this.walk(options, true);
   }
 
-  private walk(
-    options: { workspaceId: string; attachmentId: symbol; load: () => ListingPromise },
-    again: boolean,
-    publish = true,
-  ): ListingPromise {
-    const entry: ListingEntry = {
-      attachmentId: options.attachmentId,
-      listing: Promise.resolve({ files: [], folders: [] }),
-      settled: false,
-      paths: new Set<string>(),
-      changed: new Set<string>(),
-    };
-    this.#walking.set(entry, options.workspaceId);
-    const listing = Promise.resolve()
+  private walk(options: ListingOptions, again: boolean, publish = true): Promise<Snapshot> {
+    const listing: Promise<Snapshot> = Promise.resolve()
       .then(options.load)
       .then(async (result) => {
         for (let offset = 0; offset < result.files.length; offset += 128) {
@@ -77,8 +79,10 @@ export class WorkspaceFileListingCache {
         if (again && [...entry.changed].some((path) => !entry.paths.has(path))) {
           return this.walk(options, false, this.#listings.get(options.workspaceId) === entry);
         }
-        entry.settled = true;
-        return result;
+        // A repeated walk answers with its own revision, including for callers
+        // that joined the original walk while it was still in flight.
+        entry.revision = randomUUID();
+        return { listing: result, revision: entry.revision };
       })
       .catch((error) => {
         this.#walking.delete(entry);
@@ -87,7 +91,13 @@ export class WorkspaceFileListingCache {
         }
         throw error;
       });
-    entry.listing = listing;
+    const entry: ListingEntry = {
+      attachmentId: options.attachmentId,
+      listing,
+      paths: new Set<string>(),
+      changed: new Set<string>(),
+    };
+    this.#walking.set(entry, options.workspaceId);
     if (publish) this.#listings.set(options.workspaceId, entry);
     return listing;
   }
@@ -105,7 +115,7 @@ export class WorkspaceFileListingCache {
     const entry = this.#listings.get(workspaceId);
     if (entry?.attachmentId !== attachmentId) return undefined;
     try {
-      const listing = await entry.listing;
+      const { listing } = await entry.listing;
       return this.#listings.get(workspaceId) === entry
         ? listing.files.some((file) => matches(file.path))
         : undefined;
@@ -128,7 +138,7 @@ export class WorkspaceFileListingCache {
     for (const fact of visible) {
       // A file removed and written again between two engine scans reads as
       // changed. A listing walked between them lacks it, so its paths are stale.
-      if (fact.kind !== "changed" || (entry.settled && !entry.paths.has(fact.path))) {
+      if (fact.kind !== "changed" || (entry.revision && !entry.paths.has(fact.path))) {
         this.#listings.delete(workspaceId);
         return;
       }

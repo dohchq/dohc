@@ -802,6 +802,24 @@ export const ListWorkspaceFilesResult = WorkspacePathListing.extend({
 });
 export type ListWorkspaceFilesResult = z.infer<typeof ListWorkspaceFilesResult>;
 
+const ListingRevision = z.string().min(1).max(128);
+export const RefreshCanvasFilesPayload = WorkspaceIdPayload.extend({
+  previousRevision: ListingRevision.optional(),
+}).strict();
+export const RefreshCanvasFilesResult = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("full"),
+    listing: ListWorkspaceFilesResult.strict(),
+    revision: ListingRevision.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("unchanged"),
+    cached: z.literal(true),
+    visibility: WorkspaceListingVisibility,
+    revision: ListingRevision,
+  }),
+]);
+
 // ---- Collections ----
 //
 // list/get/query delegate to the engine's collection index through the

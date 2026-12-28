@@ -317,6 +317,7 @@
     "desktop:read-workspace-database-page",
     "desktop:read-workspace-text",
     "desktop:rebuild-engine-store",
+    "desktop:refresh-canvas-files",
     "desktop:refresh-share-mounts",
     "desktop:refresh-shared-view",
     "desktop:register-chat-dispatch-notices",

@@ -150,6 +150,19 @@ async function openHome(
   let finished = (_event: { workspaceId: string; channelId: string }) => {};
   const cache = new WorkspaceFileListingCache();
   const attachment = Symbol("home");
+  async function listWorkspaceFiles() {
+    reads.listings += 1;
+    const listing = await cache.list({
+      workspaceId: HOME.workspaceId,
+      attachmentId: attachment,
+      allowCached: true,
+      load: async () => {
+        reads.walks += 1;
+        return { files: [...texts.keys()].map((path) => ({ path, kind: "file" })), folders: [] };
+      },
+    });
+    return { ...listing, visibility: { status: "ready", rules: [] } };
+  }
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
   const named: Record<string, unknown> = {
     platform: "win32",
@@ -176,19 +189,8 @@ async function openHome(
       finished = listener;
       return () => undefined;
     },
-    listWorkspaceFiles: async () => {
-      reads.listings += 1;
-      const listing = await cache.list({
-        workspaceId: HOME.workspaceId,
-        attachmentId: attachment,
-        allowCached: true,
-        load: async () => {
-          reads.walks += 1;
-          return { files: [...texts.keys()].map((path) => ({ path, kind: "file" })), folders: [] };
-        },
-      });
-      return { ...listing, visibility: { status: "ready", rules: [] } };
-    },
+    refreshCanvasFiles: async () => ({ kind: "full", listing: await listWorkspaceFiles() }),
+    listWorkspaceFiles,
     readWorkspaceText: async ({ relativePath }: { relativePath: string }) => {
       const text = texts.get(relativePath);
       if (text === undefined) throw new Error(`No ${relativePath}`);

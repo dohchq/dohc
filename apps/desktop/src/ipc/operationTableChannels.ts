@@ -214,6 +214,7 @@ export const OPERATION_TABLE_CHANNELS = {
   readWaitingAgentQuestions: "desktop:read-waiting-agent-questions",
   readWorkspaceText: "desktop:read-workspace-text",
   readyAgentThread: "desktop:ready-agent-thread",
+  refreshCanvasFiles: "desktop:refresh-canvas-files",
   refreshShareMounts: "desktop:refresh-share-mounts",
   refreshSharedView: "desktop:refresh-shared-view",
   registerChatDispatchNotices: "desktop:register-chat-dispatch-notices",

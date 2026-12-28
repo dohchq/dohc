@@ -3,9 +3,11 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   stat,
   symlink,
   truncate,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -20,6 +22,7 @@ import { explorerMenuOperations } from "./explorerMenuOperations";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { ShareViewFiles } from "../workspaces/shareViewFiles";
 import { WorkspaceFileListingCache } from "../workspaces/workspaceFileListingCache";
+import * as policy from "../workspaces/workspaceListingVisibility";
 import { createRendererWorkspaceOperationRunner } from "../window/rendererWorkspaceOperation";
 import { createExactRendererWorkspaceReferenceOwner } from "../window/exactRendererWorkspaceReference";
 import { readWorkspaceText } from "../workspaces/workspaceAssets";
@@ -140,6 +143,7 @@ async function harness() {
     copied: vi.fn((_workspace: Workspace, _paths: readonly string[]) => {}),
   };
   const listings = new WorkspaceFileListingCache();
+  const healthy = vi.fn(() => true);
   const fileOwner = createWorkspaceFilesIpc<Sender, Event, Workspace, Operation>({
     app: { isPackaged: false },
     dialog: { showOpenDialog: openDialog, showSaveDialog: saveDialog },
@@ -148,7 +152,7 @@ async function harness() {
     withRendererWorkspaceOperation: withOperation,
     exactRendererWorkspaceReferences: references,
     workspaceFileListings: listings,
-    canUseCachedFileListing: () => true,
+    canUseCachedFileListing: healthy,
     workspaceFileMutations: {
       createFile: unexpectedMutation,
       createFolder: unexpectedMutation,
@@ -221,6 +225,14 @@ async function harness() {
     invoke,
     openDialog,
     listing,
+    listings,
+    healthy,
+    refresh: async (previousRevision?: string) => {
+      const { channel, result } = workspaceFileOperations.refreshCanvasFiles;
+      return result.parse(
+        await invoke(channel, { workspaceId: workspace.workspaceId, previousRevision }),
+      );
+    },
     readText,
     repair,
     openPath,
@@ -312,6 +324,7 @@ describe("registered workspace file handlers", () => {
 
   it.each([
     ["listWorkspaceFiles", {}, "File listing stopped because this window changed workspaces."],
+    ["refreshCanvasFiles", {}, "File listing stopped because this window changed workspaces."],
     [
       "readWorkspaceText",
       { relativePath: "notes.md" },
@@ -347,6 +360,126 @@ describe("registered workspace file handlers", () => {
     expect(h.repair).not.toHaveBeenCalled();
     expect(h.openPath).not.toHaveBeenCalled();
   });
+});
+
+describe("canvas file refresh", () => {
+  it("admits only trusted workspace refreshes and keeps the ordinary listing unchanged", async () => {
+    const h = await harness();
+    const { channel, result } = workspaceFileOperations.refreshCanvasFiles;
+    const input = { workspaceId: h.workspace.workspaceId };
+    await expect(h.invoke(channel, input, false)).rejects.toThrow("untrusted");
+    for (const extra of [
+      { filePath: "a.md" },
+      { includeListDelivery: true },
+      { allowCached: true },
+      { previousRevision: "x".repeat(129) },
+    ])
+      await expect(h.invoke(channel, { ...input, ...extra })).rejects.toThrow();
+    expect(h.listing).not.toHaveBeenCalled();
+    const first = await h.refresh();
+    expect(first).toMatchObject({ kind: "full", revision: expect.any(String) });
+    if (first.kind !== "full") throw new Error("Expected a full listing");
+    expect(first.listing).not.toHaveProperty("cached");
+    const listing = { ...first.listing, cached: true };
+    await expect(
+      h.invoke(workspaceFileOperations.listWorkspaceFiles.channel, { ...input, allowCached: true }),
+    ).resolves.toEqual(listing);
+    await expect(h.refresh("unknown")).resolves.toEqual({ ...first, listing });
+    const hit = await h.refresh(first.revision);
+    expect(hit.kind).toBe("unchanged");
+    expect(result.safeParse({ ...hit, listing }).success).toBe(false);
+    expect(result.safeParse({ ...hit, cached: false }).success).toBe(false);
+  });
+
+  it("keeps names for content saves but reads visibility again, including malformed policy", async () => {
+    const h = await harness();
+    const { rootPath, workspaceId, attachmentId } = h.workspace;
+    await mkdir(join(rootPath, ".dohc"));
+    await writeFile(join(rootPath, "a.md"), "before");
+    const { revision } = await h.refresh();
+    await writeFile(join(rootPath, "a.md"), "after");
+    h.listings.observe(workspaceId, attachmentId, [{ kind: "changed", path: "a.md" }]);
+    const path = join(rootPath, ".dohc/visibility.toml");
+    await writeFile(path, '[[rule]]\npath = "a.md"\nvisibility = "hidden"');
+    await expect(h.refresh(revision)).resolves.toMatchObject({
+      kind: "unchanged",
+      revision,
+      cached: true,
+      visibility: { status: "ready", rules: [{ path: "a.md", visibility: "hidden" }] },
+    });
+    await writeFile(path, "[[rule");
+    await expect(h.refresh(revision)).resolves.toMatchObject({
+      kind: "unchanged",
+      revision,
+      visibility: { status: "degraded", rules: [] },
+    });
+    expect(h.listing).toHaveBeenCalledOnce();
+  });
+
+  it("refreshes missing paths, moves, deletions, empty folders and new attachments in full", async () => {
+    const h = await harness();
+    const { rootPath, workspaceId, attachmentId } = h.workspace;
+    let { revision } = await h.refresh();
+    async function expectWalk(paths: string[], folders: string[] = []) {
+      const reply = await h.refresh(revision);
+      expect(reply).toMatchObject({
+        kind: "full",
+        listing: { files: paths.map((path) => ({ path, kind: "file" })), folders },
+      });
+      expect(reply.revision).toBeDefined();
+      expect(reply.revision).not.toBe(revision);
+      revision = reply.revision;
+    }
+    await writeFile(join(rootPath, "a.md"), "new");
+    h.listings.observe(workspaceId, attachmentId, [{ kind: "changed", path: "a.md" }]);
+    await expectWalk(["a.md"]);
+    await rename(join(rootPath, "a.md"), join(rootPath, "b.md"));
+    h.listings.invalidate({ workspaceId, paths: ["a.md", "b.md"] });
+    await expectWalk(["b.md"]);
+    await unlink(join(rootPath, "b.md"));
+    h.listings.invalidate({ workspaceId });
+    await expectWalk([]);
+    await mkdir(join(rootPath, "Empty"));
+    h.listings.invalidate({ workspaceId });
+    await expectWalk([], ["Empty"]);
+    h.workspace.attachmentId = Symbol("reattached");
+    await expectWalk([], ["Empty"]);
+    h.healthy.mockReturnValue(false);
+    await expect(h.refresh(revision)).resolves.toEqual({
+      kind: "full",
+      listing: { files: [], folders: ["Empty"], visibility: expect.any(Object) },
+    });
+  });
+
+  it.each(["replacement", "unhealthy", "retired"])(
+    "checks for %s during the visibility read",
+    async (change) => {
+      const h = await harness();
+      const { revision } = await h.refresh();
+      const read = policy.readWorkspaceListingVisibility;
+      const spy = vi
+        .spyOn(policy, "readWorkspaceListingVisibility")
+        .mockImplementationOnce(async (workspace) => {
+          await mkdir(join(workspace.rootPath, "New"));
+          if (change === "replacement")
+            await h.invoke(workspaceFileOperations.listWorkspaceFiles.channel);
+          if (change === "unhealthy") h.healthy.mockReturnValue(false);
+          if (change === "retired") h.workspace.attachmentId = Symbol("retired");
+          return read(workspace);
+        });
+      try {
+        if (change === "retired")
+          await expect(h.refresh(revision)).rejects.toThrow("changed workspaces");
+        else
+          await expect(h.refresh(revision)).resolves.toEqual({
+            kind: "full",
+            listing: { files: [], folders: ["New"], visibility: expect.any(Object) },
+          });
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
 });
 
 describe("opening a file externally", () => {

@@ -131,6 +131,7 @@ import { agentAsksInRoom } from "./roomQuestion";
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useRevisionChange } from "../workspace/useRevisionChange";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useCanvasFiles } from "./useCanvasFiles";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost";
 import {
@@ -1344,14 +1345,10 @@ function Desk({
     if (!saved.layout.deleted && saved.layout.channelName === pending.plan.channelName)
       copyAppearance(pending);
   }, [pendingKey, pending]);
-  const existing = useWorkspaceQuery(session, {
-    key: "files",
-    manual: true,
-    load: () => bridge().listWorkspaceFiles({ workspaceId, allowCached: true }),
-  });
+  const existing = useCanvasFiles(workspaceId, versionId);
   const refresh = existing.retry;
   const [sourcesChanging, setSourcesChanging] = useState(false);
-  const listed = existing.value ?? initial.files;
+  const listed = existing.value?.listing ?? initial.files;
   // Content-only saves trigger a fresh listing IPC; keep array identities when nothing changed.
   const stableFiles = useRef(listed.files);
   if (!sameFileEntries(stableFiles.current, listed.files)) stableFiles.current = listed.files;

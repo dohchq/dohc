@@ -39,16 +39,18 @@ async function openHome({ files = [] as string[], threadCount = 0, agents = fals
   };
   const listChatChannels = vi.fn(async () => ({ channels: [{ ...team }], fileThreads: [] }));
   const listeners = new Set<ActivityListener>();
+  const listWorkspaceFiles = async () => ({
+    files: files.map((path) => ({ path, kind: "file" })),
+    folders: [],
+    visibility: { status: "ready", rules: [] },
+  });
   const named: Record<string, unknown> = {
     platform: "win32",
     openWorkspace: async () => ({ workspace: HOME }),
     listChatChannels,
     listWorkspaceVersions: async () => ({ versions: [], activeVersionId: "main" }),
-    listWorkspaceFiles: async () => ({
-      files: files.map((path) => ({ path, kind: "file" })),
-      folders: [],
-      visibility: { status: "ready", rules: [] },
-    }),
+    listWorkspaceFiles,
+    refreshCanvasFiles: async () => ({ kind: "full", listing: await listWorkspaceFiles() }),
     onWorkspaceActivity: (listener: ActivityListener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
