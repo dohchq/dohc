@@ -438,7 +438,7 @@ export class AutomationScheduler {
     }
     // A clock set while the step waited on the engine counts from here.
     this.checkClock();
-    this.arm();
+    this.arm(now);
   }
 
   // Steps one workspace to `now`. Resolves with the time through which
@@ -629,10 +629,13 @@ export class AutomationScheduler {
 
   // The earliest due time after every mark, at most MAX_TIMER_MS ahead. No
   // timer when nothing is scheduled.
-  private arm(): void {
+  private arm(cutoff: number): void {
     if (this.disposed || this.suspendedAt !== null) return;
     const { clock } = this.options;
     const now = clock.now();
+    // A host lookup or claim can span a due time. Only the step's cutoff
+    // was covered, and a clock set back can put us before that cutoff.
+    const after = Math.min(cutoff, now);
     const latest = now + MAX_TIMER_MS;
     let wakeAt: number | null = null;
     for (const [workspaceId, workspace] of this.workspaces) {
@@ -642,7 +645,7 @@ export class AutomationScheduler {
         if (live === null || workspace.host === null) {
           // Not open: wake at the next recorded due time.
           if (!workspace.openingInBackground) {
-            const due = workspace.retryOpenAt ?? this.recordedDue(workspace, now);
+            const due = workspace.retryOpenAt ?? this.recordedDue(workspace, after);
             if (due !== null) wakeAt = Math.min(wakeAt ?? due, due);
           }
           continue;
@@ -667,7 +670,7 @@ export class AutomationScheduler {
         let next = latest;
         try {
           if (mark !== undefined && mark.scheduleHash === schedule.scheduleHash) {
-            next = nextDue(schedule.trigger, Math.max(mark.throughMs, now)) ?? latest;
+            next = nextDue(schedule.trigger, Math.max(mark.throughMs, after)) ?? latest;
           }
         } catch (error) {
           // A mark the next-run module cannot follow: try again within the cap.
