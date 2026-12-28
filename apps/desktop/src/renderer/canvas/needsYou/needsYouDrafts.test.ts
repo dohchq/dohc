@@ -58,6 +58,35 @@ it("counts the person's words as written, not a mark or spaces", () => {
   expect(drafts.written("a") || drafts.written("b")).toBe(false);
 });
 
+it("keeps a note with no selection until its words are erased", () => {
+  const storage = memory();
+  const drafts = open(storage);
+  drafts.setChat("a", { text: "", notes: [["20", "For today"]] });
+  const again = open(storage);
+  expect(again.written("a")).toBe(true);
+  expect(again.chat("a").notes).toEqual([["20", "For today"]]);
+  again.setChat("a", { text: "", notes: [["20", " "]] });
+  expect(again.written("a")).toBe(false);
+  again.setChat("a", { text: "", notes: [] });
+  expect(storage.items.size).toBe(0);
+});
+
+it("keeps a previously saved single note with its original option", () => {
+  const storage = memory();
+  storage.items.set(
+    "drafts",
+    JSON.stringify({
+      chats: [["a", { option: "20", note: "For today", text: "30" }]],
+      threads: [],
+    }),
+  );
+  expect(open(storage).chat("a")).toEqual({
+    option: "20",
+    notes: [["20", "For today"]],
+    text: "30",
+  });
+});
+
 it("drops drafts of questions that stopped waiting, one source at a time", () => {
   const drafts = open(memory());
   drafts.setChat("a", { text: "one" });

@@ -223,6 +223,26 @@ export interface WorkspaceAssetSource {
 const FILE_CHANGED_DURING_READ = "This file changed while dohc was reading it. Try again.";
 const FILE_IDENTITY_UNVERIFIABLE = "dohc could not confirm this is the same file. Try again.";
 
+export type WorkspaceAssetHead = { path: string; objectId: string; sha256?: string };
+
+// The disk file may already have been replaced while its old path is still
+// recorded. Check the bytes we will serve against the same snapshot as the ID.
+export function assertWorkspaceAssetIdentity(
+  path: string,
+  expectedObjectId: string,
+  head: WorkspaceAssetHead | null | undefined,
+  bytes: Buffer,
+) {
+  if (
+    !head ||
+    head.path !== path ||
+    head.objectId !== expectedObjectId ||
+    head.sha256 !== sha256Hex(bytes)
+  ) {
+    throw new Error(FILE_IDENTITY_UNVERIFIABLE);
+  }
+}
+
 function assertSameFile(expected: FsEntryIdentity, actual: FsEntryIdentity): void {
   const comparison = sameFsEntry(expected, actual);
   if (comparison === "replaced") {

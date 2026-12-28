@@ -205,7 +205,8 @@ export function ThreadedChat(props: {
   }, [hasList, streamShown]);
   const arrivals = useArrivals(!atEnd, stream, prefix);
 
-  // A jump to a reply opens its thread and scrolls there once the thread's list is up.
+  // Mount the destination list before scrolling. On narrow screens a jump
+  // back to the conversation needs to close the thread first.
   const pendingJump = useRef<string | null>(null);
   // Shows a thread, or none. A question's Answer holds only while its thread stays open.
   const showThread = useCallback((rootId: string | null) => {
@@ -219,19 +220,23 @@ export function ThreadedChat(props: {
       getScrollableNode: () => streamListRef.current?.getScrollableNode() ?? null,
       scrollToMessage: (messageId) => {
         const rootId = threads.rootOf(messageId);
-        if (rootId === undefined) return streamListRef.current?.scrollToMessage(messageId) ?? false;
+        if (rootId === undefined) {
+          if (streamShown) return streamListRef.current?.scrollToMessage(messageId) ?? false;
+          if (!stream.some((message) => message.id === messageId)) return false;
+        }
         if (rootId === openRootId)
           return threadListRef.current?.scrollToMessage(messageId) ?? false;
         pendingJump.current = messageId;
-        showThread(rootId);
+        showThread(rootId ?? null);
         return true;
       },
     }),
-    [openRootId, threads, showThread],
+    [openRootId, threads, stream, streamShown, showThread],
   );
   useEffect(() => {
     const messageId = pendingJump.current;
-    if (messageId && threadListRef.current?.scrollToMessage(messageId)) pendingJump.current = null;
+    const target = openRootId === null ? streamListRef : threadListRef;
+    if (messageId && target.current?.scrollToMessage(messageId)) pendingJump.current = null;
   });
 
   const closeThread = useCallback(() => {

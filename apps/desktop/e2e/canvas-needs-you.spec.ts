@@ -72,6 +72,35 @@ test("questions from a Room and a T3 Code thread are answered one after another 
     await expect(page.getByTestId("needs-you")).toHaveCount(0);
     await shoot("needs-you-count");
 
+    // The total sits on the switcher. Each canvas has its own entry into the same questions.
+    const badges = page.getByTestId("canvas-needs-you");
+    await expect(badges).toHaveText(["1", "1"]);
+    await expect(count).toHaveText("2");
+    const panel = page.getByTestId("needs-you");
+    await page.getByRole("button", { name: "Focus mode", exact: true }).click();
+    await page.mouse.move(80, 100);
+    await expect(count).toHaveCSS("opacity", "1");
+    await expect(count).toHaveCSS("pointer-events", "auto");
+    await count.click();
+    await expect(panel.getByTestId("needs-you-question")).toHaveText("Which day do we ship?");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Focus mode", exact: true }).click();
+    await badges.last().click();
+    await expect(panel.getByText("Which country?")).toBeVisible();
+    await expect(current).toHaveAttribute("data-current-canvas", here);
+    await panel.getByRole("textbox").fill("Singapore");
+    await badges.first().click();
+    await expect(panel.getByTestId("needs-you-question")).toHaveText("Which day do we ship?");
+    await panel.getByRole("button", { name: "Skip", exact: true }).click();
+    await expect(panel.getByTestId("needs-you-unskip")).toBeVisible();
+    await expect(panel.getByText("Which country?")).toHaveCount(0);
+    await panel.getByTestId("needs-you-unskip").click();
+    await page.keyboard.press("Escape");
+    await expect(badges.first()).toBeFocused();
+    await expect(composer).toHaveValue("Half a thought");
+    await page.getByRole("button", { name: "All canvases", exact: true }).click();
+    await expect(page.locator(".cv-all")).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
     await count.click();
     let list = page.getByTestId("needs-you");
     await expect(list.getByTestId("needs-you-question")).toHaveText("Which day do we ship?");
@@ -81,13 +110,16 @@ test("questions from a Room and a T3 Code thread are answered one after another 
     await page.keyboard.press("1");
     await page.keyboard.press("Enter");
     await expect(list.getByText("Which country?")).toBeVisible();
+    await expect(badges).toHaveText(["1"]);
+    await expect(count).toHaveText("1");
+    await expect(list.getByRole("textbox")).toHaveValue("Singapore");
     await expect(list.getByRole("textbox")).toBeFocused();
-    await page.keyboard.type("Singapore, then");
+    await list.getByRole("textbox").fill("Singapore, then");
     await shoot("needs-you-thread");
     await expect(current).toHaveAttribute("data-current-canvas", here);
 
     // The Room's agent took the first answer and went on. Looking there keeps the list and what was typed.
-    const tabs = page.getByRole("navigation", { name: "Open canvases" }).getByRole("button");
+    const tabs = page.getByRole("navigation", { name: "Open canvases" }).locator("[data-cv-tab]");
     await tabs.first().click();
     await expect(current.getByText("going with Friday")).toBeVisible();
     await expect(list.getByRole("textbox")).toHaveValue("Singapore, then");

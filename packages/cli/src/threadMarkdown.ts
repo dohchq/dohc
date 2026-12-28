@@ -64,6 +64,9 @@ export function messageMetadata(message: CliShowMessage, handle: string): string
     ...(message.author.kind === "link" ? ["link holder"] : []),
     new Date(message.createdAtMs).toISOString(),
     handle,
+    ...(message.resolvedByMessageId
+      ? [`answer in ${formatMessageHandle(message.resolvedByMessageId)}`]
+      : []),
     ...(message.agentRequests ?? []).map((request) => {
       const failure =
         request.failureReason ??

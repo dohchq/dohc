@@ -51,6 +51,7 @@ export type StackView = {
   readonly ended: boolean;
   /** Every question that waits for the person, with the skipped ones. */
   readonly waiting: number;
+  readonly pending: readonly WaitingQuestion[];
   readonly skipped: number;
   /** How many would come after this card. */
   readonly after: number;
@@ -71,7 +72,9 @@ export interface NeedsYouStack {
   subscribe(listener: () => void): () => void;
   readChats(read: SourceRead<ChatQuestion>): void;
   readThreads(read: SourceRead<ThreadQuestion>): void;
-  open(): void;
+  open(inCanvas?: (question: WaitingQuestion) => boolean): void;
+  /** The home changed which Rooms belong to its canvases. */
+  canvasesChanged(): void;
   close(): void;
   /** The question took this person's answer. The next one takes its place. `sent` says what went where. */
   answered(id: string, sent: string): void;
@@ -113,6 +116,11 @@ export function createNeedsYouStack(options: {
   const skipped = new Set<string>();
   let top: WaitingQuestion | null = null;
   let shown = false;
+  let scope: ((question: WaitingQuestion) => boolean) | undefined;
+  const included = (id: string) => !scope || scope(cards.get(id)!);
+  const unskipHere = () => {
+    for (const id of skipped) if (included(id)) skipped.delete(id);
+  };
   /** Whether the person has opened the list. Until then nothing holds its place. */
   let met = false;
   let sent: string | null = null;
@@ -120,6 +128,7 @@ export function createNeedsYouStack(options: {
     card: null,
     ended: false,
     waiting: 0,
+    pending: [],
     skipped: 0,
     after: 0,
     unsent: 0,
@@ -137,8 +146,10 @@ export function createNeedsYouStack(options: {
       card,
       ended: card !== null && over.has(card.id),
       waiting: cards.size - over.size,
-      skipped: skipped.size,
-      after: [...cards.keys()].filter((id) => id !== card?.id && !skipped.has(id)).length,
+      pending: [...cards.values()].filter((each) => !over.has(each.id)),
+      skipped: [...skipped].filter(included).length,
+      after: [...cards.keys()].filter((id) => id !== card?.id && !skipped.has(id) && included(id))
+        .length,
       unsent: [...over].filter(options.begun).length,
       recheckAt: Number.isFinite(recheckAt) ? recheckAt : null,
       unsure: unsure.length > 0,
@@ -168,7 +179,7 @@ export function createNeedsYouStack(options: {
     const order = [...cards.keys()];
     const from = left ? order.indexOf(left.id) : -1;
     const id = [...order.slice(from + 1), ...order.slice(0, from + 1)].find(
-      (each) => each !== left?.id && !skipped.has(each),
+      (each) => each !== left?.id && !skipped.has(each) && included(each),
     );
     top = id === undefined ? null : cards.get(id)!;
     // Skip keeps an ended question's words for later too.
@@ -219,18 +230,31 @@ export function createNeedsYouStack(options: {
     },
     readChats: (source) => read("chat", source),
     readThreads: (source) => read("thread", source),
-    open() {
+    open(inCanvas) {
       shown = true;
       met = true;
+      sent = null;
+      scope = inCanvas;
+      if (top && !included(top.id)) {
+        if (over.has(top.id) && !options.begun(top.id)) drop(top.id);
+        top = null;
+      }
+      if (!top) next();
       // With only skipped questions left, coming back means coming back to them.
       if (top === null) {
-        skipped.clear();
+        unskipHere();
         next();
       }
       publish();
     },
+    canvasesChanged() {
+      if (!scope) return;
+      if (!top) next();
+      publish();
+    },
     close() {
       shown = false;
+      scope = undefined;
       sent = null;
       if (top && over.has(top.id) && !options.begun(top.id)) next();
       publish();
@@ -268,7 +292,7 @@ export function createNeedsYouStack(options: {
       publish();
     },
     unskip() {
-      skipped.clear();
+      unskipHere();
       sent = null;
       if (top === null) next();
       publish();

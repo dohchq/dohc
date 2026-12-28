@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createWorkspaceFileProtocol } from "../security/workspaceFileProtocol";
 import { deferred } from "../testing/deferred";
 import { resolveOwnedWorkspaceSharePath } from "./ownedWorkspaceFileReader";
 import { createDesktopWorkspaceReads } from "./desktopWorkspaceReads";
@@ -83,6 +86,7 @@ async function fixture(mode: "local" | "standalone" | "mount" = "local") {
       return row
         ? {
             path,
+            objectId: `object:${path}`,
             contentKind: row.kind,
             text: row.bytes.toString("utf8"),
             sha256: hash(row.bytes),
@@ -129,8 +133,18 @@ async function fixture(mode: "local" | "standalone" | "mount" = "local") {
   const startup = { promise: Promise.resolve(true) };
   const lateReads: string[] = [];
   const repair = { run: createOwnedProjectionRepairer(shareViewFiles) };
+  const engine = new VersionedLoopbackEngine();
+  const adapter = new VersionedLiveAdapter(
+    { close() {}, sendRequest: (request) => engine.sendRequest(request) },
+    workspace.workspaceId,
+    { workspaceId: workspace.workspaceId },
+  );
   const reads = createDesktopWorkspaceReads({
     withPhysicalWorkspaceOperation: (id, work) => authority.withOperation(id, work),
+    withEngineAdapter: async (entry, work) => {
+      expect(entry.attachmentId).toBe(attached.attachmentId);
+      return work(adapter);
+    },
     isRecordValue: (value): value is Record<string, unknown> =>
       typeof value === "object" && value !== null && !Array.isArray(value),
     get desktopEngine() {
@@ -153,6 +167,8 @@ async function fixture(mode: "local" | "standalone" | "mount" = "local") {
   }
   return {
     rootPath,
+    engine,
+    adapter,
     workspace,
     attached,
     canonical,
@@ -168,6 +184,95 @@ async function fixture(mode: "local" | "standalone" | "mount" = "local") {
 }
 
 describe("desktop workspace reads", () => {
+  it("refuses a replacement at the attached path both before and after the engine sees the move", async () => {
+    const { workspace, disk, rootPath, engine, reads } = await fixture();
+    const protocol = createWorkspaceFileProtocol({
+      findWorkspace: (id) => (id === workspace.workspaceId ? workspace : null),
+      readOwnedWorkspaceAsset: reads.readOwnedWorkspaceAsset,
+      isTrustedFrame: (url) => url === "file:///app/index.html",
+    });
+    const headers = new Headers();
+    protocol.admit(
+      { frame: { parent: null, url: "file:///app/index.html" }, requestHeaders: {} },
+      (result) => {
+        if ("requestHeaders" in result)
+          for (const [key, value] of Object.entries(result.requestHeaders)) headers.set(key, value);
+      },
+    );
+    const load = (query: string) =>
+      protocol.handle(new Request(`dohc-file://workspace-a/A.png${query}`, { headers }));
+    const query = "?objectId=object%26a";
+    const original = Buffer.from([137, 80, 78, 71, 0, 255]);
+    const replacement = Buffer.from([137, 80, 78, 71, 0, 128]);
+    const record = (path: string, objectId: string, bytes: Buffer) =>
+      engine.seedBinaryFile({
+        workspace: workspace.workspaceId,
+        path,
+        objectId,
+        bytes: [...bytes],
+      });
+    await disk("A.png", original);
+    record("A.png", "object&a", original);
+    expect(Buffer.from(await (await load(query)).arrayBuffer())).toEqual(original);
+    await rename(join(rootPath, "A.png"), join(rootPath, "moved.png"));
+    await disk("A.png", replacement);
+    expect((await load(query)).status).toBe(404);
+    record("moved.png", "object&a", original);
+    record("A.png", "replacement", replacement);
+    expect((await load(query + "&r=1")).status).toBe(404);
+    expect(Buffer.from(await (await load("?objectId=replacement")).arrayBuffer())).toEqual(
+      replacement,
+    );
+    expect(Buffer.from(await (await load("")).arrayBuffer())).toEqual(replacement);
+  });
+
+  it("uses the tracked image in the active version and fails closed when no head exists", async () => {
+    const { workspace, reads, disk, engine, adapter } = await fixture();
+    const { workspaceId } = workspace;
+    const path = "Sketch.svg";
+    const text = "<svg/>";
+    await disk(path, text);
+    engine.seedTextFile({ workspace: workspaceId, path, text, objectId: "main-image" });
+    const draft = await adapter.createNamedVersion({
+      workspaceId,
+      fromVersionId: "main",
+      name: "Draft",
+    });
+    await adapter.setActiveVersion({ workspaceId, versionId: draft.id });
+    engine.seedTextFile({
+      workspace: workspaceId,
+      versionId: draft.id,
+      path,
+      text,
+      objectId: "draft-image",
+    });
+    const [attachment] = (await adapter.resolveFiles({ workspaceId, targets: [{ path }] })).results;
+    if (attachment?.status !== "found") throw new Error("Expected a tracked attachment");
+    const load = (id: string) => reads.readOwnedWorkspaceAsset(workspace, path, id);
+    await expect(load(attachment.objectId)).resolves.toMatchObject({ bytes: Buffer.from(text) });
+    await expect(load("main-image")).rejects.toThrow();
+    await disk("missing.png", "untracked");
+    await expect(
+      reads.readOwnedWorkspaceAsset(workspace, "missing.png", "untracked"),
+    ).rejects.toThrow();
+  });
+
+  it.each(["standalone", "mount"] as const)(
+    "checks %s attachments against the share owner",
+    async (mode) => {
+      const test = await fixture(mode);
+      const path = test.path("A.png");
+      const bytes = Buffer.from([1, 2, 3]);
+      test.canonical.set("A.png", { kind: "binary", bytes });
+      await test.disk(path, "stale projection");
+      const load = (id: string) => test.reads.readOwnedWorkspaceAsset(test.workspace, path, id);
+      await expect(load("object:A.png")).resolves.toMatchObject({ bytes });
+      await expect(load("moved")).rejects.toThrow();
+      test.store.readBinaryFile.mockResolvedValueOnce(Buffer.from([4, 5, 6]));
+      await expect(load("object:A.png")).rejects.toThrow();
+    },
+  );
+
   it("narrows ordinary scoped listings while complete workspace listings stay complete", async () => {
     const test = await fixture();
     await test.disk("notes/a.md", "---\nicon: 🚀\n---\n");

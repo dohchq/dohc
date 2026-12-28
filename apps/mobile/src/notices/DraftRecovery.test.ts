@@ -48,6 +48,7 @@ it("keeps a route from empty Notices, exposes only selectable local text and con
   const draft = {
     selection: { kind: "option", option: "An old remote choice" },
     otherText: "  My text\nwith spacing  ",
+    notes: [{ option: "An old remote choice", text: "Keep this part" }],
   } as const;
   const id = "private target";
   try {
@@ -60,7 +61,9 @@ it("keeps a route from empty Notices, exposes only selectable local text and con
     await act(async () =>
       root.render(h(DraftRecovery, { ids: drafts.keys(), drafts, discard: drafts.discard })),
     );
-    expect(screen.querySelector("[data-selectable=true]")?.textContent).toBe(draft.otherText);
+    expect(
+      [...screen.querySelectorAll("[data-selectable=true]")].map((el) => el.textContent),
+    ).toEqual([draft.otherText, draft.notes[0].text]);
     expect(screen.textContent).not.toContain(id);
     expect(screen.textContent).not.toContain(draft.selection.option);
     expect(screen.querySelector("input, textarea")).toBeNull();

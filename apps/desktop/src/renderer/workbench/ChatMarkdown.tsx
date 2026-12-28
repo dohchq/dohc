@@ -42,6 +42,7 @@ import {
   withinChatMarkdownLimits,
   type Chip,
 } from "./chatMarkdownParse";
+import { ChatImagePreview } from "./ChatImagePreview";
 import { parseChatInWorker } from "./chatMarkdownWorker";
 
 interface ChatTextScope {
@@ -87,7 +88,13 @@ function ChipView(props: { index: number; children?: ReactNode }) {
     />
   );
   return !chip.heading && fileKindForPath(chip.target.path).displayKind === "image" ? (
-    <ChatImage path={chip.target.path} onOpen={onOpen} testId={scope.testId} fallback={ref} />
+    <ChatImage
+      path={chip.target.path}
+      objectId={chip.target.objectId}
+      onOpen={onOpen}
+      testId={scope.testId}
+      fallback={ref}
+    />
   ) : (
     ref
   );
@@ -95,14 +102,19 @@ function ChipView(props: { index: number; children?: ReactNode }) {
 
 function ChatImage(props: {
   path: string;
+  objectId?: string;
   onOpen?: () => void;
   testId?: string;
   fallback: ReactNode;
 }) {
   const workspaceId = useShownWorkspaceId();
   const [failed, setFailed] = useState<string | null>(null);
-  const src = workspaceId ? assetUrl(workspaceId, props.path) : null;
-  if (!src || failed === src) return props.fallback;
+  const src = workspaceId ? assetUrl(workspaceId, props.path, props.objectId) : null;
+  const [preview, setPreview] = useState<string | null>(null);
+  // A file at this path may have replaced the one attached. Keep the same
+  // identity-checked URL when enlarging it, and never fall back to opening by path.
+  if (!src || failed === src)
+    return props.objectId ? <Ref path={props.path} missing /> : props.fallback;
   const name = basenameOf(props.path);
   const picture = (
     <img
@@ -117,16 +129,32 @@ function ChatImage(props: {
   );
   const frame = "my-1 flex h-48 max-w-full items-start";
   return props.onOpen ? (
-    <button
-      type="button"
-      title={props.path}
-      aria-label={`Open ${name}`}
-      data-testid={props.testId ? `${props.testId}-image` : undefined}
-      onClick={props.onOpen}
-      className={`${frame} cursor-zoom-in`}
-    >
-      {picture}
-    </button>
+    <>
+      <button
+        type="button"
+        title={props.path}
+        aria-label={`Open ${name}`}
+        data-testid={props.testId ? `${props.testId}-image` : undefined}
+        aria-haspopup={props.objectId ? "dialog" : undefined}
+        onClick={
+          props.objectId
+            ? (event) => {
+                event.currentTarget.focus({ preventScroll: true });
+                setPreview(src);
+              }
+            : props.onOpen
+        }
+        className={`${frame} cursor-zoom-in`}
+      >
+        {picture}
+      </button>
+      {preview === src && (
+        <ChatImagePreview
+          current={{ path: props.path, name, src }}
+          close={() => setPreview(null)}
+        />
+      )}
+    </>
   ) : (
     <span
       title={props.path}

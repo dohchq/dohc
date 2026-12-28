@@ -1,4 +1,5 @@
 import type { MenuItem } from "../ui/Menu";
+import { choiceReplyBody } from "@dohc/interface-words/notices";
 import {
   useCallback,
   useEffect,
@@ -27,6 +28,7 @@ import {
   type ChatReactionControls,
 } from "./chatMessages";
 import { useSeenWidget } from "../canvas/seen";
+import { QuestionAttachments } from "../canvas/needsYou/QuestionAttachments";
 import { RetryRow } from "../ui/controls";
 import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./ChatThreadPanel";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
@@ -71,6 +73,8 @@ const NO_RUNS: Readonly<Record<string, ChatRunRecord>> = {};
 // message goes on in the oldest. The first message starts it. Any message can
 // start a thread, which opens beside the conversation.
 export function ChatLane(props: {
+  /** Only the private home can read question pictures from the local workspace. */
+  previewQuestionFiles?: boolean;
   workspaceId: string;
   channel: ChatChannelRecord;
   // The host's last reads, so an unchanged Room opened again reads nothing more.
@@ -190,14 +194,17 @@ export function ChatLane(props: {
     }),
     [targetAgentId, modelTool, pickedModel],
   );
-  // Lands once per message asked for: scrolls to it, washes it and moves
-  // focus to it.
-  const [flashMessageId, setFlashMessageId] = useState<string | null>(null);
+  // Two polls can point to the same answer. Focus it on every jump, even
+  // when the previous flash is still visible.
+  const [flash, setFlash] = useState<{ messageId: string } | null>(null);
+  const jumpToMessage = useCallback((messageId: string) => {
+    if (!listRef.current?.scrollToMessage(messageId)) return false;
+    setFlash({ messageId });
+    return true;
+  }, []);
   const landed = useRef<string | null>(null);
   const onFocusLanded = useRef(props.onFocusLanded);
   onFocusLanded.current = props.onFocusLanded;
-  const flashTimer = useRef(0);
-  useEffect(() => () => window.clearTimeout(flashTimer.current), []);
   const agentOffer = useAgentOffer({
     workspaceId,
     scope: `${workspaceId}:lane:${channelId}`,
@@ -234,21 +241,22 @@ export function ChatLane(props: {
     const key = `${channelId}:${focusMessageId}`;
     if (landed.current === key) return;
     const frame = requestAnimationFrame(() => {
-      if (landed.current === key || !listRef.current?.scrollToMessage(focusMessageId)) return;
+      if (landed.current === key || !jumpToMessage(focusMessageId)) return;
       landed.current = key;
-      setFlashMessageId(focusMessageId);
-      window.clearTimeout(flashTimer.current);
-      flashTimer.current = window.setTimeout(() => setFlashMessageId(null), TARGET_FLASH_MS);
       onFocusLanded.current?.(focusMessageId);
     });
     return () => cancelAnimationFrame(frame);
-  }, [channelId, focusMessageId, loading, messages]);
+  }, [channelId, focusMessageId, jumpToMessage, loading, messages]);
   // A row the list mounts for the scroll paints a frame later.
   useEffect(() => {
-    if (flashMessageId === null) return;
-    const frame = requestAnimationFrame(() => focusMessage(document, flashMessageId));
-    return () => cancelAnimationFrame(frame);
-  }, [flashMessageId]);
+    if (!flash) return;
+    const frame = requestAnimationFrame(() => focusMessage(document, flash.messageId));
+    const timer = window.setTimeout(() => setFlash(null), TARGET_FLASH_MS);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [flash]);
 
   useEffect(() => {
     if (settledMessageId === null) return;
@@ -416,7 +424,7 @@ export function ChatLane(props: {
     (
       decision: ChatDecisionRecord,
       body: string,
-      options: { chosenOption?: string; scanFiles?: boolean; label: string },
+      options: { chosenOption?: string; fileScanText?: string; label: string },
     ) => {
       const asked = messages.find((message) => message.id === decision.messageId);
       const post = asked !== undefined && postThreadIds.includes(asked.threadId);
@@ -428,7 +436,7 @@ export function ChatLane(props: {
         threadId: target,
         body,
         ...(parentMessageId ? { parentMessageId } : {}),
-        ...(options.scanFiles ? { fileScanText: body } : {}),
+        fileScanText: options.fileScanText,
         resolves: [
           {
             messageId: decision.messageId,
@@ -446,14 +454,18 @@ export function ChatLane(props: {
   );
 
   const chooseOption = useCallback(
-    (decision: ChatDecisionRecord, option: string) =>
-      answerSinglePoll(decision, option, { chosenOption: option, label: "choice" }),
+    (decision: ChatDecisionRecord, option: string, note?: string) =>
+      answerSinglePoll(decision, choiceReplyBody(option, note), {
+        chosenOption: option,
+        fileScanText: note?.trim(),
+        label: "choice",
+      }),
     [answerSinglePoll],
   );
 
   const answerPollFreeForm = useCallback(
     (decision: ChatDecisionRecord, body: string) =>
-      answerSinglePoll(decision, body, { scanFiles: true, label: "answer" }),
+      answerSinglePoll(decision, body, { fileScanText: body, label: "answer" }),
     [answerSinglePoll],
   );
 
@@ -586,10 +598,12 @@ export function ChatLane(props: {
       changeFileOf(message) !== undefined || postThreadIds.includes(message.threadId),
     [postThreadIds],
   );
+  const shownMessages = messageDelete.shown(messages);
   const batch = useBatchPolls({
     resetKey: `${workspaceId}:${channelId}`,
+    inlineNotes: true,
     answers,
-    messages: messageDelete.shown(messages),
+    messages: shownMessages,
     decisionsByMessage,
     isExcluded: isExcludedFromBatch,
   });
@@ -598,7 +612,7 @@ export function ChatLane(props: {
     format: formatBatch,
     clear: clearBatch,
     selectSingleOption,
-    changeSingleOtherText,
+    selectSingleOther,
   } = batch;
 
   const submitBatchPolls = useCallback(() => {
@@ -657,7 +671,7 @@ export function ChatLane(props: {
       const asked = decision ? changeFileOf(message) : undefined;
       const appliedBy =
         decision?.state === "resolved"
-          ? messages.find((reply) => reply.id === decision.resolvedByMessageId)
+          ? shownMessages.find((reply) => reply.id === decision.resolvedByMessageId)
           : undefined;
       // The change a review applied, when it wasn't the one asked.
       const changeFile =
@@ -677,11 +691,19 @@ export function ChatLane(props: {
       const inBatch = batch.pollIds.has(message.id);
       const stagedDraft = readOnly ? undefined : batch.drafts.get(message.id);
       const selectedOption = stagedDraft?.mode === "option" ? stagedDraft.option : undefined;
-      const declined =
-        decision?.state === "resolved" &&
-        (decision.options?.length ?? 0) > 0 &&
-        !decision.chosenOption &&
-        appliedBy?.body.trim() === DECLINE_POLL_BODY;
+      const pollReply =
+        decision?.options?.length &&
+        changeFile === undefined &&
+        decision.threadId === message.threadId &&
+        appliedBy?.threadId === message.threadId &&
+        appliedBy.id !== message.id &&
+        appliedBy.deletedAtMs === undefined
+          ? appliedBy
+          : undefined;
+      const answerText = pollReply?.body.trim();
+      const declined = !decision?.chosenOption && answerText === DECLINE_POLL_BODY;
+      const showAnswer =
+        !readOnly && !declined && answerText && answerText !== decision?.chosenOption;
       // Under a message: its question, and why the agent didn't answer it. A
       // choice answers at once. Answer starts a reply in the question's thread.
       const resolve = readOnly
@@ -701,14 +723,33 @@ export function ChatLane(props: {
               onSelectOption: (option: string | undefined) =>
                 selectSingleOption(message.id, option),
               otherDraft: stagedDraft?.mode === "other" ? stagedDraft.text : "",
-              onOtherDraftChange: (text: string) => changeSingleOtherText(message.id, text),
-              onAnswerOption: (option: string) => chooseOption(decision, option),
+              otherSelection: {
+                selected: stagedDraft?.mode === "other",
+                toggle: () => selectSingleOther(message.id),
+              },
+              onOtherDraftChange: (text: string) => batch.changeText(message.id, text),
+              note: {
+                text: stagedDraft?.mode === "option" ? stagedDraft.text : "",
+                onChange: (text: string) => batch.changeText(message.id, text),
+              },
+              onAnswerOption: (option: string, note?: string) =>
+                chooseOption(decision, option, note),
               onFreeForm: (body: string) => answerPollFreeForm(decision, body),
               onDecline: () => declinePoll(decision),
             }
           : {};
       return (
         <>
+          {props.previewQuestionFiles &&
+          decision?.state === "open" &&
+          changeFile === undefined &&
+          message.attachments?.length ? (
+            <QuestionAttachments
+              message={message}
+              workspaceId={workspaceId}
+              onOpenPath={props.onOpenPath}
+            />
+          ) : null}
           {changeFile !== undefined ? (
             <CollectionChangeCard
               key={`${workspaceId}:${message.id}:${asked}`}
@@ -735,6 +776,15 @@ export function ChatLane(props: {
               {...(resolve ? { onResolve: resolve } : {})}
               {...singlePollActions}
             />
+          ) : null}
+          {showAnswer && pollReply ? (
+            <button
+              type="button"
+              className="block min-h-6 rounded text-[12px] text-muted underline decoration-line underline-offset-2 hover:text-ink hover:decoration-ink"
+              onClick={() => jumpToMessage(pollReply.id)}
+            >
+              Show answer
+            </button>
           ) : null}
           {message.work ? <WorkStatus testIdPrefix="chats-lane" work={message.work} /> : null}
           {failedRun && message.id === failedEnd ? (
@@ -774,9 +824,12 @@ export function ChatLane(props: {
     },
     [
       readOnly,
+      props.previewQuestionFiles,
       props.messageFooter,
       decisionsByMessage,
       messages,
+      shownMessages,
+      jumpToMessage,
       workspaceId,
       props.onOpenPath,
       props.onOpenAgentSettings,
@@ -788,8 +841,9 @@ export function ChatLane(props: {
       batch.pollIds,
       batch.drafts,
       batch.pickOption,
+      batch.changeText,
       selectSingleOption,
-      changeSingleOtherText,
+      selectSingleOther,
       chooseOption,
       answerPollFreeForm,
       declinePoll,
@@ -836,7 +890,7 @@ export function ChatLane(props: {
         replyDraftStore={room.replyDraft}
         testIdPrefix="chats-lane"
         chatIds={reactionThreads}
-        messages={messageDelete.shown(messages)}
+        messages={shownMessages}
         runs={runs}
         {...(props.onUndoRun ? { onUndoRun: props.onUndoRun } : {})}
         loading={loading}
@@ -956,7 +1010,7 @@ export function ChatLane(props: {
         workingMessageId={dispatch?.liveTriggerMessageId ?? null}
         listRef={listRef}
         firstUnreadMessageId={firstUnreadMessageId}
-        flashMessageId={flashMessageId}
+        flashMessageId={flash?.messageId}
         settledMessageId={settledMessageId}
       />
       <DispatchAnnouncement

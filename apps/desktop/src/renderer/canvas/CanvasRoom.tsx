@@ -517,6 +517,7 @@ const Room = memo(function Room({
       )}
       <WorkReferences.Provider value={links}>
         <ChatLane
+          previewQuestionFiles={!shared}
           asking={!!question.panel}
           onAskAgent={(message, reveal) => {
             setChoice("");

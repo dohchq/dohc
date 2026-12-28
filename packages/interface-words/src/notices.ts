@@ -178,6 +178,12 @@ export function reportedClaim(reported: ReportedAgent | undefined): string | und
 /** The common reactions offered on both platforms. */
 export const DEFAULT_REACTION_EMOJIS = ["👍", "❤️", "🎉", "🙌", "😄", "👀", "✅", "🚀"] as const;
 
+/** The option remains the poll result. Keep the person's qualification in the same reply. */
+export function choiceReplyBody(option: string, note?: string): string {
+  const text = note?.trim();
+  return text ? `${option}\n\n${text}` : option;
+}
+
 export const chatWords = {
   /** A message written while the server can't be reached, queued on this device. */
   waitingToSend: "Waiting to send",
@@ -368,6 +374,8 @@ export const chatWords = {
   answer: "Answer",
   /** A poll's extra choice for typing a custom answer. */
   yourOwnAnswer: "Your own answer",
+  addAnswerNote: "Add a note",
+  answerNote: "Note for this choice",
   /** Placeholder for the free-form poll answer field. */
   writeYourOwnAnswer: "Write your own answer",
   /** Submits a picked poll choice or typed poll answer. */

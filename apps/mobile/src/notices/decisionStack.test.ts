@@ -797,14 +797,45 @@ it("keeps what's written while an answer goes, and drops only what it sent", asy
   }
 });
 
+it("clears the exact choice and note after interrupted enqueue, keeping subsequent note edits", async () => {
+  const before = harness([1]);
+  before.choices.set("t1", ["Monday", "Tuesday"]);
+  await before.lists([1]);
+  await before.editor.submit(before.editor.state()!, "Tuesday\n\nAfter lunch", "Tuesday");
+  expect(before.records().map((record) => record.write)).toEqual([
+    {
+      operation: "reply",
+      args: {
+        threadId: "t1",
+        body: "Tuesday\n\nAfter lunch",
+        resolves: { messageId: "q1", chosenOption: "Tuesday" },
+      },
+    },
+  ]);
+  for (const text of ["After lunch", "New plan"]) {
+    const h = harness([1]);
+    const draft = {
+      selection: { kind: "option", option: "Tuesday" },
+      otherText: "",
+      notes: [{ option: "Tuesday", text }],
+    } as const;
+    h.drafts.set(id(1), draft);
+    await h.setRecords(before.records());
+    await h.lists([1]);
+    expect(h.drafts.get(id(1))).toEqual(text === "After lunch" ? undefined : draft);
+    expect(h.records()).toHaveLength(1);
+  }
+});
+
 it("keeps a choice picked since the one its answer took", async () => {
   for (const [later, left] of [
     ["19:52", undefined],
     ["21:07", "21:07"],
   ] as const) {
     const h = harness([1]);
+    h.choices.set("t1", ["19:52", "21:07"]);
     await h.lists([1]);
-    await h.answer("19:52");
+    await h.editor.submit(h.editor.state()!, "19:52", "19:52");
     h.drafts.set(id(1), { selection: { kind: "option", option: later }, otherText: "" });
     await h.lands();
     const selection = h.drafts.get(id(1))?.selection;

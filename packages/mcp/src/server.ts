@@ -404,11 +404,14 @@ function buildInstructions(exposes: (name: McpToolName) => boolean): string {
     exposes("dohc_reply_to_chat")
       ? [
           "- When working on a dohc chat request, carry routine work through on sensible defaults, then reply in that thread with dohc_reply_to_chat, saying what you did and chose, instead of your host tool's replies or question box.",
-          "Read answers back from that thread with dohc_read_chat.",
           "Wait for answers with dohc_wait_for_messages when polling.",
-          'Skip routine progress updates and "what next?" menus. Set needsDecision (with options) only when blocked on a choice only the person can make: widening access, another person\'s data, spending money or using credentials, publishing outside dohc, or an irreversible action.',
+          'Skip routine progress updates and "what next?" menus. Set needsDecision only when the person wants to choose or you need their decision on wider access, someone else’s data, spending, credentials, external publication or irreversible actions.',
+          "When comparing files, send options and attachments in one question. Match each choice to its tracked filename.",
         ]
       : [],
+    [
+      "- Read answers with dohc_read_chat by threadId. Follow the question’s resolvedByMessageId to the reply and preserve its full wording, including any conditions. A choice grants no extra permissions.",
+    ],
     [
       `- Read a guide before you author: ${Object.keys(GUIDES)
         .map((name) => `dohc://guides/${name}`)
@@ -1419,7 +1422,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_read_chat",
     {
       description:
-        "Read one dohc Chat thread, or one group's stream. With `threadId`: its messages (with author kind, display name, and the product, version, and model an agent reported, in `authorReported`), whether agent replies are paused and the latest run outcome, and a read-only text projection. `ownerOnly` is true when it is on a shared file and nobody but the file's owner can read it. With `group` (a name, #slug, or id): its posts and conversation messages in one order, oldest first, a page at a time from the newest end. Each post says how many replies it has, who replied, and the latest agent reply. A message an agent reported work with has `work`, and a post whose thread has such a report has its Work card in `post.work`. Pass `nextBefore` back as `before` for the older page; `limit` is 50 by default, at most 100. Messages name the agents still asked to answer them in `agentRequests`.",
+        "Read one dohc Chat thread, or one group's stream. With `threadId`: its messages (with author kind, display name, and the product, version, and model an agent reported, in `authorReported`), whether agent replies are paused and the latest run outcome, and a read-only text projection. For a resolved poll, `chosenOption` is the label. Match `resolvedByMessageId` to an `id` in `messages` for the full reply `body`, even if newer messages exist. `ownerOnly` is true when it is on a shared file and nobody but the file's owner can read it. With `group` (a name, #slug, or id): its posts and conversation messages in one order, oldest first, a page at a time from the newest end. Each post says how many replies it has, who replied, and the latest agent reply. A message an agent reported work with has `work`, and a post whose thread has such a report has its Work card in `post.work`. Pass `nextBefore` back as `before` for the older page; `limit` is 50 by default, at most 100. Messages name the agents still asked to answer them in `agentRequests`.",
       inputSchema: {
         threadId: z.string().min(1).max(200).optional(),
         group: z.string().min(1).max(500).optional(),

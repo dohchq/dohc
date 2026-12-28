@@ -227,8 +227,8 @@ export function answerTarget(
 }
 
 /**
- * The reply that answers `questionId` at `place`, or null when the body has only spaces. A poll's choice is its own
- * body, as on the desktop, and names the choice it makes.
+ * The reply that answers `questionId` at `place`, or null when the body has only spaces. A poll resolves with
+ * the original option label even when its reply includes a note.
  */
 export function answerWrite(
   place: AnswerPlace,

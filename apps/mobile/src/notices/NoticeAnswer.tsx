@@ -19,6 +19,8 @@ import { useTheme } from "../theme";
 import type { NoticeAnswerView } from "./phoneNotice";
 import type { EvidenceScope } from "./decisionStack";
 import { linkedQuestion, QuestionEvidence } from "./QuestionEvidence";
+import { QuestionPictures } from "./QuestionPictures";
+import type { ChatAttachment } from "../server/workspaceReads";
 import { symbolFallback } from "../symbolFallback";
 
 // An agent's question in its Notice's row. Collapsed, the row shows where the question stands, in its one element.
@@ -59,6 +61,7 @@ export function NoticeAnswer({
   landing = false,
   questionRef,
   evidence,
+  attachments,
 }: {
   answer: NoticeAnswerView;
   stackedAs?: string;
@@ -67,6 +70,7 @@ export function NoticeAnswer({
   /** The question's own element, for VoiceOver's focus. */
   questionRef?: Ref<ViewInstance>;
   evidence?: EvidenceScope | null;
+  attachments?: readonly ChatAttachment[] | undefined;
 }) {
   const theme = useTheme();
   const { question, decision, editing, actions } = answer;
@@ -102,7 +106,7 @@ export function NoticeAnswer({
   const choices: AnswerActions = {
     blocked: !answer.answerable || actions.blocked,
     problems: new Map<string, string>(problem !== null && question ? [[question.id, problem]] : []),
-    choose: (_message, option) => submitChoice(option, option),
+    choose: (_message, option, body) => submitChoice(body, option),
     answerFreeForm: (_message, body) => submitChoice(body),
     decline: () => submitChoice(chatWords.declineBody),
     answer: () => undefined,
@@ -137,6 +141,9 @@ export function NoticeAnswer({
         </View>
       ) : null}
       {linked && evidence ? <QuestionEvidence scope={evidence} links={linked.links} /> : null}
+      {stacked && evidence && attachments?.length ? (
+        <QuestionPictures scope={evidence} attachments={attachments} />
+      ) : null}
       {open && polls && !stacked ? <ReplyContext to={to} onCancel={cancelPoll} /> : null}
       <DecisionCard
         message={asked}

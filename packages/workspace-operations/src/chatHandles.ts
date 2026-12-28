@@ -133,6 +133,9 @@ export function cliShowMessage(
           ...(decision.options ? { decisionOptions: [...decision.options] } : {}),
           ...(decision.optionDetails ? { decisionOptionDetails: [...decision.optionDetails] } : {}),
           ...(decision.chosenOption ? { decisionChosenOption: decision.chosenOption } : {}),
+          ...(decision.resolvedByMessageId
+            ? { resolvedByMessageId: cliMessageId(decision.resolvedByMessageId) }
+            : {}),
         }
       : {}),
     attachments: message.attachments.map((attachment) => ({

@@ -723,8 +723,11 @@ function CanvasStageInner(props: Props) {
   function tabAt(g: Gesture, point: Point) {
     if (!props.onReuse || !g.placement || g.placement.privateThread || g.edge || g.group?.size)
       return;
+    const hit = document.elementFromPoint?.(point.x, point.y);
+    // The number is a separate button inside the same drop target.
     return (
-      document.elementFromPoint?.(point.x, point.y)?.closest<HTMLElement>("[data-cv-tab]") ??
+      hit?.closest<HTMLElement>("[data-cv-tab]") ??
+      hit?.closest("[data-cv-slot]")?.querySelector<HTMLElement>("[data-cv-tab]") ??
       undefined
     );
   }

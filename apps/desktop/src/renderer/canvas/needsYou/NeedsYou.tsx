@@ -21,7 +21,7 @@ import { hasBlockingModal } from "../../modalFocus";
 import { onOverlayClose, onOverlayOpen } from "../../overlayStack";
 import type { Report } from "../types";
 import { createActivityCoalescer } from "../../workspaceActivityCoalescer";
-import { CardBehind, ChatQuestionCard, ThreadQuestionCard } from "./NeedsYouCards";
+import { CardBehind, ChatQuestionCard, ThreadQuestionCard, focusAnswer } from "./NeedsYouCards";
 import { createNeedsYouDrafts, type NeedsYouDrafts } from "./needsYouDrafts";
 import { createNeedsYouSends, type NeedsYouSends } from "./needsYouSends";
 import {
@@ -29,6 +29,7 @@ import {
   createNeedsYouStack,
   threadQuestionId,
   type NeedsYouStack,
+  type WaitingQuestion,
 } from "./needsYouStack";
 import "./needsYou.css";
 
@@ -221,12 +222,26 @@ const onDialogs = (listener: () => void) => {
   return () => stops.forEach((stop) => stop());
 };
 
-/** The count beside the canvas tabs, and the questions it opens. Neither ever moves the canvas by itself. */
+type Canvas = { id: string; title: string };
+export type QuestionControls = {
+  badge: (canvas?: Canvas) => ReactNode;
+  panel: ReactNode;
+};
+
+function questionCanvas(question: WaitingQuestion, lookup: NeedsYouHome["canvasOf"]) {
+  if (question.kind === "chat")
+    return question.channelId ? lookup({ channelId: question.channelId }) : null;
+  return question.source.from === "widget" ? lookup({ canvasId: question.source.canvasId }) : null;
+}
+
+/** One list for the home. A canvas badge starts a pass through just its questions. */
 export function NeedsYou({
   home,
   store,
   behind,
+  children,
 }: {
+  children?: (controls: QuestionControls) => ReactNode;
   home: NeedsYouHome;
   store: NeedsYouStore;
   /** The list of canvases is open where this one shows, so this one waits out of sight until it closes. */
@@ -235,8 +250,24 @@ export function NeedsYou({
   const { stack } = store;
   const view = useSyncExternalStore(stack.subscribe, stack.view);
   const { waiting } = view;
+  // Undefined is closed, null is the whole home.
+  const [scope, setScope] = useState<Canvas | null>();
+  const open = scope !== undefined;
+  const lookup = useRef(home.canvasOf);
+  useLayoutEffect(() => {
+    lookup.current = home.canvasOf;
+    stack.canvasesChanged();
+  }, [home.canvasOf, stack]);
+  // A read in this same commit needs the new mapping, too.
   const sources = useSources(home.workspaceId, store);
-  const [open, setOpen] = useState(false);
+  const counts = useMemo(() => {
+    const result = new Map<string, number>();
+    for (const question of view.pending) {
+      const canvas = questionCanvas(question, home.canvasOf);
+      if (canvas) result.set(canvas.id, (result.get(canvas.id) ?? 0) + 1);
+    }
+    return result;
+  }, [view.pending, home.canvasOf]);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [focused, setFocused] = useState(false);
@@ -262,14 +293,16 @@ export function NeedsYou({
   const nothing = waiting === 0 && view.unsent === 0 && !sources.failed;
   const close = () => {
     const inside = !!panel.current?.contains(document.activeElement);
-    const footer = button.current?.closest(".cv-footer");
+    const footer = panel.current?.closest(".cv-footer");
     stack.close();
-    setOpen(false);
+    setScope(undefined);
     setFocused(false);
     if (!inside) return;
-    // With nothing left to count the button goes too, so focus falls to the canvas's tab.
-    const tab = nothing ? footer?.querySelector<HTMLElement>("[aria-current]") : null;
-    (tab ?? button.current)?.focus();
+    // An answered question can take its badge with it.
+    const fallback =
+      footer?.querySelector<HTMLElement>("[aria-current]") ??
+      footer?.querySelector<HTMLElement>(".cv-all");
+    (button.current?.isConnected && !nothing ? button.current : fallback)?.focus();
   };
   const latestClose = useRef(close);
   latestClose.current = close;
@@ -279,8 +312,7 @@ export function NeedsYou({
     return registerMenuCloser(() => latestClose.current());
   }, [open, focused]);
   // With nothing left to answer, the list covers the canvas for no reason, so a click elsewhere closes it. Words that
-  // couldn't be sent stay until the person closes the list or goes on. It waits for the click, as the tabs move when
-  // the count goes, and leaves focus where the click put it.
+  // couldn't be sent stay until the person closes the list or goes on. Leave focus where the click put it.
   const done =
     open && (!view.card || (view.ended && view.after === 0 && !store.drafts.written(view.card.id)));
   useEffect(() => {
@@ -289,7 +321,7 @@ export function NeedsYou({
       if (!(target instanceof Node)) return;
       if (panel.current?.contains(target) || button.current?.contains(target)) return;
       stack.close();
-      setOpen(false);
+      setScope(undefined);
       setFocused(false);
     };
     document.addEventListener("click", onClick, true);
@@ -310,126 +342,169 @@ export function NeedsYou({
     if (open && holdsFocus()) panel.current?.focus();
   }, [open, cardId, holdsFocus]);
   useLayoutEffect(() => {
-    if (open) panel.current?.focus();
-  }, [open]);
-  if (nothing && !open) return null;
+    if (!open || !panel.current) return;
+    panel.current.focus();
+    focusAnswer(panel.current);
+  }, [scope]);
   const words = noticesWords.questionsNeedYou(waiting, sources.cut || sources.unheard);
   const label = waiting
     ? words
     : sources.failed
       ? noticesWords.questionsReadFailed
       : noticesWords.needsYou;
-  return (
-    <>
+  const badge = (canvas?: Canvas) => {
+    const count = canvas ? (counts.get(canvas.id) ?? 0) : waiting;
+    const expanded = open && scope?.id === canvas?.id;
+    if (canvas ? !count : nothing && (children || !open)) return null;
+    const name = canvas
+      ? canvas.title + " · " + noticesWords.questionsNeedYou(count, sources.cut || sources.unheard)
+      : label;
+    return (
       <button
-        ref={button}
         type="button"
-        className="cv-btn cv-needs-count"
-        data-testid="needs-you-count"
-        aria-expanded={open}
-        aria-label={label}
-        title={label}
-        onClick={() => {
-          if (open) return close();
-          stack.open();
-          setOpen(true);
+        className={children ? "cv-needs-badge" : "cv-btn cv-needs-count"}
+        data-testid={canvas ? "canvas-needs-you" : "needs-you-count"}
+        aria-expanded={expanded}
+        aria-label={name}
+        aria-description={children && !canvas ? "All canvases" : undefined}
+        title={children && !canvas ? "All canvases · " + name : name}
+        onClick={(event) => {
+          if (expanded) return close();
+          button.current = event.currentTarget;
+          stack.open(
+            canvas
+              ? (question) => questionCanvas(question, lookup.current)?.id === canvas.id
+              : undefined,
+          );
+          setScope(canvas ?? null);
         }}
       >
-        <CircleHelp size={15} aria-hidden />
-        <span>{noticesWords.needsYou}</span>
-        {/* Kept when empty, so the open list stays in place as the last question goes. */}
-        <b>{waiting > 0 ? waiting : null}</b>
+        {children ? (
+          <b>{count ? (count > 99 ? "99+" : count) : "!"}</b>
+        ) : (
+          <>
+            <CircleHelp size={15} aria-hidden />
+            <span>{noticesWords.needsYou}</span>
+            <b>{count > 0 ? count : null}</b>
+          </>
+        )}
       </button>
-      {open && (
-        <div
-          ref={panel}
-          role="group"
-          aria-label={noticesWords.needsYou}
-          data-testid="needs-you"
-          tabIndex={-1}
-          className="cv-pop cv-needs"
-          data-behind={behind || undefined}
-          onClickCapture={(event) => {
-            if (event.detail <= 1) pressed.current = onShow;
-            else if (pressed.current !== onShow) {
-              event.preventDefault();
-              event.stopPropagation();
-            }
-          }}
-          onFocus={() => {
-            hadFocus.current = true;
-            setFocused(true);
-          }}
-          onBlur={(event) => {
-            const next = event.relatedTarget;
-            if (next instanceof Node && event.currentTarget.contains(next)) return;
-            // Send turns off while an answer is on its way. The list keeps the focus it had.
-            if (!next && document.hasFocus() && event.target.matches(":disabled"))
-              return panel.current?.focus({ preventScroll: true });
-            setFocused(false);
-            // A press elsewhere, not another window. A control that goes away takes focus with it, and says nothing.
-            if (next || document.hasFocus()) hadFocus.current = false;
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape" || event.defaultPrevented || isComposingKey(event)) return;
-            event.preventDefault();
-            event.stopPropagation();
-            close();
-          }}
-        >
-          <header>
-            <strong>{noticesWords.needsYou}</strong>
-            <span role="status" className="sr-only">
-              {[view.sent, waiting > 0 && words].filter(Boolean).join(". ")}
-            </span>
-            <button type="button" className="cv-icon" aria-label="Close" onClick={close}>
-              <X size={15} />
-            </button>
-          </header>
-          {view.sent && (
-            <p aria-hidden title={view.sent} className="cv-needs-sent" data-testid="needs-you-sent">
-              <Check size={13} />
-              <span>{view.sent}</span>
-            </p>
-          )}
-          <CardBehind.Provider value={behind}>
-            {view.card ? (
-              view.card.kind === "chat" ? (
-                <ChatQuestionCard
-                  key={view.card.id}
-                  question={view.card}
-                  chatRevision={sources.chatRevision}
-                  ended={view.ended}
-                  home={home}
-                  store={store}
-                  holdsFocus={holdsFocus}
-                />
-              ) : (
-                <ThreadQuestionCard
-                  key={view.card.id}
-                  question={view.card}
-                  ended={view.ended}
-                  home={home}
-                  store={store}
-                  holdsFocus={holdsFocus}
-                />
-              )
-            ) : (
-              <Rest
-                skipped={view.skipped}
-                unsure={view.unsure}
-                sources={sources}
-                unskip={stack.unskip}
-              />
-            )}
-          </CardBehind.Provider>
-          {view.card && sources.failed && (
-            <RetryRow testId="needs-you-sources-failed" onRetry={sources.retry}>
-              {noticesWords.questionsReadFailed}
-            </RetryRow>
-          )}
-        </div>
+    );
+  };
+  const remaining = scope ? (counts.get(scope.id) ?? 0) : waiting;
+  // Keep the card still across a handoff, but never label a new destination with the old canvas.
+  const moved = scope && view.card && questionCanvas(view.card, home.canvasOf)?.id !== scope.id;
+  const title = moved
+    ? view.card?.kind === "thread" && view.card.source.from === "room"
+      ? "Now in a Room"
+      : null
+    : scope
+      ? (home.canvasOf({ canvasId: scope.id })?.title ?? scope.title)
+      : null;
+  const list = open && (
+    <div
+      ref={panel}
+      role="group"
+      aria-label={title ? title + " · " + noticesWords.needsYou : noticesWords.needsYou}
+      data-testid="needs-you"
+      tabIndex={-1}
+      className="cv-pop cv-needs"
+      data-behind={behind || undefined}
+      onClickCapture={(event) => {
+        if (event.detail <= 1) pressed.current = onShow;
+        else if (pressed.current !== onShow) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+      onFocus={() => {
+        hadFocus.current = true;
+        setFocused(true);
+      }}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (next instanceof Node && event.currentTarget.contains(next)) return;
+        // Send turns off while an answer is on its way. The list keeps the focus it had.
+        if (!next && document.hasFocus() && event.target.matches(":disabled"))
+          return panel.current?.focus({ preventScroll: true });
+        setFocused(false);
+        // A press elsewhere, not another window. A control that goes away takes focus with it, and says nothing.
+        if (next || document.hasFocus()) hadFocus.current = false;
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || isComposingKey(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }}
+    >
+      <header>
+        <strong title={title ?? undefined}>{title ?? noticesWords.needsYou}</strong>
+        <span role="status" className="sr-only">
+          {[
+            view.sent,
+            remaining > 0 &&
+              noticesWords.questionsNeedYou(remaining, sources.cut || sources.unheard),
+          ]
+            .filter(Boolean)
+            .join(". ")}
+        </span>
+        <button type="button" className="cv-icon" aria-label="Close" onClick={close}>
+          <X size={15} />
+        </button>
+      </header>
+      {view.sent && (
+        <p aria-hidden title={view.sent} className="cv-needs-sent" data-testid="needs-you-sent">
+          <Check size={13} />
+          <span>{view.sent}</span>
+        </p>
       )}
+      <CardBehind.Provider value={behind}>
+        {view.card ? (
+          view.card.kind === "chat" ? (
+            <ChatQuestionCard
+              key={view.card.id}
+              scopeId={scope?.id}
+              question={view.card}
+              chatRevision={sources.chatRevision}
+              ended={view.ended}
+              home={home}
+              store={store}
+              holdsFocus={holdsFocus}
+            />
+          ) : (
+            <ThreadQuestionCard
+              key={view.card.id}
+              scopeId={scope?.id}
+              question={view.card}
+              ended={view.ended}
+              home={home}
+              store={store}
+              holdsFocus={holdsFocus}
+            />
+          )
+        ) : (
+          <Rest
+            skipped={view.skipped}
+            unsure={view.unsure}
+            sources={sources}
+            unskip={stack.unskip}
+          />
+        )}
+      </CardBehind.Provider>
+      {view.card && sources.failed && (
+        <RetryRow testId="needs-you-sources-failed" onRetry={sources.retry}>
+          {noticesWords.questionsReadFailed}
+        </RetryRow>
+      )}
+    </div>
+  );
+  return children ? (
+    children({ badge, panel: list })
+  ) : (
+    <>
+      {badge()}
+      {list}
     </>
   );
 }

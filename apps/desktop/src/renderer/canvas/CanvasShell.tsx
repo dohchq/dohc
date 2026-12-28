@@ -143,7 +143,7 @@ import {
   type QuickSection,
   palette,
 } from "./CanvasFooter";
-import { NeedsYou, useNeedsYouStore } from "./needsYou/NeedsYou";
+import { NeedsYou, type NeedsYouHome, useNeedsYouStore } from "./needsYou/NeedsYou";
 import { AgentLightsContext } from "./AgentLight";
 import { useSparks } from "./widgetSpark";
 import type { AgentLights } from "./agentLights";
@@ -2849,28 +2849,31 @@ function Desk({
   );
   const ctx = current && context(current);
   const needsYouStore = useNeedsYouStore(workspaceId, report);
-  const needsYou = (
-    <NeedsYou
-      store={needsYouStore}
-      behind={list}
-      home={{
-        workspaceId,
-        report,
-        notice,
-        canvasOf(place) {
-          const layout = records.find((record) =>
-            "canvasId" in place
-              ? record.layout.id === place.canvasId
-              : record.channel.id === place.channelId,
-          )?.layout;
-          return layout ? { id: layout.id, title: layout.title } : null;
-        },
-        openChat: openChatTarget,
-        openWidget: ({ canvasId, linkId }) => openThreadWidget({ canvas: canvasId, link: linkId }),
-        openPath: (file) => runtime.openHomeFile(file),
-      }}
-    />
+  const recordsById = useMemo(() => new Map(records.map((r) => [r.layout.id, r])), [records]);
+  const recordsByRoom = useMemo(() => new Map(records.map((r) => [r.channel.id, r])), [records]);
+  const canvasOf = useCallback<NeedsYouHome["canvasOf"]>(
+    (place) => {
+      const record =
+        "canvasId" in place
+          ? recordsById.get(place.canvasId)
+          : place.channelId && recordsByRoom.get(place.channelId);
+      return record ? record.layout : null;
+    },
+    [recordsById, recordsByRoom],
   );
+  const needsYou = {
+    store: needsYouStore,
+    behind: list,
+    home: {
+      workspaceId,
+      report,
+      notice,
+      canvasOf,
+      openChat: openChatTarget,
+      openWidget: ({ canvasId, linkId }) => openThreadWidget({ canvas: canvasId, link: linkId }),
+      openPath: (file) => runtime.openHomeFile(file),
+    } satisfies NeedsYouHome,
+  };
   // Points an unavailable widget at the source chosen in its place, such as
   // a file renamed or moved outside dohc. The widget keeps its spot and view.
   async function pointWidgetAt(target: { canvas: string; card: string }, chosen: Source) {
@@ -3186,7 +3189,7 @@ function Desk({
     stableCanvasChangedFiles.current.set(canvas, next);
     return next;
   };
-  const recordsById = useMemo(() => new Map(records.map((r) => [r.layout.id, r])), [records]);
+
   const layerDesk: LayerDeskBridge = {
     recordsById,
     createFromSelection,
@@ -3542,7 +3545,7 @@ function Desk({
         </span>
         <div className="cv-tools">
           {runtime.statusBar}
-          {!(ctx && id) && needsYou}
+          {!(ctx && id) && <NeedsYou {...needsYou} />}
           {!id && (
             <button
               className="cv-icon"
@@ -3594,52 +3597,56 @@ function Desk({
         </div>
       </div>
       {ctx && id && (
-        <CanvasFooter
-          ctx={ctx}
-          id={id}
-          select={selectTab}
-          expanded={!!expanded}
-          focusMode={focusMode}
-          toggleFocus={() => setFocusMode((v) => !v)}
-          needsYou={needsYou}
-          tabs={tabs}
-          moveCanvas={moveCanvas}
-          picker={
-            <>
-              <button
-                className="cv-icon cv-all"
-                aria-label="All canvases"
-                title="All canvases"
-                ref={pickerButton}
-                aria-expanded={list}
-                onClick={() => (list ? setList(false) : openGroup(null))}
-              >
-                <MenuIcon size={17} />
-              </button>
-              {canvasList}
-            </>
-          }
-          create={() => void create()}
-          createLabel={createLabel}
-          creating={creating}
-          add={(section) => {
-            show("add");
-            setQuick(section);
-          }}
-        >
-          {drawHere && (
-            <button
-              className="cv-icon"
-              aria-label="Draw on canvas"
-              title="Draw on canvas"
-              aria-pressed={drawing === id}
-              onClick={() => setDrawing(drawing === id ? undefined : id)}
+        <NeedsYou {...needsYou}>
+          {(controls) => (
+            <CanvasFooter
+              ctx={ctx}
+              id={id}
+              select={selectTab}
+              expanded={!!expanded}
+              focusMode={focusMode}
+              toggleFocus={() => setFocusMode((v) => !v)}
+              needsYou={controls}
+              tabs={tabs}
+              moveCanvas={moveCanvas}
+              picker={
+                <>
+                  <button
+                    className="cv-icon cv-all"
+                    aria-label="All canvases"
+                    title="All canvases"
+                    ref={pickerButton}
+                    aria-expanded={list}
+                    onClick={() => (list ? setList(false) : openGroup(null))}
+                  >
+                    <MenuIcon size={17} />
+                  </button>
+                  {canvasList}
+                </>
+              }
+              create={() => void create()}
+              createLabel={createLabel}
+              creating={creating}
+              add={(section) => {
+                show("add");
+                setQuick(section);
+              }}
             >
-              <PenLine size={16} />
-            </button>
+              {drawHere && (
+                <button
+                  className="cv-icon"
+                  aria-label="Draw on canvas"
+                  title="Draw on canvas"
+                  aria-pressed={drawing === id}
+                  onClick={() => setDrawing(drawing === id ? undefined : id)}
+                >
+                  <PenLine size={16} />
+                </button>
+              )}
+              <CanvasZoom stage={stage} label={zoomLabel} zoom={camera.zoom} />
+            </CanvasFooter>
           )}
-          <CanvasZoom stage={stage} label={zoomLabel} zoom={camera.zoom} />
-        </CanvasFooter>
+        </NeedsYou>
       )}
       {!runtime.workspaceStopped && (
         <>

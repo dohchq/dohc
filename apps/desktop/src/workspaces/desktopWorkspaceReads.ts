@@ -1,3 +1,4 @@
+import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import type { WorkspacePathListing } from "../ipc/bridgeContract";
 import type { createDesktopEngine } from "./desktopEngine";
 import type { createOwnedProjectionRepairer } from "./ownedProjectionRepair";
@@ -22,6 +23,12 @@ export interface DesktopWorkspaceReadsDependencies {
   readonly desktopEngine: Pick<ReturnType<typeof createDesktopEngine>, "startup">;
   readonly shareViewFiles: Pick<ShareViewFiles, "read" | "list" | "lookup">;
   readonly ensureOwnedProjectionTargetCurrent: ReturnType<typeof createOwnedProjectionRepairer>;
+  withEngineAdapter<Result>(
+    workspace: RegistryEntry & { readonly attachmentId: symbol },
+    work: (
+      adapter: Pick<VersionedLiveAdapter, "getActiveVersion" | "readTextFile">,
+    ) => Promise<Result>,
+  ): Promise<Result | null>;
   withPhysicalWorkspaceOperation<Result>(
     workspaceId: string,
     work: (
@@ -68,20 +75,39 @@ export function createDesktopWorkspaceReads(dependencies: DesktopWorkspaceReadsD
     }).readText(relativePath);
   }
 
-  async function readOwnedWorkspaceAsset(workspace: { workspaceId: string }, relativePath: string) {
+  async function readOwnedWorkspaceAsset(
+    workspace: { workspaceId: string },
+    relativePath: string,
+    expectedObjectId?: string,
+  ) {
     return withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) =>
-      readOwnedWorkspaceAssetFor(operation.workspace, relativePath),
+      readOwnedWorkspaceAssetFor(operation.workspace, relativePath, expectedObjectId),
     );
   }
 
   function readOwnedWorkspaceAssetFor(
     workspace: RegistryEntry & { readonly attachmentId: symbol },
     relativePath: string,
+    expectedObjectId?: string,
   ) {
     return createOwnedWorkspaceFileReader({
       workspace,
       files: gatedShareViewFileReads,
-    }).readAsset(relativePath);
+      readLocalAssetHead: async (path) => {
+        await dependencies.desktopEngine.startup;
+        return dependencies.withEngineAdapter(workspace, async (adapter) => {
+          const { workspaceId } = workspace;
+          const version = await adapter.getActiveVersion({ workspaceId });
+          // readTextFile also returns binary metadata, without loading the binary body.
+          return adapter.readTextFile({
+            workspaceId,
+            versionId: version?.id ?? "main",
+            path,
+            maxBytes: 0,
+          });
+        });
+      },
+    }).readAsset(relativePath, expectedObjectId);
   }
 
   async function lookupOwnedWorkspaceFilesFor(

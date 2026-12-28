@@ -189,6 +189,33 @@ describe("chat", () => {
 });
 
 describe("show", () => {
+  it("points to the reply that settled a choice even when a newer reply names the same option", async () => {
+    const store = twoMessageStore();
+    store.addMessage({
+      id: "message-winner",
+      threadId: "thread-plan",
+      body: "A\n\nKeep the new photos.",
+    });
+    store.addMessage({
+      id: "message-later",
+      threadId: "thread-plan",
+      body: "A\n\nUse the old photos.",
+    });
+    store.addDecision("thread-plan", {
+      messageId: "message-1",
+      state: "resolved",
+      options: ["A", "B"],
+      chosenOption: "A",
+      resolvedByMessageId: "message-winner",
+    });
+    const shown = await showChat(memoryHost(store), { target: "th_plan", peek: true });
+    if (!("thread" in shown)) throw new Error("expected a thread");
+    expect(shown.thread.messages[0]).toMatchObject({
+      decisionChosenOption: "A",
+      resolvedByMessageId: "msg_winner",
+    });
+  });
+
   function twoMessageStore() {
     const { store } = tripStore();
     const thread = store.addThread({ id: "thread-plan", title: "Plan", channelId: "channel-trip" });

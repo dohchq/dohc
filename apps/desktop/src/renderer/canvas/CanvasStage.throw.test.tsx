@@ -175,17 +175,22 @@ it("lets a press catch a thrown widget midway", () => {
   expect(to()).toMatchObject({ x: caught, y: 140 });
 });
 
-it("drops a widget on a canvas tab however fast it arrives", () => {
+it.each(["tab", "badge"])("drops a widget on the canvas %s however fast it arrives", (hit) => {
   const onReuse = vi.fn(async () => undefined);
   const { toss, onMove } = setup(undefined, { onReuse });
-  const tab = document.body.appendChild(document.createElement("button"));
+  const slot = document.body.appendChild(document.createElement("div"));
+  slot.dataset.cvSlot = "other";
+  const tab = slot.appendChild(document.createElement("button"));
   tab.dataset.cvTab = "other";
-  document.elementFromPoint = () => tab;
+  const badge = slot
+    .appendChild(document.createElement("button"))
+    .appendChild(document.createElement("b"));
+  document.elementFromPoint = () => (hit === "badge" ? badge : tab);
   toss([20, 0]);
+  slot.remove();
+  delete (document as Partial<Document>).elementFromPoint;
   expect(onReuse).toHaveBeenCalledExactlyOnceWith("a", "other");
   expect(onMove).not.toHaveBeenCalled();
-  tab.remove();
-  delete (document as Partial<Document>).elementFromPoint;
 });
 
 it("sounds a throw as it is let go, like any drop, and not again where it lands", () => {

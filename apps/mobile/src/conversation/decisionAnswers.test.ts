@@ -124,7 +124,7 @@ describe("answers that wait", () => {
   const write = answerWrite(
     { threadId: "thread-lane", parentMessageId: null },
     "q-1",
-    "Porto",
+    "Porto\n\nKeep the newer photos",
     "Porto",
   );
   if (write === null) throw new Error("The answer should have a write");
@@ -169,7 +169,7 @@ describe("answers that wait", () => {
       {
         operationId: "op-7",
         threadId: "thread-lane",
-        body: "Porto",
+        body: "Porto\n\nKeep the newer photos",
         resolves: { messageId: "q-1", chosenOption: "Porto" },
       },
     ]);

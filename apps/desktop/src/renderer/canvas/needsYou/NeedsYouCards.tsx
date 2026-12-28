@@ -1,4 +1,9 @@
-import { chatWords, noticesWords, relativeTime } from "@dohc/interface-words/notices";
+import {
+  chatWords,
+  choiceReplyBody,
+  noticesWords,
+  relativeTime,
+} from "@dohc/interface-words/notices";
 import {
   extractChatFileReferences,
   extractChatWorkReferenceTokens,
@@ -41,13 +46,15 @@ import { useWorkspaceQuery } from "../../workspace/useWorkspaceQuery";
 import { useShownWorkspaceId, useWorkspaceSession } from "../../workspace/workspaceSession";
 import { createActivityCoalescer } from "../../workspaceActivityCoalescer";
 import type { NeedsYouHome, NeedsYouStore } from "./NeedsYou";
-import type { ChatDraft } from "./needsYouDrafts";
+import { unsentChatAnswers, type ChatDraft } from "./needsYouDrafts";
 import type { ChatQuestion, ThreadQuestion } from "./needsYouStack";
+import { QuestionAttachments } from "./QuestionAttachments";
 
 /** Whether another list hides this one for now, so what a card shows can't be seen. */
 export const CardBehind = createContext(false);
 
 type CardProps<Question> = {
+  scopeId?: string;
   question: Question;
   ended: boolean;
   home: NeedsYouHome;
@@ -61,6 +68,7 @@ type Answer = { chosenOption?: string; files?: ReturnType<typeof extractChatFile
 /** A message that asked for a decision, answered where the Room would answer it. */
 export function ChatQuestionCard({
   question,
+  scopeId,
   chatRevision,
   ended,
   home,
@@ -89,6 +97,19 @@ export function ChatQuestionCard({
     },
   });
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.chat(id));
+  const selected = draft.option;
+  // A control resetting after a partial send must not erase words kept for recovery.
+  const setText = (text: string) =>
+    drafts.setChat(id, (current) => (current.posted ? current : { ...current, text }));
+  function setNote(note: string) {
+    if (selected === undefined) return;
+    drafts.setChat(id, (current) => {
+      const notes = new Map(current.notes);
+      if (note) notes.set(selected, note);
+      else notes.delete(selected);
+      return { ...current, notes: [...notes] };
+    });
+  }
   const { sending, failure } = useSyncExternalStore(sends.subscribe, () => sends.of(id));
   const asked = read.value;
   // The person's own answer, still on its way, also ends the question.
@@ -151,19 +172,20 @@ export function ChatQuestionCard({
         resolves: [{ messageId, ...choice }],
       });
       const open = result.resolveFailures?.find((each) => each.messageId === messageId);
-      if (open) {
-        drafts.setChat(id, {
-          ...drafts.chat(id),
-          posted: { messageId: result.message.id, body, ...choice },
-        });
-        return withErrorWords(NOT_MARKED, open.failure);
-      }
       const winner =
         "resolved" in result
           ? result.resolved?.find((each) => each.messageId === messageId)?.resolvedByMessageId
           : undefined;
-      if (winner !== undefined && winner !== result.message.id)
+      if (open || (winner !== undefined && winner !== result.message.id)) {
+        const posted = { messageId: result.message.id, body, ...choice };
+        drafts.setChat(id, (current) => ({ ...current, posted }));
+        if (open) return withErrorWords(NOT_MARKED, open.failure);
         home.notice("Someone answered this first. Your answer was sent too.");
+        if (drafts.written(id)) {
+          stack.ended(id, true);
+          return null;
+        }
+      }
       stack.answered(id, sentTo(chatAuthorLabel(asked.message), body));
       return null;
     }, "dohc could not send your answer.");
@@ -198,7 +220,7 @@ export function ChatQuestionCard({
               : "question"
       }
       holdsFocus={holdsFocus}
-      from={canvas?.title}
+      from={canvas?.id === scopeId ? undefined : canvas?.title}
       askedAtMs={question.askedAtMs}
       who={asked && <Author message={asked.message} />}
       open={change ? undefined : chat}
@@ -216,7 +238,7 @@ export function ChatQuestionCard({
           {asked.message.work && <WorkStatus testIdPrefix="needs-you" work={asked.message.work} />}
           {answered ? (
             <Ended
-              written={draft.posted ? undefined : draft.text}
+              written={unsentChatAnswers(draft)}
               unsure={failure !== null}
               next={() => stack.leave(id)}
             >
@@ -247,11 +269,21 @@ export function ChatQuestionCard({
               testIdPrefix="needs-you"
               unlabelled
               sending={sending}
-              selectedOption={draft.option}
-              onSelectOption={(option) => drafts.setChat(id, { ...drafts.chat(id), option })}
+              selectedOption={selected}
+              onSelectOption={(option) => drafts.setChat(id, (current) => ({ ...current, option }))}
               otherDraft={draft.text}
-              onOtherDraftChange={(text) => drafts.setChat(id, { ...drafts.chat(id), text })}
-              onAnswerOption={(option) => answer(option, { chosenOption: option })}
+              // Cancelling a selected choice must leave the hidden custom reply alone.
+              onOtherDraftChange={selected === undefined ? setText : undefined}
+              note={{
+                text: draft.notes?.find(([option]) => option === selected)?.[1] ?? "",
+                onChange: setNote,
+              }}
+              onAnswerOption={(option, note) =>
+                answer(choiceReplyBody(option, note), {
+                  chosenOption: option,
+                  files: extractChatFileReferences(note?.trim() ?? ""),
+                })
+              }
               onFreeForm={answerWritten}
               onDecline={() => answer(chatWords.declineBody)}
             />
@@ -259,7 +291,7 @@ export function ChatQuestionCard({
             <WrittenAnswer
               text={draft.text}
               sending={sending}
-              onChange={(text) => drafts.setChat(id, { ...drafts.chat(id), text })}
+              onChange={setText}
               onSend={(body) => void answerWritten(body)}
             />
           )}
@@ -272,7 +304,7 @@ export function ChatQuestionCard({
       ) : read.error !== null ? (
         ended ? (
           <Ended
-            written={draft.posted ? undefined : draft.text}
+            written={unsentChatAnswers(draft)}
             unsure={failure !== null}
             next={() => stack.leave(id)}
           >
@@ -311,17 +343,18 @@ function QuestionText({
       onOpenPath={home.openPath}
     />
   );
-  if (
-    behind ||
-    revision === null ||
-    workspaceId !== home.workspaceId ||
-    !message.body.includes("@[work:")
-  )
-    return text;
+  if (behind || revision === null || workspaceId !== home.workspaceId) return text;
   return (
-    <QuestionLinks workspaceId={workspaceId} body={message.body} revision={revision}>
-      {text}
-    </QuestionLinks>
+    <>
+      {message.body.includes("@[work:") ? (
+        <QuestionLinks workspaceId={workspaceId} body={message.body} revision={revision}>
+          {text}
+        </QuestionLinks>
+      ) : (
+        text
+      )}
+      <QuestionAttachments message={message} workspaceId={workspaceId} onOpenPath={home.openPath} />
+    </>
   );
 }
 
@@ -421,6 +454,7 @@ const endedWords = (decision: ChatDecisionRecord) =>
 /** A question box in T3 Code, answered there from here. dohc keeps no copy of it. */
 export function ThreadQuestionCard({
   question,
+  scopeId,
   ended,
   home,
   store,
@@ -447,9 +481,7 @@ export function ThreadQuestionCard({
   }, [settled, surely, stack, id]);
   const shows = over ? "ended" : view === "form" ? "question" : "loading";
   const [failure, setFailure] = useState<string | null>(null);
-  const canvas = home.canvasOf(
-    source.from === "widget" ? { canvasId: source.canvasId } : { channelId: null },
-  );
+  const canvas = source.from === "widget" ? home.canvasOf({ canvasId: source.canvasId }) : null;
   async function openInTool() {
     setFailure(null);
     try {
@@ -480,7 +512,7 @@ export function ThreadQuestionCard({
     <Card
       shows={shows}
       holdsFocus={holdsFocus}
-      from={canvas?.title}
+      from={canvas?.id === scopeId ? undefined : canvas?.title}
       askedAtMs={question.askedAtMs}
       who={title}
       open={
@@ -497,10 +529,7 @@ export function ThreadQuestionCard({
       )}
       {gone ? (
         <Ended
-          written={[...answers.values()]
-            .map(({ text }) => text.trim())
-            .filter(Boolean)
-            .join("\n\n")}
+          written={[...answers.values()].map(({ text }) => text.trim()).filter(Boolean)}
           unsure={unsent !== null}
           next={() => stack.leave(id)}
         >
@@ -591,6 +620,16 @@ function JustBefore({
   );
 }
 
+/** Also used when a badge changes the scope but leaves the same question mounted. */
+export function focusAnswer(root: HTMLElement) {
+  const first = (selector: string) => root.querySelector<HTMLElement>(selector);
+  (
+    first("[data-first-focus]") ??
+    first("[data-testid$=poll-other-input], [data-testid$=poll-note]") ??
+    first("[data-testid$=poll-option], textarea, input")
+  )?.focus({ preventScroll: true });
+}
+
 function Card(props: {
   shows: "loading" | "question" | "posted" | "ended";
   holdsFocus: () => boolean;
@@ -617,12 +656,7 @@ function Card(props: {
   useLayoutEffect(() => {
     // Its controls are off while an answer is on its way, so focus comes back when that fails.
     if (shows === "loading" || busy || !holdsFocus()) return;
-    const first = (selector: string) => card.current?.querySelector<HTMLElement>(selector);
-    (shows === "ended" || shows === "posted"
-      ? first("[data-first-focus]")
-      : (first("[data-testid$=poll-other-input]") ??
-        first("[data-testid$=poll-option], textarea, input"))
-    )?.focus({ preventScroll: true });
+    if (card.current) focusAnswer(card.current);
   }, [shows, busy, holdsFocus]);
   return (
     <article ref={card} data-testid="needs-you-card">
@@ -682,7 +716,7 @@ const Loading = () => (
 
 /** A question that stopped waiting. It stays until the person moves on, with anything they had written. */
 function Ended(props: {
-  written?: string;
+  written: string[];
   unsure: boolean;
   next: () => void;
   children: ReactNode;
@@ -690,10 +724,12 @@ function Ended(props: {
   return (
     <div className="cv-needs-ended" data-testid="needs-you-ended">
       <p role="status">{props.children}</p>
-      {props.written?.trim() && (
+      {props.written.length > 0 && (
         <>
           <p>{props.unsure ? noticesWords.answerMaybeNotSent : noticesWords.answerNotSent}</p>
-          <blockquote>{props.written}</blockquote>
+          {props.written.map((answer, index) => (
+            <blockquote key={index}>{answer}</blockquote>
+          ))}
         </>
       )}
       <SecondaryButton

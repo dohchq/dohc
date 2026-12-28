@@ -1,3 +1,4 @@
+import { choiceReplyBody } from "@dohc/interface-words/notices";
 import {
   useCallback,
   useEffect,
@@ -460,7 +461,7 @@ export function ChatsViewLane(props: {
     (
       decision: ChatDecisionRecord,
       body: string,
-      options: { chosenOption?: string; scanFiles?: boolean; label: string },
+      options: { chosenOption?: string; fileScanText?: string; label: string },
     ) => {
       const asked = messages.find((message) => message.id === decision.messageId);
       const post = asked !== undefined && postThreadIds.includes(asked.threadId);
@@ -472,7 +473,7 @@ export function ChatsViewLane(props: {
         threadId: target,
         body,
         ...(parentMessageId ? { parentMessageId } : {}),
-        ...(options.scanFiles ? { fileScanText: body } : {}),
+        fileScanText: options.fileScanText,
         resolves: [
           {
             messageId: decision.messageId,
@@ -490,14 +491,18 @@ export function ChatsViewLane(props: {
   );
 
   const chooseOption = useCallback(
-    (decision: ChatDecisionRecord, option: string) =>
-      answerSinglePoll(decision, option, { chosenOption: option, label: "choice" }),
+    (decision: ChatDecisionRecord, option: string, note?: string) =>
+      answerSinglePoll(decision, choiceReplyBody(option, note), {
+        chosenOption: option,
+        fileScanText: note?.trim(),
+        label: "choice",
+      }),
     [answerSinglePoll],
   );
 
   const answerPollFreeForm = useCallback(
     (decision: ChatDecisionRecord, body: string) =>
-      answerSinglePoll(decision, body, { scanFiles: true, label: "answer" }),
+      answerSinglePoll(decision, body, { fileScanText: body, label: "answer" }),
     [answerSinglePoll],
   );
 
@@ -659,7 +664,7 @@ export function ChatsViewLane(props: {
     format: formatBatch,
     clear: clearBatch,
     selectSingleOption,
-    changeSingleOtherText,
+    selectSingleOther,
   } = batch;
 
   const submitBatchPolls = useCallback(() => {
@@ -771,8 +776,17 @@ export function ChatsViewLane(props: {
               onSelectOption: (option: string | undefined) =>
                 selectSingleOption(message.id, option),
               otherDraft: stagedDraft?.mode === "other" ? stagedDraft.text : "",
-              onOtherDraftChange: (text: string) => changeSingleOtherText(message.id, text),
-              onAnswerOption: (option: string) => chooseOption(decision, option),
+              otherSelection: {
+                selected: stagedDraft?.mode === "other",
+                toggle: () => selectSingleOther(message.id),
+              },
+              onOtherDraftChange: (text: string) => batch.changeText(message.id, text),
+              note: {
+                text: stagedDraft?.mode === "option" ? stagedDraft.text : "",
+                onChange: (text: string) => batch.changeText(message.id, text),
+              },
+              onAnswerOption: (option: string, note?: string) =>
+                chooseOption(decision, option, note),
               onFreeForm: (body: string) => answerPollFreeForm(decision, body),
               onDecline: () => declinePoll(decision),
             }
@@ -858,8 +872,9 @@ export function ChatsViewLane(props: {
       batch.pollIds,
       batch.drafts,
       batch.pickOption,
+      batch.changeText,
       selectSingleOption,
-      changeSingleOtherText,
+      selectSingleOther,
       chooseOption,
       answerPollFreeForm,
       declinePoll,

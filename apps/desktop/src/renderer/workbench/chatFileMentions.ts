@@ -3,6 +3,7 @@ import type { ChatFileReferenceToken } from "@dohc/workspace-contracts/chat-ment
 
 export interface FileMentionNavigationTarget {
   path: string;
+  objectId?: string;
   headingAnchor?: string;
 }
 
@@ -57,6 +58,7 @@ export function resolveFileMentionNavigationTargets(
       unused.delete(index);
       targets.set(key, {
         path: attachment.pathHint,
+        objectId: attachment.objectId,
         ...(attachment.headingAnchor ? { headingAnchor: attachment.headingAnchor } : {}),
       });
     }

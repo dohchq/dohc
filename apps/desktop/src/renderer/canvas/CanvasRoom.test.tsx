@@ -420,6 +420,28 @@ it("keeps reply drafts separate and does not route them to a top-level agent", a
   expect(chat.calls("sendChatMessage")[0]).not.toHaveProperty("targetAgentId");
 });
 
+it("shows the attached files next to a private Room question", async () => {
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "size", "Which size?");
+  chat.change("shop-talk", "size", {
+    attachments: [
+      {
+        attachmentId: "one",
+        threadId: "shop-talk",
+        messageId: "size",
+        targetKind: "file",
+        objectId: "photo",
+        pathHint: "Small.png",
+        createdAtMs: 1,
+      },
+    ],
+  });
+  chat.ask("shop-talk", "size", ["Small box", "Large box"]);
+  render(room("Shop"));
+  await screen.findByRole("button", { name: "Small box" });
+  expect(screen.getByRole("button", { name: "Preview Small.png" })).toBeTruthy();
+});
+
 it("keeps an unsent answer to a poll across Rooms, and only the person's part of it", async () => {
   for (const id of ["Shop", "Fair"]) {
     chat.addThread(`${id}-talk`, id);
@@ -467,6 +489,131 @@ it("keeps an unsent answer to a poll across Rooms, and only the person's part of
   await screen.findByTestId("chats-lane-decision-resolved");
   await waitFor(() => expect(saved()).not.toContain("One of ea"));
 });
+
+it("keeps a single choice's note inline across Rooms and sends it with the original label", async () => {
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "size", "Which size?");
+  chat.automate("shop-talk", "size", null);
+  chat.ask("shop-talk", "size", ["Small box", "Large box"]);
+  const view = render(room("Shop"));
+  fireEvent.click(await screen.findByRole("button", { name: "Large box" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add a note" }));
+  const note = screen.getByLabelText("Note for this choice");
+  fireEvent.change(note, { target: { value: "Use newer photos\nKeep the margins" } });
+  expect(document.activeElement).toBe(note);
+  expect(JSON.stringify({ ...localStorage })).not.toContain("Large box");
+  view.rerender(room("Fair"));
+  await emptyRoom();
+  view.rerender(room("Shop"));
+  const restored = await screen.findByLabelText<HTMLTextAreaElement>("Note for this choice");
+  expect(restored.value).toBe("Use newer photos\nKeep the margins");
+  expect(document.activeElement).not.toBe(restored);
+  expect(screen.queryByTestId("chats-lane-multi-poll")).toBeNull();
+  fireEvent.keyDown(restored, { key: "Enter", ctrlKey: true });
+  await screen.findByTestId("chats-lane-decision-resolved");
+  expect(chat.calls("sendChatMessage")).toEqual([
+    expect.objectContaining({
+      body: "Large box\n\nUse newer photos\nKeep the margins",
+      resolves: [{ messageId: "size", chosenOption: "Large box" }],
+    }),
+  ]);
+  expect(JSON.stringify({ ...localStorage })).not.toContain("Use newer photos");
+});
+
+it("keeps each choice's note and the custom answer separate through toggles, Escape and reopening", async () => {
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "size", "Which size?");
+  chat.ask("shop-talk", "size", ["Small box", "Large box"]);
+  const view = render(room("Shop"));
+  const pick = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  const note = () => screen.queryByLabelText<HTMLTextAreaElement>("Note for this choice");
+  const custom = () => screen.getByTestId<HTMLTextAreaElement>("chats-lane-poll-other-input");
+  const saved = () => JSON.stringify({ ...localStorage });
+
+  fireEvent.click(await screen.findByRole("button", { name: "Small box" }));
+  pick("Add a note");
+  fireEvent.change(note()!, { target: { value: "One per item" } });
+  pick("Large box");
+  expect(note()).toBeNull();
+  pick("Add a note");
+  fireEvent.change(note()!, { target: { value: "Pack together" } });
+  pick("Small box");
+  expect(note()?.value).toBe("One per item");
+  pick("Small box");
+  expect(note()).toBeNull();
+  pick("Small box");
+  expect(note()?.value).toBe("One per item");
+  fireEvent.keyDown(note()!, { key: "Escape" });
+  fireEvent.keyDown(screen.getByTestId("chats-lane-poll-send"), { key: "Escape" });
+  expect(note()).toBeNull();
+  pick("Your own answer");
+  expect(custom().value).toBe("");
+  fireEvent.change(custom(), { target: { value: "Use envelopes" } });
+  pick("Large box");
+  expect(note()?.value).toBe("Pack together");
+  expect(saved()).not.toMatch(/Small box|Large box|Which size/);
+  view.rerender(room("Fair"));
+  await emptyRoom();
+  view.rerender(room("Shop"));
+  await screen.findByDisplayValue("Pack together");
+  pick("Your own answer");
+  expect(custom().value).toBe("Use envelopes");
+  fireEvent.keyDown(custom(), { key: "Escape" });
+  pick("Small box");
+  expect(note()?.value).toBe("One per item");
+  fireEvent.click(screen.getByTestId("chats-lane-poll-send"));
+  await screen.findByTestId("chats-lane-decision-resolved");
+  expect(chat.calls("sendChatMessage")).toEqual([
+    expect.objectContaining({
+      body: "Small box\n\nOne per item",
+      resolves: [{ messageId: "size", chosenOption: "Small box" }],
+    }),
+  ]);
+  expect(saved()).not.toMatch(/One per item|Pack together|Use envelopes/);
+});
+
+it.each(["", "Cotton"])(
+  "restores older drafts and sends only the current custom text %j for an unavailable choice",
+  async (custom) => {
+    chat.addThread("shop-talk", "Shop");
+    for (const id of ["size", "colour", "material"]) {
+      chat.post("shop-talk", id, `Which ${id}?`);
+      chat.automate("shop-talk", id, null);
+      chat.ask("shop-talk", id, ["First", "Second"]);
+    }
+    localStorage.setItem(
+      'dohc:room:["home","Shop"]:answers',
+      JSON.stringify({
+        size: { text: "For prints", choice: 0 },
+        colour: { text: "Blue" },
+        material: { text: "For a missing option", choice: 2 },
+      }),
+    );
+    render(room("Shop"));
+    const dock = within(await screen.findByTestId("chats-lane-multi-poll"));
+    expect(dock.getByDisplayValue("For prints")).toBeTruthy();
+    fireEvent.click(dock.getByRole("button", { name: "Next question" }));
+    expect(dock.getByDisplayValue("Blue")).toBeTruthy();
+    fireEvent.click(dock.getByRole("button", { name: "Next question" }));
+    const material = dock.getByTestId<HTMLTextAreaElement>("chats-lane-multi-poll-note");
+    expect(material.value).toBe("");
+    if (custom) fireEvent.change(material, { target: { value: custom } });
+    expect(material.value).toBe(custom);
+    fireEvent.click(dock.getByTestId("chats-lane-multi-poll-submit"));
+    await waitFor(() =>
+      expect(chat.calls("sendChatMessage")).toEqual([
+        expect.objectContaining({
+          body: "1. First\n   For prints\n\n2. Blue" + (custom ? "\n\n3. Cotton" : ""),
+          resolves: [
+            { messageId: "size", chosenOption: "First" },
+            { messageId: "colour" },
+            ...(custom ? [{ messageId: "material" }] : []),
+          ],
+        }),
+      ]),
+    );
+  },
+);
 
 it("keeps answers to several polls when their Room closes, and clears them once sent", async () => {
   chat.addThread("shop-talk", "Shop");
@@ -517,7 +664,8 @@ it("keeps a note beside a choice when only its question is still open", async ()
   chat.post("shop-talk", "elsewhere", "First");
   chat.settle("shop-talk", "colour", "elsewhere", "First");
   view.rerender(room("Shop"));
-  fireEvent.click((await dock()).getByTestId("chats-lane-multi-poll-submit"));
+  await screen.findByDisplayValue("Only for prints");
+  fireEvent.click(screen.getByTestId("chats-lane-poll-send"));
   await waitFor(() =>
     expect(chat.calls("sendChatMessage")).toEqual([
       expect.objectContaining({ body: "Second\n\nOnly for prints" }),

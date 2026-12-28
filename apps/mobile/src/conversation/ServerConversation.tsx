@@ -393,7 +393,8 @@ function pollActions(
     return run(answerPlace(question, parentsIn(byId), { post, beside: true }), question.id);
   };
   return {
-    choose: (entry, option) => send(entry, (place, id) => chooser.choose(place, id, option)),
+    choose: (entry, option, body) =>
+      send(entry, (place, id) => chooser.choose(place, id, option, body)),
     answerFreeForm: (entry, body) =>
       send(entry, (place, id) => chooser.answerFreeForm(place, id, body)),
     decline: (entry) => send(entry, (place, id) => chooser.decline(place, id)),

@@ -186,6 +186,7 @@ export function PollChoiceRow(props: {
 export function PollOptions(props: {
   decision: ChatDecisionRecord;
   selectedOption?: string;
+  belowSelection?: ReactNode;
   disabled?: boolean;
   onChoose?: (option: string, byKey?: boolean) => void;
   testIdPrefix: string;
@@ -202,7 +203,14 @@ export function PollOptions(props: {
       data-testid={`${props.testIdPrefix}-poll-options`}
       className="m-0 -mx-2 flex list-none flex-col p-0"
       onKeyDown={(event) => {
-        if (disabled || isComposingKey(event) || event.metaKey || event.ctrlKey || event.altKey)
+        if (
+          disabled ||
+          isComposingKey(event) ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.target instanceof HTMLTextAreaElement
+        )
           return;
         const option = /^[1-9]$/.test(event.key) ? options[Number(event.key) - 1] : undefined;
         if (option === undefined) return;
@@ -224,6 +232,7 @@ export function PollOptions(props: {
             detailTestId={`${props.testIdPrefix}-poll-option-detail`}
             onClick={disabled ? undefined : () => choose(option)}
           />
+          {chosen === option && props.belowSelection}
         </li>
       ))}
     </ol>
@@ -237,6 +246,63 @@ export const changeFileOf = (message: Pick<ChatMessageRecord, "attachments">) =>
       attachment.pathHint !== undefined && COLLECTION_CHANGE_FILE.test(attachment.pathHint),
   )?.pathHint;
 
+const pollInputClass =
+  "field-sizing-content max-h-28 min-h-8 w-full resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle";
+
+type ChoiceNoteDraft = { text: string; onChange: (text: string) => void };
+
+function ChoiceNote(
+  props: ChoiceNoteDraft & {
+    sending: boolean;
+    testIdPrefix: string;
+    onSend: () => void;
+    onLeave: () => void;
+  },
+) {
+  // Only a click opens the field with focus. A restored note is already visible.
+  const [editing, setEditing] = useState(false);
+  if (!editing && !props.text) {
+    return (
+      <GhostButton
+        className="ml-6"
+        data-testid={`${props.testIdPrefix}-poll-add-note`}
+        disabled={props.sending}
+        onClick={() => setEditing(true)}
+      >
+        {chatWords.addAnswerNote}
+      </GhostButton>
+    );
+  }
+  return (
+    <div className="mr-2 mb-1 ml-8">
+      <textarea
+        autoFocus={editing}
+        rows={1}
+        disabled={props.sending}
+        data-testid={`${props.testIdPrefix}-poll-note`}
+        aria-label={chatWords.answerNote}
+        placeholder={chatWords.answerNote}
+        value={props.text}
+        onFocus={() => setEditing(true)}
+        onChange={(event) => props.onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (isComposingKey(event)) return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            setEditing(false);
+            props.onLeave();
+          } else if (isSendKey(event) && !event.repeat) {
+            event.preventDefault();
+            props.onSend();
+          }
+        }}
+        className={pollInputClass}
+      />
+    </div>
+  );
+}
+
 export function DecisionStatus(props: {
   decision: ChatDecisionRecord;
   selectedOption?: string;
@@ -244,9 +310,11 @@ export function DecisionStatus(props: {
   declined?: boolean;
   sending?: boolean;
   otherDraft?: string;
+  otherSelection?: { selected: boolean; toggle: () => void };
   onOtherDraftChange?: (text: string) => void;
   onResolve?: (option?: string) => void;
-  onAnswerOption?: (option: string) => Promise<boolean> | void;
+  note?: ChoiceNoteDraft;
+  onAnswerOption?: (option: string, note?: string) => Promise<boolean> | void;
   onFreeForm?: (body: string) => Promise<boolean> | void;
   onDecline?: () => Promise<boolean> | void;
   // The place it shows in already says the question is open.
@@ -254,9 +322,10 @@ export function DecisionStatus(props: {
   testIdPrefix: string;
 }) {
   const [ownSelectedOption, setOwnSelectedOption] = useState<string | undefined>(undefined);
-  const [otherOpen, setOtherOpen] = useState(() =>
+  const [ownOtherOpen, setOtherOpen] = useState(() =>
     Boolean(props.otherDraft && !props.selectedOption),
   );
+  const otherOpen = props.otherSelection?.selected ?? ownOtherOpen;
   const [ownOtherText, setOwnOtherText] = useState("");
   const [otherError, setOtherError] = useState<string | null>(null);
   const otherInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -357,7 +426,10 @@ export function DecisionStatus(props: {
       </div>
     );
   }
-  const activeOption = otherOpen ? undefined : stagedOption;
+  const activeOption =
+    !otherOpen && stagedOption !== undefined && options.includes(stagedOption)
+      ? stagedOption
+      : undefined;
   const hasSelection = otherOpen || activeOption !== undefined;
   const otherKey = !sending && options.length < 9 ? String(options.length + 1) : undefined;
   const pickPreset = (option: string, byKey = false) => {
@@ -372,6 +444,7 @@ export function DecisionStatus(props: {
   const toggleOther = () => {
     if (sending) return;
     setOtherError(null);
+    if (props.otherSelection) return props.otherSelection.toggle();
     if (otherOpen && otherText.trim().length === 0) {
       setOtherOpen(false);
       return;
@@ -381,8 +454,8 @@ export function DecisionStatus(props: {
   };
   const cancelSelection = () => {
     if (sending) return;
+    if (otherOpen || !props.otherSelection) setOtherText("");
     setStagedOption(undefined);
-    setOtherText("");
     setOtherOpen(false);
     setOtherError(null);
   };
@@ -404,7 +477,7 @@ export function DecisionStatus(props: {
       return;
     }
     if (activeOption !== undefined && props.onAnswerOption) {
-      const sent = await props.onAnswerOption(activeOption);
+      const sent = await props.onAnswerOption(activeOption, props.note?.text);
       if (sent !== false) {
         setStagedOption(undefined);
       }
@@ -471,6 +544,18 @@ export function DecisionStatus(props: {
         <PollOptions
           decision={props.decision}
           selectedOption={activeOption}
+          belowSelection={
+            activeOption !== undefined &&
+            props.note && (
+              <ChoiceNote
+                {...props.note}
+                sending={sending}
+                testIdPrefix={props.testIdPrefix}
+                onSend={() => void submitAnswer()}
+                onLeave={() => sendRef.current?.focus()}
+              />
+            )
+          }
           disabled={sending}
           testIdPrefix={props.testIdPrefix}
           {...(props.onAnswerOption ? { onChoose: pickPreset } : {})}
@@ -510,6 +595,7 @@ export function DecisionStatus(props: {
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
+                if (props.otherSelection) setStagedOption(undefined);
                 setOtherOpen(false);
                 setOtherError(null);
                 return;
@@ -519,7 +605,7 @@ export function DecisionStatus(props: {
                 void submitAnswer();
               }
             }}
-            className="field-sizing-content max-h-28 min-h-8 w-full resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle"
+            className={pollInputClass}
           />
           {otherError ? (
             <FieldError id={otherErrorId} testId={`${props.testIdPrefix}-poll-other-error`}>

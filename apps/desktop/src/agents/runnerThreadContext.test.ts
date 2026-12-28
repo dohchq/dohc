@@ -96,10 +96,19 @@ describe("a run that may read only some of a thread", () => {
     expect(await read()).toContain("open decisions: none");
   });
 
+  it("points the agent at the owner's answer even with a later reply", async () => {
+    const { read } = thread(5, [
+      { messageId: "m0", resolvedByMessageId: "m2", chosenOption: "Thu", options: ["Wed", "Thu"] },
+    ]);
+    expect(await read()).toContain("answer in m2");
+  });
+
   it("leaves out the choice someone else's answer made", async () => {
     const { read } = thread(4, [
       { messageId: "m0", resolvedByMessageId: "m1", chosenOption: "Thu", options: ["Wed", "Thu"] },
     ]);
-    expect(await read()).not.toContain("[x]");
+    const text = await read();
+    expect(text).not.toContain("[x]");
+    expect(text).not.toContain("answer in");
   });
 });

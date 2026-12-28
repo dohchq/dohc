@@ -187,7 +187,15 @@ const went = { openChat: vi.fn(), openWidget: vi.fn(), openPath: vi.fn() };
 const report = vi.fn();
 // What the window holds, until dohc restarts.
 let stores: NeedsYouStores = new Map();
-function List({ behind = false, place }: { behind?: boolean; place?: string }) {
+function List({
+  behind = false,
+  place,
+  tabs,
+}: {
+  behind?: boolean;
+  place?: string;
+  tabs?: boolean;
+}) {
   const store = useNeedsYouStore("home", report, stores);
   const home: NeedsYouHome = {
     workspaceId: "home",
@@ -196,7 +204,19 @@ function List({ behind = false, place }: { behind?: boolean; place?: string }) {
     canvasOf: () => ({ id: SHOP, title: "Shop" }),
     ...went,
   };
-  return <NeedsYou key={place} home={home} store={store} behind={behind} />;
+  return (
+    <NeedsYou key={place} home={home} store={store} behind={behind}>
+      {tabs
+        ? ({ badge, panel }) => (
+            <>
+              {badge()}
+              {badge({ id: SHOP, title: "Shop" })}
+              {panel}
+            </>
+          )
+        : undefined}
+    </NeedsYou>
+  );
 }
 const show = () =>
   render(
@@ -240,6 +260,28 @@ it("shows nothing while nothing waits", async () => {
   await waitFor(() => expect(desktop.readWaitingAgentQuestions).toHaveBeenCalled());
   await act(async () => undefined);
   expect(screen.queryByTestId("needs-you-count")).toBeNull();
+});
+
+it("finishes a canvas without pulling in a question that only the home can place", async () => {
+  stubHome(
+    [STOCK],
+    [{ ...branch, source: { from: "room", chatThreadId: "other", agentId: "nova" } }],
+  );
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <List tabs />
+    </WorkspaceSessionProvider>,
+  );
+  const total = await count();
+  await waitFor(() => expect(total.textContent).toBe("2"));
+  fireEvent.click(screen.getByRole("button", { name: "Shop · 1 question needs you" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^20/u }));
+  fireEvent.click(screen.getByTestId("needs-you-poll-send"));
+  await screen.findByText("All clear");
+  expect(screen.queryByTestId("canvas-needs-you")).toBeNull();
+  expect(total.textContent).toBe("1");
+  fireEvent.click(total);
+  await screen.findByText("What should it be called?");
 });
 
 const TEA = "A".repeat(43);
@@ -588,6 +630,207 @@ it("takes one answer after another from chats and T3 Code, and never moves the c
   for (const move of Object.values(went)) expect(move).not.toHaveBeenCalled();
 });
 
+it("keeps a choice and its note through restart and a failed send, then only retries the mark", async () => {
+  const { desktop } = stubHome([STOCK]);
+  const first = show();
+  let list = await openList();
+  fireEvent.click(await list.findByText("50"));
+  fireEvent.click(list.getByRole("button", { name: "Add a note" }));
+  const note = list.getByRole("textbox", { name: "Note for this choice" });
+  expect(document.activeElement).toBe(note);
+  fireEvent.keyDown(note, { key: "1" });
+  fireEvent.change(note, { target: { value: "Keep 10 for Friday" } });
+  fireEvent.keyDown(note, { key: "Enter", shiftKey: true });
+  fireEvent.keyDown(note, { key: "Enter", isComposing: true });
+  expect(desktop.sendChatMessage).not.toHaveBeenCalled();
+  first.unmount();
+  stores = new Map();
+  show();
+  list = await openList();
+  const restored = await list.findByDisplayValue("Keep 10 for Friday");
+  expect(list.getByRole("button", { name: "50" }).dataset.chosen).toBe("true");
+  desktop.sendChatMessage.mockRejectedValueOnce(new Error("Busy"));
+  fireEvent.keyDown(restored, { key: "Enter" });
+  await list.findByTestId("needs-you-failure");
+  expect(list.getByDisplayValue("Keep 10 for Friday")).toBe(restored);
+  desktop.sendChatMessage.mockResolvedValueOnce({
+    message: { id: "reply", threadId: "t" },
+    resolveFailures: [{ messageId: "stock", failure: "Busy" }],
+  });
+  fireEvent.click(list.getByTestId("needs-you-poll-send"));
+  fireEvent.click(await list.findByTestId("needs-you-mark-again"));
+  await list.findByText("All clear");
+  expect(desktop.sendChatMessage).toHaveBeenCalledTimes(2);
+  for (const [input] of desktop.sendChatMessage.mock.calls) {
+    expect(input.body).toBe("50\n\nKeep 10 for Friday");
+    expect(input.resolves).toEqual([{ messageId: "stock", chosenOption: "50" }]);
+  }
+  expect(desktop.resolveChatDecision).toHaveBeenCalledWith(
+    expect.objectContaining({
+      messageId: "stock",
+      chosenOption: "50",
+      resolvedByMessageId: "reply",
+    }),
+  );
+});
+
+it("never attaches a custom answer or a previous choice's note to another choice", async () => {
+  const { desktop } = stubHome([STOCK]);
+  show();
+  const list = await openList();
+  fireEvent.click(await list.findByTestId("needs-you-poll-other"));
+  fireEvent.change(list.getByTestId("needs-you-poll-other-input"), { target: { value: "30" } });
+  fireEvent.click(list.getByText("20"));
+  fireEvent.click(list.getByRole("button", { name: "Add a note" }));
+  fireEvent.change(list.getByLabelText("Note for this choice"), { target: { value: "For today" } });
+  fireEvent.click(list.getByText("50"));
+  expect(list.queryByRole("textbox")).toBeNull();
+  fireEvent.click(list.getByTestId("needs-you-poll-send"));
+  await list.findByText("All clear");
+  expect(desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ body: "50", resolves: [{ messageId: "stock", chosenOption: "50" }] }),
+  );
+});
+
+it("restores each choice's note and the custom reply independently, then sends only the selected one", async () => {
+  const { desktop } = stubHome([STOCK]);
+  const first = show();
+  let list = await openList();
+  fireEvent.click(await list.findByText("20"));
+  fireEvent.click(list.getByText("Add a note"));
+  fireEvent.change(list.getByLabelText("Note for this choice"), { target: { value: "For today" } });
+  fireEvent.click(list.getByText("50"));
+  fireEvent.click(list.getByText("Add a note"));
+  fireEvent.change(list.getByLabelText("Note for this choice"), {
+    target: { value: "For Friday" },
+  });
+  fireEvent.click(list.getByText("20"));
+  expect(list.queryByDisplayValue("For today")).toBeTruthy();
+  fireEvent.click(list.getByText("20"));
+  expect(list.queryByRole("textbox")).toBeNull();
+  fireEvent.click(list.getByText("20"));
+  expect(list.queryByDisplayValue("For today")).toBeTruthy();
+  fireEvent.click(list.getByTestId("needs-you-poll-other"));
+  fireEvent.change(list.getByTestId("needs-you-poll-other-input"), { target: { value: "30" } });
+  first.unmount();
+  stores = new Map();
+  show();
+  list = await openList();
+  await list.findByDisplayValue("30");
+  fireEvent.click(list.getByText("50"));
+  expect(list.getByDisplayValue("For Friday")).toBeTruthy();
+  fireEvent.click(list.getByTestId("needs-you-poll-cancel"));
+  fireEvent.click(list.getByTestId("needs-you-poll-other"));
+  expect(list.getByDisplayValue("30")).toBeTruthy();
+  fireEvent.click(list.getByText("20"));
+  expect(list.getByDisplayValue("For today")).toBeTruthy();
+  fireEvent.click(list.getByTestId("needs-you-poll-send"));
+  await list.findByText("All clear");
+  expect(desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      body: "20\n\nFor today",
+      resolves: [{ messageId: "stock", chosenOption: "20" }],
+    }),
+  );
+});
+
+it.each(["before sending", "during the send", "after the mark failed"])(
+  "recovers every unsent alternative separately when someone else answers %s",
+  async (when) => {
+    const home = stubHome([STOCK]);
+    show();
+    const list = await openList();
+    fireEvent.click(await list.findByTestId("needs-you-poll-other"));
+    fireEvent.change(list.getByTestId("needs-you-poll-other-input"), { target: { value: "30" } });
+    fireEvent.click(list.getByText("20"));
+    fireEvent.click(list.getByText("Add a note"));
+    fireEvent.change(list.getByLabelText("Note for this choice"), {
+      target: { value: "For today" },
+    });
+    fireEvent.click(list.getByText("50"));
+    fireEvent.click(list.getByText("Add a note"));
+    fireEvent.change(list.getByLabelText("Note for this choice"), {
+      target: { value: "For Friday" },
+    });
+    const sent = deferred<unknown>();
+    const message = { id: "reply", threadId: "t" };
+    if (when !== "before sending") {
+      home.desktop.sendChatMessage.mockReturnValueOnce(sent.promise);
+      fireEvent.click(list.getByTestId("needs-you-poll-send"));
+      if (when === "after the mark failed") {
+        await act(async () =>
+          sent.resolve({
+            message,
+            resolveFailures: [{ messageId: "stock", failure: "Busy" }],
+          }),
+        );
+        await list.findByTestId("needs-you-mark-again");
+      }
+    }
+    await home.answeredElsewhere("stock", "20");
+    if (when === "during the send") {
+      await act(async () =>
+        sent.resolve({
+          message,
+          resolved: [{ messageId: "stock", resolvedByMessageId: "other" }],
+        }),
+      );
+    }
+    await list.findByText("Already answered: 20");
+    expect(list.getByText("20 For today").textContent).toBe("20\n\nFor today");
+    expect(list.getByText("30").textContent).toBe("30");
+    if (when === "before sending") {
+      expect(list.getByText("50 For Friday").textContent).toBe("50\n\nFor Friday");
+      expect(home.desktop.sendChatMessage).not.toHaveBeenCalled();
+    } else {
+      expect(list.queryByText(/For Friday/u)).toBeNull();
+      expect(home.desktop.sendChatMessage).toHaveBeenCalledTimes(1);
+    }
+  },
+);
+
+it("recovers a custom draft if someone else answers while declining", async () => {
+  const home = stubHome([STOCK]);
+  show();
+  const list = await openList();
+  fireEvent.click(await list.findByTestId("needs-you-poll-other"));
+  fireEvent.change(list.getByTestId("needs-you-poll-other-input"), { target: { value: "30" } });
+  const sent = deferred<unknown>();
+  home.desktop.sendChatMessage.mockReturnValueOnce(sent.promise);
+  fireEvent.click(list.getByTestId("needs-you-poll-decline"));
+  await home.answeredElsewhere("stock", "20");
+  await act(async () =>
+    sent.resolve({
+      message: { id: "reply", threadId: "t" },
+      resolved: [{ messageId: "stock", resolvedByMessageId: "other" }],
+    }),
+  );
+  await list.findByText("Already answered: 20");
+  expect(list.getByText("30")).toBeTruthy();
+});
+
+it("leaves a note visible on Escape and keeps it out of a custom answer", async () => {
+  const { desktop } = stubHome([STOCK]);
+  show();
+  const list = await openList();
+  fireEvent.click(await list.findByText("50"));
+  fireEvent.click(list.getByRole("button", { name: "Add a note" }));
+  const note = list.getByLabelText("Note for this choice");
+  fireEvent.change(note, { target: { value: "For today" } });
+  fireEvent.keyDown(note, { key: "Escape" });
+  expect(document.activeElement).toBe(list.getByTestId("needs-you-poll-send"));
+  expect(list.getByDisplayValue("For today")).toBe(note);
+  fireEvent.click(list.getByTestId("needs-you-poll-other"));
+  const custom = list.getByTestId<HTMLTextAreaElement>("needs-you-poll-other-input");
+  expect(custom.value).toBe("");
+  fireEvent.change(custom, { target: { value: "30" } });
+  fireEvent.keyDown(custom, { key: "Enter" });
+  await list.findByText("All clear");
+  expect(desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ body: "30", resolves: [{ messageId: "stock" }] }),
+  );
+});
+
 it("keeps a written answer when it's skipped, and after dohc restarts", async () => {
   stubHome([NAME, STOCK]);
   const first = show();
@@ -879,8 +1122,14 @@ it("goes on from a question T3 Code says is over before the list does", async ()
 it("keeps an answer begun when a Room takes the thread over from its canvas", async () => {
   const home = stubHome([], [branch]);
   home.desktop.readCanvasThreadQuestion.mockResolvedValue(words("What should it be called?"));
-  show();
-  const list = await openList();
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <List tabs />
+    </WorkspaceSessionProvider>,
+  );
+  fireEvent.click(await screen.findByTestId("canvas-needs-you"));
+  const list = within(await screen.findByTestId("needs-you"));
+  expect(list.getByText("Shop")).toBeTruthy();
   fireEvent.change(await list.findByTestId("agent-thread-answer-own"), {
     target: { value: "Fair 20" },
   });
@@ -892,6 +1141,8 @@ it("keeps an answer begun when a Room takes the thread over from its canvas", as
     },
   ]);
   await waitFor(() => expect(home.desktop.readAgentThreadQuestion).toHaveBeenCalled());
+  expect(list.queryByText("Shop")).toBeNull();
+  expect(list.getByText("Now in a Room")).toBeTruthy();
   expect((await list.findByTestId<HTMLTextAreaElement>("agent-thread-answer-own")).value).toBe(
     "Fair 20",
   );

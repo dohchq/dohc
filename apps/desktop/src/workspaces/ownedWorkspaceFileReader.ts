@@ -10,7 +10,12 @@ import {
 } from "./shareViewFilesTarget";
 import { shareViewIsPresent } from "./shareViewMarker";
 import { prepareShareProjectionRead, resolveShareMountPath } from "./shareMounts";
-import type { PreparedWorkspaceFileRead, WorkspaceTextReadResult } from "./workspaceAssets";
+import {
+  assertWorkspaceAssetIdentity,
+  type WorkspaceAssetHead,
+  type PreparedWorkspaceFileRead,
+  type WorkspaceTextReadResult,
+} from "./workspaceAssets";
 import { defaultDatabaseReader } from "./workspaceDatabase";
 import type { DatabasePageView, DatabaseSnapshotView } from "./workspaceDatabaseTypes";
 
@@ -35,6 +40,7 @@ export interface OwnedWorkspaceFileReader {
   readText(path: string): Promise<WorkspaceTextReadResult>;
   readAsset(
     path: string,
+    expectedObjectId?: string,
   ): Promise<{ path: string } & Extract<ShareViewFileReadOutcome, { kind: "asset" }>>;
   readDatabase(path: string): Promise<DatabaseSnapshotView>;
   readDatabasePage(path: string, table: string, offset: number): Promise<DatabasePageView>;
@@ -78,6 +84,7 @@ export async function resolveOwnedWorkspaceSharePath(
 export function createOwnedWorkspaceFileReader(input: {
   workspace: ShareViewFilesWorkspaceRecord;
   files: Pick<ShareViewFiles, "read">;
+  readLocalAssetHead?(path: string): Promise<WorkspaceAssetHead | null>;
   databaseReader?: OwnedWorkspaceDatabaseReader;
 }): OwnedWorkspaceFileReader {
   type PreparedRead =
@@ -114,7 +121,10 @@ export function createOwnedWorkspaceFileReader(input: {
         };
   }
 
-  async function readAsset(path: string): Promise<{
+  async function readAsset(
+    path: string,
+    expectedObjectId?: string,
+  ): Promise<{
     path: string;
     kind: "asset";
     bytes: Buffer;
@@ -123,6 +133,10 @@ export function createOwnedWorkspaceFileReader(input: {
     const prepared = await prepareRead(path);
     if (prepared.kind === "local") {
       const source = await prepared.source.readAsset();
+      if (expectedObjectId !== undefined) {
+        const head = await input.readLocalAssetHead?.(source.path);
+        assertWorkspaceAssetIdentity(source.path, expectedObjectId, head, source.bytes);
+      }
       return {
         path: source.path,
         kind: "asset",
@@ -130,11 +144,18 @@ export function createOwnedWorkspaceFileReader(input: {
         mediaType: source.mediaType,
       };
     }
-    return { path: prepared.path, ...(await readShareAsset(prepared)) };
+    return { path: prepared.path, ...(await readShareAsset(prepared, expectedObjectId)) };
   }
 
-  async function readShareAsset(prepared: Extract<PreparedRead, { kind: "share" }>) {
-    const read = await input.files.read(prepared.target, { kind: "asset", path: prepared.path });
+  async function readShareAsset(
+    prepared: Extract<PreparedRead, { kind: "share" }>,
+    expectedObjectId?: string,
+  ) {
+    const read = await input.files.read(prepared.target, {
+      kind: "asset",
+      path: prepared.path,
+      expectedObjectId,
+    });
     if (read.kind !== "asset") {
       throw new Error("Shared asset read returned an invalid result.");
     }
