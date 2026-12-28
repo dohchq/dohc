@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, parse, relative, resolve } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -28,7 +28,7 @@ function usage() {
   return [
     "Usage: node tools/perf-profiling/seed-workspaces.mjs --output <directory> [--seed <uint32>] [--tiny]",
     "",
-    "The output directory is replaced. --tiny keeps large-flat at 200 files for harness smoke runs.",
+    "Choose a new output directory. --tiny keeps large-flat at 200 files for harness smoke runs.",
   ].join("\n");
 }
 
@@ -56,20 +56,17 @@ function parseArgs(argv) {
     }
   }
   if (!output) throw new Error(`--output is required.\n\n${usage()}`);
-  return { output: safeOutputPath(output), scale, seed: seed >>> 0 };
+  return { output: resolve(output), scale, seed: seed >>> 0 };
 }
 
-function safeOutputPath(value) {
-  const output = resolve(value);
-  const root = parse(output).root;
-  const cwd = resolve(process.cwd());
-  const cwdFromOutput = relative(output, cwd);
-  const outputContainsCwd =
-    cwdFromOutput !== "" && !cwdFromOutput.startsWith("..") && !isAbsolute(cwdFromOutput);
-  if (output === root || output === cwd || outputContainsCwd) {
-    throw new Error(`Refusing to replace unsafe output directory: ${output}`);
+export async function createOutputDirectory(output) {
+  await mkdir(dirname(output), { recursive: true });
+  try {
+    await mkdir(output);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    throw new Error(`${output} already exists. Choose a new directory for --output.`);
   }
-  return output;
 }
 
 function mulberry32(seed) {
@@ -283,8 +280,7 @@ async function seedDrawings(root, counts, random) {
 export async function seedProfilingWorkspaces({ output, scale, seed }) {
   const counts = scale === "tiny" ? TINY_COUNTS : FULL_COUNTS;
   const random = mulberry32(seed);
-  await rm(output, { recursive: true, force: true });
-  await mkdir(output, { recursive: true });
+  await createOutputDirectory(output);
 
   const fixtures = {
     "large-flat": await seedLargeFlat(resolve(output, "large-flat"), counts, random),
