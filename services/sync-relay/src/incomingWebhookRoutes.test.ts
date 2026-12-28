@@ -1182,18 +1182,17 @@ describe("incoming webhooks relay routes and drain", () => {
     expect(retryPushJson.inserted).toBe(0);
     expect(retryPushJson).not.toHaveProperty("refusals");
 
-    const row = inspect(storagePath(storage), (db) =>
-      db
-        .prepare(
-          "SELECT state, payload_blob FROM sync_relay_webhook_deliveries WHERE delivery_id = ?",
-        )
-        .get(deliveryId),
-    ) as { state: string; payload_blob: unknown };
-    expect(row.state).toBe("paused");
-    expect(row.payload_blob).toBeNull();
+    const deliveryState = (store: StorageContext, id: string) =>
+      inspect(storagePath(store), (db) =>
+        db
+          .prepare(
+            "SELECT state, payload_blob FROM sync_relay_webhook_deliveries WHERE delivery_id = ?",
+          )
+          .get(id),
+      );
+    expect(deliveryState(storage, deliveryId)).toEqual({ state: "paused", payload_blob: null });
 
-    // Also prove the post-write / pre-sync share race: share commits AFTER writeTextFile finishes
-    // and BEFORE sync() runs; drain waits for sync + publication check and NEVER marks the delivery 'settled'!
+    // A share created after the write but before the replica push must also pause delivery.
     const { storage: storage2, handler: handler2 } = await setup();
     const { webhook: wh2, token: tok2 } = await createHook(handler2, "Pre-Sync Race Hook");
     const host2 = readHost(storage2).host!;
@@ -1222,6 +1221,7 @@ describe("incoming webhooks relay routes and drain", () => {
         throw new Error("not_found");
       },
     };
+    const syncResponses: { push: Response; pull: Response }[] = [];
     const preSyncDrain = await drainIncomingWebhooksForWorkspace({
       storage: storage2,
       workspaceId: "ws-1",
@@ -1232,7 +1232,6 @@ describe("incoming webhooks relay routes and drain", () => {
       nowMs: () => 1_760_000_010_000,
       hold: () => () => undefined,
       sync: async () => {
-        // View share commits RIGHT BEFORE replica push arrives at POST /log!
         await createShare(handler2, "owner", "ws-1", {
           recipientUserId: "viewer-presync",
           paths: ["Incoming"],
@@ -1247,23 +1246,11 @@ describe("incoming webhooks relay routes and drain", () => {
           originSeq: 0,
           recordedAtMs: 1_760_000_011_000,
         });
-        const resp = await handler2(pushReq());
-        expect(resp.status).toBe(200);
-        expect(await resp.json()).not.toHaveProperty("refusals");
-        // Simulate replica.sync()'s pull phase after push: exact matching moment.append comes back so pull advances without OriginDiverged.
-        const pullResp = await handler2(
+        const push = await handler2(pushReq());
+        const pull = await handler2(
           request("owner", "/sync/ws-1/log?since=0&limit=100&includeReferences=false"),
         );
-        expect(pullResp.status).toBe(200);
-        const pullJson = (await pullResp.json()) as {
-          ops: Array<{ opKind: string; originId: string; originSeq: number }>;
-        };
-        expect(pullJson.ops).toHaveLength(1);
-        expect(pullJson.ops[0]).toMatchObject({
-          opKind: "moment.append",
-          originId: "automation-server-origin",
-          originSeq: 0,
-        });
+        syncResponses.push({ push, pull });
       },
       isRecordPublished: (recordPath) =>
         storage2.currentFileObjectId({
@@ -1272,21 +1259,23 @@ describe("incoming webhooks relay routes and drain", () => {
           path: recordPath,
         }) !== undefined,
       onWritten: () => undefined,
-      onError: () => undefined,
+      onError: (_, error) => {
+        throw error;
+      },
+    });
+    expect(syncResponses).toHaveLength(1);
+    const [{ push, pull }] = syncResponses;
+    expect(push.status).toBe(200);
+    expect(await push.json()).not.toHaveProperty("refusals");
+    expect(pull.status).toBe(200);
+    expect(await pull.json()).toMatchObject({
+      ops: [{ opKind: "moment.append", originId: "automation-server-origin", originSeq: 0 }],
     });
     expect(preSyncDrain.settled).toBe(0);
     expect(
       storage2.currentFileObjectId({ workspaceId: "ws-1", versionId: "main", path: path2 }),
     ).toBeUndefined();
-    const delivery2Row = inspect(storagePath(storage2), (db) =>
-      db
-        .prepare(
-          "SELECT state, payload_blob FROM sync_relay_webhook_deliveries WHERE delivery_id = ?",
-        )
-        .get(delivery2Id),
-    ) as { state: string; payload_blob: unknown };
-    expect(delivery2Row.state).toBe("paused");
-    expect(delivery2Row.payload_blob).toBeNull();
+    expect(deliveryState(storage2, delivery2Id)).toEqual({ state: "paused", payload_blob: null });
   });
 
   it("recovers accepted deliveries after a same-generation relay restart without writing duplicates", async () => {

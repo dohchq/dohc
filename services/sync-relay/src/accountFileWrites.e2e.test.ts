@@ -1782,13 +1782,14 @@ describe.skipIf(engine.missing)(
             requestId: `del-${objectId}`,
           });
         let request = 0;
-        const restore = ({ path, objectId, deleteMomentId }: Row, requestId?: string) =>
-          stack.phoneOp("restoreDeletedFile", {
-            path,
-            objectId,
-            deleteMomentId,
-            requestId: requestId ?? `restore-${(request += 1)}`,
-          });
+        const restoreArgs = ({ path, objectId, deleteMomentId }: Row, requestId: string) => ({
+          path,
+          objectId,
+          deleteMomentId,
+          requestId,
+        });
+        const restore = (row: Row, requestId = `restore-${(request += 1)}`) =>
+          stack.phoneOp("restoreDeletedFile", restoreArgs(row, requestId));
         const text = async (path: string) =>
           (await stack.phoneOp<{ text?: string }>("readText", { path })).text;
 
@@ -1831,6 +1832,7 @@ describe.skipIf(engine.missing)(
         expect(keptRow).not.toHaveProperty("blocked");
 
         // Signed out while the restore was reading: nothing is written.
+        const keptRestore = restoreArgs(keptRow, "restore-kept");
         const { listTextFileMetadata } = VersionedLiveAdapter.prototype;
         const reading = vi
           .spyOn(VersionedLiveAdapter.prototype, "listTextFileMetadata")
@@ -1838,12 +1840,15 @@ describe.skipIf(engine.missing)(
             signedOut = true;
             return await listTextFileMetadata.call(this, input);
           });
-        await expect(restore(keptRow, "restore-kept")).rejects.toThrow();
-        reading.mockRestore();
-        expect(signedOut).toBe(true);
-        signedOut = false;
+        try {
+          expect((await stack.requestOp("restoreDeletedFile", keptRestore)).status).toBe(401);
+          expect(signedOut).toBe(true);
+        } finally {
+          reading.mockRestore();
+          signedOut = false;
+        }
         expect((await deleted()).map((row) => row.objectId)).toContain(kept.objectId);
-        expect(await restore(keptRow, "restore-kept")).toMatchObject({ ok: true });
+        expect(await stack.phoneOp("restoreDeletedFile", keptRestore)).toMatchObject({ ok: true });
 
         // Two devices delete one page: the later delete changed nothing here.
         const twice = await write("notes/twice.md", "Deleted twice\n");
