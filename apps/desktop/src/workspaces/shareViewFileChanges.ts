@@ -1000,10 +1000,13 @@ async function projectionFilesUnder(rootPath: string, folder: string): Promise<s
  * at, and following it would ask about a file somewhere else entirely.
  */
 async function projectionHolds(rootPath: string, path: string): Promise<boolean> {
-  return lstat(join(rootPath, path)).then(
-    () => true,
-    () => false,
-  );
+  try {
+    await lstat(join(rootPath, path));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 /**

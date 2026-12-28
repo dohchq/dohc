@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
@@ -18,6 +18,23 @@ import {
   type WorkspaceInboxHost,
 } from "./workspaceInbox";
 import { createTestScratch } from "./testTemp";
+
+// Simulate a separate editor winning the gap before the filesystem changes a name.
+let beforeRemove: ((path: unknown) => Promise<void>) | undefined;
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    async unlink(path: string) {
+      await beforeRemove?.(path);
+      return fs.unlink(path);
+    },
+    async rename(from: string, to: string) {
+      await beforeRemove?.(from);
+      return fs.rename(from, to);
+    },
+  };
+});
 
 const personAuthor: Extract<MomentWriteAuthor, { kind: "human" }> = {
   kind: "human",
@@ -221,6 +238,115 @@ describe("workspaceInbox", () => {
     const capturedBytes = await readFile(join(rootPath, INBOX_FILES_DIR, "receipt.txt"), "utf8");
     expect(capturedBytes).toBe("Lunch $12\n");
     await expect(readFile(join(rootPath, INBOX_FILES_DIR, "inner.txt"), "utf8")).rejects.toThrow();
+  });
+
+  it("rolls back only unchanged files and names the outside edits after a failed capture", async () => {
+    const { rootPath, operation, host } = await makeWorkspace();
+    const source = await createTestScratch("inbox-source-");
+    const names = ["edited.txt", "replaced.txt", "untouched.txt", "last.txt"];
+    const pickedPaths = names.map((name) => join(source, name));
+    for (const path of pickedPaths) await writeFile(path, "sent");
+    const files = join(rootPath, INBOX_FILES_DIR);
+    const edited = join(files, "edited.txt");
+    const replaced = join(files, "replaced.txt");
+    const schema = join(rootPath, INBOX_SCHEMA_PATH);
+    const write = host.capture.writeAuthoredFile;
+    host.capture.writeAuthoredFile = async (...args) => {
+      if (args[0] === join(files, "last.txt")) {
+        // A different file, even though its bytes are identical.
+        await writeFile(join(rootPath, "replacement"), "sent");
+        await rename(join(rootPath, "replacement"), replaced);
+        await writeFile(schema, "name: Personal\n");
+        throw new Error("Last attachment failed");
+      }
+      const result = await write(...args);
+      // A save can even land before the engine's reply reaches the caller.
+      if (args[0] === edited) await writeFile(edited, "mine");
+      return result;
+    };
+
+    const failure = await captureFilesToInbox(
+      operation,
+      { title: "Receipts", pickedPaths },
+      personAuthor,
+      host,
+    ).catch((error: Error) => error.message);
+    expect(await readFile(edited, "utf8")).toBe("mine");
+    expect(await readFile(replaced, "utf8")).toBe("sent");
+    expect(await readFile(schema, "utf8")).toBe("name: Personal\n");
+    await expect(lstat(join(files, "untouched.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    for (const detail of [
+      "Last attachment failed",
+      "edited.txt",
+      "replaced.txt",
+      INBOX_SCHEMA_PATH,
+    ])
+      expect(failure).toContain(detail);
+  });
+
+  it("does not follow a redirected attachment folder during rollback or strand it without a schema", async () => {
+    const { rootPath, operation, host } = await makeWorkspace();
+    const folder = join(rootPath, INBOX_FILES_DIR);
+    const moved = join(rootPath, "Moved");
+    const write = host.capture.writeAuthoredFile;
+    host.capture.writeAuthoredFile = async (...args) => {
+      if (args[0].endsWith(".md")) {
+        await rename(folder, moved);
+        await symlink(moved, folder, "junction");
+        throw new Error("Note failed");
+      }
+      return write(...args);
+    };
+    const picked = join(await createTestScratch("inbox-source-"), "file.txt");
+    await writeFile(picked, "original");
+    await expect(
+      captureFilesToInbox(operation, { pickedPaths: [picked] }, personAuthor, host),
+    ).rejects.toThrow("Note failed");
+    expect(await readFile(join(moved, "file.txt"), "utf8")).toBe("original");
+    expect(await readFile(join(rootPath, INBOX_SCHEMA_PATH), "utf8")).toContain("name: Incoming");
+  });
+
+  it("keeps a new schema version that arrives during rollback", async ({ onTestFinished }) => {
+    const { rootPath, operation, host } = await makeWorkspace();
+    const schema = join(rootPath, INBOX_SCHEMA_PATH);
+    const write = host.capture.writeAuthoredFile;
+    host.capture.writeAuthoredFile = async (...args) => {
+      if (args[0] === schema) return write(...args);
+      beforeRemove = async (path) => {
+        if (path !== schema) return;
+        beforeRemove = undefined;
+        await writeFile(schema, "name: Saved by editor\n");
+      };
+      throw new Error("Note refused");
+    };
+    onTestFinished(() => {
+      beforeRemove = undefined;
+    });
+    await expect(
+      captureFilesToInbox(operation, { title: "Receipt" }, personAuthor, host),
+    ).rejects.toThrow("Note refused");
+    expect(await readFile(schema, "utf8")).toBe("name: Saved by editor\n");
+  });
+
+  it("removes an unchanged new batch and schema when a later note fails", async () => {
+    const { rootPath, operation, host } = await makeWorkspace();
+    const write = host.capture.writeAuthoredFile;
+    let notes = 0;
+    host.capture.writeAuthoredFile = async (...args) => {
+      if (args[0].endsWith(".md") && ++notes === 2) throw new Error("Second note failed");
+      return write(...args);
+    };
+    const pastedImages = ["first.png", "second.png"].map((name) => ({
+      name,
+      mimeType: "image/png" as const,
+      bytesBase64: Buffer.from([0x89, 0, 0x50]).toString("base64"),
+    }));
+    await expect(
+      captureFilesToInbox(operation, { pastedImages }, personAuthor, host),
+    ).rejects.toThrow("Second note failed");
+    await expect(lstat(join(rootPath, INBOX_COLLECTION_PATH))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("refuses in-workspace symlinks at Incoming or Incoming/files across capture and move", async () => {

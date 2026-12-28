@@ -60,6 +60,7 @@ import {
   removeEmptyWorkspaceFolder,
 } from "./workspaceFiles";
 import { storedEntryPath, StoredEntryIdentityUnavailable } from "./storedEntryPath";
+import { absentAsNull, entryExists } from "./diskSpelling";
 import { AccessChangeError, moveAccessWarning } from "./moveAccessWarning";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import {
@@ -200,7 +201,7 @@ export async function admitPath(rootPath: string, path: string): Promise<Admitte
     label: "Path",
     access: "entry",
   });
-  const info = await lstat(target.resolvedAbsolute).catch(() => null);
+  const info = await lstat(target.resolvedAbsolute).catch(absentAsNull);
   const physical =
     info && !info.isSymbolicLink()
       ? await storedEntryPath(await realpath(rootPath), target.resolvedAbsolute)
@@ -290,7 +291,7 @@ export function notVersionedReason(paths: readonly string[]): string {
 async function notVersionedAt(
   rootPath: string,
   capture: Partial<Pick<WorkspaceEngineCapture, "notVersioned">> | null,
-  spell: () => Promise<readonly (string | null)[]>,
+  spell: () => Promise<readonly string[]>,
   agent = false,
 ): Promise<string[]> {
   if (!capture?.notVersioned) return [];
@@ -301,31 +302,28 @@ async function notVersionedAt(
     const allowed = agent
       ? historyPathAdmission(await readWorkspaceEnginePolicy(rootPath))
       : () => true;
-    return (
-      await Promise.all(
-        // oxlint-disable-next-line typescript/await-thenable -- await needed: some entries are promises
-        (await spell()).map((entry) =>
-          entry === null
-            ? []
-            : historyFilesUnder(
-                rootPath,
-                entry,
-                allowed,
-                () => false,
-                agent ? undefined : (path) => unaddressed.push(path),
-              ).catch(() => []),
-        ),
-      )
-    ).flat();
+    const files: string[] = [];
+    for (const entry of await spell()) {
+      // Even ENOENT can mean a child vanished after readdir. An incomplete
+      // listing says nothing about the files that would move with it.
+      const listed = await historyFilesUnder(
+        rootPath,
+        entry,
+        allowed,
+        () => false,
+        agent ? undefined : (path) => unaddressed.push(path),
+      ).catch((error: unknown) => {
+        throw new Error(
+          reason(error, `dohc could not check which files in ${entry} also change in Main.`),
+          { cause: error },
+        );
+      });
+      for (const path of listed) files.push(path);
+    }
+    return files;
   });
   return untracked === null ? [] : [...untracked, ...unaddressed];
 }
-
-const spelledOnDisk = (rootPath: string, path: string) =>
-  admitPath(rootPath, path).then(
-    (entry) => entry.physical,
-    () => null,
-  );
 
 // The regular files at or under `entry` that History records. A link moves
 // as itself and is never followed; a folder the policy wholly excludes, or
@@ -532,23 +530,33 @@ export function prepareMoveWorkspacePathAs<Workspace extends PathChangeWorkspace
         reason: refusal.message,
       });
     if (!input.confirmNotVersioned) {
-      const paths = await notVersionedAt(
-        rootPath,
-        options.capture,
-        () =>
-          Promise.all(
-            [input.fromPath, ...(input.overwrite ? [input.toPath] : [])].map((path) =>
-              spelledOnDisk(rootPath, path),
-            ),
-          ),
-        true,
-      );
-      if (paths.length)
+      try {
+        const paths = await notVersionedAt(
+          rootPath,
+          options.capture,
+          async () => {
+            const entries = [(await admitPath(rootPath, input.fromPath)).physical];
+            if (input.overwrite) {
+              const to = (await admitPath(rootPath, input.toPath)).physical;
+              if (await entryExists(join(rootPath, to))) entries.push(to);
+            }
+            return entries;
+          },
+          true,
+        );
+        if (paths.length)
+          return async (): Promise<MoveFailure> => ({
+            ok: false,
+            path: input.fromPath,
+            reason: notVersionedReason(paths),
+          });
+      } catch (error) {
         return async (): Promise<MoveFailure> => ({
           ok: false,
           path: input.fromPath,
-          reason: notVersionedReason(paths),
+          reason: reason(error, `dohc could not move ${input.fromPath}.`),
         });
+      }
     }
     // An agent's move goes, and its answer carries the warning a person is asked.
     // A path the move refuses gets no warning; the move's answer names it.
@@ -1401,7 +1409,7 @@ export async function prepareDeleteWorkspacePathAs<Workspace extends PathChangeW
       const paths = await notVersionedAt(
         rootPath,
         options.capture,
-        async () => [await spelledOnDisk(rootPath, path)],
+        async () => [(await admitPath(rootPath, path)).physical],
         true,
       );
       if (paths.length) {

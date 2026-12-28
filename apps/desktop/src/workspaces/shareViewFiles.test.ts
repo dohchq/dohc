@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { promises as fs, type PathLike, type StatOptions } from "node:fs";
+import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SharedFileReadOnlyError } from "@dohc/workspace-contracts/relay";
@@ -12,12 +13,17 @@ import {
 } from "./shareViewFiles";
 import { CredentialSessionCache } from "./credentialSessionCache";
 import type { ShareViewFilesOwnerCapability } from "./shareViewFilesOwner";
-import { withShareViewRefreshLifecycleLock } from "./sharedView";
+import { readSharedViewProjectionDebt, withShareViewRefreshLifecycleLock } from "./sharedView";
 import { withStaleSensitiveWorkspaceOperation } from "./workspaceAssets";
 import { unusedReconcilePorts } from "../testing/unusedReconcilePorts";
 import { createTestScratch } from "./testTemp";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
 import { readLocalStateFrom } from "./workspaceLocalState";
+
+vi.mock("node:fs/promises", async (original) => {
+  const actual = await original<typeof import("node:fs/promises")>();
+  return { ...actual, lstat: vi.fn(actual.lstat) };
+});
 
 // Writers of `.dohc/local` ask the engine's open. Here every view counts as
 // opened once its `.dohc/local` exists.
@@ -195,6 +201,56 @@ function mutableTextStore(input?: {
 }
 
 describe("ShareViewFiles", () => {
+  it("refuses a create before journaling when the recipient's file cannot be checked", async ({
+    onTestFinished,
+  }) => {
+    const rootPath = await workspaceRoot();
+    const view = {
+      ...target(rootPath),
+      grantedSelector: { paths: ["notes"], access: "edit" as const, versionId: null },
+    };
+    const store = mutableTextStore();
+    const files = createShareViewFiles({
+      ...unusedReconcilePorts,
+      resolveTarget: () => view,
+      openStore: () => store,
+    });
+    const create = (path: string) =>
+      withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
+        files.change(
+          lease,
+          { kind: "standalone", workspaceId: view.workspaceId },
+          { kind: "create", path, initialText: "from dohc" },
+        ),
+      );
+    const held = join(rootPath, "notes/held.md");
+    await mkdir(join(rootPath, "notes"));
+    await writeFile(held, "personal copy");
+    const failure = Object.assign(new Error("Could not check held.md"), { code: "EIO" });
+    let failed = false;
+    vi.mocked(lstat).mockImplementation((async (path: PathLike, options?: StatOptions) => {
+      if (path === held && !failed) {
+        failed = true;
+        throw failure;
+      }
+      return fs.lstat(path, options);
+    }) as typeof lstat);
+    onTestFinished(() => {
+      vi.mocked(lstat).mockReset();
+    });
+
+    await expect(create("notes/held.md")).rejects.toBe(failure);
+    expect(await readFile(held, "utf8")).toBe("personal copy");
+    expect(store.writeTextFile).not.toHaveBeenCalled();
+    expect((await readSharedViewProjectionDebt(rootPath, "share-a")).pendingPaths.size).toBe(0);
+    await expect(create("notes/held.md")).rejects.toThrow("Destination already exists");
+    await expect(create("notes/free.md")).resolves.toMatchObject({
+      status: "committed",
+      projection: "current",
+    });
+    expect(await readFile(join(rootPath, "notes/free.md"), "utf8")).toBe("from dohc");
+  });
+
   it("rechecks the recipient session after save preparation and before journaling", async () => {
     const rootPath = await workspaceRoot();
     const path = "notes/stock.txt";

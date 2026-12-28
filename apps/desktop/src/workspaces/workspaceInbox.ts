@@ -1,7 +1,7 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { recordIdFromBytes } from "@dohc/automation-executor/record-ids";
-import { constants } from "node:fs";
-import { lstat, open, readdir, realpath, rmdir, stat, unlink } from "node:fs/promises";
+import { constants, type BigIntStats } from "node:fs";
+import { lstat, open, readdir, realpath, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
 import {
   setCollectionRecordFields,
@@ -58,6 +58,7 @@ import {
 import {
   createLocalChangeAuthor,
   isSharedWithMePath,
+  sameFsEntry,
   validateUserMaterializePath,
   type FsEntryIdentity,
 } from "@dohc/workspace-core";
@@ -79,6 +80,9 @@ import {
 } from "./workspaceFiles";
 import { extractInboxAttachmentLinks, rewriteInboxMovedNoteMarkdown } from "./workspaceInboxLinks";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
+import { absentAsNull } from "./diskSpelling";
+import { checkedFileSha256, discardUnchangedFile } from "./discardUnchangedFile";
+import { withErrorWords } from "../ipc/errorWords";
 
 const MAX_FALLBACK_SCAN_FILES = 250;
 const MAX_FRONTMATTER_HEAD_BYTES = 16 * 1024;
@@ -843,27 +847,60 @@ function decodePastedImage(image: InboxPastedImage): {
   return { bytes, ext, baseName };
 }
 
+interface InboxBatchFile {
+  path: string;
+  entry: BigIntStats | null;
+  sha256: string;
+}
+
 async function cleanupUnlinkedFiles(
   rootPath: string,
-  relativePaths: readonly string[],
-  createdSchema: boolean,
-): Promise<void> {
-  for (const relPath of [...relativePaths].reverse()) {
-    const abs = join(rootPath, relPath);
-    const info = await lstat(abs).catch(() => null);
-    if (info && !info.isSymbolicLink() && info.isFile()) {
-      await unlink(abs).catch(() => undefined);
+  created: readonly InboxBatchFile[],
+  folders: ReadonlyMap<string, FsEntryIdentity>,
+): Promise<string[]> {
+  const kept: string[] = [];
+  const removeEmptyFolder = async (path: string) => {
+    const original = folders.get(path);
+    if (!original) return;
+    const absolute = join(rootPath, path);
+    const current = await lstat(absolute, { bigint: true }).catch(() => null);
+    if (current?.isDirectory() && sameFsEntry(original, current) === "same")
+      await rmdir(absolute).catch(() => undefined);
+  };
+  for (const { path, entry, sha256 } of [...created].reverse()) {
+    const absolute = join(rootPath, path);
+    try {
+      await assertInsideResolvedSubtree(
+        rootPath,
+        INBOX_COLLECTION_PATH,
+        path,
+        "entry",
+        "Incoming file",
+      );
+      // The schema was created first. Keep the collection usable if anything
+      // remains, including files that arrived outside this batch.
+      if (path === INBOX_SCHEMA_PATH) {
+        await removeEmptyFolder(INBOX_FILES_DIR);
+        const names = await readdir(join(rootPath, INBOX_COLLECTION_PATH));
+        if (kept.length || names.some((name) => name !== basename(path))) {
+          kept.push(path);
+          continue;
+        }
+      }
+      if (!entry || (await checkedFileSha256(absolute, entry)) !== sha256) {
+        kept.push(path);
+        continue;
+      }
+      const staged = join(dirname(absolute), `.dohc-write-${randomUUID()}.tmp`);
+      const left = await discardUnchangedFile(absolute, entry, sha256, staged);
+      if (left)
+        kept.push(left === absolute ? path : `${path} (kept at ${relative(rootPath, left)})`);
+    } catch {
+      kept.push(path);
     }
   }
-  if (createdSchema) {
-    const schemaAbs = join(rootPath, INBOX_SCHEMA_PATH);
-    const info = await lstat(schemaAbs).catch(() => null);
-    if (info && !info.isSymbolicLink() && info.isFile()) {
-      await unlink(schemaAbs).catch(() => undefined);
-    }
-    await rmdir(join(rootPath, INBOX_FILES_DIR)).catch(() => undefined);
-    await rmdir(join(rootPath, INBOX_COLLECTION_PATH)).catch(() => undefined);
-  }
+  if (!kept.length) await removeEmptyFolder(INBOX_COLLECTION_PATH);
+  return kept;
 }
 
 function computeNormalizedAttachmentParts(leafName: string): {
@@ -1016,10 +1053,34 @@ export async function captureFilesToInbox(
     let inboxEnsured = false;
     let filesDirChecked = false;
     let createdInbox = false;
-    const changedPaths: string[] = [];
     const writtenAttachments: Array<{ path: string; isImage: boolean; label: string }> = [];
     const items: InboxCapturedItem[] = [];
-    const batchCreatedFiles: string[] = [];
+    const batchCreatedFiles: InboxBatchFile[] = [];
+    const folders = new Map<string, FsEntryIdentity>();
+    const rememberFolder = async (path: string) => {
+      const entry = await lstat(join(rootPath, path), { bigint: true }).catch(() => null);
+      if (entry?.isDirectory()) folders.set(path, entry);
+    };
+    const remember = async (path: string, content: string | Uint8Array) => {
+      // An editor can save before the engine replies. The bytes we submitted,
+      // not a read back from disk, identify the version we may undo.
+      const entry = await lstat(join(rootPath, path), { bigint: true }).catch(() => null);
+      batchCreatedFiles.push({
+        path,
+        entry,
+        sha256: createHash("sha256").update(content).digest("hex"),
+      });
+    };
+    const write = async (path: string, content: string | Uint8Array) => {
+      const outcome = await host.capture.writeAuthoredFile(join(rootPath, path), content, author, {
+        createOnly: true,
+        signal: operation.signal,
+      });
+      requirePublishedWrite(path, outcome);
+      await remember(path, content);
+      if (createdInbox && isInboxAttachmentPath(path) && !folders.has(INBOX_FILES_DIR))
+        await rememberFolder(INBOX_FILES_DIR);
+    };
 
     const ensureInboxReady = async (needsFilesDir: boolean): Promise<void> => {
       if (needsFilesDir && !filesDirChecked) {
@@ -1033,8 +1094,12 @@ export async function captureFilesToInbox(
         filesDirChecked = true;
       }
       if (!inboxEnsured) {
+        const folder = await lstat(join(rootPath, INBOX_COLLECTION_PATH)).catch(absentAsNull);
         createdInbox = await ensureInboxCollection(operation, author, host);
-        if (createdInbox) changedPaths.push(INBOX_SCHEMA_PATH);
+        if (createdInbox) {
+          await remember(INBOX_SCHEMA_PATH, INBOX_COLLECTION_YAML);
+          if (!folder) await rememberFolder(INBOX_COLLECTION_PATH);
+        }
         inboxEnsured = true;
       }
     };
@@ -1064,18 +1129,7 @@ export async function captureFilesToInbox(
             skippedSources.push({ name: entry.source.displayName, reason: "secret-file" });
             continue;
           }
-          const outcome = await host.capture.writeAuthoredFile(
-            join(rootPath, attachmentPath),
-            bytes,
-            author,
-            {
-              createOnly: true,
-              signal: operation.signal,
-            },
-          );
-          requirePublishedWrite(attachmentPath, outcome);
-          batchCreatedFiles.push(attachmentPath);
-          changedPaths.push(attachmentPath);
+          await write(attachmentPath, bytes);
           writtenAttachments.push({
             path: attachmentPath,
             isImage: isImagePath(attachmentPath),
@@ -1092,18 +1146,7 @@ export async function captureFilesToInbox(
             `${datePrefix}-${image.baseName}`,
             image.ext,
           );
-          const outcome = await host.capture.writeAuthoredFile(
-            join(rootPath, attachmentPath),
-            image.bytes,
-            author,
-            {
-              createOnly: true,
-              signal: operation.signal,
-            },
-          );
-          requirePublishedWrite(attachmentPath, outcome);
-          batchCreatedFiles.push(attachmentPath);
-          changedPaths.push(attachmentPath);
+          await write(attachmentPath, image.bytes);
           writtenAttachments.push({
             path: attachmentPath,
             isImage: true,
@@ -1143,18 +1186,7 @@ export async function captureFilesToInbox(
           `${datePrefix}-${safeInboxSlug(title, kind)}`,
           ".md",
         );
-        const outcome = await host.capture.writeAuthoredFile(
-          join(rootPath, notePath),
-          markdown,
-          author,
-          {
-            createOnly: true,
-            signal: operation.signal,
-          },
-        );
-        requirePublishedWrite(notePath, outcome);
-        batchCreatedFiles.push(notePath);
-        changedPaths.push(notePath);
+        await write(notePath, markdown);
         items.push({
           path: notePath,
           recordId,
@@ -1181,18 +1213,7 @@ export async function captureFilesToInbox(
             skippedSources.push({ name: entry.displayName, reason: "secret-file" });
             return;
           }
-          const attOutcome = await host.capture.writeAuthoredFile(
-            join(rootPath, attachmentPath),
-            entry.bytes,
-            author,
-            {
-              createOnly: true,
-              signal: operation.signal,
-            },
-          );
-          requirePublishedWrite(attachmentPath, attOutcome);
-          batchCreatedFiles.push(attachmentPath);
-          changedPaths.push(attachmentPath);
+          await write(attachmentPath, entry.bytes);
 
           const attachment = { path: attachmentPath, isImage: entry.isImage, label: entry.label };
           const title = sanitizeInboxSingleLine(
@@ -1215,18 +1236,7 @@ export async function captureFilesToInbox(
             `${datePrefix}-${safeInboxSlug(title, kind)}`,
             ".md",
           );
-          const noteOutcome = await host.capture.writeAuthoredFile(
-            join(rootPath, notePath),
-            markdown,
-            author,
-            {
-              createOnly: true,
-              signal: operation.signal,
-            },
-          );
-          requirePublishedWrite(notePath, noteOutcome);
-          batchCreatedFiles.push(notePath);
-          changedPaths.push(notePath);
+          await write(notePath, markdown);
           items.push({
             path: notePath,
             recordId,
@@ -1270,12 +1280,21 @@ export async function captureFilesToInbox(
         }
       }
     } catch (error) {
-      await cleanupUnlinkedFiles(rootPath, batchCreatedFiles, createdInbox);
+      const kept = await cleanupUnlinkedFiles(rootPath, batchCreatedFiles, folders);
+      if (kept.length) {
+        throw new Error(
+          withErrorWords(
+            `Incoming could not finish the capture. Check these paths before retrying: ${kept.join(", ")}.`,
+            error,
+          ),
+          { cause: error },
+        );
+      }
       throw error;
     }
 
     return {
-      changedPaths,
+      changedPaths: batchCreatedFiles.map(({ path }) => path),
       result: {
         items,
         skipped: skippedSources.length + extraSkippedCount,
