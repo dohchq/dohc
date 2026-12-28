@@ -1373,8 +1373,17 @@ export function createPhoneCollections(options: {
     const fileIds = new Set<string>();
     const relGroups = new Map<
       string,
-      { relation: DescribedRelation; fieldIds: string[]; wanted: Map<string, string | number> }
+      {
+        relation: DescribedRelation;
+        fieldIds: string[];
+        wanted: Map<string, string | number>;
+        /** In a batch, keys whose label couldn't be looked up, and those it stopped before. */
+        lost: Set<string>;
+        untried: Set<string>;
+      }
     >();
+    const groupKey = ({ datasetId, tableId, fieldId }: DescribedRelation) =>
+      `${datasetId}\0${tableId}\0${fieldId}`;
     for (const row of page.rows) {
       if (!row || typeof row !== "object" || Array.isArray(row)) continue;
       const values = row.values;
@@ -1386,11 +1395,13 @@ export function createPhoneCollections(options: {
       for (const field of relFields) {
         const keys = relationKeys(field.relation, values[field.fieldId]);
         if (!keys.length) continue;
-        const gk = `${field.relation.datasetId}\0${field.relation.tableId}\0${field.relation.fieldId}`;
+        const gk = groupKey(field.relation);
         const group = relGroups.get(gk) ?? {
           relation: field.relation,
           fieldIds: [] as string[],
           wanted: new Map<string, string | number>(),
+          lost: new Set<string>(),
+          untried: new Set<string>(),
         };
         relGroups.set(gk, group);
         if (!group.fieldIds.includes(field.fieldId)) group.fieldIds.push(field.fieldId);
@@ -1403,9 +1414,15 @@ export function createPhoneCollections(options: {
       fieldIds: string[];
       labels: Record<string, string>;
     }> = [];
+    // The worker failure that ended a batch's label lookups. Another could outlast the phone's wait for the answer.
+    let labelFailure: unknown;
     for (const group of relGroups.values()) {
       const target = relationTarget(host, auth, workspaceId, description, group.relation);
       if (!target) continue;
+      if (labelFailure) {
+        for (const encoded of group.wanted.keys()) group.untried.add(encoded);
+        continue;
+      }
       const labels: Record<string, string> = {};
       const collect = (raw: AppBackendJson) => {
         if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw.rows))
@@ -1430,7 +1447,17 @@ export function createPhoneCollections(options: {
           if (isAppBackendRuntimeError(error))
             return { ok: false as const, code: error.refusal.code };
           if (error instanceof DatasetHostError) return { ok: false as const, code: error.code };
-          throw error;
+          if (
+            !recordIds ||
+            !(
+              isLimitError(error) ||
+              isDatasetWorkerFailure(error) ||
+              isDatasetReopenWaitError(error)
+            )
+          )
+            throw error;
+          labelFailure = error;
+          return { ok: false as const, code: "failed" };
         }
       };
       let pageLimit = RELATION_LABEL_LIMIT;
@@ -1460,14 +1487,19 @@ export function createPhoneCollections(options: {
         nextCursor = collect(more.result);
         hasMore = nextCursor !== null;
       }
+      if (labelFailure)
+        for (const encoded of group.wanted.keys())
+          if (!Object.hasOwn(labels, encoded)) group.lost.add(encoded);
       if (hasMore && Object.keys(labels).length < group.wanted.size) {
         const missing = [...group.wanted.entries()]
           .filter(([encoded]) => !Object.hasOwn(labels, encoded))
           .slice(0, RELATION_KEY_FALLBACK_MAX);
-        for (let i = 0; i < missing.length; i += RELATION_KEY_BATCH) {
+        // A batch goes one key at a time, so a failure is one key's and ends the lookups.
+        const together = recordIds ? 1 : RELATION_KEY_BATCH;
+        for (let i = 0; i < missing.length; i += together) {
           const batch = await Promise.all(
             missing
-              .slice(i, i + RELATION_KEY_BATCH)
+              .slice(i, i + together)
               .map(([, item]) =>
                 tryTarget({ limit: 1, filters: [{ fieldId: target.fieldId, value: item }] }),
               ),
@@ -1477,12 +1509,39 @@ export function createPhoneCollections(options: {
             if (single.ok) collect(single.result);
             else failed = true;
           }
+          if (labelFailure) {
+            group.lost.add(missing[i]![0]);
+            for (const [encoded] of missing.slice(i + 1)) group.untried.add(encoded);
+            break;
+          }
           // One record's bad key doesn't cost the rest of a batch their labels.
           if (failed && !recordIds) break;
         }
       }
       if (Object.keys(labels).length > 0)
         resolved.push({ relation: group.relation, target, fieldIds: group.fieldIds, labels });
+    }
+    if (labelFailure) {
+      // Only the records that need a lost label go, as one read alone fails. Those that need an untried one are asked
+      // for again. At least one is lost, so that comes to an end.
+      const needs = (row: AppBackendJson, which: "lost" | "untried") =>
+        relFields.some((field) =>
+          relationKeys(
+            field.relation,
+            (row as { values: Record<string, AppBackendJson> }).values[field.fieldId],
+          ).some((item) =>
+            relGroups.get(groupKey(field.relation))![which].has(JSON.stringify(item)),
+          ),
+        );
+      const left = page.rows.filter((row) => !needs(row, "lost"));
+      page.rows = left.filter((row) => !needs(row, "untried"));
+      unread = [
+        ...left
+          .filter((row) => needs(row, "untried"))
+          .map((row) => (row as { id: string | number }).id),
+        ...unread!,
+      ];
+      if (!page.rows.length && !unread.length) throw labelFailure;
     }
     const fresh = await answers(datasetId);
     const freshTable = fresh.tables.find((t) => t.tableId === tableId);

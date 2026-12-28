@@ -12,6 +12,7 @@ import {
   operationSourceToApprove,
 } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
 import { DatasetReopenWaitError } from "@dohc/app-backend-runtime/supervisor";
 import {
@@ -1888,6 +1889,63 @@ it("resolves cross-dataset relation labels and enforces visibility on the target
   expect((await byId(f, ["r00"])).body.result).toMatchObject({
     relations: { [NAME]: { '"Person r00"': "Globex Corp" } },
   });
+  // A label that can't be looked up costs a batch only the records that need it.
+  for (const [key, name] of [
+    ["r01", ""],
+    ["r02", "Person r02"],
+  ])
+    await f.host.invoke(owner, {
+      ...scope,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationId: CREATE,
+      input: { values: { [KEY]: key!, [NAME]: name!, [PAID]: false, [EMAIL]: null } },
+      idempotencyKey: key!,
+    });
+  let run = 0;
+  const failing = (at: Record<number, Error>) => {
+    run = 0;
+    f.during(() => {
+      const error = at[++run];
+      if (error) throw error;
+    });
+  };
+  const spent = new PersistentRuntimeError("worker_budget", "Too much work.");
+  // Three records take six calls, and the labels' first page is the seventh.
+  failing({ 7: spent });
+  const paged = await byId(f, ["r00", "r01", "r02"]);
+  expect(paged.body.result).toMatchObject({ status: "ready", unread: [] });
+  expect(rowKeys(paged)).toEqual(["r01"]);
+  // With that page refused, it looks up one key at a time. A failed one leaves the next untried.
+  const long = new AppBackendRuntimeError({ code: "resource_limit", message: "Too long." });
+  failing({ 7: long, 8: spent });
+  const keyed = await byId(f, ["r00", "r01", "r02"]);
+  expect(keyed.body.result).toMatchObject({ status: "ready", unread: ["r02"] });
+  expect(rowKeys(keyed)).toEqual(["r01"]);
+  failing({ 3: spent });
+  expect((await byId(f, ["r00"])).status).toBe(503);
+  failing({ 3: spent });
+  const alone = { datasetId: DATASET, tableId: PEOPLE, recordId: "r00" };
+  expect((await f.op("collectionRecords", alone)).status).toBe(503);
+  // Losing access while labels resolve still refuses it all.
+  run = 0;
+  f.during(() => {
+    if (++run !== 7) return;
+    f.showOnPhone(false);
+    throw spent;
+  });
+  expect(await byId(f, ["r00", "r01", "r02"])).toEqual(notFound);
+  f.showOnPhone(true);
+  f.during(() => undefined);
+  for (const key of ["r01", "r02"])
+    await f.host.invoke(owner, {
+      ...scope,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationId: REMOVE,
+      input: { id: key, expectedVersion: 1 },
+      idempotencyKey: `remove-${key}`,
+    });
   expect(
     await f.op("collectionRelationOptions", { datasetId: DATASET, tableId: PEOPLE, fieldId: NAME }),
   ).toEqual(ok({ options: [{ value: "Person r00", label: "Globex Corp" }], nextCursor: null }));
