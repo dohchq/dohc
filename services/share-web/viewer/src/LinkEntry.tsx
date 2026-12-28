@@ -3,9 +3,21 @@ import { Icon } from "./icons";
 import type { ViewMeta } from "./model";
 import "./LinkEntry.css";
 
+export function linkAccessSummary(meta: ViewMeta): string {
+  if (meta.access === "edit" && meta.effectiveSelector.versionId !== null)
+    return "Anyone with this link can view this saved version";
+  return `Anyone with this link can ${meta.access}`;
+}
+
 function accessDetail(meta: ViewMeta): string {
-  if (meta.access === "view") return "You can read the files and the comments.";
-  if (meta.access === "comment") return "You can read the files, and read and post comments.";
+  if (meta.access === "view")
+    return meta.channel
+      ? "You can read files and channel messages."
+      : "You can read files and comments.";
+  if (meta.access === "comment")
+    return meta.channel
+      ? "Open the channel to see if you can post."
+      : "You can post comments. Files are read-only.";
   return meta.effectiveSelector.versionId !== null
     ? "A saved version can't be edited."
     : "You can edit pages here. Editing pauses while the owner's workspace is offline.";
@@ -36,7 +48,7 @@ export function LinkAbout({
         <li>
           <Icon name="link" />
           <div>
-            <p>Anyone with this link can {meta.access}</p>
+            <p>{linkAccessSummary(meta)}</p>
             <p className="link-fact-detail">{accessDetail(meta)}</p>
           </div>
         </li>
@@ -70,7 +82,11 @@ export function LinkAgent({ secret }: { secret?: string | null }) {
       <h2 id="link-agent-title">Use with an agent</h2>
       <div className="link-agent-address">
         <code>{mcpAddress}</code>
-        <CopyAddress key={mcpAddress} text={mcpAddress} />
+        <CopyAddress
+          key={mcpAddress}
+          text={mcpAddress}
+          label={secret ? "Copy MCP address" : "Copy MCP template"}
+        />
       </div>
       {!secret && (
         <p className="link-agent-missing">
@@ -91,54 +107,47 @@ export function LinkAgent({ secret }: { secret?: string | null }) {
   );
 }
 
-type CopyState = "idle" | "copied" | "failed";
-const COPY_LABEL: Record<CopyState, string> = {
-  idle: "Copy MCP address",
-  copied: "Copied",
-  failed: "Could not copy",
-};
 /** One-click copy for the shareable `#<secret>` URL while held in memory (address bar stays scrubbed). */
-export function CopyShareLink({ secret, menu = false }: { secret: string; menu?: boolean }) {
+export function CopyShareLink({ secret }: { secret: string }) {
   return (
     <CopyAddress
       text={`${location.origin}/s/${location.search}#${secret}`}
-      idleLabel="Copy share link"
-      idleWord="Copy share link"
-      className={menu ? "menu-item" : "handoff-button secondary"}
+      label="Copy share link"
+      menu
     />
   );
 }
 
-// The viewer's own copy control: write the text, then show the result for 2 s.
+// Keep the action available after a failed copy, with a way to finish by hand.
 function CopyAddress({
   text,
-  idleLabel = COPY_LABEL.idle,
-  idleWord = "Copy",
-  className = "handoff-button primary link-agent-copy",
+  label,
+  menu = false,
 }: {
   text: string;
-  idleLabel?: string;
-  idleWord?: string;
-  className?: string;
+  label: string;
+  menu?: boolean;
 }) {
-  const { state, copy } = useCopy(text);
-  const label = state === "idle" ? idleLabel : COPY_LABEL[state];
-  const word = state === "idle" ? idleWord : COPY_LABEL[state];
+  const { state, copy } = useCopy(text, true);
+  const copied = state === "copied";
+  const failure = menu
+    ? "Could not copy. Use the original share link."
+    : "Could not copy. Select and copy the address above.";
   return (
     <>
       <button
         type="button"
-        className={className}
-        data-copy-feedback={state === "idle" ? undefined : state}
+        className={menu ? "menu-item" : "handoff-button primary link-agent-copy"}
         aria-label={label}
+        aria-describedby={menu ? "link-access-summary" : undefined}
         title={label}
         onClick={() => void copy()}
       >
-        <Icon name={state === "copied" ? "check" : state === "failed" ? "x" : "copy"} size={14} />
-        {word}
+        <Icon name={copied ? "check" : "copy"} size={14} />
+        {copied ? "Copied" : menu ? label : "Copy"}
       </button>
-      <span className="sr-only" aria-live="polite">
-        {state === "idle" ? "" : label}
+      <span className={state === "failed" ? "link-copy-error" : "sr-only"} role="status">
+        {state === "failed" ? failure : copied ? "Copied" : ""}
       </span>
     </>
   );
