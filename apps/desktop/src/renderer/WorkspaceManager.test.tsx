@@ -92,12 +92,7 @@ describe("workspace manager", () => {
     };
     bridge.listKeptTyping.mockResolvedValueOnce([kept]);
     render(
-      <WorkspaceManager
-        workspaces={[]}
-        current={null}
-        onForgot={async () => []}
-        onOpenWorkspace={() => {}}
-      />,
+      <WorkspaceManager workspaces={[]} onForgot={async () => []} onOpenWorkspace={() => {}} />,
     );
     fireEvent.click(await screen.findByTestId("notice-center-toggle"));
     const row = screen.getByTestId("notice-kept-typing");
@@ -121,7 +116,6 @@ describe("workspace manager with registered workspaces", () => {
     render(
       <WorkspaceManager
         workspaces={synced}
-        current={null}
         onForgot={async () => synced}
         onOpenWorkspace={() => {}}
       />,
@@ -167,14 +161,7 @@ describe("a copy whose share ended", () => {
   async function openMenu() {
     const user = userEvent.setup();
     const onForgot = vi.fn(async () => []);
-    render(
-      <WorkspaceManager
-        workspaces={[copy]}
-        current={null}
-        onForgot={onForgot}
-        onOpenWorkspace={() => {}}
-      />,
-    );
+    render(<WorkspaceManager workspaces={[copy]} onForgot={onForgot} onOpenWorkspace={() => {}} />);
     await user.click(await screen.findByRole("button", { name: /^More for/ }));
     return { user, onForgot };
   }

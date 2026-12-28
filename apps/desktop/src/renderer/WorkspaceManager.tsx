@@ -1,6 +1,5 @@
 import { DohcMark } from "@dohc/brand";
 import {
-  ArrowLeft,
   ChevronRight,
   Folder,
   FolderOpen,
@@ -11,22 +10,14 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type {
-  DesktopUserSettingsResult,
-  ShareHandoffStatus,
-  WorkspaceSummary as Workspace,
-} from "../ipc/bridgeContract";
+import type { ShareHandoffStatus, WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
-import { ServerLinkDialog } from "./CloudLogin";
 import { JoinSyncedWorkspace } from "./JoinSyncedWorkspace";
 import { displayPath, NewWorkspaceCard, openExistingFolder } from "./NewWorkspaceCard";
 import { OpenSharedView } from "./OpenSharedView";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
 import { cornerTime } from "./relativeTime";
-import { ReportsPrivacyDialog } from "./settings/ReportsPrivacyDialog";
 import { ConnectionNotices, useConnectionNotices } from "./shell/connectionNotices";
-import { useStandalonePrivacy } from "./shell/useStandalonePrivacy";
-import { ShellErrorReporter } from "./shell/useShellError";
 import { useWindowNotices } from "./shell/useWindowNotices";
 import { useMenuCommandsWithoutWorkspace } from "./appMenuCommands";
 import { JoinedWorkspaceMark, Titlebar, workspaceName } from "./Titlebar";
@@ -39,7 +30,7 @@ import {
 } from "./EndedCopyDialog";
 import { ipcErrorMessage } from "./ipcError";
 import { REMOVE_FAILED, RemoveFromListDialog } from "./RemoveFromListDialog";
-import { GhostButton, IconButton, ROW_PRESS } from "./ui/controls";
+import { IconButton, ROW_PRESS } from "./ui/controls";
 import { Menu } from "./ui/Menu";
 import { PendingStateAt } from "./ui/PendingState";
 import { usePendingPhase } from "./ui/useShownAfter";
@@ -131,7 +122,6 @@ const rowIdentity = (action: RowAction, workspaceId: string) =>
 
 function WorkspaceRow(props: {
   workspace: Workspace;
-  current: boolean;
   opening: boolean;
   onOpen: () => void;
   onReveal: () => void;
@@ -146,9 +136,7 @@ function WorkspaceRow(props: {
     <li
       data-testid="workspace-manager-row"
       data-workspace-id={props.workspace.workspaceId}
-      className={`dohc-row-open group flex items-center gap-2 rounded-lg px-3 py-2.5 transition-colors ${
-        props.current ? "bg-selected font-medium" : ""
-      }`}
+      className="dohc-row-open group flex items-center gap-2 rounded-lg px-3 py-2.5 transition-colors"
     >
       {props.workspace.kind === "shared" || props.workspace.shareView ? (
         <Link2 size={14} aria-hidden className="shrink-0 text-subtle" />
@@ -234,19 +222,12 @@ function WorkspaceRow(props: {
 
 export function WorkspaceManager(props: {
   workspaces: Workspace[];
-  // The workspace open behind the manager, when there is one. Back returns
-  // to it; removing it from the list drops to whatever remains.
-  current: Workspace | null;
-  userSettings?: DesktopUserSettingsResult | null;
-  onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
   // May reject: the manager stays open and a toast says why.
   onOpenWorkspace: (workspace: Workspace) => void | Promise<void>;
   onForgot: () => Promise<unknown>;
   handoffStatus?: ShareHandoffStatus;
   onDismissShareHandoff?: () => void;
   onShareHandoffOpened?: () => void;
-  connectServerUrl?: string | null;
-  onConnectServerShown?: () => void;
 }) {
   const [joining, setJoining] = useState(false);
   const [openingShare, setOpeningShare] = useState(false);
@@ -274,14 +255,6 @@ export function WorkspaceManager(props: {
     crash: crashReportNotice,
     keptTyping,
   } = useWindowNotices(null, connectionNotices);
-  const {
-    privacyOpen,
-    setPrivacyOpen,
-    savePrivacy,
-    effectivePrivacy,
-    reportsNoticeShown,
-    openNoticeTarget,
-  } = useStandalonePrivacy(props, connectionNotices);
   // Without the workspace shell, the manager answers the menu commands that
   // need no workspace. Open workspace asks for a folder, as Open folder does.
   useMenuCommandsWithoutWorkspace(
@@ -311,48 +284,6 @@ export function WorkspaceManager(props: {
   }, [handoffStatus.status]);
 
   const routeConnects = joining || openingShare || handoffStatus.status !== "idle";
-
-  const currentWorkspace = props.current;
-  const openCurrentRef = useRef<() => void>(() => undefined);
-  openCurrentRef.current = () => {
-    if (currentWorkspace) void open(currentWorkspace);
-  };
-  useEffect(() => {
-    if (
-      !currentWorkspace ||
-      joining ||
-      openingShare ||
-      privacyOpen ||
-      handoffStatus.status !== "idle" ||
-      removing !== null ||
-      endedCopy !== null
-    )
-      return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (document.documentElement.dataset.menuOpen !== undefined) return;
-      if (
-        event.target instanceof Element &&
-        event.target.closest(
-          'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
-        )
-      ) {
-        return;
-      }
-      event.preventDefault();
-      openCurrentRef.current();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    currentWorkspace,
-    handoffStatus.status,
-    joining,
-    openingShare,
-    privacyOpen,
-    removing,
-    endedCopy,
-  ]);
 
   // A failed row action is a toast and a Notices row with Try again: the list
   // stays as it was, so the row is still there to act on. Each failure has an
@@ -576,23 +507,12 @@ export function WorkspaceManager(props: {
           >
             <div className="flex h-11 items-center gap-2 px-4">
               <span className="text-[13px] font-semibold text-ink">Workspaces</span>
-              {props.current ? (
-                <GhostButton
-                  data-testid="workspace-manager-back"
-                  onClick={() => void open(props.current!)}
-                  className="ml-auto"
-                >
-                  <ArrowLeft size={14} aria-hidden />
-                  Back
-                </GhostButton>
-              ) : null}
             </div>
             <ul className="m-0 flex list-none flex-col gap-0.5 overflow-y-auto px-2 pb-2">
               {workspaces.map((workspace) => (
                 <WorkspaceRow
                   key={workspace.workspaceId}
                   workspace={workspace}
-                  current={workspace.workspaceId === props.current?.workspaceId}
                   opening={opening.includes(workspace.workspaceId)}
                   onOpen={() => void open(workspace)}
                   onReveal={() => void reveal(workspace)}
@@ -668,12 +588,6 @@ export function WorkspaceManager(props: {
           </div>
         </div>
       </div>
-      <ServerLinkDialog
-        serverUrl={props.connectServerUrl}
-        onShown={props.onConnectServerShown}
-        defer={routeConnects}
-        notices={connectionNotices}
-      />
       {removing ? (
         <RemoveFromListDialog
           workspace={removing.workspace}
@@ -694,22 +608,6 @@ export function WorkspaceManager(props: {
           }}
         />
       ) : null}
-      {privacyOpen && effectivePrivacy ? (
-        <ShellErrorReporter.Provider value={connectionNotices.reportFailure}>
-          <ReportsPrivacyDialog
-            privacy={effectivePrivacy}
-            onChange={savePrivacy}
-            onError={(message, cause, retry) =>
-              connectionNotices.reportFailure({
-                message,
-                cause,
-                retry: retry ? () => void retry() : null,
-              })
-            }
-            onClose={() => setPrivacyOpen(false)}
-          />
-        </ShellErrorReporter.Provider>
-      ) : null}
       <ConnectionNotices
         notices={connectionNotices.notices}
         reportFailure={connectionNotices.reportFailure}
@@ -717,8 +615,6 @@ export function WorkspaceManager(props: {
         onAction={connectionNotices.runNoticeAction}
         onHide={connectionNotices.hideNotice}
         onDismiss={connectionNotices.dismissNotice}
-        onShown={reportsNoticeShown}
-        onOpenTarget={openNoticeTarget}
         {...crashReportNotice}
         keptTyping={keptTyping.keptTyping}
         onDismissKeptTyping={keptTyping.dismiss}

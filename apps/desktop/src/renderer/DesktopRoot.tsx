@@ -676,7 +676,6 @@ export function DesktopRoot() {
       <WorkspacePathOpenFailures.Provider value={pathOpenFailures}>
         <WorkspaceManager
           workspaces={workspaces}
-          current={null}
           handoffStatus={shareHandoffStatus}
           onDismissShareHandoff={dismissShareHandoff}
           onShareHandoffOpened={dismissShareHandoff}
