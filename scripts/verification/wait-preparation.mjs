@@ -16,7 +16,11 @@ export async function waitForPreparation(
   } = {},
 ) {
   if (scope !== "js") throw new Error("Only JavaScript workers wait for shared preparation.");
-  const preparation = { job: "shared preparation", artifact, minutes };
+  const preparation = {
+    job: artifact === "linux-engine" ? "Linux test engine" : "shared preparation",
+    artifact,
+    minutes,
+  };
   for (const key of [
     "GITHUB_API_URL",
     "GITHUB_REPOSITORY",

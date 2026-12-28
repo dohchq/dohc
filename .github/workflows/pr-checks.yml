@@ -46,6 +46,10 @@ permissions:
   actions: read
 
 env:
+  # Git waits forever on a stalled fetch, and one stalled job can put a gate over its
+  # time budget. Stop after 30 s below 1 KiB/s, so checkout uses its own retries.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_DENY_VERSION: "0.20.2"
   CARGO_AUDIT_VERSION: "0.22.2"
@@ -340,10 +344,57 @@ jobs:
               - 'apps/mobile/plugins/**'
               - 'apps/mobile/modules/*/android/**/*.gradle'
 
+  javascript-engine:
+    name: Linux test engine
+    needs: changes
+    if: &prepare-linux (github.event_name == 'workflow_dispatch' && inputs.gate != 'android' && inputs.gate != 'windows') || needs.changes.outputs.js == 'true' || needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - id: linux-engine-key
+        if: inputs.cache != 'cold'
+        run: echo "key=$(node scripts/verification/build.mjs --engine-cache-key linux-debug)" >> "$GITHUB_OUTPUT"
+      - id: linux-engine-bin
+        if: inputs.cache != 'cold'
+        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            target/debug/dohc-workspace-engine
+            .dohc-dev/verification/build.json
+          key: ${{ steps.linux-engine-key.outputs.key }}
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
+        if: inputs.cache != 'cold' && steps.linux-engine-bin.outputs.cache-hit != 'true'
+        with:
+          shared-key: js-daemon
+          save-if: false
+      - name: Build or verify the Linux test engine
+        run: node scripts/verification/build.mjs --engine-only --no-install
+      - name: Pack the engine with its build receipt
+        run: tar -I "zstd -T0 -3" -cf /tmp/linux-engine.tar.zst .dohc-dev/verification/build.json target/debug/dohc-workspace-engine
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-engine-${{ github.run_attempt }}
+          path: /tmp/linux-engine.tar.zst
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
   javascript-prepare:
     name: shared preparation
     needs: changes
-    if: (github.event_name == 'workflow_dispatch' && inputs.gate != 'android' && inputs.gate != 'windows') || needs.changes.outputs.js == 'true' || needs.changes.outputs.rust == 'true'
+    if: *prepare-linux
     # Confinement requires Landlock on GitHub's kernel.
     runs-on: ${{ fromJSON('["ubuntu-24.04"]') }}
     timeout-minutes: 30
@@ -354,11 +405,6 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        # Workers wait for this job's Postgres image and desktop. Let checkout
-        # retry a stalled fetch before they spend minutes waiting for both.
-        env:
-          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
-          GIT_HTTP_LOW_SPEED_TIME: '30'
         with:
           ref: ${{ github.sha }}
           fetch-depth: 2
@@ -416,26 +462,10 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm --filter @dohc/app-backend-runtime build
           wait "$toolchain"
-      - id: linux-engine-key
-        if: inputs.cache != 'cold'
-        run: echo "key=$(node scripts/verification/build.mjs --engine-cache-key linux-debug)" >> "$GITHUB_OUTPUT"
-      - id: linux-engine-bin
-        if: inputs.cache != 'cold'
-        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: |
-            target/debug/dohc-workspace-engine
-            .dohc-dev/verification/build.json
-          key: ${{ steps.linux-engine-key.outputs.key }}
-      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
-        if: inputs.cache != 'cold' && steps.linux-engine-bin.outputs.cache-hit != 'true'
-        with:
-          shared-key: js-daemon
-          save-if: false
-      - name: Build the native engine and desktop once
-        # A rebuilt engine takes longer than the whole desktop build, and a second bundler slows it.
+      - name: Build the desktop while the engine runs on its own runner
         env:
-          DOHC_DESKTOP_PARALLEL_BUILD: ${{ steps.linux-engine-bin.outputs.cache-hit == 'true' && '1' || '0' }}
+          DOHC_DESKTOP_PARALLEL_BUILD: '1'
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/verification/cloud.mjs prepare
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
@@ -1064,7 +1094,7 @@ jobs:
 
   verification:
     name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'PR verification' || github.event_name == 'push' && 'Main verification' || 'Manual verification' }}
-    needs: [changes, javascript-prepare, javascript-workers, rust-archive, rust-policy, rust-tests, android, together, windows]
+    needs: [changes, javascript-engine, javascript-prepare, javascript-workers, rust-archive, rust-policy, rust-tests, android, together, windows]
     if: ${{ always() && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON((vars.BLACKSMITH_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner_provider == 'blacksmith')) && '["blacksmith-2vcpu-ubuntu-2404"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 10
@@ -1129,6 +1159,7 @@ jobs:
           }));
           // A manual run of Android or the Windows package alone starts no shared preparation.
           const confined = (process.env.EVENT_NAME === 'workflow_dispatch' && !['android', 'windows'].includes(process.env.REQUESTED_GATE)) || jobs.changes.outputs.js === 'true' || jobs.changes.outputs.rust === 'true';
+          assert.equal(jobs['javascript-engine'].result, confined ? 'success' : 'skipped', 'Linux test engine did not complete as selected');
           assert.equal(jobs['javascript-prepare'].result, confined ? 'success' : 'skipped', 'shared preparation did not complete as selected');
           const failures = verdicts.filter(verdict => verdict.status === 'rejected').map(verdict => verdict.reason);
           if (failures.length) throw new AggregateError(failures, 'Selected verification gates failed');
