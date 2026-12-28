@@ -68,6 +68,7 @@ import { buildThreadCommentTree, type ThreadCommentNode } from "./threadCommentT
 import { FailedRunLine, failedRunEnd, WaitingLine } from "./ChatThreadPanel";
 import { CopyMessageLink } from "./messageLinks";
 import { WorkStatus } from "./WorkCard";
+import { popMark } from "../reducedMotion";
 
 const NO_ATTACHMENTS: ChatAttachmentRecord[] = [];
 
@@ -130,6 +131,16 @@ export function PollChoiceRow(props: {
   className?: string;
   onClick?: () => void;
 }) {
+  const mark = useRef<HTMLSpanElement>(null);
+  const chosen = useRef(props.selected);
+  useLayoutEffect(() => {
+    const picked = props.selected && !chosen.current;
+    chosen.current = props.selected;
+    if (picked && !props.disabled && mark.current) {
+      const animation = popMark(mark.current);
+      return () => animation?.cancel();
+    }
+  }, [props.selected, props.disabled]);
   return (
     <button
       type="button"
@@ -153,6 +164,7 @@ export function PollChoiceRow(props: {
     >
       <span aria-hidden className="flex h-5 shrink-0 items-center">
         <span
+          ref={mark}
           className={`grid size-4 place-items-center rounded-full border ${
             props.selected ? "border-accent bg-accent" : "border-subtle bg-bg"
           }`}

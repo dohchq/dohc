@@ -91,10 +91,34 @@ describe("needs you stack", () => {
     stack.open();
     stack.answered(a.id, "Sent");
     expect(top()).toBe(b.id);
+    const receipt = stack.view().sent;
+    expect(receipt).toEqual({ question: a, words: "Sent" });
     expect(dropped).toHaveBeenCalledWith(a.id);
     // A read from before the answer still names it.
     stack.readChats(whole(a, b));
     expect(stack.view()).toMatchObject({ card: b, waiting: 1, after: 0 });
+    expect(stack.view().sent).toBe(receipt);
+    stack.answered(b.id, "Sent");
+    expect(stack.view().sent).toEqual({ question: b, words: "Sent" });
+  });
+
+  it("keeps a receipt for a reply that arrived second without claiming it settled the question", () => {
+    const { stack } = setup();
+    const a = chat("a", 1);
+    stack.readChats(whole(a));
+    stack.open();
+    stack.answered(a.id, "Sent", "answered-elsewhere");
+    expect(stack.view().sent).toEqual({ question: null, words: "Sent" });
+  });
+
+  it("gives no receipt for an answer arriving after the person moved on", () => {
+    const { stack } = setup();
+    const [a, b] = [chat("a", 1), chat("b", 2)];
+    stack.readChats(whole(a, b));
+    stack.open();
+    stack.skip(a.id);
+    stack.answered(a.id, "Sent");
+    expect(stack.view()).toMatchObject({ card: b, sent: null });
   });
 
   it("keeps a question answered elsewhere in place while the list is open", () => {

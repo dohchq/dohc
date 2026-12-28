@@ -176,7 +176,8 @@ export function ChatQuestionCard({
         "resolved" in result
           ? result.resolved?.find((each) => each.messageId === messageId)?.resolvedByMessageId
           : undefined;
-      if (open || (winner !== undefined && winner !== result.message.id)) {
+      const second = winner !== undefined && winner !== result.message.id;
+      if (open || second) {
         const posted = { messageId: result.message.id, body, ...choice };
         drafts.setChat(id, (current) => ({ ...current, posted }));
         if (open) return withErrorWords(NOT_MARKED, open.failure);
@@ -186,7 +187,11 @@ export function ChatQuestionCard({
           return null;
         }
       }
-      stack.answered(id, sentTo(chatAuthorLabel(asked.message), body));
+      stack.answered(
+        id,
+        sentTo(chatAuthorLabel(asked.message), body),
+        second ? "answered-elsewhere" : undefined,
+      );
       return null;
     }, "dohc could not send your answer.");
   }

@@ -32,6 +32,7 @@ import {
   type WaitingQuestion,
 } from "./needsYouStack";
 import "./needsYou.css";
+import { announceQuestions, openFromBadge, returnAnswer } from "./questionMotion";
 
 export type NeedsYouHome = {
   workspaceId: string;
@@ -269,6 +270,7 @@ export function NeedsYou({
     return result;
   }, [view.pending, home.canvasOf]);
   const button = useRef<HTMLButtonElement>(null);
+  const total = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [focused, setFocused] = useState(false);
   // Toasts take up to 440px at the bottom right. Only a list in the bottom bar can reach them.
@@ -286,6 +288,28 @@ export function NeedsYou({
   }, [open]);
   // A dialog covers the list and keeps clear of the toasts, so raised ones would only squeeze it.
   const covered = useSyncExternalStore(onDialogs, hasBlockingModal);
+  const previous = useRef<Set<string> | null>(null);
+  useLayoutEffect(() => {
+    // The source reads above can publish a newer list in this same commit.
+    if (stack.view() !== view || sources.checking) return;
+    const known = previous.current;
+    previous.current = new Set(view.pending.map((q) => q.id));
+    if (!known || !total.current || behind || covered) return;
+    const added = view.pending.filter((q) => !known.has(q.id));
+    if (added.length)
+      announceQuestions(
+        total.current,
+        added.map((q) => questionCanvas(q, lookup.current)?.id),
+      );
+  }, [view, stack, sources.checking, behind, covered]);
+  const sent = view.sent;
+  const last = useRef(sent);
+  useLayoutEffect(() => {
+    const fresh = sent !== last.current;
+    last.current = sent;
+    if (!fresh || !sent?.question || !panel.current || behind || covered) return;
+    return returnAnswer(panel.current, questionCanvas(sent.question, lookup.current)?.id);
+  }, [sent, behind, covered]);
   useToastsAbove(panel, open && crowded && !covered);
   // A second click of a double-click is meant for what it started on, never the question or Next that took its place.
   const pressed = useRef<string>(undefined);
@@ -345,6 +369,7 @@ export function NeedsYou({
     if (!open || !panel.current) return;
     panel.current.focus();
     focusAnswer(panel.current);
+    if (button.current) return openFromBadge(panel.current, button.current);
   }, [scope]);
   const words = noticesWords.questionsNeedYou(waiting, sources.cut || sources.unheard);
   const label = waiting
@@ -361,6 +386,7 @@ export function NeedsYou({
       : label;
     return (
       <button
+        ref={canvas ? undefined : total}
         type="button"
         className={children ? "cv-needs-badge" : "cv-btn cv-needs-count"}
         data-testid={canvas ? "canvas-needs-you" : "needs-you-count"}
@@ -442,7 +468,7 @@ export function NeedsYou({
         <strong title={title ?? undefined}>{title ?? noticesWords.needsYou}</strong>
         <span role="status" className="sr-only">
           {[
-            view.sent,
+            sent?.words,
             remaining > 0 &&
               noticesWords.questionsNeedYou(remaining, sources.cut || sources.unheard),
           ]
@@ -453,10 +479,10 @@ export function NeedsYou({
           <X size={15} />
         </button>
       </header>
-      {view.sent && (
-        <p aria-hidden title={view.sent} className="cv-needs-sent" data-testid="needs-you-sent">
+      {sent && (
+        <p aria-hidden title={sent.words} className="cv-needs-sent" data-testid="needs-you-sent">
           <Check size={13} />
-          <span>{view.sent}</span>
+          <span>{sent.words}</span>
         </p>
       )}
       <CardBehind.Provider value={behind}>
