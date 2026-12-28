@@ -175,10 +175,14 @@ const bridge: DohcDesktopBridge = {
   onConnectServerRequest: (listener) => subscribe(CHANNELS.connectServerRequest, () => listener()),
   cloudEnableSync: (payload) => ipcRenderer.invoke(CHANNELS.cloudEnableSync, payload),
   cloudJoinWorkspace: (payload) => ipcRenderer.invoke(CHANNELS.cloudJoinWorkspace, payload),
-  publishOwnerApp: async (payload: OwnerAppPublicationRequest) =>
-    OwnerAppPublicationResult.parse(
-      await ipcRenderer.invoke(CHANNELS.publishOwnerApp, OwnerAppPublicationRequest.parse(payload)),
-    ),
+  publishOwnerApp: async (payload: OwnerAppPublicationRequest) => {
+    // Split first-use schema construction across the IPC round trip.
+    const result = await ipcRenderer.invoke(
+      CHANNELS.publishOwnerApp,
+      OwnerAppPublicationRequest.parse(payload),
+    );
+    return OwnerAppPublicationResult.parse(result);
+  },
   onAppViewEvent: (listener) => onEvent(CHANNELS.appViewEvent, AppViewEvent, listener),
   onBrowserViewEvent: (listener) => onEvent(CHANNELS.browserViewEvent, BrowserViewEvent, listener),
   ownerAppResponses: async (payload: OwnerAppResponsesRequest) =>

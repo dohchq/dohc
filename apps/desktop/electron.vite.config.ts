@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
 import type { Plugin } from "vite";
 import { singleReact } from "../../tools/single-react";
+import { lazySchemas } from "./scripts/lazy-schemas.mjs";
 import { EXCALIDRAW_ASSET_FOLDER } from "./src/renderer/excalidrawFonts";
 
 // Electron 43.3.0 ships Chromium 150 and Node 24.18. electron-vite 5.0.0
@@ -238,6 +239,9 @@ export default defineConfig(({ mode }) => {
     preload: {
       plugins: [
         effectFree("preload"),
+        // Only preload.ts imports schemas. Like the CLI it bundles into a
+        // single file, so lazySchemas can see every use of each schema.
+        mode === "production" && lazySchemas(),
         externalizeDepsPlugin({
           exclude: preloadBundledRuntimeDeps,
         }),

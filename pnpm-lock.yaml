@@ -348,6 +348,9 @@ importers:
       lucide-react:
         specifier: ^1.30.0
         version: 1.30.0(react@19.2.8)
+      magic-string:
+        specifier: 0.30.21
+        version: 0.30.21
       marked:
         specifier: 17.0.6
         version: 17.0.6

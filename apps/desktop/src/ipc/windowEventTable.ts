@@ -61,12 +61,13 @@ export function windowEventBridge<Table extends WindowEventTable>(
   subscribe: Subscribe,
 ): WindowEventBridge<Table> {
   const bridge: Record<string, unknown> = {};
-  for (const [name, { channel, payload }] of Object.entries<WindowEventDefinition>(table)) {
+  // The packaged preload builds a schema on first read. Wait for a delivery.
+  for (const [name, row] of Object.entries<WindowEventDefinition>(table)) {
     bridge[`on${name.charAt(0).toUpperCase()}${name.slice(1)}`] = (
       listener: (event: unknown) => void,
     ) =>
-      subscribe(channel, (raw) => {
-        const parsed = payload.safeParse(raw);
+      subscribe(row.channel, (raw) => {
+        const parsed = row.payload.safeParse(raw);
         if (parsed.success) listener(parsed.data);
       });
   }
