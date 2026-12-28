@@ -137,7 +137,6 @@ import {
   type CliRequest,
   type CliResultByVerb,
   DECLARED_VERBS,
-  isDeclaredWriteVerb,
   isWindowReadVerb,
   type DeclaredWriteOf,
   type DeclaredWriteVerb,
@@ -220,6 +219,7 @@ import {
   isEndedCopyRequest,
   isPrivateCopyRequest,
   isUpdateRequest,
+  type DeviceRequest,
   type EndedCopyRequest,
   type PrivateCopyRequest,
   keptCopiesUnavailable,
@@ -2368,19 +2368,11 @@ async function makeLink(
   }
 }
 
-type WorkspaceWriteVerb = Exclude<
-  DeclaredWriteVerb,
-  UpdateRequest["verb"] | EndedCopyRequest["verb"] | PrivateCopyRequest["verb"]
->;
+type WorkspaceWriteVerb = Exclude<DeclaredWriteVerb, DeviceRequest["verb"]>;
 type DeclaredWriteRequest = Extract<CliRequest, { verb: WorkspaceWriteVerb }>;
 
 function isDeclaredWriteRequest(request: CliRequest): request is DeclaredWriteRequest {
-  return (
-    isDeclaredWriteVerb(request.verb) &&
-    !isUpdateRequest(request) &&
-    !isEndedCopyRequest(request) &&
-    !isPrivateCopyRequest(request)
-  );
+  return Object.hasOwn(DECLARED_WRITERS, request.verb);
 }
 
 // `workspace` is the caller's registry entry, or null outside every workspace.
@@ -2398,9 +2390,9 @@ async function dispatchEndedCopy(
   const { copyId } = request.args;
   if (request.verb === "endedCopyPreview") return options.endedCopies.preview({ copyId });
   const input = { copyId, previewToken: request.args.previewToken };
-  return request.verb === "endedCopyTrash"
-    ? options.endedCopies.trash(input)
-    : options.endedCopies.keep(input);
+  if (request.verb === "endedCopyTrash") return options.endedCopies.trash(input);
+  if (request.verb === "endedCopyKeep") return options.endedCopies.keep(input);
+  return request satisfies never;
 }
 
 async function dispatchPrivateCopy(
@@ -2439,6 +2431,7 @@ async function dispatchPrivateCopy(
       return copies.finish({ name, discard }, caller);
     }
   }
+  return request satisfies never;
 }
 
 // `workspace` is the caller's registry entry, or null outside every workspace.
@@ -2464,10 +2457,11 @@ async function dispatchUpdate(
       const { checked, state } = await updates.check();
       return { ok: true as const, checked, state };
     }
-    const result =
-      request.verb === "updateDownload"
-        ? await updates.download()
-        : await answerWithin(updates.install(), UPDATE_RESTART_ANSWER_MS);
+    let result;
+    if (request.verb === "updateDownload") result = await updates.download();
+    else if (request.verb === "updateRestart")
+      result = await answerWithin(updates.install(), UPDATE_RESTART_ANSWER_MS);
+    else return request satisfies never;
     if (!result)
       return {
         ok: false as const,

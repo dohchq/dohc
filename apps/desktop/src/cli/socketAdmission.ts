@@ -18,8 +18,13 @@ import {
   type DeclaredWriteOf,
   type DeclaredWriteVerb,
 } from "@dohc/cli/protocol";
+import { WRITE_DECLARATION_FAMILIES } from "@dohc/workspace-contracts/all-write-declarations";
 import { SHARE_OMITTED_CONNECTIONS } from "@dohc/workspace-contracts/links";
-import { mapNamed, type ReadAdmission } from "@dohc/workspace-contracts/operation-declaration";
+import {
+  byName,
+  mapNamed,
+  type ReadAdmission,
+} from "@dohc/workspace-contracts/operation-declaration";
 import {
   SECRET_READ_DENIED_REASON,
   classifyEngineFilePathForRead,
@@ -100,31 +105,29 @@ export const heldChangesUnavailable = unavailable(
 // workspace; declared reads start from the registry workspace and open it
 // only when their reader or rules need it; every other verb runs in the
 // opened workspace.
-const UPDATE_VERBS = ["updateCheck", "updateDownload", "updateRestart"] as const;
-export type UpdateRequest = Extract<CliRequest, { verb: (typeof UPDATE_VERBS)[number] }>;
+function deviceVerbs<Verb extends DeclaredWriteVerb>(
+  family: Record<string, { socket: { verb: Verb } }>,
+) {
+  return byName(Object.values(family), ({ socket }) => socket.verb);
+}
+
+const UPDATE_VERBS = deviceVerbs(WRITE_DECLARATION_FAMILIES.update);
+export type UpdateRequest = Extract<CliRequest, { verb: keyof typeof UPDATE_VERBS }>;
 export function isUpdateRequest(request: CliRequest): request is UpdateRequest {
-  return (UPDATE_VERBS as readonly string[]).includes(request.verb);
+  return Object.hasOwn(UPDATE_VERBS, request.verb);
 }
 
 const ENDED_RUN = "This agent run ended. Start a new run to try again.";
-const ENDED_COPY_VERBS = ["endedCopyPreview", "endedCopyTrash", "endedCopyKeep"] as const;
-export type EndedCopyRequest = Extract<CliRequest, { verb: (typeof ENDED_COPY_VERBS)[number] }>;
+const ENDED_COPY_VERBS = deviceVerbs(WRITE_DECLARATION_FAMILIES.endedCopy);
+export type EndedCopyRequest = Extract<CliRequest, { verb: keyof typeof ENDED_COPY_VERBS }>;
 export function isEndedCopyRequest(request: CliRequest): request is EndedCopyRequest {
-  return (ENDED_COPY_VERBS as readonly string[]).includes(request.verb);
+  return Object.hasOwn(ENDED_COPY_VERBS, request.verb);
 }
 
-const PRIVATE_COPY_VERBS = [
-  "privateCopyCreate",
-  "privateCopyList",
-  "privateCopyUpdate",
-  "privateCopyReview",
-  "privateCopyResolve",
-  "privateCopyMerge",
-  "privateCopyFinish",
-] as const;
-export type PrivateCopyRequest = Extract<CliRequest, { verb: (typeof PRIVATE_COPY_VERBS)[number] }>;
+const PRIVATE_COPY_VERBS = deviceVerbs(WRITE_DECLARATION_FAMILIES.privateCopy);
+export type PrivateCopyRequest = Extract<CliRequest, { verb: keyof typeof PRIVATE_COPY_VERBS }>;
 export function isPrivateCopyRequest(request: CliRequest): request is PrivateCopyRequest {
-  return (PRIVATE_COPY_VERBS as readonly string[]).includes(request.verb);
+  return Object.hasOwn(PRIVATE_COPY_VERBS, request.verb);
 }
 
 type DeclaredRequest = Extract<CliRequest, { verb: DeclaredVerb }>;
@@ -132,7 +135,7 @@ function isDeclaredRequest(request: CliRequest): request is DeclaredRequest {
   return isDeclaredVerb(request.verb);
 }
 
-type DeviceRequest =
+export type DeviceRequest =
   | UpdateRequest
   | EndedCopyRequest
   | PrivateCopyRequest
