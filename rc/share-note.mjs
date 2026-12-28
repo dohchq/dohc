@@ -28,6 +28,7 @@ const until = async (names, minutes, each) => {
 };
 mkdirSync(out, { recursive: true });
 if (mode === "seal") {
+  if (names.includes("lane")) throw new Error("Use a unique client name. The address for the test operator is reserved.");
   const note = readFileSync(join(process.env.RUNNER_TEMP, "rc/note.json"));
   writeFileSync(join(out, "note-lane.sealed"), seal(readFileSync(new URL("./lane.pub.pem", import.meta.url)), note));
   const missing = await until(names.map((name) => `rc-key-${name}`), 10, (name, dir) =>
