@@ -101,7 +101,7 @@ interface Layout {
 }
 
 type Match = { first: number; last: number; start: number; end: number };
-type Unit = { pos: number; node: ProseMirrorNode; letter?: string; block: number };
+type Unit = { pos: number; node: ProseMirrorNode; letter?: string; offset?: number; block: number };
 type Kept = { p: number; s: number };
 
 /** The document in `state` as the Markdown an edit matches against. */
@@ -431,22 +431,52 @@ function storedForm(target: ProseMirrorNode): ProseMirrorNode {
   }
 }
 
-function unitsOf(root: ProseMirrorNode): Unit[] {
-  const units: Unit[] = [];
+// A text node contributes one unit per UTF-16 code unit, but all of them share
+// the node and block. Store just the first position and compute the rest on demand.
+type Units = ReturnType<typeof unitsOf>;
+
+function unitsOf(root: ProseMirrorNode) {
+  const runs: (Unit & { start: number })[] = [];
+  let length = 0;
   const visit = (node: ProseMirrorNode, pos: number, block: number) => {
-    if (node.isText)
-      for (let at = 0; at < node.text!.length; at++)
-        units.push({ pos: pos + at, node, letter: node.text![at]!, block });
-    else if (!node.isBlock || node.isTextblock || node.isLeaf) units.push({ pos, node, block });
+    if (node.isBlock && !node.isTextblock && !node.isLeaf) return;
+    runs.push({ pos, node, block, start: length });
+    length += node.text?.length ?? 1;
   };
   root.forEach((top, offset, block) => {
     visit(top, offset, block);
     top.descendants((node, pos) => visit(node, offset + 1 + pos, block));
   });
-  return units;
+
+  // Walk adjacent runs during prefix and suffix scans. Only random probes
+  // need a binary search.
+  let current = 0;
+  const at = (index: number): Unit | undefined => {
+    if (index < 0 || index >= length) return;
+    const from = runs[current]!.start;
+    const to = runs[current + 1]?.start ?? length;
+    if (index === to) current += 1;
+    else if (index === from - 1) current -= 1;
+    else if (index < from || index >= to) {
+      let low = 0;
+      let high = runs.length;
+      while (low + 1 < high) {
+        const mid = (low + high) >> 1;
+        if (runs[mid]!.start <= index) low = mid;
+        else high = mid;
+      }
+      current = low;
+    }
+    const run = runs[current]!;
+    const { pos, node, block, start } = run;
+    if (!node.isText) return run;
+    const offset = index - start;
+    return { pos: pos + offset, node, block, offset, letter: node.text![offset]! };
+  };
+  return { runs, length, at };
 }
 
-const isLine = (units: Unit[], at: number) => at >= units.length || units[at]!.node.isBlock;
+const isLine = (units: Units, at: number) => at >= units.length || units.at(at)!.node.isBlock;
 
 const after = (unit: Unit) =>
   unit.letter !== undefined || unit.node.isTextblock ? unit.pos + 1 : unit.pos + unit.node.nodeSize;
@@ -476,7 +506,8 @@ function same(one: Unit, other: Unit): boolean {
   if (one.letter !== undefined)
     return (
       one.letter === other.letter &&
-      Mark.sameSet(shownMarks(one.node.marks), shownMarks(other.node.marks))
+      (one.node.marks === other.node.marks ||
+        Mark.sameSet(shownMarks(one.node.marks), shownMarks(other.node.marks)))
     );
   if (one.node.isBlock && other.node.isBlock)
     return (one.node.isTextblock && other.node.isTextblock) || one.node.eq(other.node);
@@ -486,11 +517,9 @@ function same(one: Unit, other: Unit): boolean {
 const sameLetter = (one: Unit, other: Unit) =>
   one.letter === undefined ? same(one, other) : one.letter === other.letter;
 
-function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] {
-  const base = (block: number) => {
-    const at = units.findIndex((unit) => unit.block >= block);
-    return at < 0 ? units.length : at;
-  };
+function edgesOf(layout: Layout, units: Units, match: Match): [number, number] {
+  const base = (block: number) =>
+    units.runs.find((run) => run.block >= block)?.start ?? units.length;
   if (match.start < 0) return [base(match.first), base(match.first)];
   // The writer's own stand-ins sit at the start of the private-use area.
   let code = 0xe100;
@@ -528,17 +557,19 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
   };
   const contentOf = (unit: Unit) => probed(unit, unit.pos + 1, unit.pos + 1, schema.text(marker));
   const startOf = (at: number): number => {
-    const unit = units[at]!;
+    const unit = units.at(at)!;
     if (unit.node.isTextblock) {
       const content = contentOf(unit);
       if (content >= 0) return content;
-      return units[at + 1]?.block === unit.block ? startOf(at + 1) : layout.chunks[unit.block]!.end;
+      return units.at(at + 1)?.block === unit.block
+        ? startOf(at + 1)
+        : layout.chunks[unit.block]!.end;
     }
     const end = unit.pos + (unit.letter === undefined ? unit.node.nodeSize : 1);
     const text = schema.text(marker, unit.node.isBlock ? [] : unit.node.marks);
     const put = unit.node.isBlock ? schema.nodes.paragraph!.create(null, text) : text;
     // Code writes each slash as it is.
-    const previous = units[at - 1];
+    const previous = units.at(at - 1);
     const slash =
       previous?.block === unit.block &&
       previous.letter === "\\" &&
@@ -551,7 +582,7 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
     return found;
   };
   const endOf = (at: number): number => {
-    const unit = units[at]!;
+    const unit = units.at(at)!;
     if (!unit.node.isTextblock) return startOf(at) + 1;
     const content = contentOf(unit);
     if (content >= 0) return content;
@@ -572,21 +603,37 @@ function edgesOf(layout: Layout, units: Unit[], match: Match): [number, number] 
   ];
 }
 
+function matched(before: Units, wanted: Units, reverse: boolean, alike = same): number {
+  const least = Math.min(before.length, wanted.length);
+  let kept = 0;
+  while (kept < least) {
+    const left = before.at(reverse ? before.length - 1 - kept : kept)!;
+    const right = wanted.at(reverse ? wanted.length - 1 - kept : kept)!;
+    if (!alike(left, right)) break;
+    // Marks are constant within each text node. Skip identical text only
+    // when both comparisons start at the same edge of their nodes.
+    const text = left.node.text;
+    const edge = reverse && text ? text.length - 1 : 0;
+    if (text && left.offset === edge && right.offset === edge && text === right.node.text)
+      kept += text.length;
+    else kept += 1;
+  }
+  return kept;
+}
+
 function middleOf(
-  before: Unit[],
-  wanted: Unit[],
+  before: Units,
+  wanted: Units,
   from: number,
   to: number,
   alike = same,
 ): Kept | null {
   const [n, m] = [before.length, wanted.length];
   const least = Math.min(n, m);
-  let p = 0;
-  while (p < least && alike(before[p]!, wanted[p]!)) p += 1;
-  if (p > 0 && /[\uD800-\uDBFF]/u.test(before[p - 1]!.letter ?? "")) p -= 1;
-  let s = 0;
-  while (s < least && alike(before[n - 1 - s]!, wanted[m - 1 - s]!)) s += 1;
-  if (s > 0 && /[\uDC00-\uDFFF]/u.test(before[n - s]!.letter ?? "")) s -= 1;
+  let p = matched(before, wanted, false, alike);
+  if (p > 0 && /[\uD800-\uDBFF]/u.test(before.at(p - 1)!.letter ?? "")) p -= 1;
+  let s = matched(before, wanted, true, alike);
+  if (s > 0 && /[\uDC00-\uDFFF]/u.test(before.at(n - s)!.letter ?? "")) s -= 1;
   const keep = keepOf(before, from);
   if (p < keep || s < n - to || m < keep + n - to) return null;
   p = Math.min(p, least - (n - to));
@@ -594,7 +641,8 @@ function middleOf(
   if (p + s === least && n !== m) {
     const [long, size] = n > m ? [before, n] : [wanted, m];
     let most = 0;
-    while (most < p - keep && alike(long[p - 1 - most]!, long[size - s - 1 - most]!)) most += 1;
+    while (most < p - keep && alike(long.at(p - 1 - most)!, long.at(size - s - 1 - most)!))
+      most += 1;
     for (let slid = 0; slid <= most; slid++)
       if (isLine(long, p - slid) && isLine(long, size - s - slid))
         return { p: p - slid, s: s + slid };
@@ -602,10 +650,10 @@ function middleOf(
   return { p, s };
 }
 
-const keepOf = (before: Unit[], from: number) =>
-  from > 0 && before[from - 1]!.node.isBlock ? from - 1 : from;
+const keepOf = (before: Units, from: number) =>
+  from > 0 && before.at(from - 1)!.node.isBlock ? from - 1 : from;
 
-function wholeLines(before: Unit[], wanted: Unit[], { p, s }: Kept, least: Kept): Kept | null {
+function wholeLines(before: Units, wanted: Units, { p, s }: Kept, least: Kept): Kept | null {
   const [n, m] = [before.length, wanted.length];
   while (p > 0 && !(isLine(before, p) && isLine(wanted, p))) p -= 1;
   while (s > 0 && !(isLine(before, n - s) && isLine(wanted, m - s))) s -= 1;
@@ -666,8 +714,8 @@ function widened(root: ProseMirrorNode, from: number, to: number): number {
 function stepsTo(
   root: ProseMirrorNode,
   target: ProseMirrorNode,
-  before: Unit[],
-  wanted: Unit[],
+  before: Units,
+  wanted: Units,
   { p, s }: Kept,
   early: boolean,
 ): Transform | null {
@@ -683,12 +731,12 @@ function stepsTo(
     }
     return pos;
   };
-  const at = (units: Unit[], doc: ProseMirrorNode, gap: number) =>
+  const at = (units: Units, doc: ProseMirrorNode, gap: number) =>
     whole
-      ? lifted(doc, units[gap]?.pos ?? doc.content.size)
+      ? lifted(doc, units.at(gap)?.pos ?? doc.content.size)
       : gap === 0
         ? 0
-        : after(units[gap - 1]!);
+        : after(units.at(gap - 1)!);
   const lines = linesOf(target);
   const kind = (node: ProseMirrorNode, pos: number, want: ProseMirrorNode | undefined) => {
     if (!want || node.isLeaf || node.sameMarkup(want) || !want.type.validContent(node.content))
@@ -707,7 +755,7 @@ function stepsTo(
   if (early) {
     const shift = lines.length - linesOf(root).length;
     let line = 0;
-    before.forEach(({ node, pos }, index) => {
+    before.runs.forEach(({ node, pos, start: index }) => {
       if (!node.isBlock) return;
       kind(node, pos, index < p ? lines[line] : index >= n - s ? lines[line + shift] : undefined);
       line += 1;
@@ -717,7 +765,7 @@ function stepsTo(
   const [from, to] = [at(before, root, p), at(before, root, n - s)];
   transform.replace(whole && slice.size === 0 ? widened(root, from, to) : from, to, slice);
   const now = unitsOf(transform.doc);
-  if (now.length !== m || now.some((unit, index) => !same(unit, wanted[index]!))) return null;
+  if (now.length !== m || matched(now, wanted, false) !== m) return null;
   kinds();
   const rebuilt = unlessRangeError(() => withLines(target, linesOf(transform.doc)), null);
   if (!rebuilt) return null;
@@ -736,19 +784,19 @@ const unmarked = (node: ProseMirrorNode) =>
 function readsAsAsked(
   result: ProseMirrorNode,
   target: ProseMirrorNode,
-  before: Unit[],
-  wanted: Unit[],
+  before: Units,
+  wanted: Units,
   { p, s }: Kept,
 ): boolean {
   const shown = linesOf(result);
   const lines = linesOf(target);
   if (shown.length !== lines.length) return false;
-  const wasCode = wanted
-    .map((_, at) =>
+  const wasCode = wanted.runs
+    .filter(({ node }) => node.isBlock)
+    .map(({ start: at }) =>
       at < p ? at : at >= wanted.length - s ? at - wanted.length + before.length : -1,
     )
-    .filter((_, at) => wanted[at]!.node.isBlock)
-    .map((at) => at >= 0 && before[at]!.node.type.spec.code === true);
+    .map((at) => at >= 0 && before.at(at)!.node.type.spec.code === true);
   const expected = lines.map((line, index) => {
     const read = shown[index]!;
     const kept = wasCode[index] && read.sameMarkup(line) && unmarked(read).eq(unmarked(line));

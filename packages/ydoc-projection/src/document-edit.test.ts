@@ -272,6 +272,26 @@ describe("an edit to a note whose body is one sequence", () => {
     expect(() => documentEditUpdate(state(doc), edit, open)).toThrow("half of a character");
   });
 
+  test("replaces only the middle emoji in a marked run between code blocks", () => {
+    const doc = sequenceNote("~~~js\nx()\n~~~\n\n**😀😀😀** and `same`.\n\n~~~js\nx()\n~~~");
+    const before = tokens(doc);
+    const markdown = markdownOf(doc);
+    const edit = { find: "😀😀😀", replacement: "😀😃😃😀" };
+    editedNote(doc, edit);
+    expect(markdownOf(doc)).toBe(markdown.replace(edit.find, edit.replacement));
+    const kept = new Set(ids(doc));
+    const emoji = before.filter((token) => token.kind === "letter" && "😀".includes(token.text));
+    expect(before.filter((token) => !kept.has(token.id))).toEqual(emoji.slice(2, 4));
+  });
+
+  test("checks marks even when the text of an entire run is unchanged", () => {
+    const doc = sequenceNote("Read [same](https://example.com) and **same**.");
+    const edit = { find: "example.com", replacement: "example.org" };
+    expect(() => documentEditUpdate(state(doc), edit, open)).toThrow("changes the formatting");
+    editedNote(doc, { find: "**same**", replacement: "*same*" });
+    expect(markdownOf(doc)).toBe("Read [same](https://example.com) and *same*.\n");
+  });
+
   test("refuses an attribute a note can't hold instead of dropping it", () => {
     const doc = sequenceNote("```js\nx\n```");
     expect(() =>
