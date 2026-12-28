@@ -1153,9 +1153,11 @@ it("pages through December 9999 including its last day with the host's exclusive
   await screen.findByRole("button", { name: "Show 51" });
   expect(screen.queryByRole("button", { name: "Show 52" })).toBeNull();
   expect(groupReads[0]).toMatchObject({ limit: 1 });
+  await viewIdle("calendar");
   fireEvent.click(screen.getByRole("button", { name: "Next records in this calendar" }));
   await screen.findByRole("button", { name: "Show 52" });
   expect(groupReads[1]).toMatchObject({ limit: 50, after: { id: 51, value: 51 } });
+  await viewIdle("calendar");
   fireEvent.click(screen.getByRole("button", { name: "Previous records in this calendar" }));
   await screen.findByRole("button", { name: "Show 51" });
   expect(props.onError).not.toHaveBeenCalled();
@@ -1194,6 +1196,7 @@ it("reports only whether another page exists when December's last day is beyond 
     expect(JSON.stringify(list.mock.calls.map(([, reply]) => reply))).toContain('"more":true'),
   );
   expect(JSON.stringify(list.mock.calls)).not.toContain("Unseen");
+  await viewIdle("calendar");
   fireEvent.click(screen.getByRole("button", { name: "Next records in this calendar" }));
   await screen.findByRole("button", { name: "Show 51" });
 });
