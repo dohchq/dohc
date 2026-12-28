@@ -143,6 +143,31 @@ it("classifies standalone private HTML as known and app-folder HTML as inAppFold
   expect(screen.getByRole("button").getAttribute("data-app-lookup")).toBe("known");
 });
 
+it("compares a new listing once across notes and skips it for images", () => {
+  const ctx = context();
+  const notes = ["Plan.md", "Trip.md"].map((path) => ({ path, kind: "file" as const }));
+  const read = vi.fn(() => "Photo.png");
+  const extra = {
+    get path() {
+      return read();
+    },
+    kind: "file" as const,
+  };
+  const cards = (paths: string[], files: typeof notes) =>
+    paths.map((path) => <CanvasFile key={path} ctx={{ ...ctx, files }} path={path} revision={0} />);
+  const view = render(cards(["Map.png"], notes));
+  view.rerender(cards(["Map.png"], [...notes, extra]));
+  expect(read).not.toHaveBeenCalled();
+
+  const paths = notes.map((note) => note.path);
+  view.rerender(cards(paths, notes));
+  view.rerender(cards(paths, [...notes, extra]));
+  expect(read).toHaveBeenCalledOnce();
+  view.rerender(cards(paths, [...notes.toReversed(), extra]));
+  for (const card of screen.getAllByRole("button"))
+    expect(card.getAttribute("data-links")).toBe("Trip Plan");
+});
+
 it("updates every open note's links when a note is added, renamed, moved or deleted", () => {
   const ctx = context();
   const cards = (paths: string[]) => {
