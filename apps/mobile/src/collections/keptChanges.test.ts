@@ -775,6 +775,33 @@ it("never shows or sends one account's change under another, on the same phone",
   expect(list.sent, "each sent once, by its own account").toHaveLength(2);
 });
 
+it.each([0, 1])(
+  "Sign out counts %i pending edits beside a saved notice before OK",
+  async (pending) => {
+    const disk = keptDisk();
+    const list = listServer();
+    const phone = await launch(disk, list);
+    list.next = "lose-answer";
+    await phone.add("Maya");
+    await phone.settled();
+    const { id } = phone.unsent()[0]!;
+    expect(await phone.collections.discardUnsent(id)).toBe(false);
+    if (pending) {
+      list.next = "lose-request";
+      await phone.edit("Mia");
+      await phone.settled();
+    }
+    expect(await phone.kept.count(phone.signIn)).toBe(pending);
+    expect(phone.unsent().find((entry) => entry.id === id)?.state).toBe("saved");
+    expect(onDisk(disk)).toBe(pending + 1);
+
+    // The receipt is only known in memory. Even before reopening the list, count every row.
+    disk.crash();
+    const restarted = createKeptChanges({ store: disk.launch(), held: () => false });
+    expect(await restarted.count(phone.signIn)).toBe(pending + 1);
+  },
+);
+
 it("Sign out counts the changes, deletes them, and lets no late one back", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const disk = keptDisk();

@@ -132,7 +132,7 @@ export interface KeptChanges {
     answer: Answer | { readonly error: unknown },
     first: boolean,
   ): Outcome;
-  /** How many changes Sign out would delete, in every workspace. Rejects when kept.db can't be read. */
+  /** How many unconfirmed changes Sign out would delete across workspaces. Rejects when kept.db can't be read. */
   count(signIn: Place["signIn"]): Promise<number>;
   /** Drops from memory the changes of the accounts whose rows Sign out deleted. Null: it deleted every account's. */
   forget(accounts: readonly { readonly origin: string; readonly userId: string }[] | null): void;
@@ -653,18 +653,20 @@ export function createKeptChanges({
     settle,
 
     async count(signIn) {
-      const ids = new Set(
-        [...entries.values()]
-          .filter((entry) => entry.origin === signIn.origin && entry.userId === signIn.userId)
-          .map((entry) => entry.id),
-      );
       const rows = store
         ? await store.read(
             "SELECT entry_id FROM list_changes WHERE origin = ? AND account_id = ?",
             [signIn.origin, signIn.userId],
           )
         : [];
+      const ids = new Set<string>();
       for (const row of rows) if (!leaving.has(String(row.entry_id))) ids.add(String(row.entry_id));
+      // A confirmed record still has a row until OK. Only this session knows it saved.
+      for (const entry of entries.values()) {
+        if (entry.origin !== signIn.origin || entry.userId !== signIn.userId) continue;
+        if (entry.state === "saved") ids.delete(entry.id);
+        else ids.add(entry.id);
+      }
       return ids.size;
     },
 
