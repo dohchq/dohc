@@ -31,10 +31,9 @@ export function newTests(diff) {
 /** Whether the description has a "New tests" section with something in it. */
 export function explainsNewTests(body) {
   const text = (body ?? "").replace(/<!--[\s\S]*?-->/gu, "");
-  const section = text
-    .split(/^###?[ \t]+New tests:?[ \t]*\r?$/imu)[1]
-    ?.split(/^##?[ \t]/mu)[0]
-    .trim();
+  const [, level, rest] = text.match(/^(###?)[ \t]+New tests:?[ \t]*\r?$([\s\S]*)/imu) ?? [];
+  // It ends at the next heading of the same or a higher level.
+  const section = rest?.split(new RegExp(`^#{1,${level.length}}[ \\t]`, "mu"))[0].trim();
   return Boolean(section) && !/^(?:none|n\/a)\.?$/iu.test(section);
 }
 

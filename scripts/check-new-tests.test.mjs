@@ -35,8 +35,11 @@ test("the untouched template and an empty section explain nothing", () => {
   assert.equal(explainsNewTests("## Verification\nNew tests pass."), false);
   assert.equal(explainsNewTests(section("\r\n<!-- For each group\r\nof tests -->\r\n")), false);
   assert.equal(explainsNewTests(section("None.")), false);
+  const smaller = section("").replaceAll("## ", "### ");
+  assert.equal(explainsNewTests(smaller), false, "the next section is not the reason");
   assert.equal(
     explainsNewTests(section("- `x.test.ts`: a lost answer moves the widget twice.")),
     true,
   );
+  assert.equal(explainsNewTests(section("### Moves\nA lost answer.")), true);
 });
