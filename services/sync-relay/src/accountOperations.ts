@@ -52,7 +52,7 @@ import { currentAccountFeedCursor, pathShown } from "./accountFeed";
 import { replicaChatStore } from "./automationChatWrites";
 import type { AutomationReplica } from "./automationReplicas";
 import { badRequest, notFound, RelayError } from "./errors";
-import { commandStages } from "./operationPublication";
+import { commandStages, judgeOperation, readStages, receiptReader } from "./operationPublication";
 import { untilAborted } from "./namedLiveFrameHost";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
@@ -353,7 +353,8 @@ async function answer(
         return phoneWire("fileChats", await listFileChats(chats, request.args.path, PLATFORM));
       case "chat": {
         const read = await readChat(chats, request.args, visitor.phone ? "phone" : "cli");
-        if (visitor.phone && read.ok) hideUnpublishedAnswers(storage, replica, read);
+        if (visitor.phone && read.ok)
+          await hideUnpublishedAnswers(storage, replica, read, visitor.signal);
         if ("stream" in read) return phoneWire("chatStream", read);
         return phoneWire(
           "chatThread",
@@ -400,20 +401,39 @@ async function answer(
 
 // The copy can already show its own reply and decision while the relay is still waiting
 // for them. Let the outbox show that answer until each part actually publishes.
-function hideUnpublishedAnswers(
+async function hideUnpublishedAnswers(
   storage: SyncRelayStorage,
   replica: AutomationReplica,
   read: Extract<CliResultByVerb["chat"], { ok: true }>,
+  signal: AbortSignal,
 ) {
-  const pending = new Map<string, boolean>();
-  for (const record of storage.listUnfinishedAccountOperations({
+  const unfinished = storage.listUnfinishedAccountOperations({
     workspaceId: replica.workspaceId,
     incarnation: replica.incarnation,
-  })) {
+  });
+  if (!unfinished.length) return;
+  const threads = new Set(
+    "thread" in read ? [read.thread.id] : read.stream.items.map((item) => item.threadId),
+  );
+  const answers = unfinished.flatMap((record) => {
     const decision = commandStages(record.command)?.find((stage) => stage.role === "decision");
-    if ("thread" in read && decision?.records[0]?.fields.threadId !== read.thread.id) continue;
-    const id = decision?.records[0]?.fields.resolvedByMessageId;
-    if (typeof id === "string") pending.set(id, record.messageState === "published");
+    const { threadId, resolvedByMessageId: id } = decision?.records[0]?.fields ?? {};
+    return typeof threadId === "string" && threads.has(threadId) && typeof id === "string"
+      ? [{ id, record }]
+      : [];
+  });
+  if (!answers.length) return;
+  // A sync can publish an answer before the next publication pass updates its row.
+  // Check the receipts without settling operations or waking agents from a read.
+  const receipts = await readStages(
+    receiptReader(replica, replica.workspace, signal),
+    answers.map(({ record }) => record),
+  );
+  const pending = new Map<string, boolean>();
+  for (const { id, record } of answers) {
+    const verdict = judgeOperation(storage, record, receipts, null);
+    if (verdict.stage !== "saved")
+      pending.set(id, verdict.messagePublished || record.messageState === "published");
   }
   if (!pending.size) return;
   const visible = (message: ChatThreadResult["messages"][number]) => {

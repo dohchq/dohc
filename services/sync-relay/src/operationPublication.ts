@@ -441,7 +441,7 @@ export function receiptReader(
 }
 
 // Every stage the records name, at most MAX_PUBLICATION_STAGE_KEYS a request.
-async function readStages(
+export async function readStages(
   read: ReceiptReader,
   records: readonly OperationRecord[],
 ): Promise<Map<string, StageState>> {
