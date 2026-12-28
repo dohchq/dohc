@@ -1,6 +1,5 @@
-// Runs one eval sample with Codex CLI (`codex exec`) in a temporary workspace with only the
-// dohc MCP server configured and a fresh CODEX_HOME holding only auth.json (plus AGENTS.md
-// when --skill is passed).
+// Runs Codex CLI in a temporary workspace with only dohc MCP (no server for the folder
+// baseline) and a fresh CODEX_HOME holding only auth.json and the optional skill.
 
 import { collectSample } from "./sampleProcess";
 import { spawn } from "node:child_process";
@@ -265,7 +264,16 @@ export function codexArguments(input: {
   serverCommand: string;
   serverArgs: readonly string[];
   hasSkill?: boolean;
+  paired?: "dohc" | "folder";
 }): string[] {
+  const server = [
+    "-c",
+    `mcp_servers.dohc.command=${JSON.stringify(input.serverCommand)}`,
+    "-c",
+    `mcp_servers.dohc.args=${JSON.stringify(input.serverArgs)}`,
+    "-c",
+    "mcp_servers.dohc.startup_timeout_sec=30",
+  ];
   return [
     "exec",
     "--ignore-user-config",
@@ -273,17 +281,24 @@ export function codexArguments(input: {
     "--ephemeral",
     "--skip-git-repo-check",
     "--json",
-    "--approve-for-me",
+    ...(input.paired
+      ? [
+          "--sandbox",
+          "workspace-write",
+          "-c",
+          'approval_policy="never"',
+          "-c",
+          'forced_login_method="chatgpt"',
+          "--web-search",
+          "disabled",
+          "--no-subagents",
+        ]
+      : ["--approve-for-me"]),
     "-C",
     input.root,
     "-m",
     input.model,
-    "-c",
-    `mcp_servers.dohc.command=${JSON.stringify(input.serverCommand)}`,
-    "-c",
-    `mcp_servers.dohc.args=${JSON.stringify(input.serverArgs)}`,
-    "-c",
-    "mcp_servers.dohc.startup_timeout_sec=30",
+    ...(input.paired === "folder" ? [] : server),
     ...(input.hasSkill ? ["-c", "project_doc_max_bytes=131072"] : []),
     input.prompt,
   ];
@@ -328,6 +343,7 @@ export async function runCodexSample(input: {
   timeoutMs: number;
   keepSessionRoute: boolean;
   skillPrompt?: string;
+  paired?: "dohc" | "folder";
 }): Promise<SampleOutcome & { refusals?: string[] }> {
   const sampleDir = await mkdtemp(join(tmpdir(), "dohc-eval-codex-"));
   const root = join(sampleDir, "workspace");
@@ -358,10 +374,16 @@ export async function runCodexSample(input: {
       serverCommand: process.execPath,
       serverArgs,
       hasSkill: Boolean(input.skillPrompt),
+      paired: input.paired,
     });
-    const env = input.keepSessionRoute
+    const env: NodeJS.ProcessEnv = input.keepSessionRoute
       ? { ...process.env, CODEX_HOME: codexHome }
       : codexSampleEnvironment(process.env, codexHome);
+    if (input.paired) {
+      for (const key of Object.keys(env)) {
+        if (/^(OPENAI_|CODEX_API_KEY$)/i.test(key)) delete env[key];
+      }
+    }
     const launch = resolveCodexCommand(codexArgs, env);
     const child = spawn(launch.command, launch.args, {
       cwd: root,

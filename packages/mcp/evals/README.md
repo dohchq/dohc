@@ -77,3 +77,17 @@ Cases are in `cases.ts`. `case.ts` describes every field.
 
 - The stand-in for `tool-use` cases models document and file writes on plain files and has no live editing, sync, permissions, or History. The stand-in for `everyday` cases executes real Collection contracts, SQLite schemas, and sandboxed operations, but still omits real desktop sync, relay, and OS UI flows. `verifyFrontend` checks manifests, inputs, script syntax, and dataset bindings without running the UI.
 - The eval measures how an agent chooses tools, writes valid workspace files, and recovers from refusals. It does not replace desktop QA.
+
+## Compare a Room with a plain folder
+
+From `packages/mcp`, use the [launch setup](canvas.md#launch-rehearsal) and set `MODEL` to an authorized Codex model. Inspect both prompts first.
+
+```sh
+pnpm exec tsx evals/paired.ts --model "$MODEL" --case launch-prepare,launch-compare,launch-resume,trip-compare,trip-extend,trip-over-budget --dry-run
+```
+
+Replace `--dry-run` with `--out ../../.agent-artifacts/evals/paired` for a live subscription run. This spends quota for **12 sessions**. Select fewer cases with `--case`, repeat each pair with `--samples N` (default 1), or run just the folder side with `--folder-only`. The runner alternates which goes first and runs one session at a time. Both use fresh Codex homes, ChatGPT sign-in, workspace writes, no approval escalation, no web search and a five-minute timeout. Only dohc gets the MCP server.
+
+Read `results.jsonl` by case, sample and setting. Each row records usage, calls, the answer and checks or a harness error. Use a new output folder each time. Keep the evidence private. The folder gets the same starting pages, selected paths and conversation in its prompt, with poll options rendered as text. Recovery starts from fixed interruptions in both settings. `promptChars` includes any pasted conversation (`handoffChars`). These are input sizes, not measured typing or human effort.
+
+The dohc grader also checks tool use. The folder grader checks observable answers and saved files. For launch preparation it checks paths for manual opening only. Only dohc can demonstrate saved placement. Review commands for unintended actions and requests for repeated information. Shell transcripts cannot prove every file read. Use the [manual protocol](paired-baseline.md) to measure clicks, repairs and human time.
