@@ -93,6 +93,28 @@ const inWorkspace = (paths: string[]) =>
     .sort();
 
 describe("dohc_search_files", () => {
+  it("keeps empty lines and bare carriage returns in zero-width regex matches", async () => {
+    await writeFile(join(ctx.root, "lines.txt"), "a\r\r\n\n");
+    const result = await found({ mode: "content", query: "(?:)", regex: true });
+    expect(result.matches).toMatchObject([
+      { line: 1, column: 1, preview: "a\r" },
+      { line: 1, column: 2, preview: "a\r" },
+      { line: 1, column: 3, preview: "a\r" },
+      { line: 2, column: 1, preview: "" },
+      { line: 3, column: 1, preview: "" },
+    ]);
+  });
+
+  it("counts columns within each line and keeps a bare carriage return at EOF", async () => {
+    await writeFile(join(ctx.root, "lines.txt"), "😀É\r\n\néé\r");
+    const result = await found({ mode: "content", query: "é", maxResults: 2 });
+    expect(result.matches).toMatchObject([
+      { line: 1, column: 3, preview: "😀É" },
+      { line: 3, column: 1, preview: "éé\r" },
+    ]);
+    expect(result.limitHit).toBe(true);
+  });
+
   it("finds files by name from their directory entries, reading the status of folders only", async () => {
     for (const folder of ["notes", "notes/deep", "plans"]) {
       await mkdir(join(ctx.root, folder), { recursive: true });
