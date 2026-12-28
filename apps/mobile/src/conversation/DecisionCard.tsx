@@ -38,6 +38,7 @@ export function DecisionCard({
   answers,
   draftKey,
   keepsDraft = false,
+  noticePreviewOpen = false,
 }: {
   message: Message;
   decision: Decision;
@@ -46,6 +47,8 @@ export function DecisionCard({
   draftKey?: string;
   /** Leaves the draft in its store when another answer wins, for the screen to show. */
   keepsDraft?: boolean;
+  /** Needs you shows its pictures above the card and owns Back while inspecting one. */
+  noticePreviewOpen?: boolean;
 }) {
   const theme = useTheme();
   const { state, options, details } = decision;
@@ -56,6 +59,7 @@ export function DecisionCard({
   const problem = answers?.problems.get(message.id);
   const drafts = useContext(PollDrafts);
   const room = useContext(RoomEvidence);
+  const [roomPreviewOpen, setRoomPreviewOpen] = useState(false);
   const pictures = useMemo(() => {
     if (
       !room ||
@@ -73,6 +77,7 @@ export function DecisionCard({
         scope={room}
         attachments={message.attachments}
         compare
+        onInspect={setRoomPreviewOpen}
         frames={roomPictures(room.cards, message, options)}
       />
     );
@@ -169,7 +174,10 @@ export function DecisionCard({
     updateDraft(EMPTY_DRAFT);
     void KeyboardController.dismiss();
   };
-  useBackCloses(canAnswer && selection !== null, cancelSelection);
+  useBackCloses(
+    canAnswer && selection !== null && !roomPreviewOpen && !noticePreviewOpen,
+    cancelSelection,
+  );
 
   const send = async (run: () => Promise<boolean> | void) => {
     const currentKey = key;

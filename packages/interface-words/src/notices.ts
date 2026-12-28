@@ -387,6 +387,10 @@ export const chatWords = {
   addAnswerNote: "Add a note",
   answerNote: "Note for this choice",
   comparePictures: "Compare pictures",
+  swipeToCompare: "Swipe to compare",
+  fullScreen: "Full screen",
+  previousPicture: "Previous picture",
+  nextPicture: "Next picture",
   previewPicture: (name: string) => `Preview ${name}`,
   closePicturePreview: (name: string) => `Close preview of ${name}`,
   /** Placeholder for the free-form poll answer field. */

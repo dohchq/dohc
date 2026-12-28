@@ -7,7 +7,7 @@ import {
   meetsEnginePathBounds,
   validateUserWritePath,
 } from "@dohc/workspace-contracts/workspace-paths";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Image, Modal, StyleSheet, Text, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardController } from "react-native-keyboard-controller";
@@ -16,6 +16,7 @@ import { useSignIn } from "../account/AccountProvider";
 import { useBackCloses } from "../backCloses";
 import { useHoldsLinks } from "../captureLink";
 import { ZoomableImage } from "../files/ZoomableImage";
+import { haptics } from "../haptics";
 import { ZoomIn, ZoomOut } from "../icons";
 import { RipplePressable } from "../RipplePressable";
 import type { SignIn } from "../server/account";
@@ -29,6 +30,7 @@ import { requestGenerations } from "../server/client";
 import type { ChatAttachment } from "../server/workspaceReads";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple } from "../touch";
+import { PicturePager } from "./PicturePager";
 import { ActionPill } from "./ActionPill";
 import type { EvidenceScope } from "./decisionStack";
 
@@ -224,9 +226,49 @@ function Thumbnail({
   );
 }
 
-function Tile({ scope, picture }: { scope: EvidenceScope; picture: Picture }) {
+function PictureModal({
+  title,
+  close,
+  children,
+}: {
+  title: string;
+  close(): void;
+  children: ReactNode;
+}) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
+  useHoldsLinks(true);
+  return (
+    <Modal visible onRequestClose={close} statusBarTranslucent navigationBarTranslucent>
+      <GestureHandlerRootView
+        style={{
+          flex: 1,
+          backgroundColor: theme.bg,
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom,
+          paddingLeft: insets.left,
+          paddingRight: insets.right,
+        }}
+      >
+        <View style={styles.header}>
+          <Text
+            style={[styles.label, { color: theme.ink }]}
+            numberOfLines={2}
+            ellipsizeMode="middle"
+            accessibilityLiveRegion="polite"
+          >
+            {title}
+          </Text>
+          <ActionPill label={documentWords.close} onPress={close} />
+        </View>
+        {children}
+      </GestureHandlerRootView>
+    </Modal>
+  );
+}
+
+function Tile({ scope, picture }: { scope: EvidenceScope; picture: Picture }) {
+  const theme = useTheme();
   const { name } = picture;
   const read = usePicture(scope, picture);
   const { uri, failed } = read;
@@ -234,84 +276,109 @@ function Tile({ scope, picture }: { scope: EvidenceScope; picture: Picture }) {
   useLayoutEffect(() => {
     if (uri === null) expand(false);
   }, [uri]);
-  useHoldsLinks(expanded && uri !== null);
   return (
     <>
       <Thumbnail picture={picture} read={read} onPress={() => expand(true)} />
       {expanded && uri !== null ? (
-        <Modal
-          visible
-          onRequestClose={() => expand(false)}
-          statusBarTranslucent
-          navigationBarTranslucent
-        >
-          <GestureHandlerRootView
-            style={{
-              flex: 1,
-              backgroundColor: theme.bg,
-              paddingTop: insets.top,
-              paddingBottom: insets.bottom,
-              paddingLeft: insets.left,
-              paddingRight: insets.right,
-            }}
-          >
-            <View style={styles.header}>
-              <Text
-                style={[styles.label, { color: theme.ink }]}
-                numberOfLines={2}
-                ellipsizeMode="middle"
-              >
-                {name}
-              </Text>
-              <ActionPill label={documentWords.close} onPress={() => expand(false)} />
-            </View>
-            {uri ? (
-              <ZoomableImage uri={uri} title={name} onError={failed} />
-            ) : (
-              <Text style={[styles.label, { color: theme.muted }]}>{documentWords.loading}</Text>
-            )}
-          </GestureHandlerRootView>
-        </Modal>
+        <PictureModal title={name} close={() => expand(false)}>
+          {uri ? (
+            <ZoomableImage uri={uri} title={name} onError={failed} />
+          ) : (
+            <Text style={[styles.label, { color: theme.muted }]}>{documentWords.loading}</Text>
+          )}
+        </PictureModal>
       ) : null}
     </>
   );
 }
 
 /** Keep both reads mounted while switching. Inspection has no access to the poll draft. */
-function PicturePair({ scope, pictures }: { scope: EvidenceScope; pictures: readonly Picture[] }) {
+function PicturePair({
+  scope,
+  pictures,
+  onInspect,
+}: {
+  scope: EvidenceScope;
+  pictures: readonly Picture[];
+  onInspect?(open: boolean): void;
+}) {
   const theme = useTheme();
   const reads = [usePicture(scope, pictures[0]), usePicture(scope, pictures[1])];
   const [index, inspect] = useState<number | null>(null);
-  const read = index === null ? null : reads[index];
-  const active = index === null ? null : pictures[index];
-  useBackCloses(index !== null, () => inspect(null));
+  const [full, setFull] = useState(false);
+  const open = index !== null;
+  const read = open ? reads[index] : null;
+  const active = open ? pictures[index] : null;
+  const close = () => {
+    setFull(false);
+    inspect(null);
+  };
+  useBackCloses(open, close);
   useLayoutEffect(() => {
-    if (read?.uri === null) inspect(null);
+    if (read?.uri === null) close();
   }, [read?.uri]);
+  // A swipe on the comparison must never skip the question underneath it.
+  useLayoutEffect(() => {
+    if (!open || !onInspect) return;
+    onInspect(true);
+    return () => onInspect(false);
+  }, [open, onInspect]);
+
+  const change = (next: number) => {
+    if (open && next !== index) haptics.tick();
+    inspect(next);
+  };
+  const [first, second] = pictures.map((picture, i) => {
+    const { uri, failed } = reads[i]!;
+    return uri ? { uri, title: pictureTitle(picture), onError: failed } : null;
+  });
+  const pair = first && second ? ([first, second] as const) : null;
+  const preview =
+    pair && open ? (
+      <PicturePager
+        key={JSON.stringify([pair[0].uri, pair[1].uri])}
+        pages={pair}
+        index={index}
+        onChange={change}
+      />
+    ) : active && read?.uri ? (
+      <ZoomableImage uri={read.uri} title={pictureTitle(active)} onError={read.failed} />
+    ) : (
+      <Text style={[styles.label, { color: theme.muted }]}>{documentWords.loading}</Text>
+    );
   return (
     <>
-      {pictures.length === 2 ? (
+      {pictures.length === 2 && reads.every((r) => r.uri !== null) ? (
         <Text accessibilityRole="header" style={[styles.heading, { color: theme.muted }]}>
-          {chatWords.comparePictures}
+          {open && pair ? chatWords.swipeToCompare : chatWords.comparePictures}
         </Text>
       ) : null}
       {active && read ? (
         <View style={[styles.inspector, { backgroundColor: theme.panel }]}>
-          <View style={styles.preview}>
-            {read.uri ? (
-              <ZoomableImage
-                key={read.uri}
-                uri={read.uri}
-                title={pictureTitle(active)}
-                onError={read.failed}
-              />
-            ) : (
-              <Text style={[styles.label, { color: theme.muted }]}>{documentWords.loading}</Text>
-            )}
+          <View style={styles.preview}>{full ? null : preview}</View>
+          <View style={styles.header}>
+            <Text style={[styles.label, { color: theme.ink }]} accessibilityLiveRegion="polite">
+              {pictureTitle(active)}
+            </Text>
+            <ActionPill
+              label={chatWords.fullScreen}
+              disabled={!read.uri}
+              onPress={() => setFull(true)}
+            />
           </View>
-          <Text style={[styles.previewName, { color: theme.ink }]} accessibilityLiveRegion="polite">
-            {pictureTitle(active)}
-          </Text>
+          {full && read.uri !== null ? (
+            <PictureModal title={pictureTitle(active)} close={() => setFull(false)}>
+              {preview}
+              {pair ? (
+                <View style={styles.switch}>
+                  <ActionPill
+                    label={index === 0 ? chatWords.nextPicture : chatWords.previousPicture}
+                    onPress={() => change(index === 0 ? 1 : 0)}
+                  />
+                </View>
+              ) : null}
+            </PictureModal>
+          ) : null}
         </View>
       ) : null}
       <View style={styles.pair}>
@@ -320,9 +387,9 @@ function PicturePair({ scope, pictures }: { scope: EvidenceScope; pictures: read
             key={i}
             picture={picture}
             read={reads[i]!}
-            compact={index !== null}
+            compact={open}
             expanded={index === i}
-            onPress={() => inspect(i === index ? null : i)}
+            onPress={() => (i === index ? close() : change(i))}
           />
         ))}
       </View>
@@ -335,11 +402,13 @@ export function QuestionPictures({
   scope,
   attachments,
   compare,
+  onInspect,
   frames,
 }: {
   scope: EvidenceScope;
   attachments: readonly ChatAttachment[];
   compare?: boolean;
+  onInspect?(open: boolean): void;
   frames?: ReturnType<typeof decisionImages>;
 }) {
   const [page, setPage] = useState(0);
@@ -355,6 +424,7 @@ export function QuestionPictures({
           key={JSON.stringify([scope.workspaceId, visible])}
           scope={scope}
           pictures={visible}
+          onInspect={onInspect}
         />
       ) : (
         <View style={styles.pair}>
@@ -389,7 +459,7 @@ const styles = StyleSheet.create({
   heading: { fontSize: 15, fontWeight: "600" },
   inspector: { borderRadius: 12, overflow: "hidden" },
   preview: { width: "100%", aspectRatio: 1, maxHeight: 420, justifyContent: "center" },
-  previewName: { fontSize: 15, textAlign: "center", padding: 8 },
+  switch: { padding: 12, alignItems: "center" },
   caption: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4 },
   option: { fontSize: 17, fontWeight: "600", textAlign: "center" },
   small: { height: 48 },

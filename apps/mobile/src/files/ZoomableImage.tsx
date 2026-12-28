@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Image, StyleSheet, View } from "react-native";
 import {
   GestureDetector,
+  type PanGesture,
   usePanGesture,
   usePinchGesture,
   useSimultaneousGestures,
@@ -38,10 +39,13 @@ export function ZoomableImage({
   uri,
   title,
   onError,
+  paging,
 }: {
   uri: string;
   title: string;
   onError(): void;
+  /** While zoomed, moving the picture takes priority over changing pictures. */
+  paging?: PanGesture;
 }) {
   const frame = useSharedValue({ width: 0, height: 0 });
   // The picture's width over its height, once it loads; 0 treats it as filling the frame.
@@ -98,6 +102,7 @@ export function ZoomableImage({
   });
   const pan = usePanGesture({
     enabled: zoomed,
+    block: paging,
     averageTouches: true,
     onUpdate: (event) => {
       const fit = fitted();
