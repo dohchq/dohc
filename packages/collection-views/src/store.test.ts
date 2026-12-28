@@ -65,12 +65,14 @@ describe("createCollectionStore", () => {
   });
 
   it("stores grouped results and merges groups across pages", async () => {
+    const number = 9007199254740993n;
+    const text = "bigint:9007199254740993";
     const pageOneGroups: CollectionRecordGroup[] = [
-      { value: "todo", records: [makeRecord("rec-1")] },
+      { value: number, records: [makeRecord("rec-1")] },
     ];
     const pageTwoGroups: CollectionRecordGroup[] = [
-      { value: "todo", records: [makeRecord("rec-2")] },
-      { value: "shipped", records: [makeRecord("rec-3")] },
+      { value: number, records: [makeRecord("rec-2")] },
+      { value: text, records: [makeRecord("rec-3")] },
     ];
     const executor = vi
       .fn()
@@ -86,7 +88,7 @@ describe("createCollectionStore", () => {
     await store.loadMore();
 
     const groups = store.getState().groups;
-    expect(groups?.map((group) => group.value)).toEqual(["todo", "shipped"]);
+    expect(groups?.map((group) => group.value)).toEqual([number, text]);
     expect(groups?.[0]?.records.map((record) => record.id)).toEqual(["rec-1", "rec-2"]);
   });
 });
