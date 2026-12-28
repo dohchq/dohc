@@ -1,28 +1,31 @@
-# Release-candidate builds from one pinned commit of main. This file lives only on the
-# drive/release-candidate branch and never merges. It publishes nothing and holds no secrets.
 name: Release candidate builds
-on:
+'on':
   push:
-    branches: [drive/release-candidate]
-    paths: ['.github/workflows/rc-builds.yml']
+    branches:
+      - drive/release-candidate
+    paths:
+      - .github/workflows/rc-builds.yml
 permissions:
   contents: read
 env:
-  RC: b086bd8e9a3bcfefd02b1126316ec05085791150
+  RC: 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
 jobs:
   server:
     name: Server bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      IMAGE: dohc-self-host:b086bd8e9a3bcfefd02b1126316ec05085791150
+      IMAGE: dohc-self-host:6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
       ORIGIN: https://self-host-smoke.localhost
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           ref: ${{ env.RC }}
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - name: Verify candidate commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$RC"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
       - name: Free runner disk
@@ -56,7 +59,7 @@ jobs:
           mv "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/out/dohc-release"
           cat "$RUNNER_TEMP/out/dohc-release/release.json"
           sha256sum "$RUNNER_TEMP/out/dohc-release/services.tar"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: rc-server-bundle
           path: ${{ runner.temp }}/out
@@ -73,11 +76,14 @@ jobs:
         with:
           ref: ${{ env.RC }}
           persist-credentials: false
+      - name: Verify candidate commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$RC"
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
         with:
           distribution: temurin
           java-version: 17
@@ -107,12 +113,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sdk: [iphonesimulator, iphoneos]
+        sdk:
+          - iphonesimulator
+          - iphoneos
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           ref: ${{ env.RC }}
           persist-credentials: false
+      - name: Verify candidate commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$RC"
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -143,3 +154,4 @@ jobs:
           name: rc-${{ matrix.sdk }}
           path: ${{ runner.temp }}/dohc-${{ matrix.sdk }}.tar.gz
           if-no-files-found: error
+run-name: rc-builds dry run for 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
