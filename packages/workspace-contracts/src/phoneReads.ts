@@ -137,6 +137,17 @@ const ChatMessage = z
         message.optionDetails.length === (message.options?.length ?? 0)),
   );
 
+/** The most blocks of a thread's messages a phone may say it holds. */
+export const PHONE_THREAD_BLOCKS_MAX = 512;
+const BlockTag = z.string().regex(/^[A-Za-z0-9_-]{22}$/);
+/** The blocks a phone holds, by the tags the server gave them, oldest first. */
+export const PhoneThreadKnown = z.array(BlockTag).min(1).max(PHONE_THREAD_BLOCKS_MAX);
+/** A thread's messages in blocks of `size`, oldest first with the last one short, each tagged by its content. */
+export const ThreadBlocks = z.object({
+  size: z.int().min(1),
+  tags: z.array(BlockTag).max(PHONE_THREAD_BLOCKS_MAX),
+});
+
 /** The most work references one phone read resolves. */
 export const PHONE_WORK_REFERENCE_BATCH = 64;
 
@@ -337,9 +348,18 @@ export const PHONE_READS = {
       ok: z.literal(true),
       thread: z.object({ id, title }),
       messages: z.array(ChatMessage),
+      /** Absent on an older server, which takes no `known`. A malformed one reads as absent. */
+      blocks: z.optional(ThreadBlocks).catch(undefined),
     }),
     refused("missing"),
   ]),
+  /** The op `chat` asked for a thread with `known`: each block, as its place in `known` or, when not there, whole. */
+  chatThreadChanges: z.object({
+    ok: z.literal(true),
+    thread: z.object({ id, title }),
+    size: z.int().min(1),
+    changed: z.array(z.union([count, z.object({ tag: BlockTag, messages: z.array(ChatMessage) })])),
+  }),
   fileChats: z.discriminatedUnion("ok", [FileChats.extend({ ok: z.literal(true) }), failed]),
   /** Each asked reference's destination, or null for one that's missing, deleted, elsewhere or out of reach alike. */
   workReferences: z.object({

@@ -678,6 +678,71 @@ describe("secret files through the server's copy", () => {
   });
 });
 
+describe("a phone that holds a thread", () => {
+  it("gets only the blocks that changed, whole ones for tags it made up, and nothing of a thread it can't read", async () => {
+    const { engine, h } = await relay();
+    const { onSecret } = await seedTrip(engine);
+    const chats = new ChatsLiveAdapter(engine, "trip", { workspaceId: "trip" });
+    const threadId = "thread-stay";
+    const author = { kind: "human" as const, displayName: "Ana" };
+    const say = (n: number) =>
+      chats.sendMessage({
+        workspaceId: "trip",
+        threadId,
+        messageId: `message-${n}`,
+        author,
+        authorActorKey: null,
+        body: `Hotel ${n}`,
+      });
+    for (let n = 1; n < 40; n++) await say(n);
+    const read = async (known?: unknown, thread = threadId) =>
+      await h(op("trip", "chat", { threadId: thread, ...(known === undefined ? {} : { known }) }));
+    const whole = async () =>
+      PHONE_READS.chatThread.parse(await answer(await read(), "chatThread"));
+    const changed = async (known: string[]) =>
+      PHONE_READS.chatThreadChanges.parse(await answer(await read(known), "chatThreadChanges"));
+
+    const first = await whole();
+    if (!first.ok || !first.blocks) throw new Error("No tags");
+    const { size, tags } = first.blocks;
+    expect([size, tags.length]).toEqual([32, 2]);
+    expect((await changed(tags)).changed).toEqual([0, 1]);
+
+    await say(40);
+    const now = await whole();
+    if (!now.ok || !now.blocks) throw new Error("No tags");
+    const tail = { tag: now.blocks.tags[1], messages: now.messages.slice(size) };
+    expect((await changed(tags)).changed).toEqual([0, tail]);
+    // A tag names the block that has it, wherever the phone lists it, and one nothing has names none.
+    const madeUp = "A".repeat(22);
+    expect((await changed([madeUp, tags[0]!])).changed).toEqual([1, tail]);
+    expect((await changed([madeUp])).changed).toEqual([
+      { tag: tags[0], messages: now.messages.slice(0, size) },
+      tail,
+    ]);
+
+    // A reaction on an old message changes its block, though the thread has the same messages.
+    await chats.setReaction({
+      workspaceId: "trip",
+      threadId,
+      messageId: "message-3",
+      emoji: "👍",
+      author: { authorId: "ana", kind: "human", displayName: "Ana" },
+      state: "added",
+    });
+    expect((await changed(now.blocks.tags)).changed).toEqual([
+      { tag: expect.any(String), messages: expect.any(Array) },
+      1,
+    ]);
+
+    const hidden = await (await read(undefined, onSecret.id)).text();
+    expect(JSON.parse(hidden)).toMatchObject({ result: { refusal: "missing" } });
+    expect(await (await read(tags, onSecret.id)).text()).toBe(hidden);
+    for (const known of [[], ["short"], Array(513).fill(madeUp), "all"])
+      expect((await read(known)).status).toBe(400);
+  });
+});
+
 describe("an account's change feed", () => {
   it("compresses allowlisted relay reads only and excludes every secret, credential, and guarded stream route", () => {
     const bearer = { authorization: "Bearer tok" };
