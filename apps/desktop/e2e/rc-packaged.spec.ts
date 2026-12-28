@@ -2094,37 +2094,40 @@ test("a local save is recoverable in Notices after another computer replaces or 
   const personHere = person("Lia");
   const web = await (await browserFor()).newPage();
   const {home} = await firstComputer(one, personHere, web);
+  const path="renders/note.md";
+  const initial=Buffer.from("Original note\n");
+  const files=[{path,remove:true,local:Buffer.from("Local only "+randomBytes(8).toString("hex")+"\n")}];
+  mkdirSync(join(home.rootPath,"renders"),{recursive:true});
+  writeFileSync(join(home.rootPath,path),initial);
   const other = await secondComputer(two, personHere, web);
-  const files = [{path:"renders/note.md", remove:false, local:Buffer.from("Local only "+randomBytes(8).toString("hex")+"\n"),next:Buffer.from("Incoming note\n")}];
-  const current = (path:string) => {
-    try { return readFileSync(join(other.rootPath,path)); } catch { return null; }
+  const current = (p:string) => {
+    try { return readFileSync(join(other.rootPath,p)); } catch { return null; }
   };
+  await within("both computers have the original",90,()=>current(path)?.equals(initial)===true);
+  await stop(two);
   const rules=join(other.rootPath,".dohc","files.toml");
   expect(existsSync(rules)).toBe(false);
   writeFileSync(rules,'[[rule]]\npath = "renders/**"\ntracked = false\n');
-  await stop(two);
-  mkdirSync(join(other.rootPath,"renders"),{recursive:true});
-  mkdirSync(join(home.rootPath,"renders"),{recursive:true});
-  const written=new Set<string>();
-  for(const f of files) {
-    writeFileSync(join(other.rootPath,f.path),f.local);
-    written.add(f.path);
-    writeFileSync(join(home.rootPath,f.path),f.next);
-  }
-  await delay(3000);
-  writeFileSync(join(home.rootPath,"After.md"),"Arrived");
   await launch(two);
   await ready(two.page);
-  await within("incoming batch arrived",150,()=>read(other.rootPath,"After.md").includes("Arrived"));
+  await delay(6000);
+  const written=new Set<string>([path]);
+  writeFileSync(join(other.rootPath,path),files[0].local);
+  rmSync(join(home.rootPath,path));
+  await delay(5000);
+  writeFileSync(join(home.rootPath,"After.md"),"Arrived");
+  await within("incoming deletion batch arrived",150,()=>read(other.rootPath,"After.md").includes("Arrived"));
   await delay(8000);
-  expect(current(files[0].path)?.equals(files[0].local)).toBe(true);
+  expect(current(path)?.equals(files[0].local)).toBe(true);
   rmSync(rules);
-  await within("the incoming file replaced the now tracked path",120,()=>current(files[0].path)?.equals(files[0].next));
   const drafts = () => two.page.evaluate(async workspaceId =>
     (await (window as unknown as Api).dohcDesktop.listPrivateDrafts({workspaceId})).drafts,
     other.workspaceId);
   const kept = async () => (await drafts()).filter(d=>files.some(f=>f.path===d.path&&written.has(f.path)&&f.local.length===d.bytes));
-  await within("a local save was rescued",100,async ()=>(await kept()).length>0);
+  await delay(12000);
+  say("After including the path again, local text still in place: "+(current(path)?.equals(files[0].local)===true));
+  say("Private copies: "+(await kept()).length);
+  await within("a local save was rescued",45,async ()=>(await kept()).length>0);
   const before=await kept();
   say("Rescued "+before.map(d=>d.path).join(", "));
   await stop(two);
@@ -2133,18 +2136,18 @@ test("a local save is recoverable in Notices after another computer replaces or 
   await within("rescued saves remain after restart",90,async()=>{const after=await kept();return before.every(d=>after.some(a=>a.version===d.version && a.path===d.path));});
   await delay(8000);
   for (const folder of [other.rootPath,home.rootPath]) {
-    expect(readdirSync(join(folder,"renders"))).toEqual(["note.md"]);
-    expect(readFileSync(join(folder,files[0].path))).toEqual(files[0].next);
+    if (existsSync(join(folder,"renders"))) expect(readdirSync(join(folder,"renders"))).toEqual([]);
+    expect(existsSync(join(folder,path))).toBe(false);
   }
   await two.page.getByTestId("notice-center-toggle").click();
   const center = two.page.getByTestId("notice-center");
   await expect(center).toBeVisible();
   await shoot(two.page,"notices-after-restart");
-  for(const remove of [false,true]){
+  for(const remove of [true]){
     const f=files.find(f=>f.remove===remove&&before.some(d=>d.path===f.path));
     if(!f){ say("Race not reached for "+(remove?"removal":"overwrite")); continue; }
     if(remove) expect(existsSync(join(other.rootPath,f.path))).toBe(false);
-    else expect(current(f.path)?.equals(f.next)).toBe(true);
+
     const row=center.locator("[data-notice-row]").filter({hasText:"Kept your version of "+f.path}).first();
     await expect(row).toBeVisible();
     const target=join(out,"Recovered-"+f.path.replaceAll("/","-"));
