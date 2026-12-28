@@ -1741,6 +1741,32 @@ pub(crate) fn push_identity(
 }
 
 impl PushWorkspaceProgress {
+    fn prepare_exports(
+        &mut self,
+        store: &mut EngineStore,
+        workspace_id: &str,
+        faults: &dyn FaultInjector,
+        leases: &dyn crate::LeaseProbe,
+        now_ms: i64,
+    ) -> Result<Vec<crate::SharingDeclined>, RelayError> {
+        let declined = crate::live_audit::enrollment::prepare_exports(
+            store,
+            workspace_id,
+            faults,
+            leases,
+            now_ms,
+            &mut self.writer_cache_reset_required,
+        )
+        .map_err(local)?;
+        select_file_versions(
+            &mut self.file_versions_selected,
+            store,
+            workspace_id,
+            faults,
+        )?;
+        Ok(declined)
+    }
+
     /// Begin a new call in an unfinished scan. Keep refusals and retry
     /// counts, never proof of upload, a list of files to send or a cursor.
     /// The first read checks the identity again and forgets an older feed.
@@ -2679,21 +2705,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             .map_err(local)?;
         let mut sharing_declined = Vec::new();
         if !hosted {
-            sharing_declined = crate::live_audit::enrollment::prepare_exports(
-                store,
-                workspace_id,
-                faults,
-                leases,
-                now_ms,
-                &mut progress.writer_cache_reset_required,
-            )
-            .map_err(local)?;
-            select_file_versions(
-                &mut progress.file_versions_selected,
-                store,
-                workspace_id,
-                faults,
-            )?;
+            sharing_declined =
+                progress.prepare_exports(store, workspace_id, faults, leases, now_ms)?;
         }
         let mut origins = list_workspace_origins(store, workspace_id).map_err(local)?;
         let mut pushed = 0_usize;
@@ -2741,24 +2754,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
                 }
             }
-            sharing_declined.extend(
-                crate::live_audit::enrollment::prepare_exports(
-                    store,
-                    workspace_id,
-                    faults,
-                    leases,
-                    now_ms,
-                    &mut progress.writer_cache_reset_required,
-                )
-                .map_err(local)?,
-            );
-            enrollment_prepared = true;
-            select_file_versions(
-                &mut progress.file_versions_selected,
+            sharing_declined.extend(progress.prepare_exports(
                 store,
                 workspace_id,
                 faults,
-            )?;
+                leases,
+                now_ms,
+            )?);
+            enrollment_prepared = true;
             // Re-read so the probe's backfill enters the push loop.
             origins = list_workspace_origins(store, workspace_id).map_err(local)?;
         }
@@ -3064,24 +3067,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         .map(|refusal| crate::hosted::push_refusal(workspace_id, refusal)),
                 );
                 if !enrollment_prepared {
-                    sharing_declined.extend(
-                        crate::live_audit::enrollment::prepare_exports(
-                            store,
-                            workspace_id,
-                            faults,
-                            leases,
-                            now_ms,
-                            &mut progress.writer_cache_reset_required,
-                        )
-                        .map_err(local)?,
-                    );
-                    enrollment_prepared = true;
-                    select_file_versions(
-                        &mut progress.file_versions_selected,
+                    sharing_declined.extend(progress.prepare_exports(
                         store,
                         workspace_id,
                         faults,
-                    )?;
+                        leases,
+                        now_ms,
+                    )?);
+                    enrollment_prepared = true;
                     for added in list_workspace_origins(store, workspace_id).map_err(local)? {
                         if seen_origins.insert(added.clone()) {
                             origins.push_back(added);
