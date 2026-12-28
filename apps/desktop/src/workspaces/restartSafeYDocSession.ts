@@ -207,6 +207,9 @@ export type RestartSafeYDocSessionDeps = RestartSafeYDocSessionHooks & {
   // daemon once a relaunched daemon is published.
   sessions: Pick<EngineWorkspaceSessions, "run" | "hasAvailableClient" | "onClientChanged">;
   openProvider: YDocProviderOpener;
+  // A provider acquired before initialization failed never gets a live entry.
+  // Keep its eviction reachable from the capture if the daemon refuses it.
+  evictFailedOpen: (path: string, cause: unknown, evict: () => Promise<void>) => Promise<void>;
   // How long an edit waits before its settle. Omitted uses the provider's
   // default.
   settleDebounceMs?: number;
@@ -727,6 +730,14 @@ export async function openRestartSafeRustYDocSession(
   const clients = new WeakMap<EngineYdocProviderSession, EngineDaemonClient>();
   const gone = (generation: EngineYdocProviderSession): boolean =>
     !sessions.hasAvailableClient(clients.get(generation));
+  const evictGeneration = async (held: EngineYdocProviderSession): Promise<void> => {
+    try {
+      await held.evict();
+    } catch (error) {
+      // A killed engine can't answer, and has no lease left to release.
+      if (!gone(held)) throw error;
+    }
+  };
   let closed = false;
   let dead = false;
   const deadSessionToken = {};
@@ -878,6 +889,21 @@ export async function openRestartSafeRustYDocSession(
     }
   };
   const settleOwed = (): boolean => !settleForgiven && updatesSettled < updatesCounted;
+  let initialized = false;
+  let reconnectAfterOpen: (() => void) | undefined;
+  // A peer update can start the provider's timer before the opening disk
+  // read finishes. Keep its deadline, but never save a failed open.
+  let settleAfterOpen: (() => void) | undefined;
+  const scheduleInitialSettle = (settle: () => void, ms: number) => {
+    const timer = setTimeout(() => {
+      if (initialized) settle();
+      else settleAfterOpen = settle;
+    }, ms);
+    return () => {
+      clearTimeout(timer);
+      if (settleAfterOpen === settle) settleAfterOpen = undefined;
+    };
+  };
   const openGeneration = async (
     seedAbsentLineage: boolean,
     openOptions?: { retryTransportErrors?: boolean },
@@ -901,6 +927,12 @@ export async function openRestartSafeRustYDocSession(
           if (opened === null || closed || !isEngineSessionReconnectError(error)) {
             return;
           }
+          // A rebind can settle a replacement. Wait for the disk read and
+          // initial delivery to succeed before this session can do either.
+          if (!initialized) {
+            reconnectAfterOpen = () => requestReconnect(error);
+            return;
+          }
           checkpointUnresolved();
           const failed = opened;
           void append(async () => {
@@ -918,6 +950,7 @@ export async function openRestartSafeRustYDocSession(
           versionId: input.versionId,
           path: input.path,
           seedAbsentLineage,
+          ...(!initialized ? { scheduleSettle: scheduleInitialSettle } : {}),
           ...(deps.settleDebounceMs !== undefined
             ? { settleDebounceMs: deps.settleDebounceMs }
             : {}),
@@ -1475,32 +1508,43 @@ export async function openRestartSafeRustYDocSession(
   // outside that budget, and keep the full ladder.
   await deps.waitForTypingRecovery?.();
   current = await openGeneration(true);
-  checkpointContentKind = current.contentKind;
-  canonicalDoc = current.doc;
-  Y.applyUpdate(recordedDoc, Y.encodeStateAsUpdate(canonicalDoc));
-  canonicalLineageClaimId = current.lineageClaimId ?? null;
-  sessionObjectId = current.objectId;
-  recordedStateVector = Y.encodeStateVector(canonicalDoc);
-  if (deps.writeTypingCheckpoint)
-    diskHeadSha256 = await readFile(join(rootPath, input.path))
-      .then(sha256Hex)
-      .catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return null;
-        throw error;
-      });
-  const initialOpening = openingRemoteUpdates.get(current);
-  if (initialOpening) {
-    initialOpening.installed = true;
-    openingRemoteUpdates.delete(current);
-    for (const { update, head } of initialOpening.updates) {
-      input.onRemoteUpdate(update, head);
+  let initialUpdate: Uint8Array;
+  try {
+    checkpointContentKind = current.contentKind;
+    canonicalDoc = current.doc;
+    Y.applyUpdate(recordedDoc, Y.encodeStateAsUpdate(canonicalDoc));
+    canonicalLineageClaimId = current.lineageClaimId ?? null;
+    sessionObjectId = current.objectId;
+    recordedStateVector = Y.encodeStateVector(canonicalDoc);
+    if (deps.writeTypingCheckpoint)
+      diskHeadSha256 = await readFile(join(rootPath, input.path))
+        .then(sha256Hex)
+        .catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return null;
+          throw error;
+        });
+    const initialOpening = openingRemoteUpdates.get(current);
+    if (initialOpening) {
+      initialOpening.installed = true;
+      openingRemoteUpdates.delete(current);
+      for (const { update, head } of initialOpening.updates) {
+        input.onRemoteUpdate(update, head);
+      }
     }
+    // A daemon update can arrive after the provider has encoded its initial
+    // state but before this generation is installed. The provider has already
+    // applied it to `doc`; encode the installed canonical state so the
+    // renderer cannot initialize from the stale pre-update snapshot.
+    initialUpdate = Y.encodeStateAsUpdate(canonicalDoc);
+  } catch (error) {
+    closed = true;
+    const held = current;
+    current = null;
+    canonicalDoc = null;
+    recordedDoc.destroy();
+    await deps.evictFailedOpen(input.path, error, () => evictGeneration(held));
+    throw error;
   }
-  // A daemon update can arrive after the provider has encoded its initial
-  // state but before this generation is installed. The provider has already
-  // applied it to `doc`; encode the installed canonical state so the
-  // renderer cannot initialize from the stale pre-update snapshot.
-  const initialUpdate = Y.encodeStateAsUpdate(canonicalDoc);
   const objectId = current.objectId;
   const sessionVersionId = current.versionId;
   const contentKind = current.contentKind;
@@ -1926,10 +1970,7 @@ export async function openRestartSafeRustYDocSession(
         // generation still holds the lease, including a dead wrapper's
         // retained release obligation.
         const held = current ?? releaseObligation;
-        await held?.evict().catch((error: unknown) => {
-          // A killed engine can't answer, and has no lease left to release.
-          if (!gone(held)) throw error;
-        });
+        if (held) await evictGeneration(held);
         releaseObligation = null;
         if (unrecorded) {
           // The next open of this path, in whichever version, would import it.
@@ -2093,6 +2134,11 @@ export async function openRestartSafeRustYDocSession(
     unregisterTypingCheckpoint();
     stopRevivingOnRelaunch();
   };
+  initialized = true;
+  reconnectAfterOpen?.();
+  reconnectAfterOpen = undefined;
+  settleAfterOpen?.();
+  settleAfterOpen = undefined;
   return {
     session: restartSafeSession,
     head: openedHead,

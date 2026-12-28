@@ -2601,11 +2601,28 @@ export function createWorkspaceEngineCapture(
     };
   }
 
+  // Both open paths run on the capture chain. Only an open that acquired
+  // a provider and failed before handing it out can leave an eviction here.
+  const { failedOpenEvictions } = liveDocuments;
+
   // What every live Page session this capture opens needs from it.
   const ydocSessionDeps: RestartSafeYDocSessionDeps = {
     workspace: { workspaceId, rootPath, attachmentId },
     sessions: options.rustEngineSessions,
     openProvider: options.openRustYDocProviderSession ?? openEngineYdocProviderSession,
+    evictFailedOpen: (path, cause, evict) => {
+      const release = async (opening?: { cause: unknown }): Promise<void> => {
+        try {
+          await evict();
+          failedOpenEvictions.delete(path);
+        } catch (error) {
+          failedOpenEvictions.set(path, release);
+          onError(`ydoc evict of ${path}`, error);
+          throw new YDocSessionUnreleasedError(path, opening ? opening.cause : error);
+        }
+      };
+      return release({ cause });
+    },
     settleDebounceMs: options.settleDebounceMs,
     createId,
     onError,
@@ -3288,6 +3305,8 @@ export function createWorkspaceEngineCapture(
   // Closes every open page before a version change. A page on its file saves to
   // it. Any other never stops the change: Notices keeps its unsaved text.
   async function closePagesForVersionChange(summary: string): Promise<void> {
+    // The daemon's version fence settles any session it still sees.
+    for (const evict of failedOpenEvictions.values()) await evict();
     let released = false;
     for (const entry of [...liveYDocSessions.values()]) {
       const onFile = await entry.holdsItsFile();
@@ -4066,6 +4085,7 @@ export function createWorkspaceEngineCapture(
       // Only an orphan. A failing-close session someone still holds is
       // converged by its holder and by the version ops, and a second open
       // of it must keep refusing.
+      await failedOpenEvictions.get(input.path)?.();
       const retained = liveYDocSessions.get(input.path);
       if (retained?.status === "failing-close" && retained.orphaned) {
         try {
@@ -4712,6 +4732,7 @@ export function createWorkspaceEngineCapture(
           return result?.materialized === true;
         };
         try {
+          await failedOpenEvictions.get(input.path)?.();
           if (writeCancelled) {
             // Only L is left. Never open a session here: the path this
             // debt names is gone, or its write is refused for good, and
@@ -7825,7 +7846,7 @@ export function createWorkspaceEngineCapture(
               : `dohc could not save the last edits to ${path}. ${errorMessage(cause)}`,
             { cause },
           );
-        for (const path of [...liveDocuments.sessions.keys()]) {
+        for (const path of [...failedOpenEvictions.keys(), ...liveDocuments.sessions.keys()]) {
           await liveDocuments
             .closeSessions([path], "Saved latest edits before copying the workspace")
             .catch((error: unknown) => {
@@ -9471,6 +9492,8 @@ export function createWorkspaceEngineCapture(
         daemonCaptureHealthTimer = null;
       }
       await chain;
+      // A failed eviction must not prevent the remaining stores from closing.
+      for (const evict of failedOpenEvictions.values()) await evict().catch(() => undefined);
       await discardObsoleteDrafts();
       try {
         if (store) {
