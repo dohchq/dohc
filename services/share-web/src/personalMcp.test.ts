@@ -160,14 +160,24 @@ it("lists the workspaces from the reach check that starts each request", async (
 });
 
 it("keeps the exact answer link in private Room history", async () => {
-  const question = message(1, { decisionState: "resolved", options: ["A", "B"], chosenOption: "B", resolvedByMessageId: "message-2" });
+  const question = message(1, {
+    decisionState: "resolved",
+    options: ["A", "B"],
+    chosenOption: "B",
+    resolvedByMessageId: "message-2",
+    resolvedByRelaySeq: 2,
+  });
   const client = await fixture({
     answer: () => Response.json({ ok: true, messages: [question], olderCursor: null }),
   }).connect();
-  expect(structured(await client.callTool({
-    name: "dohc_read_channel",
-    arguments: { workspace: "fundraiser", channel: "room" },
-  }))).toMatchObject({ messages: [question] });
+  expect(
+    structured(
+      await client.callTool({
+        name: "dohc_read_channel",
+        arguments: { workspace: "fundraiser", channel: "room" },
+      }),
+    ),
+  ).toMatchObject({ messages: [question] });
 });
 
 const VIEW_ONLY = {

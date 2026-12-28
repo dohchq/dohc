@@ -181,6 +181,17 @@ const pageSchema = z.object({
   messages: z.array(messageSchema),
   olderCursor: z.number().int().nonnegative().nullable(),
 });
+const channelPageSchema = pageSchema.extend({
+  messages: z.array(
+    messageSchema.extend({
+      decisionState: z.enum(["open", "resolved"]).optional(),
+      options: z.array(z.string()).optional(),
+      chosenOption: z.string().optional(),
+      resolvedByMessageId: z.string().optional(),
+      resolvedByRelaySeq: z.number().int().positive().optional(),
+    }),
+  ),
+});
 // One Comment thread, with the path its file has or, once deleted, last had.
 const threadPageSchema = pageSchema.extend({ threadId: z.string(), filePath: z.string() });
 const postedSchema = z.object({
@@ -243,7 +254,7 @@ const INSTRUCTIONS =
   "dohc_list_workspaces lists the workspaces you reach and your level in each: view reads files and chat, " +
   "comment also posts in chat and on files, and edit also changes Collections in your owner's own workspaces. " +
   "Read a file with dohc_read_file by its path; dohc_list_files lists paths but can be truncated. " +
-  "Answer questions without changing work. Keep the full conditions of a decision within its original scope. Before editing, reread the original, preserve other edits and verify the saved result. " +
+  "Answer questions without changing work. For a private Room decision, find the Room with dohc_list_groups and read dohc_read_channel. Keep the full conditions of the exact reply within the question's scope. A choice grants no access. Before editing, reread the original, preserve other edits and verify the saved result. " +
   "Use dohc_wait_for_messages in a loop when asked to listen. Reply in the originating workspace and thread with dohc_post_channel or dohc_post_discussion where permitted. Keep other workspaces private. " +
   "The only files you can write are a Collection's collection.yaml, its automations.yaml, and new Markdown records, " +
   "with dohc_write_collection_files. Where dohc_edit_document is offered, you can also edit a live Markdown document. " +
@@ -566,7 +577,10 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
       description:
         "Read a channel your owner can read, in a workspace you can reach: your direct messages with your owner, a Group's channel, " +
         "or another channel a message names. A canvas Room can't be read while it's shared. " +
-        "Each message from dohc_wait_for_messages names its channel. Messages come newest first: pass before=olderCursor for earlier ones. " +
+        "Each message from dohc_wait_for_messages names its channel. Messages come newest first. Follow olderCursor with before even on empty pages. " +
+        "For a private Room question with decisionState resolved, match resolvedByMessageId and resolvedByRelaySeq to the reply's messageId and relaySeq in the same thread. " +
+        "To fetch that reply directly, pass before equal to resolvedByRelaySeq plus one and limit 1. Keep the full reply including any conditions, even with a chosenOption or newer replies. " +
+        "If the decision or exact reply is missing, deleted or too large, leave dependent work untouched. " +
         UNVERIFIED_LINK,
       annotations: READS,
       inputSchema: z.object({
@@ -590,7 +604,7 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
             ...(before === undefined ? {} : { before }),
             ...(limit === undefined ? {} : { limit }),
           }),
-          pageSchema,
+          channelPageSchema,
           {
             not_found: "dohc could not find this channel in this workspace.",
             bad_request: "dohc could not read this channel. Check its workspace and channel id.",
@@ -994,7 +1008,7 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
         "Each names its workspace, and its channel or, for a thread on a file, its path. " +
         "Call in a loop with the returned cursor; without a cursor, it starts from when you signed in. " +
         "It answers as soon as a message arrives, or with no messages once timeoutMs passes. more means messages remain: call again at once. " +
-        "Your own posts are not returned. Nothing is marked read.",
+        "Your own posts are not returned. Nothing is marked read. Use dohc_read_channel for Room decisions, including earlier ones.",
       annotations: READS,
       inputSchema: z.object({
         cursor: z

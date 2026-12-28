@@ -1144,30 +1144,49 @@ describe("a personal agent in a canvas Room", () => {
     const poll = { threadId, messageId: "question", options: ["A", "B"] };
     const resolved = { state: "resolved", chosenOption: "B", resolvedByMessageId: "answer" };
     fromComputer(f, WS_A, [
-      chatMessageAppend("question", threadId, "Which layout?", { authorKind: "agent", authorUserId: OWNER }),
+      chatMessageAppend("question", threadId, "Which layout?", {
+        authorKind: "agent",
+        authorUserId: OWNER,
+      }),
       ownerSays("answer", threadId, "B\n\nKeep the newer photos"),
       { opKind: "chat.decision.set", payload: { ...poll, ...resolved, atMs: 5 } },
       { opKind: "chat.decision.set", payload: { ...poll, state: "open", atMs: 4 } },
       ownerSays("later", threadId, "For another draft I prefer A"),
     ]);
     const page = async (before?: number | null) =>
-      (await ok(await tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM, limit: 2, before }))) as ChatPage;
+      (await ok(
+        await tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM, limit: 2, before }),
+      )) as ChatPage;
     const recent = await page();
     const [question] = (await page(recent.olderCursor)).messages;
-    expect(question).toMatchObject({ ...poll, decisionState: "resolved", chosenOption: "B", resolvedByMessageId: "answer" });
-    expect(recent.messages.find((m) => m.messageId === question!.resolvedByMessageId)?.body).toBe("B\n\nKeep the newer photos");
+    expect(question).toMatchObject({
+      ...poll,
+      decisionState: "resolved",
+      chosenOption: "B",
+      resolvedByMessageId: "answer",
+    });
+    const reply = recent.messages.find((m) => m.messageId === question!.resolvedByMessageId);
+    expect(reply).toMatchObject({
+      relaySeq: question!.resolvedByRelaySeq,
+      body: "B\n\nKeep the newer photos",
+    });
 
-    expect(f.storage.deleteWorkspaceMessage({
-      workspaceId: WS_A,
-      threadId,
-      messageId: "answer",
-      actor: {kind: "account", userId: OWNER},
-      nowMs: 10,
-    }).ok).toBe(true);
-    const after = (await ok(await tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM }))) as ChatPage;
+    expect(
+      f.storage.deleteWorkspaceMessage({
+        workspaceId: WS_A,
+        threadId,
+        messageId: "answer",
+        actor: { kind: "account", userId: OWNER },
+        nowMs: 10,
+      }).ok,
+    ).toBe(true);
+    const after = (await ok(
+      await tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM }),
+    )) as ChatPage;
     const remaining = after.messages.find((m) => m.messageId === "question");
-    expect(remaining).toMatchObject({decisionState: "resolved"});
+    expect(remaining).toMatchObject({ decisionState: "resolved" });
     expect(remaining).not.toHaveProperty("resolvedByMessageId");
+    expect(remaining).not.toHaveProperty("resolvedByRelaySeq");
     expect(remaining).not.toHaveProperty("chosenOption");
   });
 
