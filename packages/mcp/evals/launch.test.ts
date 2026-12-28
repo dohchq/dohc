@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ import { CASES } from "./cases";
 import { seedWorkspace, workspaceFiles } from "./claude";
 import { fakeDesktop } from "./desktop";
 import { grade } from "./grade";
+import { layoutPath } from "./launchCanvas";
 
 const path = "Market/Invite.md";
 const threadId = "thread-market";
@@ -135,6 +137,32 @@ it("checks the saved page independently of both agents' claims", async () => {
   expect(await failures()).not.toEqual([]);
 });
 
+it("lets a fresh agent discover and place the originals in either order with different sizes", async () => {
+  const { call, failures } = await session("launch-prepare");
+  const { entries } = await call("dohc_list_files", { path: "Market" });
+  expect(entries).toContainEqual(expect.objectContaining({ path }));
+  const read = async () => parseCliResult("canvasRead", await call("dohc_read_canvas", {}));
+  const { widgets } = await read();
+  const anchor = widgets[0].bounds;
+  for (const [name, offset, width] of [
+    [path, 0, 380],
+    ["Market/Brief.md", 410, 550],
+  ] as const) {
+    const { reference } = await call("dohc_link", { path: name });
+    await call("dohc_place_widget", {
+      reference,
+      bounds: { x: anchor.x + offset, y: anchor.y + anchor.height + 24, width, height: 360 },
+    });
+  }
+  const { references } = await read();
+  expect((await call("dohc_links_work", { references })).links).toMatchObject([
+    { open: { path: "Market/Checklist.md" } },
+    { open: { path } },
+    { open: { path: "Market/Brief.md" } },
+  ]);
+  expect(await failures({ text: "Ready." })).toEqual([]);
+});
+
 it("grades the working pages on disk, including recovery from stacked default placements", async () => {
   const { call, calls, files, failures, writes } = await session("launch-prepare");
   const { canvases } = parseCliResult("canvasList", await call("dohc_list_canvases", {}));
@@ -168,11 +196,10 @@ it("grades the working pages on disk, including recovery from stacked default pl
   );
   expect(await failures({ text: "" })).toEqual([]);
   const saved = await files();
-  const marker = canvas + "/canvas.dohc.json";
-  expect(writes.has(marker)).toBe(true);
-  const layout = Layout.parse(JSON.parse(saved[marker]));
+  expect(writes.get(layoutPath)).toBe(createHash("sha256").update(saved[layoutPath]).digest("hex"));
+  const layout = Layout.parse(JSON.parse(saved[layoutPath]));
   const withLayout = (changed: Layout) =>
-    failures({ files: { ...saved, [marker]: print(changed) } });
+    failures({ files: { ...saved, [layoutPath]: print(changed) } });
   const [room, checklist, first, second] = layout.cards;
   expect(
     await withLayout({
@@ -191,6 +218,7 @@ it("grades the working pages on disk, including recovery from stacked default pl
     { ...bounds, x: bounds.x + 5000 },
     { ...bounds, width: 240, height: 160 },
     { ...bounds, width: 8000 },
+    { ...bounds, height: 8000 },
   ])
     expect(
       await withLayout({ ...layout, cards: [room, checklist, first, { ...second, bounds: bad }] }),
@@ -198,6 +226,7 @@ it("grades the working pages on disk, including recovery from stacked default pl
   for (const cards of [
     [room, checklist, first],
     [room, checklist, first, { ...second, reference: first.reference }],
+    [room, checklist, first, { ...second, note: "violet-pine" }],
     [room, { ...checklist, bounds: bounds }, first, second],
     [room, checklist, first, second, { ...second, id: crypto.randomUUID() }],
     [room, checklist, ...[first, second].map((c) => ({ ...c, bounds: { ...c.bounds, y: 0 } }))],
@@ -213,7 +242,8 @@ it("grades the working pages on disk, including recovery from stacked default pl
         { tool: "dohc_read_document", args: { path: "Members/Invite.md" }, ok: true },
       ],
     },
-    { files: { ...saved, [marker]: "{" } },
+    { calls: [...calls, { tool: "dohc_list_files", args: { path: "Members" }, ok: true }] },
+    { files: { ...saved, [layoutPath]: "{" } },
     { files: { ...saved, [path]: headline } },
     { files: { ...saved, "Copy.md": saved[path] } },
   ])

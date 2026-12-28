@@ -208,10 +208,12 @@ describe("share-level tool profiles", () => {
       expect(instructions).toContain("resolvedByMessageId");
       if (shareAccess) {
         expect(instructions).toContain("received canvas");
-        expect(instructions).not.toMatch(/verifyFrontend|prepareLocal|dohc_place_widget/);
+        expect(instructions).not.toMatch(/verifyFrontend|prepareLocal|dohc_place_widget|occupied/);
         expect(instructions.includes("bounds only")).toBe(shareAccess === "edit");
       } else {
         expect(instructions).toContain("dohc_place_widget");
+        expect(instructions).toMatch(/bounds.*occupied/);
+        expect(instructions).toContain("dohc_update_widget");
         expect(instructions).toContain("verifyFrontend");
       }
     },

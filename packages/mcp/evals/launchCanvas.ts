@@ -8,6 +8,9 @@ import type { CanvasPlaceInput } from "@dohc/cli/protocol";
 import {
   boundsBesideRoom,
   canvasFolder,
+  type CanvasReadInput,
+  type CanvasRemoveInput,
+  type CanvasUpdateInput,
   isWorkCard,
   Layout,
   marker,
@@ -20,6 +23,7 @@ import {
   type WidgetBounds,
 } from "@dohc/workspace-contracts/canvas";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
+import type { z } from "zod";
 import { writeText } from "./desktop";
 
 export const checklist = "p7hfRZs0S1oNSo9JYhFbAwTEojLpjzBL9XpxN8C9z8A";
@@ -66,7 +70,7 @@ export async function launchCanvasDesktop(
     if (canvas && canvas !== folder) throw Error("Canvas not found.");
     return layout.cards.filter(isWorkCard).filter((card) => card.reference !== "room");
   }
-  type Target = { canvas?: string; widgetId: string; revision: string };
+  type Target = z.infer<typeof CanvasRemoveInput>;
   function current(target: Target) {
     const card = pages(target.canvas).find((c) => c.id === target.widgetId);
     if (!card || revision(card) !== target.revision) throw Error("Read the canvas again.");
@@ -82,7 +86,7 @@ export async function launchCanvasDesktop(
     canvasList: () => ({
       canvases: [{ title: layout.title, folder, widgetCount: pages().length }],
     }),
-    canvasRead: ({ canvas }: { canvas?: string }) => {
+    canvasRead: ({ canvas }: z.infer<typeof CanvasReadInput>) => {
       const widgets = pages(canvas).map((card) => ({
         id: card.id,
         reference: card.reference,
@@ -116,7 +120,7 @@ export async function launchCanvasDesktop(
         link: formatChatWorkReferenceToken(reference),
       };
     },
-    canvasUpdate: async (target: Target & { bounds?: WidgetBounds; view?: unknown }) => {
+    canvasUpdate: async (target: z.infer<typeof CanvasUpdateInput>) => {
       const card = current(target);
       if (!target.bounds || target.view) throw Error("Pass only bounds for a page.");
       const next = { ...card, bounds: target.bounds };
