@@ -488,12 +488,12 @@ const writable = {
 
 it("hides an invitation draft when a receipt is missing and the account changes", async () => {
   let sends = 0;
-  let account = "ana";
+  let account: string | null = "ana";
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).includes("/api/account/session"))
-        return jsonResponse({ user: { id: account, name: account } });
+        return jsonResponse({ user: account && { id: account, name: account } });
       const { operation } = JSON.parse(String(init?.body));
       if (operation === "collection") return sends ? offline() : described(writable);
       if (operation === "collectionRecords")
@@ -528,10 +528,23 @@ it("hides an invitation draft when a receipt is missing and the account changes"
     window.dispatchEvent(new Event("pageshow"));
   });
   expect(host.textContent).toContain("Secret lunch");
+  account = null;
+  const focus = () =>
+    act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+  await focus();
+  expect(host.textContent).not.toContain("Secret lunch");
+  account = "ana";
+  await focus();
+  expect(host.textContent).toContain("Secret lunch");
   account = "lee";
   await act(async () => {
     window.dispatchEvent(new Event("focus"));
   });
+  expect(host.textContent).not.toContain("Secret lunch");
+  account = "ana";
+  await focus();
   expect(host.textContent).not.toContain("Secret lunch");
   expect(sends).toBe(2);
 });
@@ -1018,3 +1031,103 @@ it("keeps a received edit for copying when the rules change under it", async () 
   expect(button("Save")).toBeUndefined();
   expect(edits).toHaveLength(1);
 });
+
+it("keeps an invitation saved notice when a default record is followed by a denied refresh", async () => {
+  let found = false,
+    sent = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { operation } = JSON.parse(String(init?.body));
+      if (operation === "collection")
+        return found ? jsonResponse({ ok: false }, 404) : described(writable);
+      if (operation === "collectionRecords")
+        return jsonResponse({ ok: true, result: { status: "ready", rows: [] } });
+      if (operation === "collectionSaved") {
+        found = true;
+        return jsonResponse({ ok: true, result: { saved: true } });
+      }
+      if (operation === "collectionCreate" && sent++)
+        return jsonResponse({ ok: true, result: { rulesChanged: true } });
+      return offline();
+    }),
+  );
+  show({ grantId: "gift" });
+  await settle(() => !!button("New record"));
+  act(() => button("New record")!.click());
+  await act(async () => button("Save record")!.click());
+  await act(async () => button("Try again")!.click());
+  expect(found).toBe(true);
+  expect(host.textContent).toContain("This record had already saved.");
+  expect(button("OK")).toBeDefined();
+});
+
+it.each(["ana", "lee"])(
+  "keeps an invitation picker connected while verifying %s and uploads for its owner only",
+  async (account) => {
+    const uploads: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes("/api/account/session"))
+          return jsonResponse({ user: { id: account, name: account } });
+        if (String(input).endsWith("/collection-attachment/upload")) {
+          uploads.push(account);
+          return jsonResponse({
+            ok: true,
+            result: {
+              file: { fileId: "file_9999999999999999", name: "receipt.pdf" },
+              replayed: false,
+            },
+          });
+        }
+        const { operation } = JSON.parse(String(init?.body));
+        if (operation === "collection")
+          return described({
+            ...writable,
+            createFields: [
+              ...writable.createFields,
+              { fieldId: "receipt", name: "Receipt", type: "attachment" },
+            ],
+          });
+        if (operation === "collectionRecords")
+          return jsonResponse({ ok: true, result: { status: "ready", rows: [] } });
+        return offline();
+      }),
+    );
+    await act(async () =>
+      root.render(
+        <CollectionTable
+          target={{ grantId: "gift" }}
+          grantAccount="ana"
+          collection={collection}
+          onDirty={() => {}}
+        />,
+      ),
+    );
+    act(() => button("New record")!.click());
+    setControlValue(control(), "Lunch");
+    const input = host.querySelector<HTMLInputElement>("input[type=file]")!;
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    expect(input.isConnected).toBe(true);
+    expect(host.querySelector("textarea")).toBeNull();
+    Object.defineProperty(input, "files", {
+      value: [new File(["data"], "receipt.pdf", { type: "application/pdf" })],
+      configurable: true,
+    });
+    await act(async () => {
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(uploads).toEqual([]);
+    await act(async () => {
+      window.dispatchEvent(new Event("pageshow"));
+    });
+    expect(uploads).toEqual(account === "ana" ? ["ana"] : []);
+    if (account === "ana") {
+      expect(control().value).toBe("Lunch");
+      expect(host.textContent).toContain("receipt.pdf");
+    } else expect(host.querySelector("textarea")).toBeNull();
+  },
+);

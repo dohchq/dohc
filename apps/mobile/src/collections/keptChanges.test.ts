@@ -27,7 +27,7 @@ type Body = Record<string, unknown> & { idempotencyKey: string; history?: string
 type Next = "save" | "lose-request" | "lose-answer" | "refuse" | "rules" | "no-access";
 
 /** One list on a server: it applies a write once per key, and only under the history the write names. */
-function listServer(history: string | null = FIRST) {
+function listServer(history: string | null = FIRST, secondTable = false) {
   const server = testServer();
   const list = {
     server,
@@ -90,6 +90,30 @@ function listServer(history: string | null = FIRST) {
             canCreate: true,
             canDelete: true,
           },
+          ...(secondTable
+            ? [
+                {
+                  tableId: "t-other",
+                  name: "Other",
+                  primaryFieldId: "f-name",
+                  fields: [
+                    {
+                      fieldId: "f-name",
+                      name: "Name",
+                      type: "text",
+                      editable: true,
+                      reversible: true,
+                    },
+                  ],
+                  createFields: [
+                    { fieldId: "f-name", name: "Name", type: "text", required: false },
+                  ],
+                  canRead: true,
+                  canCreate: true,
+                  canDelete: true,
+                },
+              ]
+            : []),
         ],
       }),
     );
@@ -1584,4 +1608,52 @@ it("opens no form from the line of a record that Try again saved", async () => {
   list.next = "save";
   expect(await phone.collections.sendAgain(id, true)).toBe("opened");
   expect(phone.collections.newRecord(id)).toBeNull();
+});
+
+it.each(["retry", "discard"])(
+  "does not refresh a different table under a new draft on a late %s receipt",
+  async (action) => {
+    const list = listServer(FIRST, true);
+    const phone = await launch(keptDisk(), list);
+    const { collections } = phone;
+    list.next = "lose-answer";
+    await phone.add("Maya");
+    await phone.settled();
+    const { id } = phone.unsent()[0]!;
+    const held = deferred<Answer>();
+    list.server.on("POST", "/sync/ws-1/ops/collectionSaved", () => held.promise);
+    list.next = "rules";
+    const result = action === "retry" ? collections.sendAgain(id) : collections.discardUnsent(id);
+    await until(() => phone.unsent()[0]?.state === "checking");
+    await collections.chooseTable("t-other");
+    expect(collections.newRecord()?.tableId).toBe("t-other");
+    const reads = list.server.calls.length;
+    held.resolve(ok({ saved: true }));
+    await result;
+    expect(phone.unsent()[0]?.state).toBe("saved");
+    expect(list.server.calls).toHaveLength(reads);
+    expect(collections.view()?.tableId).toBe("t-other");
+  },
+);
+
+it("refreshes the saved table on OK but leaves a form opened during that refresh alone", async () => {
+  const list = listServer();
+  const phone = await launch(keptDisk(), list);
+  const { collections } = phone;
+  list.next = "lose-answer";
+  await phone.add("Ana");
+  await phone.settled();
+  const { id } = phone.unsent()[0]!;
+  await collections.discardUnsent(id);
+  expect(phone.unsent()[0]?.state).toBe("saved");
+  const held = deferred<Answer>();
+  list.server.on("POST", "/sync/ws-1/ops/collection", () => held.promise);
+  expect(await collections.discardUnsent(id)).toBe(true);
+  expect(collections.view()?.reading).toBe("refresh");
+  const form = collections.newRecord();
+  expect(form?.tableId).toBe("t-people");
+  held.resolve({ status: 404 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(collections.view()?.reading).toBeNull();
+  expect(collections.view()?.description?.tables[0]?.tableId).toBe("t-people");
 });

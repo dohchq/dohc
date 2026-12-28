@@ -180,6 +180,10 @@ export class ListChanges {
   get unanswered() {
     return this.#failed || this.#away;
   }
+  /** A different signed-in account, distinct from an expired session. */
+  get differentAccount() {
+    return this.#other;
+  }
   /** The page is out of view, where it asks nothing either. */
   get away() {
     return this.#away;

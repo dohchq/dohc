@@ -157,7 +157,12 @@ type Deleting = {
 };
 type Creating = {
   receipt?: "asking" | "checking" | "saved";
-  original?: { tableId: string; fields: CreateField[]; writeOnly: boolean };
+  original?: {
+    account?: string | null;
+    tableId: string;
+    fields: CreateField[];
+    writeOnly: boolean;
+  };
   id: object;
   copy?: DraftCopy;
   drafts: Record<string, DraftValue>;
@@ -811,7 +816,7 @@ export function CollectionTable(props: {
     if (!active || keepsCreate(active.rules, active.tableId, event)) return;
     setAddContext(null);
     const form = openCreate.current;
-    if (!form || form.copy !== undefined) return;
+    if (!form || form.copy !== undefined || form.receipt || (form.original && form.attempt)) return;
     cancelUploads();
     const fields = (
       active.rules.tables.find((t) => t.tableId === active.tableId)?.createFields ?? []
@@ -1232,7 +1237,13 @@ export function CollectionTable(props: {
   useLayoutEffect(() => {
     if (!lists && grantSession.current !== identity?.session) {
       grantSession.current = identity?.session;
-      if (openCreate.current?.original) {
+      // Expiry hides a draft until the account returns. Only a different
+      // signed-in person invalidates it, including its original retry key.
+      const original = openCreate.current?.original;
+      if (
+        original &&
+        (identity?.differentAccount || (identity?.account && original.account !== identity.account))
+      ) {
         writes.current?.abort();
         cancelUploads();
         setCreating(null);
@@ -1260,11 +1271,17 @@ export function CollectionTable(props: {
     if (protectDraft) return lists?.protectCopy();
   }, [lists, protectDraft]);
   useLayoutEffect(() => {
-    if (!pendingPick.current || lists?.snapshot().hidden || lists?.snapshot().paused) return;
+    if (
+      !pendingPick.current ||
+      identity?.snapshot().hidden ||
+      identity?.snapshot().paused ||
+      props.signedOut
+    )
+      return;
     const resume = pendingPick.current;
     pendingPick.current = null;
     resume();
-  }, [lists, snapshot, editing]);
+  }, [identity, identityState, editing, props.signedOut]);
 
   useEffect(() => {
     props.onDirty(dirty);
@@ -1938,7 +1955,13 @@ export function CollectionTable(props: {
     if (lockedSource || creating?.receipt || changedFields || openCreate.current !== creating)
       return;
     if (kept) return addKept();
-    if (!canUseTable) return;
+    if (
+      !canUseTable ||
+      identity?.snapshot().hidden ||
+      identity?.snapshot().paused ||
+      props.signedOut
+    )
+      return;
     if (!described || !table || !creating || creating.saving) return;
     const wasUncertain = creating.uncertain === true;
     let attempt: CreateRequest;
@@ -2273,7 +2296,18 @@ export function CollectionTable(props: {
   const separatePicker = protectDraft && editField?.type === "attachment";
   const hideTable = hideDelete && (privateDelete || identity?.protectsDelete(collection.datasetId));
   if (hideTable && !(hidden && separatePicker && state === "ready")) return deleteStatus;
-  if (privateCreate && hideDelete) return deleteStatus;
+  const concealCreate = privateCreate && hideDelete;
+  // The phone picker returns to the original input. Keep only that part
+  // of the form mounted while the account is being checked.
+  if (
+    concealCreate &&
+    (creating?.receipt ||
+      creating?.copy ||
+      changedFields ||
+      !canUseTable ||
+      !supportedCreateFields.some((field) => field.type === "attachment"))
+  )
+    return deleteStatus;
   if (creating?.receipt === "saved" || creating?.receipt === "checking")
     return (
       <section className="content named-collection">
@@ -2424,7 +2458,8 @@ export function CollectionTable(props: {
     }
     if (field.type === "attachment" && table && described) {
       const picker = options?.picker;
-      const concealed = picker && hidden;
+      const createPicker = !picker && privateCreate ? creating : null;
+      const concealed = (picker && hidden) || (createPicker && concealCreate);
       const currentFileId = typeof draft === "string" && draft !== "" ? draft : null;
       const busy =
         Boolean(options?.disabled) || uploadingField !== null || picker?.notice === "gone";
@@ -2443,6 +2478,20 @@ export function CollectionTable(props: {
               event.target.value = "";
               if (!file || busy) return;
               const stillOpen = () => {
+                if (createPicker) {
+                  const form = openCreate.current;
+                  return (
+                    input.isConnected &&
+                    mounted.current &&
+                    form?.id === createPicker.id &&
+                    !form.saving &&
+                    !form.uncertain &&
+                    !form.receipt &&
+                    !form.copy &&
+                    !identity?.differentAccount &&
+                    adding.current === addContext
+                  );
+                }
                 if (!picker) return true;
                 // A background page can omit or advance the row. Only loading the
                 // row into this editor changes the version its draft belongs to.
@@ -2529,7 +2578,10 @@ export function CollectionTable(props: {
                     }
                   });
               };
-              if (picker && (lists?.snapshot().hidden || lists?.snapshot().paused))
+              if (
+                (picker || createPicker) &&
+                (identity?.snapshot().hidden || identity?.snapshot().paused || props.signedOut)
+              )
                 pendingPick.current = upload;
               else upload();
             }}
@@ -2763,6 +2815,105 @@ export function CollectionTable(props: {
         {outsideEditor}
       </section>
     );
+  const createForm = creating && creating.copy === undefined && table && (
+    <form
+      key="create"
+      className="named-create-form"
+      aria-label={concealCreate ? undefined : `New ${table.name} record`}
+      onSubmit={(event) => void submitCreate(event)}
+      style={concealCreate ? { display: "none" } : away(creating.from)}
+    >
+      {supportedCreateFields
+        .filter((field) => !concealCreate || field.type === "attachment")
+        .map((field, index) => (
+          <div key={field.fieldId} className="named-create-field">
+            <label>{!concealCreate && field.name}</label>
+            {renderFieldInput(
+              field,
+              creating.drafts[field.fieldId] ?? "",
+              field.name,
+              (next, picked) =>
+                setCreating((current) => {
+                  if (
+                    !current ||
+                    current.id !== creating.id ||
+                    current.copy !== undefined ||
+                    current.saving ||
+                    lockedSource ||
+                    current.uncertain
+                  )
+                    return current;
+                  const names = selectedNames(
+                    field,
+                    next,
+                    latestRelations.current,
+                    current.createLabels?.[field.fieldId],
+                    picked,
+                  );
+                  return {
+                    ...current,
+                    notice: undefined,
+                    drafts: { ...current.drafts, [field.fieldId]: next },
+                    createFiles:
+                      field.type === "attachment" &&
+                      typeof next === "string" &&
+                      latestFiles.current[next]
+                        ? { ...current.createFiles, [next]: latestFiles.current[next]! }
+                        : current.createFiles,
+                    createLabels: names
+                      ? { ...current.createLabels, [field.fieldId]: names }
+                      : current.createLabels,
+                  };
+                }),
+              {
+                autoFocus: index === 0,
+                disabled: lockedSource || creating.saving || creating.uncertain,
+              },
+            )}
+          </div>
+        ))}
+      {!concealCreate && !lockedSource && (
+        <div className="named-create-actions">
+          <button
+            type="submit"
+            className="handoff-button primary"
+            disabled={creating.saving || uploadingField !== null}
+          >
+            {creating.saving ? "Saving…" : creating.uncertain ? "Try again" : "Save record"}
+          </button>
+          <button
+            type="button"
+            className="handoff-button secondary"
+            disabled={creating.saving}
+            onClick={() => cancelCreate(creating)}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
+      {!concealCreate && !lockedSource && creating.notice && <p role="alert">{creating.notice}</p>}
+      {kept && creating.from && !creating.saving && (
+        <KeptChange
+          change={checkedSource ?? creating.from}
+          kept={kept}
+          open
+          said={creating.notice !== undefined}
+          onDiscard={() => {
+            if (openCreate.current !== creating) return;
+            cancelUploads();
+            setCreating(null);
+          }}
+        />
+      )}
+    </form>
+  );
+  if (concealCreate)
+    return (
+      <section className="content named-collection">
+        {deleteStatus}
+        {createForm}
+      </section>
+    );
   /** An unsent change on its record or above the table, with what opens its editor or form again. */
   const keptChange = (change: ListChange) => {
     const checks = change.state === "check",
@@ -2805,6 +2956,7 @@ export function CollectionTable(props: {
                   : {
                       tableId: table.tableId,
                       fields: table.createFields ?? [],
+                      account: identity?.account,
                       writeOnly: state === "no-read",
                     },
                 drafts: initialCreateDrafts(supportedCreateFields),
@@ -2859,95 +3011,7 @@ export function CollectionTable(props: {
               (creating?.copy !== undefined || change.id !== creating?.from?.id),
           )
           .map(keptChange)}
-      {creating && creating.copy === undefined && table && (
-        <form
-          className="named-create-form"
-          aria-label={`New ${table.name} record`}
-          onSubmit={(event) => void submitCreate(event)}
-          style={away(creating.from)}
-        >
-          {supportedCreateFields.map((field, index) => (
-            <div key={field.fieldId} className="named-create-field">
-              <label>{field.name}</label>
-              {renderFieldInput(
-                field,
-                creating.drafts[field.fieldId] ?? "",
-                field.name,
-                (next, picked) =>
-                  setCreating((current) => {
-                    if (
-                      !current ||
-                      current.id !== creating.id ||
-                      current.copy !== undefined ||
-                      current.saving ||
-                      lockedSource ||
-                      current.uncertain
-                    )
-                      return current;
-                    const names = selectedNames(
-                      field,
-                      next,
-                      latestRelations.current,
-                      current.createLabels?.[field.fieldId],
-                      picked,
-                    );
-                    return {
-                      ...current,
-                      notice: undefined,
-                      drafts: { ...current.drafts, [field.fieldId]: next },
-                      createFiles:
-                        field.type === "attachment" &&
-                        typeof next === "string" &&
-                        latestFiles.current[next]
-                          ? { ...current.createFiles, [next]: latestFiles.current[next]! }
-                          : current.createFiles,
-                      createLabels: names
-                        ? { ...current.createLabels, [field.fieldId]: names }
-                        : current.createLabels,
-                    };
-                  }),
-                {
-                  autoFocus: index === 0,
-                  disabled: lockedSource || creating.saving || creating.uncertain,
-                },
-              )}
-            </div>
-          ))}
-          {!lockedSource && (
-            <div className="named-create-actions">
-              <button
-                type="submit"
-                className="handoff-button primary"
-                disabled={creating.saving || uploadingField !== null}
-              >
-                {creating.saving ? "Saving…" : creating.uncertain ? "Try again" : "Save record"}
-              </button>
-              <button
-                type="button"
-                className="handoff-button secondary"
-                disabled={creating.saving}
-                onClick={() => cancelCreate(creating)}
-              >
-                Cancel
-              </button>
-            </div>
-          )}
-          {!lockedSource && creating.notice && <p role="alert">{creating.notice}</p>}
-          {kept && creating.from && !creating.saving && (
-            <KeptChange
-              change={checkedSource ?? creating.from}
-              kept={kept}
-              open
-              said={creating.notice !== undefined}
-              onDiscard={() => {
-                if (openCreate.current !== creating) return;
-                cancelUploads();
-                setCreating(null);
-              }}
-            />
-          )}
-        </form>
-      )}
+      {createForm}
       {outsideEditor}
       {saved && (
         <p role="status" className="named-collection-saved">
