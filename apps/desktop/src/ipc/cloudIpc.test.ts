@@ -30,6 +30,7 @@ import {
 } from "../window/rendererWorkspaceOperation";
 import { workspaceWriteRefusal } from "../workspaces/shareWriteGate";
 import { chatShareSessionKey } from "../mainChatIpcHandlers";
+import { machineRoots } from "../workspaces/machineRoots";
 import { buildSyncCode } from "../workspaces/syncCode";
 import { deferred } from "../testing/deferred";
 import { RelayWorkspaceUnavailableError } from "@dohc/workspace-contracts/relay";
@@ -1026,6 +1027,30 @@ describe("registered cloud handlers", () => {
     expect(h.steps.indexOf("probe")).toBeLessThan(h.steps.indexOf("confirm-folder"));
     expect(h.createFolder).toHaveBeenCalledWith(expect.objectContaining({ newFolderOnly: true }));
   });
+
+  it.runIf(process.platform === "win32").each(["default", "picked"])(
+    "reserves a %s folder on this computer before making it, and frees it if the join fails",
+    async (mode) => {
+      const h = await harness();
+      const root =
+        mode === "picked"
+          ? h.joinPayload.rootPath
+          : h.joinPayload.rootPath.replace(/\/joined$/u, "/dohc/Studio");
+      const reserved: boolean[] = [];
+      h.mkdir.mockImplementation(async () => {
+        reserved.push(await machineRoots.anyReserved([root]));
+      });
+      h.createFolder.mockRejectedValueOnce(new Error("disk full"));
+      await expect(
+        h.invoke(CHANNELS.cloudJoinWorkspace, {
+          ...h.joinPayload,
+          ...(mode === "picked" ? {} : { rootPath: undefined, preferredName: "Studio" }),
+        }),
+      ).rejects.toThrow();
+      expect(new Set(reserved)).toEqual(new Set([true]));
+      expect(await machineRoots.anyReserved([root])).toBe(false);
+    },
+  );
 
   it.each(["default", "picked"])(
     "refuses a %s destination inside another home before writing",

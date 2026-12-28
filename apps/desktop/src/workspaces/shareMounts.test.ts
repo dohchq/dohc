@@ -32,6 +32,7 @@ const PINNED_SELECTOR = {
   access: "view",
 } as const;
 import { SHARED_WITH_ME_FOLDER } from "./createWorkspaceFolder";
+import { machineRoots } from "./machineRoots";
 import { createTestScratch } from "./testTemp";
 import { readLocalStateFrom } from "./workspaceLocalState";
 
@@ -252,6 +253,23 @@ describe("adding a share with a large file", () => {
     );
     await expect(added).rejects.toBeInstanceOf(SharedFileArrivingError);
     await expect(readdir(join(host, SHARED_WITH_ME_FOLDER))).resolves.toEqual([]);
+  });
+});
+
+describe.runIf(process.platform === "win32")("while a private copy is being saved", () => {
+  it("makes the mount's folder only after the save lets go", async () => {
+    const host = await tempHostRoot();
+    let adding!: Promise<unknown>;
+    await machineRoots.withLock(async () => {
+      adding = createShareMountDirectoryThroughOwnerForTest(host, "alex", async () => {
+        throw new Error("stop after the folder");
+      });
+      adding.catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(existsSync(join(host, SHARED_WITH_ME_FOLDER))).toBe(false);
+    });
+    await expect(adding).rejects.toThrow("stop after the folder");
+    expect(existsSync(join(host, SHARED_WITH_ME_FOLDER))).toBe(true);
   });
 });
 

@@ -54,6 +54,7 @@ import type { EngineRelayWorkspaceClient } from "../workspaces/engineRelayClient
 import { NOT_ON_SERVER } from "../workspaces/syncFailureWords";
 import { cloudSyncFolderCancelledError } from "../workspaces/cloudSyncFolder";
 import type { createJoinedWorkspaceRunner } from "../workspaces/createJoinedWorkspace";
+import { machineRoots } from "../workspaces/machineRoots";
 import {
   assertServerKeepsWorkspace,
   type fetchRelayKeyEnvelope,
@@ -622,7 +623,9 @@ export function registerCloudIpcHandlers<
     if (joining.has(parsed.workspaceId)) throw new Error("This home is already downloading.");
     joining.add(parsed.workspaceId);
     try {
-      return await download(event, input, parsed);
+      return await machineRoots.withReservations((reserveRoot) =>
+        download(event, input, parsed, reserveRoot),
+      );
     } finally {
       joining.delete(parsed.workspaceId);
     }
@@ -632,6 +635,7 @@ export function registerCloudIpcHandlers<
     event: Event,
     input: CloudJoinWorkspacePayload,
     parsed: NonNullable<ReturnType<typeof parseSyncCode>>,
+    reserveRoot: (rootPath: string) => Promise<void>,
   ) {
     const credentials = requireCredentials(await loadAndCacheCurrentCredentials());
     const sessionChanged = new Error("Your server session changed. Choose the home again.");
@@ -834,6 +838,7 @@ export function registerCloudIpcHandlers<
         folderSegment(input.preferredName ?? "") ?? folderSegment(parsed.workspaceId) ?? "Home";
       const reserved = await firstFreeFolderName(base, name, usableRoot, async (path) => {
         await confirm(path);
+        await reserveRoot(path);
         await mkdir(base, { recursive: true });
         try {
           await mkdir(path, { recursive: false });
@@ -848,6 +853,7 @@ export function registerCloudIpcHandlers<
     const rootPath = custom ?? (await reserveDefault());
     if (custom) {
       await confirm(custom);
+      await reserveRoot(custom);
       await mkdir(custom, { recursive: true });
     }
     assertJoinSession();
