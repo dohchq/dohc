@@ -42,6 +42,7 @@ import {
   ApprovedFilesChangedError,
   catchUp,
   changesIn,
+  contentReader,
   filesOnDisk,
   MergeStoppedError,
   recordMerged,
@@ -71,6 +72,7 @@ import {
   moveIntoPlace,
   newCopyFolder,
 } from "./privateCopyFolder";
+import { errorMessage } from "./workspaceError";
 import type { LocalStateWorkspace } from "./workspaceLocalState";
 import { folderAround } from "./workspaceRootIdentity";
 
@@ -468,14 +470,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
       try {
         await workspace.write({
           steps: chosen,
-          read: async ({ kind, sha256 }) => {
-            const at = { workspaceId: copy.workspaceId, sha256 };
-            const content = await (kind === "binary"
-              ? copy.engine.readBinaryBlob(at)
-              : copy.engine.readTextBlob(at));
-            if (content === null) throw new Error("The copy no longer holds a file's content.");
-            return content;
-          },
+          read: contentReader(copy, "The copy"),
           summary: `Merged private copy "${row.name}"`,
           correlationId: `private-copy-${randomUUID()}`,
           author: await dependencies.person(),
@@ -919,6 +914,6 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
 }
 
 const reason = (error: unknown) => {
-  const text = error instanceof Error ? error.message : String(error);
+  const text = errorMessage(error);
   return /[.!?]$/u.test(text) ? text : `${text}.`;
 };

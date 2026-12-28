@@ -12,6 +12,7 @@ import {
   type NamedCollection,
 } from "./copyWorkspaceCollections";
 import type { LocalDatasetHost } from "./localDatasetHost";
+import { errorMessage } from "./workspaceError";
 import { localStateFolder, type LocalStateWorkspace } from "./workspaceLocalState";
 
 // The records in a private copy: what each of the workspace's Collections held
@@ -159,10 +160,7 @@ export async function takeRecords(
       if (found) await store(await own(`${FOLDER}/${datasetId}`), found);
       else absent.add(datasetId);
     } catch (error) {
-      recordsLeftOut.push({
-        name,
-        reason: error instanceof Error ? error.message : String(error),
-      });
+      recordsLeftOut.push({ name, reason: errorMessage(error) });
     }
   }
   const records: PrivateCopyRecords["records"] = [];

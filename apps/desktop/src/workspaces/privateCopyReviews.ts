@@ -13,6 +13,7 @@ import {
   type SettlePrivateCopyReviewPayload,
 } from "../ipc/privateCopyReviewOperations";
 import { stepsTogether, type CopyStep, type FileContent } from "./privateCopyFiles";
+import { errorMessage } from "./workspaceError";
 import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "./workspaceTextLimits";
 
 // Merges of private copies that wait for a person. A window that shows the
@@ -74,7 +75,6 @@ export const changeOf = (step: CopyStep): PrivateCopyChange => ({
     step.before.sha256 !== step.after.sha256 && { edited: true as const }),
 });
 
-const why = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const CLOSED = "dohc closed before anyone answered, so nothing was merged.";
 const declined = (reason: string): PrivateCopyMergeAnswer => ({
   ok: false,
@@ -142,7 +142,10 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
     try {
       await review.asked();
     } catch (error) {
-      fail(review, `dohc could not save its question, so nothing was merged: ${why(error)}`);
+      fail(
+        review,
+        `dohc could not save its question, so nothing was merged: ${errorMessage(error)}`,
+      );
     }
     if (!isOpen(review)) return false;
     review.saved = true;
@@ -292,7 +295,7 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
           : review.merge(chosen).catch((error: unknown): PrivateCopyMergeAnswer => ({
               ok: false,
               code: "failed",
-              reason: `The merge failed: ${why(error)}`,
+              reason: `The merge failed: ${errorMessage(error)}`,
             }));
       review.settling = answer.then(async (settled) => {
         await review.answered(settled).catch(dependencies.report);

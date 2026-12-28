@@ -314,14 +314,17 @@ const inWriteOrder = (steps: readonly CopyStep[]) =>
   );
 
 type ContentReader = (file: FileContent) => Promise<string | Uint8Array>;
-const contentReader =
-  (engine: VersionedLiveAdapter, workspaceId: string): ContentReader =>
+export const contentReader =
+  (
+    { engine, workspaceId }: OpenFolder,
+    source: "History" | "The copy" = "History",
+  ): ContentReader =>
   async ({ kind, sha256 }) => {
     const read =
       kind === "binary"
         ? await engine.readBinaryBlob({ workspaceId, sha256 })
         : await engine.readTextBlob({ workspaceId, sha256 });
-    if (read === null) throw new Error("History no longer holds a file's content.");
+    if (read === null) throw new Error(`${source} no longer holds a file's content.`);
     return read;
   };
 
@@ -417,7 +420,7 @@ async function behind(copy: OpenCopy, workspace: OpenFolder) {
     steps: steps.filter((step) => !outgrown(step)),
     // The workspace still has these, in a form a copy can't take.
     notUpdated: steps.filter(outgrown).map((step) => step.path),
-    read: contentReader(workspace.engine, workspace.workspaceId),
+    read: contentReader(workspace),
   };
 }
 
@@ -471,7 +474,7 @@ async function combine(
     return { value: theirs && (await read(theirs)) };
   }
   if (!was || !now || !theirs) return "clash";
-  const own = contentReader(copy.engine, copy.workspaceId);
+  const own = contentReader(copy);
   const [old, mine, incoming] = await Promise.all([own(was), own(now), read(theirs)]);
   if (typeof old !== "string" || typeof mine !== "string" || typeof incoming !== "string")
     return "clash";
@@ -611,7 +614,7 @@ export async function changesIn(
 
 /** Records that these steps are in the workspace now, so they stop being changes. */
 export const recordMerged = (copy: OpenCopy, steps: readonly CopyStep[]): Promise<void> =>
-  writeBase(copy, steps, contentReader(copy.engine, copy.workspaceId));
+  writeBase(copy, steps, contentReader(copy));
 
 /**
  * Settles a conflict with the copy's file as it is now, or with the
