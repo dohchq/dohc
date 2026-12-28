@@ -39,6 +39,7 @@ import {
   closeTestStorages,
   denialBytes,
   json,
+  resolveTestAccountSession,
   testHandler,
   testStorage,
 } from "./testing";
@@ -932,7 +933,9 @@ describe("an account's chat writes through the server's copy", () => {
    * arguments, then after them, after the name lookup, once the copy is open,
    * and once the write's lock is held.
    */
-  async function writeRelay(options: { nowMs?: () => number } = {}) {
+  async function writeRelay(
+    options: { nowMs?: () => number; resolve?: ResolveAccountSession } = {},
+  ) {
     const storage = await testStorage();
     const context = storage as StorageContext;
     storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
@@ -1049,7 +1052,7 @@ describe("an account's chat writes through the server's copy", () => {
     };
     // The computers' routes and the phone's share one counted check, as one resolver served both before.
     const resolve: ResolveAccountSession = async (request) => {
-      const session = await resolveAccountSession(request);
+      const session = await (options.resolve ?? resolveAccountSession)(request);
       checks += 1;
       if (changeAt !== null && checks === changeAt.check) change(changeAt.kind);
       return session;
@@ -1224,6 +1227,61 @@ describe("an account's chat writes through the server's copy", () => {
     expect(f.engine.writes.at(-1)).toMatchObject({
       method: CHATS_METHOD.messageSend,
       params: { authorDisplayName: "Ana", body: "Baixa" },
+    });
+  });
+
+  it("shows a phone the poll's images and another session the choice and its full reply", async () => {
+    const { h, engine, seeded } = await writeRelay({ resolve: resolveTestAccountSession });
+    const chats = new ChatsLiveAdapter(engine.chats, "trip", { workspaceId: "trip" });
+    const attachments = [
+      { objectId: "object-a", pathHint: "designs/A.png" },
+      { objectId: "object-b", pathHint: "designs/B.png" },
+    ];
+    for (const { objectId, pathHint } of attachments)
+      engine.files.seedBinaryFile({
+        workspace: "trip",
+        objectId,
+        path: pathHint,
+        bytes: [137, 80, 78, 71],
+      });
+    const { thread, message } = await chats.startChannelThread({
+      workspaceId: "trip",
+      channelId: seeded.planning.channelId,
+      author: { kind: "agent", displayName: "Nova" },
+      authorUserId: "ana",
+      authorActorKey: null,
+      body: "Which design?",
+      options: ["A", "B"],
+      attachments,
+    });
+    const phone = { authorization: "Bearer phone:ana" };
+    const desktop = { authorization: "Bearer user:ana" };
+    const read = async (headers: Record<string, string>) =>
+      PHONE_READS.chatThread.parse(
+        await answer(await h(op("trip", "chat", { threadId: thread.id }, headers))),
+      );
+    expect(await read(phone)).toMatchObject({
+      messages: [{ id: message.id, decisionState: "open", options: ["A", "B"], attachments }],
+    });
+
+    const reply = {
+      operationId: "op-design",
+      threadId: thread.id,
+      body: "A\n\nKeep the newer photos",
+      resolves: { messageId: message.id, chosenOption: "A" },
+    };
+    const saved = await answer(await h(op("trip", "reply", reply, phone)));
+    expect(saved).toMatchObject({ ok: true, state: "saved", messageId: expect.any(String) });
+    expect(await read(desktop)).toMatchObject({
+      messages: [
+        {
+          id: message.id,
+          decisionState: "resolved",
+          chosenOption: "A",
+          resolvedByMessageId: saved.messageId,
+        },
+        { id: saved.messageId, authorKind: "human", body: reply.body },
+      ],
     });
   });
 
