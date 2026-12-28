@@ -22,17 +22,7 @@ const UPDATES_FILE = fileURLToPath(
 const EDITED_FILE = fileURLToPath(new URL("./fixtures/body-sequence-edited.json", import.meta.url));
 const WRITE_FIXTURES = process.env.BODY_SEQUENCE_WRITE_FIXTURES === "1";
 
-type Fixture = { name: string; update: string; document: unknown } & (
-  | { markdown: string }
-  | { markdownNotCompared: string }
-);
-
-const MARKDOWN_NOT_COMPARED: Record<string, string> = Object.fromEntries(
-  ["tableCell", "tableHeader"].map((cell) => [
-    `a ${cell} that holds several blocks`,
-    "Where a table cell holds several blocks, TypeScript writes a quote, a callout or an ordered list among them without its marker and leaves a table out. The engine writes each block as it does anywhere else.",
-  ]),
-);
+type Fixture = { name: string; update: string; document: unknown; markdown: string };
 
 const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const named = (key: string, value: unknown) => Object.fromEntries([[key, value]]);
@@ -962,14 +952,11 @@ function writtenAsMarkdown(document: unknown): string {
 it("reads each stored note as the document, and writes it as the Markdown, recorded beside it", () => {
   const made = Object.entries(built()).map(([name, doc]): Fixture => {
     const document = shown(doc);
-    const markdownNotCompared = MARKDOWN_NOT_COMPARED[name];
     return {
       name,
       update: base64(Y.encodeStateAsUpdate(doc)),
       document,
-      ...(markdownNotCompared === undefined
-        ? { markdown: writtenAsMarkdown(document) }
-        : { markdownNotCompared }),
+      markdown: writtenAsMarkdown(document),
     };
   });
   if (WRITE_FIXTURES) writeFileSync(FILE, `${JSON.stringify(made, null, 2)}\n`);
@@ -980,9 +967,10 @@ it("reads each stored note as the document, and writes it as the Markdown, recor
     doc.getText(BODY_SEQUENCE_FIELD);
     doc.getMap(BODY_CONTAINERS_FIELD);
     Y.applyUpdate(doc, Buffer.from(fixture.update, "base64"));
-    expect(shown(doc), fixture.name).toEqual(fixture.document);
-    if ("markdown" in fixture)
-      expect(writtenAsMarkdown(shown(doc)), fixture.name).toBe(fixture.markdown);
+    const document = shown(doc);
+    expect(document, fixture.name).toEqual(fixture.document);
+    expect(writtenAsMarkdown(document), fixture.name).toBe(fixture.markdown);
+    expect(yDocToMarkdown(doc), fixture.name).toBe(fixture.markdown);
     doc.destroy();
   }
   expect(stored).toEqual(made);

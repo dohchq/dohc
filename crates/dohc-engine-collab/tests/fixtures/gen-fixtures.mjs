@@ -1640,6 +1640,17 @@ function yjsText(str) {
   return units;
 }
 
+// Keep the first copy of each complete case after all seeded draws and readings.
+function uniqueCases(cases) {
+  const seen = new Set();
+  return cases.filter((entry) => {
+    const key = JSON.stringify(entry);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 // The importer and the projector each keep their own reader for two of
 // marked's rules: the inline `link` rule for a link with no text, and the
 // block `def` rule. marked itself reads these seeded texts, so neither
@@ -1714,7 +1725,7 @@ function makeMarkedOracle() {
     updates: [],
     expected: {
       marked: JSON.parse(readFileSync(join(dirname(markedPath), "../package.json"), "utf8")).version,
-      emptyLinks,
+      emptyLinks: uniqueCases(emptyLinks),
       definitions: definitions.map((text) => {
         const raw = probe.def(text)?.raw;
         return raw === undefined
@@ -1809,7 +1820,7 @@ function makeReaderParity() {
     kind: "readerParity",
     updates: [],
     expected: {
-      cases: texts.map((markdown) => ({ markdown, reading: read(markdown) })),
+      cases: uniqueCases(texts.map((markdown) => ({ markdown, reading: read(markdown) }))),
     },
   };
 }

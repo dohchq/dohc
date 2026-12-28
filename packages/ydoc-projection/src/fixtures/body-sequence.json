@@ -5301,7 +5301,7 @@
         }
       ]
     },
-    "markdownNotCompared": "Where a table cell holds several blocks, TypeScript writes a quote, a callout or an ordered list among them without its marker and leaves a table out. The engine writes each block as it does anywhere else."
+    "markdown": "blockquote in tableCell:\n\n| the tableCell<br>> the blockquote in it<br>the tableCell again |\n| -------------------------------------------------------------- |\n\ncallout in tableCell:\n\n| the tableCell<br>> [!note]<br>> the callout in it<br>the tableCell again |\n| ------------------------------------------------------------------------ |\n\nbulletList in tableCell:\n\n| the tableCell<br>- the bulletList in it<br>the tableCell again |\n| -------------------------------------------------------------- |\n\norderedList in tableCell:\n\n| the tableCell<br>1. the orderedList in it<br>the tableCell again |\n| ---------------------------------------------------------------- |\n\ntaskList in tableCell:\n\n| the tableCell<br>- [ ] the taskList in it<br>the tableCell again |\n| ---------------------------------------------------------------- |\n\ntable in tableCell:\n\n| the tableCell<br>\\| the table in it \\|<br>\\| --------------- \\|<br>the tableCell again |\n| -------------------------------------------------------------------------------------- |\n"
   },
   {
     "name": "a tableHeader that holds several blocks",
@@ -5754,7 +5754,7 @@
         }
       ]
     },
-    "markdownNotCompared": "Where a table cell holds several blocks, TypeScript writes a quote, a callout or an ordered list among them without its marker and leaves a table out. The engine writes each block as it does anywhere else."
+    "markdown": "blockquote in tableHeader:\n\n| the tableHeader<br>> the blockquote in it<br>the tableHeader again |\n| ------------------------------------------------------------------ |\n\ncallout in tableHeader:\n\n| the tableHeader<br>> [!note]<br>> the callout in it<br>the tableHeader again |\n| ---------------------------------------------------------------------------- |\n\nbulletList in tableHeader:\n\n| the tableHeader<br>- the bulletList in it<br>the tableHeader again |\n| ------------------------------------------------------------------ |\n\norderedList in tableHeader:\n\n| the tableHeader<br>1. the orderedList in it<br>the tableHeader again |\n| -------------------------------------------------------------------- |\n\ntaskList in tableHeader:\n\n| the tableHeader<br>- [ ] the taskList in it<br>the tableHeader again |\n| -------------------------------------------------------------------- |\n\ntable in tableHeader:\n\n| the tableHeader<br>\\| the table in it \\|<br>\\| --------------- \\|<br>the tableHeader again |\n| ------------------------------------------------------------------------------------------ |\n"
   },
   {
     "name": "every attribute as numbers, as BigInt and as values a reader repairs",
