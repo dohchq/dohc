@@ -947,7 +947,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
             ? {
                 title: "Protected files are locked on this computer",
                 message:
-                  "Files such as .env from your other computers wait until you unlock them with the workspace passphrase. Everything else keeps syncing.",
+                  "Files such as .env from your other computers wait until you unlock them with the workspace passphrase.",
               }
             : {
                 title: "Your other computers can't open protected files yet",

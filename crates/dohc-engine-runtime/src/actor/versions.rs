@@ -983,7 +983,7 @@ impl ActorHandle {
         workspace: String,
         root: PathBuf,
         pull: ProtectedPull,
-        key: SecretDataKey,
+        key: Option<SecretDataKey>,
     ) -> Result<ProtectedPlacement, RuntimeError> {
         let ProtectedPull {
             now_ms,
@@ -1010,6 +1010,12 @@ impl ActorHandle {
                 || pull_target_held(store, &root, &workspace, &path, &holds)?
             {
                 return Err(DomainError::ConflictStaleTarget.into());
+            }
+            // A locked computer may only acknowledge an absent name. Check
+            // it here on the writer, and never enter file I/O without a key.
+            let absent_delete = delete && observed.is_none();
+            if absent_delete && !super::set_aside::protected_file_gone(&root, &path) {
+                return Ok(ProtectedPlacement::Changed);
             }
             let owned = store.read_with(|conn| {
                 dohc_engine_domain::secret_tip_capture_owned(conn, &workspace, &version, &path)
@@ -1070,9 +1076,12 @@ impl ActorHandle {
                     return Ok(ProtectedPlacement::Done);
                 }
                 Some(
-                    SecretFileStore::new(store, &key)
-                        .materialize_secret_file(&workspace, &version, &path)?
-                        .ok_or(DomainError::ConflictStaleTarget)?,
+                    SecretFileStore::new(
+                        store,
+                        key.as_ref().ok_or(DomainError::ConflictStaleTarget)?,
+                    )
+                    .materialize_secret_file(&workspace, &version, &path)?
+                    .ok_or(DomainError::ConflictStaleTarget)?,
                 )
             };
             // Decide whether the pull still applies before asking desktop
@@ -1081,7 +1090,10 @@ impl ActorHandle {
             if let Some(disk) = &observed
                 && Some(disk) != incoming.as_ref()
             {
-                let secrets = SecretFileStore::new(store, &key);
+                let secrets = SecretFileStore::new(
+                    store,
+                    key.as_ref().ok_or(DomainError::ConflictStaleTarget)?,
+                );
                 let mut recorded =
                     secrets.secret_text_recorded(&workspace, &path, disk.as_bytes())?;
                 if !recorded
@@ -1101,14 +1113,14 @@ impl ActorHandle {
                     copy = Some((version.as_str(), id));
                 }
             }
-            let folder = observed.is_none() && is_folder(&root, &path);
-            if folder
-                && !delete
+            if !delete
+                && observed.is_none()
+                && is_folder(&root, &path)
                 && super::materialization::empty_tree_stays(store, &root, &holds, &path)
             {
                 return Err(DomainError::ConflictStaleTarget.into());
             }
-            let placement = if folder && delete {
+            let placement = if absent_delete {
                 // The old file is gone. Spend the removal just as we would
                 // for an absent name, before a new file can take its place.
                 Ok(())
@@ -1127,7 +1139,11 @@ impl ActorHandle {
                     // foreign tip. Record the verified placement here, so
                     // an immediate user deletion can retire it normally.
                     if incoming.is_some() {
-                        SecretFileStore::new(store, &key).mark_tip_materialized(
+                        SecretFileStore::new(
+                            store,
+                            key.as_ref().ok_or(DomainError::ConflictStaleTarget)?,
+                        )
+                        .mark_tip_materialized(
                             &workspace,
                             &version,
                             &path,

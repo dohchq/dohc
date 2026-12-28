@@ -10,6 +10,7 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import { DaemonRefusalError, VersionFilesError } from "@dohc/workspace-engine-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ProtectedRemovalBlocked } from "./protectedRemovalBlocked";
 import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import {
   createRelaySyncEngine,
@@ -821,6 +822,25 @@ describe("relaySyncEngine", () => {
       expect(sync.snapshot().sharingDeclined).toEqual([]);
       await sync.stop();
     });
+
+    it.each(["locked", "storage"] as const)(
+      "shows how to unblock a protected removal (%s)",
+      async (reason) => {
+        const sync = engine({ capture: capture() });
+        const blocked = new ProtectedRemovalBlocked(".env.local", reason);
+        pullMock.mockRejectedValueOnce(new Error("Pull stopped", { cause: blocked }));
+        await expect(sync.start()).rejects.toThrow("Pull stopped");
+        expect(sync.snapshot().syncFailure).toMatchObject({
+          cause: "files-blocked",
+          detail: blocked.message,
+        });
+        expect(blocked.message).toContain(".env.local");
+        expect(blocked.message).toContain(reason === "locked" ? "Unlock protected files" : "NTFS");
+        await sync.retryNow({ countsAsAttempt: true });
+        expect(sync.snapshot().syncFailure).toBeNull();
+        await sync.stop();
+      },
+    );
 
     it("names the file a received change waits for", async () => {
       const sync = engine({ capture: capture() });

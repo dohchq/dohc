@@ -147,6 +147,7 @@ import { folderEntriesOrNone } from "./folderEntries";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isInside } from "../security/pathContainment";
+import { ProtectedRemovalBlocked } from "./protectedRemovalBlocked";
 import { outsideWriteCopies, OutsideWriteCopyError } from "./outsideWriteCopies";
 import {
   MAX_PROTECTED_HISTORY_BYTES,
@@ -9465,25 +9466,29 @@ export function createWorkspaceEngineCapture(
             if (change.versionId !== activeVersionId) return null;
             const { path } = change;
             if (change.placement === "storageBlocked")
-              throw new Error(
-                `This drive can’t safely remove ${path}. Move this file outside the workspace or move the workspace to a local NTFS drive. Sync will retry automatically.`,
-              );
+              throw new ProtectedRemovalBlocked(path, "storage");
             const target = { path, fits: change.placement !== undefined };
             // A locked computer has no authority to change a protected
             // file, including one the owner removed on another device.
             if (change.contentKind === "secret") {
               locked ??= !(await secretKeyFileExists());
               if (locked) {
-                // A folder at this name is not the file that was removed.
-                // Keep it intact and let the other files through.
-                if (
-                  change.operation === "delete" &&
-                  (await presentOnDisk(path, { ignoreDirectories: true }))
-                ) {
-                  options.onProtectedFilesLocked?.(true);
-                  throw new Error(
-                    `Unlock protected files or move ${path} outside this workspace to finish syncing.`,
-                  );
+                if (change.operation === "delete") {
+                  // A name can become vacant after the page was planned.
+                  // Have the writer spend that removal before acknowledging it.
+                  const blocked =
+                    process.platform === "win32"
+                      ? (await engine.placeProtectedPull({
+                          versionId: change.versionId,
+                          path,
+                          delete: true,
+                          observed: null,
+                        })) !== "done"
+                      : await presentOnDisk(path, { ignoreDirectories: true });
+                  if (blocked) {
+                    options.onProtectedFilesLocked?.(true);
+                    throw new ProtectedRemovalBlocked(path, "locked");
+                  }
                 }
                 return null;
               }

@@ -265,9 +265,17 @@ impl EngineService {
         let _gate = cancellation
             .lock_gate(&open.capture_apply_gate, "secrets.placePull")
             .await?;
-        let key = read_history_key(&cancellation, &open, "secrets.placePull")
-            .await?
-            .ok_or_else(key_unavailable)?;
+        // An absent-file acknowledgement cannot read or remove a file.
+        // All other requests require the workspace key as before.
+        let key = if params.delete && observed.is_none() && params.copy_id.is_none() {
+            None
+        } else {
+            Some(
+                read_history_key(&cancellation, &open, "secrets.placePull")
+                    .await?
+                    .ok_or_else(key_unavailable)?,
+            )
+        };
         let placed = open
             .actor
             .place_protected_pull(

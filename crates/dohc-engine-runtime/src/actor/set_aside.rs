@@ -188,6 +188,19 @@ fn placement_reason(
     Ok(reason)
 }
 
+/// Only a missing file or a real directory can spend a protected removal
+/// without opening the file. A link or an unreadable name is still occupied.
+pub(super) fn protected_file_gone(root: &Path, path: &str) -> bool {
+    name_fits(root, path)
+        && match std::fs::symlink_metadata(root.join(path)) {
+            Ok(info) => info.is_dir() && !info.is_symlink(),
+            Err(error) => matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ),
+        }
+}
+
 /// [`ActorHandle::place_pulled_page`] on the writer's store.
 pub(super) fn place_page_on_store(
     store: &mut EngineStore,
@@ -246,15 +259,7 @@ pub(super) fn place_page_on_store(
         // A locked desktop cannot apply a protected removal. If the file
         // is already gone, retire the removal now. After a crash and unlock,
         // a newly restored file at that name belongs to the user.
-        let gone = protected_delete
-            && name_fits(root_dir, &change.path)
-            && match std::fs::symlink_metadata(root_dir.join(&change.path)) {
-                Ok(info) => info.is_dir() && !info.is_symlink(),
-                Err(error) => matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ),
-            };
+        let gone = protected_delete && protected_file_gone(root_dir, &change.path);
         if gone {
             absent.push(change.path.clone());
         }
