@@ -1468,7 +1468,7 @@ impl BaseRepairDecision {
         workspace_id: &str,
         faults: &dyn FaultInjector,
     ) -> Result<(), RelayError> {
-        match store.write_with(faults, |tx| {
+        committed(store.write_with(faults, |tx| {
             match self {
                 Self::Unchanged => {}
                 Self::Base { version_id, object_id, lineage_claim_id, origin_id, origin_seq, relay_seq, candidates, recorded_at_ms } => {
@@ -1492,10 +1492,7 @@ impl BaseRepairDecision {
                 }
             }
             Ok(())
-        }).map_err(local)? {
-            TxnOutcome::Committed(()) => Ok(()),
-            TxnOutcome::Crashed { .. } => Err(local(SyncError::FaultCrash)),
-        }
+        }))
     }
 }
 
@@ -2576,68 +2573,62 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
                 continue;
             }
-            match store
-                .write_with(faults, |tx| {
-                    for candidates in grouped.into_values() {
-                        let resolved = candidates
-                            .iter()
-                            .filter_map(|(repair, relay_seq, _)| {
-                                relay_seq.map(|relay_seq| (repair, relay_seq))
-                            })
-                            .min_by_key(|(_, relay_seq)| *relay_seq);
-                        let Some((chosen, relay_seq)) = resolved else {
-                            let first = &candidates[0].0;
-                            crate::ydoc_apply::confirm_base_absent_in_tx(
-                                tx,
-                                &first.key,
-                                &first.lineage_claim_id,
-                                &candidate_coordinates(&candidates),
-                                first.recorded_at_ms,
-                            )?;
-                            continue;
-                        };
-                        dohc_engine_collab::record_base_coordinate_in_tx(
+            committed(store.write_with(faults, |tx| {
+                for candidates in grouped.into_values() {
+                    let resolved = candidates
+                        .iter()
+                        .filter_map(|(repair, relay_seq, _)| {
+                            relay_seq.map(|relay_seq| (repair, relay_seq))
+                        })
+                        .min_by_key(|(_, relay_seq)| *relay_seq);
+                    let Some((chosen, relay_seq)) = resolved else {
+                        let first = &candidates[0].0;
+                        crate::ydoc_apply::confirm_base_absent_in_tx(
                             tx,
-                            dohc_engine_collab::BaseCoordinateRecord {
-                                key: &chosen.key,
-                                lineage_claim_id: &chosen.lineage_claim_id,
-                                origin_id: &chosen.origin_id,
-                                origin_seq: chosen.origin_seq,
-                                relay_seq: Some(relay_seq),
-                                now_ms: chosen.recorded_at_ms,
-                            },
-                        )
-                        .map_err(crate::ydoc_apply::map_collab_hard_error)?;
-                        tx.execute(
-                            "DELETE FROM ydoc_base_relay_candidates
+                            &first.key,
+                            &first.lineage_claim_id,
+                            &candidate_coordinates(&candidates),
+                            first.recorded_at_ms,
+                        )?;
+                        continue;
+                    };
+                    dohc_engine_collab::record_base_coordinate_in_tx(
+                        tx,
+                        dohc_engine_collab::BaseCoordinateRecord {
+                            key: &chosen.key,
+                            lineage_claim_id: &chosen.lineage_claim_id,
+                            origin_id: &chosen.origin_id,
+                            origin_seq: chosen.origin_seq,
+                            relay_seq: Some(relay_seq),
+                            now_ms: chosen.recorded_at_ms,
+                        },
+                    )
+                    .map_err(crate::ydoc_apply::map_collab_hard_error)?;
+                    tx.execute(
+                        "DELETE FROM ydoc_base_relay_candidates
                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                            params![
-                                chosen.key.workspace_id,
-                                chosen.key.version_id,
-                                chosen.key.object_id
-                            ],
+                        params![
+                            chosen.key.workspace_id,
+                            chosen.key.version_id,
+                            chosen.key.object_id
+                        ],
+                    )
+                    .map_err(SyncError::persist)?;
+                }
+                for (origin_id, origin_seq, relay_seq) in deferred_repairs {
+                    let changed = tx
+                        .execute(
+                            "UPDATE ydoc_deferred_updates SET relay_seq=?4
+                    WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3 AND relay_seq IS NULL",
+                            params![workspace_id, origin_id, origin_seq, relay_seq],
                         )
                         .map_err(SyncError::persist)?;
+                    if changed != 1 {
+                        return Err(SyncError::CoordinateDiverged);
                     }
-                    for (origin_id, origin_seq, relay_seq) in deferred_repairs {
-                        let changed = tx
-                            .execute(
-                                "UPDATE ydoc_deferred_updates SET relay_seq=?4
-                    WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3 AND relay_seq IS NULL",
-                                params![workspace_id, origin_id, origin_seq, relay_seq],
-                            )
-                            .map_err(SyncError::persist)?;
-                        if changed != 1 {
-                            return Err(SyncError::CoordinateDiverged);
-                        }
-                    }
-                    Ok(())
-                })
-                .map_err(local)?
-            {
-                TxnOutcome::Committed(()) => {}
-                TxnOutcome::Crashed { .. } => return Err(local(SyncError::FaultCrash)),
-            }
+                }
+                Ok(())
+            }))?;
         }
         Ok(unadmitted)
     }
@@ -3161,18 +3152,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 Some(page) => page.clone(),
                 None if std::time::Instant::now() >= progress.prepare_until => return Ok(()),
                 None => {
-                    let TxnOutcome::Committed(page) = store
-                        .write_with(&dohc_engine_storage::NoFaults, |tx| {
-                            crate::ydoc_origination::pending_seed_claims_in_tx(
-                                tx,
-                                workspace_id,
-                                now_ms,
-                            )
-                        })
-                        .map_err(local)?
-                    else {
-                        return Err(local(SyncError::FaultCrash));
-                    };
+                    let page = committed(store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+                        crate::ydoc_origination::pending_seed_claims_in_tx(tx, workspace_id, now_ms)
+                    }))?;
                     progress.seed_claims = Some(page.clone());
                     page
                 }
