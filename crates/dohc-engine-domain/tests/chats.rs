@@ -709,6 +709,52 @@ fn local_writes_refuse_a_link_author() {
     );
 }
 
+/// A send finds its thread and parent in the log by the time their chat rows
+/// keep. Log rows with another time must still count.
+#[test]
+fn a_reply_keeps_its_parent_when_the_log_has_another_time() {
+    let (_scratch, _, mut store) = open_store();
+    let mut chats = LinkedChatStore::new(&mut store);
+    chats
+        .ensure_general_channel(WS, 1, &NoFaults)
+        .expect("general");
+    let opening = start_thread(
+        "channel-general",
+        "t1",
+        "m1",
+        "hi",
+        ChatActorKind::Human,
+        20,
+    );
+    chats
+        .start_channel_thread(&opening, &NoFaults)
+        .expect("start");
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "UPDATE replication_log SET recorded_at_ms=recorded_at_ms+1",
+                [],
+            )
+            .map_err(StorageError::persist_public)
+        })
+        .expect("move log times");
+    LinkedChatStore::new(&mut store)
+        .send_message(&send_msg("t1", "m2", Some("m1"), "reply", 30), &NoFaults)
+        .expect("reply");
+    let logged: (i64, Option<String>) = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM replication_log WHERE op_kind='chat.thread.create'), \
+                   json_extract(payload_json,'$.parentMessageId') FROM replication_log \
+                 WHERE json_extract(payload_json,'$.messageId')='m2' AND op_kind='chat.message.append'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
+        .expect("logged reply");
+    assert_eq!(logged, (1, Some("m1".to_owned())));
+}
+
 #[test]
 fn follow_and_feed_read_journaling_require_matching_replication_owner() {
     let (_scratch, _, mut store) = open_store();
