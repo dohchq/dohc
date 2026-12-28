@@ -14,6 +14,7 @@ export const IOS_UI_TARGET = "dohcUITests";
 // PageAccessibilityTests needs VoiceOver and ServerRoundTests needs a development server.
 export const IOS_UI_CLASSES = [
   "CaptureTests",
+  "PastedPictureTests",
   "ConversationComposerTests",
   "ConversationOutboxTests",
   "ConversationActionsTests",
