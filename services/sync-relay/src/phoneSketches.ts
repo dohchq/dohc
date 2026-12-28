@@ -46,6 +46,8 @@ import { MAX_SHARE_PATH_CHARS } from "@dohc/security-contract/share-selector";
 import type { SyncRelayStorage } from "./storage";
 
 export const SAVE_SKETCH_MAX_BODY_BYTES = 4 * 1024 * 1024;
+/** Naming the scene a phone holds takes nothing from what it can save. */
+export const SKETCH_REVISION_BODY_BYTES = `,"revision":"${"r".repeat(43)}"`.length;
 const MAX_SKETCH_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_HYDRATED_ASSET_BYTES = 24 * 1024 * 1024;
 const MAX_SAVE_ELEMENTS = 10_000;
@@ -88,7 +90,7 @@ export interface SketchScenePayload {
   readonly files: Readonly<Record<string, HydratedSketchFile>>;
   readonly missingAssets: number;
   readonly readOnly?: boolean;
-  /** Names exactly this scene. Only one with every picture, that a Save can be compared with, has it. */
+  /** Names exactly this scene, with every picture in it. Only a scene with live history has one, for a Save to name. */
   readonly revision?: string;
 }
 export type SketchReadResult =
@@ -517,7 +519,7 @@ async function hydrateShown(files: VersionedLiveAdapter, workspaceId: string, sh
     elements,
     appState: scene.appState,
     ...hydrated,
-    ...(hydrated.missingAssets === 0 ? { revision } : {}),
+    revision,
   };
 }
 
@@ -826,7 +828,12 @@ export async function saveSketchInCopy(
     await closeSession(initial.provider, false);
     return missingSketch(input.path);
   }
-  if (input.revision !== undefined && initial.provider.lineage !== "existing") {
+  // Before the edits are looked at or the live history is claimed, so that a refused Save changes nothing.
+  if (
+    input.revision !== undefined &&
+    (initial.provider.lineage !== "existing" ||
+      foldShown(input.path, input.objectId, initial.provider).revision !== input.revision)
+  ) {
     await closeSession(initial.provider, false);
     return staleSketch(input.path);
   }

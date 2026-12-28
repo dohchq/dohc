@@ -32,6 +32,7 @@ import {
   nextSaveAttempt,
   preserveLostElements,
   readSketch,
+  refusesRequest,
   saveSketch,
   type SketchReadResult,
   type SketchSaveResult,
@@ -58,8 +59,8 @@ const CLEAN_EDIT = {
   missingAssets: 0,
 };
 
-/** How many times a Save asks the server to refuse it if the sketch has changed, before it goes without. */
-const MAX_CHECKED_SAVES = 2;
+/** How many times a Save is sent for a sketch that someone changes each time before it arrives. */
+const MAX_SAVE_TRIES = 3;
 
 const NOT_KEPT = { draft: null as KeptSketch | null, keeps: false };
 
@@ -472,8 +473,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
         sceneRef.current.revision === undefined
           ? await readNow()
           : { ...sceneRef.current, kind: "sketch" };
-      let answer: SketchSaveResult;
-      for (let tries = 1; ; tries += 1) {
+      let answer: SketchSaveResult | null = null;
+      for (let tries = 0; answer === null || answer.kind === "stale"; tries += 1) {
         if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
         if (now.kind === "sketch" && now.objectId === objectId) {
           const conflicts = changedElsewhere({ elements, base }, serverRevisions(now.elements));
@@ -483,19 +484,30 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
             return false;
           }
         }
+        if (tries === MAX_SAVE_TRIES) {
+          const error = { text: workspaceWords.sketchSaveFailed, retryable: true };
+          setEdit((prev) => ({ ...prev, saving: false, error }));
+          void data.refresh(sketchView);
+          return false;
+        }
         const attemptState = nextSaveAttempt(saveAttemptRef.current, elements, Crypto.randomUUID);
         saveAttemptRef.current = attemptState;
-        answer = await saveSketch(
-          signIn.client,
-          data.workspaceId,
-          { path, objectId, requestId: attemptState.requestId, elements },
-          controller.signal,
-          // A sketch that someone keeps changing is saved on the last read, as an older server saves every one.
-          now.kind === "sketch" && tries <= MAX_CHECKED_SAVES ? now : undefined,
-        );
-        if (answer.kind !== "stale") break;
-        if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
-        now = await readNow();
+        const checked = now.kind === "sketch" && now.revision !== undefined ? now : undefined;
+        try {
+          answer = await saveSketch(
+            signIn.client,
+            data.workspaceId,
+            { path, objectId, requestId: attemptState.requestId, elements },
+            controller.signal,
+            checked,
+          );
+        } catch (err: unknown) {
+          if (!checked || !refusesRequest(err)) throw err;
+          // Either these edits are refused, or the server went back to an older version, whose scenes have no revision.
+          now = await readNow();
+          if (now.kind === "sketch" && now.revision !== undefined) throw err;
+        }
+        if (answer?.kind === "stale") now = await readNow();
       }
       if (answer.kind === "saved" && signIn.isCurrent())
         sketchDrafts.onServer(signIn, data.workspaceId, answer.objectId, answer.elements, {

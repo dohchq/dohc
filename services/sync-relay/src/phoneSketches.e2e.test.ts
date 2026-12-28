@@ -120,6 +120,7 @@ async function setupE2E() {
 
   let beforeCopySync: (() => Promise<void>) | null = null;
   let failCopyRpc: string | null = null;
+  let beforeCopyRpc: { method: string; run: () => Promise<unknown> } | null = null;
   let lane: Promise<void> = Promise.resolve();
   const row = storage.joinAutomationWorkspace({
     workspaceId: WORKSPACE,
@@ -146,6 +147,11 @@ async function setupE2E() {
       if (failCopyRpc && request.method.includes(failCopyRpc)) {
         failCopyRpc = null;
         return Promise.reject(new Error(`injected fault on ${request.method}`));
+      }
+      if (beforeCopyRpc && request.method.includes(beforeCopyRpc.method)) {
+        const { run } = beforeCopyRpc;
+        beforeCopyRpc = null;
+        return run().then(() => baseSendRequest(request, options));
       }
       return baseSendRequest(request, options);
     },
@@ -231,6 +237,9 @@ async function setupE2E() {
     },
     failNextCopyRpc(methodFragment: string) {
       failCopyRpc = methodFragment;
+    },
+    onNextCopyRpc(method: string, run: () => Promise<unknown>) {
+      beforeCopyRpc = { method, run };
     },
   };
 }
@@ -388,6 +397,10 @@ it.skipIf(engine.missing)(
       return now;
     };
 
+    const logCount = () =>
+      (storage as StorageContext).db
+        .prepare("SELECT COUNT(*) AS n FROM sync_relay_log WHERE workspace_id = ?")
+        .get(WORKSPACE)!.n;
     const first = await save("req-first", [
       at("deleted", 1, "a0"),
       at("moved", 1, "a1"),
@@ -405,10 +418,6 @@ it.skipIf(engine.missing)(
     await owner.sync();
     // Changed since: nothing is saved, and the phone reads what changed before it asks again.
     await edit("before", [at("mine", 5, "a3")]);
-    const logCount = () =>
-      (storage as StorageContext).db
-        .prepare("SELECT COUNT(*) AS n FROM sync_relay_log WHERE workspace_id = ?")
-        .get(WORKSPACE)!.n;
     const logged = logCount();
     const over = [at("mine", 6, "a3", { x: 99 })];
     expect(await save("req-stale", over, first.revision)).toMatchObject({
@@ -480,6 +489,63 @@ it.skipIf(engine.missing)(
 
     const beside = [at("later", 3, "a5")];
     await expectServers(held, beside, await save("req-beside", beside, held.revision));
+  },
+  120_000,
+);
+
+it.skipIf(engine.missing)(
+  "changes nothing for a stale Save of a sketch whose live history nobody has claimed",
+  async () => {
+    const { storage, owner, copy, op, onNextCopyRpc } = await setupE2E();
+    const path = "Unclaimed.excalidraw";
+    const written = await owner.files.writeTextFile({
+      workspaceId: WORKSPACE,
+      versionId: owner.versionId,
+      path,
+      text: JSON.stringify({ type: "excalidraw", elements: [rect("theirs", 1, 1)] }),
+      publish: true,
+      createOnly: true,
+      metadata: { origin: "api", summary: "Seed unclaimed sketch" },
+    });
+    const objectId = written.moment.objectId;
+    await owner.sync();
+    await copy.sync();
+    /** Opens the live history on the server's copy, and leaves it as it is unless `seed`. */
+    const history = async (seed = false) => {
+      const provider = await openEngineYdocProviderSession({
+        transport: copy.client,
+        workspace: copy.workspace,
+        versionId: copy.versionId,
+        path,
+        expectedObjectId: objectId,
+        contentKind: "scene",
+        seedAbsentLineage: seed,
+        onRemoteUpdate: () => undefined,
+      });
+      const { lineage, lineageClaimId } = provider;
+      await provider.evict();
+      return { lineage, lineageClaimId };
+    };
+    // A sync claims it, so it begins between the Save's sync and its first look at the sketch.
+    onNextCopyRpc("ydoc.open", () => history(true));
+    const logCount = () =>
+      (storage as StorageContext).db
+        .prepare("SELECT COUNT(*) AS n FROM sync_relay_log WHERE workspace_id = ?")
+        .get(WORKSPACE)!.n;
+    const logged = logCount();
+    const save = (elements: ElementSnapshot[], revision: unknown) =>
+      op("saveSketch", { path, objectId, requestId: "req-unclaimed", elements, revision });
+    // The elements would be refused too, which the phone hears only once its scene is the server's.
+    const image = { ...rect("mine", 1, 2), type: "image", fileId: "none" };
+    expect(await save([image], "r".repeat(43))).toMatchObject({ ok: false, refusal: "stale" });
+    expect(await history()).toEqual({ lineage: "existing", lineageClaimId: null });
+    expect(logCount()).toBe(logged);
+
+    const { revision } = await op("readSketch", { path });
+    expect(await save([rect("mine", 1, 2, { index: "a1" })], revision)).toMatchObject({
+      base: revision,
+      lostElementIds: [],
+    });
   },
   120_000,
 );
@@ -604,6 +670,7 @@ it.skipIf(engine.missing)(
       ok: true,
       lostElementIds: [],
       missingAssets: 1,
+      revision: expect.any(String),
     });
     expect((saved.elements as ElementSnapshot[]).map((e) => e.id).sort()).toEqual([
       "phone-added",

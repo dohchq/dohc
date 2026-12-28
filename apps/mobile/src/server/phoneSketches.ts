@@ -130,7 +130,10 @@ const postSketch = <T>(
     { signal, timeoutMs: SKETCH_TIMEOUT_MS },
   );
 
-/** The last scene each sign-in got with a revision, so reading it again unchanged costs no download. */
+/**
+ * The last scene each sign-in got whole and with a revision, so reading it again unchanged costs no download. One with
+ * a picture missing is read in full, for the picture.
+ */
 const lastScenes = new WeakMap<
   ServerClient,
   { readonly key: string; readonly revision: string; readonly value: SketchReadResult }
@@ -143,11 +146,12 @@ function remember(
   value: { readonly kind: "sketch" } & SketchScene,
 ) {
   const { revision } = value;
-  if (revision === undefined) return;
+  if (revision === undefined || value.missingAssets > 0) return;
   lastScenes.set(client, { key: sceneKey(workspaceId, path), revision, value });
 }
-/** A server that went back to an older version refuses the revision it once gave. */
-const refusesRevision = (error: unknown) => error instanceof ServerError && error.status === 400;
+/** A 400: the server refuses the request itself. One that went back to an older version does so for any revision. */
+export const refusesRequest = (error: unknown) =>
+  error instanceof ServerError && error.status === 400;
 
 /** Reads a sketch along with the server's cursor for workspaceData caching and feed invalidation. */
 export const readSketch = async (
@@ -162,7 +166,7 @@ export const readSketch = async (
   try {
     return await requestSketch(client, workspaceId, path, signal, last);
   } catch (error) {
-    if (!refusesRevision(error)) throw error;
+    if (!refusesRequest(error)) throw error;
     if (lastScenes.get(client) === last) lastScenes.delete(client);
     return await requestSketch(client, workspaceId, path, signal);
   }
@@ -280,10 +284,7 @@ export const saveSketch = (
         : null;
     },
     signal,
-  ).catch((error: unknown) => {
-    if (revision !== undefined && refusesRevision(error)) return { kind: "stale" };
-    throw error;
-  });
+  );
 };
 
 /** The scene a Save left: `held`, with the elements sent and what the server says differs. */

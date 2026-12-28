@@ -88,6 +88,14 @@ describe("owner-only sketch ops inside /ops/*", () => {
       result: { ok: false, refusal: "missing" },
     });
 
+    // As much as a phone could send before it named the scene it holds, and that name.
+    const full = { path: "plan.md", objectId: "obj-1", requestId: "req-full", elements: [""] };
+    full.elements[0] = "x".repeat(SAVE_SKETCH_MAX_BODY_BYTES - JSON.stringify(full).length);
+    const revision = "r".repeat(43);
+    expect((await h(op("saveSketch", { ...full, revision }))).status).toBe(200);
+    full.elements[0] += "x";
+    expect((await h(op("saveSketch", { ...full, revision }))).status).toBe(413);
+
     const oversizedSave = await h(
       op("saveSketch", {
         path: "map.excalidraw",

@@ -219,6 +219,12 @@ let server: {
   drops?: boolean;
   /** Whole scenes sent. */
   scenes: number;
+  /** Refuses every Save's elements. */
+  refuses?: boolean;
+  /** Elements that each Save sent. */
+  sent: string[][];
+  /** What someone else does just before each Save arrives. */
+  meanwhile: (() => void)[];
 };
 let shown: boolean;
 let screen: HTMLElement;
@@ -250,6 +256,8 @@ beforeEach(() => {
     lost: [],
     saved: [],
     scenes: 0,
+    sent: [],
+    meanwhile: [],
   };
   world.objectId = undefined;
   world.path = "Plan.excalidraw";
@@ -289,13 +297,14 @@ async function launch(load = true): Promise<Page> {
           files: {},
           missingAssets: server.missingAssets,
           ...(server.readOnly ? { readOnly: true } : {}),
-          ...(server.older || server.readOnly || server.missingAssets
-            ? {}
-            : { revision: revision() }),
+          ...(server.older || server.readOnly ? {} : { revision: revision() }),
         };
       };
       if (url.endsWith("/saveSketch")) {
         const { elements } = body as { elements: Stroke[] };
+        server.sent.push(elements.map((each) => each.id));
+        server.meanwhile.shift()?.();
+        if (server.refuses) throw new ServerError("refused", 400, "bad_request");
         if (held !== undefined && held !== revision())
           return read({ ok: true, result: { ok: false, refusal: "stale" } });
         const before = server.scene;
@@ -664,6 +673,34 @@ it("saves as before on a server that went back to an older version", async () =>
   expect(screen.textContent).toBe("");
 });
 
+it("never saves over a sketch that changes before each try, and says so", async () => {
+  const open = await launch();
+  await draw(open, "shape");
+  const other = (version: number) => () => (server.scene = [theirs("other", version)]);
+  server.meanwhile = [other(1), other(2), other(3)];
+  await save();
+  expect(server.sent).toHaveLength(3);
+  expect(server.saved).toEqual([]);
+  expect(kept()).toEqual([["sketch", ["shape"]]]);
+  expect(world.actions.get(workspaceWords.sketchSaveFailed)).toBeTypeOf("function");
+  // Two stale answers, then an edit to the same element before the third try.
+  server.meanwhile = [other(4), other(5), () => (server.scene = [theirs("shape", 8)])];
+  await save();
+  expect(server.saved).toEqual([]);
+  expect(kept()).toEqual([["sketch", ["shape"]]]);
+  expect(screen.textContent).toContain(workspaceWords.sketchSaveConflict(1));
+});
+
+it("sends a Save that the server refuses once, and keeps its changes", async () => {
+  const open = await launch();
+  await draw(open, "stroke");
+  server.refuses = true;
+  await save();
+  expect(server.sent).toEqual([["stroke"]]);
+  expect(world.actions.get(workspaceWords.sketchSaveFailed)).toBeTypeOf("function");
+  expect(kept()).toEqual([["sketch", ["stroke"]]]);
+});
+
 it("can't discard changes that a Save is already sending", async () => {
   const open = await launch();
   await draw(open, "shape");
@@ -706,6 +743,10 @@ it("says again that pictures are missing only when their number changes", async 
   await act(async () => world.actions.get(strip)?.());
   await editElsewhere(theirs("theirs", 1));
   expect(screen.textContent).not.toContain(strip);
+  // The sketch is the same, but the server has found one of them.
+  server.missingAssets = 1;
+  await reread();
+  expect(screen.textContent).toContain(workspaceWords.sketchAssetsMissing(1));
 });
 
 it("shows the file that replaced the sketch once nothing is unsaved", async () => {
