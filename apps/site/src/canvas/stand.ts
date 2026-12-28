@@ -14,8 +14,8 @@ export function shelf({ Stock, Sales }: Lists, place: string) {
       const name = esc(String(title));
       return `<div class="stall-print">
       <img ${printArt(Stock!.art![i]!)} width="160" height="200" decoding="async" alt="" draggable="false">
-      <div><strong>${name}</strong><span>$${price} · ${left} left</span></div>
-      <button type="button" data-key="${place}-sell-${i}" data-sell="${i}" aria-label="${left ? "Sell one" : "Sold out"} · ${name}"${left ? "" : " disabled"}>${left ? "Sell one" : "Sold out"}</button>
+      <div><strong>${name}</strong><span>$${price} each, ${left} left</span></div>
+      <button type="button" data-key="${place}-sell-${i}" data-sell="${i}" aria-label="${left ? `Sell one copy of ${name}` : `Sold out: ${name}`}"${left ? "" : " disabled"}>${left ? "Sell one" : "Sold out"}</button>
     </div>`;
     })
     .join("");
@@ -23,7 +23,7 @@ export function shelf({ Stock, Sales }: Lists, place: string) {
   return `<div class="stall">${prints}</div>
     <div class="receipt">${
       sale
-        ? `<span>${esc(String(sale[0]))} · <b>$${sale[1]}</b></span><button type="button" data-key="${place}-undo" data-undo-sale>Undo sale</button>`
+        ? `<span>${esc(String(sale[0]))} sold for <b>$${sale[1]}</b></span><button type="button" data-key="${place}-undo" data-undo-sale>Undo sale</button>`
         : `<span>${remaining} prints left</span><span>Sample shop</span>`
     }</div>`;
 }

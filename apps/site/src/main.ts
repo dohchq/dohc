@@ -23,6 +23,16 @@ if (shell && canvas && review) {
   onListChange((names) => {
     if (names.includes("Stock")) result.querySelector(".w-body")!.innerHTML = catalogue(lists);
   });
+  /** Holds the chosen print up to the empty cover before it's sent. */
+  const preview = () => {
+    const picked = review.querySelector<HTMLInputElement>("input:checked");
+    result.toggleAttribute("data-preview", Boolean(picked));
+    if (!picked) return;
+    const cover = result.querySelector("img")!;
+    cover.srcset = "";
+    cover.src = `/${lists.Stock!.art![Number(picked.value)]}-print.webp`;
+  };
+  review.querySelector("fieldset")!.addEventListener("change", preview);
   const say = (from: string, text: string) => {
     const line = document.createElement("li");
     line.className = "new";
@@ -42,6 +52,8 @@ if (shell && canvas && review) {
     review.toggleAttribute("data-answered", !editing);
     receipt.hidden = editing;
     review.querySelector("fieldset")!.disabled = !editing;
+    if (editing) preview();
+    else result.removeAttribute("data-preview");
   };
   review.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled = false;
   review.addEventListener("submit", (event) => {

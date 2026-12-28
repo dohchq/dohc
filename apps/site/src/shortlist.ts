@@ -4,14 +4,14 @@ export function shortlistHtml(): string {
   const option = (name: string, votes: number, meet: string, checked = false) =>
     `<label><input type="radio" name="kyoto-place" value="${name}" data-meet="${meet}"${checked ? " checked" : ""}><span>${name}<small>${votes} loved it</small></span></label>`;
   return `<div class="section-head">
-    <h2 id="lists-title">One decision, two canvases</h2>
-    <p class="section-lede">Put a decision from <a href="/examples/shortlist">Shortlist</a> beside your <a href="/examples/wayfarer">Wayfarer</a> itinerary. Your friends have voted. Pick where to meet after lunch.</p>
+    <h2 id="lists-title">Use the same card<br>on two canvases</h2>
+    <p class="section-lede">Your friends have voted in <a href="/examples/shortlist">Shortlist</a>. Confirm where to meet after lunch and the meeting point will appear beside your <a href="/examples/wayfarer">Wayfarer</a> itinerary.</p>
   </div>
   <div class="kyoto-demo">
     <div class="kyoto-canvas" data-paper="Paper">
       <div class="kyoto-vote w-body">
         <div class="kyoto-scene">
-          <div><p>Shortlist · 4 votes</p><h3>A rainy day in Kyoto</h3></div>
+          <div><p>Shortlist (4 votes)</p><h3>A rainy day in Kyoto</h3></div>
           <svg viewBox="0 0 110 90" aria-hidden="true">
             <path stroke="#6398bd" stroke-width="2" stroke-linecap="round" d="m18 13-4 9m22-18-4 9M8 47l-4 9m90-42-4 9m14 13-4 9M36 62l-4 9m54-22-4 9m16 4-4 9"/>
             <ellipse cx="58" cy="81" rx="38" ry="4" fill="#a6cfe3"/>
@@ -25,8 +25,8 @@ export function shortlistHtml(): string {
         </div>
         <fieldset>
           <legend>Both places work for everyone.</legend>
-          ${option("Nishiki Market", 3, "East entrance", true)}
-          ${option("Kyoto Railway Museum", 2, "Ticket office")}
+          ${option("Nishiki Market", 3, "east entrance", true)}
+          ${option("Kyoto Railway Museum", 2, "ticket office")}
         </fieldset>
         <button type="button">Confirm choice</button>
       </div>
@@ -39,7 +39,7 @@ export function shortlistHtml(): string {
     <div class="kyoto-canvas" data-paper="Mint">
       <div class="kyoto-day w-body">
         <div class="kyoto-scene">
-          <div><p>Wayfarer · Sat 15 May</p><h3>Arashiyama</h3></div>
+          <div><p>Saturday, May 15</p><h3>Arashiyama</h3></div>
           <svg viewBox="0 0 170 82" aria-hidden="true">
             <circle cx="104" cy="37" r="28" fill="#ec603e"/>
             <path fill="#ffefce" d="M79 21h44l-9 3H71zm20 13h53l-4 3h-38z"/>
@@ -55,8 +55,8 @@ export function shortlistHtml(): string {
         </ol>
       </div>
       <div class="kyoto-decision w-body">
-        <p>Decisions · After lunch</p>
-        <output aria-live="polite" aria-atomic="true"><strong>Waiting for a choice</strong><span>3 pm · Meeting point to come</span></output>
+        <p>After lunch</p>
+        <output aria-live="polite" aria-atomic="true"><strong>Waiting for a choice</strong><span>Meet at 3 pm</span></output>
       </div>
       <p class="kyoto-tab"><i data-swatch="Mint"></i>Kyoto</p>
     </div>
@@ -79,7 +79,7 @@ export function startShortlist(root: HTMLElement): void {
     button.textContent = confirmed ? "Try again" : "Confirm choice";
     choice.toggleAttribute("data-decided", confirmed);
     place.textContent = confirmed ? selected.value : initialPlace;
-    message.textContent = confirmed ? `3 pm · ${selected.dataset.meet}` : initialMessage;
+    message.textContent = confirmed ? `3 pm at the ${selected.dataset.meet}` : initialMessage;
     if (confirmed) choice.scrollIntoView({ block: "nearest" });
     else selected.focus();
   });

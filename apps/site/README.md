@@ -70,8 +70,10 @@ workflow pins.
 
 ## Design
 
-The site uses a local Inter font.
-The site's accent follows the desktop palette.
+Headings use Familjen Grotesk and everything else uses Inter. `fonts/` holds the Latin files from
+Fontsource, trimmed to the weights the site uses: 400 to 820 for Inter and 700 for Familjen
+Grotesk. Fonts are most of what a phone waits for on the home page, so keep them small.
+The site's accent follows the desktop palette. Dots mark a canvas, so pages don't have them.
 
 `styles.css` holds the colors and everything the pages share. `canvas.css` styles the demo
 and the widgets around the home page. `home.css` styles the rest of the home page.
@@ -84,6 +86,9 @@ The valley uses one pixel illustration per theme and a separate composition for 
 The garage links to the engine. Lifting the covers shows how the runtime handles a sale.
 `garage-wall.png` continues the wall beside the engine, and `desk.png` continues the desk below
 the window. The four `sunset` and `dusk` images are 64-pixel sky tiles, shown at four times their size.
+`smoke.png` holds 24 frames of chimney smoke. `fade.png` breaks the forest up into the page.
+Draw new scene art at one pixel to 1/640 of the page width, so it matches the paintings.
+The `-card.webp` files are close crops of the full example screenshots. Phones get `-card-small.webp`.
 
 Movement follows the scroll position with CSS. The page also works without it, for someone who
 prefers less motion or whose browser lacks scroll timelines.

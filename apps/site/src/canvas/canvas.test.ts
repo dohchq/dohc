@@ -338,9 +338,12 @@ it("tells the agent the answer, fills the catalogue and takes both back", () => 
   expect(get(".result").hasAttribute("data-waiting")).toBe(true);
 
   click('.cover-review [value="2"]');
+  expect(get(".result").hasAttribute("data-preview")).toBe(true);
+  expect(get<HTMLImageElement>(".result .lookbook img").src).toContain("/night-print.webp");
   get<HTMLInputElement>(".cover-review input[type=text]").value = "<b>Bigger</b>";
   click(".cover-review [type=submit]");
   expect(get(".result").hasAttribute("data-waiting")).toBe(false);
+  expect(get(".result").hasAttribute("data-preview")).toBe(false);
   expect(cover()).toBe("Night Watch cover");
   vi.runAllTimers();
   expect(said().slice(before.length)).toEqual([
@@ -359,6 +362,7 @@ it("tells the agent the answer, fills the catalogue and takes both back", () => 
   vi.runAllTimers();
   expect(said()).toEqual(before);
   expect(get(".result").hasAttribute("data-waiting")).toBe(true);
+  expect(get(".result").hasAttribute("data-preview")).toBe(false);
 });
 
 it("can show the chosen cover after the visitor took the catalogue off the canvas", () => {

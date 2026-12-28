@@ -143,7 +143,7 @@ void preferredDownloadKey().then((key) => {
       link.dataset.downloadCard = key;
       const badge = document.createElement("span");
       badge.className = "download-card-match";
-      badge.textContent = "For your device";
+      badge.textContent = "Your platform";
       link.appendChild(badge);
     }
   });

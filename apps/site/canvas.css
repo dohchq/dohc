@@ -88,7 +88,7 @@
   padding: 18px 20px;
   border-radius: 19px;
   background: var(--cx-card);
-  box-shadow: 0 0 0 1px var(--cx-line), 0 2px 4px -2px var(--cx-depth), 0 14px 30px -15px var(--cx-depth);
+  box-shadow: 0 0 0 1px var(--cx-line), 0 2px 3px -1px var(--cx-depth), 0 8px 16px -12px var(--cx-depth);
 }
 .link-arrow { fill: none; stroke: var(--sketch); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
 
@@ -107,6 +107,7 @@
   text-align: left;
 }
 .cx { -webkit-tap-highlight-color: transparent; }
+.cx :is(h2, h3) { font-family: inherit; }
 .cx button, .cx input, .cx select { font: inherit; letter-spacing: inherit; color: inherit; }
 .cx :focus-visible { outline: 2px solid var(--cx-accent); outline-offset: 1px; }
 .cx-stage {

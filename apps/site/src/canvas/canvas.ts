@@ -676,19 +676,19 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       prompt.toggleAttribute("data-shop", Boolean(last) || !remaining);
 
       prompt.textContent = last
-        ? `${last[0]} sold · See sale in Shop →`
+        ? `${last[0]} sold for $${last[1]}. See the sale in Shop.`
         : remaining
           ? remaining === 1
-            ? "Sell the last ferry print →"
-            : "Sell a ferry print →"
-          : "Check stock in Shop →";
+            ? "Sell the last ferry print"
+            : "Sell a ferry print"
+          : "Check stock in Shop";
     });
 
   function sell(index: number) {
     const sale = sellPrint(index);
     if (sale)
       shell.querySelector("[data-sale-status]")!.textContent =
-        `${sale[0]} sold for $${sale[1]}. See the sale on Shop.`;
+        `${sale[0]} sold for $${sale[1]}. See the sale in Shop.`;
   }
 
   shell.addEventListener("click", (event) => {

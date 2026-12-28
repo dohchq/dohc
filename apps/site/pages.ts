@@ -583,8 +583,11 @@ const searchDialog = (
     <header><p role="status"></p><label><input type="checkbox" value="${page.route}"> This page only</label></header><nav aria-label="Search results"></nav>
   </dialog>`;
 
+const cardSources = (slug: string, prefix = "") =>
+  `${prefix}srcset="/${slug}-card-small.webp 640w, /${slug}-card.webp 880w" ${prefix}sizes="(max-width: 600px) calc(89vw - 18px), 550px"`;
+
 function docMeta(page: GeneratedPageDef, source: string) {
-  return `<div class="doc-meta"><button type="button" data-copy-page="/${page.markdownPath}" aria-live="polite">Copy Markdown</button><a href="/${page.markdownPath}">View Markdown</a><a href="${GITHUB_REPO}/${source}">View source ↗</a></div>`;
+  return `<div class="doc-meta"><button type="button" data-copy-page="/${page.markdownPath}" aria-live="polite">Copy Markdown</button><a href="/${page.markdownPath}">View Markdown</a><a href="${GITHUB_REPO}/${source}">View source</a></div>`;
 }
 
 function docPager(page: GeneratedPageDef, routes: readonly string[]) {
@@ -594,7 +597,7 @@ function docPager(page: GeneratedPageDef, routes: readonly string[]) {
     if (!item) return "";
     return `<a rel="${offset < 0 ? "prev" : "next"}" href="${item.route}"><span>${direction}</span>${escapeHtml(item.navLabel)}</a>`;
   };
-  return `<nav class="doc-pager" aria-label="Guide navigation">${neighbor(-1, "← Previous")}${neighbor(1, "Next →")}</nav>`;
+  return `<nav class="doc-pager" aria-label="Guide navigation">${neighbor(-1, "Previous")}${neighbor(1, "Next")}</nav>`;
 }
 
 const breadcrumbs = (page: GeneratedPageDef) => {
@@ -616,7 +619,7 @@ function canvasLayout(
   const { slug } = example;
   const preview =
     "seed" in example
-      ? `<header class="kit-head doc-prose"><div>${head}</div><p><a class="btn btn-primary" href="#set-it-up">Set it up</a><a class="btn btn-ghost" download href="/downloads/${slug}.zip">↓ Download ${slug}.zip</a></p></header>
+      ? `<header class="kit-head doc-prose"><div>${head}</div><p><a class="btn btn-primary" href="#set-it-up">Set it up</a><a class="btn btn-ghost" download href="/downloads/${slug}.zip">Download ${slug}.zip</a></p></header>
   <svg class="os-symbols" aria-hidden="true"><symbol id="dohc-mark" viewBox="0 0 96 104">${MARK_SHAPE}</symbol></svg>
   <section class="kit-canvas" data-demo aria-label="${escapeHtml(example.seed.canvases[0]!.name)} canvas"><h2 class="visually-hidden">Interactive canvas preview</h2>${liveHtml(example.seed)}</section>
   <script type="application/json" id="canvas-seed">${JSON.stringify(example.seed).replaceAll("<", "\\u003c")}</script>`
@@ -711,7 +714,7 @@ function renderPageHtml(page: GeneratedPageDef, content: string, headTags: strin
 <meta name="twitter:image:alt" content="${escapeHtml(OG_IMAGE_ALT)}" />
 <script type="application/ld+json">${buildJsonLd(page)}</script>
 <link rel="icon" type="image/png" href="/favicon.png" />
-${page.route === "/examples" ? `<link rel="preload" as="image" fetchpriority="high" href="/${projects[0]!.slug}-card.webp">` : ""}
+${page.route === "/examples" ? `<link rel="preload" as="image" fetchpriority="high" href="/${projects[0]!.slug}-card.webp" ${cardSources(projects[0]!.slug, "image")}>` : ""}
 ${headTags}
 <script>(function(){var s=null;try{s=localStorage.getItem('dohc-theme');}catch(_){}document.documentElement.dataset.theme=(s?s==='dark':matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';})();</script>
 </head>
@@ -898,7 +901,7 @@ ${assembled}
         );
         if (!resolved) return text;
         if (exampleArchives.has(resolved))
-          return `<a class="btn btn-primary" download href="${resolved}">↓ ${text}</a>`;
+          return `<a class="btn btn-primary" download href="${resolved}">${text}</a>`;
         return `<a href="${escapeHtml(resolved)}"${title ? ` title="${escapeHtml(title)}"` : ""}>${text}</a>`;
       },
     },
@@ -916,7 +919,7 @@ ${assembled}
   } else if (gallery) {
     const picture = (_: string, slug: string) => {
       if (projects.some((item) => item.slug === slug))
-        return `<img width="1925" height="1206" src="/${slug}-card.webp" alt="" ${slug === projects[0]!.slug ? 'fetchpriority="high"' : 'loading="lazy" decoding="async"'}>`;
+        return `<img width="880" height="660" src="/${slug}-card.webp" ${cardSources(slug)} alt="" ${slug === projects[0]!.slug ? 'fetchpriority="high"' : 'loading="lazy" decoding="async"'}>`;
       const art = apps.find((item) => item.slug === slug)?.art;
       return art
         ? `<img width="544" height="344" src="/${art}.png" alt="" loading="lazy" decoding="async">`
