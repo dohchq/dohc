@@ -34,6 +34,7 @@ import { RetryRow } from "../ui/controls";
 import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./ChatThreadPanel";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { ThreadedChat } from "./ThreadedChat";
+import { RunFiles, useRunFiles } from "./RunFiles";
 import { useMessageDelete } from "./messageDelete";
 import {
   MentionComposer,
@@ -703,6 +704,18 @@ export function ChatLane(props: {
     () => (failedRun ? failedRunEnd(failedRun, runs, messages) : null),
     [failedRun, messages, runs],
   );
+  const runFiles = useRunFiles(
+    workspaceId,
+    channelId,
+    shownMessages,
+    runs,
+    props.onOpenPath &&
+      !readOnly &&
+      !props.channel.roomShared &&
+      (props.channel.fileLinks?.kind ?? "any") === "any"
+      ? props.fileCandidates
+      : undefined,
+  );
   // A failed run's ask-again readies this composer; it never sends.
   const askAgain = useCallback((agentId: string, mention: boolean) => {
     if (mention) composerHandle.current?.mention(agentMentionId(agentId));
@@ -716,6 +729,7 @@ export function ChatLane(props: {
       revealStream?: () => void,
     ) => {
       const decision = decisionsByMessage.get(message.id);
+      const saved = runFiles?.get(message.id);
       const asked = decision ? changeFileOf(message) : undefined;
       const appliedBy =
         decision?.state === "resolved"
@@ -862,6 +876,7 @@ export function ChatLane(props: {
             </button>
           ) : null}
           {message.work ? <WorkStatus testIdPrefix="chats-lane" work={message.work} /> : null}
+          {saved && props.onOpenPath && <RunFiles paths={saved} open={props.onOpenPath} />}
           {failedRun && message.id === failedEnd ? (
             <FailedRunLine
               testIdPrefix="chats-lane"
@@ -905,6 +920,7 @@ export function ChatLane(props: {
       comparisonFor,
       postThreadIds,
       props.messageFooter,
+      runFiles,
       decisionsByMessage,
       messages,
       shownMessages,
