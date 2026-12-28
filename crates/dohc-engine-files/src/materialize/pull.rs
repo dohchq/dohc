@@ -148,8 +148,15 @@ pub(super) fn materialize_with_kept_original(
         if !matches!(&inspected,Inspected::Unknown{sha256} if sha256==sha) {
             return Err(MaterializeError::StaleTarget);
         }
-        // Leave the row open until placement. Before the rename recovery
-        // returns the original. With an occupant it keeps the original.
+        // Commit to keeping the original before publishing anything. After
+        // a crash an empty target can also mean the user moved the incoming
+        // file away. In that case returning the draft would publish it.
+        store.resolve_displacement(
+            moved.displacement_id,
+            keep_resolution(&inspected),
+            None,
+            options.now_ms,
+        )?;
         if write {
             move_exclusively(&tmp, &target, None)?;
         } else if entry_exists(&target)? {
@@ -164,12 +171,7 @@ pub(super) fn materialize_with_kept_original(
             ));
         }
         sync_parent_dir(store, target.parent(), options.policy)?;
-        store.resolve_displacement(
-            moved.displacement_id,
-            keep_resolution(&inspected),
-            Some((&job.job_id, JobStatus::Complete)),
-            options.now_ms,
-        )?;
+        store.mark_materialization_complete(&job.job_id, options.now_ms)?;
         Ok(JobOutcome::Completed)
     })();
     if result.is_err() {

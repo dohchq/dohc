@@ -7366,6 +7366,7 @@ mod tests {
             (Staged, false),
             (Staged, true),
             (Placed, false),
+            (Placed, true),
         ] {
             let scratch = Scratch::new("pull-original");
             let target = scratch.root.join("save.bin");
@@ -7389,7 +7390,11 @@ mod tests {
             .unwrap();
             assert!(matches!(outcome, JobOutcome::Crashed(p) if p==point));
             drop(store);
-            if occupant {
+            if point == Placed && occupant {
+                // Moving the incoming file before restart must never cause
+                // the engine to publish the private draft at the empty name.
+                std::fs::rename(&target, scratch.root.join("received.bin")).unwrap();
+            } else if occupant {
                 assert!(!target.exists());
                 std::fs::write(&target, b"newer").unwrap();
             }
@@ -7397,6 +7402,15 @@ mod tests {
             let opts = options(4, &StdReplacer);
             for _ in 0..2 {
                 recover_displacements(&store, &scratch.root, Some("ws"), &opts).unwrap();
+            }
+            if point == Placed && occupant {
+                assert!(!target.exists());
+                assert_eq!(store.list_kept_displacements("ws").unwrap().len(), 1);
+                assert_eq!(
+                    std::fs::read(scratch.root.join("received.bin")).unwrap(),
+                    b"incoming"
+                );
+                continue;
             }
             let pending = store.load_materialization_job(id).unwrap().unwrap();
             let replay = materialize_one_ordinary(&store, &scratch.root, &pending, &opts).unwrap();
