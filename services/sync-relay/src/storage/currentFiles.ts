@@ -735,16 +735,21 @@ export function currentFileStateQuery(
   selectorParams: string[];
 } {
   const selector = currentFileSelectorClause(selectorPaths);
-  const after = pastCursor ? " AND path > ?" : "";
-  return {
-    sql: `SELECT path, blob_sha256, content_kind
+  const files = `SELECT path, blob_sha256, content_kind
        FROM sync_relay_current_files INDEXED BY idx_sync_relay_current_files_path
        WHERE workspace_id = ? AND version_id = ?
-         AND state_relay_seq > ? AND state_relay_seq <= ?${selector.sql}${after}
-       ORDER BY path
-       LIMIT ?`,
-    selectorParams: selector.params,
-  };
+         AND state_relay_seq > ? AND state_relay_seq <= ?`;
+  // Without statistics SQLite can walk the whole version for the OR. A single
+  // root and its descendants are disjoint, so seek each separately, skipping
+  // siblings like x-old between x and x/. Keep the cursor seek on later pages.
+  const selected =
+    selectorPaths.length === 1 && !pastCursor
+      ? `WITH files AS NOT MATERIALIZED (${files})
+         SELECT * FROM files WHERE path = ?
+         UNION ALL
+         SELECT * FROM files WHERE path >= ? AND path < ?`
+      : `${files}${selector.sql}${pastCursor ? " AND path > ?" : ""}`;
+  return { sql: `${selected} ORDER BY path LIMIT ?`, selectorParams: selector.params };
 }
 
 const BLOB_BYTE_LENGTH_PAGE = 16;
