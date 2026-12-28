@@ -11,6 +11,7 @@ import {
   useCloseOnScrollAway,
 } from "./floatingMenuPosition";
 import { dismissTrigger } from "./triggerPlugin";
+import { basenameOf } from "../path";
 import {
   MENU_ACTIVE_OPTION,
   MENU_EMPTY,
@@ -96,6 +97,46 @@ export function applyWikilinkPick(
   view.focus();
 }
 
+const RESULT_LIMIT = 12;
+
+function prepareWikilinkSearch(ordered: readonly WikilinkFile[]) {
+  const entries = ordered.map((file) => {
+    const path = file.path.replace(/\.md$/i, "").toLowerCase();
+    return { file, path, leaf: basenameOf(path), title: (file.title ?? "").toLowerCase() };
+  });
+  const hasTitles = entries.some((entry) => entry.title);
+
+  return (q: string) => {
+    // In path order, a full list of the best possible matches is final.
+    // Even one title could outrank every leaf prefix, including a late title.
+    const prefixes: WikilinkFile[] = [];
+    for (const entry of entries) {
+      if ((hasTitles ? entry.title : entry.leaf).startsWith(q)) {
+        prefixes.push(entry.file);
+        if (prefixes.length === RESULT_LIMIT) return prefixes;
+      }
+    }
+
+    const match = queryMatcher(q, { scattered: false });
+    const scored = [];
+    for (const { file, path, leaf, title } of entries) {
+      let score;
+      if (title.startsWith(q)) score = 0;
+      else if (leaf.startsWith(q)) score = 1;
+      else if (title.includes(q)) score = 2;
+      else if (leaf.includes(q)) score = 3;
+      else if (path.includes(q)) score = 4;
+      else score = 5 + Math.min(match(title) ?? Infinity, match(path, leaf) ?? Infinity);
+      if (Number.isFinite(score)) scored.push({ file, score });
+    }
+    // Stable sort keeps path order within a score.
+    return scored
+      .sort((a, b) => a.score - b.score)
+      .slice(0, RESULT_LIMIT)
+      .map(({ file }) => file);
+  };
+}
+
 export function WikilinkPicker({ state, files, view, insertMode = "text", onDismiss }: Props) {
   const [activeIdx, setActiveIdx] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -117,28 +158,17 @@ export function WikilinkPicker({ state, files, view, insertMode = "text", onDism
     if (state.active && list) revealMenuRow(list, itemRefs.current[activeIdx]);
   }, [activeIdx, state.active]);
 
-  const matches = useMemo(() => {
-    if (!state.active) return [];
-    const q = state.query.toLowerCase().trim();
-    const match = queryMatcher(q, { scattered: false });
-    const scored = files.map((f) => {
-      const path = f.path.replace(/\.md$/i, "").toLowerCase();
-      const title = (f.title ?? "").toLowerCase();
-      if (q === "") return { f, score: 5 };
-      const leaf = path.split("/").pop() ?? path;
-      if (title && title.startsWith(q)) return { f, score: 0 };
-      if (leaf.startsWith(q)) return { f, score: 1 };
-      if (title && title.includes(q)) return { f, score: 2 };
-      if (leaf.includes(q)) return { f, score: 3 };
-      if (path.includes(q)) return { f, score: 4 };
-      return { f, score: 5 + Math.min(match(title) ?? Infinity, match(path, leaf) ?? Infinity) };
-    });
-    return scored
-      .filter((x) => Number.isFinite(x.score))
-      .sort((a, b) => a.score - b.score || a.f.path.localeCompare(b.f.path))
-      .slice(0, 12)
-      .map((x) => x.f);
-  }, [state.active ? state.query : "", files, state.active]);
+  const ordered = useMemo(
+    () => (state.active ? files.toSorted((a, b) => a.path.localeCompare(b.path)) : []),
+    [state.active, files],
+  );
+  const query = state.active ? state.query.toLowerCase().trim() : "";
+  const searchable = query ? ordered : null;
+  const search = useMemo(() => searchable && prepareWikilinkSearch(searchable), [searchable]);
+  const matches = useMemo(
+    () => (search ? search(query) : ordered.slice(0, RESULT_LIMIT)),
+    [search, query, ordered],
+  );
 
   function commit(file: WikilinkFile) {
     if (!view || !state.active) return;
