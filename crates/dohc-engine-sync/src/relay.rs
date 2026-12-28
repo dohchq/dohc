@@ -1394,7 +1394,7 @@ enum BaseRepairDecision {
         origin_id: String,
         origin_seq: i64,
         relay_seq: Option<i64>,
-        /// Every coordinate of the base, so an absent base marks the one its marker stores.
+        /// For an absent base, all coordinates so we can mark the one its marker stores.
         candidates: Vec<(String, i64)>,
         recorded_at_ms: i64,
     },
@@ -1468,31 +1468,89 @@ impl BaseRepairDecision {
         workspace_id: &str,
         faults: &dyn FaultInjector,
     ) -> Result<(), RelayError> {
-        committed(store.write_with(faults, |tx| {
-            match self {
-                Self::Unchanged => {}
-                Self::Base { version_id, object_id, lineage_claim_id, origin_id, origin_seq, relay_seq, candidates, recorded_at_ms } => {
-                    let key = dohc_engine_collab::DocKey::new(workspace_id, version_id, object_id)
-                        .map_err(crate::ydoc_apply::map_collab_hard_error)?;
-                    let Some(relay_seq) = relay_seq else {
-                        return crate::ydoc_apply::confirm_base_absent_in_tx(tx, &key, lineage_claim_id,
-                            candidates, *recorded_at_ms);
-                    };
-                    dohc_engine_collab::record_base_coordinate_in_tx(tx, dohc_engine_collab::BaseCoordinateRecord {
-                        key: &key, lineage_claim_id, origin_id, origin_seq: *origin_seq,
-                        relay_seq: Some(*relay_seq), now_ms: *recorded_at_ms,
-                    }).map_err(crate::ydoc_apply::map_collab_hard_error)?;
-                    tx.execute("DELETE FROM ydoc_base_relay_candidates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                        params![workspace_id, version_id, object_id]).map_err(SyncError::persist)?;
-                }
-                Self::Deferred { origin_id, origin_seq, relay_seq } => {
-                    let changed = tx.execute("UPDATE ydoc_deferred_updates SET relay_seq=?4 WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3 AND relay_seq IS NULL",
-                        params![workspace_id, origin_id, origin_seq, relay_seq]).map_err(SyncError::persist)?;
-                    if changed != 1 { return Err(SyncError::CoordinateDiverged); }
+        committed(store.write_with(faults, |tx| self.apply_in_tx(tx, workspace_id)))
+    }
+
+    fn apply_in_tx(&self, tx: &Transaction<'_>, workspace_id: &str) -> Result<(), SyncError> {
+        match self {
+            Self::Unchanged => {}
+            Self::Base {
+                version_id,
+                object_id,
+                lineage_claim_id,
+                origin_id,
+                origin_seq,
+                relay_seq,
+                candidates,
+                recorded_at_ms,
+            } => {
+                let key = dohc_engine_collab::DocKey::new(workspace_id, version_id, object_id)
+                    .map_err(crate::ydoc_apply::map_collab_hard_error)?;
+                let Some(relay_seq) = relay_seq else {
+                    return crate::ydoc_apply::confirm_base_absent_in_tx(
+                        tx,
+                        &key,
+                        lineage_claim_id,
+                        candidates,
+                        *recorded_at_ms,
+                    );
+                };
+                dohc_engine_collab::record_base_coordinate_in_tx(
+                    tx,
+                    dohc_engine_collab::BaseCoordinateRecord {
+                        key: &key,
+                        lineage_claim_id,
+                        origin_id,
+                        origin_seq: *origin_seq,
+                        relay_seq: Some(*relay_seq),
+                        now_ms: *recorded_at_ms,
+                    },
+                )
+                .map_err(crate::ydoc_apply::map_collab_hard_error)?;
+                crate::ydoc_apply::clear_base_relay_candidates_in_tx(tx, &key)?;
+            }
+            Self::Deferred {
+                origin_id,
+                origin_seq,
+                relay_seq,
+            } => {
+                let changed = tx
+                    .execute(
+                        "UPDATE ydoc_deferred_updates SET relay_seq=?4
+                    WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3 AND relay_seq IS NULL",
+                        params![workspace_id, origin_id, origin_seq, relay_seq],
+                    )
+                    .map_err(SyncError::persist)?;
+                if changed != 1 {
+                    return Err(SyncError::CoordinateDiverged);
                 }
             }
-            Ok(())
-        }))
+        }
+        Ok(())
+    }
+
+    /// Prefer the earliest known relay coordinate. We can confirm absence
+    /// only when every candidate has been resolved.
+    fn for_base(candidates: &[BaseRelayRepairCandidate]) -> Option<Self> {
+        let resolved = candidates
+            .iter()
+            .filter_map(|(repair, seq, _)| seq.map(|seq| (repair, seq)))
+            .min_by_key(|(_, seq)| *seq);
+        let (chosen, relay_seq, coordinates) = match resolved {
+            Some((repair, seq)) => (repair, Some(seq), Vec::new()),
+            None if candidates.iter().any(|(_, _, unresolved)| *unresolved) => return None,
+            None => (&candidates[0].0, None, candidate_coordinates(candidates)),
+        };
+        Some(Self::Base {
+            version_id: chosen.key.version_id.clone(),
+            object_id: chosen.key.object_id.clone(),
+            lineage_claim_id: chosen.lineage_claim_id.clone(),
+            origin_id: chosen.origin_id.clone(),
+            origin_seq: chosen.origin_seq,
+            relay_seq,
+            candidates: coordinates,
+            recorded_at_ms: chosen.recorded_at_ms,
+        })
     }
 }
 
@@ -2441,25 +2499,24 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     }
                     LogCoordinateResponse::Absent => None,
                 };
-                if let Some(relay_seq) = relay_seq {
-                    if matches!(&phase, BaseRepairPhase::Fetch(_)) {
-                        prepared_deferred.push((
-                            deferred_repair_signature(local_pushed_seq, &repair),
-                            BaseRepairDecision::Deferred {
-                                origin_id: repair.origin_id.clone(),
-                                origin_seq: repair.origin_seq,
-                                relay_seq,
-                            },
-                        ));
-                    }
-                    deferred_repairs.push((repair.origin_id, repair.origin_seq, relay_seq));
-                } else if matches!(&phase, BaseRepairPhase::Fetch(_))
-                    && touched.contains(&repair.object_id)
-                {
-                    prepared_deferred.push((
-                        deferred_repair_signature(local_pushed_seq, &repair),
-                        BaseRepairDecision::Unchanged,
-                    ));
+                let fetching = matches!(&phase, BaseRepairPhase::Fetch(_));
+                if relay_seq.is_none() && (!fetching || !touched.contains(&repair.object_id)) {
+                    continue;
+                }
+                let signature =
+                    fetching.then(|| deferred_repair_signature(local_pushed_seq, &repair));
+                let decision = match relay_seq {
+                    Some(relay_seq) => BaseRepairDecision::Deferred {
+                        origin_id: repair.origin_id,
+                        origin_seq: repair.origin_seq,
+                        relay_seq,
+                    },
+                    None => BaseRepairDecision::Unchanged,
+                };
+                if let Some(signature) = signature {
+                    prepared_deferred.push((signature, decision));
+                } else {
+                    deferred_repairs.push(decision);
                 }
             }
             let mut grouped: BTreeMap<BaseRelayRepairKey, Vec<BaseRelayRepairCandidate>> =
@@ -2509,60 +2566,22 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     .push((repair, relay_seq, unresolved_local_coordinate));
             }
 
-            if !matches!(&phase, BaseRepairPhase::Fetch(_)) {
-                for candidates in grouped.values() {
-                    if let Some(base) = proved_unadmitted(candidates, own_relay_bound) {
-                        unadmitted.insert(candidates[0].0.key.clone(), base);
-                    }
-                }
-                grouped.retain(|_, candidates| {
-                    candidates
-                        .iter()
-                        .any(|(_, relay_seq, _)| relay_seq.is_some())
-                        || !candidates.iter().any(|(_, _, unresolved)| *unresolved)
-                });
-            }
-            if grouped.is_empty() && deferred_repairs.is_empty() && prepared_deferred.is_empty() {
-                continue;
-            }
             if let BaseRepairPhase::Fetch(answers) = &mut phase {
                 for candidates in grouped.values() {
                     let signature = base_repair_signature(
                         local_pushed_seq,
                         candidates.iter().map(|(repair, ..)| repair),
                     );
-                    let resolved = candidates
-                        .iter()
-                        .filter_map(|(repair, seq, _)| seq.map(|seq| (repair, seq)))
-                        .min_by_key(|(_, seq)| *seq);
-                    let (chosen, relay_seq) = match resolved {
-                        Some((repair, seq)) => (repair, Some(seq)),
-                        None => (&candidates[0].0, None),
-                    };
-                    if relay_seq.is_none()
-                        && candidates.iter().any(|(_, _, unresolved)| *unresolved)
-                    {
-                        if touched.contains(&chosen.key.object_id) {
+                    let Some(decision) = BaseRepairDecision::for_base(candidates) else {
+                        if touched.contains(&candidates[0].0.key.object_id) {
                             answers.keep(signature.clone(), BaseRepairDecision::Unchanged);
                             if let Some(base) = proved_unadmitted(candidates, own_relay_bound) {
                                 answers.unadmitted.insert(signature, base);
                             }
                         }
                         continue;
-                    }
-                    if !answers.keep(
-                        signature,
-                        BaseRepairDecision::Base {
-                            version_id: chosen.key.version_id.clone(),
-                            object_id: chosen.key.object_id.clone(),
-                            lineage_claim_id: chosen.lineage_claim_id.clone(),
-                            origin_id: chosen.origin_id.clone(),
-                            origin_seq: chosen.origin_seq,
-                            relay_seq,
-                            candidates: candidate_coordinates(candidates),
-                            recorded_at_ms: chosen.recorded_at_ms,
-                        },
-                    ) {
+                    };
+                    if !answers.keep(signature, decision) {
                         return Ok(Default::default());
                     }
                 }
@@ -2573,62 +2592,25 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
                 continue;
             }
-            committed(store.write_with(faults, |tx| {
-                for candidates in grouped.into_values() {
-                    let resolved = candidates
-                        .iter()
-                        .filter_map(|(repair, relay_seq, _)| {
-                            relay_seq.map(|relay_seq| (repair, relay_seq))
-                        })
-                        .min_by_key(|(_, relay_seq)| *relay_seq);
-                    let Some((chosen, relay_seq)) = resolved else {
-                        let first = &candidates[0].0;
-                        crate::ydoc_apply::confirm_base_absent_in_tx(
-                            tx,
-                            &first.key,
-                            &first.lineage_claim_id,
-                            &candidate_coordinates(&candidates),
-                            first.recorded_at_ms,
-                        )?;
-                        continue;
-                    };
-                    dohc_engine_collab::record_base_coordinate_in_tx(
-                        tx,
-                        dohc_engine_collab::BaseCoordinateRecord {
-                            key: &chosen.key,
-                            lineage_claim_id: &chosen.lineage_claim_id,
-                            origin_id: &chosen.origin_id,
-                            origin_seq: chosen.origin_seq,
-                            relay_seq: Some(relay_seq),
-                            now_ms: chosen.recorded_at_ms,
-                        },
-                    )
-                    .map_err(crate::ydoc_apply::map_collab_hard_error)?;
-                    tx.execute(
-                        "DELETE FROM ydoc_base_relay_candidates
-                    WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                        params![
-                            chosen.key.workspace_id,
-                            chosen.key.version_id,
-                            chosen.key.object_id
-                        ],
-                    )
-                    .map_err(SyncError::persist)?;
+
+            let mut decisions = Vec::new();
+            for candidates in grouped.into_values() {
+                if let Some(base) = proved_unadmitted(&candidates, own_relay_bound) {
+                    unadmitted.insert(candidates[0].0.key.clone(), base);
                 }
-                for (origin_id, origin_seq, relay_seq) in deferred_repairs {
-                    let changed = tx
-                        .execute(
-                            "UPDATE ydoc_deferred_updates SET relay_seq=?4
-                    WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3 AND relay_seq IS NULL",
-                            params![workspace_id, origin_id, origin_seq, relay_seq],
-                        )
-                        .map_err(SyncError::persist)?;
-                    if changed != 1 {
-                        return Err(SyncError::CoordinateDiverged);
+                if let Some(decision) = BaseRepairDecision::for_base(&candidates) {
+                    decisions.push(decision);
+                }
+            }
+            decisions.extend(deferred_repairs);
+            if !decisions.is_empty() {
+                committed(store.write_with(faults, |tx| {
+                    for decision in decisions {
+                        decision.apply_in_tx(tx, workspace_id)?;
                     }
-                }
-                Ok(())
-            }))?;
+                    Ok(())
+                }))?;
+            }
         }
         Ok(unadmitted)
     }
