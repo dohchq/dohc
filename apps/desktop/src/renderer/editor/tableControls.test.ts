@@ -1,9 +1,16 @@
 // @vitest-environment jsdom
 import { Editor, Extension } from "@tiptap/core";
+import { EditorState, TextSelection } from "@tiptap/pm/state";
+import { TableMap } from "@tiptap/pm/tables";
+import type { DecorationSet } from "@tiptap/pm/view";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { makeTableControlsPlugin } from "./tableControls";
-import { markdownToYDoc } from "@dohc/ydoc-projection";
+import {
+  getDohcProseMirrorSchema,
+  markdownToYDoc,
+  parseRichdocMarkdown,
+} from "@dohc/ydoc-projection";
 import { createBodySequenceHistory } from "@dohc/ydoc-projection/body-sequence-editor";
 import { BodySequence } from "@dohc/ydoc-projection/body-sequence-tiptap";
 import {
@@ -70,8 +77,10 @@ function liveEditor(seed: Uint8Array): { editor: Editor; doc: Y.Doc } {
   return { editor, doc };
 }
 
-async function createSyncedEditors(): Promise<{ local: Editor; peer: Editor }> {
-  const seed = Y.encodeStateAsUpdate(markdownToYDoc(LABELED_TABLE_NOTE));
+async function createSyncedEditors(
+  note = LABELED_TABLE_NOTE,
+): Promise<{ local: Editor; peer: Editor }> {
+  const seed = Y.encodeStateAsUpdate(markdownToYDoc(note));
   const { editor: local, doc: localDoc } = liveEditor(seed);
   const { editor: peer, doc: peerDoc } = liveEditor(seed);
   localDoc.on("update", (update: Uint8Array, origin: unknown) => {
@@ -146,6 +155,39 @@ function tableTextGrid(editor: Editor): string[][] {
   );
 }
 
+it("maps controls past a typed digit and realigns the column when its only value changes", () => {
+  const plugin = makeTableControlsPlugin({ rowResizeEnabled: true });
+  const doc = getDohcProseMirrorSchema().nodeFromJSON(
+    parseRichdocMarkdown("| Qty | Item |\n| --- | --- |\n| 12 | Pen |\n| | Book |"),
+  );
+  const table = doc.firstChild!;
+  const cell = 1 + TableMap.get(table).positionAt(1, 0, table);
+  const start = cell + 2;
+  let state = EditorState.create({
+    doc,
+    plugins: [plugin],
+    selection: TextSelection.create(doc, start + 2),
+  });
+  const decorations = () => (plugin.getState(state).decorations as DecorationSet).find();
+  const numbers = () =>
+    decorations()
+      .filter((dec) => dec.spec.numberCell)
+      .map((dec) => state.doc.nodeAt(dec.from)?.textContent);
+  const resize = () => decorations().find((dec) => dec.spec.key === "dohc-table-row-resize-2")!;
+  const handle = resize();
+  state = state.apply(state.tr.insertText("3"));
+  expect(numbers()).toEqual(["Qty", "123", ""]);
+  expect(resize().spec).toBe(handle.spec);
+  expect(resize().from).toBe(handle.from + 1);
+
+  state = state.apply(state.tr.delete(start, start + 3));
+  expect(numbers()).toEqual([]);
+  state = state.apply(state.tr.insertText("4", start));
+  expect(numbers()).toEqual(["Qty", "4", ""]);
+  state = state.apply(state.tr.setNodeAttribute(cell, "align", "left"));
+  expect(numbers()).toEqual([]);
+});
+
 describe("table controls grips", () => {
   let editor: Editor | undefined;
 
@@ -177,6 +219,33 @@ describe("table controls grips", () => {
     function rowHeights(target: Editor): (number | null)[] {
       return (tableNode(target).content ?? []).map((row) => row.attrs?.height ?? null);
     }
+
+    it("keeps numeric cells aligned while typing and follows changes on both peers", async () => {
+      ({ local: editor, peer } = await createSyncedEditors(
+        "| Qty | Item |\n| --- | --- |\n| 12 | Pen |\n| 14 | Book |",
+      ));
+      const alignment = (target: Editor) =>
+        Array.from(
+          target.view.dom.querySelectorAll<HTMLElement>("tr > :first-child"),
+          (cell) => cell.style.textAlign,
+        );
+      const aligned = ["right", "right", "right"];
+      const unaligned = ["", "", ""];
+      const first = editor.view.dom.querySelector("td p")!;
+      const pos = editor.view.posAtDOM(first, 0) + 2;
+      editor.commands.setTextSelection(pos);
+      editor.view.dispatch(editor.state.tr.insertText("3"));
+      expect(alignment(editor)).toEqual(aligned);
+      expect(alignment(peer)).toEqual(aligned);
+
+      editor.view.dispatch(editor.state.tr.insertText("x"));
+      expect(alignment(editor)).toEqual(unaligned);
+      expect(alignment(peer)).toEqual(unaligned);
+      expect(editor.commands.undo()).toBe(true);
+      expect(alignment(editor)).toEqual(aligned);
+      expect(alignment(peer)).toEqual(aligned);
+      expect(tableTextGrid(editor)).toEqual(tableTextGrid(peer));
+    });
 
     it("adds, resizes and moves the right row and column after a collaborator's edit arrives through sync", async () => {
       ({ local: editor, peer } = await createSyncedEditors());

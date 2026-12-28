@@ -1,5 +1,5 @@
 import { documentChange, stopEditorMouseEvent, ownerWindow, shadowHost } from "./pmHelpers";
-import { numberColumns, OBJECT } from "./tableNumbers";
+import { isNumberText, numberColumns, OBJECT } from "./tableNumbers";
 import { makeGutterSvg } from "./blockControls";
 import {
   MENU_ACTIVE_OPTION,
@@ -66,7 +66,7 @@ import {
   TableMap,
   toggleHeaderRow,
 } from "@tiptap/pm/tables";
-import { Mapping } from "@tiptap/pm/transform";
+import { Mapping, ReplaceStep } from "@tiptap/pm/transform";
 import { evenOutTable, isUnevenTable } from "@dohc/ydoc-projection/body-sequence-tables";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 
@@ -1717,15 +1717,64 @@ function syncMountedTableControls(
   return added.length > 0 ? next.add(doc, added) : next;
 }
 
+function cellText(cell: PMNode): string {
+  return cell.textBetween(0, cell.content.size, "\n", () => OBJECT);
+}
+
+function cellKind(cell: PMNode): "empty" | "number" | "other" {
+  const text = cellText(cell).trim();
+  return text === "" ? "empty" : isNumberText(text) ? "number" : "other";
+}
+
+// A text insertion inside a body paragraph cannot touch a grip or a cell
+// boundary. With structure and alignment fixed, numberColumns only observes
+// whether this cell is empty, numeric or neither.
+function keepsTableDecorations(
+  tr: Transaction,
+  range: { from: number; toBefore: number; to: number },
+): boolean {
+  // Sync and undo can also produce one ReplaceStep, but carry metadata.
+  // Repeated text can move the document diff away from the actual step.
+  const step = tr.steps[0];
+  if (
+    !tr.isGeneric ||
+    tr.steps.length !== 1 ||
+    !(step instanceof ReplaceStep) ||
+    step.from !== step.to ||
+    step.slice.openStart !== 0 ||
+    step.slice.openEnd !== 0 ||
+    step.slice.content.childCount !== 1 ||
+    !step.slice.content.firstChild?.isText ||
+    step.from !== range.from ||
+    step.to !== range.toBefore ||
+    step.from + step.slice.size !== range.to
+  )
+    return false;
+
+  const $from = tr.before.resolve(step.from);
+  // Only a top-level table > body row > cell > textblock.
+  if (
+    $from.depth !== 4 ||
+    !isTableNode($from.node(1)) ||
+    $from.index(1) === 0 ||
+    !$from.parent.isTextblock
+  )
+    return false;
+  const cell = $from.node(3);
+  if (cell.type.name !== "tableCell" || cell.childCount !== 1 || cell.attrs.align != null)
+    return false;
+  return cellKind(cell) === cellKind(tr.doc.resolve(step.from).node(3));
+}
+
 function updateTableControlsState(
   old: TableControlsState,
-  before: PMNode,
-  doc: PMNode,
+  tr: Transaction,
   hover: number | null | undefined,
   caret: number | null,
   runtime: TableControlsRuntime,
   rowResizeEnabled: boolean,
 ): TableControlsState {
+  const { before, doc } = tr;
   const { range, mapping } = documentChange(before, doc);
   const mappedHover =
     hover !== undefined
@@ -1748,7 +1797,7 @@ function updateTableControlsState(
         });
 
   let decorations = old.decorations.map(mapping, doc);
-  if (range) {
+  if (range && !keepsTableDecorations(tr, range)) {
     const orphaned = decorations
       .find(range.from, range.to, isTableControlSpec)
       .filter((dec) => dec.from >= range.from && dec.to <= range.to);
@@ -1804,7 +1853,7 @@ function numberCells(node: PMNode, pos: number): Span[] {
       cells.set(rowOffset + 1 + cellOffset, {
         row,
         node: cellNode,
-        text: cellNode.textBetween(0, cellNode.content.size, "\n", () => OBJECT),
+        text: cellText(cellNode),
       });
     });
   });
@@ -2217,8 +2266,7 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
         }
         return updateTableControlsState(
           old,
-          tr.before,
-          tr.doc,
+          tr,
           moved ? moved.hover : undefined,
           nextCaret,
           runtime,
