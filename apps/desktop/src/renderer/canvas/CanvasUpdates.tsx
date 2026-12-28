@@ -1,5 +1,5 @@
 import { ArrowRight, CornerUpLeft, ScanEye, X } from "lucide-react";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { ACK_MS } from "../reducedMotion";
 import type { CanvasPosition, CanvasStageHandle } from "./CanvasStage";
@@ -16,49 +16,74 @@ type Visit = {
 };
 
 const keyOf = (p: Placement) => p.seenAs ?? p.id;
+type ByKey = ReadonlyMap<string, { placement: Placement; order: number }>;
 
 // Give the widget's own light first chance. Work already on screen doesn't
 // need a direction, even when reduced motion holds the light still.
-function useWaiting(seen: SeenCanvas, placements: readonly Placement[]) {
-  const [waiting, setWaiting] = useState<ReadonlySet<string>>(() => new Set());
-  const deadlines = useRef(new Map<string, number>());
-  useEffect(() => {
-    const ids = new Set(placements.map(keyOf));
-    const due = deadlines.current;
-    for (const id of due.keys()) if (!ids.has(id)) due.delete(id);
+function changesFor(seen: SeenCanvas) {
+  const pending = new Map<string, number>();
+  const ready = new Set<string>();
+  let revision = 0;
+  function subscribe(byKey: ByKey, notify: () => void) {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const publish = () => {
-      clearTimeout(timer);
-      const now = Date.now();
-      const ready = new Set<string>();
-      let next = Infinity;
-      for (const [id, at] of due) {
-        if (at <= now) ready.add(id);
-        else next = Math.min(next, at);
-      }
-      if (next < Infinity) timer = setTimeout(publish, next - now);
-      setWaiting((old) =>
-        old.size === ready.size && [...old].every((id) => ready.has(id)) ? old : ready,
-      );
-    };
-    function update(id: string) {
-      if (!seen.beat(id)) due.delete(id);
-      else if (!due.has(id)) due.set(id, Date.now() + ACK_MS + 100);
+    function publish() {
+      revision++;
+      notify();
     }
-    const stops = [...ids].map((id) => {
+    // Every first beat waits the same interval on a monotonic clock, so
+    // insertion order is deadline order. Repeats never move a deadline.
+    function wake() {
+      timer = undefined;
+      const now = performance.now();
+      const before = ready.size;
+      for (const [id, at] of pending) {
+        if (at > now) {
+          timer = setTimeout(wake, Math.ceil(at - now));
+          break;
+        }
+        pending.delete(id);
+        ready.add(id);
+      }
+      if (ready.size !== before) publish();
+    }
+    function update(id: string) {
+      if (!seen.beat(id)) {
+        if (pending.delete(id) && !pending.size) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        if (ready.delete(id)) publish();
+      } else if (!pending.has(id) && !ready.has(id)) {
+        pending.set(id, performance.now() + ACK_MS + 100);
+        if (timer === undefined) wake();
+      }
+    }
+    for (const id of pending.keys()) if (!byKey.has(id)) pending.delete(id);
+    const before = ready.size;
+    for (const id of ready) if (!byKey.has(id)) ready.delete(id);
+    if (ready.size !== before) publish();
+    const stops: (() => void)[] = [];
+    for (const id of byKey.keys()) {
       update(id);
-      return seen.subscribe(id, () => {
-        update(id);
-        publish();
-      });
-    });
-    publish();
+      stops.push(seen.subscribe(id, () => update(id)));
+    }
+    if (timer === undefined) wake();
     return () => {
       clearTimeout(timer);
       for (const stop of stops) stop();
     };
-  }, [placements, seen]);
-  return waiting;
+  }
+  return { ready, subscribe, revision: () => revision };
+}
+
+function useWaiting(seen: SeenCanvas, byKey: ByKey) {
+  const changes = useMemo(() => changesFor(seen), [seen]);
+  // Track membership changes without copying the whole set on each acknowledgement.
+  useSyncExternalStore(
+    useCallback((notify: () => void) => changes.subscribe(byKey, notify), [changes, byKey]),
+    changes.revision,
+  );
+  return changes.ready;
 }
 
 export function CanvasUpdates(props: {
@@ -73,7 +98,11 @@ export function CanvasUpdates(props: {
   title(p: Placement): string;
 }) {
   const { placements, seen, stage, title } = props;
-  const waiting = useWaiting(seen, placements);
+  const byKey = useMemo(
+    () => new Map(placements.map((placement, order) => [keyOf(placement), { placement, order }])),
+    [placements],
+  );
+  const waiting = useWaiting(seen, byKey);
   const [visit, setVisit] = useState<Visit>();
   if (props.hidden || (!visit && !waiting.size)) return null;
 
@@ -81,14 +110,18 @@ export function CanvasUpdates(props: {
   // the way. Follow moved widgets, skipping removed or repointed ones.
   const stops =
     visit?.stops ??
-    placements
-      .filter((p) => waiting.has(keyOf(p)) && seen.beat(keyOf(p)))
-      .sort((a, b) => a.bounds.y - b.bounds.y || a.bounds.x - b.bounds.x)
-      .map((p) => ({ key: keyOf(p), reference: p.reference }));
+    [...waiting]
+      .filter((key) => byKey.has(key) && seen.beat(key))
+      .map((key) => byKey.get(key)!)
+      .sort((a, b) => {
+        const left = a.placement.bounds;
+        const right = b.placement.bounds;
+        return left.y - right.y || left.x - right.x || a.order - b.order;
+      })
+      .map(({ placement }) => ({ key: keyOf(placement), reference: placement.reference }));
   if (!visit && !stops.length) return null;
-  const byKey = new Map(placements.map((p) => [keyOf(p), p]));
   const at = (stop: Stop) => {
-    const p = byKey.get(stop.key);
+    const p = byKey.get(stop.key)?.placement;
     if (p && p.reference === stop.reference) return p;
   };
   const index = stops.findIndex((s, i) => i > (visit?.index ?? -1) && at(s));
