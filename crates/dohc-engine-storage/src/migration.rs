@@ -3959,6 +3959,20 @@ UPDATE automation_subscriptions SET legacy_through_order = COALESCE((
         sql: "ALTER TABLE automation_group_state ADD COLUMN window_start_ms INTEGER;",
         sets_user_version: None,
     },
+    // The capture status poll usually finds neither notices nor pending records.
+    // Cover the adoption query so SQLite prefers this index to the file path
+    // primary key even on a store that has never run ANALYZE.
+    Migration {
+        ordinal: 129,
+        id: "v2-capture-status-indexes",
+        sql: "CREATE INDEX moments_capture_notices
+    ON moments(workspace_id, metadata_origin, moment_order)
+    WHERE metadata_origin IN ('capture-recovery','merge-removal');
+CREATE INDEX collection_records_pending_adoption
+    ON collection_records(workspace_id, version_id, file_path, record_id, object_id, collection_path, adoption_state)
+    WHERE adoption_state IN ('pending', 'pending-lossless') AND record_id IS NOT NULL;",
+        sets_user_version: None,
+    },
 ];
 
 /// `path_key` is `path` as a disk that ignores case or Unicode normalization
@@ -6506,6 +6520,10 @@ mod tests {
             (
                 "v2-automation-group-window",
                 "06da6ddb3a0ffd53921f266820f6cc522415e632b6e9fef7161ad51481e59ca7",
+            ),
+            (
+                "v2-capture-status-indexes",
+                "3b1a1f51ef5d81262bd27b86d3018d0788acf3c65472ea71fa9abd776eafe0bc",
             ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());
