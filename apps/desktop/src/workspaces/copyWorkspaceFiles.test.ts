@@ -1,6 +1,6 @@
-import { lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   assertSeparateDestination,
   copySourceFiles,
@@ -24,9 +24,6 @@ beforeEach(async () => {
   to = join(scratch, "new");
   await mkdir(from);
   await mkdir(to);
-});
-afterEach(async () => {
-  await rm(scratch, { recursive: true, force: true });
 });
 
 const automation = (id: string, enabled: boolean) => `  - id: ${id}
