@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach } from "vitest";
+import { onTestFinished } from "vitest";
 import { publicationCandidate } from "./testing/publicationCandidate";
 import { seedNamedShare } from "./testing/seedNamedShare";
 import { openSyncRelayStorage } from "./storage";
@@ -13,10 +13,6 @@ import type { AppBackendAuth } from "./appBackendAuthority";
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 export const limits = { maxFiles: 20, maxMetadataBytes: 65536, maxBundleBytes: 65536 };
 export const owner: AppBackendAuth = { kind: "named", workspaceId: "w", userId: "owner" };
-const cleanups: (() => void)[] = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
-});
 
 type PushedFile = { path: string; text: string };
 /** Pushes one change to a main file from the owner's desktop: a write, a move when the paths differ, or a delete with no after. */
@@ -76,10 +72,10 @@ export function pushFile(
 /** A published browser app and share; no legacy backend is created. */
 export function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "dataset-relay-test-"));
-  cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
   const path = join(directory, "relay.sqlite");
   const storage = openSyncRelayStorage(path) as StorageContext;
-  cleanups.push(() => storage.close());
+  onTestFinished(() => storage.close());
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   seedNamedShare(storage, {
     shareId: "s",
