@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -134,6 +134,8 @@ function checkFixtureSet({ dir, oracle, dependencyOverrideEnv, volatileFields })
   let exitCode = 1;
   console.log(`\n--- ${dir} (oracle: ${oracle}) ---`);
   try {
+    const unrelated = join(tempDir, "unrelated.json");
+    writeFileSync(unrelated, '{"keep":true}');
     const generated = spawnSync(process.execPath, [generator], {
       cwd: repoRoot,
       env: {
@@ -167,6 +169,9 @@ function checkFixtureSet({ dir, oracle, dependencyOverrideEnv, volatileFields })
       if (generated.stdout) process.stdout.write(generated.stdout);
       if (generated.stderr) process.stderr.write(generated.stderr);
 
+      if (readFileSync(unrelated, "utf8") !== '{"keep":true}')
+        throw new Error(`${dir} overwrote an unrelated file in DOHC_FIXTURE_OUT`);
+      rmSync(unrelated);
       const committedNames = fixtureNames(fixturesDir);
       const generatedNames = fixtureNames(tempDir);
       const committedSet = new Set(committedNames);
