@@ -162,7 +162,12 @@ function View(props: SharedWorkspaceViewProps) {
     async () => "stale",
   );
   const retrySharedView = useCallback(() => void refreshRef.current(), []);
-  const pullQuietly = useCallback(() => refreshRef.current("background"), []);
+  const pullQuietly = useCallback(async () => {
+    // A pull after a widget move runs outside the scheduler. It can be the
+    // first to hear of a changed level, even when no files changed.
+    if ((await refreshRef.current("background")) === "level-changed")
+      await latestAccessCheck.current();
+  }, []);
   const notices = useShellError(workspaceId, retrySharedView);
   const { reportShellError, reportShellFailure, showSuccessNotice, showWarningNotice } = notices;
   const { clearIdentity, clearKind } = notices;
@@ -393,7 +398,8 @@ function View(props: SharedWorkspaceViewProps) {
       }),
     [workspaceId, lookAgain],
   );
-  const [refreshing, setRefreshing] = useState(false);
+  const [foregroundRefreshes, setForegroundRefreshes] = useState(0);
+  const refreshing = foregroundRefreshes > 0;
   const pressedRefresh = useRef(0);
   const listSince = useRef(0);
   const [excluded, setExcluded] = useState<Parameters<typeof shareUnjournalableNotice>[0]>([]);
@@ -441,7 +447,7 @@ function View(props: SharedWorkspaceViewProps) {
         await reload();
         if (!admission.superseded) setEpoch((n) => n + 1);
       };
-      if (!background) setRefreshing(true);
+      if (!background) setForegroundRefreshes((n) => n + 1);
       const pressedAt = Date.now();
       if (pressed) pressedRefresh.current += 1;
       try {
@@ -509,7 +515,7 @@ function View(props: SharedWorkspaceViewProps) {
           listSince.current = Math.max(listSince.current, pressedAt);
           setRefreshed((n) => n + 1);
         }
-        if (!background && !admission.superseded) setRefreshing(false);
+        if (!background && !admission.superseded) setForegroundRefreshes((n) => n - 1);
       }
     },
     [

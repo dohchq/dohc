@@ -406,6 +406,73 @@ it("says who changed this person's access and to what, once for each change", as
   expect(notices().split("changed your access")).toHaveLength(2);
 });
 
+it.each(["manual", "follow-up"])(
+  "keeps Refresh disabled when the %s refresh finishes first",
+  async (first) => {
+    const opening = Promise.withResolvers<RefreshSharedViewResult>();
+    const manual = Promise.withResolvers<RefreshSharedViewResult>();
+    const follow = Promise.withResolvers<RefreshSharedViewResult>();
+    fake("refreshSharedView")
+      .mockReturnValueOnce(opening.promise)
+      .mockReturnValueOnce(manual.promise)
+      .mockReturnValueOnce(follow.promise);
+    fake("checkSharedViewAccess").mockResolvedValue({
+      status: "current",
+      access: "view",
+      relayStatesMore: true,
+    });
+    render(show(VIEW_SHARE));
+    await screen.findByRole("button", { name: "Notes.md" });
+    const refresh = screen.getByRole<HTMLButtonElement>("button", { name: "Refresh" });
+    expect(refresh.disabled).toBe(false);
+    fireEvent.click(refresh);
+    expect(refresh.disabled).toBe(true);
+    const unchanged = UNCHANGED({ workspaceId: ID });
+    await act(async () => opening.resolve({ ...unchanged, held: true, probed: true }));
+    expect(called("refreshSharedView").map(([input]) => input.trigger)).toEqual([
+      "held",
+      "manual",
+      "manual",
+    ]);
+    const [earlier, later] = first === "manual" ? [manual, follow] : [follow, manual];
+    await act(async () => earlier.resolve(unchanged));
+    expect(refresh.disabled).toBe(true);
+    await act(async () => later.reject(new Error("offline")));
+    expect(refresh.disabled).toBe(false);
+  },
+);
+
+it.each(["opening", "activity"])(
+  "checks a level change on the %s pull even when no files changed",
+  async (source) => {
+    const activity = new Set<(event: { workspaceId: string; pullShare: true }) => void>();
+    fake("onWorkspaceActivity").mockImplementation((listener) => {
+      activity.add(listener);
+      return () => activity.delete(listener);
+    });
+    const unchanged = UNCHANGED({ workspaceId: ID });
+    const changed = Promise.withResolvers<RefreshSharedViewResult>();
+    if (source === "activity") fake("refreshSharedView").mockResolvedValueOnce(unchanged);
+    fake("refreshSharedView").mockReturnValueOnce(changed.promise);
+    fake("checkSharedViewAccess")
+      .mockResolvedValueOnce({ status: "current", access: "edit" })
+      .mockResolvedValueOnce({ status: "current", access: "comment" });
+    render(show(withShare({ access: "edit" })));
+    fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+    await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
+    if (source === "activity") {
+      act(() => {
+        for (const listener of activity) listener({ workspaceId: ID, pullShare: true });
+      });
+    }
+    await act(async () => changed.resolve({ ...unchanged, probed: true, levelChanged: true }));
+    expect(screen.getByTestId("shared-view-banner").dataset.access).toBe("comment");
+    expect(inspector().dataset.editable).toBe("false");
+    expect(inspector().dataset.share).toBe("0");
+    expect(called("listWorkspaceFiles")).toHaveLength(1);
+  },
+);
+
 it("lists the files again and rereads the open file after a Refresh that changed files", async () => {
   refreshResult = (payload) => ({
     ...UNCHANGED(payload),
