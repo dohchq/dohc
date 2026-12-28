@@ -14,6 +14,7 @@ import {
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
+import { load } from "js-yaml";
 import { isNativeInput, nativeInputs, nativeKey, planSwap } from "./android-app.mjs";
 import { sourceFingerprint } from "./build.mjs";
 import { desktopProofTags, postgres, readSelfHostNativeProof } from "./verify.mjs";
@@ -24,7 +25,7 @@ import {
   receivePostgresImage,
 } from "./postgres-image.mjs";
 import { checkRun, IOS_UI_CLASSES, xcodebuildArguments } from "./ios-ui.mjs";
-import { KEPT_CACHES, supersededCaches } from "./prune-caches.mjs";
+import { KEPT_CACHES, pruneCaches, supersededCaches } from "./prune-caches.mjs";
 import { selectedGates, selectsRepositoryTests } from "./selection.mjs";
 import { repoRoot } from "./process.mjs";
 import { createPrepareFixture } from "./prepare-fixture.mjs";
@@ -1294,18 +1295,21 @@ test("only main's replaced caches are deleted, and the newest of each kind stay"
   const engines = Array.from({ length: 12 }, (_, hour) =>
     cache(`linux-engine-bin-v1-${hour}`, hour),
   );
-  const deleted = supersededCaches([
-    cache("gradle-Linux-old", 1),
-    cache("gradle-Linux-new", 3),
-    cache("gradle-Linux-older", 0),
-    cache("gradle-Linux-pr", 0, "refs/pull/7/merge"),
-    cache("node-cache-Linux-x64-pnpm-only", 0),
-    cache("node-cache-Windows-x64-pnpm-new", 2),
-    cache("node-cache-Windows-x64-pnpm-old", 1),
-    cache("v0-rust-js-daemon-Linux-x64-1", 0),
-    cache("v0-rust-js-daemon-Linux-x64-2", 1),
-    ...engines,
-  ]);
+  const deleted = supersededCaches(
+    [
+      cache("gradle-Linux-old", 1),
+      cache("gradle-Linux-new", 3),
+      cache("gradle-Linux-older", 0),
+      cache("gradle-Linux-pr", 0, "refs/pull/7/merge"),
+      cache("node-cache-Linux-x64-pnpm-only", 0),
+      cache("node-cache-Windows-x64-pnpm-new", 2),
+      cache("node-cache-Windows-x64-pnpm-old", 1),
+      cache("v0-rust-js-daemon-Linux-x64-1", 0),
+      cache("v0-rust-js-daemon-Linux-x64-2", 1),
+      ...engines,
+    ],
+    [],
+  );
   assert.deepEqual(deleted.map(({ key }) => key).sort(), [
     "gradle-Linux-old",
     "gradle-Linux-older",
@@ -1313,6 +1317,54 @@ test("only main's replaced caches are deleted, and the newest of each kind stay"
     "linux-engine-bin-v1-1",
     "node-cache-Windows-x64-pnpm-old",
   ]);
+});
+
+test("a cache main uses again after a revert stays, and one GitHub dropped first doesn't stop the rest", () => {
+  const cache = (id, key, hour) => ({
+    id,
+    key,
+    ref: "refs/heads/main",
+    size_in_bytes: 1,
+    created_at: `2026-12-28T0${hour}:00:00Z`,
+  });
+  const caches = [
+    cache(1, "gradle-Linux-reverted-to", 1),
+    cache(2, "gradle-Linux-gone", 2),
+    cache(3, "gradle-Linux-old", 3),
+    cache(4, "gradle-Linux-newest", 4),
+  ];
+  const prune = (failure) => {
+    const deleted = [];
+    pruneCaches("o/r", ["gradle-Linux-reverted-to"], (...args) => {
+      if (args[0] !== "--method") return JSON.stringify([{ actions_caches: caches }]);
+      const id = args[2].split("/").at(-1);
+      if (id === "2") throw Object.assign(new Error("gh failed"), { stderr: failure });
+      deleted.push(id);
+    });
+    return deleted;
+  };
+  assert.deepEqual(prune("gh: Not Found (HTTP 404)"), ["3"]);
+  assert.throws(() => prune("gh: Resource not accessible (HTTP 403)"), /gh failed/u);
+});
+
+test("the cleanup keeps the keys the warm jobs save for main's newest commit", () => {
+  const { jobs } = load(
+    readFileSync(join(repoRoot, ".github/workflows/warm-ci-caches.yml"), "utf8"),
+  );
+  const saved = (job, os) =>
+    jobs[job].steps
+      .find((step) => ["pnpm-cache", "gradle-cache"].includes(step.id))
+      .with.key.replace("${{ runner.os }}", os);
+  const { steps } = jobs.prune;
+  assert.equal(steps[0].with.ref, "refs/heads/main");
+  const { GH_TOKEN: _, ...current } = steps.at(-1).env;
+  assert.deepEqual(current, {
+    PNPM_LINUX: saved("pnpm-linux", "Linux"),
+    PNPM_WINDOWS: saved("windows", "Windows"),
+    GRADLE: saved("android-gradle", "Linux"),
+  });
+  for (const key of ["$PNPM_LINUX", "$PNPM_WINDOWS", "$GRADLE", "$android"])
+    assert.ok(steps.at(-1).run.includes(`"${key}"`), key);
 });
 
 test("each kind of cache that gets deleted is one the workflows save", () => {

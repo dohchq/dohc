@@ -240,7 +240,8 @@ jobs:
         if: steps.gradle-cache.outputs.cache-hit != 'true'
         run: du -sm ~/.gradle/caches/*/transforms/* | awk '$1 > 5 { print $2 }' | xargs -r rm -rf
 
-  # After main saves its caches, so the newest of each kind is the one main uses now.
+  # After main saves its caches. This reads main's newest commit, not the one that started the run, and never deletes
+  # the caches that commit uses: after a revert, they can be older than the ones it no longer needs.
   prune:
     name: Delete replaced caches
     needs: [pnpm-linux, rust-linux, windows, android-gradle]
@@ -256,6 +257,7 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          ref: refs/heads/main
           fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -263,4 +265,9 @@ jobs:
           node-version-file: .node-version
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/verification/prune-caches.mjs "$GITHUB_REPOSITORY"
+          PNPM_LINUX: node-cache-Linux-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          PNPM_WINDOWS: node-cache-Windows-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          GRADLE: gradle-Linux-${{ hashFiles('apps/mobile/package.json', 'pnpm-lock.yaml', 'apps/mobile/modules/**/android/**') }}
+        run: |
+          android=$(node scripts/verification/android-app.mjs key)
+          node scripts/verification/prune-caches.mjs "$GITHUB_REPOSITORY" "$PNPM_LINUX" "$PNPM_WINDOWS" "$GRADLE" "$android"

@@ -1,6 +1,6 @@
 // Deletes main's build caches that a newer one replaced. GitHub keeps 10 GB for the repository and drops whatever was
 // used least recently, so leftovers from an old lockfile push out caches that pull requests still need.
-// Usage: GH_TOKEN=<token with actions: write> node scripts/verification/prune-caches.mjs <owner/repo>
+// Usage: GH_TOKEN=<token with actions: write> node scripts/verification/prune-caches.mjs <owner/repo> <key main uses now>...
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
@@ -20,31 +20,42 @@ export const KEPT_CACHES = {
   "android-sample-app-v1-": 3,
 };
 
-/** The entries to delete, from GitHub's list of the repository's caches. */
-export function supersededCaches(caches) {
+/** The entries to delete, from GitHub's list of the repository's caches. The `current` keys always stay. */
+export function supersededCaches(caches, current) {
   return Object.entries(KEPT_CACHES).flatMap(([prefix, kept]) =>
     caches
       .filter(({ ref, key }) => ref === MAIN && key.startsWith(prefix))
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
-      .slice(kept),
+      .slice(kept)
+      .filter(({ key }) => !current.includes(key)),
   );
 }
 
-function main(repository) {
-  const gh = (...args) =>
-    execFileSync("gh", ["api", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+const githubApi = (...args) =>
+  execFileSync("gh", ["api", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+
+export function pruneCaches(repository, current, gh = githubApi) {
   const pages = JSON.parse(
     gh("--paginate", "--slurp", `repos/${repository}/actions/caches?ref=${MAIN}&per_page=100`),
   );
-  const superseded = supersededCaches(pages.flatMap((page) => page.actions_caches));
   let bytes = 0;
-  for (const { id, key, size_in_bytes: size } of superseded) {
-    // By id: a key can name a pull request's cache as well as main's.
-    gh("--method", "DELETE", `repos/${repository}/actions/caches/${id}`);
+  for (const { id, key, size_in_bytes: size } of supersededCaches(
+    pages.flatMap((page) => page.actions_caches),
+    current,
+  )) {
+    try {
+      // By id: a key can name a pull request's cache as well as main's.
+      gh("--method", "DELETE", `repos/${repository}/actions/caches/${id}`);
+    } catch (error) {
+      if (!String(error.stderr).includes("HTTP 404")) throw error;
+      console.log(`GitHub had already dropped ${key}`);
+      continue;
+    }
     bytes += size;
     console.log(`Deleted ${key} (${Math.round(size / 1e6)} MB)`);
   }
-  console.log(`Deleted ${superseded.length} replaced caches, ${(bytes / 1e9).toFixed(2)} GB.`);
+  console.log(`Deleted ${(bytes / 1e9).toFixed(2)} GB of replaced caches.`);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main(process.argv[2]);
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)
+  pruneCaches(process.argv[2], process.argv.slice(3));
