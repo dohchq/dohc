@@ -452,6 +452,10 @@ export async function openPersistentAppBackend(
   }
 
   return {
+    /** Whether the worker has failed or exited, so it can serve nothing more. */
+    get stopped(): boolean {
+      return stopped !== undefined;
+    },
     async prepare(operation: PersistentPrepareInput): Promise<PreparedOperation> {
       const limits = operationLimits(config.limits, operation.profile);
       checkCursor(operation.expected);

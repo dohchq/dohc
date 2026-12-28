@@ -241,6 +241,7 @@ The desktop passes no `accountOf`: everything there belongs to one person, and d
 Local and relay hosts keep one replaceable materialization checkpoint per dataset to reduce worker replay.
 The supervisor attempts a snapshot after at least 128 uncached committed events.
 Its 30-second idle eviction uses the same threshold; a smaller tail replays from retained history when the worker reopens.
+A host can pass `keepWarm` to keep some workers after that point. The desktop keeps the two used last, across all open homes, until 5 minutes after their last use. A kept worker still gives its slot to a dataset that needs one. The relay keeps none.
 The triggering operation returns before maintenance begins. The dataset's lane stays serialized while the snapshot is prepared.
 Other datasets keep their own lanes; synchronous storage work still uses the host process.
 
