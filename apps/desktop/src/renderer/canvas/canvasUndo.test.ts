@@ -148,6 +148,22 @@ it("undoes and redoes removing browsers and newer cards that share references", 
   expect(layout().cards).toEqual([]);
 });
 
+it("leaves an equivalent widget added before Undo alone through Redo", async () => {
+  const { does, back, forward, elsewhere, layout } = setup([]);
+  const first = { ...card("a", 0), reference: "a".repeat(43) };
+  const other = { ...card("b", 400), reference: "b".repeat(43) };
+  const replacement = { ...first, id: "c", bounds: at(800) };
+  elsewhere((l) => ({ ...l, cards: [first, other] }));
+  does((l) => ({ ...l, cards: [] }));
+  elsewhere((l) => ({ ...l, cards: [replacement] }));
+  back();
+  await settled();
+  expect(layout().cards).toEqual([replacement, other]);
+  forward();
+  await settled();
+  expect(layout().cards).toEqual([replacement]);
+});
+
 it("points a widget back at what it showed without moving it", async () => {
   const { does, back, elsewhere, layout } = setup(["a"]);
   does((l) => ({ ...l, cards: l.cards.map((c) => ({ ...c, reference: "doc:new" })) }) as Layout);
