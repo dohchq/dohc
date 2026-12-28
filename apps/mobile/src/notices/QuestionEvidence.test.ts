@@ -4,8 +4,10 @@ import { act, createElement as h, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { createServerClient } from "../server/client";
+import { MAX_WORKSPACE_UPLOAD_BYTES } from "../server/binaryFiles";
 import { createPollDraftStore, PollDrafts } from "../conversation/pollDrafts";
 import { deferred, testServer, type Answer } from "../server/testServer";
+import type { ChatAttachment } from "../server/workspaceReads";
 import { NoticeAnswer } from "./NoticeAnswer";
 import type { NoticeAnswerView } from "./phoneNotice";
 import { linkedQuestion } from "./QuestionEvidence";
@@ -14,12 +16,36 @@ vi.mock("react-native", () => {
   const Pass = ({ children }: { children: ReactNode }) => h("span", null, children);
   return {
     Text: Pass,
+    Image: ({ source, onError }: { source: { uri: string }; onError(): void }) =>
+      h("img", { src: source.uri, onError }),
+    Modal: ({ children, onRequestClose }: { children: ReactNode; onRequestClose(): void }) =>
+      h("dialog", { onCancel: onRequestClose }, children),
     TextInput: ({ value }: { value: string }) => h("textarea", { value, readOnly: true }),
     View: Pass,
     Platform: { OS: "ios" },
     StyleSheet: { create: (s: unknown) => s },
   };
 });
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({}) }));
+vi.mock("react-native-gesture-handler", () => ({
+  GestureHandlerRootView: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("../files/ZoomableImage", () => ({
+  ZoomableImage: ({ uri, title }: { uri: string; title: string }) =>
+    h("img", { src: uri, alt: title }),
+}));
+vi.mock("expo-document-picker", () => ({}));
+vi.mock("expo-image-picker", () => ({}));
+vi.mock("expo-file-system", () => ({}));
+const removed = vi.hoisted(() => vi.fn());
+vi.mock("../server/binaryFiles", async (original) => ({
+  ...(await original<typeof import("../server/binaryFiles")>()),
+  writeCachedBinary: async (name: string, bytes: Uint8Array) => ({
+    uri: `file:///cache/${bytes[0]}/${name}`,
+    file: { size: bytes.length, exists: true },
+    remove: () => removed(name),
+  }),
+}));
 vi.mock("../icons", () => ({
   Link2: () => null,
   ChevronDown: () => null,
@@ -34,7 +60,7 @@ const account = vi.hoisted(() => ({ signIn: {} }));
 vi.mock("../account/AccountProvider", () => ({ useSignIn: () => account.signIn }));
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
 vi.mock("../SpringPressable", () => ({ WIDE_GIVE: 0 }));
-vi.mock("react-native-keyboard-controller", () => ({}));
+vi.mock("react-native-keyboard-controller", () => ({ KeyboardController: { dismiss: vi.fn() } }));
 vi.mock("../backCloses", () => ({ useBackCloses: () => {} }));
 vi.mock("../haptics", () => ({}));
 vi.mock("../Landed", () => ({}));
@@ -108,6 +134,7 @@ const page = (...rows: object[]) =>
 let close = async () => {};
 afterEach(async () => {
   await close();
+  removed.mockClear();
   vi.unstubAllGlobals();
 });
 
@@ -145,7 +172,12 @@ async function mount(body = `Keep ${token(tea)} or ${token(dinner)}?`) {
     },
   };
   const drafts = createPollDraftStore();
-  const show = (asOf: number, workspaceId = "trip", view = answer) =>
+  const show = (
+    asOf: number,
+    workspaceId = "trip",
+    view = answer,
+    attachments?: ChatAttachment[],
+  ) =>
     act(async () =>
       root.render(
         h(
@@ -154,6 +186,7 @@ async function mount(body = `Keep ${token(tea)} or ${token(dinner)}?`) {
           h(NoticeAnswer, {
             answer: view,
             stackedAs: "ask",
+            attachments,
             evidence: asOf ? { workspaceId, asOf } : null,
           }),
         ),
@@ -208,6 +241,146 @@ it("leaves unrelated questions alone", async () => {
   await show(2);
   expect(screen.querySelector("button")).toBeNull();
   expect(server.calls).toHaveLength(0);
+});
+
+const a = { pathHint: "Light/Plan.png", objectId: "light" };
+const b = { pathHint: "Dark/Plan.png", objectId: "dark" };
+const light = "/sync/trip/ops/fileBytes?path=Light%2FPlan.png&expectedObjectId=light";
+const dark = "/sync/trip/ops/fileBytes?path=Dark%2FPlan.png&expectedObjectId=dark";
+const image = (id: number): Answer => ({
+  status: 200,
+  bytes: new Uint8Array([id]),
+  headers: { etag: `"${id}"` },
+});
+
+it("compares the actual Room attachments and zooms without replacing the poll draft", async () => {
+  const { screen, server, show, answer, drafts, tap } = await mount("Which one?");
+  const poll: NoticeAnswerView = {
+    ...answer,
+    decision: { state: { kind: "open" }, options: ["Light", "Dark"], details: [] },
+  };
+  drafts.set("ask", { selection: { kind: "other" }, otherText: "Another plan" });
+  server.on("GET", light, image(1), { status: 304 });
+  server.on("GET", dark, image(2), { status: 403 });
+  await show(0, "trip", poll, [a, b]);
+  expect(server.calls).toHaveLength(0);
+  expect(screen.textContent).not.toContain(a.pathHint);
+  const field = screen.querySelector("textarea");
+  await show(1, "trip", poll, [a, b]);
+  expect(server.calls.map((c) => c.path)).toEqual([light, dark]);
+  expect(screen.querySelectorAll("img")).toHaveLength(2);
+  await tap(a.pathHint);
+  expect(screen.querySelector("dialog img")?.getAttribute("src")).toContain("/1/");
+  await tap("Close");
+  expect(screen.querySelector("dialog")).toBeNull();
+  await tap(b.pathHint);
+  expect(screen.querySelector("dialog img")?.getAttribute("src")).toContain("/2/");
+  await show(2, "trip", poll, [a, b]);
+  expect(server.calls[2]?.headers["if-none-match"]).toBe('"1"');
+  expect(screen.querySelector("dialog")).toBeNull();
+  expect(screen.querySelectorAll("img")).toHaveLength(1);
+  expect(screen.textContent).toContain("Unavailable");
+  await show(0, "trip", poll, [a, b]);
+  expect(screen.querySelector("img")).toBeNull();
+  expect(removed).toHaveBeenCalledTimes(2);
+  expect(screen.querySelector("textarea")).toBe(field);
+  expect(field?.value).toBe("Another plan");
+  expect(answer.submit).not.toHaveBeenCalled();
+  expect(answer.cancel).not.toHaveBeenCalled();
+});
+
+it("reads just the visible pair, never an unbound path, a mention in the text or a non-picture", async () => {
+  const { server, show, screen, tap } = await mount("Which one? @[draft.png]");
+  server.on("GET", light, image(1));
+  server.on("GET", dark, image(2));
+  await show(1, "trip", undefined, [
+    { objectId: "doc", pathHint: "Notes.pdf" },
+    { objectId: "unsafe", pathHint: "../draft.png" },
+    { objectId: "hidden", pathHint: ".dohc/draft.png" },
+    { objectId: "external", pathHint: "https://example.org/plan.jpg" },
+    { objectId: "unknown", pathHint: null },
+    a,
+    { objectId: null, pathHint: "Trip/Old.png" },
+    b,
+  ]);
+  expect(server.calls.map((c) => c.path)).toEqual([light]);
+  expect(screen.textContent).toContain("Old.png");
+  expect(screen.textContent).toContain("Unavailable");
+  await tap("Next page");
+  expect(server.calls.map((c) => c.path)).toEqual([light, dark]);
+  expect(removed).toHaveBeenCalledTimes(1);
+  expect(screen.querySelector("img")?.getAttribute("src")).toContain("/2/");
+  await tap("Previous page");
+  expect(server.calls.map((c) => c.path)).toEqual([light, dark, light]);
+});
+
+it("aborts a pending refresh across workspaces and drops an open picture on lost access", async () => {
+  const { server, show, screen, tap } = await mount("Which one?");
+  const late = deferred<Answer>();
+  server.on("GET", light, image(1), () => late.promise);
+  server.on("GET", light.replace("/trip/", "/home/"), image(3));
+  await show(1, "trip", undefined, [a]);
+  await tap("Plan.png");
+  await show(2, "trip", undefined, [a]);
+  expect(screen.querySelector("img")).toBeNull();
+  const refreshing = server.calls.at(-1)!;
+  await show(2, "home", undefined, [a]);
+  expect(refreshing.signal.aborted).toBe(true);
+  expect(server.calls.at(-1)?.headers["if-none-match"]).toBeUndefined();
+  await act(async () => late.resolve(image(2)));
+  expect(screen.querySelector("dialog")).toBeNull();
+  expect(screen.querySelector("img")?.getAttribute("src")).toContain("/3/");
+  await tap("Plan.png");
+  await show(0, "home", undefined, [a]);
+  expect(screen.querySelector("dialog")).toBeNull();
+  expect(screen.querySelector("img")).toBeNull();
+  expect(removed).toHaveBeenCalledTimes(2);
+});
+
+it("rejects oversized pictures, clears failed decodes and never falls back to an offline copy", async () => {
+  const { server, show, screen, tap } = await mount("Which one?");
+  server.on(
+    "GET",
+    light,
+    {
+      status: 200,
+      headers: { "content-length": String(MAX_WORKSPACE_UPLOAD_BYTES + 1) },
+      bytes: new Uint8Array([9]),
+    },
+    image(1),
+    image(2),
+    "offline",
+    image(3),
+  );
+  await show(1, "trip", undefined, [a]);
+  expect(screen.querySelector("img")).toBeNull();
+  await tap("Try again");
+  await act(async () => {
+    screen.querySelector("img")!.dispatchEvent(new Event("error"));
+  });
+  expect(screen.querySelector("img")).toBeNull();
+  await tap("Try again");
+  expect(server.calls.at(-1)?.headers["if-none-match"]).toBeUndefined();
+  await tap("Plan.png");
+  await show(2, "trip", undefined, [a]);
+  expect(screen.querySelector("dialog")).toBeNull();
+  expect(screen.querySelector("img")).toBeNull();
+  expect(removed).toHaveBeenCalledTimes(2);
+  await show(3, "trip", undefined, [a]);
+  expect(screen.querySelector("dialog")).toBeNull();
+  expect(screen.querySelector("img")?.getAttribute("src")).toContain("/3/");
+});
+
+it("doesn't apply an attachment read after sign-out", async () => {
+  const { server, show, screen, session } = await mount("Which one?");
+  const late = deferred<Answer>();
+  server.on("GET", light, () => late.promise);
+  await show(1, "trip", undefined, [a]);
+  await act(async () => {
+    session.abort();
+    late.resolve(image(1));
+  });
+  expect(screen.querySelector("img")).toBeNull();
 });
 
 it("holds the same composer through refresh and access loss without copying any linked text", async () => {

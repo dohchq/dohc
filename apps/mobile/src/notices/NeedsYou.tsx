@@ -357,6 +357,7 @@ function Card({
                 stackedAs={id}
                 landing={landing}
                 questionRef={asked}
+                attachments={view.verified?.question.attachments}
                 evidence={
                   visible &&
                   workspaces.status === "ready" &&
