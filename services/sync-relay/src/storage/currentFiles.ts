@@ -59,13 +59,26 @@ function initializeRecordIdentitySchema(db: SqliteDb): void {
   );
 }
 
-function recordStatements(db: SqliteDb) {
+// Skip only an exact match for the engine's leading "id: rec_…" line
+// (4 bytes for "---\n", 4 for "id: ", 30 for the ID and a newline).
+// A missing or stale index entry and other YAML spellings still go through
+// the parser. An invalid document already leaves the index untouched.
+const SKIP_INDEXED_RECORDS = `
+        AND NOT EXISTS (
+          SELECT 1 FROM sync_relay_current_record_ids r
+          WHERE r.workspace_id=f.workspace_id AND r.version_id=f.version_id AND r.path=f.path
+            AND r.record_id GLOB 'rec_*'
+            AND substr(b.content, 1, 39) = CAST('---\nid: ' || r.record_id || '\n' AS BLOB)
+        )`;
+
+function recordStatements(db: SqliteDb, mode: "repair" | "backfill") {
   return {
     records:
       db.prepare(`SELECT f.path, substr(b.content, 1, 65536) AS frontmatter FROM sync_relay_current_files f
       JOIN sync_relay_blobs b ON b.workspace_id=f.workspace_id AND b.sha256=f.blob_sha256
       WHERE f.workspace_id=? AND f.version_id=? AND f.path>=? AND f.path<?
-        AND instr(substr(f.path,length(?)+1),'/')=0 AND f.content_kind='text' AND lower(f.path) LIKE '%.md'`),
+        AND instr(substr(f.path,length(?)+1),'/')=0 AND f.content_kind='text' AND lower(f.path) LIKE '%.md'
+        ${mode === "backfill" ? SKIP_INDEXED_RECORDS : ""}`),
     recordId: db.prepare(RECORD_IDENTITY_INSERT_SQL),
   };
 }
@@ -91,7 +104,7 @@ function repairUnicodeRecordIdentities(db: SqliteDb): void {
     return;
   // Older manifest writes stopped at U+FFFF. Only revisit the missed suffix
   // of each Collection, leaving the original migration and source files alone.
-  const statements = recordStatements(db);
+  const statements = recordStatements(db, "repair");
   const manifests = db.prepare(`SELECT workspace_id, version_id, path FROM sync_relay_current_files
     WHERE path GLOB '*/collection.yaml'`);
   for (const row of manifests.iterate()) {
@@ -319,7 +332,7 @@ function putCurrentFile(
 
 export function currentFileStatements(db: SqliteDb) {
   return {
-    ...recordStatements(db),
+    ...recordStatements(db, "backfill"),
     get: db.prepare(
       `SELECT blob_sha256
        FROM sync_relay_current_files
