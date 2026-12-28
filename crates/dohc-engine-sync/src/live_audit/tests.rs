@@ -1950,27 +1950,7 @@ fn settle_bootstrap_publication(
     try_settle_through(f, receipt, moment, SettlementKind::Bootstrap)
 }
 
-/// An owner lineage adopted on a store that replicates as `service-origin`,
-/// from an imported activation, its adoption seed accepted at cursor 1 and
-/// acknowledged. Returns it with the source that bootstrapped the lineage,
-/// the baseline's digest, and the activation.
-fn imported_owner(
-    preserve_baseline: bool,
-) -> (
-    Fixture,
-    Fixture,
-    String,
-    dohc_engine_collab::live_update_application::ImportedOwnerActivation,
-) {
-    use dohc_engine_collab::live_update_application::{
-        NativeHistoryReconstruction, OwnerAdoptionCut, adopt_owner_committed,
-        capture_imported_owner_activation,
-    };
-    let mut source = fixture_with_binding_generation(
-        true,
-        preserve_baseline.then_some("Original source.\n\n"),
-        0,
-    );
+fn bootstrap_for_import(source: &mut Fixture) {
     bootstrap_committed::<Box<dyn std::error::Error>>(
         &mut source.store,
         &mut WriterDocCache::new(),
@@ -1985,11 +1965,131 @@ fn imported_owner(
         },
     )
     .unwrap();
+}
+
+fn journal_ordinary_edit(source: &mut Fixture, key: &DocKey, doc: &dohc_engine_collab::Ydoc) {
+    let full = doc.encode_full_state();
+    source
+        .store
+        .write_with(&NoFaults, |tx| {
+            let digest = put_binary_blob(tx, &full)?;
+            journal_local_op_in_tx(
+                tx,
+                "ws",
+                "ydoc.update",
+                &crate::ydoc_update_payload(
+                    key,
+                    "note.md",
+                    ContentKind::Richdoc,
+                    &digest,
+                    &source.binding.lineage_claim_id,
+                    Some("owner-origin"),
+                    None,
+                    false,
+                ),
+                200,
+            )?;
+            Ok::<_, SyncError>(())
+        })
+        .unwrap();
+}
+
+fn adopt_activation(
+    store: &mut EngineStore,
+    source: &Fixture,
+    activation: &dohc_engine_collab::live_update_application::ImportedOwnerActivation,
+    ops: &[ReplicationEnvelope],
+) -> (ApplicationOwner, ApplicationHandle) {
+    use dohc_engine_collab::live_update_application::{
+        NativeHistoryReconstruction, OwnerAdoptionCut, adopt_owner_committed,
+    };
+    let mut owner = ApplicationOwner::new("ws".into()).unwrap();
+    let handle = owner
+        .register(
+            store,
+            "relay".into(),
+            ApplicationHostCoordinate {
+                host_id: "service-host".into(),
+                host_epoch: 1,
+                instance_id: "self-host-service".into(),
+                connection_id: "connection".into(),
+            },
+            source.binding.clone(),
+        )
+        .unwrap();
+    let baseline_relay_sequence = ops
+        .iter()
+        .find(|op| op.payload["momentId"] == "bootstrap-moment")
+        .unwrap()
+        .origin_seq
+        + 1;
+    let cut = OwnerAdoptionCut {
+        relay_database_namespace: "relay".into(),
+        adoption_id: activation.activation_id.clone(),
+        source_moment_id: activation.source.source_moment_id.clone(),
+        source_digest: activation.source.source_digest.clone(),
+        source_byte_length: activation.source.source_byte_length,
+        baseline_moment_relay_sequence: baseline_relay_sequence,
+        baseline_registered_at_ms: 100,
+        baseline_bytes: source.bytes.clone(),
+        expected_local_sequence: activation.source.native_head_sequence,
+        events: vec![],
+        terminal_receipt: None,
+        retained_prefix: None,
+        outbox_limits: dohc_engine_collab::OwnerOutboxLimits {
+            max_pending_bytes: 1_000_000,
+            max_pending_age_ms: 100_000,
+        },
+        reconstruction: NativeHistoryReconstruction {
+            working_reserve_bytes: 8 * 1024 * 1024,
+        },
+    };
+    adopt_owner_committed(
+        store,
+        &handle,
+        cut,
+        1_000_000,
+        10,
+        260,
+        &NoFaults,
+        None,
+        |tx, namespace, binding, _| {
+            journal_live_base_in_tx(tx, namespace, binding, 260)
+                .map(|_| ())
+                .map_err(|e| {
+                    dohc_engine_collab::live_update_application::ApplicationError::Storage(
+                        dohc_engine_storage::StorageError::persist_public(e),
+                    )
+                })
+        },
+    )
+    .unwrap();
+    (owner, handle)
+}
+
+/// An owner lineage adopted on a store that replicates as `service-origin`,
+/// from an imported activation, its adoption seed accepted at cursor 1 and
+/// acknowledged. Returns it with the source that bootstrapped the lineage,
+/// the baseline's digest, and the activation.
+fn imported_owner(
+    preserve_baseline: bool,
+) -> (
+    Fixture,
+    Fixture,
+    String,
+    dohc_engine_collab::live_update_application::ImportedOwnerActivation,
+) {
+    use dohc_engine_collab::live_update_application::capture_imported_owner_activation;
+    let mut source = fixture_with_binding_generation(
+        true,
+        preserve_baseline.then_some("Original source.\n\n"),
+        0,
+    );
+    bootstrap_for_import(&mut source);
     let baseline = source.input.projected_markdown_digest.clone();
-    let baseline_bytes = source.bytes.clone();
     let key = DocKey::new("ws", "main", "object").unwrap();
     let doc = dohc_engine_collab::Ydoc::wire();
-    doc.apply(&baseline_bytes).unwrap();
+    doc.apply(&source.bytes).unwrap();
     if preserve_baseline {
         assert_ne!(
             hex_sha256(
@@ -2014,37 +2114,8 @@ fn imported_owner(
         "Pre-live ordinary edits.",
     )
     .unwrap();
-    let full = doc.encode_full_state();
-    source
-        .store
-        .write_with(&NoFaults, |tx| {
-            let digest = put_binary_blob(tx, &full)?;
-            journal_local_op_in_tx(
-                tx,
-                "ws",
-                "ydoc.update",
-                &crate::ydoc_update_payload(
-                    &key,
-                    "note.md",
-                    ContentKind::Richdoc,
-                    &digest,
-                    &source.binding.lineage_claim_id,
-                    Some("owner-origin"),
-                    None,
-                    false,
-                ),
-                200,
-            )?;
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
+    journal_ordinary_edit(&mut source, &key, &doc);
     let ops = operations(&source.store);
-    let baseline_relay_sequence = ops
-        .iter()
-        .find(|op| op.payload["momentId"] == "bootstrap-moment")
-        .unwrap()
-        .origin_seq
-        + 1;
     let (scratch, path, mut store) = open_store();
     let (binary, text) = source
         .store
@@ -2129,61 +2200,7 @@ fn imported_owner(
     )
     .unwrap();
     assert_ne!(activation.source.source_digest, baseline);
-    let mut owner = ApplicationOwner::new("ws".into()).unwrap();
-    let handle = owner
-        .register(
-            &mut store,
-            "relay".into(),
-            ApplicationHostCoordinate {
-                host_id: "service-host".into(),
-                host_epoch: 1,
-                instance_id: "self-host-service".into(),
-                connection_id: "connection".into(),
-            },
-            source.binding.clone(),
-        )
-        .unwrap();
-    let cut = OwnerAdoptionCut {
-        relay_database_namespace: "relay".into(),
-        adoption_id: activation.activation_id.clone(),
-        source_moment_id: activation.source.source_moment_id.clone(),
-        source_digest: activation.source.source_digest.clone(),
-        source_byte_length: activation.source.source_byte_length,
-        baseline_moment_relay_sequence: baseline_relay_sequence,
-        baseline_registered_at_ms: 100,
-        baseline_bytes,
-        expected_local_sequence: activation.source.native_head_sequence,
-        events: vec![],
-        terminal_receipt: None,
-        retained_prefix: None,
-        outbox_limits: dohc_engine_collab::OwnerOutboxLimits {
-            max_pending_bytes: 1_000_000,
-            max_pending_age_ms: 100_000,
-        },
-        reconstruction: NativeHistoryReconstruction {
-            working_reserve_bytes: 8 * 1024 * 1024,
-        },
-    };
-    adopt_owner_committed(
-        &mut store,
-        &handle,
-        cut,
-        1_000_000,
-        10,
-        260,
-        &NoFaults,
-        None,
-        |tx, namespace, binding, _| {
-            journal_live_base_in_tx(tx, namespace, binding, 260)
-                .map(|_| ())
-                .map_err(|e| {
-                    dohc_engine_collab::live_update_application::ApplicationError::Storage(
-                        dohc_engine_storage::StorageError::persist_public(e),
-                    )
-                })
-        },
-    )
-    .unwrap();
+    let (owner, handle) = adopt_activation(&mut store, &source, &activation, &ops);
     let (delivery, bytes): (String, Vec<u8>) = store.read_with(|conn| {
         conn.query_row("SELECT e.delivery_id,b.bytes FROM owner_ydoc_outbox_entries e JOIN binary_blobs b ON b.sha256=e.update_blob_digest WHERE e.pending=1 ORDER BY e.sequence LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(SyncError::corrupt)
     }).unwrap();
@@ -2405,56 +2422,19 @@ fn copy_audit_blobs(source: &EngineStore, target: &mut EngineStore) {
 #[test]
 fn a_parked_hosted_document_resumes_its_activation_after_it_returns() {
     use dohc_engine_collab::live_update_application::{
-        NativeHistoryReconstruction, OwnerAdoptionCut, adopt_owner_committed,
         capture_imported_owner_activation, resume_imported_owner_activation,
     };
     use dohc_engine_storage::TxnOutcome;
     use std::collections::BTreeMap;
     const HOST: &str = "service-host:host";
     let mut source = fixture(true);
-    bootstrap_committed::<Box<dyn std::error::Error>>(
-        &mut source.store,
-        &mut WriterDocCache::new(),
-        &source.handle,
-        source.input.clone(),
-        source.bytes.clone(),
-        &NoFaults,
-        |tx, _, namespace, binding| {
-            crate::journal_moment_append_in_tx(tx, "ws", "bootstrap-moment")?;
-            journal_live_base_in_tx(tx, namespace, binding, 100)?;
-            Ok(())
-        },
-    )
-    .unwrap();
+    bootstrap_for_import(&mut source);
     let key = DocKey::new("ws", "main", "object").unwrap();
     let doc = dohc_engine_collab::Ydoc::wire();
     doc.apply(&source.bytes).unwrap();
     doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, "An ordinary edit.")
         .unwrap();
-    let edit = doc.encode_full_state();
-    source
-        .store
-        .write_with(&NoFaults, |tx| {
-            let digest = put_binary_blob(tx, &edit)?;
-            journal_local_op_in_tx(
-                tx,
-                "ws",
-                "ydoc.update",
-                &crate::ydoc_update_payload(
-                    &key,
-                    "note.md",
-                    ContentKind::Richdoc,
-                    &digest,
-                    &source.binding.lineage_claim_id,
-                    Some("owner-origin"),
-                    None,
-                    false,
-                ),
-                200,
-            )?;
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
+    journal_ordinary_edit(&mut source, &key, &doc);
     let mut ops = operations(&source.store);
     for op in &mut ops {
         op.relay_seq = Some(op.origin_seq + 1);
@@ -2573,65 +2553,7 @@ fn a_parked_hosted_document_resumes_its_activation_after_it_returns() {
     // Its activation has no adoption yet, so it cannot park.
     scope(&mut store, "scope-2", &[]);
     assert!(!crate::hosted_document_parkable(&store, "ws", "object").unwrap());
-    let mut owner = ApplicationOwner::new("ws".into()).unwrap();
-    let handle = owner
-        .register(
-            &mut store,
-            "relay".into(),
-            ApplicationHostCoordinate {
-                host_id: "service-host".into(),
-                host_epoch: 1,
-                instance_id: "self-host-service".into(),
-                connection_id: "connection".into(),
-            },
-            source.binding.clone(),
-        )
-        .unwrap();
-    adopt_owner_committed(
-        &mut store,
-        &handle,
-        OwnerAdoptionCut {
-            relay_database_namespace: "relay".into(),
-            adoption_id: activation.activation_id.clone(),
-            source_moment_id: activation.source.source_moment_id.clone(),
-            source_digest: activation.source.source_digest.clone(),
-            source_byte_length: activation.source.source_byte_length,
-            baseline_moment_relay_sequence: ops
-                .iter()
-                .find(|op| op.payload["momentId"] == "bootstrap-moment")
-                .unwrap()
-                .origin_seq
-                + 1,
-            baseline_registered_at_ms: 100,
-            baseline_bytes: source.bytes.clone(),
-            expected_local_sequence: activation.source.native_head_sequence,
-            events: vec![],
-            terminal_receipt: None,
-            retained_prefix: None,
-            outbox_limits: dohc_engine_collab::OwnerOutboxLimits {
-                max_pending_bytes: 1_000_000,
-                max_pending_age_ms: 100_000,
-            },
-            reconstruction: NativeHistoryReconstruction {
-                working_reserve_bytes: 8 * 1024 * 1024,
-            },
-        },
-        1_000_000,
-        10,
-        260,
-        &NoFaults,
-        None,
-        |tx, namespace, binding, _| {
-            journal_live_base_in_tx(tx, namespace, binding, 260)
-                .map(|_| ())
-                .map_err(|e| {
-                    dohc_engine_collab::live_update_application::ApplicationError::Storage(
-                        dohc_engine_storage::StorageError::persist_public(e),
-                    )
-                })
-        },
-    )
-    .unwrap();
+    let (owner, _handle) = adopt_activation(&mut store, &source, &activation, &ops);
     drop(owner);
     let line = crate::hosted::document_line(HOST, "object");
     let host_ops = crate::list_replication_ops(&store, "ws", &line, -1, 500).unwrap();
