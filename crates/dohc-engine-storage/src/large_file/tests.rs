@@ -57,6 +57,49 @@ fn enabled(dir: &ScratchDir) -> EngineStore {
 }
 
 #[test]
+fn only_an_alias_in_the_same_version_rules_out_a_tracked_delete() {
+    let dir = ScratchDir::new_named("large-file-delete").unwrap();
+    let mut store = enabled(&dir);
+    sql(
+        &mut store,
+        "INSERT INTO versioned_workspaces VALUES ('ws', 'main');
+         INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms)
+           VALUES ('ws', 'main', 'main', 'Main', 1), ('ws', 'draft', 'draft', 'Draft', 1);
+         INSERT INTO file_objects VALUES ('ws', 'z', 1);
+         INSERT INTO large_files VALUES ('ws', 'z');
+         INSERT INTO path_aliases VALUES ('ws', 'draft', 'film.mov', 'z');
+         INSERT INTO binary_blobs VALUES ('b', 1, X'01');
+         INSERT INTO moments (workspace_id, moment_order, moment_id, version_id, object_id,
+           path, recorded_at_ms, operation, after_content_kind, after_binary_sha256,
+           before_present, metadata_origin)
+           VALUES ('ws', 1, 'm', 'main', 'z', 'film.mov', 1, 'delete', 'binary', 'b', 1, 'capture');",
+    );
+    let deleted = |store: &EngineStore| {
+        store
+            .read_with(|conn| is_deleted_large_file(conn, "ws", "main", "film.mov", false))
+            .unwrap()
+    };
+    assert!(deleted(&store));
+    sql(
+        &mut store,
+        "INSERT INTO path_aliases VALUES ('ws', 'main', 'renamed.mov', 'z');",
+    );
+    assert!(!deleted(&store));
+    // The deleted file sorts after all 16 live files. The probe must fall
+    // back to the full lookup to see it.
+    sql(
+        &mut store,
+        "DELETE FROM path_aliases WHERE version_id = 'main';
+         WITH RECURSIVE seq(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM seq WHERE n < 16)
+         INSERT INTO file_objects SELECT 'ws', 'a' || n, n FROM seq;
+         INSERT INTO large_files SELECT workspace_id, object_id FROM file_objects WHERE object_id <> 'z';
+         INSERT INTO path_aliases SELECT workspace_id, 'main', object_id, object_id
+           FROM file_objects WHERE object_id <> 'z';",
+    );
+    assert!(deleted(&store));
+}
+
+#[test]
 fn versions_share_the_parts_an_edit_left_alone() {
     let dir = ScratchDir::new_named("large-file-share").unwrap();
     let mut store = enabled(&dir);
