@@ -50,7 +50,7 @@ import { refuse } from "../reducedMotion";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf, dirnameOf } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
-import { pageFileStem } from "../workbench/new-file-name";
+import { fittedPageName, pageFileStem } from "../workbench/new-file-name";
 import { CanvasArtwork, CanvasFileIcon } from "./CanvasArtwork";
 import { createMarkdown } from "./CanvasFooter";
 import { normalizeBrowserUrl } from "./browserUrl";
@@ -961,20 +961,25 @@ export function CanvasAdd({
     if (browsing || library) {
       const requested = noteTitle && (noteTitle + ".md").normalize();
       const literalName = requested?.toLowerCase();
+      const cleanedName = noteName && foldCase(noteName + ".md");
+      const fittedName = noteName && foldCase(fittedPageName(noteName, bridge().platform));
       const literalNotes: LibraryItem[] = [];
+      const shortenedNotes: LibraryItem[] = [];
       for (const { path, title, parent, detail, folded, inDeleted } of fileIndex) {
         if (library && inDeleted) continue;
         if (recordPaths.has(path)) continue;
         if (library && !spotlight && !needle && parent !== ctx.folder && parent) continue;
         const literalNote = literalName && title.normalize().toLowerCase() === literalName;
-        const namedNote =
-          literalNote || (noteName && foldCase(title) === foldCase(noteName + ".md"));
+        const foldedTitle = noteName && foldCase(title);
+        const namedNote = literalNote || (cleanedName && foldedTitle === cleanedName);
+        const shortened = !namedNote && fittedName && foldedTitle === fittedName;
         if (!inScope(path)) continue;
         const excerpt = matched?.files.get(path);
-        const byName = !needle || namedNote || folded.includes(needle);
+        const byName = !needle || namedNote || shortened || folded.includes(needle);
         if (!byName && !excerpt) continue;
         const group = implementation.has(path) && !(needle && foldCase(title).includes(needle));
-        const bucket = literalNote ? literalNotes : group ? grouped : byName ? items : excerpts;
+        const matches = shortened ? shortenedNotes : items;
+        const bucket = literalNote ? literalNotes : group ? grouped : byName ? matches : excerpts;
         const untitled = excerpt && /^Untitled(?: \d+)?\.md$/i.test(title);
         const line = byName ? undefined : matched?.lines.get(path);
         bucket.push({
@@ -991,6 +996,8 @@ export function CanvasAdd({
             Number(b.title.normalize() === requested) - Number(a.title.normalize() === requested),
         );
       items.unshift(...literalNotes);
+      // Enter should still open the full cleaned name when both versions exist.
+      items.push(...shortenedNotes);
     }
     if (foundRecords) ranked.push(...foundRecords);
     items.push(...ranked, ...excerpts);

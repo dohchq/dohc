@@ -662,6 +662,30 @@ it("keeps a failed lookup from turning Enter into a write", async () => {
   expect(screen.queryByText("New table")).toBeNull();
 });
 
+it.each([
+  ["byte-limited", "😀".repeat(120), "😀".repeat(63), ""],
+  [
+    "accent-folded",
+    "界".repeat(82) + "résumé",
+    "界".repeat(82) + "resume",
+    "界".repeat(82) + "resum",
+  ],
+  ["previously cleaned", "界".repeat(90) + "?", "界".repeat(90), "界".repeat(84)],
+])("finds the %s note by the original long title", async (_, title, stem, shorter) => {
+  const ctx = context();
+  const path = folder + "/" + stem + ".md";
+  ctx.files = [shorter, stem]
+    .filter(Boolean)
+    .map((name) => ({ kind: "file", path: folder + "/" + name + ".md" }));
+  picker(ctx, {});
+  await screen.findByText("Items");
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "note " + title } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path });
+  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+});
+
 it("doesn't turn a named note into a match from a deleted canvas or a fallback file name", async () => {
   const ctx = context();
   ctx.files = [
