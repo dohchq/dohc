@@ -1590,14 +1590,11 @@ async fn manifest_seed(
     let hints = hints.filter(|_| undo.is_none() && !snapshot.holds_file_capture());
     let policy = snapshot.files_policy;
     if let Some(hints) = hints {
-        // A narrowed head would seed the sentinel and could then be retired,
-        // so only a tracked one capture last paired with these exact bytes.
+        // A switch write can be the only evidence that a file was here.
+        // Re-offer its exact last observation even under a new exclusion.
         let mut added: Vec<_> = last_look
             .into_iter()
-            .filter(|entry| {
-                !policy_excludes(&policy, &entry.path)
-                    && hints.stat_hints.saw(&entry.path, entry.size, &entry.sha256)
-            })
+            .filter(|entry| hints.stat_hints.saw(&entry.path, entry.size, &entry.sha256))
             .collect();
         if hints.provable_only && !added.is_empty() {
             let root = root.to_path_buf();
@@ -1690,10 +1687,12 @@ pub(crate) fn policy_excludes(
     let Some(rules) = policy else {
         return false;
     };
-    if matches!(
-        dohc_engine_files::policy::classify_engine_file_path(path),
-        dohc_engine_files::policy::PathClassification::Secret
-    ) {
+    if dohc_engine_files::is_access_marker(path)
+        || matches!(
+            dohc_engine_files::policy::classify_engine_file_path(path),
+            dohc_engine_files::policy::PathClassification::Secret
+        )
+    {
         return false;
     }
     !dohc_engine_runtime::search::resolve_effective_policy(path, Some(rules.as_slice()), None)
@@ -4327,7 +4326,7 @@ async fn apply_bound_run_with_handle(
             // next tick retries.
             match retired {
                 // Report it in the receipt: the manifest must forget a path
-                // whose head this loop just deleted, or a later policy widen
+                // this loop just excluded, or a later policy widen
                 // would diff clean and never re-ingest it.
                 Some(Ok(paths)) => {
                     // The worker reconciled collections before this retirement.
@@ -4418,8 +4417,8 @@ async fn apply_bound_run_with_handle(
     // domain writes are already durable here, so the announce happens even if
     // the files-layer ack below fails — the renderer must never stay stale over bookkeeping.
     //
-    // NOT-OWNED settlements count: several of them append retire/delete
-    // moments — a policy-narrowed head ("Stopped tracking by policy"),
+    // NOT-OWNED settlements count: a rule may set a shared head aside,
+    // and several other cases append retire/delete moments — local-only files,
     // content that stops being engine-ownable ("Stopped tracking non-text
     // content"), a secret that stops being trackable, and the over-cap
     // retained loop above (which reports its retires via not_owned_paths).

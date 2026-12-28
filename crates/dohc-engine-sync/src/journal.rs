@@ -121,6 +121,15 @@ pub fn workspace_is_local_only(
     .map_err(SyncError::corrupt)
 }
 
+/// A joined workspace can receive files before its first pull, and an
+/// Edit share can send them even with a pending local identity.
+pub fn workspace_has_shared_files(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+) -> Result<bool, SyncError> {
+    Ok(!workspace_is_local_only(conn, workspace_id)? || has_share_file_lane(conn, workspace_id)?)
+}
+
 /// Whether `workspace_id` journals file moments for replication: the owner
 /// relay lane, or an Edit share view's proposal lane.
 ///
@@ -153,7 +162,11 @@ pub fn workspace_journals_file_moments_in_tx(
     if workspace_replicates_with_relay_in_tx(tx, workspace_id)? {
         return Ok(true);
     }
-    tx.query_row(
+    has_share_file_lane(tx, workspace_id)
+}
+
+fn has_share_file_lane(conn: &rusqlite::Connection, workspace_id: &str) -> Result<bool, SyncError> {
+    conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM share_view_file_lane WHERE workspace_id = ?1)",
         [workspace_id],
         |row| row.get(0),

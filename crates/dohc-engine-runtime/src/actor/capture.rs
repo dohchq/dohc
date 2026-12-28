@@ -3038,28 +3038,7 @@ fn capture_retire_on_store(
         )?;
     }
     let outcome = store.write_with(faults, |tx| {
-        // A connected home keeps the shared head for the next pull, even
-        // offline. Only a purely local home can retire it and later recapture
-        // the file from disk without waiting for a relay.
-        if matches!(cause, CaptureRetireCause::Excluded)
-            && (!dohc_engine_sync::workspace_is_local_only(tx, &input.workspace_id)?
-                || dohc_engine_sync::workspace_journals_file_moments_in_tx(
-                    tx,
-                    &input.workspace_id,
-                )?)
-        {
-            let (ws, version, path) = (&input.workspace_id, &input.version_id, &input.path);
-            if dohc_engine_domain::set_aside_in_tx(
-                tx,
-                ws,
-                version,
-                path,
-                dohc_engine_files::SetAsideReason::Rules.as_str(),
-            )? {
-                super::set_aside::end_writes_in_tx(tx, ws, path, input.now_ms)?;
-            }
-            return Ok((CaptureRetireResult::default(), Vec::new()));
-        }
+        let active_version = &input.version_id;
         let hold = capture_file_holds::pin_in(tx, &input.workspace_id, &input.path)?;
         let placement_admission = if hold.is_none() {
             ensure_no_pending_undo_placement(tx, &input.workspace_id, &input.path).and_then(|()| {
@@ -3093,6 +3072,38 @@ fn capture_retire_on_store(
                 hold.object_id,
             ])
             .map_err(StorageError::persist_public)?;
+        }
+        // A rule leaves the shared head and any live lineage intact. Stop
+        // placement immediately, even under a lease: the disk may already
+        // hold private edits. Live sessions check the rule on each update.
+        if matches!(cause, CaptureRetireCause::Excluded)
+            && dohc_engine_sync::workspace_has_shared_files(tx, &input.workspace_id)?
+        {
+            let (ws, path) = (&input.workspace_id, &input.path);
+            let set_aside = |version: &str| {
+                if dohc_engine_domain::was_set_aside_in(tx, ws, version, path)? {
+                    return dohc_engine_domain::is_set_aside_in(tx, ws, version, path);
+                }
+                dohc_engine_domain::set_aside_in_tx(
+                    tx,
+                    ws,
+                    version,
+                    path,
+                    dohc_engine_files::SetAsideReason::Rules.as_str(),
+                )
+            };
+            let present = set_aside(active_version)?;
+            if hold.is_some() {
+                if &input.version_id != active_version {
+                    set_aside(&input.version_id)?;
+                }
+                capture_file_holds::clear_in(tx, ws, path)?;
+            }
+            if hold.is_some() || present {
+                super::set_aside::end_writes_in_tx(tx, ws, path, input.now_ms)?;
+            }
+            held_outside_changes::clear_in(tx, ws, path)?;
+            return Ok((CaptureRetireResult::default(), Vec::new()));
         }
         let retired = match cause {
             CaptureRetireCause::Respelled { to, sha256 } => {

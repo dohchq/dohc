@@ -159,6 +159,23 @@ pub fn was_set_aside_in(
     .map_err(DomainError::sql_corrupt)
 }
 
+/// Rule exclusions hide the head from local file queries. Files set aside
+/// solely for their names remain addressable by their shared spelling.
+pub fn excluded_by_rules_in(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<bool, DomainError> {
+    conn.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM set_aside_files \
+         WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3 AND reason = 'rules')",
+    )
+    .map_err(DomainError::sql_corrupt)?
+    .query_row(params![workspace_id, version_id, path], |row| row.get(0))
+    .map_err(DomainError::sql_corrupt)
+}
+
 /// Whether `path` has a row in the version whose `moment_id` deleted its file.
 pub fn deleted_while_set_aside_in(
     conn: &Connection,

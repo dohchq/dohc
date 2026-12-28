@@ -144,12 +144,14 @@ fn hidden_by_file_rule(
     path: &str,
 ) -> Result<bool, RuntimeError> {
     let path = dohc_engine_domain::validate_addressable_plaintext_path(path)?;
-    if !store.read_with(|conn| {
-        dohc_engine_domain::was_set_aside_in(conn, workspace_id, version_id, &path)
-    })? {
+    if dohc_engine_files::is_access_marker(&path)
+        || !store.read_with(|conn| {
+            dohc_engine_domain::excluded_by_rules_in(conn, workspace_id, version_id, &path)
+        })?
+    {
         return Ok(false);
     }
-    let policy = crate::search::read_engine_search_policy(root);
+    let policy = dohc_engine_files::search_policy::read_engine_file_rules(root);
     Ok(policy.holds_file_capture()
         || !crate::search::resolve_effective_policy(&path, policy.files_policy.as_deref(), None)
             .tracked)

@@ -759,16 +759,23 @@ fn describe_io(err: &std::io::Error) -> String {
     }
 }
 
-/// Read `.dohc/files.toml` + `.dohc/visibility.toml` under `root_dir`,
-/// fail-closed.
-/// absent → defaults; exists-but-unreadable/invalid → diagnostic (FILE search
-/// frozen), never a silent widen.
-pub fn read_engine_search_policy(root_dir: &Path) -> SearchPolicySnapshot {
+/// Only file rules, for the stored spelling of an existing path. This skips
+/// visibility and the disk case probe on each live edit.
+pub fn read_engine_file_rules(root_dir: &Path) -> SearchPolicySnapshot {
     let mut snapshot = SearchPolicySnapshot::default();
     match read_policy_file(root_dir, "files.toml", parse_files_policy_diagnostic) {
         PolicyRead::Rules(rules) => snapshot.files_policy = rules,
         PolicyRead::Broken(diag) => snapshot.diagnostics.push(diag),
     }
+    snapshot
+}
+
+/// Read `.dohc/files.toml` + `.dohc/visibility.toml` under `root_dir`,
+/// fail-closed.
+/// absent → defaults; exists-but-unreadable/invalid → diagnostic (FILE search
+/// frozen), never a silent widen.
+pub fn read_engine_search_policy(root_dir: &Path) -> SearchPolicySnapshot {
+    let mut snapshot = read_engine_file_rules(root_dir);
     match read_policy_file(root_dir, "visibility.toml", |text| {
         parse_visibility_policy(text).map_err(|errors| (DiagnosticReason::Invalid, errors))
     }) {

@@ -674,19 +674,23 @@ export async function openRestartSafeRustYDocSession(
     // This file's queue for the server takes no more: the server refused an
     // earlier edit, or too many wait to reach it.
     const paused = reason.includes("owner-outbox-frozen");
-    const explanation = reason.includes("pending-edits-limit")
-      ? "Too many edits are waiting to save."
-      : reason.includes("update-too-large")
-        ? "The edit is too large."
-        : reason.includes("content-kind-mismatch")
-          ? "The edit does not match this file's format."
-          : reason.includes("share-read-only")
-            ? "This file is read-only."
-            : paused
-              ? "Live editing is paused for this file."
-              : unanswered
-                ? "No answer after three attempts."
-                : "dohc refused this edit.";
+    const explanation = reason.includes("ydoc-file-excluded")
+      ? "This computer’s file rules exclude this file."
+      : reason.includes("ydoc-file-rules-unavailable")
+        ? "dohc could not read this computer’s file rules."
+        : reason.includes("pending-edits-limit")
+          ? "Too many edits are waiting to save."
+          : reason.includes("update-too-large")
+            ? "The edit is too large."
+            : reason.includes("content-kind-mismatch")
+              ? "The edit does not match this file's format."
+              : reason.includes("share-read-only")
+                ? "This file is read-only."
+                : paused
+                  ? "Live editing is paused for this file."
+                  : unanswered
+                    ? "No answer after three attempts."
+                    : "dohc refused this edit.";
     const what = refusedEditorRecords.length > 1 ? "edits" : "an edit";
     const message = `dohc could not save ${what} to "${input.path}". ${explanation} Open Notices. Use Save copy on this file's recovery row.`;
     onError(`Y.Doc local update of ${input.path}`, new Error(message, { cause: error }));

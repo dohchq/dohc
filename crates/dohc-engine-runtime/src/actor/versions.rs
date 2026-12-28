@@ -1526,8 +1526,9 @@ fn plan_plaintext_switch(
         root_dir,
     )?;
     let mut previous_inner = PreviousPaths::new(workspace_id, previous_version_id);
-    let local_only = policy.files_policy.is_none()
-        || store.read_with(|conn| dohc_engine_sync::workspace_is_local_only(conn, workspace_id))?;
+    let shared = policy.files_policy.is_some()
+        && store
+            .read_with(|conn| dohc_engine_sync::workspace_has_shared_files(conn, workspace_id))?;
     let mut projections = Vec::new();
     for snapshot in &target {
         if token.is_cancelled() {
@@ -1553,7 +1554,7 @@ fn plan_plaintext_switch(
         {
             // A captured head can also be shared. The next look at this
             // version must not mistake the rule for a deletion.
-            if !snapshot.captured || !local_only {
+            if !snapshot.captured || shared {
                 aside.push((snapshot.path.clone(), SetAsideReason::Rules));
             }
             continue;

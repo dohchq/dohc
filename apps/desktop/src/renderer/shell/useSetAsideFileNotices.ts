@@ -14,7 +14,7 @@ function messageFor(reason: Reason, one: boolean): string {
         ? `This computer can't use the name of this file, or of a folder it is in. ${kept} To get it here, rename it on another device.`
         : `This computer can't use the names of these files, or of folders they are in. ${kept} To get them here, rename them on another device.`;
     case "rules":
-      return `The rules in .dohc/files.toml exclude ${one ? "this file" : "these files"} from sync on this computer. ${kept} Any local edits stay here.`;
+      return `The rules in .dohc/files.toml exclude ${one ? "this file" : "these files"} from sync on this computer. ${kept} Change those rules to sync ${one ? "it" : "them"} here again.`;
     case "storage":
       return "This drive can’t safely save protected files. They stay in encrypted History. Use a local NTFS drive to keep them on this computer.";
     case "waiting":

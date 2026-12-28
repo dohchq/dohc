@@ -318,11 +318,13 @@ export interface OpenEditor {
 export async function openEditor(
   daemon: Pick<LiveDaemonCapture, "capture">,
   path: string,
+  onEditRefused?: (requestId: string, message: string) => void,
 ): Promise<OpenEditor> {
   const doc = new Y.Doc();
   const session = await daemon.capture.openYDocSession({
     path,
     contentKind: "plaintext",
+    onEditRefused,
     onRemoteUpdate: (update) => Y.applyUpdate(doc, update),
   });
   Y.applyUpdate(doc, session.initialUpdate);
