@@ -356,7 +356,8 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
   // every differently spelled ancestor is an actual directory, not a link.
   async function sameParents(path: string, relative: string) {
     if (relative === path) return true;
-    if (process.platform === "linux" || pathCollisionKey(path) !== pathCollisionKey(relative)) return false;
+    if (process.platform === "linux" || pathCollisionKey(path) !== pathCollisionKey(relative))
+      return false;
     const actual = relative.split("/");
     const parts = path.split("/");
     if (parts.length !== actual.length || parts.at(-1) !== actual.at(-1)) return false;
@@ -366,10 +367,17 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       const segment = parts[index]!;
       spelled = join(spelled, segment);
       resolved = join(resolved, actual[index]!);
-      if(segment === actual[index]) continue;
-      const left=await lstat(spelled,{bigint:true});
-      const right=await lstat(resolved,{bigint:true});
-      if (!left.isDirectory() || !right.isDirectory() || left.ino===0n || left.dev!==right.dev || left.ino!==right.ino) return false;
+      if (segment === actual[index]) continue;
+      const left = await lstat(spelled, { bigint: true });
+      const right = await lstat(resolved, { bigint: true });
+      if (
+        !left.isDirectory() ||
+        !right.isDirectory() ||
+        left.ino === 0n ||
+        left.dev !== right.dev ||
+        left.ino !== right.ino
+      )
+        return false;
     }
     return true;
   }
@@ -564,7 +572,12 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         const moving = join(dir, prefix + "moving");
         await atomicWriteFile(moving, JSON.stringify(record));
         try {
-          const result = await keepOriginal(sha256, posix.basename(copy), identity, moved && attempt);
+          const result = await keepOriginal(
+            sha256,
+            posix.basename(copy),
+            identity,
+            moved && attempt,
+          );
           if (result === "superseded") {
             await unlink(moving);
             return result;
@@ -750,11 +763,18 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         // a write. Let the write keep the original under its new name.
         // Match the directory entry itself, not just a folded string or inode.
         if (plain && !incoming && arriving?.length) {
-          const matches = await matchingEntries(path, source.entry, arriving).catch((cause) => copyFailure(path, cause));
+          const matches = await matchingEntries(path, source.entry, arriving).catch((cause) =>
+            copyFailure(path, cause),
+          );
           if (matches.length) {
             const recorded = await isRecorded(path, source.sha256);
-            return { kept: false, useHead: false, diskSha256: source.sha256, unchanged: true,
-              recordedArrivals: recorded ? matches.map(match=>match.path) : [] };
+            return {
+              kept: false,
+              useHead: false,
+              diskSha256: source.sha256,
+              unchanged: true,
+              recordedArrivals: recorded ? matches.map((match) => match.path) : [],
+            };
           }
         }
         const diskSha256 = source.sha256;
@@ -784,14 +804,15 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         if (!moved && (await isRecorded(path, diskSha256)))
           return { kept: false, useHead: plain, diskSha256 };
         const kept = await keepCopy(
-            path,
-            source,
-            admitCopy,
-            stored || moved || (plain && privatePullLimit !== undefined) ? keepOriginal : undefined,
-            moved,
-          ).catch((cause) => copyFailure(path, cause));
-        if (kept === "superseded") return {kept:false, unchanged:true, useHead:false, diskSha256};
-        return {kept, useHead:false, diskSha256};
+          path,
+          source,
+          admitCopy,
+          stored || moved || (plain && privatePullLimit !== undefined) ? keepOriginal : undefined,
+          moved,
+        ).catch((cause) => copyFailure(path, cause));
+        if (kept === "superseded")
+          return { kept: false, unchanged: true, useHead: false, diskSha256 };
+        return { kept, useHead: false, diskSha256 };
       });
     },
   };

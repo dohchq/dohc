@@ -3016,7 +3016,7 @@ export function createWorkspaceEngineCapture(
       versionId: string;
       heads: Parameters<CaptureVersionedTextStore["materializeHeads"]>[0];
       arrivals: Map<string, MaterializeOperation[]>;
-      recordedArrivals: Map<string,string>;
+      recordedArrivals: Map<string, string>;
     },
     nameTaken = reserveCopyNames(operations),
   ): Promise<void> {
@@ -3157,10 +3157,7 @@ export function createWorkspaceEngineCapture(
                 ? Buffer.from(operation.text)
                 : operation.bytes;
           const stored = incoming instanceof Uint8Array ? null : incoming;
-          const guarded =
-            !!pull &&
-            (operation.kind === "delete" ||
-              (incoming instanceof Uint8Array && operation.kind === "write-binary"));
+          const guarded = !!pull && (operation.kind === "delete" || incoming instanceof Uint8Array);
           const checked = await outsideCopies.beforeWrite(
             operation.path,
             incoming,
@@ -3168,7 +3165,9 @@ export function createWorkspaceEngineCapture(
               assertEngineWritablePath(path, policy, { fits: operation.fits });
               return !nameTaken(path);
             },
-            async (path, sha256) => copy === "unrecorded" && (pull?.recordedArrivals.get(path) === sha256 || isRecorded(operation, path, sha256)),
+            async (path, sha256) =>
+              copy === "unrecorded" &&
+              (pull?.recordedArrivals.get(path) === sha256 || isRecorded(operation, path, sha256)),
             incoming || guarded
               ? async (diskSha256, keepAs, diskIdentity, moveReceiptId) => {
                   copied = true;
@@ -3187,7 +3186,7 @@ export function createWorkspaceEngineCapture(
                       },
                     ]);
                     if (skipped.includes(operation.path)) {
-                      copied=false;
+                      copied = false;
                       return "superseded" as const;
                     }
                     return;
@@ -3207,13 +3206,18 @@ export function createWorkspaceEngineCapture(
                   );
                 }
               : undefined,
-            guarded ? MAX_ENGINE_CAPTURE_BINARY_BYTES : undefined,
+            guarded
+              ? operation.kind === "write"
+                ? MAX_ENGINE_CAPTURE_TEXT_BYTES
+                : MAX_ENGINE_CAPTURE_BINARY_BYTES
+              : undefined,
             operation.kind === "delete"
               ? pull?.arrivals.get(pathCollisionKey(operation.path))
               : undefined,
           );
           if (pull && checked.diskSha256 && checked.recordedArrivals) {
-            for (const arrival of checked.recordedArrivals) pull.recordedArrivals.set(arrival,checked.diskSha256);
+            for (const arrival of checked.recordedArrivals)
+              pull.recordedArrivals.set(arrival, checked.diskSha256);
           }
           if (guarded && operation.kind === "delete") await diskWriter.clearTemporary(absolute);
           if (copied || checked.unchanged) continue;
@@ -9452,7 +9456,7 @@ export function createWorkspaceEngineCapture(
           };
           const nameTaken = reserveCopyNames(changed);
           const arrivals = new Map<string, MaterializeOperation[]>();
-          const recordedArrivals = new Map<string,string>();
+          const recordedArrivals = new Map<string, string>();
           const write = async (operations: readonly MaterializeOperation[]) => {
             const heads: Parameters<typeof engine.materializeHeads>[0] = [];
             await materialize(

@@ -34,23 +34,25 @@ it
           async () => false,
           async (diskSha256, keepAs, diskIdentity) => {
             return home.withEngine((client) =>
-              client.materializeHeads([
-                {
-                  path,
-                  diskSha256,
-                  pull: {
-                    versionId: "main",
-                    target: "delete",
-                    keepOriginal: false,
-                    moveOriginal: { diskIdentity, keepAs },
+              client
+                .materializeHeads([
+                  {
+                    path,
+                    diskSha256,
+                    pull: {
+                      versionId: "main",
+                      target: "delete",
+                      keepOriginal: false,
+                      moveOriginal: { diskIdentity, keepAs },
+                    },
                   },
-                },
-              ]).then((skipped) => skipped?.includes(path) ? "superseded" as const : undefined),
+                ])
+                .then((skipped) => (skipped?.includes(path) ? ("superseded" as const) : undefined)),
             );
           },
           0,
         ),
-      ).resolves.toMatchObject({kept:false, unchanged:true});
+      ).resolves.toMatchObject({ kept: false, unchanged: true });
       expect(await copies.list()).toEqual([]);
       expect(await readFile(file, "utf8")).toEqual("latest");
       expect(await readdir(home.root)).not.toContain("film (kept copy).mov");

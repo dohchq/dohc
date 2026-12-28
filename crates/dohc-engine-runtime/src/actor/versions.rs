@@ -2462,15 +2462,19 @@ fn materialize_page_on_store(
             .and_then(|files| files.get(&change.path))
             .and_then(|file| file.pull.as_ref());
         if let Some(pull) = pull {
-            if policy.is_degraded()
+            // Search visibility does not decide which files are tracked.
+            // A held file parks through the usual projection path. A move
+            // cannot park, so reject it before touching the original.
+            if policy.diagnostics.iter().any(|d| d.file == "files.toml")
                 || has_head(store, workspace_id, &active, &change.path, true)?
-                || dohc_engine_files::materialize::pull_target_held(
-                    store,
-                    root_dir,
-                    workspace_id,
-                    &change.path,
-                    &holds,
-                )?
+                || ((pull.move_original.is_some() || holds.get(&change.path).is_none())
+                    && dohc_engine_files::materialize::pull_target_held(
+                        store,
+                        root_dir,
+                        workspace_id,
+                        &change.path,
+                        &holds,
+                    )?)
             {
                 return Err(DomainError::ConflictStaleTarget.into());
             }
@@ -2539,7 +2543,7 @@ fn materialize_page_on_store(
                 receipt_id: None,
             };
             if let Some(sha) = pull.and_then(|p| p.head.as_ref()) {
-                if change.content_kind != "binary"
+                if !matches!(change.content_kind, "binary" | "text")
                     || store.read_with(|conn| dohc_engine_storage::is_large_content(conn, sha))?
                 {
                     return Err(DomainError::ConflictStaleTarget.into());
@@ -2652,11 +2656,13 @@ fn materialize_page_on_store(
         let approval = approved.and_then(|files| files.get(&change.path));
         let pull = approval.and_then(|file| file.pull.as_ref());
         let state = match state {
-            ProjectionTargetState::UntrackedContent if pull.is_some() => probe_target(
-                probe.as_ref(),
-                &change.path,
-                ProjectionTargetKind::LargeFile,
-            ),
+            ProjectionTargetState::UntrackedContent if pull.is_some() && held.is_none() => {
+                probe_target(
+                    probe.as_ref(),
+                    &change.path,
+                    ProjectionTargetKind::LargeFile,
+                )
+            }
             ProjectionTargetState::UntrackedContent
                 if approved.is_some() && held.is_none() && change.content_kind == "text" =>
             {
@@ -2666,7 +2672,7 @@ fn materialize_page_on_store(
         };
         let head = relay_head(store, workspace_id, &active, &change, &mut secret_key)?;
         let mut keep_original = None;
-        if let Some(approval) = approval {
+        if let Some(approval) = approval.filter(|_| held.is_none()) {
             let observed = projection_preimage(&state);
             if let Some(pull) = pull {
                 if head.as_ref().map(|head| &head.sha) != pull.head.as_ref() {
@@ -2710,7 +2716,7 @@ fn materialize_page_on_store(
                 let Some(head) = head.as_ref() else {
                     return Err(DomainError::ConflictStaleTarget.into());
                 };
-                if held.is_none() && Some(&approval.disk) != observed.as_ref() {
+                if Some(&approval.disk) != observed.as_ref() {
                     if head.current(&state, secret) {
                         continue;
                     }
@@ -3232,6 +3238,7 @@ pub(super) mod tests {
             "appeared.md",
             "gone.md",
             "held.md",
+            "checked.md",
         ];
         for (index, path) in paths.into_iter().enumerate() {
             write_head(&mut store, &format!("doc-{index}"), path, "old\n", 2);
@@ -3247,6 +3254,7 @@ pub(super) mod tests {
             ("appeared.md", "outside\n"),
             ("gone.md", "head\n"),
             ("held.md", "held\n"),
+            ("checked.md", "old\n"),
         ] {
             std::fs::write(scratch.join(path), disk).unwrap();
         }
@@ -3277,7 +3285,14 @@ pub(super) mod tests {
                         (*path).to_owned(),
                         super::ApprovedHead {
                             disk: preimage.clone(),
-                            pull: None,
+                            pull: matches!(*path, "checked.md" | "held.md").then(|| {
+                                super::PullTarget {
+                                    version_id: "main".into(),
+                                    head: Some(dohc_engine_storage::hex_sha256(b"head\n")),
+                                    keep_original: *path == "held.md",
+                                    move_original: None,
+                                }
+                            }),
                         },
                     )
                 })
@@ -3299,6 +3314,7 @@ pub(super) mod tests {
             ("current.md", sha("old\n")),
             ("absent.md", Preimage::Absent),
             ("held.md", sha("held\n")),
+            ("checked.md", sha("old\n")),
         ])
         .unwrap();
         for (path, approved) in [
@@ -3324,7 +3340,8 @@ pub(super) mod tests {
                 "edited\n",
                 "outside\n",
                 "head\n",
-                "held\n"
+                "held\n",
+                "head\n"
             ]
         );
     }

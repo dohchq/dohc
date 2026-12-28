@@ -420,8 +420,13 @@ describe("workspaceEngineCapture relay sync materialization", () => {
         origin: "sync",
       });
       await write(root, "n.md", "AGENT-1");
-      if (copyFails) await write(root, ".dohc/local/outside-write-copies", "not a folder");
-      const engine = liveCapture(root, loopback);
+      const requests: Request[] = [];
+      const engine = capture(root, {
+        rustEngineSessions: mockLiveSessions(loopback, requests, async (request) => {
+          if (copyFails && request.method === "files.materializeHeads")
+            throw new Error("Could not preserve draft");
+        }),
+      });
       const commit = vi.fn(async () => undefined);
       try {
         const run = engine.runRelaySync((page) =>
@@ -441,19 +446,24 @@ describe("workspaceEngineCapture relay sync materialization", () => {
           ),
         );
         if (copyFails) {
-          await expect(run).rejects.toThrow(
-            "dohc could not keep a copy of n.md\nMove .dohc/local/outside-write-copies out of the way, then choose Try again.\nUntil then, dohc leaves n.md as it was.",
-          );
-          await expect(run).rejects.toThrow(
-            `Blocking file: ${join(root, ".dohc/local/outside-write-copies")}`,
-          );
-          await expect(run).rejects.toThrow("Cause:");
+          await expect(run).rejects.toThrow("Could not preserve draft");
           expect(commit).not.toHaveBeenCalled();
           expect(await readFile(join(root, "n.md"), "utf8")).toBe("AGENT-1");
         } else {
           await run;
           expect(commit).toHaveBeenCalledOnce();
-          expect(await readFile(join(root, "n (kept copy).md"), "utf8")).toBe("AGENT-1");
+          expect(await readdir(root)).not.toContain("n (kept copy).md");
+          expect(
+            requests.find((request) => request.method === "files.materializeHeads")?.params,
+          ).toEqual({
+            files: [
+              {
+                path: "n.md",
+                diskSha256: sha256Utf8("AGENT-1"),
+                pull: { versionId: "main", target: sha256Utf8("OWNER-1"), keepOriginal: true },
+              },
+            ],
+          });
           expect(await readFile(join(root, "n.md"), "utf8")).toBe("OWNER-1");
         }
       } finally {
