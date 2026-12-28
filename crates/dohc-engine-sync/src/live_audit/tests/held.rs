@@ -230,7 +230,7 @@ fn refused_audit(
 }
 
 fn new_owner_holds() -> (Fixture, [ReplicationEnvelope; 3]) {
-    let (mut f, source, _, _) = imported_owner(false, true);
+    let (mut f, source, _, _) = imported_owner(false);
     assert_eq!(count(&f.store, "live_audit_bases"), 1);
     assert_eq!(count(&f.store, "live_audit_base_publications"), 1);
     let template = owner_audit(&f.store);
