@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { ReadPrivateCopyReviewResult } from "../../ipc/privateCopyReviewOperations";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -6,10 +7,12 @@ import { Overlay } from "../Overlay";
 import { plain } from "../plainText";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { PendingState } from "../ui/PendingState";
+import { SegmentedControl } from "../ui/SegmentedControl";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { buildUnifiedDiffLines, computeTextDiff } from "@dohc/workspace-contracts/text-diff";
+import { conflictPreview } from "./conflictPane";
 import { UnifiedDiffLines } from "./unifiedDiff";
 
 // A person decides here whether a private copy's files go into the workspace.
@@ -37,21 +40,95 @@ const counted = (count: number) => `${count} ${count === 1 ? "file" : "files"}`;
 const whole = (file: ReviewFile) =>
   plain(file.from === undefined ? file.path : `${file.from} to ${file.path}`);
 
+const previewModes = ["Current", "Proposed", "Changes"] as const;
+type PreviewMode = (typeof previewModes)[number];
+const previewOptions = previewModes.map((value) => ({ value, label: value }));
+const PreviewContext = createContext<PreviewMode>("Changes");
+
+// Only open files follow the switch. A review can have thousands of closed rows.
+function FilePreviews({ listed, children }: { listed: number; children: ReactNode }) {
+  const [view, setView] = useState<PreviewMode>("Changes");
+  return (
+    <>
+      {listed > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2">
+          <span className="text-xs text-muted">
+            {listed === 1 ? "File preview" : "Open files to preview them together."}
+          </span>
+          <SegmentedControl
+            label="File preview"
+            options={previewOptions}
+            value={view}
+            onChange={setView}
+          />
+        </div>
+      )}
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-3">
+        <PreviewContext.Provider value={view}>{children}</PreviewContext.Provider>
+      </div>
+    </>
+  );
+}
+
+function FileSide(props: { view: "Current" | "Proposed"; path: string; text: string | null }) {
+  const [windows, setWindows] = useState(1);
+  const { text, view, path } = props;
+  const preview = useMemo(
+    () => (text === null ? null : conflictPreview(text, windows)),
+    [text, windows],
+  );
+  if (!preview || text === "")
+    return (
+      <p className="m-0 px-3 py-2 text-xs leading-5 text-muted">
+        {text === ""
+          ? "Empty file"
+          : view === "Current"
+            ? "This file isn’t in the workspace."
+            : "This file would be deleted."}
+      </p>
+    );
+  return (
+    <>
+      <pre
+        role="region"
+        aria-label={`${view} ${plain(path)}`}
+        tabIndex={0}
+        className="m-0 max-h-[min(20vh,12rem)] overflow-auto px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap text-ink [overflow-wrap:anywhere] [unicode-bidi:plaintext]"
+      >
+        {preview.text}
+      </pre>
+      {preview.hiddenChars > 0 && (
+        <div className="flex items-center justify-between gap-2 border-t border-line px-3 py-1 text-xs text-muted">
+          {preview.hiddenChars.toLocaleString("en-US")} more characters hidden
+          <SecondaryButton
+            size="row"
+            aria-label={`Show more of ${plain(path)}`}
+            onClick={() => setWindows((n) => n + 1)}
+          >
+            Show more
+          </SecondaryButton>
+        </div>
+      )}
+    </>
+  );
+}
+
 function FileChange(props: { workspaceId: string; reviewId: string; file: ReviewFile }) {
   const { workspaceId, reviewId } = props;
   const { index: file, change } = props.file;
+  const view = useContext(PreviewContext);
   const { value, error } = useWorkspaceQuery(useWorkspaceSession(), {
     key: JSON.stringify([workspaceId, reviewId, file]),
     load: () => bridge().readPrivateCopyReviewFile({ workspaceId, reviewId, file }),
   });
   const lines = useMemo(
     () =>
-      value?.state === "text"
+      view === "Changes" && value?.state === "text"
         ? buildUnifiedDiffLines(
             computeTextDiff(value.before ?? undefined, value.after ?? undefined, DIFF_LINES),
           )
         : [],
-    [value],
+    [view, value],
   );
   if (error !== null)
     return (
@@ -60,16 +137,27 @@ function FileChange(props: { workspaceId: string; reviewId: string; file: Review
       </p>
     );
   if (!value) return <PendingState label="Loading this file…" className="px-3 py-2" />;
-  if (value.state !== "text")
+  if (value.state !== "text") {
+    const inWorkspace = change === "deleted" || (view === "Current" && change !== "added");
     return (
       <p className="m-0 px-3 py-2 text-xs leading-5 text-muted">
         {UNSHOWN[value.state]}
         {value.state === "changed"
           ? null
-          : ` Look at it in the ${change === "deleted" ? "workspace" : "copy"}’s folder.`}
+          : ` Look at it in the ${inWorkspace ? "workspace" : "copy"}’s folder.`}
       </p>
     );
-  return <UnifiedDiffLines lines={lines} testId="private-copy-review-diff" />;
+  }
+  if (view === "Changes")
+    return <UnifiedDiffLines lines={lines} testId="private-copy-review-diff" />;
+  return (
+    <FileSide
+      key={view}
+      view={view}
+      path={view === "Current" ? (props.file.from ?? props.file.path) : props.file.path}
+      text={view === "Current" ? value.before : value.after}
+    />
+  );
 }
 
 function FileRow(props: {
@@ -85,6 +173,7 @@ function FileRow(props: {
 }) {
   const { file, others } = props;
   const [open, setOpen] = useState(props.startOpen);
+  const Chevron = open ? ChevronDown : ChevronRight;
   const change = `${CHANGES[file.change]}${file.edited ? " and edited" : ""}`;
   return (
     <section
@@ -109,6 +198,7 @@ function FileRow(props: {
           onClick={() => setOpen(!open)}
           className="dohc-focus-row flex min-h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-2 text-left hover:bg-hover"
         >
+          <Chevron size={14} aria-hidden className="shrink-0 text-muted" />
           <span className="min-w-0 flex-1 text-[12px] text-ink [overflow-wrap:anywhere]">
             {whole(file)}
           </span>
@@ -284,7 +374,7 @@ export function PrivateCopyReviewDialog(props: {
           ) : null}
         </header>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-3">
+        <FilePreviews listed={review?.files.length ?? 0}>
           {read.error !== null ? (
             <p role="alert" className="m-0 text-xs leading-5 text-danger">
               {ipcErrorMessage(read.error, "dohc could not load these changes.")}
@@ -358,7 +448,7 @@ export function PrivateCopyReviewDialog(props: {
               ) : null}
             </>
           ) : null}
-        </div>
+        </FilePreviews>
 
         {problem !== null ? (
           <div
