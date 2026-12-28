@@ -4,7 +4,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CanvasThreadView } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { CanvasThread, CanvasThreadPicker } from "./CanvasThreads";
+import { CanvasThread, CanvasThreadPicker, type ThreadDrafts } from "./CanvasThreads";
+import { createNeedsYouDrafts } from "./needsYou/needsYouDrafts";
+import { createNeedsYouSends } from "./needsYou/needsYouSends";
+import { createNeedsYouStack, threadQuestionId } from "./needsYou/needsYouStack";
 import { SeenWidgetProvider } from "./ChangeGlow";
 import { SeenCanvas } from "./seen";
 import { WidgetFrame } from "./WidgetSettings";
@@ -367,6 +370,21 @@ it("shows a child that needs an answer, and says whose thread a message goes to"
 
 const asks: CanvasThreadView = { ...main, status: "waiting", waiting: true, questionId: "q" };
 const box = () => screen.queryByRole<HTMLTextAreaElement>("textbox");
+const question = (requestId: string) => ({
+  status: "open",
+  requestId,
+  questions: [
+    {
+      id: "size",
+      header: "Size",
+      question: "Which size?",
+      required: false,
+      multiSelect: false,
+      options: [],
+      allowCustomAnswer: true,
+    },
+  ],
+});
 
 it("keeps the message someone is writing when the thread asks something, and sends it after", async () => {
   thread();
@@ -417,15 +435,19 @@ it("keeps an empty message box only while it has focus when the thread asks some
   expect(box()).toBeNull();
 });
 
-it("returns focus to the card when a question is left unanswered", async () => {
+it("opens the question in the widget and returns focus when it is left unanswered", async () => {
+  bridgeMock.readCanvasThreadQuestion.mockResolvedValue(question("q"));
   const user = userEvent.setup();
   thread();
   await screen.findByRole("textbox");
   const leave = async () => {
     await user.click(screen.getByRole("button", { name: "Answer question" }));
-    expect(screen.getByTestId("agent-thread-answer-dialog")).toBeTruthy();
+    expect(await screen.findByRole("form", { name: "Answer Review the launch" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const field = await screen.findByLabelText("Which size?");
+    expect(document.activeElement).toBe(field);
     await user.keyboard("{Escape}");
-    expect(screen.queryByTestId("agent-thread-answer-dialog")).toBeNull();
+    expect(screen.queryByRole("form")).toBeNull();
   };
   const button = () => screen.getByRole("button", { name: "Answer question" });
 
@@ -440,7 +462,7 @@ it("returns focus to the card when a question is left unanswered", async () => {
   await user.pointer({ keys: "[MouseLeft>]", target: button() });
   expect(document.activeElement).toBe(box());
   await user.pointer({ keys: "[/MouseLeft]" });
-  expect(box()).toBeNull();
+  expect(screen.queryByLabelText("Message Review the launch")).toBeNull();
   await user.keyboard("{Escape}");
   expect(document.activeElement).toBe(button());
 
@@ -456,6 +478,208 @@ it("returns focus to the card when a question is left unanswered", async () => {
   await reads({ ...asks, readOnly: true, questionId: null });
   expect(box()).toBeNull();
   expect(screen.getByRole("button", { name: /Open in T3 Code/ })).toBeTruthy();
+});
+
+const focus = { childId: "research", title: "Check shipping", requestId: "q" };
+const id = threadQuestionId("q");
+function linkedQuestion() {
+  localStorage.removeItem("thread-test");
+  const drafts = createNeedsYouDrafts({
+    storage: () => localStorage,
+    storageKey: "thread-test",
+    onUnsaved: vi.fn(),
+  });
+  const sends = createNeedsYouSends();
+  const stack = createNeedsYouStack({ begun: drafts.written, dropped: drafts.clear });
+  stack.readThreads({
+    whole: true,
+    questions: [
+      {
+        ...focus,
+        id,
+        kind: "thread",
+        source: { from: "widget", canvasId, linkId: link.id, childId: focus.childId },
+        askedAtMs: 1,
+      },
+    ],
+  });
+  views.child = { ...asks, title: focus.title };
+  bridgeMock.readCanvasThreadQuestion.mockResolvedValue(question("q"));
+  const messages: ThreadDrafts = new Map();
+  const ui = (target?: { childId?: string; title: string; requestId: string | null }) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <WidgetFrame title="Thread" actions={[]}>
+        <CanvasThread
+          workspaceId="home"
+          canvasId={canvasId}
+          link={link}
+          drafts={messages}
+          questionStore={{ drafts, sends, stack }}
+          questionFocus={target}
+        />
+      </WidgetFrame>
+    </WorkspaceSessionProvider>
+  );
+  const shown = render(ui());
+  return {
+    drafts,
+    sends,
+    stack,
+    go: (target: Parameters<typeof ui>[0]) => shown.rerender(ui(target)),
+  };
+}
+
+it("opens the requested child once per visit and shares its draft with quick review", async () => {
+  const { drafts, go } = linkedQuestion();
+  await screen.findByLabelText("Message Review the launch");
+  drafts.setThread(id, () => new Map([[0, { text: "Small", picked: [], own: false }]]));
+  go(focus);
+  const answer = await screen.findByDisplayValue("Small");
+  expect(document.activeElement).toBe(answer);
+  expect(bridgeMock.readCanvasThreadQuestion).toHaveBeenCalledWith({
+    workspaceId: "home",
+    canvasId,
+    linkId: link.id,
+    childId: focus.childId,
+    requestId: "q",
+  });
+  fireEvent.change(answer, { target: { value: "Medium" } });
+  expect(drafts.thread(id).get(0)?.text).toBe("Medium");
+  fireEvent.keyDown(answer, { key: "Escape" });
+  go(focus);
+  expect(screen.queryByRole("form")).toBeNull();
+  go({ ...focus });
+  const reopened = await screen.findByDisplayValue("Medium");
+  expect(document.activeElement).toBe(reopened);
+  const back = screen.getByRole("button", { name: "Main thread" });
+  act(() => back.focus());
+  go({ ...focus });
+  expect(document.activeElement).toBe(reopened);
+  views.main = { ...asks, questionId: null };
+  go({ title: main.title, requestId: null });
+  const approval = await screen.findByRole("button", { name: "Open in T3 Code" });
+  expect(document.activeElement).toBe(approval);
+  expect(screen.queryByRole("form")).toBeNull();
+  expect(bridgeMock.openCanvasThread).not.toHaveBeenCalled();
+  expect(bridgeMock.answerCanvasThreadQuestion).not.toHaveBeenCalled();
+});
+
+it("gives a deeper waiting thread a way back to T3 Code", async () => {
+  const { go } = linkedQuestion();
+  await screen.findByLabelText("Message Review the launch");
+  go({ title: "Check the carrier", requestId: null });
+  const open = await screen.findByRole("button", { name: "Open in T3 Code" });
+  expect(document.activeElement).toBe(open);
+  fireEvent.click(open);
+  expect(bridgeMock.openCanvasThread).toHaveBeenCalled();
+});
+
+it("shares sends, failures and completion while the thread still shows the old question", async () => {
+  const { drafts, sends, stack, go } = linkedQuestion();
+  const done = sends.begin(id)!;
+  go(focus);
+  const input = await screen.findByLabelText("Which size?");
+  const form = screen.getByRole("form");
+  fireEvent.submit(form);
+  expect(bridgeMock.answerCanvasThreadQuestion).not.toHaveBeenCalled();
+  act(() => done("Try again later."));
+  await screen.findByText("Try again later.");
+  fireEvent.change(input, { target: { value: "Large" } });
+  bridgeMock.answerCanvasThreadQuestion.mockResolvedValueOnce({ status: "answered" });
+  fireEvent.submit(form);
+  expect(sends.of(id).sending).toBe(true);
+  expect(sends.begin(id)).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("form")).toBeNull());
+  expect(bridgeMock.answerCanvasThreadQuestion).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: "home",
+    canvasId,
+    linkId: link.id,
+    childId: focus.childId,
+    requestId: "q",
+    answers: { size: "Large" },
+  });
+  expect(drafts.written(id)).toBe(false);
+  expect(stack.view().waiting).toBe(0);
+  expect(sends.of(id).sending).toBe(false);
+  expect(screen.queryByRole("button", { name: "Answer question" })).toBeNull();
+});
+
+it("keeps an unlisted draft if an approval hides the question before the home catches up", async () => {
+  const { stack, drafts, go } = linkedQuestion();
+  act(() => stack.readThreads({ whole: true, questions: [] }));
+  go(focus);
+  const field = await screen.findByLabelText("Which size?");
+  fireEvent.change(field, { target: { value: "Confirm the label" } });
+  await reads(main, { ...asks, questionId: null });
+  fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+  expect(drafts.written(id)).toBe(true);
+  drafts.keepOnly("threads", (key) => key === id);
+  await reads(main, asks);
+  go({ ...focus });
+  expect(await screen.findByDisplayValue("Confirm the label")).toBeTruthy();
+});
+
+it("keeps unsent words visible when a question ends elsewhere", async () => {
+  const { stack, go } = linkedQuestion();
+  go(focus);
+  const field = await screen.findByLabelText("Which size?");
+  fireEvent.change(field, { target: { value: "Check the label first" } });
+  act(() => stack.readThreads({ whole: true, questions: [] }));
+  expect(screen.getByText("Check the label first").tagName).toBe("BLOCKQUOTE");
+  const close = screen.getByRole("button", { name: "Close" });
+  expect(document.activeElement).toBe(close);
+  fireEvent.click(close);
+  expect(document.activeElement?.className).toBe("cv-thread");
+  expect(stack.view().unsent).toBe(0);
+  expect(bridgeMock.answerCanvasThreadQuestion).not.toHaveBeenCalled();
+});
+
+it("retires a question answered in quick review and ignores a stale visit", async () => {
+  const { stack, go } = linkedQuestion();
+  go(focus);
+  await screen.findByLabelText("Which size?");
+  act(() => stack.answered(id, "Sent"));
+  expect(screen.queryByRole("form")).toBeNull();
+  await reads(main, { ...asks, questionId: "another" });
+  go({ ...focus });
+  await screen.findByRole("button", { name: "Answer question" });
+  expect(screen.queryByRole("form")).toBeNull();
+  expect(bridgeMock.readCanvasThreadQuestion).toHaveBeenCalledOnce();
+});
+
+it("keeps the main question and its draft when a child answer finishes late", async () => {
+  const { drafts, go, stack } = linkedQuestion();
+  go(focus);
+  const child = await screen.findByLabelText("Which size?");
+  fireEvent.change(child, { target: { value: "Small" } });
+  let sent!: (result: { status: "answered" }) => void;
+  bridgeMock.answerCanvasThreadQuestion.mockReturnValueOnce(new Promise((done) => (sent = done)));
+  fireEvent.submit(screen.getByRole("form"));
+
+  views.main = { ...asks, questionId: "parent" };
+  bridgeMock.readCanvasThreadQuestion.mockResolvedValueOnce(question("parent"));
+  go({ title: main.title, requestId: "parent" });
+  await screen.findByRole("form", { name: "Answer Review the launch" });
+  const field = await screen.findByLabelText<HTMLTextAreaElement>("Which size?");
+  expect(field.value).toBe("");
+  fireEvent.change(field, { target: { value: "Large" } });
+  await act(async () => sent({ status: "answered" }));
+  expect(stack.view().waiting).toBe(0);
+  expect(drafts.written(id)).toBe(false);
+  expect(screen.getByDisplayValue("Large")).toBe(field);
+  expect(document.activeElement).toBe(field);
+});
+
+it("leaves focus where the person moved it while the question loaded", async () => {
+  const { go } = linkedQuestion();
+  let loaded!: (result: ReturnType<typeof question>) => void;
+  bridgeMock.readCanvasThreadQuestion.mockReturnValueOnce(new Promise((done) => (loaded = done)));
+  go(focus);
+  await screen.findByRole("form");
+  const back = screen.getByRole("button", { name: "Main thread" });
+  act(() => back.focus());
+  await act(async () => loaded(question("q")));
+  expect(document.activeElement).toBe(back);
 });
 
 it("keeps the way back when a child can't be read", async () => {
@@ -676,28 +900,14 @@ it("marks each question a thread asks, and not the answer given here", async () 
   await look({ questionId: "q2" });
   expect(lit()).toBe(true);
   shown();
-  bridgeMock.readCanvasThreadQuestion.mockResolvedValue({
-    status: "open",
-    requestId: "q2",
-    questions: [
-      {
-        id: "size",
-        header: "Size",
-        question: "Which size?",
-        required: false,
-        multiSelect: false,
-        options: [],
-        allowCustomAnswer: true,
-      },
-    ],
-  });
+  bridgeMock.readCanvasThreadQuestion.mockResolvedValue(question("q2"));
   let answered!: (value: { status: string }) => void;
   bridgeMock.answerCanvasThreadQuestion.mockImplementation(
     () => new Promise((done) => (answered = done)),
   );
   fireEvent.click(screen.getByRole("button", { name: "Answer question" }));
   await look({});
-  fireEvent.submit(screen.getByTestId("agent-thread-answer-dialog"));
+  fireEvent.submit(screen.getByRole("form"));
   // T3 Code shows the answer before it says that it took it.
   await look({ waiting: false, questionId: null });
   expect(lit()).toBe(false);

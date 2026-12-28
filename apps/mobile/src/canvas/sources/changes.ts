@@ -116,12 +116,3 @@ export function widgetChanges(data: Pick<WorkspaceData, "state" | "save">, notif
   };
 }
 export type WidgetChanges = ReturnType<typeof widgetChanges>;
-
-export type Extent = { readonly y: number; readonly height: number };
-
-/** Whether enough of a row shows to have been looked at: half of it, or half the screen for a taller one. */
-export const onScreen = (row: Extent, screen: Extent) =>
-  screen.height > 0 &&
-  row.height > 0 &&
-  Math.min(row.y + row.height, screen.y + screen.height) - Math.max(row.y, screen.y) >=
-    Math.min(row.height, screen.height) / 2;

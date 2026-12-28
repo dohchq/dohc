@@ -7,6 +7,7 @@ import { bridgeMock, channel, message, thread } from "./chatBridgeMock.testHarne
 import { CollectionChangeCard } from "./CollectionChangeCard";
 import { ThreadMessages } from "./ChatPosts";
 import { RoomLane } from "./ChatLane.testHarness";
+import * as landing from "./landOnMessage";
 import { emptyChatThreadReads } from "./chatThreadView";
 import { ipcErrorMessage } from "../ipcError";
 import { ReactionStoreProvider } from "./reactionStore";
@@ -34,6 +35,8 @@ function lane(
   reads?: ReturnType<typeof emptyChatThreadReads>,
   fileCandidates?: { path: string; label: string }[],
   readOnly?: string,
+  focusMessageId?: string,
+  onAnswering?: (send: unknown) => (result: unknown) => void,
 ) {
   return (
     <WorkspaceSessionProvider workspaceId={workspaceId}>
@@ -45,6 +48,8 @@ function lane(
             mentionCandidates={[]}
             fileCandidates={fileCandidates}
             readOnly={readOnly}
+            focusMessageId={focusMessageId}
+            onAnswering={onAnswering}
             onError={onError}
             revision={0}
             {...(reads ? { reads } : {})}
@@ -229,6 +234,30 @@ describe("ChatLane", () => {
       expect(screen.getAllByText("Rei's agent").some((name) => !peek.contains(name))).toBe(true);
     },
   );
+
+  it("leaves the keyboard alone when someone starts typing before the Room loads", async () => {
+    const snapshot = deferred<{ messages: ReturnType<typeof message>[] }>();
+    bridgeMock.listChatMessages.mockReturnValue(snapshot.promise);
+    const land = vi.spyOn(landing, "focusMessage");
+    render(
+      <>
+        <input aria-label="Another widget" />
+        {lane("room-chat", "workspace-a", undefined, undefined, undefined, "q1")}
+      </>,
+    );
+    await waitFor(() => expect(bridgeMock.listChatMessages).toHaveBeenCalled());
+    const field = screen.getByLabelText("Another widget");
+    act(() => field.focus());
+    await act(async () =>
+      snapshot.resolve({ messages: [message({ id: "q1", body: "Late question" })] }),
+    );
+    await screen.findByText("Late question");
+    for (let i = 0; i < 3; i++)
+      await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(land).not.toHaveBeenCalled();
+    land.mockRestore();
+    expect(document.activeElement).toBe(field);
+  });
 
   it("finishes the first history read through unrelated file edits", async () => {
     const snapshot = deferred<{ messages: ReturnType<typeof message>[] }>();
@@ -735,6 +764,52 @@ describe("ChatLane", () => {
       ];
       return { messages: [q1, q2, q3], decisions };
     }
+
+    it("keeps a partial result even when the Room unmounts before the answer saves", async () => {
+      const { messages, decisions } = threePolls();
+      bridgeMock.listChatMessages.mockResolvedValue({ messages });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions });
+      const result = {
+        message: message({ id: "sent" }),
+        resolveFailures: [{ messageId: "q1", failure: "busy" }],
+      };
+      const snapshot = deferred<typeof result>();
+      bridgeMock.sendChatMessage.mockReturnValueOnce(snapshot.promise);
+      const complete = vi.fn();
+      const { unmount } = render(
+        lane(
+          "room-chat",
+          "workspace-a",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          () => complete,
+        ),
+      );
+      const dock = await screen.findByTestId("chats-lane-multi-poll");
+      for (const name of ["A", "Wallet", "Synced"])
+        fireEvent.click(within(dock).getByRole("button", { name }));
+      fireEvent.click(within(dock).getByTestId("chats-lane-multi-poll-submit"));
+      await waitFor(() => expect(bridgeMock.sendChatMessage).toHaveBeenCalledOnce());
+      unmount();
+      await act(async () => snapshot.resolve(result));
+      expect(complete).toHaveBeenCalledExactlyOnceWith(result);
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it("opens the answer controls for the poll visited on the canvas", async () => {
+      const { messages, decisions } = threePolls();
+      bridgeMock.listChatMessages.mockResolvedValue({ messages });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions });
+      const go = (id: string) =>
+        lane("room-chat", "workspace-a", undefined, undefined, undefined, id);
+      const { rerender } = render(go("q2"));
+      const prompt = await screen.findByTestId("chats-lane-multi-poll-prompt");
+      await waitFor(() => expect(prompt.textContent).toContain("How should Money look?"));
+      rerender(go("q1"));
+      await waitFor(() => expect(prompt.textContent).toContain("How much of Wallet"));
+    });
 
     it("retries all failed targets through one Try again action and retains any still failing", async () => {
       const { messages, decisions } = threePolls();

@@ -1,6 +1,6 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { documentWords } from "@dohc/interface-words/documents";
-import { chatWords, noticesWords } from "@dohc/interface-words/notices";
+import { agentStateWords, chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import { canvasWords as words, workspaceWords } from "@dohc/interface-words/workspace";
 import { canvasFolder, inkPath } from "@dohc/workspace-contracts/canvas";
@@ -27,6 +27,7 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
+import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Defs, Pattern, Rect } from "react-native-svg";
 import { useAccount, useAccountStores, useSignIn } from "../account/AccountProvider";
@@ -38,7 +39,17 @@ import { haptics } from "../haptics";
 import { SheetModal } from "../home/FileNameSheet";
 import { LandsOnCapture, useCaptureLanding } from "../home/captureLanding";
 import { useQuickCaptureSheet } from "../home/QuickCaptureSheet";
-import { Check, ChevronDown, Inbox, Layers, Menu as MenuIcon, Move, Plus } from "../icons";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  Inbox,
+  Layers,
+  Menu as MenuIcon,
+  Move,
+  Plus,
+} from "../icons";
 import { ActionPill } from "../notices/ActionPill";
 import { useNoticesUnread } from "../notices/NoticesState";
 import { OfflineBand } from "../notices/OfflineBand";
@@ -60,7 +71,7 @@ import { shownCards, type DrawnCanvas } from "./connected/model";
 import { canvasRows, gap, selectedCanvas } from "./overview";
 import { Sight } from "../agents/Sight";
 import { RoomWidget } from "./room/RoomWidget";
-import { onScreen, type Extent } from "./sources/changes";
+import { onScreen, roomJump, STAGE_PAD, type Extent, type WaitingRoom } from "./viewport";
 import { useCanvasSources } from "./sources/useCanvasSources";
 import { useChatsUnread } from "./useChatsUnread";
 import { AddWidget } from "./AddWidget";
@@ -196,6 +207,7 @@ function Overview() {
     null,
   );
   const stage = useRef<ScrollViewInstance>(null);
+  const reduced = useReducedMotion();
   const [dock, setDock] = useState(0);
   const register = useContext(SetToastDock);
   useEffect(
@@ -314,9 +326,9 @@ function Overview() {
   const [reveal, setReveal] = useState<{ id: string; y: number } | null>(null);
   useEffect(() => {
     if (!reveal || reveal.id !== widget.added || !widget.toastHeight) return;
-    stage.current?.scrollTo({ y: Math.max(0, reveal.y - 24), animated: true });
+    stage.current?.scrollTo({ y: Math.max(0, reveal.y - STAGE_PAD), animated: !reduced });
     setReveal(null);
-  }, [reveal, widget.added, widget.toastHeight]);
+  }, [reveal, widget.added, widget.toastHeight, reduced]);
   const create = useNewCanvas(writable && !widget.saving, home, widget.beginCreation, setSelection);
   const unfinished = selected?.status === "unfinished" ? selected : null;
   const canCreate = create.canStart;
@@ -329,7 +341,12 @@ function Overview() {
   const stageKey = drawn?.id ?? selection ?? "empty";
   const arranging = editing !== null;
   const place = useMemo(
-    () => ({ rows: new Map<string, Extent>(), y: 0, height: 0 }),
+    () => ({
+      rows: new Map<string, Extent>(),
+      waiting: null as WaitingRoom | null,
+      y: 0,
+      height: 0,
+    }),
     [stageKey, arranging],
   );
   const [menuOpen, setMenuOpen] = useState(false);
@@ -342,8 +359,10 @@ function Overview() {
     !sources.browsing() &&
     !busy;
   const cleared = useRef(false);
+  const [edge, setEdge] = useState<"up" | "down" | null>(null);
   const look = useLatest(() => {
     if (!cleared.current || !shownLayout) return;
+    if (place.waiting) setEdge(roomJump(place.waiting, place)?.edge ?? null);
     const ids = rows.flatMap((row) => {
       const at = place.rows.get(row[0]!.id);
       return at && onScreen(at, place) ? row.map((card) => card.id) : [];
@@ -358,6 +377,14 @@ function Overview() {
       look.current();
     }, LOOK_MS);
   }, [look]);
+  const trackRoom = useCallback(
+    (room: WaitingRoom | null) => {
+      place.waiting = room;
+      setEdge(null);
+      if (room) lookSoon();
+    },
+    [place, lookSoon],
+  );
   useEffect(lookSoon);
   useEffect(() => {
     if (!uncovered) return;
@@ -368,6 +395,7 @@ function Overview() {
     return () => {
       clearTimeout(timer);
       cleared.current = false;
+      setEdge(null);
     };
   }, [uncovered, lookSoon]);
   useEffect(
@@ -585,7 +613,11 @@ function Overview() {
             place.height = nativeEvent.layoutMeasurement.height;
             lookSoon();
           }}
-          contentContainerStyle={[styles.stage, side, { paddingBottom: 24 + widget.toastHeight }]}
+          contentContainerStyle={[
+            styles.stage,
+            side,
+            { paddingBottom: STAGE_PAD + widget.toastHeight },
+          ]}
         >
           {band}
           {busy || (confirming && !shownLayout) ? (
@@ -647,6 +679,7 @@ function Overview() {
                 {row.map((card) => {
                   const isRoom = card.reference === "room";
                   const delta = card.bounds.y - Math.min(...row.map((c) => c.bounds.y));
+                  const inset = Math.min(32, delta / 3);
                   const change = isRoom ? null : sources.change(card.id);
                   const widget = isRoom ? (
                     <RoomWidget
@@ -654,6 +687,9 @@ function Overview() {
                       workspaceId={workspaceId}
                       instance={instance}
                       visible={visible}
+                      row={row[0]!.id}
+                      inset={inset}
+                      onWaiting={trackRoom}
                       source={room}
                       sticky={card.sticky}
                       onPress={() => taps.tap("room")}
@@ -680,7 +716,7 @@ function Overview() {
                           row.length > 1
                             ? Math.max(0.8, Math.min(1.2, card.bounds.width / 400))
                             : 1,
-                        marginTop: Math.min(32, delta / 3),
+                        marginTop: inset,
                       }}
                     >
                       {incoming(card) ? (
@@ -705,6 +741,36 @@ function Overview() {
             </View>
           )}
         </ScrollView>
+        {uncovered && canvas && edge ? (
+          <SpringPressable
+            accessibilityRole="button"
+            accessibilityLabel={`${agentStateWords.needsYou}. Scroll ${edge} to ${words.room}`}
+            onPress={() => {
+              const jump = roomJump(place.waiting, place);
+              if (!stage.current || jump?.edge !== edge) return;
+              taps.cancel();
+              haptics.tick();
+              stage.current.scrollTo({ y: jump.y, animated: !reduced });
+            }}
+            android_ripple={ripple(theme)}
+            style={({ pressed }) => [
+              styles.float,
+              styles.jump,
+              colors,
+              edge === "up" ? { top: 8 } : { bottom: 8 + widget.toastHeight },
+              pressOpacity(pressed),
+            ]}
+          >
+            {edge === "up" ? (
+              <ArrowUp size={18} color={theme.danger} />
+            ) : (
+              <ArrowDown size={18} color={theme.danger} />
+            )}
+            <Text numberOfLines={1} style={[styles.label, { color: theme.ink }]}>
+              {agentStateWords.needsYou}
+            </Text>
+          </SpringPressable>
+        ) : null}
       </Sight>
       {!create.saving && !widget.saving && (title || !sampleBuild) ? (
         <View
@@ -890,7 +956,16 @@ const styles = StyleSheet.create({
   inset: { paddingHorizontal: 18 },
   unread: { position: "absolute", right: 7, top: 6, width: 9, height: 9, borderRadius: 5 },
   label: { fontSize: 17, flexShrink: 1, fontWeight: "600" },
-  stage: { flexGrow: 1, paddingVertical: 24, gap },
+  stage: { flexGrow: 1, paddingVertical: STAGE_PAD, gap },
+  jump: {
+    position: "absolute",
+    alignSelf: "center",
+    maxWidth: "90%",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 14,
+  },
   row: { flexDirection: "row", gap },
   empty: { flex: 1, justifyContent: "center", alignItems: "center", gap: 24, padding: 16 },
   message: { fontSize: 17, textAlign: "center" },

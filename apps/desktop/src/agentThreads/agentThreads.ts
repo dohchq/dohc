@@ -362,8 +362,23 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
           toolThreadId,
         });
       }
+      const waits = [...waiting.values()];
+      const sources = waits.flatMap(({ source }) => (source.from === "room" ? [source] : []));
+      const byThread = Map.groupBy(sources, (source) => source.chatThreadId);
+      await Promise.all(
+        [...byThread].map(async ([threadId, group]) => {
+          try {
+            const { thread } = await dependencies.chats.getThread({ workspaceId, threadId });
+            const { channelId } = thread;
+            if (typeof channelId !== "string" || !channelId) return;
+            for (const source of group) source.channelId = channelId;
+          } catch {
+            // A missing chat leaves the wait answerable without a canvas location.
+          }
+        }),
+      );
       return {
-        waiting: [...waiting.values()],
+        waiting: waits,
         complete: followed?.every((row) => row.heard) ?? false,
       };
     },

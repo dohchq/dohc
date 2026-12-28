@@ -1,7 +1,7 @@
 import type { FileChange } from "@dohc/workspace-contracts/phone-reads";
 import { expect, it } from "vitest";
 import type { View, ViewState } from "../../server/workspaceData";
-import { onScreen, widgetChanges } from "./changes";
+import { widgetChanges } from "./changes";
 
 const by = { kind: "agent", name: "Scout", yours: true } as const;
 
@@ -142,13 +142,4 @@ it("keeps the 2,000 marks set last", () => {
   expect(Object.keys(seen)).toHaveLength(2000);
   expect(seen).toMatchObject({ r0: "2", fresh: "1" });
   expect(seen).not.toHaveProperty("r1");
-});
-
-it("counts a row as looked at once half of it, or half the screen, shows", () => {
-  const screen = { y: 100, height: 600 };
-  expect(onScreen({ y: 650, height: 100 }, screen)).toBe(true);
-  expect(onScreen({ y: 660, height: 100 }, screen)).toBe(false);
-  expect(onScreen({ y: 40, height: 100 }, screen)).toBe(false);
-  expect(onScreen({ y: -500, height: 2000 }, screen)).toBe(true);
-  expect(onScreen({ y: 0, height: 100 }, { y: 0, height: 0 })).toBe(false);
 });

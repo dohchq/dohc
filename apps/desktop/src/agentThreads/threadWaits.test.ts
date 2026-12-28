@@ -1338,10 +1338,10 @@ it("tells of a question again once the approval that hid it from an answer is ov
   expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q1" }], complete: true });
   expect(await app.listed()).toHaveLength(1);
   // A Room that follows the thread tells of it too.
-  const source = { from: "room" as const, chatThreadId: "chat", agentId: "chief" };
+  const source = { from: "room" as const, chatThreadId: "chat", channelId: "c", agentId: "chief" };
   const room = { id: "room", source, title: "Chief", requestId: "q1", sinceMs: 1 };
   state.room = { waiting: [{ ...room, toolThreadId: "a" }], complete: true };
-  expect((await app.read()).waiting).toMatchObject([{ source: { from: "room" } }]);
+  expect((await app.read()).waiting).toEqual([room]);
 });
 
 it("tells each home of a child's question at its own nearest link", async () => {

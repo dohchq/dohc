@@ -4,6 +4,8 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useImperativeHandle,
+  type Ref,
   useMemo,
   useRef,
   useState,
@@ -38,6 +40,8 @@ export type NeedsYouHome = {
   workspaceId: string;
   report: Report;
   notice: (message: string) => void;
+  guide?: (questions: readonly WaitingQuestion[]) => boolean;
+  onReview?: () => void;
   /** The canvas a chat belongs to, by its Room, or a thread's widget. Null when neither is on one. */
   canvasOf: (
     place: { channelId: string | null } | { canvasId: string },
@@ -234,16 +238,20 @@ export type QuestionControls = {
 function questionCanvas(question: WaitingQuestion, lookup: NeedsYouHome["canvasOf"]) {
   if (question.kind === "chat")
     return question.channelId ? lookup({ channelId: question.channelId }) : null;
-  return question.source.from === "widget" ? lookup({ canvasId: question.source.canvasId }) : null;
+  const source = question.source;
+  if (source.from === "widget") return lookup({ canvasId: source.canvasId });
+  return source.channelId ? lookup({ channelId: source.channelId }) : null;
 }
 
-/** One list for the home. A canvas badge starts a pass through just its questions. */
+/** The home reviews all questions. A canvas goes to the work, with the list as a fallback for an unplaced Room. */
 export function NeedsYou({
   home,
   store,
   behind,
   children,
+  dismiss,
 }: {
+  dismiss?: Ref<() => void>;
   children?: (controls: QuestionControls) => ReactNode;
   home: NeedsYouHome;
   store: NeedsYouStore;
@@ -336,6 +344,9 @@ export function NeedsYou({
       footer?.querySelector<HTMLElement>(".cv-all");
     (button.current?.isConnected && !nothing ? button.current : fallback)?.focus();
   };
+  useImperativeHandle(dismiss, () => () => {
+    if (open) close();
+  });
   const latestClose = useRef(close);
   latestClose.current = close;
   // The list stays while the person looks at the canvas, so ⌘W closes it only from inside.
@@ -401,12 +412,28 @@ export function NeedsYou({
         type="button"
         className={children ? "cv-needs-badge" : "cv-btn cv-needs-count"}
         data-testid={canvas ? "canvas-needs-you" : "needs-you-count"}
-        aria-expanded={expanded}
+        aria-expanded={canvas && home.guide && !expanded ? undefined : expanded}
         aria-label={name}
-        aria-description={children && !canvas ? "All canvases" : undefined}
+        aria-description={
+          canvas && home.guide
+            ? "Go to the next question"
+            : children && !canvas
+              ? "All canvases"
+              : undefined
+        }
         title={children && !canvas ? "All canvases · " + name : name}
         onClick={(event) => {
           if (expanded) return close();
+          if (
+            canvas &&
+            home.guide?.(
+              view.pending.filter((q) => questionCanvas(q, home.canvasOf)?.id === canvas.id),
+            )
+          ) {
+            if (open) close();
+            return;
+          }
+          home.onReview?.();
           button.current = event.currentTarget;
           stack.open(
             canvas

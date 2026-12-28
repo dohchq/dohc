@@ -155,6 +155,17 @@ describe("needs you stack", () => {
     expect(dropped).toHaveBeenCalledWith(a.id);
   });
 
+  it("dismisses a recovered answer in a widget without moving another card", () => {
+    const { stack, begun, dropped } = setup();
+    const [a, b] = [chat("a", 1), chat("b", 2)];
+    stack.readChats(whole(a, b));
+    begun.add(b.id);
+    stack.readChats(whole(a));
+    stack.leave(b.id);
+    expect(stack.view()).toMatchObject({ card: a, unsent: 0 });
+    expect(dropped).toHaveBeenCalledWith(b.id);
+  });
+
   it("puts new questions behind the one on show", () => {
     const { stack, top } = setup();
     const a = chat("a", 5);

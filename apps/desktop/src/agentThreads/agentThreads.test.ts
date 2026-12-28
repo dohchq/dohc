@@ -114,6 +114,7 @@ function setup(agents: Record<string, unknown>, unread: string[] = ["m1"]) {
   });
   return {
     agentThreads,
+    chats,
     hasCanvasThreads,
     sent,
     order,
@@ -330,15 +331,17 @@ it("keeps the T3 sign-in across workspace opens until the last canvas link is re
 
 it("gives what a Room agent's thread waits on, under its Notice's id, and says when it can't know", async () => {
   const made = started(setup({ chief }));
-  const { agentThreads, order, tool, posts, unreadable } = made;
+  const { agentThreads, chats, order, tool, posts, unreadable } = made;
   agentThreads.watch(WORKSPACE);
   await vi.waitFor(() => expect(order).toContain("sent message"));
+  const getThread = vi.spyOn(chats, "getThread");
   const look = async () => {
     agentThreads.look(WORKSPACE);
     for (let turn = 0; turn < 5; turn++) await settled();
     return agentThreads.waits(WORKSPACE);
   };
   expect(await look()).toEqual({ waiting: [], complete: true });
+  expect(getThread).not.toHaveBeenCalled();
   expect(await agentThreads.roomThreads()).toEqual({
     following: new Map([[thread.id, expect.any(Number)]]),
     telling: new Set(),
@@ -359,7 +362,7 @@ it("gives what a Room agent's thread waits on, under its Notice's id, and says w
   expect(question.waiting).toEqual([
     {
       id: posts[0]!.noticeId,
-      source: { from: "room", chatThreadId: "thread-a", agentId: "chief" },
+      source: { from: "room", chatThreadId: "thread-a", channelId: "c", agentId: "chief" },
       title: "Chief",
       requestId: "q-1",
       sinceMs: 9_000,
@@ -368,8 +371,32 @@ it("gives what a Room agent's thread waits on, under its Notice's id, and says w
   ]);
   expect(question.waiting[0]!.id).not.toBe(approval.waiting[0]!.id);
   expect((await agentThreads.roomThreads()).telling).toEqual(new Set(["q-1"]));
+  getThread.mockClear();
   expect((await agentThreads.waits("another-home")).waiting).toEqual([]);
+  expect(getThread).not.toHaveBeenCalled();
 
   unreadable.add(thread.id);
   expect(await look()).toMatchObject({ waiting: [{ requestId: "q-1" }], complete: false });
+});
+
+it("looks up a shared chat thread once per read and keeps both waits if the lookup fails", async () => {
+  const scout = { ...chief, name: "Scout", thread: { ...thread, id: "t3-thread-2" } };
+  const { agentThreads, chats, tool } = started(setup({ chief, scout }));
+  tool.state = { ...tool.state, waitingOnPerson: true, questionId: "q-1" };
+  agentThreads.watch(WORKSPACE);
+  await vi.waitFor(() =>
+    expect(agentThreads.lines(WORKSPACE).filter((line) => line.threadWaiting)).toHaveLength(2),
+  );
+  const getThread = vi.spyOn(chats, "getThread").mockRejectedValueOnce(new Error("Unavailable"));
+  const first = await agentThreads.waits(WORKSPACE);
+  expect(getThread.mock.calls).toEqual([[{ workspaceId: WORKSPACE, threadId: "thread-a" }]]);
+  expect(first.complete).toBe(true);
+  expect(first.waiting).toHaveLength(2);
+  for (const { source } of first.waiting) expect(source).not.toHaveProperty("channelId");
+
+  const next = await agentThreads.waits(WORKSPACE);
+  expect(getThread).toHaveBeenCalledTimes(2);
+  expect(next.waiting).toEqual(
+    first.waiting.map((wait) => ({ ...wait, source: { ...wait.source, channelId: "c" } })),
+  );
 });

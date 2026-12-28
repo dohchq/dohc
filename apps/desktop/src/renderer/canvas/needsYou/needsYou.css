@@ -32,6 +32,12 @@
   & article {display:flex;flex-direction:column;min-height:0;flex:1}
   & article > footer {display:flex;align-items:center;gap:4px;padding:8px;border-top:1px solid var(--cv-line)}
 }
+.cv-room-answer {
+  display:flex;flex-direction:column;height:100%;gap:6px;padding:8px;outline:none;
+  & > .cv-needs-ended {min-height:0;overflow:auto;overflow-wrap:anywhere}
+  & article {display:flex;flex-direction:column;min-height:0;flex:1}
+  & article > footer {display:flex;align-items:center;gap:4px;border-top:1px solid var(--cv-line)}
+}
 .cv-shell .cv-needs[data-behind] {visibility:hidden}
 /* Keep the question still when its badge disappears or its tab scrolls away. */
 .cv-footer .cv-needs {z-index:1;pointer-events:auto;left:50%;translate:-50% 0;bottom:calc(100% + 10px);animation:none}

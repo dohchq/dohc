@@ -48,6 +48,8 @@ import { widgetSource } from "../../canvasLayout";
 import { WorkReferences, useWorkReferenceLinks } from "../workbench/workReferences";
 import { ChatLane } from "../workbench/ChatLane";
 import type { ChatThreadReads } from "../workbench/chatThreadView";
+import type { NeedsYouStore } from "./needsYou/NeedsYou";
+import { trackRoomAnswer } from "./needsYou/trackRoomAnswer";
 import { createChatFileAdder } from "../workbench/chatAttachments";
 import {
   MAX_POLL_CHOICES,
@@ -349,6 +351,7 @@ export function useRoomQuestion({
 type RoomProps = {
   ctx: CanvasContext;
   reads: ChatThreadReads;
+  questionStore?: NeedsYouStore;
   focusComposer?: () => void;
   focusMessageId?: string;
   focusThreadId?: string;
@@ -373,6 +376,7 @@ export function CanvasRoom(props: RoomProps) {
       scope={scope}
       ctx={held.current}
       reads={props.reads}
+      questionStore={props.questionStore}
       focusComposer={props.focusComposer}
       focusMessageId={props.focusMessageId}
       focusThreadId={props.focusThreadId}
@@ -389,6 +393,7 @@ function sameFields(a: CanvasContext, b: CanvasContext) {
 const Room = memo(function Room({
   ctx,
   reads,
+  questionStore,
   scope,
   focusComposer,
   focusMessageId,
@@ -563,6 +568,7 @@ const Room = memo(function Room({
           onAddFiles={channel.fileLinks?.kind === "shared" ? undefined : add}
           onOpenPath={openPath}
           onError={report}
+          onAnswering={questionStore ? trackRoomAnswer(questionStore, ctx.notice) : undefined}
           onNotice={ctx.notice}
           onOpenAgentSettings={ctx.openSettings}
           {...(undoRun ? { onUndoRun: undoRun } : {})}

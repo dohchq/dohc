@@ -104,18 +104,39 @@ test("questions from a Room and a T3 Code thread are answered one after another 
     await expect(panel.getByTestId("needs-you-question")).toHaveText("Which day do we ship?");
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Focus mode", exact: true }).click();
+    const tabs = page.getByRole("navigation", { name: "Open canvases" }).locator("[data-cv-tab]");
     await badges.last().click();
-    await expect(panel.getByText("Which country?")).toBeVisible();
-    await expect(current).toHaveAttribute("data-current-canvas", here);
-    await panel.getByRole("textbox").fill("Singapore");
-    await badges.first().click();
-    await expect(panel.getByTestId("needs-you-question")).toHaveText("Which day do we ship?");
-    await panel.getByRole("button", { name: "Skip", exact: true }).click();
-    await expect(panel.getByTestId("needs-you-unskip")).toBeVisible();
-    await expect(panel.getByText("Which country?")).toHaveCount(0);
-    await panel.getByTestId("needs-you-unskip").click();
-    await page.keyboard.press("Escape");
-    await expect(badges.first()).toBeFocused();
+    await expect(panel).toHaveCount(0);
+    const answer = current.getByTestId("agent-thread-answer-dialog");
+    await expect(answer.getByText("Which country?")).toBeVisible();
+    await expect(answer).not.toHaveAttribute("role", "dialog");
+    await answer.getByRole("textbox").fill("Singapore");
+
+    // A normal tab switch preserves the camera. An edge arrow goes to the
+    // waiting Room, and the badge brings the same message back by keyboard.
+    await tabs.first().click();
+    const pin = current.locator(".cv-question-pin");
+    await expect(pin).toBeInViewport();
+    const box = (await current.locator(".cv-stage").boundingBox())!;
+    await page.mouse.move(box.x + 32, box.y + 105);
+    await page.mouse.wheel(box.width * 2, 0);
+    const arrow = current.getByRole("button", { name: /Go to Room · left/u });
+    await expect(arrow).toBeInViewport();
+    await expect(pin).not.toBeInViewport();
+    await tabs.last().click();
+    await expect(composer).toHaveValue("Half a thought");
+    await tabs.first().click();
+    await expect(arrow).toBeInViewport();
+    await arrow.click();
+    await expect(pin).toBeInViewport();
+    await expect(arrow).toBeHidden();
+    await expect(current.locator("[data-message-id]:focus")).toContainText("Which day do we ship?");
+    await tabs.last().click();
+    await badges.first().press("Enter");
+    await expect(current.locator("[data-message-id]:focus")).toContainText("Which day do we ship?");
+    await expect(panel).toHaveCount(0);
+    await expect(count).toHaveText("2");
+    await tabs.last().click();
     await expect(composer).toHaveValue("Half a thought");
     await page.getByRole("button", { name: "All canvases", exact: true }).click();
     await expect(page.locator(".cv-all")).toHaveAttribute("aria-expanded", "true");
@@ -136,7 +157,6 @@ test("questions from a Room and a T3 Code thread are answered one after another 
     await expect(list.getByRole("textbox")).toHaveValue("Singapore");
     await expect(list.getByRole("textbox")).toBeFocused();
     await list.getByRole("textbox").fill("Singapore, then");
-    const tabs = page.getByRole("navigation", { name: "Open canvases" }).locator("[data-cv-tab]");
     const room = await tabs.first().getAttribute("data-cv-tab");
     await expect.poll(() => motion.jsonValue()).toEqual(["choice", "sent", room]);
     await expect(page.locator(".cv-answer-flight")).toHaveCount(0);

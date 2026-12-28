@@ -12,7 +12,7 @@
 .cv-thread-picker>p svg {display:inline-block;vertical-align:-2px;margin-right:4px}
 .cv-thread-picker>.cv-primary {align-self:flex-end}
 .cv-thread {
-  height:100%;min-height:0;display:flex;flex-direction:column;padding:4px 13px 12px;gap:9px;
+  position:relative;height:100%;min-height:0;display:flex;flex-direction:column;padding:4px 13px 12px;gap:9px;
   overflow:auto;overscroll-behavior:contain;user-select:text;font-size:13px;outline:none;
 }
 .cv-thread-needs,.cv-thread-child,.cv-thread-send {
@@ -32,6 +32,13 @@
 .cv-thread-log>div[data-author=user] {padding:10px 12px;background:var(--cv-hover);border-radius:12px;margin:6px 0 6px 32px}
 .cv-thread-log p {margin:2px 0}
 .cv-thread-notice,.cv-thread-guest {background:var(--cv-hover);padding:10px 12px;border-radius:10px}
+.cv-thread-answer {
+  flex:none;min-width:0;padding:6px 12px 12px;overflow-wrap:anywhere;
+  background:var(--cv-hover);border-radius:10px;
+  & > .cv-btn {display:flex;margin:0 0 4px auto;font-size:12px;min-height:26px;padding:3px 6px}
+  & > form {gap:10px}
+  & textarea {min-width:0;max-width:100%;field-sizing:content;min-height:56px;max-height:160px}
+}
 .cv-thread-guest p {margin:5px 0}
 .cv-thread-send {border:1px solid var(--cv-line);border-radius:14px;padding:8px;align-items:flex-end}
 .cv-thread-send:focus-within {border-color:var(--cv-accent)}

@@ -8698,6 +8698,8 @@ export const WaitingAgentQuestion = z.strictObject({
     z.strictObject({
       from: z.literal("room"),
       chatThreadId: z.string().min(1),
+      // For locating the Room on a canvas when the local chat thread has a channel.
+      channelId: z.string().min(1).optional(),
       agentId: z.string().min(1),
     }),
   ]),

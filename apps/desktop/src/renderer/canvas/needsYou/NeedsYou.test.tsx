@@ -18,6 +18,8 @@ import { WorkspaceSessionProvider } from "../../workspace/workspaceSession";
 import { WORKSPACE_ACTIVITY_REFRESH_MAX_WAIT_MS } from "../../workspaceActivityCoalescer";
 import { IconPicker } from "../../IconPicker";
 import { RECHECK_MS } from "./needsYouStack";
+import { RoomAnswer } from "./NeedsYouCards";
+import { trackRoomAnswer } from "./trackRoomAnswer";
 import {
   NeedsYou,
   UNHEARD_MS,
@@ -192,10 +194,12 @@ function List({
   behind = false,
   place,
   tabs,
+  guide,
 }: {
   behind?: boolean;
   place?: string;
   tabs?: boolean;
+  guide?: NeedsYouHome["guide"];
 }) {
   const store = useNeedsYouStore("home", report, stores);
   const home: NeedsYouHome = {
@@ -204,6 +208,7 @@ function List({
     notice: vi.fn(),
     canvasOf: () => ({ id: SHOP, title: "Shop" }),
     ...went,
+    guide,
   };
   return (
     <NeedsYou key={place} home={home} store={store} behind={behind}>
@@ -292,6 +297,141 @@ it("marks a T3 choice on input without replaying it on reopen", async () => {
     true,
   );
   expect(pop).toHaveBeenCalledTimes(1);
+});
+
+it("visits a placed question, leaving the home list closed and the questions waiting", async () => {
+  stubHome([STOCK], [branch]);
+  const guide = vi.fn(() => true);
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <List tabs guide={guide} />
+    </WorkspaceSessionProvider>,
+  );
+  const badge = await screen.findByRole("button", { name: "Shop · 2 questions need you" });
+  fireEvent.click(badge);
+  expect(guide).toHaveBeenCalledWith([
+    expect.objectContaining({ messageId: "stock" }),
+    expect.objectContaining({ requestId: "q-1" }),
+  ]);
+  expect(screen.queryByTestId("needs-you")).toBeNull();
+  await openList();
+  fireEvent.click(badge);
+  expect(screen.queryByTestId("needs-you")).toBeNull();
+  expect(badge.textContent).toBe("2");
+});
+
+it("carries a saved Room answer into review and blocks a second post", async () => {
+  const { desktop } = stubHome([STOCK]);
+  show();
+  await count();
+  const store = stores.get("home")!;
+  const question = store.stack.view().pending[0]!;
+  if (question.kind !== "chat") throw new Error("Expected Room question");
+  const { id, threadId, messageId } = question;
+  const track = trackRoomAnswer(store, vi.fn());
+  const send = { threadId, body: "20", resolves: [{ messageId, chosenOption: "20" }] };
+  const finish = track(send)!;
+  expect(store.sends.of(id).sending).toBe(true);
+  expect(track(send)).toBeNull();
+  act(() =>
+    finish({
+      message: { threadId, id: "saved" },
+      failure: "busy",
+      resolveFailures: [{ messageId, failure: "busy" }],
+    }),
+  );
+  expect(store.sends.of(id).sending).toBe(false);
+  expect(track(send)).toBeNull();
+  const list = await openList();
+  fireEvent.click(await list.findByTestId("needs-you-mark-again"));
+  await waitFor(() =>
+    expect(desktop.resolveChatDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ resolvedByMessageId: "saved", chosenOption: "20" }),
+    ),
+  );
+  expect(desktop.sendChatMessage).not.toHaveBeenCalled();
+});
+
+it("returns a saved reply to its widget and retries just the resolution", async () => {
+  const { desktop } = stubHome([STOCK]);
+  desktop.sendChatMessage.mockResolvedValueOnce({
+    message: { id: "reply", threadId: "t" },
+    resolveFailures: [{ messageId: "stock", failure: "Busy" }],
+  });
+  show();
+  const list = await openList();
+  fireEvent.click(await list.findByRole("button", { name: /^20/u }));
+  fireEvent.click(list.getByTestId("needs-you-poll-send"));
+  await list.findByTestId("needs-you-mark-again");
+  closeList();
+  const store = stores.get("home")!;
+  const question = store.stack.view().pending[0]!;
+  const close = vi.fn();
+  const home: NeedsYouHome = {
+    workspaceId: "home",
+    report,
+    notice: vi.fn(),
+    canvasOf: () => ({ id: SHOP, title: "Shop" }),
+    ...went,
+  };
+  const ui = () => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <article className="cv-card">
+        <button className="cv-grip">Title</button>
+        <RoomAnswer
+          revision={0}
+          question={{ ...question }}
+          store={store}
+          home={home}
+          close={close}
+        />
+      </article>
+    </WorkspaceSessionProvider>
+  );
+  const panel = render(ui());
+  const retry = await screen.findByTestId("needs-you-mark-again");
+  expect(document.activeElement).toBe(retry);
+  const title = screen.getByText("Title");
+  act(() => title.focus());
+  panel.rerender(ui());
+  expect(document.activeElement).toBe(retry);
+  fireEvent.click(retry);
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(document.activeElement).toBe(title);
+  expect(desktop.sendChatMessage).toHaveBeenCalledTimes(1);
+  expect(desktop.resolveChatDecision).toHaveBeenCalledTimes(1);
+});
+
+it("keeps an unfinished Room answer on screen when the question ends elsewhere", async () => {
+  stubHome([NAME]);
+  show();
+  await count();
+  const store = stores.get("home")!;
+  const question = store.stack.view().pending[0]!;
+  store.drafts.setChat(question.id, { text: "Before the opening" });
+  const home: NeedsYouHome = {
+    workspaceId: "home",
+    report,
+    notice: vi.fn(),
+    canvasOf: () => ({ id: SHOP, title: "Shop" }),
+    ...went,
+  };
+  const close = vi.fn();
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <RoomAnswer revision={0} question={question} store={store} home={home} close={close} />
+    </WorkspaceSessionProvider>,
+  );
+  const field = await screen.findByDisplayValue("Before the opening");
+  act(() => field.focus());
+  act(() => store.stack.ended(question.id, true));
+  expect(screen.getByText("Before the opening").tagName).toBe("BLOCKQUOTE");
+  expect(close).not.toHaveBeenCalled();
+  const done = screen.getByRole("button", { name: "Close" });
+  expect(document.activeElement).toBe(done);
+  fireEvent.click(done);
+  expect(close).toHaveBeenCalledOnce();
+  expect(store.stack.view().unsent).toBe(0);
 });
 
 it("shows nothing while nothing waits", async () => {

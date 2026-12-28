@@ -208,6 +208,28 @@ it("pastes when the canvas has no focused control, except under a modal or on a 
   expect(onPaste).toHaveBeenCalledOnce();
 });
 
+it("returns from an overview at reading size and leaves an already legible target still", () => {
+  const { ref, onCamera } = setup();
+  const bounds = { x: 0, y: 0, width: 300, height: 250 };
+  act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 0.15 }));
+  act(() => ref.current!.reveal(bounds, "read"));
+  expect(onCamera.mock.lastCall?.[0]).toMatchObject({ zoom: 1 });
+  onCamera.mockClear();
+  act(() => ref.current!.reveal(bounds, "read"));
+  expect(onCamera).not.toHaveBeenCalled();
+});
+
+it("frames the heading and answer of a large widget even from a close-up", () => {
+  const { ref, stage, onCamera } = setup();
+  stage.getBoundingClientRect = () => new DOMRect(0, 0, 800, 800);
+  act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 2 }));
+  const bounds = { x: 1500, y: 2000, width: 440, height: 840 };
+  act(() => ref.current!.reveal(bounds, "read"));
+  expect(onCamera.mock.lastCall?.[0]).toEqual(
+    fitCamera(stage.getBoundingClientRect(), [{ bounds }], 1),
+  );
+});
+
 it("pans only far enough to show a newly placed note", () => {
   const { stage, ref, onCamera } = setup();
   const { width } = viewport(stage.getBoundingClientRect());
