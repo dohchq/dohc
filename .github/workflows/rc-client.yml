@@ -1,54 +1,76 @@
-# Runs packaged apps against a disposable server that an earlier "Release candidate tests" run still keeps up.
-# The lane seals that server's address to this run's one-time key. Never merges, holds no secrets.
-name: Release candidate clients
-on:
+name: Packaged Mac client
+run-name: Matched Mac client at 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
+'on':
   push:
-    branches: [drive/release-candidate]
-    paths: ['rc/clients.json']
+    branches:
+      - drive/release-candidate
+    paths:
+      - rc/clients.json
 permissions:
   contents: read
   actions: read
 env:
+  RC: 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
   GH_TOKEN: ${{ github.token }}
 jobs:
-  plan:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      clients: ${{ steps.plan.outputs.clients }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: { persist-credentials: false }
-      - id: plan
-        run: echo "clients=$(jq -c . rc/clients.json)" >> "$GITHUB_OUTPUT"
   client:
-    needs: plan
-    if: needs.plan.outputs.clients != '[]'
     name: Packaged app on ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+    timeout-minutes: 108
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.clients) }}
-    defaults: { run: { shell: bash } }
+        include:
+          - name: mac
+            runner: macos-15
+            artifact: unsigned-macos-package
+            run: 52395280559
+            parts:
+              - update
+              - sync
+              - full
+              - link
+    defaults:
+      run:
+        shell: bash
     env:
-      RC_WHERE: ${{ matrix.where }}
+      RC_WHERE: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with: { persist-credentials: false }
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with: { node-version-file: .node-version }
+        with:
+          node-version-file: .node-version
       - name: Make a one-time key
         run: node rc/seal.mjs keygen "$RUNNER_TEMP/key" && mkdir "$RUNNER_TEMP/pub" && cp "$RUNNER_TEMP/key/key.pub.pem" "$RUNNER_TEMP/pub/"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: { name: 'rc-key-${{ matrix.name }}', path: '${{ runner.temp }}/pub/key.pub.pem', if-no-files-found: error }
+        with:
+          name: rc-key-${{ matrix.name }}
+          path: ${{ runner.temp }}/pub/key.pub.pem
+          if-no-files-found: error
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: ${{ matrix.artifact }}
           run-id: ${{ matrix.run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/new
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: tested-${{ matrix.artifact }}
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/tested
+      - name: Check the installer against the packaged sync digest
+        run: |-
+          set -euo pipefail
+          cd "$RUNNER_TEMP/new"
+          shopt -s nullglob
+          files=(dohc-*-win-x64.exe dohc-*-mac-arm64.zip)
+          (( ${#files[@]} == 1 ))
+          file="${files[0]}"
+          if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+          [[ "$("${sum[@]}" < "$file" | cut -d" " -f1)" == "$(cut -d" " -f1 < "$RUNNER_TEMP/tested/$file.sha256")" ]]
       - name: Install the test driver
         run: |
           corepack enable && corepack prepare pnpm@11.20.0 --activate
@@ -56,11 +78,15 @@ jobs:
       - name: Install dohc 0.4.0 from its public release
         run: bash rc/client-install.sh old
       - name: Get the server's address
-        run: |
-          if [[ "${{ matrix.server }}" == false ]]; then
-            mkdir -p "$RUNNER_TEMP/note"; echo '{"origin":"https://no-server.invalid","mail":"","password":""}' > "$RUNNER_TEMP/note/note.json"; exit 0
-          fi
-          node rc/share-note.mjs pushed "$RUNNER_TEMP/note" "${{ matrix.name }}"
+        run: |-
+          for i in {1..120}; do
+            server=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=drive%2Frelease-candidate&event=push&per_page=30" --jq ".workflow_runs[] | select(.display_title == \"Mac server for $GITHUB_RUN_ID at $RC\") | .id" || true)
+            if [[ "$server" =~ ^[0-9]+$ ]]; then break; fi
+            sleep 15
+          done
+          [[ "$server" =~ ^[0-9]+$ ]] || exit 1
+          echo "Matched disposable server run $server"
+          GITHUB_RUN_ID="$server" node rc/share-note.mjs note "$RUNNER_TEMP/note" "$RC_WHERE"
           node rc/seal.mjs open "$RUNNER_TEMP/key/key.pem" "$RUNNER_TEMP/note/note.sealed" "$RUNNER_TEMP/note/note.json"
           node -e 'const n=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const h=new URL(n.origin).host;for(const v of [n.origin,h,h.split(".")[0],n.mail.split("/").pop(),n.password])console.log("::add-mask::"+v)' "$RUNNER_TEMP/note/note.json"
       - name: Update a 0.4.0 home
@@ -121,6 +147,10 @@ jobs:
         if: contains(matrix.parts, 'rescue')
         continue-on-error: true
         run: bash rc/client-test.sh rescue "a local save is recoverable"
+      - name: Verify open typing and recovery under a tracking exclusion
+        if: contains(matrix.parts, 'policy')
+        continue-on-error: true
+        run: bash rc/client-test.sh policy "policy:"
       - name: Seal the evidence
         if: always()
         run: |
@@ -129,7 +159,9 @@ jobs:
           node rc/seal.mjs seal rc/lane.pub.pem "$RUNNER_TEMP/evidence.tgz" "$RUNNER_TEMP/sealed/evidence.sealed"
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: { name: 'rc-result-${{ matrix.name }}', path: '${{ runner.temp }}/sealed' }
+        with:
+          name: rc-result-${{ matrix.name }}
+          path: ${{ runner.temp }}/sealed
       - name: Results
         if: always()
         env:

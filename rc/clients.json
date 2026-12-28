@@ -1,1 +1,1 @@
-[{"name":"maclink","runner":"macos-15","artifact":"unsigned-macos-package","run":52336871372,"parts":["link"],"server":true,"where":"lane3"},{"name":"restore","runner":"windows-2025","artifact":"desktop-Windows-x64","run":52336871372,"parts":["rescue"],"server":true,"where":"lane4"}]
+[{"name":"mac","runner":"macos-15","artifact":"unsigned-macos-package","run":52395280559,"parts":["update","sync","full","link"]}]
