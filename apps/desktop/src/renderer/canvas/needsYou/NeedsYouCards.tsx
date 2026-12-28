@@ -48,6 +48,7 @@ import { createActivityCoalescer } from "../../workspaceActivityCoalescer";
 import type { NeedsYouHome, NeedsYouStore } from "./NeedsYou";
 import type { ChatDraft } from "./needsYouDrafts";
 import type { ChatQuestion, ThreadQuestion } from "./needsYouStack";
+import { QuestionAttachments } from "./QuestionAttachments";
 
 /** Whether another list hides this one for now, so what a card shows can't be seen. */
 export const CardBehind = createContext(false);
@@ -324,17 +325,18 @@ function QuestionText({
       onOpenPath={home.openPath}
     />
   );
-  if (
-    behind ||
-    revision === null ||
-    workspaceId !== home.workspaceId ||
-    !message.body.includes("@[work:")
-  )
-    return text;
+  if (behind || revision === null || workspaceId !== home.workspaceId) return text;
   return (
-    <QuestionLinks workspaceId={workspaceId} body={message.body} revision={revision}>
-      {text}
-    </QuestionLinks>
+    <>
+      {message.body.includes("@[work:") ? (
+        <QuestionLinks workspaceId={workspaceId} body={message.body} revision={revision}>
+          {text}
+        </QuestionLinks>
+      ) : (
+        text
+      )}
+      <QuestionAttachments message={message} workspaceId={workspaceId} onOpenPath={home.openPath} />
+    </>
   );
 }
 
