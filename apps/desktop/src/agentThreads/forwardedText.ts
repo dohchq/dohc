@@ -109,6 +109,8 @@ export interface ForwardedMessage {
     | { kind: "file" };
   /** The chat thread, by the id the CLI takes. */
   thread: { id: string; title: string };
+  /** The same handle that chat show prints on the reply and on each question it answers. */
+  messageId: string;
   author: string;
   body: string;
   /** What the agent's person wrote for it in Settings. */
@@ -142,7 +144,7 @@ const ASK_THERE = [
   "The person may see only dohc. Reply and ask in that chat thread, never with your own question tool.",
   chatWork,
   chatDecision("argument"),
-  "When an answer arrives, read that chat with --peek before applying it. Skip routine progress updates.",
+  "Skip routine progress updates.",
 ].join(" ");
 
 // The reply's text goes in on stdin, so no shell reads it.
@@ -162,7 +164,7 @@ function commandLines(message: ReplyTarget, body = ""): string[] {
   return [
     `Reply in that chat thread, with your text on stdin: ${program} chat reply ${target} -`,
     ASK_THERE,
-    `Read it first when this message points at something you were not sent, such as a file: ${program} chat show ${target} --peek`,
+    `Read the chat before applying an answer or using a file you were not sent: ${program} chat show ${target} --peek`,
     ...(refs.length
       ? [
           `Look up ${refs.length > 64 ? "the first 64" : "these"} work links with ${program} links work ${scope} --json -- ${refs.slice(0, 64).join(" ")}`,
@@ -180,13 +182,21 @@ export function forwardedMessageText(message: ForwardedMessage): string {
   if (cut) after.push("dohc cut this message short. Read all of it in the chat thread.");
   if (message.note)
     after.push(`Note from ${quoted(message.author)}: ${message.note.slice(0, MAX_NOTE_CHARS)}`);
+  // Only the owner's message goes to the thread. The agent reads the original
+  // question with --peek, even if a later answer has exactly the same text.
+  const marker = `answer in ${message.messageId}`;
+  after.push(
+    Array.from(marker).length <= MAX_QUOTED_CHARS
+      ? `For an answer, match ${quoted(marker)} on each original question. Check its work links with the same workspace and agent. If the match is missing, leave dependent work untouched.`
+      : "This message's ID is too long to match an answer. Leave dependent work untouched.",
+  );
   return [
     `From ${quoted(message.author)} in dohc. Workspace ${quoted(message.workspace.name)}, ${placeOf(message)}.`,
     "",
     cut ? message.body.slice(0, MAX_BODY_CHARS) : message.body,
     "",
     ...after,
-    ...(after.length > 0 ? [""] : []),
+    "",
     ...commandLines(message, message.body.slice(0, MAX_BODY_CHARS)),
   ].join("\n");
 }

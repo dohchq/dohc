@@ -61,15 +61,16 @@ function thread(
     getThreadDispatchPauseState: async () => null,
     latestRunForThread: async () => null,
   } as unknown as AwaitableAgentDispatchStore;
-  const read = async (allAuthors = false) =>
+  const read = async (allAuthors = false, readEarlier = "dohc_read_chat") =>
     buildRunnerThreadContext({
       store: store as never,
       source: (await store.getThread()) as never,
       dispatchStore,
       workspaceId: "w" as never,
       threadId: "t" as never,
-      askingMessageId: `m${count - 1 - ((count - 1) % 2)}`,
+      askingMessageId: messages[count - 1 - ((count - 1) % 2)]!.id,
       runId: "current",
+      readEarlier,
       keep: (message) => allAuthors || message.authorUserId === "owner",
     });
   return { pages, read, messages };
@@ -104,6 +105,69 @@ describe("a run that may read only some of a thread", () => {
     const text = await read();
     expect(text).toContain("answer in m2");
     expect(text).toContain("Requests for this run: m4\n");
+  });
+
+  it("keeps the answered poll and its work link across a long Room conversation", async () => {
+    const { messages, read, pages } = thread(86, [
+      { messageId: "m0", resolvedByMessageId: "m84", chosenOption: "B", options: ["A", "B"] },
+      {
+        messageId: "m1",
+        resolvedByMessageId: "m84",
+        chosenOption: "Private",
+        options: ["Private"],
+      },
+      { messageId: "m2", resolvedByMessageId: "m4", chosenOption: "A", options: ["A", "B"] },
+    ]);
+    const poll = messages[0]!;
+    poll.author = { kind: "agent", displayName: "Nova" };
+    poll.body = `Which layout for @[work:${"a".repeat(43)}]?`;
+    messages[84]!.body = "B\n\nKeep the typography from A.";
+    const text = await read();
+
+    expect(text).toContain("Requests for this run: m84\n");
+    expect(text).toContain(poll.body);
+    expect(text).toContain("answer in m84");
+    expect(text).toContain("- [x] B");
+    expect(text).toContain(messages[84]!.body);
+    expect(text).not.toContain("Sam's note 2\n");
+    expect(text).not.toMatch(/Private|Ana/);
+    expect(pages).toEqual([86]);
+  });
+
+  it("keeps a branch's root and the poll answered by a second request when trimming long replies", async () => {
+    const { messages, read } = thread(6, [
+      { messageId: "m2", resolvedByMessageId: "m5", chosenOption: "Thu", options: ["Wed", "Thu"] },
+    ]);
+    for (const i of [2, 3, 4, 5]) messages[i]!.parentMessageId = "m0";
+    messages[3]!.body = "noise".repeat(10_000);
+    messages[5]!.agentRequests = [{ agentId: "nova", state: "running", runId: "current" }];
+    const text = await read(true);
+    expect(text).toContain("Requests for this run: m4, m5\n");
+    expect(text).toContain("Sam's note 0");
+    expect(text).toContain("answer in m5");
+    expect(text).toContain("- [x] Thu");
+    expect(text).not.toMatch(/noise|Ana's note 1/);
+  });
+
+  it.each([
+    ["dohc_read_chat", "resolvedByMessageId: message-answer"],
+    ["dohc chat show t --peek", "answer in msg_answer"],
+  ])("matches an oversized question with %s before acting", async (command, marker) => {
+    const { messages, read } = thread(3, [
+      {
+        messageId: "m0",
+        resolvedByMessageId: "message-answer",
+        chosenOption: "Thu",
+        options: ["Wed", "Thu"],
+      },
+    ]);
+    messages[0]!.body = "large".repeat(10_000);
+    messages[2]!.id = "message-answer";
+    const text = await read(false, command);
+    expect(text).not.toContain("large");
+    expect(text).toContain(marker);
+    expect(text).toContain(command);
+    expect(text).toContain("Sam's note 2");
   });
 
   it("treats a collaborator's later request and another run's messages as context", async () => {
