@@ -688,15 +688,14 @@ const DohcCallout = Node.create({
       if (!CALLOUT_LINE_RE.test(first)) return undefined;
       const header = CALLOUT_HEADER_RE.exec(stripBlockquotePrefix(first));
       if (!header) return undefined;
-      const lines = src.split("\n");
-      let count = 0;
       // Track whether an open paragraph is currently continuable, so we only
       // absorb blockquote-style lazy-continuation lines (mirroring CommonMark).
       // A blank inner line, a heading/list/hr/html/nested-quote, or a fenced
       // code block all close the paragraph — only then must an unquoted line not
       // be pulled in. Tracking just "was the last line blank" wrongly absorbed
       // text after a fence/heading whose (non-blank) line left no paragraph open.
-      let paragraphOpen = false;
+      // The header itself can take a lazy continuation.
+      let paragraphOpen = true;
       // Non-null while inside a `>`-quoted fenced code block (holds the opener
       // run) so its content lines aren't mistaken for paragraph text.
       let openFence: string | null = null;
@@ -716,32 +715,30 @@ const DohcCallout = Node.create({
           paragraphOpen = true;
         }
       };
-      while (count < lines.length) {
-        const line = lines[count] ?? "";
+      // Splitting the remaining document for each callout is quadratic. Keep
+      // end just before the newline after the last line we accepted.
+      let end = first.length;
+      const bodyLines: string[] = [];
+      while (end < src.length) {
+        const start = end + 1;
+        const next = src.indexOf("\n", start);
+        const lineEnd = next < 0 ? src.length : next;
+        const line = src.slice(start, lineEnd);
         if (CALLOUT_LINE_RE.test(line)) {
-          if (count === 0) {
-            // The header line reads as paragraph text (a directly following
-            // unquoted line still lazily continues it, as before).
-            paragraphOpen = true;
-          } else {
-            applyInnerLine(stripBlockquotePrefix(line));
-          }
-          count += 1;
-          continue;
+          const inner = stripBlockquotePrefix(line);
+          applyInnerLine(inner);
+          bodyLines.push(inner);
+        } else {
+          if (!paragraphOpen || line.trim() === "" || CALLOUT_LAZY_BREAK_RE.test(line)) break;
+          bodyLines.push(line);
         }
-        if (count > 0 && paragraphOpen && line.trim() !== "" && !CALLOUT_LAZY_BREAK_RE.test(line)) {
-          count += 1;
-          continue;
-        }
-        break;
+        end = lineEnd;
       }
-      const consumed = lines.slice(0, count);
-      const inner = consumed.map(stripBlockquotePrefix);
       const [, calloutType = "", fold = "", title = ""] = header;
-      const body = inner.slice(1).join("\n");
+      const body = bodyLines.join("\n");
       return {
         type: "callout",
-        raw: consumed.join("\n"),
+        raw: src.slice(0, end),
         calloutType: calloutType.trim() || DEFAULT_CALLOUT_TYPE,
         fold: normalizeCalloutFold(fold),
         title: title.trim(),
