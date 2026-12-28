@@ -5727,7 +5727,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         };
         let mut pending = Vec::with_capacity(crate::MAX_PUSH_OPS_PER_BATCH);
         let mut pending_bytes = 0_usize;
-        let mut last_scanned = scanned;
         let mut batch_after = scanned;
         let mut after = scanned;
         loop {
@@ -5743,17 +5742,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 break;
             };
             for op in page {
-                let eligible = shared_chat_op_allowed(store, workspace_id, scope, &op)?;
-                if eligible {
+                if shared_chat_op_allowed(store, workspace_id, scope, &op)? {
                     dense_seq = dense_seq
                         .checked_add(1)
                         .ok_or(RelayError::InvalidResponse)?;
-                }
-                if op.origin_seq <= scanned {
-                    continue;
-                }
-                last_scanned = op.origin_seq;
-                if eligible {
                     let payload = shared_chat_push_payload(
                         store,
                         workspace_id,
@@ -5812,14 +5804,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             set_aside += sent.set_aside;
             dense_seq = sent.dense_seq;
         }
-        write_shared_push_state(
-            store,
-            workspace_id,
-            share_id,
-            last_scanned,
-            dense_seq,
-            faults,
-        )?;
+        write_shared_push_state(store, workspace_id, share_id, after, dense_seq, faults)?;
         Ok(SharedChannelPushOutcome {
             pushed,
             set_aside,
