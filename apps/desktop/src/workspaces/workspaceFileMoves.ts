@@ -99,7 +99,7 @@ type PathChangeWorkspace = {
 
 export interface PathChangeOptions {
   capture: Pick<WorkspaceEngineCapture, "changePathsAs"> &
-    Partial<Pick<WorkspaceEngineCapture, "checkFolderMove" | "checkPageMove" | "notVersioned">>;
+    Partial<Pick<WorkspaceEngineCapture, "checkMove" | "notVersioned">>;
   requestId: string;
   linkRewrites?: LinkRewriteContext;
   recordShareMove?: RecordShareMove;
@@ -490,12 +490,7 @@ export function assertMoveDocumentKind(from: string, to: string, word: "move" | 
 type MoveOptions = Omit<PathChangeOptions, "capture"> & {
   capture:
     | (Pick<WorkspaceEngineCapture, "changePathsAs"> &
-        Partial<
-          Pick<
-            WorkspaceEngineCapture,
-            "beginFileRename" | "checkFolderMove" | "checkPageMove" | "notVersioned"
-          >
-        >)
+        Partial<Pick<WorkspaceEngineCapture, "beginFileRename" | "checkMove" | "notVersioned">>)
     | null;
   prepared?: Awaited<ReturnType<typeof prepareWorkspaceMove>>;
   markChanged?: () => void;
@@ -578,14 +573,12 @@ export function prepareMoveWorkspacePathAs<Workspace extends PathChangeWorkspace
 // the guard's catch-up, and it is the move's answer, so a refusal that clears
 // before the lock can't let the move go without one. Any other error leaves the
 // guard to catch up and the check inside the lock to decide.
-function movePreCheck(
-  capture: Partial<Pick<WorkspaceEngineCapture, "checkFolderMove" | "checkPageMove">> | null,
-) {
+function movePreCheck(capture: Partial<Pick<WorkspaceEngineCapture, "checkMove">> | null) {
   let refused: LiveDocumentMutationError | undefined;
   return {
     async check(path: string, folder: boolean): Promise<void> {
       try {
-        await (folder ? capture?.checkFolderMove?.(path) : capture?.checkPageMove?.(path));
+        await capture?.checkMove?.(path, folder);
       } catch (error) {
         if (!(error instanceof LiveDocumentMutationError)) return;
         refused = error;
@@ -624,9 +617,7 @@ export async function moveWorkspacePathByHand(
   options: Omit<MoveOptions, "capture" | "markChanged" | "byHand"> & {
     capture:
       | (Pick<WorkspaceEngineCapture, "changePathsAs" | "beginFileRename"> &
-          Partial<
-            Pick<WorkspaceEngineCapture, "checkFolderMove" | "checkPageMove" | "notVersioned">
-          >)
+          Partial<Pick<WorkspaceEngineCapture, "checkMove" | "notVersioned">>)
       | null;
   },
 ): Promise<{ path: string; operationId?: string; undo: OperationRecovery["undo"] }> {

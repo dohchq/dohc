@@ -78,6 +78,7 @@ import {
   type VersionRecord,
   type VersionedTextConflictRecord,
   type VersionedTextMoment,
+  type VersionedTextMomentSummary,
   type VersionedTextStore,
 } from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
@@ -891,11 +892,8 @@ export interface WorkspaceEngineCapture {
     toPath: string,
     folder?: boolean,
   ): Promise<WorkspaceEngineRenameFinisher>;
-  // Refuses as the move of `folder` would, while a page under it is live on
-  // this computer. It changes nothing. A move checks this before it catches up.
-  checkFolderMove(folder: string): Promise<void>;
-  // Refuses as the move of the page at `path` would, while this computer owns it live. It changes nothing.
-  checkPageMove(path: string): Promise<void>;
+  // Before catch-up, check whether live editing blocks moving this page or folder.
+  checkMove(path: string, folder: boolean): Promise<void>;
   // Runs an author's move or delete of `paths` while capture records nothing,
   // so the rows `work` records are the only rows the change leaves. Live
   // documents at or under the paths settle and close first. A move first
@@ -5707,6 +5705,24 @@ export function createWorkspaceEngineCapture(
     }
   }
 
+  async function ensureMoveAllowed(
+    engine: CaptureVersionedTextStore,
+    versionId: string,
+    path: string,
+    folder: boolean,
+  ): Promise<void> {
+    try {
+      await engine.checkMove({
+        workspaceId,
+        versionId,
+        path,
+        change: folder ? "moveFolder" : "movePage",
+      });
+    } catch (error) {
+      throw moveRefusal(error, path, folder) ?? error;
+    }
+  }
+
   async function checkGeneratedTextArchive(path: string): Promise<void> {
     const engine = await engineStore();
     const versionId = await activeVersionIdOf(engine);
@@ -5738,8 +5754,12 @@ export function createWorkspaceEngineCapture(
     return !source && !!destination;
   }
 
-  async function* objectMoments(engine: VersionedTextStore, versionId: string, objectId: string) {
-    let beforeMomentOrder: number | undefined;
+  async function* objectMoments(
+    engine: VersionedTextStore,
+    versionId: string,
+    objectId: string,
+    beforeMomentOrder?: number,
+  ) {
     for (;;) {
       const page = await engine.listMoments({
         workspaceId,
@@ -5951,32 +5971,20 @@ export function createWorkspaceEngineCapture(
           };
         }
         let changed = expected;
-        search: for (
+        if (expected.syncRecordOnly) {
           // A retry's own restore is not the change it puts back.
-          let beforeMomentOrder: number | null | undefined = committed
-            ? top.momentOrder
-            : undefined;
-          expected.syncRecordOnly && beforeMomentOrder !== null;
-        ) {
-          const page = await engine.listMoments({
-            workspaceId,
-            versionId: activeVersionId,
-            objectId: moment.objectId,
-            limit: 100,
-            ...(beforeMomentOrder !== undefined ? { beforeMomentOrder } : {}),
-          });
-          for (const row of page.moments) {
+          const before = committed ? top.momentOrder : undefined;
+          for await (const row of objectMoments(engine, activeVersionId, moment.objectId, before)) {
             const changes = !row.syncRecordOnly && !isCaptureRecoveryOrigin(row.metadata.origin);
             if (row.id === moment.id) {
               if (changes) changed = moment;
-              break search;
+              break;
             }
             if (changes) {
               changed = (await engine.getMoment({ workspaceId, momentId: row.id })) ?? expected;
-              break search;
+              break;
             }
           }
-          beforeMomentOrder = page.nextBeforeMomentOrder;
         }
         expectedAbsent = changed.operation === "delete";
         if (!expectedAbsent)
@@ -8714,30 +8722,16 @@ export function createWorkspaceEngineCapture(
           creator.grantId !== input.grantId
         )
           return { status: "conflict" as const };
-        let page = await engine.listMoments({
-          workspaceId,
-          versionId,
-          objectId: input.objectId,
-          limit: 100,
-        });
-        const lastKnownPath = page.moments[0]?.path ?? input.path;
-        let previous = page.moments.find(
-          (moment) =>
-            moment.operation === "delete" && moment.metadata.correlationId === input.requestId,
-        );
-        while (!previous && page.nextBeforeMomentOrder !== null) {
-          page = await engine.listMoments({
-            workspaceId,
-            versionId,
-            objectId: input.objectId,
-            limit: 100,
-            beforeMomentOrder: page.nextBeforeMomentOrder,
-          });
-          previous = page.moments.find(
-            (moment) =>
-              moment.operation === "delete" && moment.metadata.correlationId === input.requestId,
-          );
+        let newestPath: string | undefined;
+        let previous: VersionedTextMomentSummary | undefined;
+        for await (const moment of objectMoments(engine, versionId, input.objectId)) {
+          newestPath ??= moment.path;
+          if (moment.operation === "delete" && moment.metadata.correlationId === input.requestId) {
+            previous = moment;
+            break;
+          }
         }
+        const lastKnownPath = newestPath ?? input.path;
         const paths = [
           ...new Set([input.path, lastKnownPath, ...(previous ? [previous.path] : [])]),
         ];
@@ -9221,43 +9215,17 @@ export function createWorkspaceEngineCapture(
       }
     },
 
-    async checkFolderMove(folder) {
+    async checkMove(path, folder) {
       const engine = await engineStore();
       const versionId = await activeVersionIdOf(engine);
-      try {
-        await engine.checkMove({ workspaceId, versionId, path: folder, change: "moveFolder" });
-      } catch (error) {
-        throw moveRefusal(error, folder, true) ?? error;
-      }
-    },
-
-    async checkPageMove(path) {
-      const engine = await engineStore();
-      const versionId = await activeVersionIdOf(engine);
-      try {
-        await engine.checkMove({ workspaceId, versionId, path, change: "movePage" });
-      } catch (error) {
-        throw moveRefusal(error, path, false) ?? error;
-      }
+      await ensureMoveAllowed(engine, versionId, path, folder);
     },
 
     beginFileRename(fromPath, toPath, folder = false) {
       return enqueueResult("prepare rename", async () => {
         const engine = await engineStore();
         const versionId = await activeVersionIdOf(engine);
-        const ensureMoveAllowed = async (): Promise<void> => {
-          try {
-            await engine.checkMove({
-              workspaceId,
-              versionId,
-              path: fromPath,
-              change: folder ? "moveFolder" : "movePage",
-            });
-          } catch (error) {
-            throw moveRefusal(error, fromPath, folder) ?? error;
-          }
-        };
-        await ensureMoveAllowed();
+        await ensureMoveAllowed(engine, versionId, fromPath, folder);
         // The disk move runs off the capture chain after this returns, so the
         // paths stay held until the finisher reports how it went.
         const change = {
@@ -9268,7 +9236,7 @@ export function createWorkspaceEngineCapture(
         return await liveDocuments.vacate(change, async (vacancy) => {
           // A handoff can finish while its session is closing. Recheck before
           // handing a disk move to the caller, including the folder fallback.
-          await ensureMoveAllowed();
+          await ensureMoveAllowed(engine, versionId, fromPath, folder);
           const end = vacancy.detach();
           const policy = await readPolicyForTask();
           // A pending write at either end is cancelled, not moved with the file:

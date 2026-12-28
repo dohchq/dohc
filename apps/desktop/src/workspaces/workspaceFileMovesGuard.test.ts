@@ -82,11 +82,8 @@ it("an agent move of a folder or page live here catches nothing up and is refuse
     { from: "Notes/Page.md", to: "Notes/Renamed.md", check: null, folder: false },
   ]) {
     const f = await workspace(["Notes/Page.md"]);
-    const checkFolderMove = vi.fn(async () => {
-      if (check && folder) throw check;
-    });
-    const checkPageMove = vi.fn(async () => {
-      if (check && !folder) throw check;
+    const checkMove = vi.fn(async () => {
+      if (check) throw check;
     });
     const ownerCatchUp = vi.fn(async () => true);
     const guard = createMoveAcceptedEditsGuard({
@@ -95,7 +92,7 @@ it("an agent move of a folder or page live here catches nothing up and is refuse
       ownerCatchUp,
       relayCatchUp: async () => undefined,
     });
-    Object.assign(f.capture, { checkFolderMove, checkPageMove });
+    Object.assign(f.capture, { checkMove });
     const outcome = await prepareMoveWorkspacePathAs(
       f.operation,
       { fromPath: from, toPath: to },
@@ -107,8 +104,7 @@ it("an agent move of a folder or page live here catches nothing up and is refuse
     )
       .then((finish) => finish())
       .catch((error: unknown) => error);
-    expect(checkFolderMove.mock.calls).toEqual(folder ? [[from]] : []);
-    expect(checkPageMove.mock.calls).toEqual(folder ? [] : [[from]]);
+    expect(checkMove.mock.calls).toEqual([[from, folder]]);
     const refusal = folder ? folderRefusal : pageRefusal,
       refused = check === refusal;
     expect(ownerCatchUp.mock.calls).toEqual(
