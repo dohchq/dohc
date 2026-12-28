@@ -25,7 +25,8 @@ morning, so the section also works without the script or motion.
 hands over to you:
 
 - **Garage:** you ask for an app, the engine builds it and the calculator works.
-- **Desk:** a file changes in a text editor and the note on the canvas follows. You can type in it.
+- **Desk:** the Wi-Fi goes off and the note still saves to its file. You can type in the note and
+  press the router.
 - **Friend:** Maya looks, comments and edits. Pick a level to see what it allows.
 
 When the desktop canvas changes, check that the demo still matches it.
@@ -96,6 +97,7 @@ valley at night. Each scene shows one job in two short lines, so you understand 
 The valley uses one pixel illustration per theme and a separate composition for narrow screens.
 The garage links to the engine. It starts once the request beside it is typed, and again when you
 click it. The cylinders fire in a straight six's real order, one frame of `sparks.png` each.
+`router.png` holds four frames: off, then one, two and three waves.
 `garage-wall.png` continues the wall beside the engine, and `desk.png` continues the desk below
 the window. The four `sunset` and `dusk` images are 64-pixel sky tiles, shown at four times their size.
 `smoke.png` holds 24 frames of chimney smoke. `fade.png` breaks the forest up into the page.

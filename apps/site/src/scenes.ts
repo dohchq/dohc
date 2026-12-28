@@ -1,4 +1,4 @@
-// The app off the workbench, the file on the desk and the friend on the canvas.
+// The app off the workbench, the router on the desk and the friend on the canvas.
 // Each plays once when you reach it. The HTML holds the finished scene.
 
 function scene(root: HTMLElement) {
@@ -71,85 +71,69 @@ export function startGarage(root: HTMLElement) {
   });
 }
 
-const escaped = (text: string) =>
-  text.replace(/[&<>]/g, (each) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[each]!);
-
 export function startDesk(root: HTMLElement) {
   const { motion, get, after, stop } = scene(root);
   const text = get<HTMLTextAreaElement>("textarea");
-  const note = get(".follows-note");
-  const caret = get(".editor-caret");
+  const label = get(".router span");
+  const off = label.textContent!;
+  const file = get("[data-saved]");
   const finished = text.value;
-  let before = finished.split("\n");
   let yours = false;
 
-  const follow = (light = true) => {
-    const lines = text.value.split("\n");
-    note.innerHTML = lines
-      .map((line, i) => {
-        const words = escaped(line.replace(/^(#+|-) ?/, ""));
-        const shown = light && line !== before[i] ? `<mark>${words}</mark>` : words;
-        if (line.startsWith("#")) return `<h3>${shown}</h3>`;
-        return `<p${line.startsWith("-") ? ' class="dot"' : ""}>${shown}</p>`;
-      })
-      .join("");
-    before = lines;
+  const wifi = (on: boolean) => {
+    root.toggleAttribute("data-wifi", on);
+    label.textContent = on ? label.dataset.on! : off;
   };
-  text.addEventListener("input", () => follow());
-  drag(get(".print"));
-  if (!motion) return;
+  const save = () => {
+    delete root.dataset.before;
+    // Dropping the attribute for a frame lights the file up again.
+    delete file.dataset.saved;
+    file.getBoundingClientRect();
+    file.dataset.saved = "now";
+  };
+  root.toggleAttribute("data-waves", motion);
+  text.addEventListener("input", save);
 
   const { from, to } = text.dataset as { from: string; to: string };
   const at = finished.indexOf(to);
   const put = (words: string) => {
     text.value = finished.slice(0, at) + words + finished.slice(at + to.length);
-    const typed = (finished.slice(0, at) + words).split("\n");
-    caret.style.setProperty("--row", String(typed.length - 1));
-    caret.style.setProperty("--col", String(typed.at(-1)!.length));
+    get(".work-caret").textContent = finished.slice(0, at) + words;
   };
-  put(from);
-  follow(false);
-  text.addEventListener("focus", () => {
-    yours = true;
+  // Touching the scene ends the run and leaves it finished.
+  const takeOver = () => {
     stop();
-    if (!("typing" in root.dataset)) return;
+    if (!yours && motion) {
+      put(to);
+      save();
+    }
+    yours = true;
     delete root.dataset.typing;
-    put(to);
-    follow(false);
+  };
+  text.addEventListener("focus", () => {
+    if (!yours) wifi(false);
+    takeOver();
   });
-  arrive(get(".same-file"), 0.5, () => {
-    if (yours) return;
-    root.dataset.typing = "";
-    let ms = 1100;
-    for (let i = from.length - 1; i >= 0; i--) after((ms += 130), () => put(from.slice(0, i)));
-    ms += 200;
-    for (let i = 1; i <= to.length; i++) after((ms += 130), () => put(to.slice(0, i)));
-    after(ms + 380, () => follow());
-    after(ms + 2600, () => delete root.dataset.typing);
+  get(".router").addEventListener("click", () => {
+    takeOver();
+    wifi(!root.hasAttribute("data-wifi"));
   });
-}
+  if (!motion) return;
 
-// A print lies loose on the desk, so you can push it around.
-function drag(thing: HTMLElement) {
-  let x = 0;
-  let y = 0;
-  thing.addEventListener("pointerdown", (down) => {
-    if (down.pointerType === "touch" || down.button !== 0) return;
-    down.preventDefault();
-    const from = { x: x - down.clientX, y: y - down.clientY };
-    const move = (event: PointerEvent) => {
-      x = from.x + event.clientX;
-      y = from.y + event.clientY;
-      thing.style.translate = `${x}px ${y}px`;
-    };
-    thing.toggleAttribute("data-lift", true);
-    thing.setPointerCapture(down.pointerId);
-    thing.addEventListener("pointermove", move);
-    const drop = () => {
-      thing.removeAttribute("data-lift");
-      thing.removeEventListener("pointermove", move);
-    };
-    thing.addEventListener("lostpointercapture", drop, { once: true });
+  wifi(true);
+  put(from);
+  root.dataset.before = "";
+  arrive(get(".work"), 0.5, () => {
+    if (yours) return;
+    let ms = 1500;
+    after(ms, () => wifi(false));
+    after((ms += 900), () => (root.dataset.typing = ""));
+    ms += 700;
+    for (let i = from.length - 1; i >= 0; i--) after((ms += 150), () => put(from.slice(0, i)));
+    ms += 200;
+    for (let i = 1; i <= to.length; i++) after((ms += 150), () => put(to.slice(0, i)));
+    after(ms + 450, save);
+    after(ms + 2600, () => delete root.dataset.typing);
   });
 }
 

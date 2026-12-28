@@ -82,45 +82,50 @@ it("adds up the prints and takes 10% off from the third", () => {
   expect(get<HTMLButtonElement>('[aria-label="More prints"]').disabled).toBe(true);
 });
 
-it("changes the time in the file, then in the note", () => {
+it("turns off the Wi-Fi, then still saves the change you see typed", () => {
   start(".folder", startDesk);
-  const file = get<HTMLTextAreaElement>("textarea");
-  expect(file.value).toContain("Doors open at 10\n");
-  expect(text(".follows-note")).toContain("Doors open at 10");
+  const note = get<HTMLTextAreaElement>("textarea");
+  expect(text(".router")).toBe("Wi-Fi is on");
+  expect(note.value).toContain("Doors open at 10\n");
+  expect(section.dataset.before).toBe("");
   arrive();
+  vi.advanceTimersByTime(1600);
+  expect(text(".router")).toBe("Wi-Fi is off");
+  expect(note.value).toContain("Doors open at 10\n");
   vi.runAllTimers();
-  expect(file.value).toBe(built.querySelector("textarea")!.value);
-  expect(text(".follows-note mark")).toBe("Doors open at 9");
+  expect(note.value).toBe(built.querySelector("textarea")!.value);
+  expect(section.dataset.before).toBeUndefined();
+  expect(get("[data-saved]").dataset.saved).toBe("now");
   expect(section.dataset.typing).toBeUndefined();
 });
 
-it("follows what you type as text, and never types over it", () => {
+it("never types over what you wrote", () => {
   start(".folder", startDesk);
-  const file = get<HTMLTextAreaElement>("textarea");
-  file.focus();
-  file.value = "# Market day\n\n- <img src=x onerror=alert(1)>";
-  file.dispatchEvent(new Event("input"));
-  file.blur();
+  const note = get<HTMLTextAreaElement>("textarea");
+  note.focus();
+  expect(text(".router")).toBe("Wi-Fi is off");
+  note.value = "Mine";
+  note.dispatchEvent(new Event("input"));
+  note.blur();
+  click(".router");
   arrive();
   vi.runAllTimers();
-  expect(file.value).toContain("# Market day");
-  expect(text(".follows-note h3")).toBe("Market day");
-  expect(text(".follows-note .dot")).toBe("<img src=x onerror=alert(1)>");
-  expect(section.querySelector(".follows-note img")).toBeNull();
+  expect(note.value).toBe("Mine");
+  expect(text(".router")).toBe("Wi-Fi is on");
 });
 
-it("finishes the change when you click into the file halfway", () => {
+it("finishes the change when you click into the note halfway", () => {
   start(".folder", startDesk);
   arrive();
-  vi.advanceTimersByTime(1300);
-  const file = get<HTMLTextAreaElement>("textarea");
-  expect(file.value).toContain("Doors open at 1\n");
-  file.focus();
-  expect(file.value).toContain("Doors open at 9\n");
-  expect(text(".follows-note")).toContain("Doors open at 9");
-  file.value = "Mine";
+  vi.advanceTimersByTime(3300);
+  const note = get<HTMLTextAreaElement>("textarea");
+  expect(note.value).toContain("Doors open at 1\n");
+  note.focus();
+  expect(note.value).toContain("Doors open at 9\n");
+  expect(section.dataset.typing).toBeUndefined();
+  note.value = "Mine";
   vi.runAllTimers();
-  expect(file.value).toBe("Mine");
+  expect(note.value).toBe("Mine");
 });
 
 it("lets Maya look, then comment, then edit", () => {
@@ -154,10 +159,10 @@ it("drops Maya's edit when you pick another level halfway", () => {
 
 it("shows each scene finished for someone who prefers less motion", () => {
   start(".folder", startDesk, { motion: false });
-  const note = built.querySelector(".follows-note")!.innerHTML;
-  expect(get(".follows-note").innerHTML).toBe(note);
-  get("textarea").dispatchEvent(new Event("input"));
-  expect(get(".follows-note").innerHTML).toBe(note);
+  expect(text(".router")).toBe("Wi-Fi is off");
+  expect(get<HTMLTextAreaElement>("textarea").value).toContain("Doors open at 9\n");
+  click(".router");
+  expect(text(".router")).toBe("Wi-Fi is on");
 
   start(".afternoon", startFriend, { motion: false });
   expect(section.dataset.level).toBe("edit");
