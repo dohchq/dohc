@@ -604,6 +604,21 @@ it("shares sends, failures and completion while the thread still shows the old q
   expect(screen.queryByRole("button", { name: "Answer question" })).toBeNull();
 });
 
+it("keeps an unlisted draft if an approval hides the question before the home catches up", async () => {
+  const { stack, drafts, go } = linkedQuestion();
+  act(() => stack.readThreads({ whole: true, questions: [] }));
+  go(focus);
+  const field = await screen.findByLabelText("Which size?");
+  fireEvent.change(field, { target: { value: "Confirm the label" } });
+  await reads(main, { ...asks, questionId: null });
+  fireEvent.click(await screen.findByRole("button", { name: "Close" }));
+  expect(drafts.written(id)).toBe(true);
+  drafts.keepOnly("threads", (key) => key === id);
+  await reads(main, asks);
+  go({ ...focus });
+  expect(await screen.findByDisplayValue("Confirm the label")).toBeTruthy();
+});
+
 it("keeps unsent words visible when a question ends elsewhere", async () => {
   const { stack, go } = linkedQuestion();
   go(focus);

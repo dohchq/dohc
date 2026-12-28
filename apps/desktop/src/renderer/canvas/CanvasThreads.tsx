@@ -691,10 +691,13 @@ function ThreadQuestion(props: {
   const leave = (dismiss = false) => {
     root.current?.focus({ preventScroll: true });
     if (dismiss && store) {
+      // An approval can hide this question. Let the next complete list
+      // decide whether it still needs the draft unless T3 confirmed an answer.
+      store.drafts.releaseThread(id);
       if (store.stack.holds(id)) {
         store.stack.ended(id, view === "already-answered");
         store.stack.leave(id);
-      } else store.drafts.clear(id);
+      } else if (view === "already-answered") store.drafts.clear(id);
     }
     props.answer();
     void retry();

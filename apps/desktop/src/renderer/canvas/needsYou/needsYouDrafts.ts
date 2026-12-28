@@ -81,6 +81,7 @@ export interface NeedsYouDrafts {
   setThread(id: string, change: (current: ThreadAnswerDrafts) => ThreadAnswerDrafts): void;
   /** Whether the draft holds words of the person's that weren't sent. Marks alone are quick to make again. */
   written(id: string): boolean;
+  releaseThread(id: string): void;
   clear(id: string): void;
   /** Drops what was begun for questions that stopped waiting while dohc was closed. */
   keepOnly(kind: "chats" | "threads", waits: (id: string) => boolean): void;
@@ -181,6 +182,9 @@ export function createNeedsYouDrafts(options: {
         (chat !== undefined && unsentChatAnswers(chat).length > 0) ||
         [...(threads.get(id)?.values() ?? [])].some(({ text }) => !!text.trim())
       );
+    },
+    releaseThread(id) {
+      awaitingList.delete(id);
     },
     clear(id) {
       const loaded = load();
