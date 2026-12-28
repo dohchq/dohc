@@ -28,7 +28,7 @@ jobs:
       - id: plan
         run: |
           set -euo pipefail
-          [[ "$SUITE" == daily || "$SUITE" == quota ]]
+          [[ "$SUITE" == daily || "$SUITE" == quota || "$SUITE" == mac ]]
           jq -e --arg suite "$SUITE" ' .suite == $suite ' rc/run.json >/dev/null
           jq -e --arg rev "$RC" ' .commit == $rev and .lane == false and .serverRun > 0 and .desktopRun > 0 and .desktopRun != .serverRun and (.desktopRun as $d | all(.clients[]; .run == $d)) ' rc/run.json >/dev/null
           check_run() {
@@ -36,7 +36,7 @@ jobs:
           }
           check_run "$(jq -r .serverRun rc/run.json)" "rc-fix-server dry run for $RC" rc-fix-server
           desktop=$(jq -r .desktopRun rc/run.json)
-          if [[ "$SUITE" == quota ]]; then
+          if [[ "$SUITE" != mac ]]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$desktop" | jq -e --arg rev "$RC" '.head_sha == $rev and .display_title == ("Desktop Release nightly dry run for "+$rev) and .path == ".github/workflows/desktop-release.yml" and (.conclusion == "success" or .status == "queued" or .status == "in_progress")' >/dev/null
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$desktop/jobs?per_page=100" | jq -e --arg rev "$RC" 'any(.jobs[]; .head_sha == $rev and .name == "Packaged sync Windows x64 / Sync" and .conclusion == "success")' >/dev/null
           else
