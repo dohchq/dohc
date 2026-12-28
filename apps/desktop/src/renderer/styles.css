@@ -274,15 +274,20 @@ body {
   background-color: var(--dohc-selected);
 }
 
-/* Text fields use their border and a thin underline, including borderless
- * editors. Unlayered so field utilities cannot hide keyboard focus. A data
- * grid's cell draws the focus outline for the field inside it
- * (ui/DataGrid.tsx), so this rule skips that field; a database cell's editor
- * draws its own underline (DatabaseStudioView.tsx). */
+/* A click places the caret. Keyboard navigation also marks the field,
+ * including borderless editors. Framed fields and grid cells own their mark. */
 :is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='button'], [type='submit'], [type='reset']), textarea, select):not([data-grid-cell] *, [data-framed-input]):focus {
   outline: none;
-  border-color: var(--dohc-muted);
-  box-shadow: inset 0 -1px 0 var(--dohc-muted);
+  &:where(.bg-bg.border-line) {
+    background-color: color-mix(in srgb, var(--dohc-ink) 3%, var(--dohc-bg));
+  }
+  [data-keyboard-nav] &:focus-visible {
+    box-shadow: inset 0 -2px 0 var(--dohc-muted);
+    @media (forced-colors: active) {
+      outline: 2px solid Highlight;
+      outline-offset: -2px;
+    }
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
