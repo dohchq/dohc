@@ -10,10 +10,10 @@ use dohc_engine_domain::chats::{
     agent_id_for_channel_wire_id, bump_chat_conversation_revision, channel_collision_slug,
     chat_thread_display_title, deleted_message, erase_deleted_message, free_agent_channel_slug,
     index_replicated_chat_message_search_rows, insert_deleted_message, is_agent_channel_slug,
-    is_agent_id, is_well_known_channel_id, normalize_reported_agent, normalize_work_report,
-    personal_agent_may_post_in, read_own_replicated_message, record_message_delete,
-    replicated_source_origin, truncate_slug_base, upsert_chat_search_index_row,
-    well_known_channel_id, work_report_json,
+    is_agent_id, is_replicated_channel_slug, is_well_known_channel_id, normalize_reported_agent,
+    normalize_work_report, personal_agent_may_post_in, read_own_replicated_message,
+    record_message_delete, replicated_source_origin, truncate_slug_base,
+    upsert_chat_search_index_row, well_known_channel_id, work_report_json,
 };
 use dohc_engine_domain::{
     AGENT_CHANNEL_NAME, AccountThreadReadCell, ArrivedMessage, CHAT_THREAD_HEADER_MESSAGE_ID,
@@ -33,7 +33,7 @@ use dohc_engine_domain::{
 };
 
 use crate::error::local_corruption;
-use crate::journal::{advance_ack_tx, crashes, read_ack_tx};
+use crate::journal::{advance_ack_tx, crashes, read_ack_conn};
 use crate::{ReplicationEnvelope, SyncError};
 
 pub(crate) const DIRECT_RPC_REFUSAL_REPORT_ID: &str = "direct-rpc";
@@ -131,31 +131,11 @@ pub(crate) fn is_acknowledged_envelope(
     envelope: &ReplicationEnvelope,
 ) -> Result<bool, SyncError> {
     store.read_with(|conn| {
-        let acked: i64 = conn
-            .query_row(
-                "SELECT COALESCE((SELECT acked_seq FROM replication_peers \
-                 WHERE workspace_id=?1 AND origin_id=?2), -1)",
-                params![envelope.workspace_id, envelope.origin_id],
-                |row| row.get(0),
-            )
-            .map_err(SyncError::corrupt)?;
+        let acked = read_ack_conn(conn, &envelope.workspace_id, &envelope.origin_id)?;
         if envelope.origin_seq > acked.saturating_add(1) {
             return Ok(false);
         }
-        let existing: Option<(String, String, i64)> = conn
-            .query_row(
-                "SELECT op_kind, payload_json, recorded_at_ms FROM replication_log \
-                 WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3",
-                params![
-                    envelope.workspace_id,
-                    envelope.origin_id,
-                    envelope.origin_seq
-                ],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(SyncError::corrupt)?;
-        match existing {
+        match journaled_coordinate(conn, envelope)? {
             Some(row) => coordinate_matches(&row, envelope),
             None => Ok(false),
         }
@@ -303,7 +283,7 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
                 return redelivered(tx, envelope, Some(row));
             }
         } else {
-            let acked = read_ack_tx(tx, &envelope.workspace_id, &envelope.origin_id)?;
+            let acked = read_ack_conn(tx, &envelope.workspace_id, &envelope.origin_id)?;
             if envelope.origin_seq <= acked {
                 return redelivered(tx, envelope, journaled_coordinate(tx, envelope)?);
             }
@@ -508,7 +488,7 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
         if hosted {
             crate::hosted::record_unmaterialized_in_tx(tx, envelope)?;
         } else {
-            let acked = read_ack_tx(tx, &envelope.workspace_id, &envelope.origin_id)?;
+            let acked = read_ack_conn(tx, &envelope.workspace_id, &envelope.origin_id)?;
             advance_ack_tx(tx, &envelope.workspace_id, &envelope.origin_id, acked)?;
         }
         if crashes(faults, FaultPoint::SyncBeforeApplyCommit) {
@@ -624,7 +604,7 @@ pub fn read_replayed_refusal(
 ) -> Result<Option<ReplicationRefusal>, SyncError> {
     store.read_with(|conn| {
         conn.query_row(
-            "SELECT op_kind, reason_code, reason_message \
+            "SELECT op_kind, reason_message \
              FROM replication_pending_refusals \
              WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3 AND reason_code='invalid-input'",
             params![
@@ -634,12 +614,7 @@ pub fn read_replayed_refusal(
             ],
             |row| {
                 let op_kind: String = row.get(0)?;
-                let code: String = row.get(1)?;
-                let message: String = row.get(2)?;
-                let reason = match (code.as_str(), message.as_str()) {
-                    ("invalid-input", _) => RefusalReason::InvalidInput { reason: message },
-                    _ => return Err(rusqlite::Error::InvalidQuery),
-                };
+                let reason = RefusalReason::InvalidInput { reason: row.get(1)? };
                 Ok(ReplicationRefusal {
                     workspace_id: envelope.workspace_id.clone(),
                     origin_id: envelope.origin_id.clone(),
@@ -697,10 +672,10 @@ pub(crate) fn read_pending_refusals(
 }
 
 fn journaled_coordinate(
-    tx: &Transaction<'_>,
+    conn: &rusqlite::Connection,
     envelope: &ReplicationEnvelope,
 ) -> Result<Option<(String, String, i64)>, SyncError> {
-    tx.query_row(
+    conn.query_row(
         "SELECT op_kind, payload_json, recorded_at_ms FROM replication_log \
          WHERE workspace_id = ?1 AND origin_id = ?2 AND origin_seq = ?3",
         params![
@@ -843,6 +818,19 @@ where
     String::deserialize(deserializer).map(Some)
 }
 
+fn chat_thread_exists(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    thread_id: &str,
+) -> Result<bool, SyncError> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_threads WHERE workspace_id = ?1 AND thread_id = ?2)",
+        params![workspace_id, thread_id],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)
+}
+
 pub(crate) fn map_chat_rule(error: DomainError, reason: &'static str) -> SyncError {
     match error {
         DomainError::Storage(storage) => SyncError::Storage(storage),
@@ -866,10 +854,6 @@ fn is_replicated_timestamp(value: i64) -> bool {
 
 fn is_persisted_safe_integer(value: i64) -> bool {
     (-crate::MAX_WIRE_INTEGER..=crate::MAX_WIRE_INTEGER).contains(&value)
-}
-
-pub(crate) fn is_replicated_channel_slug(value: &str) -> bool {
-    dohc_engine_domain::chats::is_replicated_channel_slug(value)
 }
 
 #[derive(Deserialize)]
@@ -1581,12 +1565,7 @@ fn apply_thread(
             reason: "chat thread linked path is invalid",
         });
     }
-    // A file-linked thread must carry its linkedAtMs. The oracle accepts this
-    // op (storing linked_at_ms NULL) but then its own reader throws corruptStore
-    // (threadFromRow numberValue(null)) — a latent oracle bug that bricks the
-    // read surface on both engines. We reject the malformed op at apply
-    // (fail-closed), which is deliberately stricter than the oracle; honest
-    // mint always pairs the fields, so only a corrupt/hostile op is refused.
+    // A linked thread without linked_at_ms reads back as corrupt.
     if file_shape && payload.linked_at_ms.is_none() {
         return Err(SyncError::InvalidInput {
             reason: "chat thread linked owner requires a linked timestamp",
@@ -1613,14 +1592,7 @@ fn apply_thread(
         )
         .map_err(SyncError::persist)?;
     }
-    let exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM chat_threads WHERE workspace_id = ?1 AND thread_id = ?2)",
-            params![op.workspace_id, payload.thread_id],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    if exists {
+    if chat_thread_exists(tx, &op.workspace_id, &payload.thread_id)? {
         return Ok(());
     }
     let channel_id = if channel_shape {
@@ -1985,14 +1957,7 @@ fn apply_message(
         ReplicatedMessageAuthor::Link(link) => (Some(link), None),
         ReplicatedMessageAuthor::PersonalAgent { connection_id, .. } => (None, Some(connection_id)),
     };
-    let thread_exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM chat_threads WHERE workspace_id = ?1 AND thread_id = ?2)",
-            params![op.workspace_id, payload.thread_id],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    if !thread_exists {
+    if !chat_thread_exists(tx, &op.workspace_id, &payload.thread_id)? {
         return park_chat_coordinate(tx, op, "message-thread", &payload.thread_id)
             .map(|()| Vec::new());
     }
@@ -2297,14 +2262,7 @@ fn record_tombstone_in_tx(
             payload.deleted_at_ms,
         );
     }
-    let thread_exists: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM chat_threads WHERE workspace_id = ?1 AND thread_id = ?2)",
-            params![op.workspace_id, payload.thread_id],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    if !thread_exists {
+    if !chat_thread_exists(tx, &op.workspace_id, &payload.thread_id)? {
         return park_chat_coordinate(tx, op, "message-thread", &payload.thread_id);
     }
     insert_deleted_message(
@@ -2773,13 +2731,8 @@ fn apply_attachment(
     op: &ReplicationEnvelope,
     p: AttachmentAdd,
 ) -> Result<(), SyncError> {
-    let heading_parts_present = [
-        p.heading_text.is_some(),
-        p.heading_anchor.is_some(),
-        p.heading_occurrence.is_some(),
-    ];
-    let has_heading = heading_parts_present.iter().any(|present| *present);
-    let all_heading = heading_parts_present.iter().all(|present| *present);
+    let has_heading =
+        p.heading_text.is_some() || p.heading_anchor.is_some() || p.heading_occurrence.is_some();
     let valid_path = p.path_hint.as_deref().is_none_or(|path| {
         matches!(validate_addressable_plaintext_path(path), Ok(normalized) if normalized == path)
     });
@@ -2795,8 +2748,7 @@ fn apply_attachment(
                 )
     });
     let valid_heading = !has_heading
-        || (all_heading
-            && p.object_id.is_some()
+        || (p.object_id.is_some()
             && p.heading_text.as_deref().is_some_and(|value| {
                 !value.is_empty()
                     && value.encode_utf16().count() <= 300
