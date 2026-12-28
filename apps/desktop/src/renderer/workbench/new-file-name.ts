@@ -20,11 +20,22 @@ export function pageFileStem(title: string, platform: string, fallback = "Untitl
     .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, " ")
     .replace(/\s+/g, " ")
     .replace(/^[. ]+|[. ]+$/g, "");
-  const stem = fittedStem(
-    Array.from(cleaned).slice(0, PAGE_NAME_LIMIT).join(""),
-    PAGE_FILENAME_BYTES - nameByteLength(".md"),
-  );
+  const stem = Array.from(cleaned)
+    .slice(0, PAGE_NAME_LIMIT)
+    .join("")
+    .replace(/[. ]+$/, "");
   return stem && validateUserMaterializePath(`${stem}.md`, { platform }).ok ? stem : fallback;
+}
+
+export function fittedPageName(
+  stem: string,
+  platform: string,
+  ending = ".md",
+  available = PAGE_FILENAME_BYTES,
+): string {
+  const fitted = truncateName(stem, available - nameByteLength(ending)).replace(/[. ]+$/, "");
+  const name = fitted + ending;
+  return fitted && validateUserMaterializePath(name, { platform }).ok ? name : "";
 }
 
 // The first of "Stem.md", "Stem 2.md", "Stem 3.md"… in `folder` that no path
@@ -39,23 +50,19 @@ export function nextPagePath(
   platform: string,
 ): string {
   const prefix = folder ? `${folder}/` : "";
-  const available = Math.min(PAGE_FILENAME_BYTES, MAX_WORKSPACE_PATH_BYTES - nameByteLength(prefix));
+  const available = Math.min(
+    PAGE_FILENAME_BYTES,
+    MAX_WORKSPACE_PATH_BYTES - nameByteLength(prefix),
+  );
   for (let index = 1; ; index += 1) {
     const ending = `${index === 1 ? "" : ` ${index}`}.md`;
-    const bytes = available - nameByteLength(ending);
-    const name = [stem, "Untitled"]
-      .map((candidate) => fittedStem(candidate, bytes))
-      .find(
-        (candidate) =>
-          candidate !== "" && validateUserMaterializePath(`${candidate}${ending}`, { platform }).ok,
-      );
-    const path = `${prefix}${name ?? "Untitled"}${ending}`;
+    const name =
+      fittedPageName(stem, platform, ending, available) ||
+      fittedPageName("Untitled", platform, ending, available) ||
+      "Untitled" + ending;
+    const path = prefix + name;
     if (!occupied.has(path.toLowerCase())) return path;
   }
-}
-
-function fittedStem(stem: string, bytes: number): string {
-  return truncateName(stem, bytes).replace(/[. ]+$/, "");
 }
 
 // A rename keeps the file's own extension. When the renamed file has one and

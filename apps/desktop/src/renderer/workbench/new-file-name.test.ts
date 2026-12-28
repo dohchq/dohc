@@ -4,7 +4,6 @@ import { nextPagePath, pageFileStem } from "./new-file-name";
 it("leaves room for the extension and each duplicate suffix in a 255-byte filename", () => {
   const title = "界".repeat(120);
   const stem = pageFileStem(title, "linux");
-  expect(stem).toBe("界".repeat(84));
   const occupied = new Set<string>();
   for (let index = 1; index <= 11; index++) {
     const path = nextPagePath("notes", stem, occupied, "linux");
@@ -15,9 +14,11 @@ it("leaves room for the extension and each duplicate suffix in a 255-byte filena
 });
 
 it("keeps complete emoji and removes punctuation exposed by a byte cut", () => {
-  expect(pageFileStem("😀".repeat(120), "win32")).toBe("😀".repeat(63));
+  const page = (title: string) =>
+    nextPagePath("", pageFileStem(title, "win32"), new Set(), "win32");
+  expect(page("😀".repeat(120))).toBe("😀".repeat(63) + ".md");
   const prefix = "界".repeat(82);
-  expect(pageFileStem(prefix + ". 👩‍💻", "linux")).toBe(prefix);
+  expect(page(prefix + ". 👩‍💻")).toBe(prefix + ".md");
   expect(pageFileStem("a".repeat(121), "linux")).toBe("a".repeat(120));
 });
 

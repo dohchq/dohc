@@ -662,14 +662,18 @@ it("keeps a failed lookup from turning Enter into a write", async () => {
   expect(screen.queryByText("New table")).toBeNull();
 });
 
-it("finds a note by the long title used to generate its filename", async () => {
+it.each([
+  ["byte-limited", "😀".repeat(120), "😀".repeat(63)],
+  ["accent-folded", "界".repeat(82) + "résumé", "界".repeat(82) + "resume"],
+  ["previously cleaned", "界".repeat(90) + "?", "界".repeat(90)],
+])("finds the %s note by the original long title", async (_, title, stem) => {
   const ctx = context();
-  const path = folder + "/" + "😀".repeat(63) + ".md";
+  const path = folder + "/" + stem + ".md";
   ctx.files = [{ kind: "file", path }];
   picker(ctx, {});
   await screen.findByText("Items");
   const input = screen.getByLabelText("Search library");
-  fireEvent.change(input, { target: { value: "note " + "😀".repeat(120) } });
+  fireEvent.change(input, { target: { value: "note " + title } });
   fireEvent.keyDown(input, { key: "Enter" });
   expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path });
   expect(api.createWorkspaceFile).not.toHaveBeenCalled();

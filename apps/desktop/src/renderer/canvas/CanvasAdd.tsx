@@ -50,7 +50,7 @@ import { refuse } from "../reducedMotion";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf, dirnameOf } from "../path";
 import { foldCase } from "../workbench/quick-open-rank";
-import { pageFileStem } from "../workbench/new-file-name";
+import { fittedPageName, pageFileStem } from "../workbench/new-file-name";
 import { CanvasArtwork, CanvasFileIcon } from "./CanvasArtwork";
 import { createMarkdown } from "./CanvasFooter";
 import { normalizeBrowserUrl } from "./browserUrl";
@@ -961,14 +961,20 @@ export function CanvasAdd({
     if (browsing || library) {
       const requested = noteTitle && (noteTitle + ".md").normalize();
       const literalName = requested?.toLowerCase();
+      // Older notes can have the full cleaned name, even when a new one needs a byte cut.
+      const noteNames =
+        noteName &&
+        new Set([
+          foldCase(noteName + ".md"),
+          foldCase(fittedPageName(noteName, bridge().platform)),
+        ]);
       const literalNotes: LibraryItem[] = [];
       for (const { path, title, parent, detail, folded, inDeleted } of fileIndex) {
         if (library && inDeleted) continue;
         if (recordPaths.has(path)) continue;
         if (library && !spotlight && !needle && parent !== ctx.folder && parent) continue;
         const literalNote = literalName && title.normalize().toLowerCase() === literalName;
-        const namedNote =
-          literalNote || (noteName && foldCase(title) === foldCase(noteName + ".md"));
+        const namedNote = literalNote || (noteNames && noteNames.has(foldCase(title)));
         if (!inScope(path)) continue;
         const excerpt = matched?.files.get(path);
         const byName = !needle || namedNote || folded.includes(needle);
