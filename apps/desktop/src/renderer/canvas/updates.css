@@ -1,4 +1,5 @@
 .cv-update-slot {display:contents}
+.cv-desk[data-cv-focus] .cv-top:has(.cv-updates) > .cv-tools {opacity:1}
 .cv-updates {
   display:flex;align-items:center;gap:1px;
   font-size:13px;font-variant-numeric:tabular-nums;

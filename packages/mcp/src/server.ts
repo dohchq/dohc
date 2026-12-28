@@ -395,7 +395,7 @@ function buildInstructions(exposes: (name: McpToolName) => boolean, ctx: ToolCon
     "Use dohc_query_database only for standalone SQLite.",
     inWorkspace.length > 0 &&
       `Omit workspaceId for this workspace in ${new Intl.ListFormat("en").format(inWorkspace)}.`,
-    "Resolve existing work with dohc_links_work.",
+    "Resolve selected work with dohc_links_work. For @[work:REF] pass only REF in references, without the surrounding markup.",
     "Inspect the layout with dohc_read_canvas.",
     owner &&
       !ctx.runId &&

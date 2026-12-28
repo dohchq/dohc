@@ -50,6 +50,7 @@ import {
   Italic,
   Link as LinkIcon,
   MessageSquarePlus,
+  MessagesSquare,
   RemoveFormatting,
   Strikethrough,
   Underline as UnderlineIcon,
@@ -166,6 +167,7 @@ import { RedoKeys } from "./redoKeys";
 import { SafeTrailingNode } from "./safeTrailingNode";
 import { hasFormattableSelection, selectionFormat } from "./selectionFormat";
 import { documentChange } from "./pmHelpers";
+import { AskInRoom } from "./askInRoom";
 import { findQuote, quoteForSelection } from "./commentAnchors";
 import { makeCommentHighlightPlugin, setCommentAnchors } from "./commentHighlights";
 import { makeIncomingTextPlugin } from "./incomingText";
@@ -434,6 +436,7 @@ function SelectionToolbar(props: {
     selector: ({ editor: current }) => selectionFormat(current.state),
   });
   const outline = active.outline;
+  const ask = useContext(AskInRoom);
   const run = (action: OutlineAction) => applyOutline(editor.view, action, props.history);
   return (
     <>
@@ -553,6 +556,15 @@ function SelectionToolbar(props: {
       >
         <RemoveFormatting size={14} aria-hidden />
       </BubbleButton>
+      {ask && (
+        <BubbleButton label="Ask in Room" onClick={() => {
+          const { from, to } = editor.state.selection;
+          const text = editor.state.doc.textBetween(from, to, "\n");
+          if (text.trim()) ask(text);
+        }}>
+          <MessagesSquare size={15} aria-hidden />
+        </BubbleButton>
+      )}
       {props.onComment ? (
         <>
           <span className="dohc-bubble-menu__divider" aria-hidden="true" />

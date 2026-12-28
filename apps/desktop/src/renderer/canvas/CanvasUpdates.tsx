@@ -7,7 +7,7 @@ import type { SeenCanvas } from "./seen";
 import type { Placement } from "./types";
 import "./updates.css";
 
-type Stop = { key: string; reference: unknown };
+type Stop = { key: string; reference: Placement["reference"] };
 type Visit = {
   origin: CanvasPosition | null;
   active: string | null;
@@ -16,7 +16,6 @@ type Visit = {
 };
 
 const keyOf = (p: Placement) => p.seenAs ?? p.id;
-const reference = (p: Placement) => ("reference" in p ? p.reference : undefined);
 
 // Give the widget's own light first chance. Work already on screen doesn't
 // need a direction, even when reduced motion holds the light still.
@@ -83,12 +82,12 @@ export function CanvasUpdates(props: {
     placements
       .filter((p) => waiting.has(keyOf(p)) && seen.beat(keyOf(p)))
       .sort((a, b) => a.bounds.y - b.bounds.y || a.bounds.x - b.bounds.x)
-      .map((p) => ({ key: keyOf(p), reference: reference(p) }));
+      .map((p) => ({ key: keyOf(p), reference: p.reference }));
   if (!visit && !stops.length) return null;
   const byKey = new Map(placements.map((p) => [keyOf(p), p]));
   const at = (stop: Stop) => {
     const p = byKey.get(stop.key);
-    if (p && reference(p) === stop.reference) return p;
+    if (p && p.reference === stop.reference) return p;
   };
   const index = stops.findIndex((s, i) => i > (visit?.index ?? -1) && at(s));
   const next = index < 0 ? undefined : at(stops[index]!);

@@ -254,6 +254,21 @@ it("adds only new work chips to the live private draft, including edits that fai
   expect(started()).toEqual([]);
 });
 
+it("quotes just the selected passage and leaves room to ask without invoking mentions", () => {
+  const ctx = canvasContext({
+    folder: "Shop",
+    channel: channel({ id: "draft", type: "chat", fileLinks: { kind: "any" } }),
+  });
+  const key = 'dohc:room:["home","draft"]';
+  const ref = "a".repeat(43);
+  localStorage.setItem(key, "Already writing");
+  appendWorkToRoom(ctx, [ref], "Two lines\n@[Other.md]");
+  expect(localStorage.getItem(key)).toBe(
+    "Already writing\n\n> Two lines\n> @\u2060[Other.md]\n\n\n@[work:" + ref + "]",
+  );
+  expect(ctx.open).toHaveBeenCalledWith({ kind: "room" });
+});
+
 it("never inserts work in a shared Room or before access is known", () => {
   for (const destination of [
     channel({ roomShared: true, fileLinks: { kind: "any" } }),

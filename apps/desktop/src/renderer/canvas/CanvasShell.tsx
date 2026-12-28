@@ -196,6 +196,7 @@ import {
 } from "./CanvasStage";
 import { CanvasZoom } from "./CanvasZoom";
 import { CanvasUpdates } from "./CanvasUpdates";
+import { AskInRoom } from "../editor/askInRoom";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
 import { IntakeDeliveryMonitor } from "./intakeDeliveryMonitor";
@@ -4689,10 +4690,11 @@ const CanvasLayer = memo(function CanvasLayer({
     (ids: readonly string[]) => deskRef.current.createFromSelection(canvas, ids),
     [canvas, deskRef],
   );
+  const canLink = visible && drawHere && !pendingPlanMatches && canLinkInRoom(record.channel);
   const onAskInRoom = useCallback(
-    (references: readonly string[]) => {
+    (references: readonly string[], passage?: string) => {
       deskRef.current.closeQuestion();
-      appendWorkToRoom(contextForCard, references);
+      appendWorkToRoom(contextForCard, references, passage);
     },
     [contextForCard, deskRef],
   );
@@ -4991,7 +4993,9 @@ const CanvasLayer = memo(function CanvasLayer({
         // A hidden canvas keeps no HTML running: its scripts and timers stop.
         if (!warmHere || (!visible && isHtmlPath(source.path))) return null;
         const filePath = source.path;
+        const ref = p.reference;
         return (
+          <AskInRoom value={canLink && ref && !openVersion ? (text) => onAskInRoom([ref], text) : null}>
           <div
             className="cv-file"
             data-cv-markdown={fileKindForPath(filePath).displayKind === "markdown" ? "" : undefined}
@@ -5014,6 +5018,7 @@ const CanvasLayer = memo(function CanvasLayer({
               }
             />
           </div>
+          </AskInRoom>
         );
       }
       if (!d.namesFor.current.has(key))
@@ -5099,6 +5104,8 @@ const CanvasLayer = memo(function CanvasLayer({
       missingFiles,
       visible,
       pendingPlanMatches,
+      canLink,
+      onAskInRoom,
       offerHistory,
       expandedId,
       contextForCard,
@@ -5201,11 +5208,7 @@ const CanvasLayer = memo(function CanvasLayer({
             onMove={onMove}
             onReuse={onReuse}
             onNewCanvas={canCreate ? onNewCanvas : undefined}
-            onAskInRoom={
-              visible && drawHere && !pendingPlanMatches && canLinkInRoom(record.channel)
-                ? onAskInRoom
-                : undefined
-            }
+            onAskInRoom={canLink ? onAskInRoom : undefined}
             onExpand={onExpand}
             onRemove={onRemove}
             onAppAccess={onAppAccess}

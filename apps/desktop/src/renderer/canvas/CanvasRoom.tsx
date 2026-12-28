@@ -217,12 +217,16 @@ export function appendDrawingDraft(
 const inert = (text: string) => text.replace(/@/g, "@\u2060");
 
 function appendPrivateAnswer(draft: TextDraft, answer: string) {
-  const { text, files } = splitComposerDraft(draft.get());
+  draft.set(withQuote(draft.get(), answer));
+}
+
+function withQuote(value: string, answer: string, suffix = "") {
+  const { text, files } = splitComposerDraft(value);
   const block = inert(answer)
     .split(/\r\n?|\n|\u2028|\u2029/u)
     .map((line) => "> " + line)
     .join("\n");
-  draft.set(joinComposerDraft(text ? text + "\n\n" + block : block, files));
+  return joinComposerDraft((text ? text + "\n\n" + block : block) + suffix, files);
 }
 
 export function addAnswerToRoom(ctx: CanvasContext, answer: string) {
@@ -274,11 +278,13 @@ export const canLinkInRoom = (channel: CanvasContext["channel"]) =>
 export function appendWorkToRoom(
   ctx: Pick<CanvasContext, "workspaceId" | "channel" | "report" | "open">,
   references: readonly string[],
+  passage?: string,
 ) {
   if (!references.length || !canLinkInRoom(ctx.channel)) return;
   const draft = roomDraft(roomScope(ctx.workspaceId, ctx.channel), ctx.report);
   const value = draft.get();
-  const next = withWorkLinks(value, references);
+  const linked = withWorkLinks(value, references);
+  const next = passage ? withQuote(linked, passage, "\n\n") : linked;
   if (next !== value) draft.set(next);
   ctx.open({ kind: "room" });
 }
