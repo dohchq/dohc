@@ -891,6 +891,19 @@ export async function openRestartSafeRustYDocSession(
   const settleOwed = (): boolean => !settleForgiven && updatesSettled < updatesCounted;
   let initialized = false;
   let reconnectAfterOpen: (() => void) | undefined;
+  // A peer update can start the provider's timer before the opening disk
+  // read finishes. Keep its deadline, but never save a failed open.
+  let settleAfterOpen: (() => void) | undefined;
+  const scheduleInitialSettle = (settle: () => void, ms: number) => {
+    const timer = setTimeout(() => {
+      if (initialized) settle();
+      else settleAfterOpen = settle;
+    }, ms);
+    return () => {
+      clearTimeout(timer);
+      if (settleAfterOpen === settle) settleAfterOpen = undefined;
+    };
+  };
   const openGeneration = async (
     seedAbsentLineage: boolean,
     openOptions?: { retryTransportErrors?: boolean },
@@ -937,6 +950,7 @@ export async function openRestartSafeRustYDocSession(
           versionId: input.versionId,
           path: input.path,
           seedAbsentLineage,
+          ...(!initialized ? { scheduleSettle: scheduleInitialSettle } : {}),
           ...(deps.settleDebounceMs !== undefined
             ? { settleDebounceMs: deps.settleDebounceMs }
             : {}),
@@ -2123,6 +2137,8 @@ export async function openRestartSafeRustYDocSession(
   initialized = true;
   reconnectAfterOpen?.();
   reconnectAfterOpen = undefined;
+  settleAfterOpen?.();
+  settleAfterOpen = undefined;
   return {
     session: restartSafeSession,
     head: openedHead,

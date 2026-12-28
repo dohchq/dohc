@@ -1410,7 +1410,13 @@ it("evicts a provider when its opening disk read fails and retries only its leas
   const transport: EngineTransport = {
     helloAck: engine.helloAck,
     onBlob: (handler) => engine.onBlob(handler),
-    onEvent: () => unsubscribe,
+    onEvent: (handler) => {
+      const off = engine.onEvent(handler);
+      return () => {
+        off();
+        unsubscribe();
+      };
+    },
     async sendRequest(request) {
       if (request.method !== "ydoc.evict") return engine.sendRequest(request);
       if (++evictions <= 2) throw refusal;
@@ -1428,8 +1434,19 @@ it("evicts a provider when its opening disk read fails and retries only its leas
   const capture = captureOn(fixture, {
     writeTypingCheckpoint: async () => {},
     openRustYDocProviderSession: async (options) => {
-      if (!evictions) return openEngineYdocProviderSession({ ...options, transport });
-      return fixture.openProvider(options);
+      if (evictions) return fixture.openProvider(options);
+      const provider = await openEngineYdocProviderSession({
+        ...options,
+        transport,
+        settleDebounceMs: 0,
+      });
+      // Let a peer's save timer come due before initialization can finish.
+      const peer = new Y.Doc();
+      peer.getText("plainText").insert(0, "remote");
+      engine.applyRemoteUpdate(engine.activeSessionIds()[0]!, Y.encodeStateAsUpdate(peer));
+      peer.destroy();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return provider;
     },
   });
   const path = join(fixture.rootPath, "note.md");

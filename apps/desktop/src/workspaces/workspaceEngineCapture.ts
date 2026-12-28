@@ -7846,13 +7846,13 @@ export function createWorkspaceEngineCapture(
               : `dohc could not save the last edits to ${path}. ${errorMessage(cause)}`,
             { cause },
           );
-        await liveDocuments.closeSessions(
-          "all",
-          "Saved latest edits before copying the workspace",
-          {
-            failure: stuck,
-          },
-        );
+        for (const path of [...failedOpenEvictions.keys(), ...liveDocuments.sessions.keys()]) {
+          await liveDocuments
+            .closeSessions([path], "Saved latest edits before copying the workspace")
+            .catch((error: unknown) => {
+              throw stuck(path, error);
+            });
+        }
         for (const [path, write] of [...liveDocuments.pendingWrites]) {
           if (!write.stoodDown)
             await write.pay().catch((error: unknown) => {
