@@ -50,12 +50,61 @@ it("runs the engine from the garage as often as you press", async () => {
   expect(under.dataset.ran).toBeUndefined();
   for (let press = 0; press < 2; press++) {
     under.querySelector(".bench").click();
-    expect(under.dataset.ran).toBe("");
+    expect(under.dataset.ran).toBe("all");
     // Cleared first, so a screen reader hears the same result again.
     expect(status.textContent).toBe("");
     vi.advanceTimersByTime(100);
-    expect(status.textContent).toContain("six jobs");
+    expect(status.textContent).toContain("six cylinders");
   }
+});
+
+it("runs code in the sandbox and shows what stopped it", async () => {
+  const workers = [];
+  vi.stubGlobal(
+    "Worker",
+    class {
+      postMessage = vi.fn();
+      terminate = vi.fn();
+      constructor() {
+        workers.push(this);
+      }
+    },
+  );
+  await mount(fixture.querySelector(".garage").hash);
+  const under = document.querySelector(".under");
+  const output = under.querySelector("output");
+  // Nothing loads before a press.
+  expect(workers).toHaveLength(0);
+
+  const [files, , forever] = under.querySelectorAll(".tries button");
+  // The box starts with the first example.
+  expect(under.querySelector("textarea").value).toBe(files.value);
+  forever.click();
+  expect(workers[0].postMessage).toHaveBeenCalledWith(under.querySelector("textarea").value);
+  expect(under.querySelector("textarea").value).toContain("while (true)");
+  expect(under.dataset.running).toBe("");
+  expect(output.textContent).toBe("Running");
+
+  // A second press replaces the first run.
+  files.click();
+  expect(workers[0].terminate).toHaveBeenCalled();
+  workers[1].onmessage({ data: { ok: false, reason: "files", text: "ReferenceError: x" } });
+  expect(under.dataset.running).toBeUndefined();
+  expect(under.dataset.ran).toBe("3");
+  expect(output.textContent).toContain("no way to open files");
+  expect(output.querySelector("code").textContent).toBe("ReferenceError: x");
+
+  under.querySelector("textarea").value = "'<b>hi</b>'";
+  under.querySelector(".verdict button").click();
+  expect(workers[2].postMessage).toHaveBeenCalledWith("'<b>hi</b>'");
+  workers[2].onmessage({ data: { ok: true, text: "<b>hi</b>" } });
+  expect(under.dataset.ran).toBeUndefined();
+  expect(output.querySelector("code").innerHTML).toBe("&lt;b&gt;hi&lt;/b&gt;");
+
+  files.click();
+  workers[3].onerror();
+  expect(under.dataset.running).toBeUndefined();
+  expect(output.textContent).toContain("couldn’t load");
 });
 
 describe("download architecture", () => {

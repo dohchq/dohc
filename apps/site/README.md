@@ -83,8 +83,10 @@ morning valley, stops at the garage and the desk by the window, and ends with a 
 valley at night. Between those places, widgets show one job at a time.
 
 The valley uses one pixel illustration per theme and a separate composition for narrow screens.
-The garage links to the engine. Its six cylinders stand for the six jobs
-in the list beside it. Starting it fires them in order, one frame of `sparks.png` each.
+The six cylinders of the garage's engine stand for the six jobs below it. Starting it fires them
+in order, one frame of `sparks.png` each. The code panel beside it runs what you type for real, in the
+QuickJS build that runs an app's actions, with the same memory and time limits (`src/sandbox.ts`).
+It runs in a worker that loads on the first press. When the engine stops the code, the third cylinder stays lit.
 `garage-wall.png` continues the wall beside the engine, and `desk.png` continues the desk below
 the window. The four `sunset` and `dusk` images are 64-pixel sky tiles, shown at four times their size.
 `smoke.png` holds 24 frames of chimney smoke. `fade.png` breaks the forest up into the page.

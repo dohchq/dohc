@@ -13,8 +13,10 @@
   },
   "dependencies": {
     "@dohc/workspace-core": "workspace:*",
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "marked": "17.0.6",
-    "posthog-js": "1.445.1"
+    "posthog-js": "1.445.1",
+    "quickjs-emscripten-core": "0.32.0"
   },
   "devDependencies": {
     "@types/node": "^24.13.3",

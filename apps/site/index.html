@@ -168,31 +168,51 @@
   </section>
 
   <section class="under" id="under-the-hood" data-theme="dark" aria-labelledby="under-title">
-    <div class="section-head">
-      <h2 id="under-title">dohc has its<br>own runtime</h2>
-      <p class="section-lede">It runs your agent’s apps on your computer, with nothing extra to install.</p>
+    <div class="garage-floor">
+      <div class="section-head">
+        <h2 id="under-title">dohc has its<br>own runtime</h2>
+        <p class="section-lede">It runs the apps your agent makes, right on your own computer. It’s built on QuickJS and SQLite.</p>
+      </div>
+      <button type="button" class="bench">
+        <span class="engine-art">
+          <img class="backdrop" src="/bench.png" width="340" height="268" loading="lazy" alt="">
+          <img class="block" src="/inline-six.png" width="248" height="218" alt="A six-cylinder engine on a workbench. Each cylinder lights up for one job dohc does." loading="lazy" decoding="async" />
+          <img class="covers" src="/cam-covers.png" width="248" height="218" alt="" loading="lazy" decoding="async" />
+          <span class="fire"></span>
+          <img class="cat" src="/awake.png" width="26" height="11" alt="" loading="lazy" decoding="async" />
+        </span>
+        <span class="btn"><span>Start the engine</span><span>Run it again</span></span>
+      </button>
+      <p class="visually-hidden" role="status" data-result="All six cylinders have fired, one for each job the runtime does."></p>
+      <form class="rig">
+        <h3>Try to break the sandbox</h3>
+        <p>Try an example or edit the code. It runs in your browser using the same QuickJS as dohc.</p>
+        <div class="tries">
+          <button type="button" value="require(&quot;node:fs&quot;)&#10;  .readFileSync(&quot;notes.txt&quot;, &quot;utf8&quot;)">Read my files</button>
+          <button type="button" value="fetch(&quot;https://example.com&quot;)&#10;  .then(page =&gt; page.text())">Go online</button>
+          <button type="button" value="let count = 0;&#10;while (true) {&#10;  count++;&#10;}">Run forever</button>
+        </div>
+        <textarea rows="4" aria-label="JavaScript code you can edit and run" spellcheck="false" autocapitalize="off" autocomplete="off">require("node:fs")
+  .readFileSync("notes.txt", "utf8")</textarea>
+        <div class="verdict">
+          <output data-running="Running" data-finished="Result" data-failed="The code engine couldn’t load. Reload the page and try again." data-files="The sandbox has no way to open files." data-online="The sandbox has no way to connect to the internet." data-time="The sandbox stopped the loop after 1 second." data-memory="The code asked for more than 24 MB of memory."></output>
+          <button>Run</button>
+        </div>
+      </form>
     </div>
-    <button type="button" class="bench">
-      <span class="engine-art">
-        <img class="backdrop" src="/bench.png" width="340" height="268" loading="lazy" alt="">
-        <img class="block" src="/inline-six.png" width="248" height="218" alt="A six-cylinder engine on a workbench. Each cylinder lights up for one job dohc does." loading="lazy" decoding="async" />
-        <img class="covers" src="/cam-covers.png" width="248" height="218" alt="" loading="lazy" decoding="async" />
-        <span class="fire"></span>
-        <img class="cat" src="/awake.png" width="26" height="11" alt="" loading="lazy" decoding="async" />
-      </span>
-      <span class="btn"><span>Start the engine</span><span>Run it again</span></span>
-    </button>
-    <p class="visually-hidden" role="status" data-result="The engine has shown all six jobs the runtime does."></p>
     <div class="jobs">
       <ol>
-        <li><b>Builds your app</b> <span>It uses the code in your folder.</span></li>
-        <li><b>Checks permissions</b> <span>You choose what the app can see and edit.</span></li>
-        <li><b>Limits the code</b> <span>A button’s code can’t open files or go online.</span></li>
-        <li><b>Queues changes</b> <span>Each edit waits for the last one to finish.</span></li>
-        <li><b>Saves whole changes</b> <span>If one part fails, nothing gets saved.</span></li>
-        <li><b>Records changes</b> <span>You can see each one in History.</span></li>
+        <li><b>Builds your app</b> <span>It uses the code in your folder.</span> <a href="https://github.com/dohchq/dohc/blob/main/docs/engineering/app-compiler.md">How esbuild bundles apps without installs</a></li>
+        <li><b>Checks permissions</b> <span>You choose what the app can see and edit.</span> <a href="https://github.com/dohchq/dohc/blob/main/docs/engineering/security-boundaries.md#app-approval-pins-code-and-capabilities">Why code changes need your approval</a></li>
+        <li><b>Limits app actions</b> <span>A button’s code can’t open files or go online.</span> <a href="https://github.com/dohchq/dohc/blob/main/packages/app-backend-runtime/src/guest.test.ts">QuickJS in WebAssembly · 24 MB · 1 second</a></li>
+        <li><b>Queues changes</b> <span>Each edit waits for the last one to finish.</span> <a href="https://github.com/dohchq/dohc/blob/main/packages/app-backend-runtime/README.md#persistent-materialization">How dohc queues edits per list</a></li>
+        <li><b>Prevents partial saves</b> <span>If one part fails, none of that change is saved.</span> <a href="https://github.com/dohchq/dohc/blob/main/packages/app-backend-runtime/src/supervisor.test.ts">SQLite test for an interrupted save</a></li>
+        <li><b>Records changes</b> <span>You can see every edit to your lists in History.</span> <a href="https://github.com/dohchq/dohc/blob/main/packages/app-backend-runtime/README.md#persistent-materialization">How the log rebuilds data without the app</a></li>
       </ol>
-      <a href="/docs/runtime">How the dohc runtime works</a>
+      <div>
+        <p>Only the code behind app actions runs in this sandbox. The app’s window can send what it reads online, so check permissions before you approve.</p>
+        <p><a href="/docs/runtime">How the dohc runtime works</a> <a href="/engineering/sandboxed-personal-apps">Isolation layers and known gaps</a></p>
+      </div>
     </div>
   </section>
 
