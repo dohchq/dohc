@@ -1172,7 +1172,6 @@ impl PullContinuation {
 /// cursor, token, reference cursor, or queued ops change, and re-probed if any
 /// store mutation occurred while network I/O released the writer.
 struct PreparedPullHydration {
-    workspace_id: String,
     identity: crate::SyncIdentity,
     current: Option<RelayCursor>,
     pull_token: String,
@@ -1571,16 +1570,14 @@ impl PullContinuation {
     fn reads_share_log_page(&self, share_id: &str, starting_cursor: i64, page: usize) -> bool {
         let mut reads = lock_or_recover(&self.3);
         let pull = (share_id.to_owned(), starting_cursor);
-        if reads.as_ref().is_none_or(|reads| reads.pull != pull) {
-            *reads = Some(ShareLogReads {
-                pull,
-                began: std::time::Instant::now(),
-                pages_decided: 0,
-            });
+        if reads.as_ref().is_some_and(|reads| reads.pull != pull) {
+            *reads = None;
         }
-        let Some(reads) = reads.as_mut() else {
-            return true;
-        };
+        let reads = reads.get_or_insert_with(|| ShareLogReads {
+            pull,
+            began: std::time::Instant::now(),
+            pages_decided: 0,
+        });
         if page > reads.pages_decided {
             if reads.pages_decided > 0 && reads.began.elapsed() >= SHARE_LOG_EMPTY_PAGES_BUDGET {
                 return false;
@@ -3490,12 +3487,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             });
         if result.is_ok() {
             lock_or_recover(&self.continuation.1).take();
-            lock_or_recover(&self.continuation.5).take();
         } else if !self.transport.request_pending()
             && !matches!(&result, Err(RelayError::ValidationPending(_)))
             && lock_or_recover(&self.pending_preparation).is_none()
         {
-            lock_or_recover(&self.continuation.5).take();
             self.abandon_fetch_pull(store, workspace_id, faults)?;
         }
         result
@@ -3584,8 +3579,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let cached = lock_or_recover(&self.continuation.5)
             .take()
             .filter(|state| {
-                state.workspace_id == workspace_id
-                    && state.identity == identity
+                state.identity == identity
                     && state.current == current
                     && state.pull_token == pull_token
                     && state.reference_after == reference_after
@@ -3678,7 +3672,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     &self.continuation.6,
                 )?;
                 PreparedPullHydration {
-                    workspace_id: workspace_id.to_owned(),
                     identity: identity.clone(),
                     current: current.clone(),
                     pull_token: pull_token.clone(),
