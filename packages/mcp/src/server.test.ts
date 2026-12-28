@@ -199,12 +199,56 @@ describe("share-level tool profiles", () => {
     expect(parseArgs(["--workspace", "."]).root).toBe(process.cwd());
   });
 
+  it.each([undefined, "view", "comment", "edit"] as const)(
+    "keeps the introduction within advertised tools at %s access",
+    async (shareAccess) => {
+      const { names, client } = await connectedToolNames({ root: "/w", home: "/h", shareAccess });
+      const instructions = client.getInstructions()!;
+      for (const tool of instructions.match(/dohc_[a-z_]+/g) ?? []) expect(names).toContain(tool);
+      expect(instructions).toContain("resolvedByMessageId");
+      if (shareAccess) {
+        expect(instructions).toContain("received canvas");
+        expect(instructions).not.toMatch(/verifyFrontend|prepareLocal|dohc_place_widget/);
+        expect(instructions.includes("bounds only")).toBe(shareAccess === "edit");
+      } else {
+        expect(instructions).toContain("dohc_place_widget");
+        expect(instructions).toContain("verifyFrontend");
+      }
+    },
+  );
+
+  it("leaves decisions and polling out of a desktop automation's reply-only session", async () => {
+    const { client } = await connectedToolNames({
+      root: "/w",
+      home: "/h",
+      runId: "run_wake",
+      tools: new Set(["dohc_reply_to_chat"]),
+    });
+    expect(client.getInstructions()).toContain("dohc_reply_to_chat");
+    expect(client.getInstructions()).not.toMatch(
+      /needsDecision|dohc_wait|dohc_read|guide|canvas|app/i,
+    );
+  });
+
+  it.each([
+    ["dohc_publish_app", "verifyFrontend"],
+    ["dohc_write_file", "preserve intervening edits"],
+    ["dohc_read_drawing", "dohc_read_drawing"],
+    ["dohc_create_document", "dohc://guides/skill"],
+  ])("keeps relevant guidance for %s alone", async (tool, expected) => {
+    const { client } = await connectedToolNames(parseArgs(["--tool", tool]));
+    const instructions = client.getInstructions()!;
+    expect(instructions).toContain(expected);
+    expect(new Set(instructions.match(/dohc_[a-z_]+/g))).toEqual(new Set([tool]));
+  });
+
   it("offers only the tools named with --tool", async () => {
     const ctx = parseArgs(["--workspace", "/w", "--home", "/h", "--tool", "dohc_reply_to_chat"]);
     const { names, client } = await connectedToolNames(ctx);
     expect(names).toEqual(["dohc_reply_to_chat"]);
     expect(client.getInstructions()).toContain("dohc_reply_to_chat");
     expect(client.getInstructions()).not.toMatch(/dohc_read_chat|dohc_wait_for_messages/);
+    expect(client.getInstructions()).not.toMatch(/app|Collection|approve|publish|canvas|guides/i);
     const view = parseArgs([
       "--share-access",
       "view",
@@ -213,7 +257,11 @@ describe("share-level tool profiles", () => {
       "--tool",
       "dohc_read_file",
     ]);
-    expect((await connectedToolNames(view)).names).toEqual(["dohc_read_file"]);
+    const read = await connectedToolNames(view);
+    expect(read.names).toEqual(["dohc_read_file"]);
+    expect(read.client.getInstructions()).not.toMatch(
+      /approve|publish|needsDecision|create|edit /i,
+    );
   });
 
   it("sends only describe and invoke by list ID from a received canvas to the desktop", async () => {

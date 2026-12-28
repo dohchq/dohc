@@ -2,7 +2,7 @@ import { OWNER_WAKE_PREFIX } from "@dohc/automation-executor/automation-chat";
 import { automationWakeBody } from "../automations/automationAgentWake";
 import type { AwaitableAgentDispatchStore } from "./awaitableAgentDispatchStore";
 import { roomThreadTitle } from "../workspaces/roomReads";
-import { renderThreadMarkdown } from "@dohc/cli/thread-markdown";
+import { formatMessageHandle, renderThreadMarkdown } from "@dohc/cli/thread-markdown";
 import type { CliShowThreadResult } from "@dohc/cli/protocol";
 import type {
   ChatMessage,
@@ -33,6 +33,7 @@ interface RunnerThreadContextInput {
   workspaceId: WorkspaceId;
   threadId: ChatThreadId;
   askingMessageId: string;
+  runId: string;
   /** How this run reads what was left out, when it can. */
   readEarlier?: string;
   /**
@@ -213,7 +214,20 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     messages = [...messages.slice(0, kept), ...messages.slice(kept + 1)];
     markdown = render(messages);
   }
-  return markdown;
+  // One run can absorb several requests. Only name visible messages claimed by this run.
+  const requests = messages
+    .filter(
+      (message) =>
+        message.id === input.askingMessageId ||
+        message.agentRequests?.some(
+          (request) => request.runId === input.runId && request.state === "running",
+        ),
+    )
+    .map((message) => formatMessageHandle(message.id));
+  const scope = requests.length
+    ? `Requests for this run: ${requests.join(", ")}\nUse other messages as context only.`
+    : "The request is unavailable. Do not act on other messages.";
+  return `${scope}\n\n${markdown}`;
 }
 
 // The thread a reply sits in: the message it hangs from, then every reply

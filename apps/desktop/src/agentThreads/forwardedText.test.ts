@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { forwardedMessageText, type CliForThread } from "./forwardedText";
+import { introductionText, forwardedMessageText, type CliForThread } from "./forwardedText";
 
 const cli: CliForThread = { program: '"/opt/dohc/dohc"', notes: [] };
 
@@ -16,6 +16,14 @@ describe("what a forwarded thread is told", () => {
       body: "Add a restock column.",
       note: null,
     });
+    for (const instructions of [text, introductionText({ cli, agentName: "Chief" })]) {
+      expect(instructions).toContain("Ask once in the originating dohc chat");
+      expect(instructions).not.toContain("Ask once in this thread");
+    }
+    expect(text).toContain("answer in");
+    expect(text).toContain("--attach");
+    expect(text).toContain("--needs-decision");
+    expect(text).not.toContain("dohc_reply_to_chat");
     const commands = text.split("\n").filter((line) => line.includes("--agent-id chief"));
     expect(commands.length).toBeGreaterThan(0);
     for (const line of commands)

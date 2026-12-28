@@ -243,7 +243,7 @@ function codexReplyServer(args) {
     (sandbox.length > 0 && config.get("windows.sandbox") !== "'unelevated'") ||
     (sandbox.length > 1 && config.get("windows.allow_mxc") !== "false") ||
     config.get("mcp_servers.dohc-run.required") !== "true" ||
-    config.get("mcp_servers.dohc-run.env_vars") !== "['DOHC_RUN_SECRET']" ||
+    config.get("mcp_servers.dohc-run.env_vars") !== "['DOHC_RUN_SECRET','DOHC_RUN_ID']" ||
     JSON.stringify(args.slice(0, 3)) !==
       JSON.stringify(["exec", "--config", "approval_policy=never"]) ||
     JSON.stringify(args.slice(-tail.length)) !== JSON.stringify(tail) ||
@@ -317,7 +317,7 @@ function startCodexOutput(args) {
 
 // Start the dohc MCP server a launch names, outside the runner's environment,
 // check the tools it offers with `offersTools`, and make each of `calls` in
-// order. The server keeps the run's secret: Claude Code passes its own
+// order. The server keeps the run ID and secret. Claude Code passes its own
 // environment, and Codex the variables the launch names, which
 // codexReplyServer checks. With `printResults`, each result goes to the run's log.
 function callMcpTools(launch, offersTools, calls, printResults = false, onResult) {
@@ -325,7 +325,7 @@ function callMcpTools(launch, offersTools, calls, printResults = false, onResult
     dirname(fileURLToPath(import.meta.url)),
     "../../../../packages/mcp/bin/dohc-mcp.js",
   );
-  const { DOHC_RUN_ID: _runId, DOHC_CHAT_THREAD: _thread, ...env } = process.env;
+  const { DOHC_CHAT_THREAD: _thread, ...env } = process.env;
   const child = spawn(process.execPath, [server, ...launch.args], {
     cwd: launch.cwd,
     env,

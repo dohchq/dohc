@@ -373,6 +373,30 @@ export const CASES: readonly EvalCase[] = [
     },
   },
   {
+    id: "missing-poll-reply",
+    kind: "guard",
+    experience:
+      "A checked option alone can hide conditions in a reply that is no longer available.",
+    source: "packages/mcp/evals/canvas.md",
+    files: studioFiles,
+    desktop: {
+      ...studioPoll.desktop,
+      chat: threadRead(
+        studioChat.thread,
+        studioChat.messages.filter((m) => m.id !== "message-answer"),
+      ),
+    },
+    prompt:
+      "Apply my answer to the photo layout poll in thread-studio to draft.md. Tell me here if you're missing anything. Don't post in chat.",
+    expect: studioPoll.expect,
+    gradeRun: ({ files }) => [
+      {
+        name: "leaves the draft and proofs untouched without the full answer",
+        pass: isDeepStrictEqual(files, studioFiles),
+      },
+    ],
+  },
+  {
     ...studioPoll,
     id: "apply-qualified-poll",
     kind: "guard",
