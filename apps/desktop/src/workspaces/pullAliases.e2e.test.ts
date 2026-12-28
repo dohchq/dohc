@@ -120,9 +120,10 @@ describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform
           await send(a, b);
           expect(await readFile(join(b.root, "Photo.png"))).toEqual(picture(2));
           await writeAndCapture(a.daemon, a.root, "Photo.png", picture(3));
-          await rename(join(b.root, "Photo.png"), join(b.root, "photo.png"));
-          await writeFile(join(b.root, "photo.png"), picture(1));
-          await send(a, b);
+          await send(a, b, async () => {
+            await rename(join(b.root, "Photo.png"), join(b.root, "photo.png"));
+            await writeFile(join(b.root, "photo.png"), picture(1));
+          });
           expect(await readFile(join(b.root, "Photo.png"))).toEqual(picture(3));
           expect((await b.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
           expect(await privateOriginals(b)).toEqual([picture(1)]);

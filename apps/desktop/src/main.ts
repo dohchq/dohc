@@ -838,6 +838,8 @@ import {
   systemKeyCipherFor,
   type TokenCipher,
 } from "./workspaces/cloudCredentialStore";
+import { createPrivateDraftActions } from "./workspaces/privateDraftActions";
+import { checkPrivateDraftDestination, PrivateDraftDestinationError, withSafePrivateDraftDestination } from "./workspaces/privateDraftDestination";
 import { draftEnrollment } from "./workspaces/privateDraftEnrollment";
 import { createCloudSessionEnd } from "./workspaces/cloudSessionEnd";
 import { createCanvasThreads } from "./agentThreads/canvasThreads";
@@ -2080,6 +2082,7 @@ function chatWakeSession(
 }
 const credentialSessionCache = new CredentialSessionCache<CloudSessionCredentials>(
   (snapshot, settled) => {
+    privateDraftActions?.revokeAll();
     ownerDeliveryCredentialLifetime.abort();
     ownerDeliveryCredentialLifetime = new AbortController();
     phoneAppSender?.credentialsChanged();
@@ -2281,13 +2284,13 @@ const shareHandoffRedemption = createShareHandoffRedemptionCoordinator({
   credentialSnapshot: () => credentialSessionCache.snapshot(),
   fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS),
   handleUnauthorized: (requestCredentials) =>
-    handleRelayUnauthorized({
+    credentialSessionCache.afterPublication(()=>handleRelayUnauthorized({
       requestCredentials,
       currentCredentials: cachedCredentials,
       clearCachedCredentials: endSessionForServer,
       ...cloudSessionChange(),
       invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
-    }),
+    })),
   publishStatus: publishShareHandoffStatus,
 });
 // When the window that took a handoff closes, the next workspace window takes
@@ -2357,13 +2360,13 @@ const shareChanges = createShareChangeGate(relayFetchWithTimeout(RELAY_FETCH_TIM
 const relayShareFetch = shareChanges.fetch;
 
 const relayShareUnauthorized = (credentials: RelayShareCredentials) =>
-  handleRelayUnauthorized({
+  credentialSessionCache.afterPublication(()=>handleRelayUnauthorized({
     requestCredentials: credentials,
     currentCredentials: cachedCredentials,
     clearCachedCredentials: endSessionForServer,
     ...cloudSessionChange(),
     invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
-  });
+  }));
 
 const relayShareResponses = createRelayShareResponses({
   fetch: relayShareFetch,
@@ -3160,6 +3163,77 @@ function anotherWindowShowsWorkspace(workspaceId: string, except?: WebContents) 
         ),
     );
 }
+
+const draftOwnersDirectory = () => join(stateDir(), "private-draft-owners");
+function exportDestination(path:string) {
+  return {
+    path,
+    // This includes unfinished joins. Share mounts live under their host.
+    workspaceRoots:()=>listWorkspaces().map(entry=>entry.rootPath),
+    appFolders:()=>[stateDir(),app.getPath("userData"),app.getPath("sessionData")],
+  };
+}
+const privateDraftActions = process.platform !== "win32" ? undefined : createPrivateDraftActions<BrowserWindow>({
+  enrollmentDirectory:draftOwnersDirectory,
+  session(workspaceId) {
+    const home=findWorkspace(workspaceId);
+    if (!home || shareViewIsPresent(home.shareView)) return null;
+    try {
+      const {attachmentId}=workspaceAuthorities.currentBinding(workspaceId);
+      return {home,credentials:cachedCredentials,generation:credentialCacheGeneration,attachmentId};
+    } catch {
+      return null;
+    }
+  },
+  windowAuthority(window,workspaceId,purpose) {
+    if (window.isDestroyed() || window.webContents.isDestroyed() ||
+        !desktopWindows.showsNotices(window) || !isTrustedFrame(window.webContents.getURL())) return null;
+    const session=currentWindowSession(rendererWorkspaceSessions.current(window.webContents),workspaceAuthorities);
+    if (purpose==="forget") return session ?? window.webContents.mainFrame;
+    return session?.workspaceId===workspaceId && session.isCurrent() ? session : null;
+  },
+  withEngine:(workspaceId,attachmentId,work)=>withWorkspaceAttachmentAsync({workspaceId,attachmentId},lease=>{
+    const sessions=requireEngineSessions();
+    const workspace=engineWorkspaceForAuthority(lease);
+    return sessions.run(workspace,async binding=>{
+      const current=()=>{
+        lease.assertCurrent();
+        sessions.assertCurrentBinding(workspace,binding);
+      };
+      current();
+      const result=await work(new VersionedLiveAdapter(binding.client,binding.workspace,{workspaceId}),current);
+      current();
+      return result;
+    });
+  }),
+  withAccountHeld:work=>credentialSessionCache.withAccountHeld(work),
+  checkDestination:async path=>{
+    try{
+      await checkPrivateDraftDestination(exportDestination(path));
+      return "allowed";
+    } catch(error){
+      return error instanceof PrivateDraftDestinationError && error.code==="taken" ? "exists" : "refused";
+    }
+  },
+  withPublicationBarrier:(path,publish)=>withSafePrivateDraftDestination(exportDestination(path),async held=>{
+    await held.recheck();
+    await publish();
+  }),
+  saveFolder:async ()=>{
+    for (const location of ["downloads","documents"] as const){
+      const folder=app.getPath(location);
+      try{
+        await checkPrivateDraftDestination(exportDestination(join(folder,randomUUID())));
+        return folder;
+      }catch{
+        // Try another local folder. The final chosen path is checked again.
+      }
+    }
+    return null;
+  },
+  showMessageBox:(options,window)=>showMessageBox(options,window),
+  showSaveDialog:(window,options)=>dialog.showSaveDialog(window,options),
+});
 
 function liveDraftDirectory() {
   return join(stateDir(), "live-draft-recovery");
@@ -4074,7 +4148,7 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
         draftStamp: async () => {
           const generation = credentialCacheGeneration;
           const { binding } = await runEngineAdapter(requireEngineSessions(), workspace, (adapter) => adapter.privateDraftBinding());
-          const enrollment = await draftEnrollment(join(stateDir(), "private-draft-owners"), () => {
+          const enrollment = await draftEnrollment(draftOwnersDirectory(), () => {
             const home = findWorkspace(workspace.workspaceId);
             if (!home || generation !== credentialCacheGeneration ||
                 !workspaceRootsMatch(home.rootPath, workspace.rootPath) ||
@@ -8648,7 +8722,7 @@ const deleteMessage = createMessageDeleteAction<RegistryEntry, CloudSessionCrede
 const serverAccountDeletion = createServerAccountDeletion({
   credentials: loadAndCacheCurrentCredentials,
   workspaces: listWorkspaces,
-  disconnect: async (deleted) => {
+  disconnect: async (deleted) => credentialSessionCache.afterPublication(async () => {
     // Also while its session has run out: the windows still show that account's work.
     if (!windowAccount.is(datasetCopyOwnerKey(deleted))) {
       try {
@@ -8668,7 +8742,7 @@ const serverAccountDeletion = createServerAccountDeletion({
       notifyWorkspaceActivity: () => notifyRenderer(),
       notifyCloudSessionChanged: () => notifyCloudSessionChanged("ready"),
     });
-  },
+  }),
 });
 
 const documentProjection = createDocumentProjectionWorker();
@@ -9375,13 +9449,13 @@ async function relayAccountSession() {
       fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS),
     },
     unauthorized: async () => {
-      await handleRelayUnauthorized({
+      await credentialSessionCache.afterPublication(()=>handleRelayUnauthorized({
         requestCredentials: credentials,
         currentCredentials: cachedCredentials,
         clearCachedCredentials: endSessionForServer,
         ...cloudSessionChange(),
         invalidatePersistedSessionIf: invalidateSessionAndDirectCache,
-      });
+      }));
     },
   };
 }
@@ -11723,6 +11797,7 @@ function registerIpcHandlers(): AgentDoors {
     registerHandler: handleIpc,
     assertTrustedSender,
     cloudLogin,
+    afterPublication: change=>credentialSessionCache.afterPublication(change),
     clearCachedCredentials,
     signOutCachedCredentials,
     endSession: (session) => void cloudSessionEnd.end(session),
