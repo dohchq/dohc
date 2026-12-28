@@ -67,7 +67,7 @@ export const workspaceWords = {
   captureDestination: "To Incoming",
   captureQueuedToCanvas: (canvas: string) => `Waiting to add to ${canvas} and Incoming`,
   captureCanvasLost:
-    "This phone couldn’t read the canvas destination. You can still save to Incoming.",
+    "This phone could not read the canvas destination. You can still save to Incoming.",
   captureToCanvas: (canvas: string, home: string) => `To ${canvas} and Incoming in ${home}`,
   capturePlaced: (canvas: string) => `Added to ${canvas} and saved to Incoming`,
   captureUnconfirmed: (canvas: string) =>

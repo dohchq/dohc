@@ -815,15 +815,13 @@ it("keeps the private question while bringing a new Room draft into focus", asyn
   vi.stubGlobal("dohcDesktop", {
     ...bridgeMock,
     ...chat.port,
-    preparePrivateAsk: vi
-      .fn()
-      .mockResolvedValue({
-        preview: "Stock?",
-        work: [],
-        revision: "v1",
-        draftKey: "stock",
-        agents: [{ id: "nova", name: "Nova" }],
-      }),
+    preparePrivateAsk: vi.fn().mockResolvedValue({
+      preview: "Stock?",
+      work: [],
+      revision: "v1",
+      draftKey: "stock",
+      agents: [{ id: "nova", name: "Nova" }],
+    }),
   });
   chat.addThread("shop-thread", "Shop");
   chat.post("shop-thread", "request", "Stock?");

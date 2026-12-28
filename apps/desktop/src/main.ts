@@ -99,7 +99,7 @@ import { UpdateStateEvent } from "@dohc/workspace-contracts/desktop-update";
 import type { ScheduleHostResult } from "@dohc/workspace-contracts/relay";
 import { statusStopsWorkspace, stoppedWorkspaceCall } from "./ipc/stoppedWorkspaceCalls";
 import { createWorkLinkActivations, createWorkLinks } from "./workspaces/workLinks";
-import { makeAfterCapture, makeFolderReference } from "./workspaces/folderReference";
+import { makeAfterCapture, makeFolderReference, missingAsNull } from "./workspaces/folderReference";
 import { createLargeFiles } from "./workspaces/largeFiles";
 import { readLargeFileSync } from "./workspaces/largeFileSync";
 import { createDescribeWorkReferencesHandler } from "./ipc/workLinksIpc";
@@ -14367,24 +14367,30 @@ function registerIpcHandlers(): AgentDoors {
         const confirmed = await withEngineAdapter(
           operation.workspace,
           async (adapter) => {
-            const { reference } = await adapter.makeWorkReference({
-              workspaceId,
-              target: { kind: "file", objectId },
-              signal,
-            });
+            const unavailable = "This file moved or is no longer available. Check History.";
+            const made = await missingAsNull(() =>
+              adapter.makeWorkReference({
+                workspaceId,
+                target: { kind: "file", objectId },
+                signal,
+              }),
+            );
+            if (!made) throw new Error(unavailable);
+            const { reference } = made;
             const resolved = await adapter.resolveWorkReference({ workspaceId, reference, signal });
-            return resolved.status === "found" &&
-              resolved.state === "live" &&
-              resolved.path === path &&
-              resolved.target.kind === "file" &&
-              resolved.target.objectId === objectId
-              ? reference
-              : null;
+            if (
+              resolved.status !== "found" ||
+              resolved.state !== "live" ||
+              resolved.path !== path ||
+              resolved.target.kind !== "file" ||
+              resolved.target.objectId !== objectId
+            )
+              throw new Error(unavailable);
+            return reference;
           },
           signal,
         );
-        if (!confirmed)
-          throw new Error("This file moved or is no longer available. Check History.");
+        if (!confirmed) throw new Error("The workspace engine is not running.");
         return confirmed;
       }
       const make = () =>
