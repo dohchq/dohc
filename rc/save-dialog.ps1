@@ -9,6 +9,7 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class CopyDialog {
+ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string kind, string title);
  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint relation);
@@ -25,15 +26,15 @@ if ($hwnd -eq [IntPtr]::Zero) { throw "Save a copy was not visible" }
 [void][CopyDialog]::GetWindowThreadProcessId($hwnd,[ref]$processId)
 [void][CopyDialog]::GetWindowThreadProcessId([CopyDialog]::GetWindow($hwnd,4),[ref]$ownerId)
 if ($processId -ne $AppProcess -and $ownerId -ne $AppProcess) {throw "Not the test window ($processId, $ownerId vs $AppProcess)"}
-$dialog=$element::FromHandle($hwnd)
-function Find-DialogControl([string]$Id) {
-  $dialog.FindFirst($scope::Descendants,[System.Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty,$Id))
+Add-Type -AssemblyName System.Windows.Forms
+function Send-DialogKeys([string]$Keys) {
+  if ([CopyDialog]::GetForegroundWindow() -ne $hwnd) {throw "The save dialog is not active"}
+  [System.Windows.Forms.SendKeys]::SendWait($Keys)
+  Start-Sleep -Milliseconds 300
 }
-$editor=Find-DialogControl "1001"
-if (!$editor) {
-  $group=Find-DialogControl "FileNameControlHost"
-  $editor=$group.FindFirst($scope::Descendants,[System.Windows.Automation.PropertyCondition]::new($element::ControlTypeProperty,[System.Windows.Automation.ControlType]::Edit))
-}
-$editor.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Target)
-$button=Find-DialogControl "1"
-$button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+if ($Target -notmatch '^[a-zA-Z]:[a-zA-Z0-9_\\ .-]+\.md$') { throw "Unexpected name" }
+# File name is focused when the dialog opens. Alt+N also focuses it on the English runner.
+Send-DialogKeys "%n"
+Send-DialogKeys "^a"
+Send-DialogKeys $Target
+Send-DialogKeys "{ENTER}"
