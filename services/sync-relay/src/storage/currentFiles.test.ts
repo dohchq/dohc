@@ -245,6 +245,29 @@ function largeFileHome(
 }
 const sha = (letter: string) => letter.repeat(64);
 
+it("seeks a single root and its descendants without walking prefix siblings", () => {
+  using home = largeFileHome();
+  const root = "Docs/é";
+  for (const suffix of ["", "-old", ".md", "/🚀.md", "/a/b", "0", "1"]) {
+    const path = root + suffix;
+    home.change(path, null, { path, sha: sha("a") }, { objectId: path });
+  }
+  const { sql, selectorParams } = currentFileStateQuery([root]);
+  const params = ["ws", "main", 0, 100, ...selectorParams];
+  const plan = home.db
+    .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+    .all(...params, 2)
+    .map((row) => row.detail)
+    .join("\n");
+  expect(plan).toContain("path=?");
+  expect(plan).toContain("path>? AND path<?");
+  expect(plan).not.toContain("TEMP B-TREE");
+  const query = home.db.prepare(sql);
+  const paths = (limit: number) => query.all(...params, limit).map((row) => row.path);
+  expect(paths(2)).toEqual([root, "Docs/é/a/b"]);
+  expect(paths(10)).toEqual([root, "Docs/é/a/b", "Docs/é/🚀.md"]);
+});
+
 it("replaces whichever side is current with the answer to a question about a large file", () => {
   for (const kept of ["first", "second", "deleted"] as const) {
     for (const startsFrom of ["first", "second"] as const) {
