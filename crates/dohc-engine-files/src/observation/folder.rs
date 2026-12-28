@@ -18,6 +18,8 @@ pub(super) struct Facts {
     pub modified: Option<std::time::SystemTime>,
     #[cfg(unix)]
     pub changed: (i64, i64),
+    #[cfg(windows)]
+    pub file_identity: Option<crate::FileIdentity>,
     pub hard_linked: bool,
     pub dataless: bool,
 }
@@ -321,6 +323,7 @@ pub(super) use windows::{Child, Folder};
 #[cfg(windows)]
 mod windows {
     use super::{Contents, Facts, Kind, RelativeProbe};
+    use crate::FileIdentity;
     use dohc_windows_files::in_place::{self, Entry};
     use std::borrow::Cow;
     use std::io;
@@ -330,7 +333,10 @@ mod windows {
     /// A folder by its path from the workspace root's real path. Each open
     /// under it is refused unless it is still at that path.
     #[derive(Clone)]
-    pub(in super::super) struct Folder(Rc<PathBuf>);
+    pub(in super::super) struct Folder {
+        path: Rc<PathBuf>,
+        volume: Option<u64>,
+    }
 
     pub(in super::super) struct Child(Entry);
 
@@ -344,17 +350,38 @@ mod windows {
         /// The workspace root. A link at the root itself is followed, as the
         /// workspace path names it.
         pub(in super::super) fn root(path: &std::path::Path) -> io::Result<Self> {
-            Ok(Self(Rc::new(in_place::root(path)?)))
+            let (root, path) = in_place::open_root(path)?;
+            let volume = if dohc_windows_files::keeps_file_ids(&root).unwrap_or(false) {
+                FileIdentity::of_file(&root).map(|id| id.volume())
+            } else {
+                None
+            };
+            Ok(Self {
+                volume,
+                path: Rc::new(path),
+            })
+        }
+
+        fn at(&self, path: PathBuf) -> Self {
+            Self {
+                path: Rc::new(path),
+                volume: self.volume,
+            }
         }
 
         pub(in super::super) fn open(&self, child: &Child) -> io::Result<Self> {
-            Ok(Self(Rc::new(self.0.join(&child.0.name))))
+            Ok(self.at(self.path.join(&child.0.name)))
         }
 
         pub(in super::super) fn list(
             &self,
         ) -> io::Result<impl Iterator<Item = io::Result<Child>> + use<>> {
-            Ok(in_place::list(&self.0)?.map(|entry| entry.map(Child)))
+            let listing = if self.volume.is_some() {
+                in_place::list_in_place_with_ids(&self.path)?
+            } else {
+                in_place::list(&self.path)?
+            };
+            Ok(listing.map(|entry| entry.map(Child)))
         }
 
         pub(in super::super) fn kind(&self, child: &Child) -> io::Result<Kind> {
@@ -372,6 +399,11 @@ mod windows {
                 symlink: child.0.link,
                 size: child.0.size,
                 modified: child.0.modified,
+                file_identity: self
+                    .volume
+                    .zip(child.0.id)
+                    .filter(|_| !child.0.link)
+                    .and_then(|(volume, id)| FileIdentity::windows(volume, id)),
                 hard_linked: false,
                 dataless: false,
             })
@@ -382,7 +414,7 @@ mod windows {
         /// opening file content and verifies exact stored spelling via
         /// `in_place::open_entry` + `stored_leaf_name` (O(1), no `read_dir`).
         pub(in super::super) fn probe_relative(&self, relative: &str) -> Option<RelativeProbe> {
-            let mut full = self.0.as_ref().clone();
+            let mut full = self.path.as_ref().clone();
             for segment in relative.split('/') {
                 if segment.is_empty()
                     || matches!(segment, "." | "..")
@@ -403,34 +435,30 @@ mod windows {
             }
             let parent_path = full.parent()?;
             let hard_linked = crate::identity::link_count(&file) != Some(1);
-            let modified = metadata.modified().ok();
-            let size = metadata.len();
+            let facts = self.file_facts(&file, &metadata);
             Some(RelativeProbe {
-                parent: Self(Rc::new(parent_path.to_path_buf())),
+                parent: self.at(parent_path.to_path_buf()),
                 child: Child(Entry {
                     name: leaf.into(),
                     folder: false,
                     link: false,
-                    size,
-                    modified,
+                    size: facts.size,
+                    modified: facts.modified,
                     id: None,
                 }),
                 facts: Facts {
-                    symlink: false,
-                    size,
-                    modified,
                     hard_linked,
-                    dataless: false,
+                    ..facts
                 },
             })
         }
 
         pub(in super::super) fn read(&self, child: &Child, cap: u64) -> Contents {
-            let opened = in_place::open_file(&self.0.join(&child.0.name))
+            let opened = in_place::open_file(&self.path.join(&child.0.name))
                 .and_then(|file| Ok((file.metadata()?, file)));
             match opened {
                 Ok((metadata, file)) if metadata.is_file() => {
-                    let facts = facts(&metadata);
+                    let facts = self.file_facts(&file, &metadata);
                     let digest = (facts.size <= cap)
                         .then(|| super::digest(file, cap))
                         .flatten();
@@ -449,17 +477,17 @@ mod windows {
         /// `.dohc/visibility.toml`, with the folder that holds it, or the
         /// facts of a `.dohc` that isn't a folder. Neither is followed.
         pub(in super::super) fn policy(&self) -> io::Result<(Facts, Option<(Self, Child)>)> {
-            let (parent, dohc) = in_place::open_entry(&self.0.join(".dohc"))?;
-            let parent = parent.metadata()?;
-            if !parent.is_dir() {
+            let (parent, dohc) = in_place::open_entry(&self.path.join(".dohc"))?;
+            let metadata = parent.metadata()?;
+            if !metadata.is_dir() {
                 // A link or file in its place still changes the policy
                 // verdict, so its own facts are listed.
-                return Ok((facts(&parent), None));
+                return Ok((self.file_facts(&parent, &metadata), None));
             }
             // Tests swap `.dohc` here, after it opened and before its file is read.
             super::super::before_open(".dohc");
-            let folder = Self(Rc::new(dohc));
-            let (file, _) = in_place::open_entry(&folder.0.join("visibility.toml"))?;
+            let folder = self.at(dohc);
+            let (file, _) = in_place::open_entry(&folder.path.join("visibility.toml"))?;
             let metadata = file.metadata()?;
             let child = Child(Entry {
                 name: "visibility.toml".into(),
@@ -469,17 +497,22 @@ mod windows {
                 modified: metadata.modified().ok(),
                 id: None,
             });
-            Ok((facts(&metadata), Some((folder, child))))
+            Ok((self.file_facts(&file, &metadata), Some((folder, child))))
         }
-    }
 
-    fn facts(metadata: &std::fs::Metadata) -> Facts {
-        Facts {
-            symlink: metadata.is_symlink(),
-            size: metadata.len(),
-            modified: metadata.modified().ok(),
-            hard_linked: false,
-            dataless: false,
+        fn file_facts(&self, file: &std::fs::File, metadata: &std::fs::Metadata) -> Facts {
+            Facts {
+                symlink: metadata.is_symlink(),
+                size: metadata.len(),
+                modified: metadata.modified().ok(),
+                file_identity: if self.volume.is_some() && metadata.is_file() {
+                    FileIdentity::of_file(file)
+                } else {
+                    None
+                },
+                hard_linked: false,
+                dataless: false,
+            }
         }
     }
 }

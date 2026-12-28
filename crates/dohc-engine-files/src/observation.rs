@@ -22,6 +22,8 @@ pub struct ObservedEntry {
     pub modified: Option<std::time::SystemTime>,
     #[cfg(unix)]
     pub changed: (i64, i64),
+    #[cfg(windows)]
+    pub file_identity: Option<crate::FileIdentity>,
     /// The path as NTFS and APFS compare names by default, so a rename that
     /// changes only case or Unicode normalization never reads as a deletion.
     #[cfg(any(windows, target_vendor = "apple"))]
@@ -29,6 +31,22 @@ pub struct ObservedEntry {
 }
 
 impl ObservedEntry {
+    /// A replacement can keep an old timestamp and size. A missing ID,
+    /// including on a volume that refuses extended listings, proves nothing.
+    fn changed_from(&self, old: &Self) -> bool {
+        #[cfg(windows)]
+        let changed = self
+            .file_identity
+            .zip(old.file_identity)
+            .is_some_and(|(new, old)| old.replaced_by(new));
+        #[cfg(unix)]
+        let changed = self.changed != old.changed;
+        changed
+            || self.symlink != old.symlink
+            || self.size != old.size
+            || self.modified != old.modified
+    }
+
     /// Group by folded key but keep distinct disk spellings. Even on Windows
     /// a verbatim path can distinguish folders such as `notes` and `notes.`.
     fn order(&self, other: &Self) -> std::cmp::Ordering {
@@ -270,6 +288,8 @@ impl ObservationWalker {
                     modified: facts.modified,
                     #[cfg(unix)]
                     changed: facts.changed,
+                    #[cfg(windows)]
+                    file_identity: facts.file_identity,
                 };
                 if let Some(check) = content.check(&dir, &child, &mut entry) {
                     digests.insert(entry.path.clone(), check);
@@ -447,6 +467,8 @@ impl ObservationWalker {
                 modified: facts.modified,
                 #[cfg(unix)]
                 changed: facts.changed,
+                #[cfg(windows)]
+                file_identity: facts.file_identity,
             };
             if let Some(check) = content.check(&parent, &child, &mut entry) {
                 digests.insert(entry.path.clone(), check);
@@ -493,6 +515,10 @@ impl ContentRule {
             #[cfg(unix)]
             {
                 entry.changed = facts.changed;
+            }
+            #[cfg(windows)]
+            {
+                entry.file_identity = facts.file_identity;
             }
         }
         Some(ContentCheck {
@@ -620,6 +646,8 @@ fn observe_visibility_policy(
         modified: facts.modified,
         #[cfg(unix)]
         changed: facts.changed,
+        #[cfg(windows)]
+        file_identity: facts.file_identity,
         #[cfg(any(windows, target_vendor = "apple"))]
         key: path.to_owned(),
     };
@@ -1057,7 +1085,7 @@ impl ObservationFeed {
         let mut overflow = false;
         for (&index, entry) in indices.iter().zip(&updates) {
             let before = &state.listing[index];
-            if (before != entry || rewritten.contains(entry.path.as_str()))
+            if (entry.changed_from(before) || rewritten.contains(entry.path.as_str()))
                 && !changes.add(&entry.path, FileChangeKind::Changed)
             {
                 overflow = true;
@@ -1254,7 +1282,7 @@ fn key_group_changes<'a>(
             (Some(a), Some(b)) => {
                 old += 1;
                 new += 1;
-                if a != b || rewritten.contains(b.path.as_str()) {
+                if b.changed_from(a) || rewritten.contains(b.path.as_str()) {
                     changes.push((b, FileChangeKind::Changed));
                 }
             }
@@ -1420,6 +1448,41 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_replacement_with_the_same_size_and_old_time_changes_the_feed_once() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let f = Fixture::new();
+        let path = "notes/a.md";
+        let target = f.root.path().join(path);
+        let replace = |text| {
+            f.write("notes/save.tmp", text);
+            let save = f.root.path().join("notes/save.tmp");
+            std::fs::File::options()
+                .write(true)
+                .open(&save)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+                .unwrap();
+            std::fs::rename(save, &target).unwrap();
+        };
+        replace("one");
+        f.scan(&f.cursor());
+        let cursor = f.cursor();
+        replace("two");
+        let full = f.observe(&cursor);
+        assert!(f.observe_paths(&[path]));
+        assert_eq!(f.cursor(), full.cursor);
+        replace("new");
+        assert!(f.observe_paths(&[path]));
+        let scoped = f.feed.changes_since(Some(&full.cursor));
+        assert_eq!(f.feed.scoped_observation_count(), 2);
+        assert_eq!(f.observe(&scoped.cursor).cursor, scoped.cursor);
+        let changed = vec![fact(path, FileChangeKind::Changed)];
+        assert_eq!([full.facts, scoped.facts], [changed.clone(), changed]);
+    }
+
     /// Runs `swap` once, when the walk has seen `relative` and is about to
     /// open it.
     fn swap_before_open(relative: &str, swap: impl FnOnce() + 'static) {
@@ -1483,6 +1546,8 @@ mod tests {
                 modified: None,
                 #[cfg(unix)]
                 changed: (0, 0),
+                #[cfg(windows)]
+                file_identity: None,
                 #[cfg(any(windows, target_vendor = "apple"))]
                 key: "dir/a".to_owned(),
             };
@@ -1571,6 +1636,8 @@ mod tests {
             modified: None,
             #[cfg(unix)]
             changed: (0, 0),
+            #[cfg(windows)]
+            file_identity: None,
             #[cfg(any(windows, target_vendor = "apple"))]
             key: "dir/a".to_owned(),
         };
@@ -1640,7 +1707,7 @@ mod tests {
         }
         #[cfg(not(unix))]
         {
-            // NTFS zero-open `FileIdBothDirectoryInfo` directory listings do
+            // NTFS zero-open directory listings do
             // not refresh a sibling hard link's cached `$FILE_NAME` size/mtime
             // until that link is opened (a pre-existing Windows NTFS limitation
             // predating scoped observation). Write `notes/a.md` directly while

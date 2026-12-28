@@ -31,7 +31,14 @@ const NAME_SURROGATE: u32 = 0x2000_0000;
 /// The folder `path` names, through any links, in the form the other opens
 /// here take.
 pub fn root(path: &Path) -> io::Result<PathBuf> {
-    final_path(&folder(path)?)
+    Ok(open_root(path)?.1)
+}
+
+/// The open workspace root and the path resolved from that same handle.
+pub fn open_root(path: &Path) -> io::Result<(File, PathBuf)> {
+    let folder = folder(path)?;
+    let path = final_path(&folder)?;
+    Ok((folder, path))
 }
 
 fn final_path(file: &File) -> io::Result<PathBuf> {
@@ -124,7 +131,7 @@ pub struct Entry {
     pub link: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
-    /// The 128-bit file ID, from [`list_with_ids`] only.
+    /// The 128-bit file ID when requested and available.
     pub id: Option<[u8; 16]>,
 }
 
@@ -163,6 +170,17 @@ pub fn list(path: &Path) -> io::Result<Listing> {
     Listing::of(open_folder(path)?, &EVERY_VOLUME)
 }
 
+/// Like [`list`], but request file IDs. Unlike [`list_with_ids`], this checks
+/// the folder handle is still at `path` before reading any names. Some virtual
+/// drives report NTFS but refuse extended listings. Restart on the same handle.
+pub fn list_in_place_with_ids(path: &Path) -> io::Result<Listing> {
+    let mut listing = Listing::new(open_folder(path)?, &WITH_IDS);
+    match listing.fetch() {
+        Ok(()) => Ok(listing),
+        Err(_) => Listing::of(listing.folder, &EVERY_VOLUME),
+    }
+}
+
 /// The names in the folder `path` names, through any links, as `read_dir`
 /// lists them, each with its file ID as [`crate::volume_and_file_id`] reads it
 /// from an open file. NTFS and ReFS list them; other volumes may refuse.
@@ -174,16 +192,20 @@ pub fn list_with_ids(path: &Path) -> io::Result<Listing> {
 
 impl Listing {
     fn of(folder: File, records: &'static Records) -> io::Result<Self> {
-        let mut listing = Self {
+        let mut listing = Self::new(folder, records);
+        listing.fetch()?;
+        Ok(listing)
+    }
+
+    fn new(folder: File, records: &'static Records) -> Self {
+        Self {
             folder,
             records,
             buffer: vec![0; 8 * 1024],
             next: None,
             restart: true,
             done: false,
-        };
-        listing.fetch()?;
-        Ok(listing)
+        }
     }
 }
 
