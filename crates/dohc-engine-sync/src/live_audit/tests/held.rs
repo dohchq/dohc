@@ -50,15 +50,6 @@ fn verified_through(store: &EngineStore) -> i64 {
 }
 
 fn write_other(store: &mut EngineStore, moment: &str, now_ms: i64) {
-    save_other(store, moment, now_ms);
-    store
-        .write_with(&NoFaults, |tx| {
-            crate::journal_moment_append_in_tx(tx, "ws", moment)
-        })
-        .unwrap();
-}
-
-fn save_other(store: &mut EngineStore, moment: &str, now_ms: i64) {
     VersionedTextStore::new(store)
         .write_text(
             &WriteText {
@@ -77,6 +68,11 @@ fn save_other(store: &mut EngineStore, moment: &str, now_ms: i64) {
             },
             &NoFaults,
         )
+        .unwrap();
+    store
+        .write_with(&NoFaults, |tx| {
+            crate::journal_moment_append_in_tx(tx, "ws", moment)
+        })
         .unwrap();
 }
 
@@ -129,35 +125,15 @@ fn record_of(store: &EngineStore, op: &ReplicationEnvelope) -> serde_json::Value
         .unwrap()
 }
 
-fn restore_source(
-    source: &Fixture,
-    origin: serde_json::Value,
-    host: &str,
-    accepted: i64,
-    previous: &str,
-) -> serde_json::Value {
-    let lineage = &source.binding.lineage_claim_id;
-    let markdown = &source.input.projected_markdown_digest;
-    json!({
-        "operationId":"restore", "oldGeneration":0, "origin":origin,
-        "hostId":host, "appliedSequence":1, "fenceHeadSequence":1, "fencedAtMs":100,
-        "point":{"journalCursor":0,"receiptDigest":lineage,"markdownDigest":markdown,"projectionDigest":markdown},
-        "selected":{"eventCount":0,"terminal":null,"evidenceDigest":previous},
-        "accepted":{"eventCount":accepted,"terminal":null,"evidenceDigest":previous},
-        "originEvidenceDigest":hex_sha256(&serde_json::to_vec(&source.input).unwrap()),
-        "nativeSourceManifestDigest":lineage,"frozenStateDigest":lineage,
-        "pointStateDigest":lineage,"finalContentDigest":markdown
-    })
-}
-
 fn refused_audit(
     receiver: &mut EngineStore,
     template: &ReplicationEnvelope,
     record: &serde_json::Value,
-    count: i64,
     previous: &str,
-    restore: serde_json::Value,
 ) -> [ReplicationEnvelope; 2] {
+    let count = 2;
+    // This record cannot represent a restore. Any non-null sourceRestore is refused.
+    let restore = json!({"operationId": "restore"});
     let mut metadata: AdmittedLiveUpdateMetadata =
         serde_json::from_value(record["metadata"].clone()).unwrap();
     metadata.accepted.binding.restore_fence_generation += 1;
@@ -165,9 +141,8 @@ fn refused_audit(
     let evidence = hex_sha256(
         &serde_json::to_vec(&("accepted-event-v1", previous, count, &metadata)).unwrap(),
     );
-    let host = restore["hostId"].as_str().unwrap().to_owned();
     let bytes = format!(
-        "{{\"kind\":\"application\",\"relayDatabaseNamespace\":\"relay\",\"eventCount\":{count},\"evidenceDigest\":\"{evidence}\",\"updateByteLength\":{},\"metadata\":{},\"sourceApplication\":{{\"localYDocSequence\":2,\"hostCoordinate\":{{\"hostId\":\"{host}\",\"hostEpoch\":1,\"instanceId\":\"instance\",\"connectionId\":\"connection\"}}}},\"sourceRestore\":{},\"cancelledRestores\":[],\"contentCoordinate\":{}}}",
+        "{{\"kind\":\"application\",\"relayDatabaseNamespace\":\"relay\",\"eventCount\":{count},\"evidenceDigest\":\"{evidence}\",\"updateByteLength\":{},\"metadata\":{},\"sourceApplication\":{{\"localYDocSequence\":2,\"hostCoordinate\":{{\"hostId\":\"host\",\"hostEpoch\":1,\"instanceId\":\"instance\",\"connectionId\":\"connection\"}}}},\"sourceRestore\":{},\"cancelledRestores\":[],\"contentCoordinate\":{}}}",
         record["updateByteLength"],
         serde_json::to_string(&metadata).unwrap(),
         serde_json::to_string(&restore).unwrap(),
@@ -198,7 +173,7 @@ fn refused_audit(
 }
 
 fn new_owner_holds() -> (Fixture, [ReplicationEnvelope; 3]) {
-    let (mut f, source, _, _) = imported_owner(false);
+    let (mut f, _source, _, _) = imported_owner(false);
     assert_eq!(count(&f.store, "live_audit_bases"), 1);
     assert_eq!(count(&f.store, "live_audit_base_publications"), 1);
     let template = owner_audit(&f.store);
@@ -213,34 +188,17 @@ fn new_owner_holds() -> (Fixture, [ReplicationEnvelope; 3]) {
             )
         })
         .unwrap();
-    let restore = restore_source(
-        &source,
-        json!({"kind":"bootstrap","id":"bootstrap"}),
-        "host",
-        1,
-        &previous,
-    );
-    let [audit, next] = refused_audit(&mut f.store, &template, &record, 2, &previous, restore);
+    let [audit, next] = refused_audit(&mut f.store, &template, &record, &previous);
     let edit = peer_edit(&mut f.store, 2);
     (f, [audit, next, edit])
-}
-
-fn apply_all(
-    store: &mut EngineStore,
-    ops: &[ReplicationEnvelope],
-) -> Vec<(ReplicationEnvelope, String)> {
-    ops.iter()
-        .map(|op| {
-            let outcome = apply(store, op);
-            (op.clone(), outcome)
-        })
-        .collect()
 }
 
 #[test]
 fn held_audits_keep_their_blobs_across_a_restart() {
     let (mut f, ops) = new_owner_holds();
-    apply_all(&mut f.store, &ops);
+    for op in &ops {
+        apply(&mut f.store, op);
+    }
     let (named, kept) = f
         .store
         .read_with(|c| {
