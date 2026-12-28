@@ -4683,16 +4683,17 @@ fn logged_successor_base(
 
 /// Drop the local bases still waiting to learn their relay position.
 ///
-/// Called once the lineage's position is known from a pulled base, or when the
+/// Called once the lineage's relay position is known, or when the
 /// lineage is gone. The pull resolves pending positions before it applies a
 /// page, so a local base still pending then has not reached the relay, and the
 /// relay will order it after every base the page holds.
-fn clear_base_relay_candidates_in_tx(
+pub(crate) fn clear_base_relay_candidates_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
 ) -> Result<(), SyncError> {
     tx.execute(
-        "DELETE FROM ydoc_base_relay_candidates          WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+        "DELETE FROM ydoc_base_relay_candidates
+         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
         params![key.workspace_id, key.version_id, key.object_id],
     )
     .map_err(SyncError::persist)?;
