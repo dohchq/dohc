@@ -663,13 +663,20 @@ it("keeps a failed lookup from turning Enter into a write", async () => {
 });
 
 it.each([
-  ["byte-limited", "😀".repeat(120), "😀".repeat(63)],
-  ["accent-folded", "界".repeat(82) + "résumé", "界".repeat(82) + "resume"],
-  ["previously cleaned", "界".repeat(90) + "?", "界".repeat(90)],
-])("finds the %s note by the original long title", async (_, title, stem) => {
+  ["byte-limited", "😀".repeat(120), "😀".repeat(63), ""],
+  [
+    "accent-folded",
+    "界".repeat(82) + "résumé",
+    "界".repeat(82) + "resume",
+    "界".repeat(82) + "resum",
+  ],
+  ["previously cleaned", "界".repeat(90) + "?", "界".repeat(90), "界".repeat(84)],
+])("finds the %s note by the original long title", async (_, title, stem, shorter) => {
   const ctx = context();
   const path = folder + "/" + stem + ".md";
-  ctx.files = [{ kind: "file", path }];
+  ctx.files = [shorter, stem]
+    .filter(Boolean)
+    .map((name) => ({ kind: "file", path: folder + "/" + name + ".md" }));
   picker(ctx, {});
   await screen.findByText("Items");
   const input = screen.getByLabelText("Search library");
