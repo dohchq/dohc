@@ -3,6 +3,7 @@ import type { SignIn } from "../../server/account";
 import type { Model } from "../../server/api";
 import { fileWriteOperations } from "../../server/fileWrites";
 import { views, type WorkspaceData } from "../../server/workspaceData";
+import { readMarkerFirst } from "./marker";
 import { connectedCanvases, type CanvasCard, type ConnectedCanvas } from "./model";
 
 export type ReadyCanvas = Extract<ConnectedCanvas, { status: "ready" }>;
@@ -48,7 +49,11 @@ export async function changeWidget(
   if (!current()) return { status: "closed" };
   const view = views.canvas(input.id, input.objectId);
   async function refresh() {
-    await Promise.all([data.refresh(views.files), data.refresh(views.chats), data.refresh(view)]);
+    // A placement adds no file, so a list still on its way since launch will do.
+    const files = data.refresh(views.files, { joinLaunch: true });
+    const reads = [files, data.refresh(views.chats), data.refresh(view)];
+    readMarkerFirst(signIn.client, input.id);
+    await Promise.all(reads);
     if (!current()) return;
     // A live feed change during a read can supersede the marker response.
     if (data.state(view).loading || data.state(view).stale) await data.refresh(view);

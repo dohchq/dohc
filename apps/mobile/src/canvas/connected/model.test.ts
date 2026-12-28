@@ -303,8 +303,9 @@ it("draws a saved canvas while every read waits, and confirms nothing from it", 
   await expect.poll(() => phone.snapshot().drawn).toEqual(drawing);
   expect(phone.snapshot()).toMatchObject({ status: "loading", canvases: [] });
   expect(nextCanvasTitle(phone.snapshot())).toBeNull();
-  // The layout waits for both listings, so a tap still finds a free visit on the server.
-  expect(phone.paths().sort()).toEqual([prefix + "groupsFull", prefix + "listFiles"]);
+  expect(phone.paths().sort()).toEqual(
+    ["groupsFull", "listFiles", "readText"].map((read) => prefix + read),
+  );
   const pin = { workspaceId: "home", instance: phone.data.instance, canvasId: id };
   const room = { ...pin, groupId: group.id, roomId: "stable", channelName: "Original" };
   expect(roomBinding(room, phone.snapshot())).toBeNull();
@@ -336,7 +337,12 @@ const settled = (...more: object[]) => ({
   files: [{ path, objectId: "a" }, ...more],
 });
 
-it("opens a saved canvas once nothing was logged since, and still takes the server's own reads", async () => {
+const never = () => deferred<Answer>().promise;
+const grouped = (log: number) => at(log, { ok: true, groups: [group] });
+const titled = (title: string, log = 1) =>
+  at(log, { ok: true, path, text: JSON.stringify({ ...layout, title }) });
+
+it("opens a saved canvas on its own read while the launch list is on its way, and still takes that list", async () => {
   const list = deferred<Answer>();
   const text = deferred<Answer>();
   const phone = await relaunched(
@@ -346,54 +352,64 @@ it("opens a saved canvas once nothing was logged since, and still takes the serv
     },
     at(1, settled()),
   );
-  await expect.poll(() => phone.snapshot().canvases[0]?.status).toBe("ready");
-  expect(phone.snapshot().status).toBe("ready");
-  expect(phone.paths()).not.toContain(prefix + "readText");
-  // An upgraded server can list more, and a copy can apply a change it held back, with nothing new in its log.
-  list.resolve(at(1, settled({ path: ".env.example", objectId: "env" })));
-  await expect.poll(() => phone.data.state(views.files).value).toHaveLength(2);
-  text.resolve(read({ ...layout, title: "Applied late" }));
+  await expect.poll(() => phone.snapshot().status).toBe("ready");
+  // Only its own read names the Room that messages go to.
+  expect(phone.snapshot().canvases).toEqual([{ id, status: "loading" }]);
+  text.resolve(titled("Applied late"));
   await expect
     .poll(() => phone.snapshot().canvases[0])
     .toMatchObject({ status: "ready", layout: { title: "Applied late" } });
+  // An upgraded server can list more with nothing new in its log.
+  list.resolve(at(1, settled({ path: ".env.example", objectId: "env" })));
+  await expect.poll(() => phone.data.state(views.files).value).toHaveLength(2);
   phone.close();
   phone.data.stop();
 });
 
-it("confirms a layout again when it is watched again before the server's own read", async () => {
+it("adds a widget while the launch list is on its way, without asking for another", async () => {
+  const list = deferred<Answer>();
   const phone = await relaunched(
     ({ server }) => {
-      server.on("POST", prefix + "readText", () => deferred<Answer>().promise);
+      server.on("POST", prefix + "listFiles", () => list.promise);
+      server.on(
+        "POST",
+        prefix + "readText",
+        at(1, { ok: true, path, text: JSON.stringify(layout) }),
+      );
     },
     at(1, settled()),
   );
   await expect.poll(() => phone.snapshot().canvases[0]?.status).toBe("ready");
+  phone.server.on("POST", arrange, receipt);
+  phone.server.on("POST", prefix + "readText", withWidget());
+  const adding = changeWidget(phone.data, phone.signIn, add);
+  const count = (name: string) => phone.paths().filter((p) => p === prefix + name).length;
+  // The layout is read again at once: nothing holds it back for the list.
+  await expect.poll(() => count("readText")).toBe(2);
+  list.resolve(at(1, settled()));
+  expect(await adding).toEqual({ status: "added", original: widget });
+  expect(count("listFiles")).toBe(1);
   phone.close();
-  const close = phone.model.subscribe(() => {});
-  expect(phone.snapshot().canvases[0]?.status).toBe("loading");
-  close();
   phone.data.stop();
 });
 
 it.each([
   { name: "only a chat changed", log: 3, feed: () => change(3, { chats: ["t"] }), ready: true },
   { name: "the log was restored to an earlier point", log: 0 },
-  { name: "the feed has not said what changed", log: 3 },
   { name: "the server had not settled its list", log: 1, listed: files() },
   { name: "the feed has only answered the first part", log: 3, feed: () => change(2, {}) },
-  { name: "its file changed", log: 3, feed: () => change(3, { files: ["a"] }) },
   { name: "a file was added", log: 3, feed: () => change(3, { files: ["new"] }) },
   {
     name: "the server started a new log",
     log: 3,
     feed: (): Answer => ({ status: 200, body: { ok: true, cursor: "9.9.0", replace: true } }),
   },
-])("keeps a saved canvas waiting for its reads unless they still hold: $name", async (now) => {
-  const never = () => deferred<Answer>().promise;
+])("waits for the server's list unless the saved one still holds: $name", async (now) => {
   const phone = await relaunched(
     ({ server }) => {
-      for (const name of ["listFiles", "readText"]) server.on("POST", prefix + name, never);
-      server.on("POST", prefix + "groupsFull", at(now.log, { ok: true, groups: [group] }));
+      server.on("POST", prefix + "listFiles", never);
+      server.on("POST", prefix + "readText", titled("Fair", now.log));
+      server.on("POST", prefix + "groupsFull", grouped(now.log));
       for (const log of [2, 3]) server.on("GET", feedPath(log), never);
       server.on("GET", feedPath(1), now.feed ?? never);
     },
@@ -404,8 +420,67 @@ it.each([
   if (now.ready) await expect.poll(() => phone.snapshot().canvases[0]?.status).toBe("ready");
   else {
     await new Promise((done) => setTimeout(done, 50));
-    expect(phone.snapshot().canvases.filter((entry) => entry.status === "ready")).toEqual([]);
+    expect(phone.snapshot().canvases).toEqual([]);
   }
+  phone.close();
+  phone.data.stop();
+});
+
+it("trusts the newest answer, whichever comes first, until the feed says what changed", async () => {
+  for (const [first, second] of [
+    ["groupsFull", "readText"],
+    ["readText", "groupsFull"],
+  ] as const) {
+    // The layout was read before the change, and the chats after it.
+    const answers = { readText: titled("Before", 1), groupsFull: grouped(3) };
+    const held = { readText: deferred<Answer>(), groupsFull: deferred<Answer>() };
+    const feed = deferred<Answer>();
+    const phone = await relaunched(
+      ({ server }) => {
+        server.on("POST", prefix + "listFiles", never);
+        server.on("POST", prefix + "readText", () => held.readText.promise, titled("After", 3));
+        server.on("POST", prefix + "groupsFull", () => held.groupsFull.promise);
+        server.on("GET", feedPath(1), () => feed.promise);
+        server.on("GET", feedPath(3), never);
+      },
+      at(1, settled()),
+    );
+    phone.data.resume();
+    await expect.poll(() => phone.paths()).toContain(prefix + "readText");
+    for (const name of [first, second]) {
+      held[name].resolve(answers[name]);
+      await new Promise((done) => setTimeout(done, 30));
+      expect(phone.snapshot()).toMatchObject({ status: "loading", canvases: [] });
+    }
+    feed.resolve(change(3, { files: ["a"], fileListUnchanged: true }));
+    await expect
+      .poll(() => phone.snapshot().canvases[0])
+      .toMatchObject({ status: "ready", layout: { title: "After" } });
+    phone.close();
+    phone.data.stop();
+  }
+});
+
+it("starts over after a pause, and closes the canvas when its list then says the workspace has gone", async () => {
+  const list = deferred<Answer>();
+  const phone = await relaunched(
+    ({ server }) => {
+      server.on("POST", prefix + "listFiles", () => list.promise);
+      server.on("POST", prefix + "groupsFull", grouped(3), grouped(1), grouped(3));
+      server.on("GET", feedPath(1), never);
+    },
+    at(1, settled()),
+  );
+  phone.data.resume();
+  await expect.poll(() => phone.data.state(views.chats).readAt).toBeDefined();
+  phone.data.pause();
+  phone.data.resume();
+  expect(phone.snapshot().status).toBe("loading");
+  await phone.data.refresh(views.chats);
+  await expect.poll(() => phone.snapshot().canvases[0]?.status).toBe("ready");
+  list.resolve({ status: 404 });
+  await expect.poll(() => phone.snapshot().status).toBe("unavailable");
+  expect(phone.snapshot()).toMatchObject({ canvases: [], drawn: [] });
   phone.close();
   phone.data.stop();
 });

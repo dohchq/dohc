@@ -31,6 +31,7 @@ import { useLatest } from "../useLatest";
 import { useFailureNotice, useFailureReport, useView } from "../workspace/useView";
 import * as arrangement from "./arrangement";
 import type { Cards, DraftCard, Camera } from "./arrangement";
+import { readMarkerFirst } from "./connected/marker";
 import { shownCards, type ConnectedCanvas } from "./connected/model";
 import { AddWidget } from "./AddWidget";
 import { ArrangedCard } from "./ArrangedCard";
@@ -246,7 +247,9 @@ export default function Arrange(props: Props) {
       }
       if (result.objectId !== objectId || result.path !== marker(id)) throw Error();
       const view = views.canvas(id, objectId);
-      await data.refresh(view);
+      const reading = data.refresh(view);
+      readMarkerFirst(signIn.client, id);
+      await reading;
       if (!valid()) return;
       const { value, problem, stale } = data.state(view);
       if (problem || stale) void refresh();

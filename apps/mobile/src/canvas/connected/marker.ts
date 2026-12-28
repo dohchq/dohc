@@ -26,7 +26,7 @@ function queueOf(client: ServerClient): Queue {
   return queue;
 }
 function drain(queue: Queue) {
-  while (queue.holds.size === 0 && queue.active < 2) {
+  while (queue.active < (queue.holds.size > 0 ? 1 : 2)) {
     const next = queue.waiting.shift();
     if (!next) return;
     queue.active++;
@@ -53,7 +53,7 @@ async function limited<T>(
   }
 }
 
-/** While saved listings are being confirmed, layouts wait, so a tap on the drawing still finds a free visit. */
+/** While saved listings are being confirmed, one layout reads at a time, so a tap on the drawing finds a free visit. */
 export function holdMarkers(client: ServerClient, by: object, held: boolean) {
   const queue = queueOf(client);
   if (held) queue.holds.add(by);
@@ -84,7 +84,6 @@ export function canvasView(id: string, objectId: string): View<Marker> {
   return {
     id: `canvas:${id}:${objectId}`,
     mustConfirm: true,
-    feedCovers: (value) => value.status === "ready",
     codec: Marker.refine((value) => value.status !== "ready" || value.layout.id === id),
     affectedBy: ({ files }) =>
       files !== undefined && (files.length === 0 || files.includes(objectId)),

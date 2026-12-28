@@ -260,12 +260,12 @@ it.skipIf(engine.missing)(
       return finished;
     });
     const { owner, storage, openCopy, relayUrl, route } = await relayAndOwner(undefined, rootPath);
-    let fileReads = Promise.resolve();
+    let fileList = Promise.resolve();
     const client = createServerClient({
       origin: relayUrl,
       token: "session:owner",
       fetch: async (url, init) => {
-        if (/\/ops\/(listFiles|readText)$/u.test(String(url))) await fileReads;
+        if (String(url).endsWith("/ops/listFiles")) await fileList;
         return fetch(url, init);
       },
       signal: new AbortController().signal,
@@ -327,9 +327,9 @@ it.skipIf(engine.missing)(
       { view_id: "chats" },
       { view_id: "fileList" },
     ]);
-    // The relay's log and feed confirm what was saved while its list and layout reads still wait.
-    let answerFileReads = () => {};
-    fileReads = new Promise((resolve) => (answerFileReads = resolve));
+    // The relay's log and feed confirm the saved file list while its own read still waits.
+    let answerList = () => {};
+    fileList = new Promise((resolve) => (answerList = resolve));
     const restarted = phone();
     expect(restarted.snapshot().canvases).toEqual([]);
     await expect
@@ -338,7 +338,7 @@ it.skipIf(engine.missing)(
     await expect
       .poll(() => restarted.snapshot().canvases, { timeout: DEADLINE_MS })
       .toEqual([{ ...ready, layout: edited }]);
-    answerFileReads();
+    answerList();
     expect(storage.setShowOnPhone({ workspaceId, userId: "owner", showOnPhone: false })).toBe(true);
     await expect
       .poll(restarted.snapshot, { timeout: DEADLINE_MS })
