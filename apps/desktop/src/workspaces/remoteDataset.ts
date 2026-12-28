@@ -35,6 +35,7 @@ import {
   type AppBackendFile,
 } from "@dohc/security-contract/app-backend";
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
+import { DatasetInactiveError } from "@dohc/app-backend-runtime/dataset-error";
 import type { RecoveryImportReceipt } from "@dohc/app-backend-runtime/recovery-install";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import type {
@@ -49,6 +50,7 @@ import { credentialScopedOperation } from "./credentialScopedOperation";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 import { RelaySessionError } from "../mainChatIpcHandlers";
 import { LET_GO, NothingSent } from "../ipc/changeAccount";
+import { abortable } from "../window/browserSessionControl";
 import { wasLetGo } from "./offlineCollectionWrites";
 import { retryAfterMs } from "./retryAfter";
 import type { DatasetTransferReceipt, DatasetTransferTarget } from "./localDatasetTransfer";
@@ -1022,8 +1024,11 @@ export async function resolveRemoteDatasetRevision(
 }
 
 export interface DatasetAuthorityRoute {
-  /** Returns the durable local transfer marker once its move finished; absent means this dataset is local. */
-  status(datasetId: string): Promise<import("./localDatasetTransfer").DatasetTransferStatus | null>;
+  /** Returns the finished transfer marker or null for a local dataset. With resume false, only observe the move. */
+  status(
+    datasetId: string,
+    resume?: boolean,
+  ): Promise<import("./localDatasetTransfer").DatasetTransferStatus | null>;
   /** The durable local transfer marker as it stands now. Reading it never waits for a move or resumes one. */
   marker(datasetId: string): import("./localDatasetTransfer").DatasetTransferStatus | null;
   remote(origin: string, datasetId: string): Promise<OwnerDatasetData>;
@@ -1038,8 +1043,8 @@ export function createDatasetAuthorityRouter(
   local: DatasetAuthority,
   route: DatasetAuthorityRoute,
 ): OwnerDatasetData {
-  const target = async (datasetId: string) => {
-    const marker = await route.status(datasetId);
+  const target = async (datasetId: string, resume = true) => {
+    const marker = await route.status(datasetId, resume);
     if (!marker) return local;
     if (marker.state !== "imported" || !marker.receipt)
       throw new Error(
@@ -1047,7 +1052,7 @@ export function createDatasetAuthorityRouter(
       );
     return route.remote(marker.targetOrigin, datasetId);
   };
-  return routeEachDataset(target, async (page) => {
+  const routed = routeEachDataset(target, async (page) => {
     const limit = page.limit ?? 50,
       datasets: DatasetDescription[] = [];
     let after = page.after;
@@ -1091,6 +1096,27 @@ export function createDatasetAuthorityRouter(
       after = localPage.nextCursor;
     }
   });
+  return {
+    ...routed,
+    async invoke(value) {
+      const { datasetId, signal } = value;
+      const authority = await target(datasetId);
+      try {
+        return await authority.invoke(value);
+      } catch (error) {
+        // A move can fence the local worker after we chose it. Only follow a host-approved
+        // read, once, and never restart an upload that already reported its failure.
+        if (authority !== local || !(error instanceof DatasetInactiveError) || !error.readOnly)
+          throw error;
+        signal?.throwIfAborted();
+        const next = target(datasetId, false);
+        const moved = await (signal ? abortable(next, signal) : next);
+        if (moved === local) throw error;
+        signal?.throwIfAborted();
+        return moved.invoke(value);
+      }
+    },
+  };
 }
 
 /**

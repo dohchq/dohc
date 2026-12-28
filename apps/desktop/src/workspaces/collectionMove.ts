@@ -67,6 +67,8 @@ export async function moveCollectionToServer(input: {
  */
 export async function finishedTransfer(input: {
   local: Pick<LocalDatasetHost, "transferStatus" | "transferInFlight" | "transferToShared">;
+  /** A read overtaken by the move only observes its outcome, even if the move already stopped. */
+  resume?: boolean;
   workspaceId: string;
   datasetId: string;
   /** The workspace's server session, asked for only to resume a move. */
@@ -86,7 +88,8 @@ export async function finishedTransfer(input: {
   const transfer = input.local.transferStatus(input.datasetId);
   if (!transfer || transfer.state === "imported") return transfer as FinishedTransfer | null;
   const host = new URL(transfer.targetOrigin).host;
-  if (moving) throw new CollectionMoveUnfinishedError(host, { cause: failure, waited: true });
+  if (moving || input.resume === false)
+    throw new CollectionMoveUnfinishedError(host, { cause: failure, waited: true });
   const needsHost = (cause?: unknown) =>
     new Error(`This Collection is moving to ${host}. Sign in to ${host} to finish the move.`, {
       cause,

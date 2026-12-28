@@ -49,7 +49,7 @@ import {
 export type { OperationMetrics, PersistentSqlParam, PersistentSqlResult } from "./persistent.js";
 import { createReplayBatch } from "./persistent-protocol.js";
 import { acquireSupervisorOwnership, type SupervisorOwnership } from "./worker-ownership.js";
-import { DatasetChangedError } from "@dohc/app-backend-runtime/dataset-error";
+import { DatasetChangedError, DatasetInactiveError } from "@dohc/app-backend-runtime/dataset-error";
 import {
   readMigrationPreviewReportPage,
   type MigrationPreviewReportPage,
@@ -400,10 +400,6 @@ const MAX_WAITING_REQUESTS = 128,
   MAX_WAITING_BYTES = 16 * 1024 * 1024;
 const mebibytes = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
 const deleted = () => new DatasetChangedError("This Collection was permanently deleted.");
-const inactive = () =>
-  new DatasetChangedError(
-    "This host stopped accepting changes to this Collection. Its owner can publish its app again to finish moving it, or finish restoring it from its recovery file.",
-  );
 /**
  * A dataset worker failure, or a refusal while dohc is busy, that the caller can retry. `retryAfterMs` is set when the
  * failure made the dataset wait before it reopens. Public package entrypoints can contain separate bundled copies of
@@ -958,12 +954,13 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   function head(input: DatasetAccess, receipt?: ReceiptKey) {
     return options.journal.head(input.scope, () => standing(input), receipt);
   }
-  function authorityHead(input: DatasetAccess, captured: DatasetHead) {
+  function authorityHead(input: DatasetAccess & { readOnly?: boolean }, captured: DatasetHead) {
     const current = head(input);
-    if (!current.active || !sameAuthority(captured.cursor, current.cursor))
+    if (!sameAuthority(captured.cursor, current.cursor))
       throw new DatasetChangedError(
         "The Collection's rules changed. Reload the Collection. Then try again.",
       );
+    if (!current.active) throw new DatasetInactiveError(input.readOnly);
     return current;
   }
   async function writeCheckpoint(
@@ -1051,7 +1048,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     standing(input);
     lane.lifecycle.signal.throwIfAborted();
     if (performance.now() >= lane.admission!.deadline) throw waitedTooLong();
-    if (!head(input).active) throw inactive();
+    if (!head(input).active) throw new DatasetInactiveError();
   }
   /**
    * Reserves a worker for the lane, unless it already holds one. The request waits for its turn within its queue
@@ -1069,7 +1066,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     }
     standing(input);
     lane.lifecycle.signal.throwIfAborted();
-    if (!head(input).active) throw inactive();
+    if (!head(input).active) throw new DatasetInactiveError();
     lane.admission!.waiting = false;
   }
   async function openWorker(
@@ -1092,7 +1089,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       : lane.lifecycle.signal;
     try {
       const current = head(input);
-      if (!current.active) throw inactive();
+      if (!current.active) throw new DatasetInactiveError();
       const canonical = options.journal.captureExport({
         scope: input.scope,
         authorize: () => standing(input),
@@ -1167,7 +1164,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   }
   async function recover(lane: Lane, input: DatasetAccess): Promise<Worker> {
     const current = head(input);
-    if (!current.active) throw inactive();
+    if (!current.active) throw new DatasetInactiveError();
     if (
       lane.worker &&
       (!sameAuthority(lane.worker.cursor, current.cursor) ||
@@ -1296,7 +1293,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     initialHead?: DatasetHead,
   ): Promise<DatasetInvocationResult> {
     const captured = initialHead ?? head(input);
-    if (!captured.active) throw inactive();
+    if (!captured.active) throw new DatasetInactiveError(input.readOnly);
     let worker: Worker | undefined;
     const abort = () => {
       void worker?.runtime
@@ -1452,7 +1449,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     initialHead?: DatasetHead,
   ): Promise<DatasetBatchResult> {
     const captured = initialHead ?? head(input);
-    if (!captured.active) throw inactive();
+    if (!captured.active) throw new DatasetInactiveError();
     const outcomes: DatasetRowOutcome[] = input.rows.map(() => ({ kind: "not_run" })),
       finished: { index: number; draft: OperationDraft; result: JsonValue }[] = [];
     const metrics = { statementCount: 0, rowsRead: 0 };
@@ -1646,7 +1643,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     initialHead?: DatasetHead,
   ): Promise<PersistentSqlResult> {
     const captured = initialHead ?? head(input);
-    if (!captured.active) throw inactive();
+    if (!captured.active) throw new DatasetInactiveError();
     let worker: Worker | undefined;
     const abort = () => {
       void worker?.runtime.abort("This SQL query stopped before it finished.").catch(() => {});
