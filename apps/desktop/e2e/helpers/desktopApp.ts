@@ -51,7 +51,6 @@ const helpersDir = dirname(fileURLToPath(import.meta.url));
 export const desktopRoot = resolve(helpersDir, "../..");
 const mainEntry = join(desktopRoot, "dist/main/main.js");
 const rendererEntry = join(desktopRoot, "dist/renderer/index.html");
-const electronExecutable = require("electron") as string;
 const launchedApps = new WeakMap<Page, ElectronApplication>();
 
 /** Settles as `work` does, or with null once `ms` pass first. */
@@ -287,7 +286,8 @@ export async function launchDesktopApp(input: {
   let processHandle: ElectronProcess | null = null;
   try {
     app = await electron.launch({
-      executablePath: electronExecutable,
+      // Loading Electron can download its binary and print to stdout during Playwright's JSON --list.
+      executablePath: require("electron") as string,
       args: electronLaunchArgs({
         mainEntry,
         userDataDir,

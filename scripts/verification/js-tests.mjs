@@ -583,6 +583,7 @@ Run a package's test steps with pnpm test --package <name>.
 Bare pnpm test runs the workspace and repository tests.`;
 
 async function runTests(args) {
+  if (args[0] === "--" && args.length > 1) args = args.slice(1);
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
@@ -605,9 +606,12 @@ async function runTests(args) {
     )
       throw new Error(`Expected an existing Vitest file, got ${positionals[0]}.`);
     const packages = readWorkspacePackages(repoRoot);
-    const owner = packages
-      .filter((pkg) => path.startsWith(pkg.path + "/"))
-      .sort((a, b) => b.path.length - a.path.length)[0];
+    const owner =
+      path.startsWith("examples/") && path.endsWith(".test.mts")
+        ? packages.find((pkg) => pkg.name === "@dohc/desktop")
+        : packages
+            .filter((pkg) => path.startsWith(pkg.path + "/"))
+            .sort((a, b) => b.path.length - a.path.length)[0];
     if (!owner) throw new Error(`No workspace package owns ${path}.`);
     // Some packages import the runtime's built exports even during test collection.
     const runtime = packages.find((pkg) => pkg.name === "@dohc/app-backend-runtime");
@@ -616,15 +620,26 @@ async function runTests(args) {
       affectedPackages([runtime.path + "/package.json"], packages).includes(owner.name)
     )
       await run(...pnpm(["--filter", runtime.name, "build"]));
-    return run(...pnpm(["--filter", owner.name, "exec", "vitest", "run", file]));
+    // Vitest matches substrings, even for absolute paths. A .ts filter can also select
+    // a nested .tsx suite (share-web's src/namedCollections and viewer/src/NamedCollections).
+    const exclude = path.endsWith(".ts") ? ["--exclude", "**/*.test.tsx"] : [];
+    return run(...pnpm(["--filter", owner.name, "exec", "vitest", "run", file, ...exclude]));
   }
   if (values.output === "" || values.package === "" || args.includes("--"))
     throw new Error("Missing test argument.");
-  return testWorkspace({
-    prepared: values.prepared,
-    output: values.output && resolve(values.output),
-    onlyPackage: values.package,
-  });
+  // File runs use the package's own Vitest worker limit. Only a suite needs a slot here.
+  const { takeCheckSlot, admittedEnvironment } = await import("./heavy-check.mjs");
+  const slot = await takeCheckSlot("pnpm test", { cooperativeCancellation: true });
+  try {
+    await testWorkspace({
+      prepared: values.prepared,
+      output: values.output && resolve(values.output),
+      onlyPackage: values.package,
+      env: slot ? { ...process.env, ...admittedEnvironment(slot.dir) } : process.env,
+    });
+  } finally {
+    slot?.release();
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {

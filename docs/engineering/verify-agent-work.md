@@ -11,6 +11,7 @@ Start with [one unit test](../../CONTRIBUTING.md#run-one-test). Choose the comma
 | Goal | Command |
 | --- | --- |
 | One workspace Vitest file, with its package configuration and runtime build if needed | `pnpm test apps/desktop/src/renderer/canvas/useCanvasLayouts.test.tsx` |
+| An example included in [desktop Vitest](../../apps/desktop/vitest.config.ts) | `pnpm test examples/family-supper/supper.test.mts` |
 | One named test, using a package-relative path | `pnpm --filter @dohc/workspace-core exec vitest run src/paths.test.ts -t "reserves the top-level"` |
 | Repository tooling (Node test runner) | `node --test scripts/verification/js-tests.test.mjs` |
 | All test steps for a package | `pnpm test --package @dohc/workspace-core` |

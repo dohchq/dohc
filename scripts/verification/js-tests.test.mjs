@@ -182,6 +182,10 @@ test("package scheduling bounds concurrency and serializes shared database consu
 
 function copyJsTestFixture(root) {
   copyFlakyFixture(root);
+  writeFileSync(
+    join(root, "scripts/verification/heavy-check.mjs"),
+    "export const takeCheckSlot = () => null;",
+  );
   for (const file of ["js-tests.mjs", "timing.mjs", "cancellation.mjs", "selection.mjs"])
     copyFileSync(new URL(file, import.meta.url), join(root, "scripts/verification", file));
 }
@@ -190,6 +194,10 @@ test("pnpm test runs one requested file and never widens a bad filter to a works
   const root = mkdtempSync(join(tmpdir(), "dohc-focused-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   copyJsTestFixture(root);
+  writeFileSync(
+    join(root, "scripts/verification/heavy-check.mjs"),
+    'export function takeCheckSlot() { throw new Error("A focused run tried to queue."); }',
+  );
   // Resolve js-yaml from the installed checkout, but discover packages in the fixture.
   writeFileSync(
     join(root, "scripts/verification/selection.mjs"),
@@ -214,7 +222,17 @@ test("pnpm test runs one requested file and never widens a bad filter to a works
     });
   const focused = invoke(file);
   assert.equal(focused.status, 0, focused.stdout + focused.stderr);
-  const command = ["pnpm", "--filter", "@example/core", "exec", "vitest", "run", join(root, file)];
+  const command = [
+    "pnpm",
+    "--filter",
+    "@example/core",
+    "exec",
+    "vitest",
+    "run",
+    join(root, file),
+    "--exclude",
+    "**/*.test.tsx",
+  ];
   assert.deepEqual(JSON.parse(focused.stdout), command);
   mkdirSync(join(root, "packages/runtime"));
   writeFileSync(
@@ -234,6 +252,7 @@ test("pnpm test runs one requested file and never widens a bad filter to a works
   for (const args of [
     ["--filter", "core"],
     ["--package"],
+    ["--output", "--prepared"],
     [file, "--prepared"],
     [file + "x"],
     [file, file],
@@ -243,7 +262,7 @@ test("pnpm test runs one requested file and never widens a bad filter to a works
     assert.match(invalid.stderr, /pnpm test/);
     assert.equal(invalid.stdout, "");
   }
-  const help = invoke("--help");
+  const help = invoke("--", "--help");
   assert.equal(help.status, 0);
   assert.match(help.stdout, /pnpm test/);
   assert.equal(existsSync(join(root, ".agent-artifacts")), false);
