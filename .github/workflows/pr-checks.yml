@@ -46,6 +46,10 @@ permissions:
   actions: read
 
 env:
+  # Git waits forever on a stalled fetch, and one stalled job can put a gate over its
+  # time budget. Stop after 30 s below 1 KiB/s, so checkout uses its own retries.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_DENY_VERSION: "0.20.2"
   CARGO_AUDIT_VERSION: "0.22.2"
@@ -350,11 +354,6 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        # Shared preparation and the Rust gate wait for this engine, so let
-        # checkout retry a stalled fetch here too.
-        env:
-          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
-          GIT_HTTP_LOW_SPEED_TIME: '30'
         with:
           ref: ${{ github.sha }}
           fetch-depth: 2
@@ -406,11 +405,6 @@ jobs:
       CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        # Workers wait for this job's Postgres image and desktop. Let checkout
-        # retry a stalled fetch before they spend minutes waiting for both.
-        env:
-          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
-          GIT_HTTP_LOW_SPEED_TIME: '30'
         with:
           ref: ${{ github.sha }}
           fetch-depth: 2
