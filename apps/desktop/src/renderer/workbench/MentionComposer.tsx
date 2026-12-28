@@ -19,6 +19,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type DragEvent,
   type ReactNode,
@@ -108,6 +109,7 @@ export type AddMessageFiles = ((
   files?: readonly File[],
   // Hears that dohc turned a file down, now or when the person tries again.
   onRefused?: () => void,
+  retry?: () => void,
 ) => Promise<void>) & {
   // The workspace folder copies go into, "" for the top one. With it the box
   // shows Attach files and says where a copy goes before it copies anything.
@@ -366,8 +368,13 @@ export function MentionComposer(props: {
   } | null>(null);
   const fileRequest = useRef(0);
   const [addingFiles, setAdding] = useState(0);
+  const imports = props.backgroundDraft?.imports;
+  const importing = useSyncExternalStore(
+    props.backgroundDraft?.subscribe ?? (() => () => {}),
+    imports?.pending ?? (() => false),
+  );
   const [linking, setLinking] = useState(false);
-  const adding = addingFiles + Number(linking);
+  const adding = addingFiles + Number(linking || importing);
   const workRequest = useRef(0);
   const workScope = available && "scope" in available ? available.scope : null;
   useLayoutEffect(() => {
@@ -921,13 +928,22 @@ export function MentionComposer(props: {
     const add = props.onAddFiles;
     if (!add) return;
     const request = addRequest.current;
+    const refused = () => {
+      if (request === addRequest.current) refuse(formRef.current);
+    };
+    if (imports) {
+      const attempt = () => {
+        const finish = imports.begin();
+        void add(linkFiles(request), files, refused, attempt).then(finish, finish);
+      };
+      attempt();
+      return;
+    }
     const done = () => {
       if (request === addRequest.current) setAdding((count) => count - 1);
     };
     setAdding((count) => count + 1);
-    void add(linkFiles(request), files, () => {
-      if (request === addRequest.current) refuse(formRef.current);
-    }).then(done, done);
+    void add(linkFiles(request), files, refused).then(done, done);
   };
 
   const acceptFileDrag = (event: DragEvent<HTMLFormElement>) => {

@@ -128,7 +128,7 @@ export function createChatFileAdder(input: {
   report: ReportChatFiles;
 }): AddMessageFiles {
   const { api, workspaceId, folder, report } = input;
-  const add: AddMessageFiles = async (link, files, onRefused) => {
+  const add: AddMessageFiles = async (link, files, onRefused, retry) => {
     try {
       const added = await addChatFiles(api(), workspaceId, folder, files);
       const unlinked = link(added.paths);
@@ -137,9 +137,11 @@ export function createChatFileAdder(input: {
       if (unlinked > 0 || added.refused.length || added.stoppedAt || added.left > added.unanswered)
         onRefused?.();
     } catch (error) {
-      report(ipcErrorMessage(error, "dohc could not add the files."), error, () => {
-        void add(link, files, onRefused);
-      });
+      report(
+        ipcErrorMessage(error, "dohc could not add the files."),
+        error,
+        retry ?? (() => void add(link, files, onRefused)),
+      );
       if (!isUnanswered(error)) onRefused?.();
     }
   };

@@ -7,6 +7,7 @@ export type TextDraft = {
   get: () => string;
   set: (value: string) => void;
   subscribe: (listener: () => void) => () => void;
+  imports?: { pending: () => boolean; begin: () => () => void };
 };
 
 export function createTextDraft(initial = ""): TextDraft {
