@@ -6,11 +6,13 @@
 //! Ordinary events strictly below `.dohc/engine` do not enter the debounce
 //! queue, except `secret.key`: restoring it must retry secret capture. Data
 //! scans exclude that subtree. Policy files and ancestor changes still trigger
-//! a rescan, as do errors and uncertain events.
+//! a rescan, as do errors and uncertain events. Events below `.git` and other
+//! always-ignored folders are dropped too, by [`crate::ignored_writes`].
 //! Symlink notifications are harmless: the scanner uses lstat and never
 //! descends through a symlink, so only real in-root content can reach a
 //! capture plan.
 
+use crate::ignored_writes::{Ignored, IgnoredWrites, have_one_name};
 use crate::reconcile::ReconcileController;
 use crate::{CancellationToken, FilesError, FilesHandle, ReconcileRun};
 use notify::event::{
@@ -20,9 +22,9 @@ use notify::event::{
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -197,6 +199,8 @@ pub enum WatchBurst {
 
 enum ThreadMessage {
     Event(WatchBurst),
+    /// A write under an ignored folder waits for its check.
+    IgnoredWrite,
     Stop,
 }
 
@@ -823,9 +827,17 @@ fn watch_lost(root: &Path, canonical_root: Option<&Path>, error: &notify::Error)
         })
 }
 
+fn lock(writes: &Mutex<IgnoredWrites>) -> MutexGuard<'_, IgnoredWrites> {
+    writes.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `ignored_writes` is `None` on a shared filesystem, where checking each
+/// write would cost a round trip and the folder is read on a timer anyway.
+#[allow(clippy::too_many_arguments)]
 fn event_callback(
     root: PathBuf,
     canonical_root: Option<PathBuf>,
+    ignored_writes: Option<Arc<Mutex<IgnoredWrites>>>,
     dirty: Arc<dyn Fn(WatchBurst) + Send + Sync>,
     tx: SyncSender<ThreadMessage>,
     state: Arc<WatchState>,
@@ -854,6 +866,23 @@ fn event_callback(
                 .iter()
                 .any(|path| unreadable.iter().any(|folder| folder.starts_with(path))),
         };
+        if !attach_again
+            && root.is_absolute()
+            && let (Ok(event), Some(writes)) = (&event, &ignored_writes)
+        {
+            let noted = lock(writes).note(Instant::now(), event, |path| {
+                strip_root(&root, canonical_root.as_deref(), path)
+            });
+            match noted {
+                Ignored::Dropped => return,
+                Ignored::Held => {
+                    // A full queue wakes the thread by itself.
+                    let _ = tx.try_send(ThreadMessage::IgnoredWrite);
+                    return;
+                }
+                Ignored::Uncertain => {}
+            }
+        }
         let burst = if attach_again {
             unreadable.clear();
             state.disruptions.fetch_add(1, Ordering::AcqRel);
@@ -867,6 +896,11 @@ fn event_callback(
                 Err(_) => WatchBurst::Full,
             }
         };
+        if burst == WatchBurst::Full
+            && let Some(writes) = &ignored_writes
+        {
+            lock(writes).clear();
+        }
         // A full queue drops the message, so escalate the non-droppable
         // overflow bit so no dropped path can ever leave a partial burst.
         if tx.try_send(ThreadMessage::Event(burst)).is_err() {
@@ -891,6 +925,7 @@ pub fn notify_settled_change_for_harness(root: PathBuf, path: PathBuf, handle: &
     let mut callback = event_callback(
         root,
         canonical_root,
+        None,
         Arc::clone(&dirty),
         tx,
         Arc::new(WatchState::default()),
@@ -936,10 +971,12 @@ fn watcher_thread(
     let backend_error_pending = Arc::new(AtomicBool::new(false));
     let overflow_pending = Arc::new(AtomicBool::new(false));
     let canonical_root = std::fs::canonicalize(&root).ok();
+    let ignored_writes = Arc::new(Mutex::new(IgnoredWrites::default()));
     let mut watcher = match notify::RecommendedWatcher::new(
         event_callback(
             root.clone(),
             canonical_root,
+            timed_read.is_none().then(|| Arc::clone(&ignored_writes)),
             Arc::clone(&dirty),
             callback_tx,
             Arc::clone(&state),
@@ -988,6 +1025,7 @@ fn watcher_thread(
     let now = Instant::now();
     let mut next_timed_read = timed_read.map(|interval| now + interval);
     let mut next_health_check = now + WATCH_ROOT_HEALTH_POLL_INTERVAL;
+    let mut next_write_check = None;
     loop {
         // Consume non-droppable backend-error and overflow signals first.
         if backend_error_pending.swap(false, Ordering::AcqRel)
@@ -1005,6 +1043,19 @@ fn watcher_thread(
         let now = Instant::now();
         if let Some((reason, burst)) = debounce.timeout(now) {
             publish(Some(reason), burst);
+        }
+        if next_write_check.is_none() && !lock(&ignored_writes).is_empty() {
+            next_write_check = Some(now + WATCH_SETTLE);
+        }
+        if next_write_check.is_some_and(|at| now >= at) {
+            let (due, waiting) = {
+                let mut writes = lock(&ignored_writes);
+                (writes.take_due(now), !writes.is_empty())
+            };
+            next_write_check = waiting.then(|| now + WATCH_SETTLE);
+            if !have_one_name(&due) {
+                publish(Some(FlushReason::Settle), WatchBurst::Full);
+            }
         }
         if let (Some(interval), Some(at)) = (timed_read, next_timed_read)
             && now >= at
@@ -1025,6 +1076,7 @@ fn watcher_thread(
         let wait_until = [
             debounce.next_deadline(),
             next_timed_read,
+            next_write_check,
             Some(next_health_check),
         ]
         .into_iter()
@@ -1049,11 +1101,14 @@ fn watcher_thread(
                     publish(Some(FlushReason::HardDeadline), burst);
                 }
             }
+            // The top of the loop schedules its check.
+            Some(ThreadMessage::IgnoredWrite) => {}
             Some(ThreadMessage::Stop) => {
                 // Final-flush parity: pending evidence (including any queued
                 // overflow) is published before the thread exits; join
                 // guarantees it cannot publish afterward.
-                let overflowed = overflow_pending.swap(false, Ordering::AcqRel);
+                let overflowed = overflow_pending.swap(false, Ordering::AcqRel)
+                    || !have_one_name(&lock(&ignored_writes).take_all());
                 match (overflowed, debounce.flush()) {
                     (true, _) => dirty(WatchBurst::Full),
                     (false, Some(burst)) => {
@@ -1197,6 +1252,7 @@ mod callback_tests {
                 send: Box::new(event_callback(
                     root.to_path_buf(),
                     canonical_root,
+                    Some(Arc::default()),
                     Arc::new(move |_| {
                         calls.fetch_add(1, Ordering::AcqRel);
                     }),
@@ -1325,24 +1381,27 @@ mod callback_tests {
             assert_eq!(callback.expect_queued(event), WatchBurst::Full);
         }
 
-        // Recreated hard-link alias under an ignored directory: Create + Modify +
-        // Remove + Create within one debounce window must stay Full before dedup.
+        // Recreated hard-link alias under an ignored directory: the write can no
+        // longer be checked once its name is gone, so the removal is Full.
         let alias = root.join("node_modules/alias.md");
-        let mut alias_debounce = Debounce::default();
-        let t_alias = Instant::now();
         for kind in [
             EventKind::Create(CreateKind::File),
             EventKind::Modify(ModifyKind::Data(DataChange::Content)),
-            EventKind::Remove(RemoveKind::File),
-            EventKind::Create(CreateKind::File),
         ] {
-            let burst = callback.expect_queued(notify::Event::new(kind).add_path(alias.clone()));
-            assert_eq!(alias_debounce.event(t_alias, burst), None);
+            (callback.send)(Ok(notify::Event::new(kind).add_path(alias.clone())));
         }
-        assert_eq!(
-            alias_debounce.timeout(t_alias + WATCH_SETTLE),
-            Some((FlushReason::Settle, WatchBurst::Full))
+        assert!(matches!(
+            callback.messages.try_recv(),
+            Ok(ThreadMessage::IgnoredWrite)
+        ));
+        let removed = callback.expect_queued(
+            notify::Event::new(EventKind::Remove(RemoveKind::File)).add_path(alias.clone()),
         );
+        assert_eq!(removed, WatchBurst::Full);
+        (callback.send)(Ok(
+            notify::Event::new(EventKind::Create(CreateKind::File)).add_path(alias)
+        ));
+        callback.expect_quiet();
 
         // Queue saturation sets non-droppable overflow_pending.
         let mut full_cb = Callback::new(root.path(), 1);
