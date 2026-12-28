@@ -168,6 +168,7 @@ import { hasFormattableSelection, selectionFormat } from "./selectionFormat";
 import { documentChange } from "./pmHelpers";
 import { findQuote, quoteForSelection } from "./commentAnchors";
 import { makeCommentHighlightPlugin, setCommentAnchors } from "./commentHighlights";
+import { makeIncomingTextPlugin } from "./incomingText";
 import { makeChangeMarksPlugin, setChangeMarks, type ChangeMarkOpenRequest } from "./changeMarks";
 import type { BlockChangeMark } from "./changeMarksModel";
 import { ChangeMarkPopover, type ChangeMarkPopoverState } from "./ChangeMarkPopover";
@@ -874,6 +875,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
               makeEmojiPlugin(setEmojiState),
               wikilinkClickPlugin,
               makeHeadingFlashPlugin(),
+              ...(positions ? [makeIncomingTextPlugin(positions)] : []),
               makeCommentHighlightPlugin({
                 anchors: () => anchorsRef.current,
                 onOpen: (threadIds) => {

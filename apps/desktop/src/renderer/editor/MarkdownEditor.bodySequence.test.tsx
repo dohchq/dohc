@@ -5,7 +5,7 @@ import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
+import { BODY_SEQUENCE_FIELD, declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
 import { stubEditorLayout } from "./editorLayout.testSupport";
@@ -89,11 +89,19 @@ function tryRewrite(editor: Editor, from: number, to: number) {
   key(editor, { key: "r", code: "KeyR", altKey: true });
 }
 
+function incomingText(editor: Editor) {
+  return Array.from(
+    editor.view.dom.querySelectorAll(".dohc-incoming-text"),
+    (el) => el.textContent,
+  );
+}
+
 beforeEach(stubEditorLayout);
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   for (const doc of docs.splice(0)) doc.destroy();
 });
 
@@ -191,6 +199,70 @@ describe("MarkdownEditor on a format-2 note", () => {
     expect(yDocToMarkdown(ydoc)).toBe("**Pack** bags\n\nLunch\n");
   });
 
+  it("briefly marks just the incoming words without moving the selection or writing back", async () => {
+    const ydoc = note("Pack light and leave late");
+    const peer = sequenceDoc(Y.encodeStateAsUpdate(ydoc));
+    render(
+      <>
+        <LiveEditor ydoc={ydoc} />
+        <LiveEditor ydoc={peer} pane="two" />
+      </>,
+    );
+    const reader = await editorIn();
+    const writer = await editorIn("two");
+    expect(incomingText(reader)).toEqual([]);
+    // The selection toolbar asks for layout when its timer fires in jsdom.
+    vi.spyOn(reader.view, "coordsAtPos").mockReturnValue(new DOMRect());
+    vi.useFakeTimers();
+    act(() => {
+      reader.commands.setTextSelection({ from: 1, to: 5 });
+      writer.view.dispatch(writer.state.tr.insertText("now", 22, 26).insertText("food", 6, 11));
+    });
+    expect(incomingText(writer)).toEqual([]);
+    const writes = vi.fn();
+    ydoc.on("update", (_update, _origin, _doc, transaction) => {
+      if (transaction.local) writes();
+    });
+    act(() => Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer)));
+    expect(reader.getText()).toBe("Pack food and leave now");
+    expect(incomingText(reader)).toEqual(["food", "now"]);
+    expect(reader.state.selection).toMatchObject({ from: 1, to: 5 });
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(incomingText(reader)).toEqual([]);
+    expect(reader.state.selection).toMatchObject({ from: 1, to: 5 });
+    expect(reader.view.hasFocus()).toBe(false);
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("follows the inserted letter among repeats and clears it on a deletion", async () => {
+    const ydoc = note("book");
+    const peer = sequenceDoc(Y.encodeStateAsUpdate(ydoc));
+    const sequence = peer.getText(BODY_SEQUENCE_FIELD);
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    const deliver = () => act(() => Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer)));
+
+    // The block boundary and the b precede the new o. A text diff alone
+    // would put the decoration at the last of the three identical letters.
+    sequence.insert(2, "o");
+    deliver();
+    expect(incomingText(editor)).toEqual(["o"]);
+    const marked = editor.view.dom.querySelector(".dohc-incoming-text")!;
+    expect(editor.view.posAtDOM(marked, 0)).toBe(2);
+    sequence.delete(2, 1);
+    deliver();
+    expect(editor.getText()).toBe("book");
+    expect(incomingText(editor)).toEqual([]);
+    sequence.insert(5, "s");
+    deliver();
+    expect(incomingText(editor)).toEqual(["s"]);
+    typeAtEnd(editor, "helf");
+    expect(editor.getText()).toBe("bookshelf");
+    expect(incomingText(editor)).toEqual([]);
+  });
+
   it("writes edits to the sequence, and undoes them by key and from the Edit menu", async () => {
     const ydoc = note("# Plan\n\nPack");
     render(<LiveEditor ydoc={ydoc} />);
@@ -198,6 +270,7 @@ describe("MarkdownEditor on a format-2 note", () => {
     expect(editor.view.dom.getAttribute("data-note-format")).toBe("2");
 
     typeAtEnd(editor, " bags");
+    expect(incomingText(editor)).toEqual([]);
     expect(yDocToMarkdown(ydoc)).toBe("# Plan\n\nPack bags\n");
     expect(ydoc.getXmlFragment("body").length).toBe(0);
 
@@ -213,6 +286,7 @@ describe("MarkdownEditor on a format-2 note", () => {
     expect(editor.state.doc.textContent).toBe("PlanPack");
     input(editor, "historyRedo");
     expect(editor.state.doc.textContent).toBe("PlanPack bags");
+    expect(incomingText(editor)).toEqual([]);
   });
 
   it("refuses typed text it cannot write, puts the note back, and files one notice", async () => {
