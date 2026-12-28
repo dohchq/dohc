@@ -1247,6 +1247,8 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
                       }
                     failedOwnerDocuments.set(workspaceId, failures);
                     frozenOwnerDocuments.set(workspaceId, frozen);
+                    // A first pause during delivery must reach this pass's cleanup and status.
+                    pausedOwnerDocuments.set(workspaceId, paused);
                     if (!documents.length) {
                       if (unpaused) notifyRenderer({ workspaceId });
                       setOwnerDeliveryStatus(
