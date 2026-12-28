@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { attemptOutcome, queuePaths, readJson } from "./queue.mjs";
+import { attemptOutcome, placeSubmission, queuePaths, readJson } from "./queue.mjs";
 import { defaultMemoryFloorGb, loneRunWait, runService, sampleMemory } from "./queue-service.mjs";
 
 test("only a receipt for this exact attempt counts", () => {
@@ -46,6 +46,30 @@ test("only a receipt for this exact attempt counts", () => {
     attemptOutcome(null, grant, { stopped: "time budget" }).outcome,
     "error",
     "a run cut short by the shared budget gets no verdict",
+  );
+});
+
+test("partial verification can only reuse the same comparison base", () => {
+  const request = {
+    branch: "topic",
+    head: "h",
+    base: "mobile-only",
+    scope: "js",
+    gates: { js: true },
+  };
+  const wider = { ...request, base: "includes-tooling" };
+  for (const state of ["running", "passed", "queued"]) {
+    const entries = [{ id: "narrow", request, status: { state } }];
+    assert.deepEqual(placeSubmission(entries, wider), { supersede: [] }, state);
+    assert.deepEqual(placeSubmission(entries, request), { attach: "narrow" });
+  }
+  const nightly = { ...request, full: true, nightly: true };
+  assert.deepEqual(
+    placeSubmission([{ id: "full", request: nightly, status: { state: "passed" } }], {
+      ...nightly,
+      base: nightly.head,
+    }),
+    { attach: "full" },
   );
 });
 
