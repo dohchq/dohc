@@ -95,4 +95,14 @@ for check in "compose startup" "ready service:workspace-api" "ready service:sync
   grep -qF "[ok] $check" "$work/check.log" || { echo "::error::Missing: $check"; status=9; break; }
   status=0
 done
-exit "$status"
+[[ "$status" -eq 0 ]] || exit "$status"
+# DNS visibility on an authoritative server can precede the public connection.
+for attempt in {1..48}; do
+  if curl -fsS --max-time 8 "$origin/.well-known/dohc-server" -o "$work/descriptor.json" 2>>"$work/https.log" && jq -e 'type=="object"' "$work/descriptor.json" >/dev/null 2>&1; then
+    echo "The test address is reachable over HTTPS."
+    exit 0
+  fi
+  sleep 10
+done
+echo "::error::The server did not answer over HTTPS."
+exit 1
