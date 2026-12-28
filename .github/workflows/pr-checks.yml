@@ -368,7 +368,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-          # The diff then fetches only the changed files.
+          # The diff then fetches only the changed test files.
           filter: blob:none
           sparse-checkout: scripts
       - name: Ask for a reason when a pull request adds many tests

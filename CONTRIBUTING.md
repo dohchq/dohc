@@ -47,7 +47,7 @@ They don't run automatically for forks. Include your local results on fork PRs. 
 
 - Keep each pull request focused on one change. Explain the problem and the fix.
 - Add a test only if you can name a realistic mistake it catches that no existing test or type does. Extend an existing test first. Test each outcome once, at the cheapest level that can catch the mistake. Bug fixes keep the test that failed before the fix. A purely visual fix needs before and after screenshots, not a test.
-- When a pull request adds more than 10 tests, add a **New tests** section to its description. For each group, name the mistake it catches. PR checks fail without it. Reviewers try to cut the list.
+- When a pull request adds over 10 more tests than it removes, add a `## New tests` section to its description. For each group, name the mistake it catches. PR checks fail without it. Reviewers try to cut the list.
 - Tests must wait for the expected condition, not a fixed delay.
 - Run the relevant checks and include their commands and results.
 - For UI changes, include before and after screenshots. Include a short video if motion or interaction changes.

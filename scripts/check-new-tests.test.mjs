@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { explainsNewTests, newTests } from "./check-new-tests.mjs";
 
-const change = (path, lines, { from = path, to = path } = {}) =>
-  [`diff --git a/${path} b/${path}`, `--- a/${from}`, `+++ b/${to}`, "@@ -1 +1 @@", ...lines].join(
-    "\n",
-  );
+const change = (path, lines) =>
+  [
+    `diff --git a/${path} b/${path}`,
+    `--- a/${path}`,
+    `+++ b/${path}`,
+    "@@ -1 +1 @@",
+    ...lines,
+  ].join("\n");
 const total = (diff) => [...newTests(diff).values()].reduce((sum, count) => sum + count, 0);
 
 test("only new test declarations count, and a moved test counts as nothing", () => {
@@ -19,7 +23,6 @@ test("only new test declarations count, and a moved test counts as nothing", () 
     '+  await waitFor(() => expect(it("x")).toBe(1));',
   ];
   assert.equal(total(change("a/x.test.ts", added)), 3);
-  assert.equal(total(change("a/helper.ts", added)), 0, "a file that holds no tests");
   assert.equal(total(change("a/lib.rs", ["+    #[test]", '+    #[tokio::test(flavor = "x")]'])), 2);
   const moved = [change("a.test.ts", ['-it("a", f);']), change("b.test.ts", ['+it("a", f);'])];
   assert.equal(total(moved.join("\n")), 0);

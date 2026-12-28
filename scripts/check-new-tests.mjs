@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 // From December 25 to 28, 2026, 8% of commits added more than this many, and 70% of all new tests.
 export const NEW_TEST_LIMIT = 10;
 
-const TEST_FILES = /\.(?:test|spec|vitest)\.[cm]?[jt]sx?$|\.rs$|Tests\.swift$/u;
+const TEST_FILES = ["*.test.*", "*.spec.*", "*.vitest.*", "*.rs", "*Tests.swift", ":!vendor"];
 const DECLARATIONS = [
   // it(…), test.each(…), it.skipIf(…)(…), but not describe, hooks, test.step or test.skip(condition).
   /^\s*(?:it|test)(?:\.(?:each|for|only|concurrent|sequential|fails|skipIf|runIf))*\s*(?:<.*)?[(`]/u,
@@ -19,17 +19,10 @@ const DECLARATIONS = [
 /** Tests added minus tests removed in each file, from `git diff --unified=0 --no-renames`. */
 export function newTests(diff) {
   const files = new Map();
-  let file = null;
-  let inHunk = false;
+  let file = "";
   for (const line of diff.split("\n")) {
-    if (line.startsWith("diff --git ")) {
-      file = null;
-      inHunk = false;
-    } else if (line.startsWith("@@ ")) inHunk = true;
-    else if (!inHunk) {
-      const path = line.match(/^(?:---|\+\+\+) [ab]\/(.+?)\t?$/u)?.[1];
-      if (path) file = TEST_FILES.test(path) ? path : null;
-    } else if (file && /^[+-]/u.test(line) && DECLARATIONS.some((test) => test.test(line.slice(1))))
+    if (line.startsWith("diff --git ")) file = line.slice(line.lastIndexOf(" b/") + 3);
+    else if (/^[+-]/u.test(line) && DECLARATIONS.some((test) => test.test(line.slice(1))))
       files.set(file, (files.get(file) ?? 0) + (line[0] === "+" ? 1 : -1));
   }
   return files;
@@ -39,7 +32,7 @@ export function newTests(diff) {
 export function explainsNewTests(body) {
   const text = (body ?? "").replace(/<!--[\s\S]*?-->/gu, "");
   const section = text
-    .split(/^##[ \t]+New tests[ \t]*\r?$/imu)[1]
+    .split(/^###?[ \t]+New tests:?[ \t]*\r?$/imu)[1]
     ?.split(/^##?[ \t]/mu)[0]
     .trim();
   return Boolean(section) && !/^(?:none|n\/a)\.?$/iu.test(section);
@@ -47,9 +40,10 @@ export function explainsNewTests(body) {
 
 async function main() {
   const { GITHUB_REPOSITORY, GITHUB_TOKEN, PR_NUMBER } = process.env;
+  const options = ["--unified=0", "--no-renames", "--no-color", "--no-ext-diff"];
   const diff = execFileSync(
     "git",
-    ["diff", "--unified=0", "--no-renames", "--no-color", "--no-ext-diff", "HEAD^1", "HEAD"],
+    ["-c", "core.quotePath=false", "diff", ...options, "HEAD^1", "HEAD", "--", ...TEST_FILES],
     { encoding: "utf8", maxBuffer: 2 ** 30 },
   );
   const files = [...newTests(diff)].filter(([, count]) => count).sort((a, b) => b[1] - a[1]);
@@ -67,7 +61,7 @@ async function main() {
   if (!response.ok) throw new Error(`Could not read the description: HTTP ${response.status}.`);
   if (explainsNewTests((await response.json()).body)) return;
   console.log(
-    `::error title=Explain the new tests::This pull request adds ${total} tests. Above ${NEW_TEST_LIMIT}, its description needs a "## New tests" section. For each group of tests, name the realistic mistake it catches that no existing test or type does. Delete the tests you can't answer for. When this run finishes, choose Re-run failed jobs.`,
+    `::error title=Explain the new tests::This pull request adds ${total} more tests than it removes. Above ${NEW_TEST_LIMIT}, its description needs a "## New tests" section. For each group of tests, name the realistic mistake it catches that no existing test or type does. Delete the tests you can't answer for and push. If you only edit the description, choose Re-run failed jobs when this run finishes.`,
   );
   process.exitCode = 1;
 }
