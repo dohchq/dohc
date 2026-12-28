@@ -1127,9 +1127,9 @@ test("22 lists refused partway all arrive once after a retry", async () => {
   const web = await (await browserFor()).newPage();
   const { desk, home, names } = await manyLists(pc, who, web);
   // The server has room for some of them, and gives more room two minutes after its first refusal.
-  await expect(syncSwitch(desk))
-    .toHaveAttribute("aria-busy", "false", { timeout: 90_000 })
-    .catch(() => undefined);
+  await expect(desk.getByTestId("cloud-sync-stopped")).toContainText("storage limit", {
+    timeout: 100_000,
+  });
   await expect(syncSwitch(desk)).toHaveAttribute("aria-checked", "false", { timeout: 60_000 });
   await delay(5_000);
   await shoot(desk, "lists-refused");
@@ -1157,6 +1157,9 @@ test("22 lists refused partway all arrive once after a retry", async () => {
   say("Storage row visible after scrolling: " + visible);
   const full = await settings.innerText();
   say("Storage row still explains limit: " + full.includes("storage limit"));
+  await within("account shows the larger storage limit", 300, async () =>
+    (await storageWords(desk).catch(() => "")).includes("of 1,000,000,000 bytes"),
+  );
   let tries = 0;
   await expect
     .poll(
@@ -1203,6 +1206,9 @@ test("22 lists refused partway all arrive once after a retry", async () => {
       continue;
     }
     const marker = "After storage " + name;
+    // Activate the existing button from the keyboard, even on a card outside the viewport.
+    await add.press("Enter");
+    await expect(list.locator("[data-cell-editor] input")).toBeVisible();
     await addRow(list, marker);
     await within(name + " saved on both computers once without a reload", 70, async () => {
       const rows = await savedTexts(desk, home.workspaceId, name).catch(() => []);
