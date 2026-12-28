@@ -25,9 +25,13 @@ const keyedGenerations = new Map<string, number>();
 const watchers = new Map<string, number>();
 const reopenKeyListeners = new Set<() => void>();
 
+export function reopenKeyOf(workspaceId: string): number {
+  return reopenKeys.get(workspaceId) ?? 0;
+}
+
 /** Moves every editor and cell write in the workspace to a new session. */
 export function advanceReopenKey(workspaceId: string): void {
-  reopenKeys.set(workspaceId, (reopenKeys.get(workspaceId) ?? 0) + 1);
+  reopenKeys.set(workspaceId, reopenKeyOf(workspaceId) + 1);
   for (const listener of reopenKeyListeners) listener();
 }
 
@@ -71,7 +75,7 @@ function subscribeReopenKeys(listener: () => void): () => void {
 }
 
 export function useReopenKey(workspaceId: string): number {
-  return useSyncExternalStore(subscribeReopenKeys, () => reopenKeys.get(workspaceId) ?? 0);
+  return useSyncExternalStore(subscribeReopenKeys, () => reopenKeyOf(workspaceId));
 }
 
 // The version each workspace's canvas is on, as this window last heard. An
