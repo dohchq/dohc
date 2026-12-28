@@ -233,8 +233,8 @@ pub fn acknowledge_work_references(
     store.write_with(&dohc_engine_storage::NoFaults, |tx| {
         for reference in references {
             tx.execute(
-                "DELETE FROM work_reference_outbox WHERE reference=?1 AND reference IN \
-                (SELECT reference FROM work_references WHERE workspace_id=?2)",
+                "DELETE FROM work_reference_outbox WHERE reference=?1 AND EXISTS \
+                 (SELECT 1 FROM work_references WHERE reference=?1 AND workspace_id=?2)",
                 params![reference, workspace_id],
             )
             .map_err(DomainError::sql_persist)?;
@@ -255,16 +255,26 @@ pub fn defer_work_reference_registrations(
         });
     }
     store.write_with(&dohc_engine_storage::NoFaults, |tx| {
-        let mut tail: i64 = tx.query_row("SELECT coalesce(max(o.enqueued_at_ms),0) FROM work_reference_outbox o \
-            JOIN work_references r ON r.reference=o.reference WHERE r.workspace_id=?1",[workspace_id],|row|row.get(0))
+        let mut tail: i64 = tx
+            .query_row(
+                "SELECT coalesce(max(o.enqueued_at_ms),0) FROM work_reference_outbox o \
+                 JOIN work_references r ON r.reference=o.reference WHERE r.workspace_id=?1",
+                [workspace_id],
+                |row| row.get(0),
+            )
             .map_err(DomainError::sql_corrupt)?;
         for reference in references {
-            tail = tail.checked_add(1).ok_or(DomainError::StateCorrupt {reason: "work reference retry order overflow"})?;
-            tx.execute("UPDATE work_reference_outbox SET enqueued_at_ms=?1 WHERE reference=?2 AND reference IN \
-                (SELECT reference FROM work_references WHERE workspace_id=?3)",params![tail,reference,workspace_id])
-                .map_err(DomainError::sql_persist)?;
+            tail = tail.checked_add(1).ok_or(DomainError::StateCorrupt {
+                reason: "work reference retry order overflow",
+            })?;
+            tx.execute(
+                "UPDATE work_reference_outbox SET enqueued_at_ms=?1 WHERE reference=?2 AND EXISTS \
+                 (SELECT 1 FROM work_references WHERE reference=?2 AND workspace_id=?3)",
+                params![tail, reference, workspace_id],
+            )
+            .map_err(DomainError::sql_persist)?;
         }
-        Ok::<_,DomainError>(())
+        Ok::<_, DomainError>(())
     })?;
     Ok(())
 }
