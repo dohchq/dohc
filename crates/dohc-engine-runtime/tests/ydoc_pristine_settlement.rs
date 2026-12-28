@@ -1,8 +1,8 @@
+use crate::support::capture::ingest;
 use dohc_engine_collab::{ContentKind, LeaseRegistry, Regime};
 use dohc_engine_domain::{VersionedTextStore, WriteText};
 use dohc_engine_runtime::{
-    ActorHandle, CancellationToken, CaptureIngest, NoFaults, WorkspaceSupervisor, YdocOpenState,
-    YdocSettlement,
+    ActorHandle, CancellationToken, NoFaults, WorkspaceSupervisor, YdocOpenState, YdocSettlement,
 };
 use dohc_engine_storage::{EngineStore, StorageError};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -210,19 +210,7 @@ async fn capture_after_a_closed_pristine_synced_seed_creates_no_recovery_sibling
     std::fs::write(scratch.path().join(PATH), outside).expect("outside edit");
     actor
         .capture_ingest(
-            CaptureIngest {
-                workspace_id: WS.to_owned(),
-                version_id: "main".to_owned(),
-                path: PATH.to_owned(),
-                text: outside.to_owned(),
-                metadata_origin: "capture".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 51,
-                request_id: None,
-                claim_foreign_head: true,
-            },
+            ingest(WS, "main", PATH, outside, 51, true),
             LeaseRegistry::new(),
             Arc::new(NoFaults),
             CancellationToken::new(),

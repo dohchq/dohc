@@ -1,10 +1,11 @@
 //! A pulled file that this computer's folder can't hold: the rest of the page
 //! arrives, and nothing here ever records that file as deleted or edited.
+use crate::support::{capture::ingest, plaintext};
 use dohc_engine_collab::{ContentKind, LeaseRegistry, Regime, Ydoc};
 use dohc_engine_domain::{
-    CaptureIngest, CaptureRetire, ChangeActorKind, ChangeAttribution, CreateNamedVersion,
-    DeleteTextFile, ListMomentsQuery, RenameTextFile, RollbackTextFileMutation, WriteBinary,
-    WriteText, write_text_in_tx,
+    CaptureRetire, ChangeActorKind, ChangeAttribution, CreateNamedVersion, DeleteTextFile,
+    ListMomentsQuery, RenameTextFile, RollbackTextFileMutation, WriteBinary, WriteText,
+    write_text_in_tx,
 };
 use dohc_engine_runtime::{
     ActiveVersionSwitch, ActorHandle, CancellationToken, NoFaults, RollbackExecutionResult,
@@ -320,19 +321,7 @@ impl Home {
     async fn find(&self, path: &str, text: &str) -> bool {
         self.actor
             .capture_ingest(
-                CaptureIngest {
-                    workspace_id: WS.into(),
-                    version_id: "main".into(),
-                    path: path.into(),
-                    text: text.into(),
-                    metadata_origin: "capture".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 40,
-                    request_id: None,
-                    claim_foreign_head: true,
-                },
+                ingest(WS, "main", path, text, 40, true),
                 LeaseRegistry::new(),
                 Arc::new(NoFaults),
                 CancellationToken::new(),
@@ -460,19 +449,7 @@ impl Home {
     }
 
     async fn open_page(&self, path: &str) -> YdocOpenState {
-        self.actor
-            .ydoc_open_state(
-                WS.into(),
-                40,
-                true,
-                None,
-                "main".into(),
-                path.into(),
-                Some(ContentKind::Plaintext),
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap()
+        plaintext::open(&self.actor, WS, path, 40).await
     }
 
     /// `who` types at the start of an open page.
