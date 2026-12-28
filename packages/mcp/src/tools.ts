@@ -776,92 +776,72 @@ export async function listWorkspaceFiles(
   }> = [];
   const recursive = args.recursive ?? true;
 
-  const filesToStat: Array<{ rel: string; child: string }> = [];
-
-  async function walkTree(startAbsolute: string, startPrefix: string): Promise<void> {
-    const dirQueue: Array<{ absolute: string; prefix: string }> = [
-      { absolute: startAbsolute, prefix: startPrefix },
-    ];
-    let dirCursor = 0;
-    let activeDirs = 0;
-    let resolveWalk!: () => void;
-    const walkDone = new Promise<void>((resolve) => {
-      resolveWalk = resolve;
-    });
-
-    const pumpDirs = (): void => {
-      while (activeDirs < LIST_STAT_CONCURRENCY && dirCursor < dirQueue.length) {
-        const next = dirQueue[dirCursor++]!;
-        activeDirs += 1;
-        void (async () => {
-          try {
-            let dirents;
-            try {
-              dirents = await readdir(next.absolute, { withFileTypes: true });
-            } catch {
-              return;
-            }
-            for (const dirent of dirents) {
-              const rel = next.prefix ? `${next.prefix}/${dirent.name}` : dirent.name;
-              if (hasIgnoredSegment(rel) || dirent.isSymbolicLink()) continue;
-              if (scope && !(dirent.isDirectory() ? scope.folders : scope.paths).has(rel)) continue;
-              const child = join(next.absolute, dirent.name);
-              if (dirent.isDirectory()) {
-                entries.push({ path: rel, kind: "directory" });
-                if (recursive) dirQueue.push({ absolute: child, prefix: rel });
-              } else if (dirent.isFile()) {
-                filesToStat.push({ rel, child });
-              }
-            }
-          } finally {
-            activeDirs -= 1;
-            pumpDirs();
-            if (activeDirs === 0 && dirCursor >= dirQueue.length) {
-              resolveWalk();
-            }
-          }
-        })();
-      }
-    };
-
-    pumpDirs();
-    await walkDone;
+  function cannotList(path: string, error: unknown) {
+    const code = errnoCode(error);
+    return { ok: false as const, reason: `Cannot list ${path || "."}${code ? ` (${code})` : ""}.` };
   }
 
-  const info = await lstat(root.absolute).catch(() => null);
-  if (!info) return { ok: false as const, reason: `path not found: ${args.path ?? "."}` };
-  if (info.isDirectory()) {
-    await walkTree(root.absolute, root.normalized);
-    if (filesToStat.length > 0) {
-      let nextFile = 0;
-      const workers = Math.min(LIST_STAT_CONCURRENCY, filesToStat.length);
+  let info;
+  try {
+    info = await lstat(root.absolute);
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT")
+      return { ok: false as const, reason: `path not found: ${args.path ?? "."}` };
+    return cannotList(root.normalized, error);
+  }
+
+  function addFile(path: string, bytes: number) {
+    entries.push({
+      path,
+      kind: "file",
+      bytes,
+      mediaType: mediaTypeForPath(path) ?? "application/octet-stream",
+    });
+  }
+
+  if (info.isFile()) {
+    addFile(root.normalized, info.size);
+  } else if (info.isDirectory()) {
+    type Item = { absolute: string; path: string; directory: boolean };
+    const queue: Item[] = [{ absolute: root.absolute, path: root.normalized, directory: true }];
+    async function visit({ absolute, path, directory }: Item) {
+      if (!directory) {
+        const file = await lstat(absolute);
+        if (file.isFile()) addFile(path, file.size);
+        return;
+      }
+      for (const entry of await readdir(absolute, { withFileTypes: true })) {
+        const rel = path ? `${path}/${entry.name}` : entry.name;
+        if (hasIgnoredSegment(rel) || entry.isSymbolicLink()) continue;
+        const folder = entry.isDirectory();
+        if (scope && !(folder ? scope.folders : scope.paths).has(rel)) continue;
+        if (folder) entries.push({ path: rel, kind: "directory" });
+        if (folder ? recursive : entry.isFile())
+          queue.push({ absolute: join(absolute, entry.name), path: rel, directory: folder });
+      }
+    }
+
+    // Each level can discover more work. Finish outstanding reads before reporting a failure.
+    let cursor = 0;
+    while (cursor < queue.length) {
+      const end = queue.length;
+      const workers = Math.min(LIST_STAT_CONCURRENCY, end - cursor);
+      let failure: ReturnType<typeof cannotList> | undefined;
       await Promise.all(
         Array.from({ length: workers }, async () => {
-          while (nextFile < filesToStat.length) {
-            const item = filesToStat[nextFile++]!;
-            const fileInfo = await lstat(item.child).catch((error) => {
-              if (errnoCode(error) === "ENOENT") return null;
-              throw error;
-            });
-            if (!fileInfo?.isFile()) continue;
-            entries.push({
-              path: item.rel,
-              kind: "file",
-              bytes: fileInfo.size,
-              mediaType: mediaTypeForPath(item.rel) ?? "application/octet-stream",
-            });
+          while (!failure && cursor < end) {
+            const item = queue[cursor++]!;
+            try {
+              await visit(item);
+            } catch (error) {
+              if (!item.directory && errnoCode(error) === "ENOENT") continue;
+              failure ??= cannotList(item.path, error);
+            }
           }
         }),
       );
+      if (failure) return failure;
     }
-  } else if (info.isFile()) {
-    const file = info;
-    entries.push({
-      path: root.normalized,
-      kind: "file",
-      bytes: file.size,
-      mediaType: mediaTypeForPath(root.normalized) ?? "application/octet-stream",
-    });
   } else {
     return { ok: false as const, reason: `not a file or directory: ${args.path ?? "."}` };
   }

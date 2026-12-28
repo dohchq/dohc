@@ -14,6 +14,7 @@ const calls = vi.hoisted(() => ({
 // Set to run before a file opens, after the search has its size.
 const before = vi.hoisted(() => ({
   open: null as null | ((path: string) => Promise<unknown> | null),
+  unreadable: null as string | null,
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -25,6 +26,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     };
   return {
     ...actual,
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      if (args[0] === before.unreadable)
+        throw Object.assign(new Error(`cannot read ${args[0]}`), { code: "EACCES" });
+      return actual.readdir(...args);
+    },
     lstat: recorded("lstat"),
     stat: recorded("stat"),
     readFile: recorded("readFile"),
@@ -64,7 +70,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
   };
 });
 
-import { searchWorkspaceFiles, type ToolContext } from "./tools";
+import { listWorkspaceFiles, searchWorkspaceFiles, type ToolContext } from "./tools";
 
 let base: string;
 let ctx: ToolContext;
@@ -76,6 +82,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   before.open = null;
+  before.unreadable = null;
   await rm(base, { recursive: true, force: true });
 });
 
@@ -91,6 +98,15 @@ const inWorkspace = (paths: string[]) =>
     .filter((path) => path === ctx.root || path.startsWith(ctx.root + sep))
     .map((path) => relative(ctx.root, path).replaceAll(sep, "/"))
     .sort();
+
+it("refuses an incomplete file list without exposing the absolute folder path", async () => {
+  before.unreadable = join(ctx.root, "notes");
+  await mkdir(before.unreadable);
+  await writeFile(join(before.unreadable, "plan.txt"), "plan");
+  await writeFile(join(ctx.root, "visible.txt"), "visible");
+  const result = await listWorkspaceFiles(ctx);
+  expect(result).toEqual({ ok: false, reason: "Cannot list notes (EACCES)." });
+});
 
 describe("dohc_search_files", () => {
   it("keeps empty lines and bare carriage returns in zero-width regex matches", async () => {
