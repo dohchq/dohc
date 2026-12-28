@@ -1171,7 +1171,6 @@ fn apply_moment_append(
             && mode.ordinary()
             && let Some(previous) = &local
             && previous.metadata.origin == dohc_engine_domain::store::CAPTURE_ORIGIN
-            && previous.kind == ContentKind::Text
         {
             let order: i64 = tx
                 .query_row(

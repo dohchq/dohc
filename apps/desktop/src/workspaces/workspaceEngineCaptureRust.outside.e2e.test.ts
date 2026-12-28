@@ -13,16 +13,18 @@ import {
   RECOVERED_COPY,
 } from "./workspaceEngineCaptureRust.fixture";
 
-it.skipIf(engine.missing)(
-  "a newer captured head prevents moving the original on a stale delete",
-  async () => {
+it
+  .skipIf(engine.missing)
+  .each(process.platform === "linux" ? ["film.mov"] : ["film.mov", "Film.mov"])(
+  "a newer captured head at %s prevents moving the original on a stale delete",
+  async (original) => {
     const home = await openRealCapture("stale-move");
     readLocalStateFrom(home.sessions);
     try {
       const path = "film.mov";
-      const file = join(home.root, path);
+      const file = join(home.root, original);
       await writeFile(file, "latest");
-      await waitForPathMoments(home.capture, path, 1);
+      await waitForPathMoments(home.capture, original, 1);
       await expect(
         outsideWriteCopies({ ...home, rootPath: home.root }).beforeWrite(
           path,

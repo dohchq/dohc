@@ -877,6 +877,21 @@ pub(super) fn projection_target_alias<'a>(
 struct AliasHeads(HashMap<String, Vec<(String, &'static str)>>);
 
 impl AliasHeads {
+    fn cached_owners(
+        cache: &mut Option<Self>,
+        store: &EngineStore,
+        workspace_id: &str,
+        version_id: &str,
+        root: &std::path::Path,
+        path: &str,
+    ) -> Result<Vec<(String, &'static str)>, RuntimeError> {
+        let heads = match cache {
+            Some(heads) => heads,
+            None => cache.insert(Self::load(store, workspace_id, version_id)?),
+        };
+        Ok(heads.owners(root, path))
+    }
+
     fn load(
         store: &EngineStore,
         workspace_id: &str,
@@ -2358,6 +2373,8 @@ fn materialize_page_on_store(
     // keeps no folders of its own, so there every folder they leave empty
     // goes.
     let hosted = dohc_engine_sync::is_hosted_replica(store, workspace_id)?;
+    // Load at most once, including moves that run before the projection batches.
+    let mut alias_heads: Option<AliasHeads> = None;
     let mut page = Vec::new();
     for change in changes {
         // An older build's change at a path the floor now ignores (an old
@@ -2423,6 +2440,23 @@ fn materialize_page_on_store(
             else {
                 return Err(DomainError::ConflictStaleTarget.into());
             };
+            if store.path_is_displaced(workspace_id, &change.path)? {
+                return Err(DomainError::ConflictStaleTarget.into());
+            }
+            if change.operation == "delete"
+                && reaches_other_spelling(root_dir, &change.path)
+                && !AliasHeads::cached_owners(
+                    &mut alias_heads,
+                    store,
+                    workspace_id,
+                    &active,
+                    root_dir,
+                    &change.path,
+                )?
+                .is_empty()
+            {
+                return Err(DomainError::ConflictStaleTarget.into());
+            }
             let placement = dohc_engine_files::materialize::WholeFileTarget::Keep {
                 sha256: sha256.clone(),
                 identity: identity.clone(),
@@ -2498,8 +2532,6 @@ fn materialize_page_on_store(
     let mut projections: Vec<SwitchProjection> = Vec::new();
     let mut batch_aliases = HashSet::new();
     let mut deleted: Vec<String> = Vec::new();
-    // Loaded only for a page that deletes a file the disk still has.
-    let mut alias_heads: Option<AliasHeads> = None;
     // Cancellation stops the page only until its first change lands; after
     // that the page runs to its end.
     let mut changed = false;
@@ -2571,13 +2603,28 @@ fn materialize_page_on_store(
                     } else {
                         None
                     };
+                    let name = stored.as_deref().unwrap_or(&change.path);
+                    let disk_path = if pull.keep_original && name.contains('/') {
+                        dohc_engine_files::reconcile::disk_spelling(root_dir, name)
+                            .ok()
+                            .flatten()
+                            .filter(|disk| {
+                                disk != name
+                                    && dohc_engine_files::folder_names::only_respells(
+                                        root_dir, name, disk,
+                                    )
+                            })
+                    } else {
+                        None
+                    };
                     if observed.as_ref() != Some(&approval.disk)
                         || (pull.keep_original
                             && !dohc_engine_domain::last_placed_by_version(
                                 store,
                                 workspace_id,
                                 &active,
-                                stored.as_deref().unwrap_or(&change.path),
+                                name,
+                                disk_path.as_deref(),
                                 sha,
                             )?)
                     {
@@ -2618,13 +2665,14 @@ fn materialize_page_on_store(
                 .any(|write| write.starts_with(&key) || key.starts_with(write))
             && reaches_other_spelling(root_dir, &change.path)
         {
-            if alias_heads.is_none() {
-                alias_heads = Some(AliasHeads::load(store, workspace_id, &active)?);
-            }
-            let owners = alias_heads
-                .as_ref()
-                .map(|heads| heads.owners(root_dir, &change.path))
-                .unwrap_or_default();
+            let owners = AliasHeads::cached_owners(
+                &mut alias_heads,
+                store,
+                workspace_id,
+                &active,
+                root_dir,
+                &change.path,
+            )?;
             if !owners.is_empty() && pull.is_some() {
                 // Never retarget an approved removal to another spelling.
                 continue;

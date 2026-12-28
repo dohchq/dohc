@@ -1906,30 +1906,34 @@ pub fn last_placed_by_version(
     workspace: &str,
     version: &str,
     path: &str,
+    disk_path: Option<&str>,
     sha: &str,
 ) -> Result<bool, StorageError> {
     store.read_with(|conn| {
+        // A case-only folder rename can leave the folder on disk under
+        // its old name. Only the newest job across both spellings counts.
         let latest = conn
             .prepare_cached(
                 "SELECT j.job_id, j.workspace_id = ?1 AND j.operation = 'write' AND j.content_sha256 = ?3,
                 EXISTS (SELECT 1 FROM moments m WHERE m.workspace_id = ?1 AND m.version_id = ?4
-                    AND m.moment_order = j.target_generation AND m.path = ?2
-                    AND COALESCE(m.after_binary_sha256, m.after_blob_sha256) = ?3)
-             FROM materialization_jobs j WHERE j.workspace_id IN (?1, '') AND j.target_path = ?2
+                    AND m.moment_order = j.target_generation AND m.path = j.target_path
+                    AND COALESCE(m.after_binary_sha256, m.after_blob_sha256) = ?3), j.target_path
+             FROM materialization_jobs j WHERE j.workspace_id IN (?1, '') AND j.target_path IN (?2, ?5)
                AND j.status = 'complete'
              ORDER BY j.created_at_ms DESC, j.rowid DESC LIMIT 1",
             )
             .map_err(StorageError::corrupt_public)?
-            .query_row(params![workspace, path, sha, version], |row| {
+            .query_row(params![workspace, path, sha, version, disk_path], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, bool>(1)?,
                     row.get::<_, bool>(2)?,
+                    row.get::<_, String>(3)?,
                 ))
             })
             .optional()
             .map_err(StorageError::corrupt_public)?;
-        let Some((id, true, matching_moment)) = latest else {
+        let Some((id, true, matching_moment, target_path)) = latest else {
             return Ok(false);
         };
         if matching_moment && HEAD_WRITE_JOBS.iter().any(|prefix| id.starts_with(prefix)) {
@@ -1939,7 +1943,7 @@ pub fn last_placed_by_version(
             == switch_projection_job_id(
                 workspace,
                 version,
-                path,
+                &target_path,
                 MaterializationOperation::Write,
                 sha,
                 false,
@@ -2005,7 +2009,7 @@ pub fn record_head_observed_in_tx(
 }
 
 /// Preserve the observation made by capture before replacing its snapshot
-/// with an incoming head. A normal text capture has no placement job.
+/// with an incoming head. Text captures and captured binary moves have no placement job.
 pub fn record_disk_observation(
     tx: &Transaction<'_>,
     workspace_id: &str,

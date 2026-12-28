@@ -1,4 +1,4 @@
-import { readdir, readFile, rename, writeFile, rm } from "node:fs/promises";
+import { readdir, readFile, rename, writeFile, rm, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as outside from "./outsideWriteCopies";
@@ -79,10 +79,17 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
       seed: (here) => writeAndCapture(here.daemon, here.root, path, base),
       work: async (here, there) => {
         await pull(there);
+        const old = new Date(Date.now() - 60_000);
+        await utimes(join(there.root, path), old, old);
+        await there.daemon.reconcileCapture();
+        await there.daemon.capture.flush();
         const renamed = "moved.png";
         await rename(join(there.root, path), join(there.root, renamed));
         await there.daemon.reconcileCapture();
         await there.daemon.capture.flush();
+        expect((await there.daemon.capture.listMoments({ limit: 100 })).moments).toContainEqual(
+          expect.objectContaining({ operation: "rename", path: renamed }),
+        );
         expect((await pushUntilDrained(there.daemon.relay)).pushed).toBeGreaterThan(0);
         await pull(here);
         await writeAndCapture(here.daemon, here.root, renamed, remote);
@@ -135,26 +142,29 @@ describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
 
   it
     .runIf(process.platform === "win32" || process.platform === "darwin")
-    .each(["binary", "text", "binary edit"])(
+    .each(["binary", "text", "binary edit", "folder edit"])(
     "applies the incoming spelling for %s",
     async (kind) => {
-      const path = kind === "text" ? "note.txt" : "photo.png";
+      const folder = kind === "folder edit";
+      const path = kind === "text" ? "note.txt" : folder ? "docs/photo.png" : "photo.png";
       await twoDevices({
         seed: (here) =>
           writeAndCapture(here.daemon, here.root, path, kind === "text" ? "note\n" : base),
         work: async (here, there) => {
           await pull(there);
-          const renamed = kind === "text" ? "Note.txt" : "Photo.png";
-          await rename(join(here.root, path), join(here.root, renamed));
+          const renamed = kind === "text" ? "Note.txt" : folder ? "Docs/photo.png" : "Photo.png";
+          await rename(
+            join(here.root, folder ? "docs" : path),
+            join(here.root, folder ? "Docs" : renamed),
+          );
           await here.daemon.reconcileCapture();
           await here.daemon.capture.flush();
-          if (kind === "binary edit")
-            await writeAndCapture(here.daemon, here.root, renamed, remote);
+          if (kind.endsWith("edit")) await writeAndCapture(here.daemon, here.root, renamed, remote);
           expect((await pushUntilDrained(here.daemon.relay)).pushed).toBeGreaterThan(0);
           await pull(there);
-          if (kind === "binary edit")
+          if (kind.endsWith("edit"))
             expect(await readFile(join(there.root, renamed))).toEqual(remote);
-          expect(await readdir(there.root)).toContain(renamed);
+          if (!folder) expect(await readdir(there.root)).toContain(renamed);
           expect((await there.daemon.capture.listKeptCopies()).keptCopies).toEqual([]);
         },
       });
