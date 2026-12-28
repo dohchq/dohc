@@ -1,8 +1,5 @@
 .cv-card[data-cv-kind="room"] {
   & .cv-heading svg {color:var(--cv-accent)}
-  & .cv-body {
-    background-image: linear-gradient(160deg, color-mix(in srgb, var(--cv-accent) 5%, transparent), transparent 50%);
-  }
 }
 
 .cv-room {
@@ -46,26 +43,20 @@
 
   & [data-day-divider] {
     font-size: 11.5px;
-    font-weight: 500;
+    font-weight: 550;
     color: var(--cv-muted);
+    &::before, &::after {
+      background: color-mix(in srgb, var(--cv-line) 70%, transparent);
+    }
   }
 
   & form:has([data-composer-actions]) {
     margin: 7px 12px 12px;
     border-radius: 15px;
-    background: color-mix(in srgb, var(--cv-ink) 3%, var(--cv-card));
-    border-color: var(--cv-line);
-    box-shadow: none;
     max-height: max(154px, 78cqh);
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
-
-    &:focus-within {
-      background: var(--cv-card);
-      border-color: color-mix(in srgb, var(--cv-accent) 55%, var(--cv-line));
-      box-shadow: 0 0 0 2px color-mix(in srgb, var(--cv-accent) 9%, transparent);
-    }
 
     & > textarea {
       min-height: 60px;
@@ -73,7 +64,6 @@
       font-size: 14px;
       line-height: 21px;
       color: var(--cv-ink);
-      caret-color: var(--cv-accent);
     }
     & > textarea::placeholder {
       color: var(--cv-muted);
@@ -111,10 +101,11 @@
       min-width: 0;
     }
 
-    &:is(:hover, [aria-expanded="true"]) {
+    &:is(:hover, [aria-expanded="true"]):not(:disabled) {
       color: var(--cv-ink);
       background: var(--cv-hover);
     }
+    &:disabled {cursor: default}
   }
 
   & .cv-room-agent {
@@ -122,7 +113,7 @@
     color: var(--cv-ink);
     background: color-mix(in srgb, var(--cv-accent) 10%, var(--cv-card));
     font-weight: 600;
-    &:hover {background: color-mix(in srgb, var(--cv-accent) 16%, var(--cv-card))}
+    &:hover:not(:disabled) {background: color-mix(in srgb, var(--cv-accent) 16%, var(--cv-card))}
   }
 
   & .canvas-model-picker {
@@ -137,7 +128,7 @@
     color: var(--cv-ink);
     flex: none;
 
-    &:is(:hover, [aria-expanded="true"]) {
+    &:is(:hover, [aria-expanded="true"]):not(:disabled) {
       background: color-mix(in srgb, var(--cv-ink) 10%, transparent);
     }
   }
@@ -148,6 +139,8 @@
       background: var(--cv-accent);
       color: var(--cv-card);
       cursor: pointer;
+      &:hover:enabled {background: color-mix(in srgb, var(--cv-accent) 88%, var(--cv-ink))}
+      &:active:enabled {background: color-mix(in srgb, var(--cv-accent) 76%, var(--cv-ink))}
     }
     &[data-look="off"] {
       background: var(--cv-hover);
@@ -156,9 +149,15 @@
     }
   }
 
-  & :is(.cv-room-agent, .canvas-model-picker, [data-room-add], button[type="submit"]):focus-visible {
-    outline: 2px solid var(--cv-accent);
-    outline-offset: 1px;
+  & :is(.cv-room-agent, .canvas-model-picker, [data-room-add], button[type="submit"]) {
+    &:not([type="submit"]):active:enabled {background: var(--cv-press)}
+    [data-keyboard-nav] &:focus-visible {
+      outline: 2px solid var(--cv-accent);
+      outline-offset: 1px;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      transition: color 90ms, background-color 90ms;
+    }
   }
 
   @container room (width < 395px) {

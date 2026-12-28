@@ -4,6 +4,8 @@
   --cv-muted: light-dark(#63665e,#c1beb5);
   --cv-line: light-dark(#38352820,#edeae321);
   --cv-hover: light-dark(#413d2e0e,#ffffff10);
+  --cv-press: color-mix(in srgb, var(--cv-ink) 12%, transparent);
+  --cv-depth: light-dark(#44311b34, #0009);
   --cv-card: light-dark(#fffefa,#30322e);
   --cv-paper: light-dark(#fbfbf9,#17181b);
   --cv-glass: light-dark(#fffef9ed,#30322ef2);
@@ -94,10 +96,13 @@
 .cv-shell :where(.cv-icon,button.cv-brand,.cv-row,.cv-add-button,.cv-dock button,.cv-primary,.cv-btn), .cv-shared :where(.cv-btn,.cv-dock button) {
   color:inherit;cursor:pointer;min-height:30px;
   border-radius:10px;font-weight:500;line-height:1.2;
-  transition:background-color 110ms ease,transform 120ms ease;
   &:hover:not(:disabled), &[aria-pressed=true], &[aria-expanded=true] {background-color:var(--cv-hover)}
-  &:active:not(:disabled) {transform:scale(.96)}
-  &:focus-visible {outline:2px solid var(--cv-accent);outline-offset:1px}
+  &:active:not(:disabled) {background-color:var(--cv-press)}
+  [data-keyboard-nav] &:focus-visible {outline:2px solid var(--cv-accent);outline-offset:1px}
+  @media (prefers-reduced-motion:no-preference) {
+    transition:color 90ms,background-color 110ms ease-out;
+    &:active {transition-duration:0s}
+  }
   &:disabled {opacity:.6;cursor:default}
   & svg {flex-shrink:0;stroke-width:1.8}
 }
@@ -109,7 +114,7 @@
 .cv-bar button.cv-brand {padding:0 4px}
 .cv-tools {margin-left:auto;gap:2px;color:var(--cv-muted);padding:5px 7px;flex:none;-webkit-app-region:no-drag}
 .cv-tools .cv-icon {width:35px;min-height:34px}
-.cv-tools button:hover {color:var(--cv-ink)}
+:is(.cv-tools,.cv-dock) .cv-icon:is(:hover,[aria-pressed=true],[aria-expanded=true]):enabled {color:var(--cv-ink)}
 
 @media(max-width:690px){
   .cv-tools .cv-icon {width:27px}
@@ -135,16 +140,16 @@
   position:relative;grid-column:2;justify-self:center;gap:7px;padding:6px;
   max-width:calc(100vw - 610px);border-radius:19px;
 }
-.cv-shell .cv-new {height:34px;width:35px;margin-left:1px}
-.cv-new::before {content:"";height:18px;width:1px;background:var(--cv-line);position:absolute;margin-right:44px}
+.cv-shell .cv-new {position:relative;height:34px;width:35px;margin-left:1px}
+.cv-new::before {content:"";height:18px;width:1px;background:var(--cv-line);position:absolute;left:-5px;pointer-events:none}
 .cv-tabs {gap:3px;overflow-x:auto;scrollbar-width:none;padding-block:14px 3px;margin-block:-14px -3px}
 .cv-tab-slot {
   position:relative;flex:none;max-width:100%;
   @media (prefers-reduced-motion:no-preference) {transition:transform 120ms ease}
   &[data-cv-held] {z-index:1;transition:none}
-  &[data-cv-held] .cv-btn {cursor:grabbing;transition:none;transform:none;background:var(--cv-card);box-shadow:inset 0 0 0 1px var(--cv-line)}
 }
-.cv-tabs .cv-btn:focus-visible {outline-offset:-2px}
+/* Inset the keyboard ring where a scrolling row could clip it. */
+[data-keyboard-nav] :is(.cv-tabs .cv-btn,.cv-option > button):focus-visible {outline-offset:-2px}
 .cv-actions {grid-column:3;justify-self:end;gap:13px}
 @media (max-width:1100px) {
   .cv-footer {grid-template-columns:minmax(0,1fr) auto;gap:14px}
@@ -185,8 +190,16 @@
 .cv-tabs .cv-btn {
   /* A long title shortens so the current tab always fits. */
   flex:none;max-width:100%;font-size:14px;letter-spacing:-.015em;gap:9px;border-radius:13px;
+  /* Keep the same text metrics when switching or reordering canvases. */
+  color:var(--cv-muted);
   & span {max-width:155px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  &[aria-current] {background:var(--cv-hover);font-weight:600}
+  &:is(:hover,[aria-expanded=true],[data-cv-reuse]) {color:var(--cv-ink)}
+  &[aria-current] {
+    color:var(--cv-ink);
+    background:color-mix(in srgb,var(--cv-ink) 8%,var(--cv-card));
+    box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--cv-line) 50%,transparent);
+  }
+  &:active:not([data-cv-reuse]) {background:var(--cv-press)}
   &[data-cv-reuse] {box-shadow:inset 0 0 0 2px var(--cv-accent);background:var(--cv-hover)}
   & i {width:19px;height:15px;border-radius:4px;background:linear-gradient(146deg,#ffcd87 43%,#fb7c34 44% 66%,#c63819 67%)}
   & [data-swatch=Mint] {background:linear-gradient(146deg,#c4e69d 43%,#59b49c 44% 66%,#266555 67%)}
@@ -195,6 +208,10 @@
   & [data-swatch=Lakeside] {background:linear-gradient(146deg,#a6ddff 43%,#78bcdc 44% 66%,#2570a2 67%)}
   &[data-cv-reuse] i {display:grid;place-items:center;background:none}
   &[data-cv-reuse] i::before {content:"+";font:600 18px/15px system-ui;color:var(--cv-accent)}
+}
+.cv-tabs .cv-tab-slot[data-cv-held] .cv-btn {
+  cursor:grabbing;transition:none;color:var(--cv-ink);background:var(--cv-card);
+  box-shadow:inset 0 0 0 1px var(--cv-line),0 2px 4px -2px var(--cv-depth);
 }
 @media (max-width:820px) {
   .cv-shell .cv-tabs .cv-btn {padding-inline:7px;gap:6px}
@@ -257,6 +274,7 @@
   color:var(--cv-card);background:var(--cv-ink);justify-content:center;
   min-height:36px;border-radius:12px;padding:0 15px;
   &:hover:not(:disabled) {background:color-mix(in srgb,var(--cv-ink) 88%,var(--cv-paper))}
+  &:active:not(:disabled) {background:color-mix(in srgb,var(--cv-ink) 80%,var(--cv-paper))}
 }
 .cv-shell .cv-add-button {width:48px;min-height:48px;padding:0;border-radius:50%;box-shadow:0 4px 10px -4px #20252061}
 #cv-reset {font-variant-numeric:tabular-nums;min-width:48px}
@@ -351,8 +369,31 @@
 .cv-prefs .cv-row>svg+svg {margin-left:auto}
 .cv-form input,.cv-pop input {
   border:1px solid var(--cv-line);border-radius:11px;background:var(--cv-card);
-  width:100%;min-width:0;padding:9px 12px;outline-offset:1px;
-  &:focus {outline:2px solid var(--cv-accent)}
+  width:100%;min-width:0;padding:9px 12px;caret-color:var(--cv-accent);
+}
+/* The message field and its actions share a surface. Only the field delegates
+   its keyboard outline to the frame. Each action keeps its own focus cue. */
+.cv-room form:has([data-composer-actions]), .cv-thread-send {
+  background:color-mix(in srgb,var(--cv-ink) 3%,var(--cv-card));
+  border-color:var(--cv-line);
+  &:focus-within {
+    background:var(--cv-card);
+    border-color:color-mix(in srgb,var(--cv-muted) 22%,var(--cv-line));
+    box-shadow:0 2px 6px -3px var(--cv-depth);
+  }
+  & > textarea {caret-color:var(--cv-accent)}
+  & > textarea:focus {box-shadow:none}
+  [data-keyboard-nav] &:has(> textarea:focus-visible) {
+    outline:2px solid var(--cv-accent);
+    outline-offset:1px;
+    & > textarea:focus-visible {outline:none}
+  }
+  @media (forced-colors:active) {
+    &:has(> textarea:focus) {border-color:Highlight}
+  }
+  @media (prefers-reduced-motion:no-preference) {
+    transition:background-color 110ms,border-color 110ms,box-shadow 140ms ease-out;
+  }
 }
 .cv-choice {padding:4px 10px 12px;border-bottom:1px solid var(--cv-line);margin-bottom:6px;}
 .cv-choice>span {margin-right:auto;font-weight:500}
