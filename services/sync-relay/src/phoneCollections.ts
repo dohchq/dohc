@@ -53,6 +53,13 @@ const RELATION_KEY_BATCH = 8;
 const RECORDS_PER_REQUEST = 10;
 /** The rows one batch answers with, as much as one read's own result can hold. */
 const RECORD_BATCH_BYTES = 256 * 1024;
+/** Worker failures of the lookup that was running. The next one gets a worker again. */
+const LOOKUP_FAILURES = new Set([
+  "worker_budget",
+  "worker_stalled",
+  "worker_deadline",
+  "worker_stopped",
+]);
 /** When a batch stops starting lookups, so a slow table shows its first cards soon and not all at the end. */
 const RECORD_BATCH_MS = 2_000;
 
@@ -106,6 +113,11 @@ const relationKeys = (relation: { many: boolean }, raw: unknown) =>
     : isRelationKey(raw)
       ? [raw]
       : [];
+/** Whether the whole Collection can't be read for now, so no other lookup would do better. */
+const isListFailure = (error: unknown) =>
+  isDatasetReopenWaitError(error) ||
+  (isDatasetWorkerFailure(error) &&
+    (error.retryAfterMs !== undefined || !LOOKUP_FAILURES.has(error.code)));
 /** The IDs a batch asks for, each once. 1 and "1" are two IDs. */
 function recordBatch(value: unknown): (string | number)[] {
   if (!Array.isArray(value) || !value.length || !value.every(isRecordId))
@@ -1287,9 +1299,9 @@ export function createPhoneCollections(options: {
     let unread: (string | number)[] | undefined;
     /**
      * Each record through the read a single one takes, one after another, as the host runs a Collection's work anyway.
-     * One that isn't there, that the read refuses, or whose answer can't be shown is left out, so none of these can be
-     * told apart. `unread` are those it had no room, time or allowance for. The first always gets its turn, so asking
-     * again for those gets through them.
+     * One that isn't there, that the read refuses, or whose answer can't be shown is left out, and nothing says which.
+     * `unread` are those it had no room, time or allowance for, or that the Collection stopped answering for. Each
+     * request gets through at least one, or fails as a single read does, so asking again for those comes to an end.
      */
     const readBatch = async (ids: readonly (string | number)[]) => {
       const rows: AppBackendJson[] = [];
@@ -1310,11 +1322,12 @@ export function createPhoneCollections(options: {
           found = await lookUp(recordId);
         } catch (error) {
           input.signal.throwIfAborted();
+          if (next > 0 && isListFailure(error)) break;
           if (
-            !isAppBackendRuntimeError(error) &&
-            !isLimitError(error) &&
-            !isDatasetWorkerFailure(error) &&
-            !isDatasetReopenWaitError(error)
+            isListFailure(error) ||
+            (!isAppBackendRuntimeError(error) &&
+              !isLimitError(error) &&
+              !isDatasetWorkerFailure(error))
           )
             throw error;
           failure ??= error;
@@ -1330,7 +1343,7 @@ export function createPhoneCollections(options: {
         if (rows.length && (bytes > RECORD_BATCH_BYTES || keys > RELATION_KEY_FALLBACK_MAX)) break;
         rows.push(row);
       }
-      if (failures === next) throw failure;
+      if (failures === ids.length) throw failure;
       unread = ids.slice(next);
       return { rows, nextCursor: null };
     };

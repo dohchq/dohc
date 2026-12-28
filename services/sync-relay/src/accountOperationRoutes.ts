@@ -698,7 +698,10 @@ export function createAccountOperationRoute(options: {
         operation: route.operation,
         args,
         authorize,
-        spend: () => limiter.allow(caller.sessionId, options.nowMs()),
+        // Only a phone reads records in batches.
+        ...(caller.clientKind === "phone"
+          ? { spend: () => limiter.allow(caller.sessionId, options.nowMs()) }
+          : {}),
         signal: request.signal,
       });
     if (isPhoneDocumentCollectionReadOperation(route.operation)) {

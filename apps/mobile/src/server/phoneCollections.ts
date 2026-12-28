@@ -557,7 +557,7 @@ export function collectionOperations(
 
     /**
      * Several of a table's records by their keys, at most `PHONE_RECORD_BATCH`. One missing from both `records` and
-     * `unread` is gone, or can't be read. The server had no room, time or allowance left for `unread`.
+     * `unread` is gone, or can't be read. The server didn't get to `unread`.
      */
     recordsById: (datasetId: string, table: CollectionTable, ids: readonly RecordId[]) =>
       run(

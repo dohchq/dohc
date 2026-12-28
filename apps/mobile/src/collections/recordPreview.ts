@@ -126,16 +126,15 @@ export async function readRecordPreviews(
       await new Promise((done) => setTimeout(done, RETRY_MS));
       return readMany(items, description, table, true);
     }
+    const ofHistory = answer?.history === description.history ? answer : null;
     // An answer that got through none of them would be asked for again forever.
     const later = (to: RecordTarget) =>
-      !!answer && answer.unread.size < ids.length && answer.unread.has(to.recordId);
+      !!ofHistory && ofHistory.unread.size < ids.length && ofHistory.unread.has(to.recordId);
     answered(
       items.filter(([, to]) => !later(to)),
       (to) => {
-        const record = answer?.records.get(to.recordId);
-        return answer && record && answer.history === description.history
-          ? preview(table, { ...answer, record }, detail)
-          : null;
+        const record = ofHistory?.records.get(to.recordId);
+        return ofHistory && record ? preview(table, { ...ofHistory, record }, detail) : null;
       },
     );
     const rest = items.filter(([, to]) => later(to));

@@ -375,21 +375,28 @@ it("reads a table's records in one request where the server can, tries a refused
   });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    // Record 2 is gone, which costs the others nothing.
-    s.server.on("POST", byIdPath, busy, some([named("1"), named(1)], [3]), some([named(3)], []));
+    // Record 1 fails slowly and takes all the time there was. Record 2 is gone. Neither costs the others anything.
+    s.server.on(
+      "POST",
+      byIdPath,
+      busy,
+      some([], ["1", 2, 3]),
+      some([named("1")], [3]),
+      some([named(3)], []),
+    );
     const close = s.actionsStart();
     let reading = s.refresh();
     await vi.advanceTimersByTimeAsync(999);
     expect(shows()).toEqual(Array(4).fill("loading"));
     await vi.advanceTimersByTimeAsync(1);
     await reading;
-    expect(shows()).toEqual(["number1", "string1", "unavailable", "number3"]);
+    expect(shows()).toEqual(["unavailable", "string1", "unavailable", "number3"]);
     expect(s.server.calls.some((c) => c.path === rowsPath)).toBe(false);
-    expect(asked()).toEqual([batch(...ids), batch(...ids), batch(3)]);
+    expect(asked()).toEqual([batch(...ids), batch(...ids), batch("1", 2, 3), batch(3)]);
     // Refused twice, or answered from another history or with nothing read, it shows no old value and stops asking.
     for (const answer of [
       busy,
-      some(ids.map(named), [], { history: "2".repeat(64) }),
+      some([named(1)], ["1", 2, 3], { history: "2".repeat(64) }),
       some([], ids),
     ]) {
       s.server.on("POST", byIdPath, answer);

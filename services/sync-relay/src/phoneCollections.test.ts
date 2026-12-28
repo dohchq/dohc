@@ -6,7 +6,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { ArrangeCanvas, arrangeCanvas, newCanvas, print } from "@dohc/workspace-contracts/canvas";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   describeDatasetRevision,
   operationSourceToApprove,
@@ -674,6 +674,12 @@ it("refuses another account, Show on phone off, a revoked sign-in and a fenced a
   expect(await f.records()).toEqual(notFound);
   expect(await f.op("collectionRecordsById", byId)).toEqual(notFound);
   f.showOnPhone(true);
+  // The owner's computer reads the list, but not several records by ID.
+  const computer = "owner:desktop-1:desktop";
+  expect((await f.records(undefined, computer)).status).toBe(200);
+  expect(await f.op("collectionRecordsById", byId, computer)).toEqual(notFound);
+  const described = await f.op("collection", { datasetId: DATASET }, computer);
+  expect(described.body.result).not.toHaveProperty("readsRecordsById");
   revoked.add("phone-1");
   expect((await f.records()).status).toBe(401);
   expect((await f.op("collectionRecordsById", byId)).status).toBe(401);
@@ -725,6 +731,34 @@ it("reads records by ID as one at a time does, and one bad record leaves the oth
     throw stalled;
   });
   expect((await byId(f, ["r01", "r00"])).status).toBe(503);
+  // A first lookup that fails after all the time there was still leaves the others their turn.
+  const clock = performance.now.bind(performance);
+  let late = 0;
+  const now = vi.spyOn(performance, "now").mockImplementation(() => clock() + late);
+  try {
+    runs = 0;
+    f.during(() => {
+      if (++runs > 1) return;
+      late += 2_000;
+      throw stalled;
+    });
+    const slow = await byId(f, ["r02", "r01", "r00"]);
+    expect(slow).toEqual(ok({ ...answer, rows: [], unread: ["r01", "r00"] }));
+    expect(await byId(f, ["r01", "r00"])).toEqual(ok(answer));
+  } finally {
+    now.mockRestore();
+  }
+  // A Collection waiting to reopen fails every lookup alike, so the batch stops there.
+  runs = 0;
+  f.during(() => {
+    if (++runs >= 3) throw new DatasetReopenWaitError(5_000);
+  });
+  expect(await byId(f, ["r01", "r00", "r02"])).toEqual(
+    ok({ ...answer, rows: [r01], unread: ["r00", "r02"] }),
+  );
+  expect(runs).toBe(3);
+  expect((await byId(f, ["r00", "r02"])).status).toBe(503);
+  expect(runs).toBe(4);
   // Access or the list's history lost partway takes back what was already read.
   runs = 0;
   f.during(() => {

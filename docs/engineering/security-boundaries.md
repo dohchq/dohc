@@ -971,11 +971,14 @@ Collection table by ID, for the canvas's record cards.
   the owner, Show on phone, the rules and the list's history are checked again
   before the answer, and a change to any of them refuses the whole answer.
 - A record that is missing, refused or unreadable is left out, and the answer
-  doesn't say which it was.
-- Only the account route offers it. Received canvases and lists shared by name
-  answer as if it weren't there.
+  doesn't say which it was. When every record asked for is refused or fails, the
+  request fails instead, as a single read of one does.
+- Only the owner's phone sign-in can use it, through the account route. Other
+  sign-ins, received canvases and lists shared by name answer as if it weren't
+  there.
 - Every 10 lookups take one request from the sign-in's allowance. The answer names
-  the records it had no allowance, room (256 KiB) or time (2 s) left for.
+  the records it had no allowance, room (256 KiB) or time (2 s) left for, or that
+  the Collection stopped answering for.
 
 `POST /sync/:workspaceId/ops/fileChanges` tells the same phone what changed in
 one file since a change it names: who, when, and the file's text then and now.
