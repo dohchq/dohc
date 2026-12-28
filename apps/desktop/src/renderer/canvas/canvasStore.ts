@@ -19,6 +19,7 @@ export {
 import { type ChatChannelRecord, isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { isCanvasFolder } from "../../canvasFolder";
 import { bridge } from "../bridge";
+import { reopenKeyOf } from "../documentVersionKey";
 import type { Source } from "./types";
 
 export type CanvasRecord = { layout: Layout; hash: string; channel: ChatChannelRecord };
@@ -175,6 +176,7 @@ export async function createCanvas(
   } catch (error) {
     // An interrupted create can leave a valid marker. A read error alone
     // doesn't prove the folder is occupied by someone else's work.
+    const beforeListing = reopenKeyOf(workspaceId);
     const listing = await bridge().listWorkspaceFiles({ workspaceId });
     if (
       !listing.folders?.includes(folderPath) ||
@@ -183,11 +185,12 @@ export async function createCanvas(
     )
       throw error;
     if (!listing.files.some((f) => f.path === marker(plan.id))) {
-      // OccupiedFolder discards the pending plan. Another version can have the
-      // same folder without the marker that lets this version resume.
+      // OccupiedFolder discards the pending plan. A switch away and back can
+      // hide its marker during the listing even if the version now matches.
       if (versionId !== undefined) {
         const { activeVersionId } = await bridge().listWorkspaceVersions({ workspaceId });
-        if (activeVersionId !== versionId) throw new LayoutVersionChanged();
+        if (activeVersionId !== versionId || reopenKeyOf(workspaceId) !== beforeListing)
+          throw new LayoutVersionChanged();
       }
       throw new OccupiedFolder(
         "This folder is in use. Choose New canvas to start in a new folder.",
