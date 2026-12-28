@@ -77,6 +77,7 @@ import { DatasetTransferDialog } from "./DatasetTransferDialog";
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
 import { checkCollectionChanges } from "./offlineCollectionReplay";
 import type { CanvasContext } from "./canvas/types";
+import { CanvasRecord } from "./canvas/CanvasRecord";
 import { makerOf, ownWrites } from "./canvas/ownWrites";
 import { useSeenFields, useSeenWidget } from "./canvas/seen";
 import { canRemoveField, useFieldRemovalBlocker } from "./fieldRemoval";
@@ -110,6 +111,7 @@ export interface ConnectedTransactionalCollectionProps {
   expectedDatasetId?: string;
   directFieldChanges?: boolean;
   placementView?: TransactionalCollectionPageProps["placementView"];
+  canvasRecord?: TransactionalCollectionPageProps["canvasRecord"];
   tableId: string;
   onError(
     fallback: string,
@@ -204,9 +206,11 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   );
   // One row in Notices for this page's failed reads of the Collection; a read that succeeds removes it.
   const openIdentity = `collection-open:${datasetPath}`;
-  const openFailure = props.placementView
-    ? "Could not open this list."
-    : "dohc could not open this Collection.";
+  const openFailure = props.canvasRecord
+    ? "Could not open this record."
+    : props.placementView
+      ? "Could not open this list."
+      : "dohc could not open this Collection.";
   const addressInput = <T extends { datasetId: string }>(input: T) => {
     const { datasetId: expectedDatasetId, ...fields } = input;
     return { ...fields, datasetPath, expectedDatasetId };
@@ -906,7 +910,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   }, [automationFocus?.seq]);
   // The view source controls are the owner's. Anyone else changes the layout on their own computer.
   const views = useCollectionTableViews({
-    enabled: owner && !props.placementView,
+    enabled: owner && !props.placementView && !props.canvasRecord,
     workspaceId,
     dataset,
     tableId,
@@ -993,7 +997,13 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     return loading ? (
       <PendingState
         layout="panel"
-        label={props.placementView ? "Opening list…" : "Opening Collection…"}
+        label={
+          props.canvasRecord
+            ? "Opening record…"
+            : props.placementView
+              ? "Opening list…"
+              : "Opening Collection…"
+        }
       />
     ) : (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
@@ -1038,6 +1048,16 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   }
   // On a canvas, a Collection is a list.
   const noun = props.placementView ? "list" : "Collection";
+  if (dataset.archived && props.canvasRecord)
+    return (
+      <CanvasRecord
+        target={props.canvasRecord}
+        list={title ?? dataset.name}
+        refresh={() => void refresh()}
+      >
+        <p role="status">The source list is archived. Open it to restore it.</p>
+      </CanvasRecord>
+    );
   if (dataset.archived)
     return (
       <>
@@ -1241,6 +1261,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onNotice={(message) => onNotice?.(message)}
           activeView={views?.active ?? null}
           placementView={props.placementView}
+          canvasRecord={props.canvasRecord}
           icon={views?.icon}
           onSetIcon={views?.setIcon}
           views={views ?? undefined}

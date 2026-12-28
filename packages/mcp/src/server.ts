@@ -1362,7 +1362,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_place_widget",
     {
       description:
-        "Place an existing Markdown page, app or list on a canvas in this home. A private Room run targets its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Pass the reference from dohc_link for the Markdown file or the app or list folder. For a list, view sets a table, board or calendar: a calendar needs a date field and a board needs a field to group by, in field. With view, the same list can have one widget per kind and field. Pass bounds in canvas coordinates to set place and size. Repeating a placement returns the existing widget as is, with its bounds and revision. Placement grants no access. Put the returned link in your reply.",
+        "Place a Markdown page, app, list or one live Data Collection record on a canvas in this home. A private Room run targets its own canvas. Other agents can pass `canvas` from dohc_list_canvases or omit it when the home has one canvas. Pass the reference from dohc_link for the Markdown file or the app or list folder. For one record, give dohc_link the typed recordId and tableId, then place its reference without view. Only lists take a view. Choose table, board or calendar. Pass field for board grouping or a calendar date. A list can have one widget per kind and field. Pass bounds in canvas coordinates to set position and size. Repeating a placement returns the existing widget unchanged with its bounds and revision. Placement grants no access. Put the returned link in your reply.",
       inputSchema: {
         reference: WorkReference,
         canvas: CanvasFolder.optional(),

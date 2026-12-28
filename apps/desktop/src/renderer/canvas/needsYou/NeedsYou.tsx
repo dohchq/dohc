@@ -97,13 +97,20 @@ function useSources(workspaceId: string, { stack, drafts }: NeedsYouStore) {
   const session = useWorkspaceSession();
   const chats = useWorkspaceQuery(session, {
     key: "needs-you-chats",
-    load: () => bridge().listOpenQuestions({ workspaceId }),
+    load: async () => {
+      const result = await bridge().listOpenQuestions({ workspaceId });
+      if (result.questions.some((question) => question.workspaceId !== workspaceId))
+        throw new Error("The questions belong to a different home.");
+      return result;
+    },
   });
   const threads = useWorkspaceQuery(session, {
     key: "needs-you-threads",
     load: () => bridge().readWaitingAgentQuestions({ workspaceId }),
   });
   const chatRead = chats.value;
+  // A workspace change can also replace or revoke a linked record. Recheck only an expanded link.
+  const [chatRevision, setChatRevision] = useState(0);
   const threadRead = threads.value;
   // Drops drafts for questions that are over. One still on the list keeps its draft, though it may have ended since.
   const prune = useCallback(
@@ -127,6 +134,7 @@ function useSources(workspaceId: string, { stack, drafts }: NeedsYouStore) {
     const whole = !chatRead.truncated;
     if (whole) prune("chats", questions);
     stack.readChats({ questions, whole });
+    setChatRevision((revision) => revision + 1);
   }, [chatRead, stack, prune]);
   useLayoutEffect(() => {
     if (!threadRead) return;
@@ -162,7 +170,7 @@ function useSources(workspaceId: string, { stack, drafts }: NeedsYouStore) {
       again.cancel();
     };
   }, [workspaceId, readChats, readThreads]);
-  const { recheckAt } = useSyncExternalStore(stack.subscribe, stack.view);
+  const { recheckAt, card } = useSyncExternalStore(stack.subscribe, stack.view);
   useEffect(() => {
     if (recheckAt === null) return;
     const timer = setTimeout(() => void readThreads(), Math.max(0, recheckAt - Date.now()) + 100);
@@ -184,6 +192,17 @@ function useSources(workspaceId: string, { stack, drafts }: NeedsYouStore) {
   if (!chats.pending) failed.current.chats = chats.error !== null;
   if (!threads.pending) failed.current.threads = threads.error !== null;
   return {
+    chatRevision:
+      !failed.current.chats &&
+      card?.kind === "chat" &&
+      chatRead?.questions.some(
+        (q) =>
+          q.threadId === card.threadId &&
+          q.messageId === card.messageId &&
+          q.channelId === card.channelId,
+      )
+        ? chatRevision
+        : null,
     failed: failed.current.chats || failed.current.threads,
     checking: chatRead === undefined || threadRead === undefined,
     // There may be more than the lists name.
@@ -379,6 +398,7 @@ export function NeedsYou({
                 <ChatQuestionCard
                   key={view.card.id}
                   question={view.card}
+                  chatRevision={sources.chatRevision}
                   ended={view.ended}
                   home={home}
                   store={store}

@@ -12,6 +12,7 @@ import {
   tableRead,
   type TransactionalField,
 } from "../transactionalCollectionModel";
+import { recordTitle } from "../transactionalVisualQueries";
 import { foldCase } from "../workbench/quick-open-rank";
 import type { CanvasView, Source } from "./types";
 import { isWorkCard, type Layout } from "../../canvasLayout";
@@ -29,7 +30,8 @@ export type LibraryItem = {
   // How to read a table's records.
   read?: { operationId: string; revision: number; revisionSha256: string; fieldIds: string[] };
   // The table record that Search matched, and the value it matched in.
-  recordId?: string;
+  recordId?: string | number;
+  canPlaceRecord?: boolean;
   found?: string;
 };
 
@@ -105,6 +107,8 @@ export async function readTables(workspaceId: string, signal: AbortSignal): Prom
             ),
           ],
           source: { kind: "table", path, datasetId, tableId: table.tableId, name: table.name },
+          canPlaceRecord:
+            !!table.primaryKeyFieldId && read.fieldIds.includes(table.primaryKeyFieldId),
           read: {
             operationId: read.operationId,
             revision: dataset.revision,
@@ -186,14 +190,12 @@ export const MOST_RECORD_SEARCH = 200;
 export async function findRecords(
   workspaceId: string,
   query: string,
-  hidden: (path: string) => boolean,
+  include: (table: LibraryItem) => boolean,
   signal: AbortSignal,
   // Hears all the records found so far, each time a table answers.
   onFound: (items: LibraryItem[]) => void,
 ) {
-  const tables = (await readTables(workspaceId, signal)).filter(
-    ({ source }) => source.kind === "table" && !hidden(source.path),
-  );
+  const tables = (await readTables(workspaceId, signal)).filter(include);
   const needle = foldCase(query);
   const items: LibraryItem[] = [];
   let missed = false;
@@ -215,13 +217,14 @@ export async function findRecords(
           .filter((field) => field.value);
         const match = shown.find((field) => foldCase(field.value).includes(needle));
         if (!match) continue;
-        const first = shown[0]!;
+        const title = recordTitle(row, table.fields ?? []) ?? shown[0]!.value;
         items.push({
-          title: first.value,
+          title,
           detail: table.title,
-          ...(match === first ? {} : { excerpt: match.name + " · " + match.value }),
+          ...(match.value === title ? {} : { excerpt: match.name + " · " + match.value }),
           source,
-          recordId: String(row.id),
+          recordId: row.id,
+          canPlaceRecord: table.canPlaceRecord,
           found: match.value,
         });
         if (++found === RECORDS_PER_TABLE) return;
@@ -266,10 +269,17 @@ export type WidgetLocation = {
   view?: CanvasView;
 };
 
-export function sourceKey(source: LibraryItem["source"]) {
+/** Search keeps the list as its navigation fallback. Only the record goes on the canvas. */
+export function recordSource({ source, recordId, canPlaceRecord, title }: LibraryItem) {
+  if (source.kind !== "table" || recordId === undefined || !canPlaceRecord) return;
+  const { kind, path, datasetId, tableId } = source;
+  return { kind, path, datasetId, tableId, recordId, name: title } as const;
+}
+
+export function sourceKey(source: LibraryItem["source"], recordId?: string | number) {
   return JSON.stringify(
     source.kind === "table"
-      ? [source.kind, source.path, source.datasetId, source.tableId]
+      ? [source.kind, source.path, source.datasetId, source.tableId, recordId ?? source.recordId]
       : [source.kind, source.path],
   );
 }
@@ -288,7 +298,7 @@ export function widgetLocations(layouts: readonly Layout[], sources?: ReadonlyMa
         title: layout.title,
         card: card.id,
         reference: card.reference,
-        view: source.kind === "table" ? card.view : undefined,
+        view: source.kind === "table" && source.recordId === undefined ? card.view : undefined,
       });
       locations.set(key, places);
     }

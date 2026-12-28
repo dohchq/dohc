@@ -20,7 +20,7 @@ export const resetKeptRecordsForTests = (): void => store.clear();
  * to keep of it. Asked for with `untouched`, it gives one with no changes too.
  */
 export function useKeptRecords(
-  desk: { readonly scope: string; readonly account: string | null; readonly copy: boolean },
+  desk: { readonly scope: string; readonly account: string | null; readonly copy: boolean } | null,
   open: (untouched: boolean) => KeptRecord | null,
 ) {
   const now = useRef(open);
@@ -29,7 +29,9 @@ export function useKeptRecords(
     let waiting: KeptRecord[] = [];
     let closed = false;
     let left: KeptRecord | null = null;
-    const put = (...records: KeptRecord[]) => store.put(desk.scope, desk.account, records);
+    const put = (...records: KeptRecord[]) => {
+      if (desk) store.put(desk.scope, desk.account, records);
+    };
     return {
       any: () => waiting.length > 0,
       next: () => waiting.shift() ?? null,
@@ -51,7 +53,8 @@ export function useKeptRecords(
         left = null;
         // Read and taken in one step, as another place may open the table in the same commit. A signed-out copy is
         // nobody's desk.
-        waiting = desk.copy ? [] : store.take(desk.scope, desk.account);
+        // A pin has no new-record editor. Leave those drafts for the next list.
+        waiting = !desk || desk.copy ? [] : store.take(desk.scope, desk.account);
         return () => {
           closed = true;
           if (!left) {

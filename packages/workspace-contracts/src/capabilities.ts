@@ -452,7 +452,7 @@ const LISTED_CAPABILITIES = {
   "canvas.list": capability("List canvases in a home or a received canvas share."),
   "canvas.read": capability("Read a canvas in a home or a received canvas share."),
   "canvas.widget.place": capability(
-    "Place a Markdown page, app or list on a canvas in the owning home.",
+    "Place a Markdown page, app, list or record on a canvas in the owning home.",
     {
       mcp: { owner: ["dohc_place_widget"] },
     },

@@ -1,4 +1,4 @@
-import { FileSpreadsheet, FileText, FileType, Film } from "lucide-react";
+import { FileSpreadsheet, FileText, FileType, Film, PanelTop } from "lucide-react";
 import { useState } from "react";
 import { assetUrl } from "../editor/imageSrc";
 import { KindGlyph, listedFileKind } from "../ui/KindGlyph";
@@ -38,6 +38,11 @@ export function CanvasArtwork({
           loading="lazy"
           onError={() => setFailed(image)}
         />
+      ) : item.recordId !== undefined ? (
+        <span className="cv-mini-file">
+          <PanelTop />
+          <b>Record</b>
+        </span>
       ) : kind === "table" ? (
         <span className="cv-mini-table">
           {(item.fields?.slice(0, 3) ?? []).map((f) => (

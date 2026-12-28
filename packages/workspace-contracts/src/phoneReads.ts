@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { WorkRecordId } from "./links";
 
 // The answers to the workspace reads the phone makes through the relay, `POST /sync/:workspaceId/ops/:name`. The
 // relay types each answer by its schema, and the phone parses each with it. An object drops keys it doesn't name,
@@ -185,7 +186,8 @@ export type FileComparison = z.output<typeof FileComparison>;
 /**
  * Where a work reference, `@[work:REF]`, opens on the phone: a file by its path, a document Collection by its folder,
  * a transactional Collection's table, a thread at a message, or a chat it names but the phone can't open by reference.
- * Canvas reads can also return a runnable owner app and include file identity and latest change, or the table name.
+ * Canvas reads can also return a runnable owner app or a single record and include file identity and latest change,
+ * or the table name. Older phones treat a record destination as unavailable.
  * A malformed one reads as one the reader can't reach.
  */
 const WorkDestination = z
@@ -209,6 +211,13 @@ const WorkDestination = z
         datasetId: text(64),
         tableId: id,
         name: text(1024).optional(),
+      }),
+      z.object({
+        kind: z.literal("record"),
+        datasetId: text(64),
+        tableId: id,
+        name: text(1024),
+        recordId: WorkRecordId,
       }),
       z.object({ kind: z.literal("thread"), threadId: id, messageId: z.optional(id) }),
       z.object({ kind: z.literal("chat") }),

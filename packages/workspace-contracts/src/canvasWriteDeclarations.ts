@@ -50,7 +50,7 @@ export const CANVAS_WRITE_DECLARATIONS = {
     },
     cli: {
       command: ["canvas", "update"],
-      summary: "Change a widget's view or bounds.",
+      summary: "Change a list's view or a widget's bounds.",
       operands: "<widget-id>",
       flags: [
         REVISION,
@@ -72,7 +72,7 @@ export const CANVAS_WRITE_DECLARATIONS = {
       group: "files-and-links",
       reason:
         "The owning home changes any widget. A person with Edit on a shared canvas changes only bounds, and the server checks their access, the widget and its last bounds each time. The handler checks the canvas, run and widget revision.",
-      description: `Change a list widget's view, or a page, app or list widget's bounds, on a canvas in this home. ${SHARED} Pass widgetId and revision from dohc_read_canvas, with view, bounds or both. A new view replaces the old one; omit view or bounds to keep it. A calendar needs a date field and a board needs a field to group by, in field. Refused if someone changed the widget since: read the canvas again. ${UNDO}`,
+      description: `Change a list widget's view or any work widget's bounds on a canvas in this home. For a single record, pass bounds only. Edit the original row through its Collection. ${SHARED} Pass widgetId and revision from dohc_read_canvas, with view, bounds or both. A new view replaces the old one. Omit view or bounds to keep it. A calendar needs a date field and a board needs a field to group by, in field. If someone changed the widget, read the canvas again. ${UNDO}`,
     },
   },
   canvasRemove: {
@@ -87,7 +87,7 @@ export const CANVAS_WRITE_DECLARATIONS = {
     },
     cli: {
       command: ["canvas", "remove"],
-      summary: "Remove a widget and keep its page, app or list.",
+      summary: "Remove a widget and keep its page, app, list or record.",
       operands: "<widget-id>",
       flags: [REVISION, CANVAS_FLAG],
       notes: [
@@ -102,7 +102,7 @@ export const CANVAS_WRITE_DECLARATIONS = {
       hints: "change",
       group: "files-and-links",
       reason: REASON,
-      description: `Remove a page, app or list widget from a canvas in this home. Its source and everyone's access stay. Pass widgetId and revision from dohc_read_canvas. Refused if someone changed the widget since or if the widget is an open app. Returns the reference, view and bounds dohc_place_widget needs to put it back. ${UNDO}`,
+      description: `Remove a page, app, list or record widget from a canvas in this home. Its source and everyone's access stay. Pass widgetId and revision from dohc_read_canvas. Refused if someone changed the widget since or if the widget is an open app. Returns the reference, bounds and any list view dohc_place_widget needs to put it back. ${UNDO}`,
     },
   },
 } as const satisfies WriteFamily;

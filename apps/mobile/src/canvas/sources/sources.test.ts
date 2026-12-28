@@ -6,7 +6,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { createAppRunner, createWorkspaceApps } from "../../apps/appStore";
+import { createWorkspaceCollections } from "../../collections/collectionStore";
+import { readRecordPreviews } from "../../collections/recordPreview";
 import { createScopedEnds } from "../../pages/pageLive";
+import { collectionOperations } from "../../server/phoneCollections";
 import { A, answerLaunch, signedIn, version } from "../../server/testApps";
 import { deferred, testServer, type Answer } from "../../server/testServer";
 import { createReadCache, type View, type ViewState } from "../../server/workspaceData";
@@ -66,7 +69,7 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
     data,
     changes: widgetChanges(data),
     apps,
-    lists: true,
+    collections: createWorkspaceCollections(signIn, workspaceId, createScopedEnds()),
     android,
     closeLibrary: vi.fn(),
     documentCollections: vi.fn((): { path: string; name: string }[] | null => null),
@@ -97,6 +100,345 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
     runner,
   };
 }
+
+const decision = {
+  kind: "record" as const,
+  name: "Decisions",
+  datasetId: "design",
+  tableId: "decisions",
+  recordId: 0,
+};
+const describePath = "/sync/ws-1/ops/collection";
+const rowsPath = "/sync/ws-1/ops/collectionRecords";
+const history = "1".repeat(64);
+const result = (value: object): Answer => ({
+  status: 200,
+  body: { ok: true, result: { history, ...value } },
+});
+const decisions = (canRead = true) => {
+  const table = {
+    tableId: "decisions",
+    name: "Decisions",
+    primaryFieldId: "title",
+    fields: [
+      { fieldId: "votes", name: "Votes", type: "number" },
+      { fieldId: "title", name: "Decision", type: "text" },
+      { fieldId: "status", name: "Status", type: "select", options: ["Proposed", "Approved"] },
+      { fieldId: "cancelled", name: "Cancelled", type: "checkbox" },
+      { fieldId: "reference", name: "Reference", type: "text" },
+      { fieldId: "note", name: "Note", type: "text" },
+    ].map((f) => ({ ...f, editable: true, reversible: true })),
+    createFields: [],
+    canRead,
+    canCreate: false,
+    canDelete: false,
+  };
+  return result({
+    datasetId: decision.datasetId,
+    name: "Design",
+    revision: 3,
+    revisionSha256: "a".repeat(64),
+    tables: [{ ...table, tableId: "other", name: "Other" }, table],
+  });
+};
+const row = (id: string | number, status = "Proposed", version = 1) => ({
+  id,
+  version,
+  values: {
+    title: "Keep the caption",
+    votes: 0,
+    status,
+    cancelled: false,
+    reference: "D-411",
+    note: "",
+  },
+});
+const records = (...rows: ReturnType<typeof row>[]) =>
+  result({ status: "ready", rows, nextCursor: null, files: {}, relations: {} });
+
+it("can expand the same decision to every populated detail in table order without taking over the editor", async () => {
+  const s = setup();
+  s.server.on("POST", describePath, decisions());
+  s.server.on("POST", rowsPath, records(row(0)));
+  const show = vi.fn();
+  await readRecordPreviews(
+    collectionOperations(s.signIn.client, "ws-1", s.session.signal),
+    [[ref(1), decision]],
+    () => true,
+    show,
+    "all",
+  );
+  expect(show.mock.calls[0]?.[1]).toMatchObject({
+    name: "Keep the caption",
+    details: [
+      { label: "Votes", value: "0" },
+      { label: "Status", value: "Proposed" },
+      { label: "Cancelled", value: "Not checked" },
+      { label: "Reference", value: "D-411" },
+    ],
+  });
+  expect(s.collections.view()).toBeNull();
+});
+
+it("opens a decision beside a screenshot, saves with its real version, and catches a save that finishes after Back", async () => {
+  const s = setup([
+    { id: "one", reference: ref(1) },
+    { id: "image", reference: ref(2) },
+  ]);
+  s.server.on(
+    "POST",
+    path,
+    reply({
+      [ref(1)]: decision,
+      [ref(2)]: { kind: "file", path: "Checkout.png", objectId: "shot" },
+    }),
+  );
+  s.server.on("POST", describePath, decisions());
+  let current = row(0);
+  s.server.on("POST", rowsPath, () => records(current));
+  const save = deferred<Answer>();
+  const edit = "/sync/ws-1/ops/collectionEdit";
+  s.server.on("POST", edit, () => save.promise);
+  let close = s.actionsStart();
+  await s.refresh();
+  expect(s.source("image")).toEqual({ kind: "file", name: "Checkout.png" });
+  expect(s.source("one")).toMatchObject({
+    kind: "record",
+    name: "Keep the caption",
+    table: "Decisions",
+    details: [
+      { label: "Status", value: "Proposed", highlighted: true },
+      { label: "Votes", value: "0" },
+    ],
+  });
+  expect(s.held.get("widgetNames")).toEqual({ [ref(2)]: { kind: "file", name: "Checkout.png" } });
+  expect(s.collections.view()).toBeNull();
+  // An edit made elsewhere after preview must be picked up before editing.
+  current = row(0, "Proposed", 4);
+  await s.open("one");
+  expect(s.push).toHaveBeenCalledExactlyOnceWith("/collection-record");
+  expect(s.openList).not.toHaveBeenCalled();
+  expect(s.server.calls.filter((c) => c.path === rowsPath).map((c) => c.body)).toEqual(
+    Array(2).fill({ datasetId: "design", tableId: "decisions", recordId: 0 }),
+  );
+  close();
+  expect(s.source("one").kind).toBe("loading");
+  const field = s.collections.edit("status")!;
+  expect(s.collections.change(field, "Approved")).toBe("taken");
+  await vi.waitFor(() =>
+    expect(s.server.calls.find((c) => c.path === edit)?.body).toMatchObject({
+      datasetId: "design",
+      tableId: "decisions",
+      recordId: 0,
+      expectedVersion: 4,
+      fieldId: "status",
+      revision: 3,
+      history,
+      value: "Approved",
+    }),
+  );
+  s.collections.closeRecord();
+  expect(s.collections.view()).toBeNull();
+  close = s.actionsStart();
+  await s.refresh();
+  expect(s.source("one")).toMatchObject({
+    pending: "saving",
+    details: [{ value: "Proposed" }, { value: "0" }],
+  });
+  current = row(0, "Approved", 5);
+  save.resolve(result({ saved: { version: 5, priorValue: "Proposed" } }));
+  await vi.waitFor(() =>
+    expect(s.source("one")).toMatchObject({ details: [{ value: "Approved" }, { value: "0" }] }),
+  );
+  close();
+  await s.collections.open("design", { tableId: "decisions", kind: "table" });
+  expect(s.collections.view()?.rows).toEqual([current]);
+});
+
+it("keeps a refused edit for the next visit without claiming it saved, preserving the selected table in All work", async () => {
+  const s = setup();
+  s.server.on("POST", path, reply({ [ref(1)]: decision }));
+  s.server.on("POST", describePath, decisions());
+  s.server.on("POST", rowsPath, records(row(0)));
+  s.server.on(
+    "POST",
+    "/sync/ws-1/ops/collectionEdit",
+    result({ refused: { code: "stale_record", message: "Changed" } }),
+  );
+  await s.collections.open("design");
+  expect(s.collections.view()?.tableId).toBe("other");
+  s.collections.close("design");
+  let close = s.actionsStart();
+  await s.refresh();
+  await s.open("one");
+  close();
+  s.collections.change(s.collections.edit("status")!, "Approved");
+  await vi.waitFor(() => expect(s.collections.unsent()[0]?.refusal?.code).toBe("stale_record"));
+  s.collections.closeRecord();
+  close = s.actionsStart();
+  await s.refresh();
+  expect(s.source("one")).toMatchObject({
+    pending: "unconfirmed",
+    details: [{ value: "Proposed" }, { value: "0" }],
+  });
+  await s.open("one");
+  close();
+  expect(s.collections.view()?.opened?.record.id).toBe(0);
+  expect(s.collections.unsent()[0]?.change.request).toMatchObject({
+    recordId: 0,
+    value: "Approved",
+  });
+  s.collections.closeRecord();
+  await s.collections.open("design");
+  expect(s.collections.view()?.tableId).toBe("other");
+});
+
+it("drops a late preview and prevents a pending tap from opening a record after its pin is withdrawn", async () => {
+  const s = setup();
+  s.server.on("POST", path, reply({ [ref(1)]: decision }));
+  s.server.on("POST", describePath, decisions());
+  const pending = deferred<Answer>();
+  s.server.on("POST", rowsPath, () => pending.promise);
+  const close = s.actionsStart();
+  const reading = s.refresh();
+  await vi.waitFor(() => expect(s.server.calls.at(-1)?.path).toBe(rowsPath));
+  const opening = s.open("one");
+  await vi.waitFor(() => expect(s.server.calls.filter((c) => c.path === rowsPath)).toHaveLength(2));
+  s.server.on("POST", path, reply({ [ref(1)]: null }));
+  await s.refresh();
+  pending.resolve(records(row(0)));
+  await Promise.all([reading, opening]);
+  expect(s.source("one")).toEqual({ kind: "unavailable" });
+  expect(s.collections.view()).toBeNull();
+  expect(s.push).not.toHaveBeenCalled();
+  close();
+});
+
+it("loads duplicate placements once and keeps numeric and text IDs separate", async () => {
+  const s = setup([
+    { id: "one", reference: ref(1) },
+    { id: "again", reference: ref(1) },
+    { id: "two", reference: ref(2) },
+  ]);
+  s.server.on(
+    "POST",
+    path,
+    reply({ [ref(1)]: { ...decision, recordId: 1 }, [ref(2)]: { ...decision, recordId: "1" } }),
+  );
+  s.server.on("POST", describePath, decisions());
+  s.server.on("POST", rowsPath, ({ body }) => {
+    const { recordId } = body as { recordId: string | number };
+    const record = row(recordId);
+    return records({ ...record, values: { ...record.values, title: typeof recordId } });
+  });
+  const close = s.actionsStart();
+  await s.refresh();
+  expect(s.server.calls.filter((c) => c.path === describePath)).toHaveLength(1);
+  expect(s.server.calls.filter((c) => c.path === rowsPath)).toHaveLength(2);
+  expect(s.source("one")).toMatchObject({ kind: "record", name: "number" });
+  expect(s.source("again")).toEqual(s.source("one"));
+  expect(s.source("two")).toMatchObject({ kind: "record", name: "string" });
+  await s.open("two");
+  expect(s.collections.view()?.opened?.record.id).toBe("1");
+  close();
+});
+
+it.each([
+  "deleted",
+  "wrong ID type",
+  "missing table",
+  "access withdrawn",
+  "different history",
+  "offline",
+])("clears the record and never opens a fallback after a fresh read (%s)", async (reason) => {
+  const s = setup();
+  s.server.on("POST", path, reply({ [ref(1)]: decision }));
+  s.server.on("POST", describePath, decisions());
+  s.server.on("POST", rowsPath, records(row(0)));
+  const close = s.actionsStart();
+  await s.refresh();
+  expect(s.source("one").kind).toBe("record");
+  if (reason === "access withdrawn") s.server.on("POST", describePath, decisions(false));
+  if (reason === "missing table")
+    s.server.on(
+      "POST",
+      describePath,
+      result({
+        datasetId: "design",
+        name: "Design",
+        revision: 4,
+        revisionSha256: "b".repeat(64),
+        tables: [],
+      }),
+    );
+  if (reason === "deleted") s.server.on("POST", rowsPath, records());
+  if (reason === "wrong ID type") s.server.on("POST", rowsPath, records(row("0")));
+  if (reason === "offline") s.server.on("POST", rowsPath, "offline");
+  if (reason === "different history")
+    s.server.on(
+      "POST",
+      rowsPath,
+      result({
+        status: "ready",
+        history: "2".repeat(64),
+        rows: [row(0)],
+        nextCursor: null,
+        files: {},
+        relations: {},
+      }),
+    );
+  await s.refresh();
+  expect(s.source("one").kind).toBe("unavailable");
+  await s.open("one");
+  expect(s.source("one").kind).toBe("unavailable");
+  expect(s.push).not.toHaveBeenCalled();
+  expect(s.openList).not.toHaveBeenCalled();
+  expect(s.collections.view()).toBeNull();
+  if (reason === "missing table" || reason === "access withdrawn")
+    expect(s.server.calls.filter((c) => c.path === rowsPath)).toHaveLength(1);
+  close();
+});
+
+it("reads no record when the owner Collection store is missing or belongs to another workspace", async () => {
+  const s = setup();
+  s.server.on("POST", path, reply({ [ref(1)]: decision }));
+  for (const collections of [null, { ...s.collections, workspaceId: "other" }]) {
+    const actions = canvasSources(
+      { workspaceId: "ws-1", instance: 4, cards: [{ id: "one", reference: ref(1) }] },
+      { ...s.host, collections },
+      s.changed,
+    );
+    const close = actions.start();
+    await actions.refresh();
+    expect(actions.source("one").kind).toBe("unavailable");
+    await actions.open("one");
+    close();
+  }
+  expect(s.server.calls.every((c) => c.path === path)).toBe(true);
+  expect(s.push).not.toHaveBeenCalled();
+  expect(s.openList).not.toHaveBeenCalled();
+});
+
+it("never follows a pin into the whole list when a tap resolves differently", async () => {
+  const s = setup();
+  s.server.on(
+    "POST",
+    path,
+    reply({ [ref(1)]: decision }),
+    reply({ [ref(1)]: { ...decision, kind: "collection" } }),
+  );
+  s.server.on("POST", describePath, decisions());
+  s.server.on("POST", rowsPath, records(row(0)));
+  const close = s.actionsStart();
+  await s.refresh();
+  await s.open("one");
+  await s.open("one");
+  expect(s.source("one").kind).toBe("unavailable");
+  expect(s.held.get("widgetNames")).toBeUndefined();
+  expect(s.push).not.toHaveBeenCalled();
+  expect(s.openList).not.toHaveBeenCalled();
+  close();
+});
 
 it("shows loading before the first lookup returns, including on return to the canvas", () => {
   const s = setup();

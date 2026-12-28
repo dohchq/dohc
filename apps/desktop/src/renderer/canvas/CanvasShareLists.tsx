@@ -79,7 +79,11 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
       signal.throwIfAborted();
       const paths = new Map<string, string>();
       for (const source of sources.values())
-        if (source.kind === "table" && !isSharedWithMePath(source.path))
+        if (
+          source.kind === "table" &&
+          source.recordId === undefined &&
+          !isSharedWithMePath(source.path)
+        )
           paths.set(source.datasetId, source.path);
       const read = await Promise.allSettled(
         [...paths].map(async ([datasetId, datasetPath]) => {

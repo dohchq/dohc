@@ -1,0 +1,24 @@
+{
+  "formatVersion": 2,
+  "datasetId": "b10c76fb-797c-4a9f-b05a-09789d9a5abf",
+  "name": "Travel plans",
+  "tables": [
+    {
+      "name": "Trips",
+      "sqlName": "trips",
+      "primaryKey": "id",
+      "fields": [
+        { "sqlColumn": "id", "name": "ID", "type": "text", "required": true, "unique": true },
+        { "sqlColumn": "name", "name": "Name", "type": "text", "required": true },
+        { "sqlColumn": "plan", "name": "Itinerary", "type": "text", "required": true },
+        { "sqlColumn": "draft", "name": "Route draft", "type": "text" },
+        { "sqlColumn": "prior", "name": "Previous itinerary", "type": "text" },
+        { "sqlColumn": "modified", "name": "Updated", "type": "number", "required": true }
+      ]
+    }
+  ],
+  "operations": [
+    { "name": "readTrips", "label": "Read travel plans", "table": "trips", "kind": "action", "access": "helper", "readOnly": true, "fields": [] },
+    { "name": "saveTrip", "label": "Save or undo an itinerary", "table": "trips", "kind": "action", "access": "helper", "readOnly": false, "fields": [] }
+  ]
+}

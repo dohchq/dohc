@@ -31,14 +31,13 @@ export function useCanvasSources(
   const changes = useMemo(() => (data ? widgetChanges(data, changed) : null), [data]);
   const actions = useMemo(() => {
     if (!data || !signIn || !canvas || !changes) return null;
-    const lists = collections?.workspaceId === canvas.workspaceId;
     return canvasSources(
       canvas,
       {
         data,
         signIn,
         apps,
-        lists,
+        collections,
         openList,
         documentCollections: () => data.state(views.documentCollections).value,
         push,

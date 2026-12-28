@@ -8,8 +8,10 @@ import {
   changes,
   fileChoices,
   place,
+  placedKeys,
   shifted,
   webChoice,
+  widgetKey,
 } from "./arrangement";
 import { shownCards } from "./connected/model";
 import { sampleCanvases } from "./sample";
@@ -17,6 +19,29 @@ import { sampleCanvases } from "./sample";
 const home = "https://home.example.com";
 const { layout, markerFile } = sampleCanvases[0]!;
 const cards = shownCards(layout);
+
+it("distinguishes a table, a numeric key (including zero), and a text key in both drafts and saved widgets", () => {
+  const table = { kind: "table", datasetId: "design", tableId: "decisions" } as const;
+  const display = { kind: "record", table: "Decisions", name: "Keep the caption" } as const;
+  const draft = place([], { source: { ...table, recordId: 0 }, display }, "draft");
+  const saved = [0, 1].map((i) => ({
+    bounds: draft.bounds,
+    z: i,
+    id: "saved-" + i,
+    reference: "ref" + i,
+  }));
+  const keys = placedKeys([draft, ...saved], (ref) => ({
+    ...table,
+    kind: "record",
+    name: display.table,
+    recordId: ref === "ref0" ? 1 : "1",
+  }));
+  expect(keys.size).toBe(3);
+  expect(keys.has(widgetKey(table)!)).toBe(false);
+  for (const recordId of [0, 1, "1"])
+    expect(keys.has(widgetKey({ ...table, recordId })!)).toBe(true);
+  expect(additions([draft])[0]?.source).toEqual({ ...table, recordId: 0 });
+});
 
 it("only sends changes to widgets the person moved or removed", () => {
   const first = cards[0]!,

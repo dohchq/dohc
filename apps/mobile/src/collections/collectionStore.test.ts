@@ -143,14 +143,14 @@ describe("a Collection's records", () => {
   it("drops a record response after its app has closed", async () => {
     const { server, collections } = setup();
     const slow = deferred<Answer>();
-    server.on("POST", `${OPS}/collectionRecords`, records(["a0"], null), () => slow.promise);
+    server.on("POST", `${OPS}/collectionRecords`, () => slow.promise);
     let current = true;
     const first = collections.openRecordAt(D, "t-people", "a0", () => current);
-    await sent(server, 3);
+    await sent(server, 2);
     current = false;
     slow.resolve(records(["a0"], null));
     expect(await first).toBe(false);
-    expect(collections.view()?.opened).toBeNull();
+    expect(collections.view()).toBeNull();
   });
 
   it("says when storage is full, and keeps other failures as they were", async () => {

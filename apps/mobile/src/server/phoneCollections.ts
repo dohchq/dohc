@@ -56,6 +56,8 @@ export interface CollectionTable {
   readonly fields: readonly CollectionField[];
   readonly createFields: readonly CreateCollectionField[];
   readonly canRead: boolean;
+  /** Older servers and shared lists make no promise that a record can be pinned. */
+  readonly canPlaceRecords?: boolean;
   readonly canCreate: boolean;
   readonly canDelete: boolean;
 }
@@ -300,6 +302,7 @@ function readTable(item: unknown): CollectionTable | null {
     fields,
     createFields,
     canRead: item.canRead,
+    ...(item.canPlaceRecords === true ? { canPlaceRecords: true } : {}),
     canCreate: item.canCreate,
     canDelete: item.canDelete,
   };

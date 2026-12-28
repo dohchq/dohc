@@ -81,7 +81,10 @@ async function prepareDatasetAccess(
   const proofs = new Map<string, () => boolean>();
   if (!storage.workReferenceDatasetAccess || (reader.kind === "link" && !reader.datasetAuth))
     return proofs;
-  const owner = reader.kind === "user" && storage.workspaces.isOwnedBy(workspaceId, reader.userId);
+  const owner =
+    reader.kind === "user" &&
+    reader.grantId === undefined &&
+    storage.workspaces.isOwnedBy(workspaceId, reader.userId);
   const candidates = owner
     ? [undefined]
     : authorizations(storage, workspaceId, reader).map((grant) => grant.grant.grantId);
@@ -495,6 +498,8 @@ export async function makeWorkReference(
     target: WorkTarget;
     createdAtMs: number;
     preferred?: readonly string[];
+    /** Recheck the same approved record read just before saving a canvas. */
+    retainRecordCheck?: (check: () => boolean) => void;
     identityKey?: string | Uint8Array;
   },
 ): Promise<WorkReferenceMapping> {
@@ -559,6 +564,8 @@ export async function makeWorkReference(
       createdAtMs: existing ? Number(existing.created_at_ms) : input.createdAtMs,
     };
     if (!existing) insert(storage, input.workspaceId, mapping, "server", current);
+    if (target.kind === "transactionalRecord")
+      input.retainRecordCheck?.(datasetAccess.get(targetJson(target))!);
     // A caller with a received identity never gets the private binding back.
     return { ...mapping, target: input.target };
   });
@@ -774,6 +781,7 @@ export async function listWorkReferences(
 ): Promise<{ references: WorkReferenceMapping[]; nextAfter: string; hasMore: boolean }> {
   const owner =
     input.reader.kind === "user" &&
+    input.reader.grantId === undefined &&
     storage.workspaces.isOwnedBy(input.workspaceId, input.reader.userId);
   const identity = JSON.stringify([
     input.workspaceId,

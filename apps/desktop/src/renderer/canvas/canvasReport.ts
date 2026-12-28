@@ -30,7 +30,9 @@ export const sourceName = (source: Source) =>
     ? "Room"
     : source.kind === "browser"
       ? (source.title ?? new URL(source.url).host)
-      : (source.kind === "table" && source.name) || basenameOf(source.path);
+      : source.kind === "table" && source.recordId !== undefined
+        ? source.name || "Record"
+        : (source.kind === "table" && source.name) || basenameOf(source.path);
 
 /**
  * A widget's heading: the title it read, or what it is called until then. A list
@@ -44,7 +46,7 @@ export const widgetHeading = (source: Source, title: string | undefined) =>
 export function addNoticeIdentity(canvas: string, source: Source): string {
   if (source.kind === "room" || source.kind === "browser")
     return `canvas-add:${canvas}:${source.kind}`;
-  const table = source.kind === "table" ? `#${source.tableId}` : "";
+  const table = source.kind === "table" ? JSON.stringify([source.tableId, source.recordId]) : "";
   return `canvas-add:${canvas}:${source.kind}:${source.path}${table}`;
 }
 

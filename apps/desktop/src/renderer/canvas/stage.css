@@ -280,6 +280,35 @@
   outline-offset: calc(3px * var(--cv-handle));
 }
 
+.cv-selection {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 1;
+  width: max-content;
+  max-width: min(300px, 100% - 24px);
+  padding: 4px;
+  box-sizing: border-box;
+  border-radius: 17px;
+  & .cv-btn {
+    gap: 10px;
+    text-align: left;
+    padding: 6px 10px;
+    border-radius: 13px;
+    font-weight: 600;
+    & svg {color: var(--cv-accent)}
+  }
+  & small, & > span {
+    display: block;
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 1.35;
+    font-weight: 450;
+    color: var(--cv-muted);
+  }
+  & > span {padding: 4px 9px; margin: 0}
+}
+.cv-stage:is([data-cv-hand],[data-cv-peek]) .cv-selection {visibility: hidden}
+
 .cv-box {
   position: absolute;
   top: 0;

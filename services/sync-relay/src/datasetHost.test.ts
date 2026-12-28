@@ -3,8 +3,12 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import {
+  describeDatasetRevision,
+  operationSourceToApprove,
+} from "@dohc/security-contract/dataset-artifacts";
 import { DATASET_STORAGE_FULL, type DatasetDefinition } from "@dohc/security-contract/dataset";
+import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import { id, registrationDataset, operationSource, schemaSql } from "./testing/registrationDataset";
 import { fixture as appFixture, limits, owner, pushFile } from "./datasetTestFixture";
@@ -191,6 +195,111 @@ async function fixture(
     },
   };
 }
+
+it("keeps existing owner record links readable with only a bulk read", async () => {
+  const definition = registrationDataset();
+  definition.operations = [{ ...definition.operations[1]!, access: "owner", profile: "bulk" }];
+  const schemaSql = `CREATE TABLE people(id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
+    _record_version INTEGER NOT NULL DEFAULT 1) STRICT;
+    INSERT INTO people(id,name) VALUES ('real','Ana');`;
+  const operationSource = generateDatasetOperations(definition);
+  const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
+  const f = await fixture(false, { revision, schemaSql, operationSource });
+  await f.activate();
+  const proof = await f.storage.workReferenceDatasetAccess!({
+    workspaceId: "w",
+    userId: "owner",
+    target: {
+      kind: "transactionalRecord",
+      datasetId: scope.datasetId,
+      tableId: id(2),
+      recordId: "real",
+    },
+  });
+  expect(proof?.()).toBe(true);
+});
+
+it("requires both the approved read and an independent matching row, and never admits a link that can run the read", async () => {
+  const definition = registrationDataset();
+  definition.operations = [
+    // A bulk operation before the phone's read must not stand in for it.
+    {
+      ...definition.operations[1]!,
+      operationId: id(10),
+      name: "exportRows",
+      profile: "bulk",
+      access: "owner",
+    },
+    { ...definition.operations[1]!, access: "link" },
+    {
+      operationId: id(9),
+      tableId: id(2),
+      kind: "action",
+      name: "review",
+      label: "Review",
+      access: "owner",
+      readOnly: true,
+      fieldIds: [],
+    },
+  ];
+  const schemaSql = `CREATE TABLE people(id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
+    _record_version INTEGER NOT NULL DEFAULT 1) STRICT;
+    INSERT INTO people(id,name) VALUES ('real','Ana'),('denied','Ben'),('changed','Mira');`;
+  const operationSource = operationSourceToApprove(
+    {
+      definition,
+      schemaSql,
+      operationSource: "globalThis.operations = { review() { return null; } };",
+    },
+    null,
+  );
+  const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
+  // Simulate an approved program whose runtime answers differ from its completion metadata.
+  const f = await fixture(
+    false,
+    { revision, schemaSql, operationSource },
+    {
+      compileOperations: (source) =>
+        source +
+        `
+      const read = globalThis.operations.read;
+      globalThis.operations.read = (ctx, input) => {
+        const key = input.filters[0].value;
+        if (key === 'denied') ctx.refuse('forbidden', 'No access');
+        if (key === 'absent') return {rows:[{id:key,version:1,values:{'${id(3)}':key,'${id(4)}':'Ana'}}],nextCursor:null};
+        const page = read(ctx, input);
+        if (key === 'changed') page.rows[0].values['${id(4)}'] = 'Ana';
+        return page;
+      };`,
+    },
+  );
+  await f.activate();
+  const query = (key: string) => ({ limit: 1, filters: [{ fieldId: id(3), value: key }] });
+  const prove = async (recordId: string, linkAuth?: Extract<AppBackendAuth, { kind: "link" }>) => {
+    const proof = await f.storage.workReferenceDatasetAccess!({
+      workspaceId: "w",
+      ...(linkAuth ? { linkAuth, grantId: "g" } : { userId: "owner" }),
+      target: { kind: "transactionalRecord", datasetId: scope.datasetId, tableId: id(2), recordId },
+    });
+    return proof?.() ?? false;
+  };
+  expect(await prove("real")).toBe(true);
+  await expect(f.invoke(owner, id(6), query("denied"))).rejects.toThrow();
+  expect(await prove("denied")).toBe(false);
+  for (const key of ["changed", "absent"]) {
+    expect((await f.invoke(owner, id(6), query(key))).result).toMatchObject({
+      rows: [{ id: key, version: 1, values: { [id(3)]: key, [id(4)]: "Ana" } }],
+    });
+    expect(await prove(key)).toBe(false);
+  }
+  const publicationId = f.publish([id(6)]);
+  const link = f.link("guest");
+  if (link.kind !== "link") throw Error("Expected link");
+  expect((await f.invoke(link, id(6), query("real"), publicationId)).result).toMatchObject({
+    rows: [{ id: "real" }],
+  });
+  expect(await prove("real", link)).toBe(false);
+});
 
 it("permanently deletes at the owner authority and releases private storage without deleting source publications", async () => {
   const f = await fixture();

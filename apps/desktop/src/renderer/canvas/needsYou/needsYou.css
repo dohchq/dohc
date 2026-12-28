@@ -56,6 +56,23 @@
   display:flex;flex-direction:column;gap:12px;min-height:0;padding:8px 16px 16px;
   overflow-y:auto;overflow-wrap:anywhere;scrollbar-width:thin;font-size:13px;
 }
+.cv-needs-link {
+  display:inline-flex;align-items:center;gap:4px;vertical-align:baseline;padding:0 5px;
+  color:var(--cv-accent);background:var(--cv-hover);border-radius:6px;cursor:pointer;
+  font-size:12px;font-weight:550;line-height:21px;
+  &:hover,&[aria-expanded=true] {background:color-mix(in srgb,var(--cv-accent) 12%,transparent)}
+  &[aria-expanded=true] > svg:last-child {transform:rotate(180deg)}
+}
+.cv-needs-details {
+  display:flex;flex-direction:column;gap:3px;flex:none;
+  padding:10px 12px;border-radius:9px;background:var(--cv-paper);border:1px solid var(--cv-line);
+  max-height: min(240px,32vh);overflow-y:auto;scrollbar-width:thin;
+  user-select:text;font-size:12px;line-height:1.5;
+  & > * {flex:none}
+  & > :first-child {font-size:13px}
+  & .grid {grid-template-columns:fit-content(36%) minmax(0,1fr)}
+  & .truncate {overflow:visible;white-space:pre-wrap}
+}
 /* The agent's words before a T3 Code question. The list grows upward, so its buttons stay put when they come. */
 .cv-needs-before {
   flex:none;max-height:120px;overflow-y:auto;scrollbar-width:thin;padding-left:10px;

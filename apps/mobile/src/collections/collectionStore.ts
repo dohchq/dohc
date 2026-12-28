@@ -226,7 +226,7 @@ export function collectionProblem(error: unknown): CollectionProblem | null {
     : shownProblem(error);
 }
 
-export type TableTarget = { tableId: string } & Partial<WidgetView>;
+export type TableTarget = { tableId: string; recordId?: RecordId } & Partial<WidgetView>;
 
 const queriedRows = (view: CollectionView) =>
   Boolean(view.search || view.sort || view.target?.filters?.length);
@@ -280,7 +280,7 @@ export interface WorkspaceCollections {
   more(): Promise<void>;
   /** Keeps a record of the table on screen for its own screen. */
   openRecord(record: CollectionRecord): boolean;
-  /** Puts `datasetId` on screen at `tableId` and keeps its record `id` for its own screen, as an app asked. True once open. */
+  /** Opens one record directly from a canvas or app, without loading a list underneath it. */
   openRecordAt(
     datasetId: string,
     tableId: string,
@@ -990,20 +990,30 @@ export function createWorkspaceCollections(
             ? now.sort
             : null;
         sameSort = activeSort === now.sort;
-        page =
+        if (table && now.target?.recordId !== undefined) {
+          if (!table.canRead) throw new ServerError("refused");
+          const { record, ...details } = await operations.record(
+            datasetId,
+            table,
+            now.target.recordId,
+          );
+          page = { ...details, status: "ready", rows: record ? [record] : [], next: null };
+        } else if (
           now.target &&
           table &&
           (!sameSort ||
             !supportsWidget(table, now.target) ||
             (now.search && !supportsSearch(table.fields)))
-            ? { status: "unsupported-query" }
-            : table
-              ? await operations.records(datasetId, table, more && sameSort ? now.next : null, {
-                  search: now.search,
-                  sort: activeSort,
-                  filters: now.target?.filters,
-                })
-              : null;
+        )
+          page = { status: "unsupported-query" };
+        else
+          page = table
+            ? await operations.records(datasetId, table, more && sameSort ? now.next : null, {
+                search: now.search,
+                sort: activeSort,
+                filters: now.target?.filters,
+              })
+            : null;
         if (!lands() || !view) return;
       }
       const { history } = description;
@@ -1088,7 +1098,8 @@ export function createWorkspaceCollections(
         reading: null,
         problem: null,
         opened:
-          page?.status === "refused" && opened?.tableId === table?.tableId
+          (page?.status === "refused" && opened?.tableId === table?.tableId) ||
+          (now.target?.recordId !== undefined && !fresh)
             ? null
             : opened && fresh && ready && newest(fresh, opened.record) === fresh
               ? { ...opened, record: fresh, files: ready.files, relations: ready.relations }
@@ -1262,7 +1273,13 @@ export function createWorkspaceCollections(
       return read("refresh", true);
     },
     chooseTable(tableId) {
-      if (!view || view.target?.kind || view.tableId === tableId) return Promise.resolve();
+      if (
+        !view ||
+        view.target?.kind ||
+        view.target?.recordId !== undefined ||
+        view.tableId === tableId
+      )
+        return Promise.resolve();
       endDeletes();
       authorized = null;
       update(view.datasetId, {
@@ -1316,15 +1333,19 @@ export function createWorkspaceCollections(
     },
     async openRecordAt(datasetId, tableId, id, active) {
       const current = recordRequest(active);
-      await this.open(datasetId);
-      if (!current() || view?.datasetId !== datasetId) return false;
-      if (view.tableId !== tableId) await this.chooseTable(tableId);
-      return (await show(datasetId, tableId, id, current)) === "opened";
+      const target = { tableId, recordId: id };
+      await this.open(datasetId, target);
+      if (view?.target !== target) return false;
+      const row = view.rows[0];
+      if (current() && row?.id === id && this.openRecord(row)) return true;
+      this.close(datasetId);
+      return false;
     },
     closeRecord() {
       endDeletes();
       recordReads.next();
       recordAsks.next();
+      if (view?.target?.recordId !== undefined) this.close(view.datasetId);
     },
     changes: () => all().changes,
     edit(fieldId) {

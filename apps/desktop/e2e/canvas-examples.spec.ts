@@ -2,7 +2,7 @@ import { expect, test, type Locator } from "@playwright/test";
 import { cp } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { appFrame, runInApp } from "./helpers/appFrame";
-import { editCell, fieldCells } from "./helpers/dataCollection";
+import { editCell, fieldCells, fillNewRecordField } from "./helpers/dataCollection";
 import { desktopRoot, launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
@@ -119,5 +119,47 @@ test("@canvas-examples the invitation reserves an open seat beside the host's pl
     await expect.poll(() => guest.text(".receipt h2")).toBe("Seat 2 is yours!");
     await expect.poll(() => host.text('[aria-label="Seat 2, Alex"]')).toBe("Alex");
     await expect((await fieldCells(list, "Guest")).filter({ hasText: "Alex" })).toHaveCount(1);
+  });
+});
+
+test("@canvas-examples changing a route keeps both bookings and can be undone", async () => {
+  await tryExample("wayfarer", "app", async (desktop) => {
+    const trip = await openApp(desktop, "wayfarer/app");
+    const firstDay = 'nav[aria-label="Trip days"] button:first-child';
+    await expect.poll(() => trip.text(firstDay)).toContain("Higashiyama");
+    await trip.click(firstDay);
+    const departure = () => trip.text(".timeline .visit:first-child time");
+    await expect.poll(departure).toBe("09:00");
+    await trip.click(".tools .rain + button");
+    await expect.poll(() => trip.text(".comparison")).toContain("15 min late");
+    await trip.click(".replan");
+    await expect.poll(() => trip.text(".comparison")).toContain("2 booked times kept");
+    await trip.click(".compare-actions .primary");
+    await expect.poll(() => trip.text(".undo:enabled")).toContain("Undo");
+    await expect.poll(departure).toBe("10:00");
+    await trip.click(".undo");
+    await expect.poll(departure).toBe("09:00");
+  });
+});
+
+test("@canvas-examples a private follow-up stays off the ballot when a plan changes", async () => {
+  await tryExample("shortlist", "host", async (desktop) => {
+    const { page } = desktop;
+    const host = await openApp(desktop, "shortlist/host");
+    await expect.poll(() => host.text("button.primary")).toBe("Open ballot");
+    const list = await placeCanvasTable(page, "Decisions", "Shortlist plans");
+    const plan = (await fieldCells(list, "Plan")).filter({ hasText: "A rainy day in Kyoto" });
+    await plan.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Add to canvas", exact: true }).click();
+    const decision = page.getByTestId("canvas-record");
+    const stage = decision.getByRole("group", { name: "Stage", exact: true });
+    await expect(stage).toContainText("Draft");
+    await fillNewRecordField(decision, "Private follow-up", "Pack the birthday present");
+    await expect.poll(() => host.text("body")).toContain("Pack the birthday present");
+    await host.click("button.primary");
+    await expect(stage).toContainText("Open");
+    const guest = await openApp(desktop, "shortlist/guest", false);
+    await expect.poll(() => guest.text("body")).toContain("Nishiki Market");
+    expect(await guest.text("body")).not.toContain("Pack the birthday present");
   });
 });

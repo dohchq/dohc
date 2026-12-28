@@ -1,7 +1,7 @@
 import { fileKindForPath } from "./kinds";
 import { z } from "zod";
 import { BROWSER_URL_MAX, cleanStartPageUrl, isWebAddress, parseUrl } from "./browserUrl";
-import { WorkReference } from "./links";
+import { WorkRecordId, WorkReference } from "./links";
 
 export const canvasFolder = (id: string) => "canvas-" + id;
 export const marker = (id: string) => canvasFolder(id) + "/canvas.dohc.json";
@@ -442,7 +442,12 @@ export const CanvasSource = z.discriminatedUnion("kind", [
     publicationId: key,
     authorityRevision: z.int().nonnegative(),
   }),
-  z.strictObject({ kind: z.literal("table"), datasetId: key, tableId: key }),
+  z.strictObject({
+    kind: z.literal("table"),
+    datasetId: key,
+    tableId: key,
+    recordId: WorkRecordId.optional(),
+  }),
   z.strictObject({
     kind: z.literal("browser"),
     url: BrowserStartUrl.refine((url) => cleanStartPageUrl(url) === url),
@@ -457,8 +462,12 @@ const sizes = {
   browser: [760, 580],
 } as const;
 export function widgetSize(
-  source: { kind: "file"; path: string } | { kind: Exclude<CanvasSource["kind"], "file"> },
+  source:
+    | { kind: "file"; path: string }
+    | { kind: "table"; recordId?: WorkRecordId }
+    | { kind: Exclude<CanvasSource["kind"], "file" | "table"> },
 ) {
+  if (source.kind === "table" && source.recordId !== undefined) return { width: 360, height: 280 };
   const [width, height] =
     source.kind === "file" && fileKindForPath(source.path).displayKind === "markdown"
       ? ([336, 244] as const)

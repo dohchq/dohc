@@ -24,6 +24,10 @@
     "../../examples/little-shop/**/*.ts",
     "../../examples/little-shop/**/*.tsx",
     "../../examples/my-corner/**/*.ts",
-    "../../examples/my-corner/**/*.tsx"
+    "../../examples/my-corner/**/*.tsx",
+    "../../examples/shortlist/**/*.ts",
+    "../../examples/shortlist/**/*.tsx",
+    "../../examples/wayfarer/**/*.ts",
+    "../../examples/wayfarer/**/*.tsx"
   ]
 }

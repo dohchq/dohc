@@ -1,0 +1,9 @@
+{
+  "version": 8, "entryPath": "index.tsx",
+  "inputs": ["index.tsx", "planner.ts", "atlas.tsx", "editors.tsx", "paper.css"],
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "wayfarer/list/dataset.json",
+    "operations": ["readTrips", "saveTrip"]
+  }
+}

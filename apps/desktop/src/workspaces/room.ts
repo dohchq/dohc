@@ -318,9 +318,9 @@ export function createCanvasBuildCheck(host: CanvasBuildHost): CanvasBuildCheck 
 export function roomRunInstructions(form: "argument" | "mcp", offersTitle: boolean): string {
   const tools =
     form === "mcp"
-      ? "Inspect this canvas with dohc_read_canvas and resolve apps and lists with dohc_links_work. Find reusable work with dohc_detect_apps and dohc_dataset list/describe. Use dohc_call for Data Collection records. Call dohc_link with the Markdown file or the app or list folder, then dohc_place_widget with its reference. Change or remove a widget with dohc_update_widget or dohc_remove_widget, using the revision from dohc_read_canvas. " +
+      ? "Inspect this canvas with dohc_read_canvas and resolve apps, lists and records with dohc_links_work. Find reusable work with dohc_detect_apps and dohc_dataset list/describe. Use dohc_call for Data Collection records. Call dohc_link with the Markdown file or the app or list folder. For one record include tableId and recordId. Pass its reference to dohc_place_widget. Change or remove a widget with dohc_update_widget or dohc_remove_widget, using the revision from dohc_read_canvas. " +
         "For builds, read dohc://guides/apps and dohc://guides/collections for the formats. Use dohc_dataset create for new lists and set unique explicitly on each field. For a visitor form, createForm requires a link-eligible create operation. Pass a datasetPath ending in /dataset.json and an appRoot without spaces. Bind only the submitted fields. For owner-only writes, use dohc_create_app with an owner operation. Use it for custom apps too. Edit the frontend with dohc_write_file, then run dohc_publish_app action verifyFrontend. "
-      : "Use dohc canvas show, dohc links work, dohc dataset and dohc app verifyFrontend. Get a work reference for the Markdown file or the app or list folder with dohc chat link --path <path>, then run dohc canvas place <reference>. Change or remove a widget with dohc canvas update or dohc canvas remove, using the revision from dohc canvas show. ";
+      : "Use dohc canvas show, dohc links work, dohc dataset and dohc app verifyFrontend. Get a work reference for the Markdown file or the app or list folder with dohc chat link --path <path>. For one record add --table <id> --record <JSON ID> to the link command. Then run dohc canvas place <reference>. Change or remove a widget with dohc canvas update or dohc canvas remove, using the revision from dohc canvas show. ";
   const pages =
     form === "mcp"
       ? "dohc_browser_open, dohc_browser_snapshot, dohc_browser_act and the other dohc_browser_* tools"
@@ -332,7 +332,7 @@ export function roomRunInstructions(form: "argument" | "mcp", offersTitle: boole
     : "";
   return (
     "You are working in a private canvas Room. Start with existing records and authorized files. Keep their paths and bindings. " +
-    "For a question alone, read and answer without changing the canvas or data. For record edits, update the originals. To bring work here, place the original page, list or app. Use a table, board or calendar for a list. For a date filter, use the actual day and say which date it shows. " +
+    "For a question alone, read and answer without changing the canvas or data. To bring work here, place the original page, list or app. For one item, place its live record beside the relevant work. Keep the ID's JSON type and omit the view. Edit the original with the row's current version as expectedVersion. Use a table, board or calendar when the task needs a list. For a date filter, use the actual day and say which date it shows. " +
     "When asked to build or change an app, make it here. Also build one when a custom interaction helps, like swapping seats on a floor plan. Keep the main action usable in a narrow widget and on its own without neighboring widgets or chat. Use extra space for context. " +
     tools +
     "Set up requested widgets on this canvas only. Leave room for the task without overlapping other widgets, the Room or web pages. Repeating placement won't change a view. To change filters, update the widget with the full intended view. Never edit canvas.dohc.json directly. " +

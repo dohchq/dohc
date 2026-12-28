@@ -86,6 +86,7 @@ import {
 import type { KeptChange } from "./keptChanges";
 import { addRecord, KeptChangeLine, tryAgain } from "./KeptChangeLine";
 import { NewRecordSheet } from "./NewRecordSheet";
+import { RecordPlacement } from "./RecordPlacement";
 import { RipplePressable } from "../RipplePressable";
 
 // A Collection's records, from Home, and one record. The list reads its first table, or the one chosen, 50 records at
@@ -711,7 +712,7 @@ export function RecordScreen() {
   const router = useRouter();
   const navigation = useNavigation();
   const problemText = useCollectionProblemText();
-  const { collections } = useAccountStores();
+  const { collections, data } = useAccountStores();
   const view = useSyncExternalStore(
     collections?.subscribe ?? nothing,
     useCallback(() => collections?.view() ?? null, [collections]),
@@ -862,6 +863,7 @@ export function RecordScreen() {
         <Text style={{ color: theme.muted }}>{collectionWords.deleteServerUpdate}</Text>
       )}
       {deleteLine()}
+      <RecordPlacement key={JSON.stringify([data?.instance, key])} view={view} title={title} />
       {/* A field the rules dropped can't show its change, which still holds the other fields back. Reload has no editor
           to open for it, so it goes only by Discard. */}
       {last && !table.fields.some((field) => field.fieldId === last.change.fieldId)
