@@ -64,6 +64,14 @@ jobs:
           run-id: ${{ needs.plan.outputs.server }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/bundle
+      - name: Wait for Mac runner before opening test address
+        if: github.event.head_commit.message == 'mac'
+        timeout-minutes: 55
+        run: |
+          set -euo pipefail
+          until gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=rc-key-mac" --jq '.total_count' | grep -qx 1; do
+            sleep 25
+          done
       - name: Start the server behind a temporary address
         run: |
           QUOTA="$(jq -r .quotaBytes rc/run.json)" bash rc/server-up.sh
