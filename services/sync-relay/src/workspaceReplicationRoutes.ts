@@ -845,7 +845,6 @@ async function drainWorkspaceLiveNotesForRotation(input: {
       signal.throwIfAborted();
       if (reauthenticate) await reauthenticate();
       guard();
-      if (row.retired) continue;
       if (!host) throw relayError("edits-pending", STOP_LIVE_FIRST_MSG);
       const stopped = await stopAndRetireLiveNote(
         { storage, host, rooms },

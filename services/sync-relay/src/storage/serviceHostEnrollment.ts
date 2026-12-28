@@ -2370,7 +2370,7 @@ export function currentServiceHostEnrollments(
     throw new Error("Service host enrollment capacity is damaged.");
   return values.map(row);
 }
-/** Current-identity enrollments that are still active or undrained, for workspace-wide drain. */
+/** Notes still to stop. Retired notes await release in workspaceHasLiveNote without using capacity. */
 export function listWorkspaceLiveEnrollmentsForDrain(
   storage: StorageContext,
   workspaceId: string,
@@ -2379,7 +2379,7 @@ export function listWorkspaceLiveEnrollmentsForDrain(
   const values = storage.db
     .prepare(
       `SELECT e.* FROM ${SERVICE_HOST_ENROLLMENTS} e JOIN sync_relay_workspaces w USING(workspace_id)
-       WHERE e.workspace_id=? AND (e.state<>'off' OR e.host_drained_at_ms IS NULL)
+       WHERE e.workspace_id=? AND e.retired=0 AND (e.state<>'off' OR e.host_drained_at_ms IS NULL)
          AND e.replication_epoch=w.replication_epoch AND e.stream_identity=w.stream_identity
        ORDER BY e.path LIMIT ?`,
     )
