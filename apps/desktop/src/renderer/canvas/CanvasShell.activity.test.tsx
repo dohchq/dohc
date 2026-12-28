@@ -1258,52 +1258,60 @@ it.each(["before creating the folder", "after saving the Room"])(
   },
 );
 
-it("keeps a pending canvas when a round trip to Main hides its marker during retry", async () => {
-  const plan = newCanvas("Copy of Fair");
-  const key = "dohc:canvas:home:pending:v1";
-  localStorage.setItem(key, JSON.stringify(plan));
-  const home = await openHome([], undefined, "Cheaper trip");
-  const folder = canvasFolder(plan.id);
-  const path = folder + "/canvas.dohc.json";
-  home.texts.set(path, JSON.stringify(plan));
-  allowCreation(home).mockRejectedValue(Error("occupied"));
-  // The old desk can still handle the reply while the replacement loads.
-  const reload = Promise.withResolvers<void>();
-  home.named.openWorkspace = async () => {
-    await reload.promise;
-    return { workspace: HOME };
-  };
-  const walk = Promise.withResolvers<void>();
-  const reply = Promise.withResolvers<void>();
-  const list = vi.fn(async () => {
-    await walk.promise;
-    const files = home.open.version === "main" ? [] : [{ path, kind: "file" }];
-    await reply.promise;
-    return { files, folders: [folder], visibility: { status: "ready", rules: [] } };
-  });
-  home.named.listWorkspaceFiles = list;
-  const resume = () => screen.getAllByRole("button", { name: "Resume creating Copy of Fair" })[0]!;
-  fireEvent.click(resume());
-  await home.settle();
-  expect(list).toHaveBeenCalledWith({ workspaceId: "home" });
-  await home.changeVersion("main");
-  walk.resolve();
-  await home.settle();
-  await home.changeVersion("v1");
-  reply.resolve();
-  await home.settle();
-  expect(localStorage.getItem(key)).toBe(JSON.stringify(plan));
-  expect(home.writes).toHaveLength(0);
+it.each(["before", "during"])(
+  "keeps a pending canvas after switching to Main %s retry",
+  async (when) => {
+    const plan = newCanvas("Copy of Fair");
+    const key = "dohc:canvas:home:pending:v1";
+    localStorage.setItem(key, JSON.stringify(plan));
+    const home = await openHome([], undefined, "Cheaper trip");
+    const folder = canvasFolder(plan.id);
+    const path = folder + "/canvas.dohc.json";
+    home.texts.set(path, JSON.stringify(plan));
+    allowCreation(home).mockRejectedValue(Error("occupied"));
+    // The old desk can still handle the reply while the replacement loads.
+    const reload = Promise.withResolvers<void>();
+    home.named.openWorkspace = async () => {
+      await reload.promise;
+      return { workspace: HOME };
+    };
+    const walk = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    const list = vi.fn(async () => {
+      await walk.promise;
+      const files = home.open.version === "main" ? [] : [{ path, kind: "file" }];
+      await reply.promise;
+      return { files, folders: [folder], visibility: { status: "ready", rules: [] } };
+    });
+    home.named.listWorkspaceFiles = list;
+    const resume = () =>
+      screen.getAllByRole("button", { name: "Resume creating Copy of Fair" })[0]!;
+    if (when === "before") await home.changeVersion("main");
+    fireEvent.click(resume());
+    await home.settle();
+    expect(list).toHaveBeenCalledWith({ workspaceId: "home" });
+    if (when === "during") await home.changeVersion("main");
+    walk.resolve();
+    await home.settle();
+    // The engine can already report v1 before the window gets the second round's end.
+    if (when === "before") home.open.version = "v1";
+    else await home.changeVersion("v1");
+    reply.resolve();
+    await home.settle();
+    expect(localStorage.getItem(key)).toBe(JSON.stringify(plan));
+    expect(home.writes).toHaveLength(0);
 
-  reload.resolve();
-  await home.settle();
-  fireEvent.click(resume());
-  await home.settle();
-  expect(home.writes).toContainEqual(
-    expect.objectContaining({ relativePath: path, expectedVersionId: "v1" }),
-  );
-  expect(localStorage.getItem(key)).toBeNull();
-});
+    if (when === "before") await home.changeVersion("v1");
+    reload.resolve();
+    await home.settle();
+    fireEvent.click(resume());
+    await home.settle();
+    expect(home.writes).toContainEqual(
+      expect.objectContaining({ relativePath: path, expectedVersionId: "v1" }),
+    );
+    expect(localStorage.getItem(key)).toBeNull();
+  },
+);
 
 it("still refuses an occupied canvas folder when another workspace changes", async () => {
   const plan = newCanvas("Copy of Fair");
