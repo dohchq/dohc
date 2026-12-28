@@ -24,6 +24,7 @@ import {
   receivePostgresImage,
 } from "./postgres-image.mjs";
 import { checkRun, IOS_UI_CLASSES, xcodebuildArguments } from "./ios-ui.mjs";
+import { KEPT_CACHES, supersededCaches } from "./prune-caches.mjs";
 import { selectedGates, selectsRepositoryTests } from "./selection.mjs";
 import { repoRoot } from "./process.mjs";
 import { createPrepareFixture } from "./prepare-fixture.mjs";
@@ -1282,6 +1283,50 @@ test("an iOS run selects every sample class and leaves out the tests that need t
     "-skip-testing:dohcUITests/PageEditingTests/testSwitchingToTheEmojiKeyboardKeepsTheLineAboveIt",
     "-skip-testing:dohcUITests/SharingBandTests/testAtTheLargestTextSizesTheBandStaysUnderTheBarAndALaneShows",
   ]);
+});
+
+test("only main's replaced caches are deleted, and the newest of each kind stay", () => {
+  const cache = (key, hour, ref = "refs/heads/main") => ({
+    key,
+    ref,
+    created_at: `2026-12-28T${String(hour).padStart(2, "0")}:00:00.123456Z`,
+  });
+  const engines = Array.from({ length: 12 }, (_, hour) =>
+    cache(`linux-engine-bin-v1-${hour}`, hour),
+  );
+  const deleted = supersededCaches([
+    cache("gradle-Linux-old", 1),
+    cache("gradle-Linux-new", 3),
+    cache("gradle-Linux-older", 0),
+    cache("gradle-Linux-pr", 0, "refs/pull/7/merge"),
+    cache("node-cache-Linux-x64-pnpm-only", 0),
+    cache("node-cache-Windows-x64-pnpm-new", 2),
+    cache("node-cache-Windows-x64-pnpm-old", 1),
+    cache("v0-rust-js-daemon-Linux-x64-1", 0),
+    cache("v0-rust-js-daemon-Linux-x64-2", 1),
+    ...engines,
+  ]);
+  assert.deepEqual(deleted.map(({ key }) => key).sort(), [
+    "gradle-Linux-old",
+    "gradle-Linux-older",
+    "linux-engine-bin-v1-0",
+    "linux-engine-bin-v1-1",
+    "node-cache-Windows-x64-pnpm-old",
+  ]);
+});
+
+test("each kind of cache that gets deleted is one the workflows save", () => {
+  const read = (path) => readFileSync(join(repoRoot, path), "utf8");
+  const sources = [
+    read(".github/workflows/warm-ci-caches.yml")
+      .replaceAll("${{ runner.os }}", "Linux")
+      .concat(
+        read(".github/workflows/warm-ci-caches.yml").replaceAll("${{ runner.os }}", "Windows"),
+      ),
+    read("scripts/verification/build.mjs"),
+    read("scripts/verification/android-app.mjs"),
+  ].join("\n");
+  for (const prefix of Object.keys(KEPT_CACHES)) assert.ok(sources.includes(prefix), prefix);
 });
 
 test("the iOS build step's flag command reads a build flag from the bundle", () => {
