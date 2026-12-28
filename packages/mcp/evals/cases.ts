@@ -6,6 +6,7 @@ import { creationPartialMessage, type CreationPartial } from "@dohc/cli/creation
 import type { EvalCase } from "./case";
 import { AT, message, posted, thread, threadRead } from "./chat";
 import { LAUNCH_CASES } from "./launch";
+import { TRIP_CASES } from "./trip";
 import { workspaceVerbs, writeText } from "./desktop";
 
 type Args = Record<string, unknown>;
@@ -111,6 +112,7 @@ const keyedEdits = new Map<string, unknown>();
 
 export const CASES: readonly EvalCase[] = [
   ...LAUNCH_CASES,
+  ...TRIP_CASES,
   {
     id: "file-comment-starts-file-chat",
     kind: "bad",
