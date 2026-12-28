@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { stubDesktopBridge } from "../desktopBridge.fixture";
+import { deferred } from "../../testing/deferred";
 import { SYNCED as BASE_SYNCED } from "../../testing/syncStatus";
 import "../../testing/legendListMock";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -1210,6 +1211,68 @@ describe("CanvasRuntimeHost", () => {
     expect(panel.textContent).not.toContain("uploads");
     expect(screen.queryByTestId("canvas-sync-sheet")).toBeNull();
     expect(cloudEnableSync).not.toHaveBeenCalled();
+  });
+
+  async function setupSyncOff() {
+    let synced = false;
+    const cloudStatus = vi.fn(async () => ({
+      connected: true,
+      settled: true,
+      email: "me@example.com",
+      serverUrl: "https://sync.example.com",
+      workspaceSynced: synced,
+      workspaceSyncConnected: synced,
+    }));
+    const cloudEnableSync = vi.fn(async () => {
+      synced = true;
+    });
+    setupBridge({ cloudStatus, cloudEnableSync });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(cloudStatus).toHaveBeenCalled());
+    await act(async () => {});
+    const enableAndClose = async () => {
+      act(() => runtime!.accessContext.openSyncSettings());
+      const sheet = await screen.findByTestId("canvas-sync-sheet");
+      const toggle = await within(sheet).findByRole("switch", { name: "Sync this workspace" });
+      await act(async () => fireEvent.click(toggle));
+      fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+    };
+    return { cloudEnableSync, enableAndClose, notices: runtime!.notices };
+  }
+
+  it("retires a failed setup notice when sync is retried from Settings", async () => {
+    const { cloudEnableSync, enableAndClose, notices } = await setupSyncOff();
+    const reason = "dohc could not start syncing this workspace. The server is full.";
+    cloudEnableSync.mockRejectedValueOnce(new Error(reason));
+    const other = "dohc could not open this folder.";
+    act(() => notices.reportFailure({ message: other }));
+    await enableAndClose();
+    expect(screen.getByTestId("workspace-shell-error").textContent).toContain(reason);
+
+    await enableAndClose();
+    expect(cloudEnableSync).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(reason)).toBeNull();
+    fireEvent.click(screen.getByTestId("notice-center-toggle"));
+    const center = await screen.findByTestId("notice-center");
+    expect(center.textContent).toContain(other);
+    expect(center.textContent).not.toContain(reason);
+  });
+
+  it("only shows the latest setup notice across Settings visits", async () => {
+    const { cloudEnableSync, enableAndClose } = await setupSyncOff();
+    const first = deferred();
+    const second = deferred();
+    cloudEnableSync.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await enableAndClose();
+    await enableAndClose();
+    await act(async () => second.reject(new Error("The server is full.")));
+    await act(async () => first.reject(new Error("The server is busy.")));
+    const toast = screen.getByTestId("workspace-shell-error");
+    expect(toast.textContent).toContain("The server is full.");
+    fireEvent.click(within(toast).getByRole("button", { name: "Try again" }));
+    await screen.findByTestId("canvas-sync-sheet");
+    expect(cloudEnableSync).toHaveBeenCalledTimes(2);
   });
 
   it("drops a finished sign-in's upload once its setup is closed", async () => {
