@@ -1034,6 +1034,7 @@ async function observeListLoads(desk: Page) {
     }
     sample();
     setInterval(sample, 200);
+    new MutationObserver(() => sample()).observe(document.body, {childList:true,subtree:true,characterData:true});
   });
 }
 async function sampleLoads(desk: Page, phase: string) {
@@ -1096,11 +1097,13 @@ async function allListsArrive(
   web: Page,
   workspaceId: string,
   names: string[],
+  onClosed?: () => Promise<void>,
 ) {
   await expect(pc.page.getByTestId("cloud-sync-code")).toBeVisible({ timeout: 60_000 });
   say(await storageWords(pc.page));
   await shoot(pc.page, `${pc.name}-sync-on`);
   await closeCanvasSyncSettings(pc.page);
+  if (onClosed) await onClosed();
   expect(await listsOf(pc.page, workspaceId)).toEqual(names);
   const two = computer(`${pc.name}-two`, APP_B);
   const joined = await secondComputer(two, who, web);
@@ -1122,6 +1125,34 @@ async function allListsArrive(
   return two;
 }
 
+
+async function checkSetupCleared(page: Page, phase: string, failure: string) {
+  await page.bringToFront();
+  const center = page.getByTestId("notice-center");
+  const toggle = page.getByTestId("notice-center-toggle");
+  await expect(center).toBeHidden();
+  const check = async (surface: "canvas" | "notices") => {
+    const scope = surface === "canvas" ? page.locator("body") : center;
+    const lines = await scope.locator('[role="alert"],[data-notice-row],[data-testid="workspace-shell-error"]').allTextContents();
+    const content = await scope.innerText();
+    const retries = await scope.getByRole("button", {name:/^(Try again|Trying again…?)$/i}).count();
+    const retryActions = await scope.getByTestId("workspace-shell-error-retry").count();
+    const stale = [...lines, content].some(line => line.includes(failure) || /storage limit|rules changed|could not enable sync|server limit reached/i.test(line));
+    writeFileSync(join(out, phase + "-" + surface + ".json"), JSON.stringify({lines,content,retries,retryActions,stale}, null, 2));
+    await shoot(page, phase + "-" + surface);
+    say(phase + " " + surface + " stale failure=" + stale + " retries=" + retries + " setup retry=" + retryActions);
+    expect.soft(stale).toBe(false);
+    expect.soft(retries).toBe(0);
+    expect.soft(retryActions).toBe(0);
+  };
+  await check("canvas");
+  await toggle.click();
+  await expect(center).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await check("notices");
+  await page.keyboard.press("Escape");
+  await expect(center).toBeHidden();
+}
 test("22 lists refused partway all arrive once after a retry", async () => {
   const who = person("Lia");
   const pc = computer("lia");
@@ -1132,6 +1163,10 @@ test("22 lists refused partway all arrive once after a retry", async () => {
     timeout: 100_000,
   });
   await expect(syncSwitch(desk)).toHaveAttribute("aria-checked", "false", { timeout: 60_000 });
+
+  const failure = (await desk.getByTestId("cloud-sync-stopped").innerText()).trim();
+  expect(failure).toContain("storage limit");
+  say("Setup failure: " + failure);
   await delay(5_000);
   await shoot(desk, "lists-refused");
   const usage = await desk.evaluate(() => (window as unknown as Api).dohcDesktop.readServerAccountUsage({}));
@@ -1153,7 +1188,11 @@ test("22 lists refused partway all arrive once after a retry", async () => {
   expect(await listsOf(desk, home.workspaceId)).toEqual(names);
   await sampleLoads(desk, "waiting-without-input");
   await delay(20_000);
+
   await sampleLoads(desk, "before-sync-retry");
+  await expect.soft(desk.getByTestId("cloud-sync-stopped")).toContainText(failure);
+  await expect.soft(desk.getByTestId("workspace-shell-error")).toContainText("storage limit");
+  await expect.soft(desk.getByTestId("workspace-shell-error-retry")).toHaveCount(1);
   const visible = await settings.evaluate((el) => {
     const box = el.getBoundingClientRect();
     return (
@@ -1168,6 +1207,14 @@ test("22 lists refused partway all arrive once after a retry", async () => {
   await expect
     .poll(() => storageWords(desk).catch(() => ""), { timeout: 300_000, intervals: [10_000] })
     .toContain("of 1,000,000,000 bytes");
+
+  await sampleLoads(desk,"quota-raised");
+  const before = JSON.parse(readFileSync(join(out, "quota-trace.json"), "utf8")) as {events:string[]};
+  const alerts = before.events.filter(t => t.includes(" alerts ")).map(t => JSON.parse(t.split(" alerts ")[1]!) as {rules:string[];storage:boolean});
+  expect.soft(alerts.some(a => a.storage)).toBe(true);
+  expect.soft(alerts.flatMap(a => a.rules)).toEqual([]);
+  const storageAt = alerts.findIndex(a => a.storage);
+  expect.soft(storageAt >= 0 && alerts.slice(storageAt).every(a => a.storage)).toBe(true);
   let tries = 0;
   await expect
     .poll(
@@ -1179,7 +1226,7 @@ test("22 lists refused partway all arrive once after a retry", async () => {
         )
           return true;
         if (
-          (await control.getAttribute("aria-checked")) === "false" &&
+          tries === 0 && (await control.getAttribute("aria-checked")) === "false" &&
           (await control.isEnabled())
         ) {
           tries += 1;
@@ -1192,13 +1239,15 @@ test("22 lists refused partway all arrive once after a retry", async () => {
     )
     .toBe(true);
   say(`sync turned on after ${tries} more tries`);
-  expect(tries).toBeGreaterThan(0);
+  expect(tries).toBe(1);
+  await expect.soft(desk.getByTestId("cloud-sync-stopped")).toHaveCount(0);
   await sampleLoads(desk, "sync-on");
   await delay(6_000);
   await sampleLoads(desk, "before-close-settings");
-  const second = await allListsArrive(pc, who, web, home.workspaceId, names);
+  const second = await allListsArrive(pc, who, web, home.workspaceId, names, () => checkSetupCleared(desk,"after-settings",failure));
   const again = await sampleLoads(desk, "before-edit");
-  const targets = again.length ? again : ["List 19"];
+  expect.soft(again).toEqual([]);
+  const targets = [...new Set(["List 7", "List 20", ...again])];
   await desk.getByRole("button", { name: "Fit to canvas", exact: true }).click();
   await delay(1200);
   await shoot(desk, "after-retry-canvas");
@@ -1225,6 +1274,9 @@ test("22 lists refused partway all arrive once after a retry", async () => {
     });
     await sampleLoads(desk, "saved-" + name);
   }
+  await checkSetupCleared(desk, "after-edit", failure);
+  const affected = await sampleLoads(desk,"after-edit");
+  expect.soft(affected).toEqual([]);
   say("Unrecovered: " + JSON.stringify(blocked));
   expect(blocked).toEqual([]);
   expect(visible).toBe(true);

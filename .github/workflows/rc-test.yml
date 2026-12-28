@@ -9,9 +9,9 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: rc-tests
+  group: rc-tests-016de7659571
 env:
-  RC: 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
+  RC: 016de7659571dab4412a7663ac631cdf1f28c4bf
   GH_TOKEN: ${{ github.token }}
 jobs:
   plan:
@@ -36,12 +36,7 @@ jobs:
           }
           check_run "$(jq -r .serverRun rc/run.json)" "rc-fix-server dry run for $RC" rc-fix-server
           desktop=$(jq -r .desktopRun rc/run.json)
-          if [[ "$SUITE" != mac ]]; then
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$desktop" | jq -e --arg rev "$RC" '.head_sha == $rev and .display_title == ("Desktop Release nightly dry run for "+$rev) and .path == ".github/workflows/desktop-release.yml" and (.conclusion == "success" or .status == "queued" or .status == "in_progress")' >/dev/null
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$desktop/jobs?per_page=100" | jq -e --arg rev "$RC" 'any(.jobs[]; .head_sha == $rev and .name == "Packaged sync Windows x64 / Sync" and .conclusion == "success")' >/dev/null
-          else
-            check_run "$desktop" "Desktop Release nightly dry run for $RC" desktop-release
-          fi
+          check_run "$desktop" "rc-fix-desktop dry run for $RC" rc-fix-desktop
           echo "clients=$(jq -c .clients rc/run.json)" >> "$GITHUB_OUTPUT"
           echo "server=$(jq -r '.serverRun' rc/run.json)" >> "$GITHUB_OUTPUT"
           echo "names=$(jq -r '[.clients[].name]|join(" ")' rc/run.json)" >> "$GITHUB_OUTPUT"
@@ -64,14 +59,6 @@ jobs:
           run-id: ${{ needs.plan.outputs.server }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/bundle
-      - name: Wait for Mac runner before opening test address
-        if: github.event.head_commit.message == 'mac'
-        timeout-minutes: 55
-        run: |
-          set -euo pipefail
-          until gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=rc-key-mac" --jq '.total_count' | grep -qx 1; do
-            sleep 25
-          done
       - name: Start the server behind a temporary address
         run: |
           QUOTA="$(jq -r .quotaBytes rc/run.json)" bash rc/server-up.sh
@@ -255,4 +242,4 @@ jobs:
         env:
           RC_PARTS: ${{ toJSON(matrix.parts) }}
         run: node rc/results.mjs "$RUNNER_TEMP/out" "$RC_PARTS"
-run-name: RC ${{ github.event.head_commit.message }} for 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
+run-name: RC ${{ github.event.head_commit.message }} for 016de7659571dab4412a7663ac631cdf1f28c4bf
