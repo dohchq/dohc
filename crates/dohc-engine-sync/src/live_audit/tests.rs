@@ -27,26 +27,13 @@ struct Fixture {
 }
 
 fn fixture(replicates: bool) -> Fixture {
-    fixture_with_markdown(replicates, None)
-}
-
-fn fixture_with_markdown(replicates: bool, source: Option<&str>) -> Fixture {
-    fixture_with_binding_generation(replicates, source, 0)
+    fixture_with_binding_generation(replicates, None, 0)
 }
 
 fn fixture_with_binding_generation(
     replicates: bool,
     source: Option<&str>,
     generation: i64,
-) -> Fixture {
-    fixture_of_origin(replicates, source, generation, "owner-origin")
-}
-
-fn fixture_of_origin(
-    replicates: bool,
-    source: Option<&str>,
-    generation: i64,
-    origin: &str,
 ) -> Fixture {
     let (scratch, path, mut store) = open_store();
     VersionedTextStore::new(&mut store)
@@ -55,7 +42,7 @@ fn fixture_of_origin(
     crate::journal_local_replication_op(
         &mut store,
         "ws",
-        origin,
+        "owner-origin",
         "epoch",
         "stream",
         "workspace.init",
@@ -906,8 +893,6 @@ fn import_confirmed_projection(deferred: bool, confirmation: Confirmation) {
     assert_eq!(reopened.author_json, moment.author_json);
 }
 
-const DEVICE: &str = "owner-origin";
-
 fn personal_authority(agent_id: &str) -> ServerDerivedLiveUpdateAuthority {
     ServerDerivedLiveUpdateAuthority::Personal {
         principal_id: agent_id.into(),
@@ -942,34 +927,25 @@ fn an_audit_record_naming_a_personal_agent_is_refused() {
     let ordinary = format!("q-{}", "b".repeat(26));
     let personal = format!("p-{}", "b".repeat(26));
     for authority in ordinary_authorities() {
-        assert!(!audit_record_refused(DEVICE, authority.clone(), None, None));
+        assert!(!audit_record_refused(authority.clone(), None, None));
         assert!(!audit_record_refused(
-            DEVICE,
             authority.clone(),
             None,
             Some(&ordinary)
         ));
         assert!(audit_record_refused(
-            DEVICE,
             authority.clone(),
             Some(&personal),
             None
         ));
-        assert!(audit_record_refused(
-            DEVICE,
-            authority,
-            None,
-            Some(&personal)
-        ));
+        assert!(audit_record_refused(authority, None, Some(&personal)));
     }
     assert!(audit_record_refused(
-        DEVICE,
         Some(personal_authority(&personal)),
         None,
         None
     ));
     assert!(audit_record_refused(
-        DEVICE,
         Some(personal_authority(&personal)),
         Some(&personal),
         None
@@ -985,29 +961,11 @@ fn owner_agent(agent_id: &str) -> dohc_engine_collab::live_update_application::L
     }
 }
 
+/// Change the declared authors or authority and recompute the evidence digest.
+/// Return whether a peer refuses the resulting committed record.
 fn audit_record_refused(
-    origin: &str,
     authority: Option<ServerDerivedLiveUpdateAuthority>,
     snapshot: Option<&str>,
-    coverage: Option<&str>,
-) -> bool {
-    forged_record_refused(
-        origin,
-        authority,
-        snapshot.map(|agent_id| vec![owner_agent(agent_id)]),
-        coverage,
-    )
-}
-
-/// Publishes an owner's audit record that declares an agent, then forges it
-/// with the record's digests recomputed: `authority` replaces the owner's,
-/// `snapshot` replaces its authors and `coverage` adds a checkpoint author.
-/// Says whether a peer refuses the forged record from `origin`, whose metadata
-/// still decodes as committed history.
-fn forged_record_refused(
-    origin: &str,
-    authority: Option<ServerDerivedLiveUpdateAuthority>,
-    snapshot: Option<Vec<dohc_engine_collab::live_update_application::LiveAuthorEntry>>,
     coverage: Option<&str>,
 ) -> bool {
     use dohc_engine_collab::live_update_application::{
@@ -1015,7 +973,6 @@ fn forged_record_refused(
         LiveCheckpointAuthorCoverage, LiveUpdateReceipt, RelayAcceptedLiveUpdate, apply_committed,
     };
     use std::io::{Read, Write};
-    let agent = owner_agent;
     fn evidence(previous: &str, metadata: &AdmittedLiveUpdateMetadata) -> String {
         hex_sha256(&serde_json::to_vec(&("accepted-event-v2", previous, 1, metadata)).unwrap())
     }
@@ -1039,7 +996,7 @@ fn forged_record_refused(
             },
             first_seen: Vec::new(),
             canonical_version: Some(2),
-            author_snapshot: Some(vec![agent(&declared)]),
+            author_snapshot: Some(vec![owner_agent(&declared)]),
             first_seen_deletes: Some(vec![]),
             checkpoint_coverage: None,
         },
@@ -1091,12 +1048,12 @@ fn forged_record_refused(
     let original = evidence(previous, &metadata);
     assert_eq!(record["evidenceDigest"].as_str(), Some(original.as_str()));
     let before = serde_json::to_string(&metadata).unwrap();
-    if let Some(authors) = snapshot {
-        metadata.author_snapshot = Some(authors);
+    if let Some(agent_id) = snapshot {
+        metadata.author_snapshot = Some(vec![owner_agent(agent_id)]);
     }
     metadata.checkpoint_coverage = coverage.map(|agent_id| {
         vec![LiveCheckpointAuthorCoverage {
-            author: agent(agent_id),
+            author: owner_agent(agent_id),
             struct_ranges: Vec::new(),
             deletion_ranges: Vec::new(),
         }]
@@ -1127,13 +1084,6 @@ fn forged_record_refused(
         panic!("record write rolled back")
     };
     ops[at].payload["manifest"] = serde_json::to_value(forged_manifest).unwrap();
-    if origin != DEVICE {
-        // Another origin's first op. The record is the owner's last, so the
-        // owner's own sequence stays whole.
-        assert_eq!(at + 1, ops.len());
-        ops[at].origin_id = origin.into();
-        ops[at].origin_seq = 0;
-    }
     let mut refused = false;
     for (index, mut op) in ops.into_iter().enumerate() {
         op.relay_seq = Some(op.origin_seq + 1);
@@ -1502,16 +1452,8 @@ fn settle_interval(
     terminal: dohc_engine_collab::live_update_application::LiveUpdateReceipt,
     moment_id: &str,
 ) -> serde_json::Value {
-    settle_through(f, terminal, moment_id);
+    try_settle_through(f, terminal, moment_id).unwrap();
     moment_authors(&f.store, moment_id).expect("the host credits its interval")
-}
-
-fn settle_through(
-    f: &mut Fixture,
-    receipt: dohc_engine_collab::live_update_application::LiveUpdateReceipt,
-    moment_id: &str,
-) {
-    try_settle_through(f, receipt, moment_id).unwrap();
 }
 
 fn try_settle_through(
@@ -2099,11 +2041,9 @@ fn settle_bootstrap_publication(
 /// An owner lineage adopted on a store that replicates as `service-origin`,
 /// from an imported activation, its adoption seed accepted at cursor 1 and
 /// acknowledged. Returns it with the source that bootstrapped the lineage,
-/// the baseline's digest, and the activation. Unless `audited_source`, the
-/// source publishes no event zero, so the adoption's is the lineage's.
+/// the baseline's digest, and the activation.
 fn imported_owner(
     preserve_baseline: bool,
-    audited_source: bool,
 ) -> (
     Fixture,
     Fixture,
@@ -2114,8 +2054,11 @@ fn imported_owner(
         NativeHistoryReconstruction, OwnerAdoptionCut, adopt_owner_committed,
         capture_imported_owner_activation,
     };
-    let mut source =
-        fixture_with_markdown(true, preserve_baseline.then_some("Original source.\n\n"));
+    let mut source = fixture_with_binding_generation(
+        true,
+        preserve_baseline.then_some("Original source.\n\n"),
+        0,
+    );
     bootstrap_committed::<Box<dyn std::error::Error>>(
         &mut source.store,
         &mut WriterDocCache::new(),
@@ -2125,46 +2068,7 @@ fn imported_owner(
         &NoFaults,
         |tx, _, namespace, binding| {
             crate::journal_moment_append_in_tx(tx, "ws", "bootstrap-moment")?;
-            if audited_source {
-                journal_live_base_in_tx(tx, namespace, binding, 100)?;
-                return Ok(());
-            }
-            let key = DocKey::new("ws", "main", "object").map_err(SyncError::corrupt)?;
-            let state: String = tx
-                .query_row(
-                    "SELECT state_sha256 FROM live_accepted_checkpoints WHERE event_count=0",
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(SyncError::corrupt)?;
-            let origin_seq = journal_local_op_in_tx(
-                tx,
-                "ws",
-                "ydoc.update",
-                &crate::ydoc_update_payload(
-                    &key,
-                    &binding.current_path,
-                    ContentKind::Richdoc,
-                    &state,
-                    &binding.lineage_claim_id,
-                    None,
-                    None,
-                    true,
-                ),
-                100,
-            )?;
-            dohc_engine_collab::record_base_coordinate_in_tx(
-                tx,
-                dohc_engine_collab::BaseCoordinateRecord {
-                    key: &key,
-                    lineage_claim_id: &binding.lineage_claim_id,
-                    origin_id: "owner-origin",
-                    origin_seq,
-                    relay_seq: None,
-                    now_ms: 100,
-                },
-            )
-            .map_err(SyncError::corrupt)?;
+            journal_live_base_in_tx(tx, namespace, binding, 100)?;
             Ok(())
         },
     )
@@ -2408,7 +2312,7 @@ fn imported_owner(
 }
 
 fn imported_activation_publication(preserve_baseline: bool) -> Vec<ReplicationEnvelope> {
-    let (mut f, source, baseline, activation) = imported_owner(preserve_baseline, true);
+    let (mut f, source, baseline, activation) = imported_owner(preserve_baseline);
     settle_bootstrap_publication(&mut f, 1, "service-first-settlement").unwrap();
     let first = crate::list_replication_ops(&f.store, "ws", "service-origin", -1, 500)
         .unwrap()
@@ -2497,6 +2401,11 @@ fn imported_activation_publication(preserve_baseline: bool) -> Vec<ReplicationEn
         hex_sha256(b"Next accepted edit.")
     );
     crate::list_replication_ops(&f.store, "ws", "service-origin", -1, 500).unwrap()
+}
+
+#[test]
+fn imported_activation_publishes_the_preserved_markdown_baseline() {
+    imported_activation_publication(true);
 }
 
 const NATIVE_AUDIT_FIXTURE: &str = concat!(
