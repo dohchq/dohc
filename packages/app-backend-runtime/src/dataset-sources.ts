@@ -3,14 +3,31 @@ import { createHash } from "node:crypto";
 import { constants, DatabaseSync } from "node:sqlite";
 import {
   datasetRevisionsPreserveAccess,
+  parseDatasetDefinition,
   type DatasetDefinition,
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
 import { hasGeneratedDatasetRevision } from "@dohc/security-contract/dataset-authorization";
+import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import {
   earlierDatasetSchema,
   generateDatasetSchema,
 } from "@dohc/security-contract/dataset-schema";
+
+/** The worker has the approved files, without the host's revision metadata. */
+export function matchesGeneratedCollection(source: string, schemaSql: string): boolean {
+  const json = /^const definition = (\{.*\});\n/.exec(source)?.[1];
+  if (!json) return false;
+  try {
+    const definition = parseDatasetDefinition(JSON.parse(json));
+    return (
+      hasGeneratedDatasetOperations(source, definition) &&
+      generateDatasetSchema(definition) === schemaSql
+    );
+  } catch {
+    return false;
+  }
+}
 
 function tableConstraints(sql: string): string[] {
   const start = sql.indexOf("("),
