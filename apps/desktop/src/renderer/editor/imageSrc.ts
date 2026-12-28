@@ -70,9 +70,10 @@ function escapesWorkspaceRoot(workspacePath: string): boolean {
   return workspacePath === ".." || workspacePath.startsWith("../");
 }
 
-export function assetUrl(workspaceId: string, workspacePath: string): string {
+export function assetUrl(workspaceId: string, workspacePath: string, objectId?: string): string {
   const encoded = workspacePath.split("/").map(encodeURIComponent).join("/");
-  return `dohc-file://${workspaceId}/${encoded}`;
+  const url = `dohc-file://${workspaceId}/${encoded}`;
+  return objectId === undefined ? url : `${url}?objectId=${encodeURIComponent(objectId)}`;
 }
 
 // The resolver's "serve nothing" answer, and the only safe one for a src we

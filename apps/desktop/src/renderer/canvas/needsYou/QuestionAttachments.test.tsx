@@ -77,6 +77,46 @@ it("shows the two attached images by name and lets the reader compare them witho
   expect(open).not.toHaveBeenCalled();
 });
 
+it("shows A before B even when the attachment IDs are reversed and keeps object IDs through preview retries", () => {
+  render(
+    card({
+      ...question,
+      attachments: [
+        { ...attachment("01", "First/B.png"), objectId: "object-b" },
+        { ...attachment("99", "Last/A.png"), objectId: "object&a" },
+      ],
+    }),
+  );
+  const first = "dohc-file://home/Last/A.png?objectId=object%26a";
+  const second = "dohc-file://home/First/B.png?objectId=object-b";
+  expect(screen.getAllByRole("img").map((img) => img.getAttribute("src"))).toEqual([first, second]);
+  fireEvent.click(screen.getByRole("button", { name: "Preview A.png" }));
+  const preview = within(screen.getByRole("dialog"));
+  expect(preview.getByRole("img").getAttribute("src")).toBe(first);
+  fireEvent.error(preview.getByRole("img"));
+  fireEvent.click(preview.getByRole("button", { name: "Try again" }));
+  expect(preview.getByRole("img").getAttribute("src")).toBe(first + "&r=1");
+  fireEvent.click(preview.getByRole("button", { name: "Next image" }));
+  expect(preview.getByRole("img").getAttribute("src")).toBe(second);
+});
+
+it("sorts numbers naturally before collapsing and preserves the input order for tied basenames", () => {
+  render(
+    card({
+      ...question,
+      attachments: [
+        attachment("one", "Page 10.png"),
+        attachment("two", "Z/Page 2.png"),
+        attachment("three", "A/Page 2.png"),
+      ],
+    }),
+  );
+  expect(screen.getAllByRole("img").map((img) => img.getAttribute("src"))).toEqual([
+    "dohc-file://home/Z/Page%202.png",
+    "dohc-file://home/A/Page%202.png",
+  ]);
+});
+
 it("starts with one pair, distinguishes identical names and opens other images on demand", () => {
   render(
     card({
@@ -109,7 +149,7 @@ it("leaves inline files to ChatMarkdown, including trimmed targets, but keeps in
         ...question,
         body: "See @[ Grid.jpg ] and @[Notes.md]. Example: `@[Cover.png]`",
         attachments: [
-          attachment("one", "Grid.jpg"),
+          { ...attachment("one", "Grid.jpg"), objectId: "grid" },
           attachment("two", "Notes.md"),
           attachment("three", "Cover.png"),
           attachment("four", "Cover.png"),
@@ -122,7 +162,7 @@ it("leaves inline files to ChatMarkdown, including trimmed targets, but keeps in
     ),
   );
   expect(screen.getAllByRole("img").map((image) => image.getAttribute("src"))).toEqual([
-    "dohc-file://home/Grid.jpg",
+    "dohc-file://home/Grid.jpg?objectId=grid",
     "dohc-file://home/Cover.png",
     "dohc-file://home/Other/Grid.jpg",
   ]);

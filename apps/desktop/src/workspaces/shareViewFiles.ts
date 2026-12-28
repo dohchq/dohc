@@ -33,6 +33,7 @@ import {
 import type { WorkspaceFileEntry, WorkspacePathListing } from "../ipc/bridgeContract";
 import {
   assertActiveWorkspaceOperationLease,
+  assertWorkspaceAssetIdentity,
   mediaTypeForExtension,
   type WorkspaceOperationLease,
   type WorkspaceTextReadResult,
@@ -163,7 +164,7 @@ export type ShareViewFileChangeOutcome =
 
 export type ShareViewFileReadRequest =
   | { kind: "text"; path: string }
-  | { kind: "asset"; path: string };
+  | { kind: "asset"; path: string; expectedObjectId?: string };
 
 export type ShareViewFileReadOutcome =
   | ({ kind: "text" } & WorkspaceTextReadResult)
@@ -525,7 +526,7 @@ async function storeBytes(
   store: CaptureVersionedTextStore,
   target: ResolvedShareViewFilesTarget,
   path: string,
-): Promise<Buffer> {
+) {
   const main = await store.ensureMainVersion({
     workspaceId: target.storeWorkspaceId,
   });
@@ -542,9 +543,9 @@ async function storeBytes(
       path,
     });
     if (bytes === null) throw missingFile(path);
-    return Buffer.from(bytes);
+    return { snapshot, bytes: Buffer.from(bytes) };
   }
-  return Buffer.from(snapshot.text, "utf8");
+  return { snapshot, bytes: Buffer.from(snapshot.text, "utf8") };
 }
 
 function foldersFor(paths: readonly string[]): string[] {
@@ -1342,13 +1343,17 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
             `This path is not available through the shared view: ${request.path}`,
           );
         }
-        const bytes = await withStore(target, (store) => storeBytes(store, target, path));
+        const { snapshot, bytes } = await withStore(target, (store) =>
+          storeBytes(store, target, path),
+        );
         if (request.kind === "asset") {
           if (bytes.byteLength > WORKSPACE_ASSET_MAX_BYTES) {
             throw new Error(
               `Asset too large to serve (${bytes.byteLength} bytes): ${request.path}`,
             );
           }
+          if (request.expectedObjectId !== undefined)
+            assertWorkspaceAssetIdentity(path, request.expectedObjectId, snapshot, bytes);
           return {
             kind: "asset",
             bytes,

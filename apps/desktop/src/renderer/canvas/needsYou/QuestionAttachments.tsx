@@ -18,10 +18,13 @@ import {
 import { useShownWorkspaceId } from "../../workspace/workspaceSession";
 import "./questionAttachments.css";
 
+type Picture = { path: string; name: string; src: string };
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
 // ChatMarkdown already shows links in the body. Only the attachment record
 // supplies a path here, never a name a person or agent typed into the question.
-function extraFiles(message: ChatMessageRecord) {
-  const images: string[] = [];
+function extraFiles(message: ChatMessageRecord, workspaceId: string) {
+  const images: Picture[] = [];
   const files: ChatAttachmentRecord[] = [];
   const attachments = message.attachments ?? [];
   if (!attachments.length) return { images, files };
@@ -40,9 +43,15 @@ function extraFiles(message: ChatMessageRecord) {
     const key = fileReferenceKey({ path, headingAnchor });
     if (seen.has(key)) continue;
     seen.add(key);
-    if (!headingAnchor && fileKindForPath(path).displayKind === "image") images.push(path);
-    else files.push(file);
+    if (!headingAnchor && fileKindForPath(path).displayKind === "image") {
+      images.push({
+        path,
+        name: basenameOf(path),
+        src: assetUrl(workspaceId, path, file.objectId),
+      });
+    } else files.push(file);
   }
+  images.sort((a, b) => byName.compare(a.name, b.name));
   return { images, files };
 }
 
@@ -56,14 +65,13 @@ export function QuestionAttachments({
   onOpenPath?: (path: string) => void;
 }) {
   const shown = useShownWorkspaceId();
-  const { images, files } = useMemo(() => extraFiles(message), [message]);
+  const { images, files } = useMemo(() => extraFiles(message, workspaceId), [message, workspaceId]);
   if (shown !== workspaceId || message.deletedAtMs !== undefined) return null;
   return (
     <>
       {images.length > 0 && (
         <Pictures
           key={JSON.stringify([workspaceId, message.threadId, message.id])}
-          workspaceId={workspaceId}
           images={images}
         />
       )}
@@ -104,35 +112,35 @@ function Thumbnail({ src, name }: { src: string; name: string }) {
   );
 }
 
-function Pictures({ workspaceId, images }: { workspaceId: string; images: string[] }) {
+function Pictures({ images }: { images: Picture[] }) {
   const [expanded, expand] = useState(false);
   const [selected, select] = useState<string | null>(null);
-  const index = selected ? images.indexOf(selected) : -1;
+  const index = images.findIndex((image) => image.src === selected);
   const current = images[index];
   const close = () => select(null);
-  const move = (step: number) => select(images[(index + step + images.length) % images.length]!);
+  const move = (step: number) =>
+    select(images[(index + step + images.length) % images.length]!.src);
   return (
     <div className="cv-question-pictures">
-      {(expanded ? images : images.slice(0, 2)).map((path) => {
-        const name = basenameOf(path);
-        const label = images.some((other) => other !== path && basenameOf(other) === name)
+      {(expanded ? images : images.slice(0, 2)).map(({ path, name, src }) => {
+        const label = images.some((other) => other.path !== path && other.name === name)
           ? path
           : name;
         return (
           <button
             type="button"
-            key={path}
+            key={src}
             className="cv-question-picture"
             aria-label={`Preview ${label}`}
             aria-haspopup="dialog"
             title={path}
             onClick={(event) => {
               event.currentTarget.focus({ preventScroll: true });
-              select(path);
+              select(src);
             }}
           >
             <span>
-              <Thumbnail src={assetUrl(workspaceId, path)} name={name} />
+              <Thumbnail src={src} name={name} />
             </span>
             <span>
               <MiddleCutName name={label} />
@@ -155,7 +163,7 @@ function Pictures({ workspaceId, images }: { workspaceId: string; images: string
           <Overlay
             onClose={close}
             panelProps={{
-              ...dialogPanel(basenameOf(current)),
+              ...dialogPanel(current.name),
               className:
                 "dohc-elevated flex h-[84vh] w-[min(94vw,1440px)] flex-col overflow-hidden rounded-xl border border-line bg-bg text-ink",
               onKeyDown: (event) => {
@@ -188,9 +196,9 @@ function Pictures({ workspaceId, images }: { workspaceId: string; images: string
               <strong
                 aria-live="polite"
                 className="min-w-0 flex-1 truncate text-center text-sm"
-                title={current}
+                title={current.path}
               >
-                {current}
+                {current.path}
               </strong>
               {images.length > 1 && (
                 <>
@@ -210,7 +218,7 @@ function Pictures({ workspaceId, images }: { workspaceId: string; images: string
                 </>
               )}
             </div>
-            <ImageView key={current} url={assetUrl(workspaceId, current)} path={current} />
+            <ImageView key={current.src} url={current.src} path={current.path} />
           </Overlay>
         </PortalOverlays.Provider>
       )}

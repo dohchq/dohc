@@ -87,7 +87,13 @@ function ChipView(props: { index: number; children?: ReactNode }) {
     />
   );
   return !chip.heading && fileKindForPath(chip.target.path).displayKind === "image" ? (
-    <ChatImage path={chip.target.path} onOpen={onOpen} testId={scope.testId} fallback={ref} />
+    <ChatImage
+      path={chip.target.path}
+      objectId={chip.target.objectId}
+      onOpen={onOpen}
+      testId={scope.testId}
+      fallback={ref}
+    />
   ) : (
     ref
   );
@@ -95,13 +101,14 @@ function ChipView(props: { index: number; children?: ReactNode }) {
 
 function ChatImage(props: {
   path: string;
+  objectId?: string;
   onOpen?: () => void;
   testId?: string;
   fallback: ReactNode;
 }) {
   const workspaceId = useShownWorkspaceId();
   const [failed, setFailed] = useState<string | null>(null);
-  const src = workspaceId ? assetUrl(workspaceId, props.path) : null;
+  const src = workspaceId ? assetUrl(workspaceId, props.path, props.objectId) : null;
   if (!src || failed === src) return props.fallback;
   const name = basenameOf(props.path);
   const picture = (
