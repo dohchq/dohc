@@ -69,7 +69,7 @@ afterEach(() => {
 
 const onOpenHistory = vi.fn();
 
-function show() {
+function show(onClose = () => {}) {
   render(
     <WorkspaceSessionProvider workspaceId="ws-1">
       <ConflictReviewDialog
@@ -77,7 +77,7 @@ function show() {
         workspaceId="ws-1"
         onWorkspaceStateChanged={() => {}}
         onOpenHistory={onOpenHistory}
-        onClose={() => {}}
+        onClose={onClose}
       />
     </WorkspaceSessionProvider>,
   );
@@ -90,6 +90,41 @@ async function open(conflict: ReturnType<typeof asked>) {
 }
 
 const press = (name: string) => fireEvent.click(screen.getByTestId(`version-conflict-${name}`));
+
+it("keeps hand-combined text on Finish later unless the person discards it", async () => {
+  const close = vi.fn();
+  lists(asked("first"));
+  await show(close);
+  press("combine");
+  fireEvent.change(screen.getByRole("textbox", { name: "Combined copy" }), {
+    target: { value: "Print 66. Keep the first proof." },
+  });
+  press("toggle");
+  const finish = screen.getByRole("button", { name: "Finish later" });
+  fireEvent.click(finish);
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Keep reviewing" }));
+  press("toggle");
+  expect(screen.getByDisplayValue("Print 66. Keep the first proof.")).toBeTruthy();
+
+  fireEvent.click(finish);
+  fireEvent.click(screen.getByRole("button", { name: "Discard edits" }));
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(bridge.resolveWorkspaceVersionConflict).not.toHaveBeenCalled();
+});
+
+it("closes immediately after undoing the only change to a combined copy", async () => {
+  const close = vi.fn();
+  const conflict = asked("first");
+  lists(conflict);
+  await show(close);
+  press("combine");
+  const input = screen.getByRole("textbox", { name: "Combined copy" });
+  fireEvent.change(input, { target: { value: "Print 66." } });
+  fireEvent.change(input, { target: { value: conflict.incomingText } });
+  fireEvent.click(screen.getByRole("button", { name: "Finish later" }));
+  expect(close).toHaveBeenCalledTimes(1);
+});
 
 it.each(["keep-current", "keep-incoming"])(
   "says the file changed, shows it, and sends the next %s for what it shows",
@@ -176,7 +211,9 @@ it("sends a refused combined copy for the first list after it, not for a later c
 
 it("keeps what a person wrote when the question closes by itself", async () => {
   const changed = activity();
-  await open(asked("first"));
+  const close = vi.fn();
+  lists(asked("first"));
+  await show(close);
   press("combine");
   fireEvent.change(screen.getByTestId("version-conflict-combined-input"), {
     target: { value: "Print 66.\n" },
@@ -190,6 +227,12 @@ it("keeps what a person wrote when the question closes by itself", async () => {
   expect(await screen.findByText(/no longer asks about this file/)).toBeTruthy();
   expect(screen.getByDisplayValue(/Print 66/)).toBeTruthy();
   expect(screen.queryByTestId("version-conflict-apply-combined")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(close).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Discard edits" })).toBeTruthy();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByRole("button", { name: "Discard edits" })).toBeNull();
+  expect(screen.getByDisplayValue(/Print 66/)).toBeTruthy();
 });
 
 it.each(["still asked about", "closed"])(

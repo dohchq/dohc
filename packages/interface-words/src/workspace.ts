@@ -121,6 +121,11 @@ export const workspaceWords = {
       : `${count} items waiting to send to Incoming`,
   captureFailed: (title: string) => `dohc could not send "${title}" to Incoming.`,
   captureCouldntKeep: "dohc could not save this note on this phone.",
+  captureDiscardTitle: (title: string) => `Discard "${title}"?`,
+  captureDiscardBody: (photo: boolean, share: boolean) =>
+    `This deletes the draft${photo ? " and its attached photo" : ""} from dohc on this phone. ` +
+    (share ? "The item you shared to dohc won't be offered again. " : "") +
+    "This can't be undone. Any copy already in Incoming stays there.",
   captureCouldntDiscard:
     "dohc could not discard this. It won't send it again, but it may already be in Incoming. Try again.",
   captureMayStillSend:
