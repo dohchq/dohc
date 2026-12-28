@@ -1,6 +1,8 @@
 import {
   ListWorkspaceFilesPayload,
   ListWorkspaceFilesResult,
+  RefreshCanvasFilesPayload,
+  RefreshCanvasFilesResult,
   CreateWorkspaceFilePayload,
   CreateWorkspaceFileResult,
   CreateWorkspaceFolderPayload,
@@ -54,6 +56,16 @@ export const workspaceFileOperations = {
     inactiveMessage: "File listing stopped because this window changed workspaces.",
     payload: ListWorkspaceFilesPayload,
     result: ListWorkspaceFilesResult,
+  },
+  refreshCanvasFiles: {
+    capabilityId: "file.list",
+    channel: "desktop:refresh-canvas-files",
+    reads: true,
+    scope: "workspace",
+    guard: "active-workspace",
+    inactiveMessage: "File listing stopped because this window changed workspaces.",
+    payload: RefreshCanvasFilesPayload,
+    result: RefreshCanvasFilesResult,
   },
   createWorkspaceFile: {
     capabilityId: "file.create",
