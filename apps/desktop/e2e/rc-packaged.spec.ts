@@ -1145,7 +1145,24 @@ async function checkSetupCleared(page: Page, phase: string, failure: string) {
     expect.soft(retries).toBe(0);
     expect.soft(retryActions).toBe(0);
   };
+  await expect(page.getByTestId("sync-status")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Fit to canvas", exact: true })).toBeVisible();
   await check("canvas");
+  // WorkspaceNotices.tsx renders the bell whenever workspaceErrors.length > 0.
+  // A fresh workspace with no notices intentionally unmounts the whole panel.
+  if (!(await toggle.count())) {
+    await delay(1500);
+    if (!(await toggle.count())) {
+      await expect(page.getByTestId("workspace-notices")).toHaveCount(0);
+      await expect(center).toHaveCount(0);
+      await expect(page.locator("[data-notice-row]")).toHaveCount(0);
+      await expect(page.getByTestId("sync-status")).toBeVisible();
+      await check("canvas");
+      writeFileSync(join(out, phase + "-notices.json"), JSON.stringify({bell:false,container:false,rows:0}));
+      say(phase + " Notices empty: no bell, notice container or rows on mounted canvas");
+      return;
+    }
+  }
   await toggle.click();
   await expect(center).toBeVisible();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -1164,6 +1181,8 @@ test("22 lists refused partway all arrive once after a retry", async () => {
   });
   await expect(syncSwitch(desk)).toHaveAttribute("aria-checked", "false", { timeout: 60_000 });
 
+  await expect.soft(desk.getByTestId("workspace-notices")).toHaveCount(1);
+  await expect.soft(desk.getByTestId("notice-center-toggle")).toHaveCount(1);
   const failure = (await desk.getByTestId("cloud-sync-stopped").innerText()).trim();
   expect(failure).toContain("storage limit");
   say("Setup failure: " + failure);
