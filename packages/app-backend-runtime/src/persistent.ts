@@ -482,6 +482,7 @@ export async function openPersistentAppBackend(
       );
       const wire = (await send({
         kind: "prepare",
+        generatedBoardRead: operation.generatedBoardRead,
         expected: { ...operation.expected },
         profile: operation.profile,
         guest: {

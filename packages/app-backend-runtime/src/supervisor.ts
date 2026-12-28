@@ -62,6 +62,7 @@ export type {
   MigrationPreviewReportPage,
 } from "./migration-preview-report.js";
 import { createWorkerTurns } from "./worker-turns.js";
+import { matchesGeneratedCollection } from "./dataset-sources.js";
 
 /** A batch stops taking rows at any of these, so other work waits about a second at most and one commit stays bounded. */
 const BATCH_MS = 1_000,
@@ -286,12 +287,35 @@ export interface DatasetSupervisorOptions {
 }
 type Worker = {
   runtime: PersistentAppBackend;
+  /** Unchecked until the first sorted Board read. Null means custom rules or schema. */
+  generatedSource?: string | null;
   directory: string;
   cursor: DatasetCursor;
   tables: string[];
   /** When it was ready to serve, after any replay, on the `performance.now()` clock. */
   readyAt: number;
 };
+function isGeneratedBoardRead(
+  worker: Worker,
+  head: DatasetHead,
+  request: DatasetInvocation,
+): boolean {
+  const { readOnly, input, source = head.source } = request;
+  if (
+    !readOnly ||
+    !input ||
+    typeof input !== "object" ||
+    !Object.hasOwn(input, "group") ||
+    !Object.hasOwn(input, "sort") ||
+    source !== head.source
+  )
+    return false;
+  // The journal verifies the checkpoint digest over the rules, schema and executable.
+  // Cache only the executable for this worker, never its opening request or journal head.
+  if (worker.generatedSource === undefined)
+    worker.generatedSource = matchesGeneratedCollection(head) ? head.source : null;
+  return worker.generatedSource === source;
+}
 type Job = {
   bytes: number;
   deadline: number;
@@ -1313,6 +1337,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       if (refusedInput !== null) throw new AppBackendRuntimeError(refusedInput);
       const prepared = await worker.runtime.prepare({
         expected: worker.cursor,
+        generatedBoardRead: isGeneratedBoardRead(worker, captured, input),
         source: input.source ?? captured.source,
         operation: input.operation,
         profile: input.profile,

@@ -34,6 +34,8 @@ export interface GuestOptions {
   persistentConnection?: boolean;
   /** Full schema inventory for connection metadata; grants remain request.tables. */
   schemaTables?: readonly string[];
+  /** The supervisor verified this Board read's generated rules and schema. */
+  generatedBoardRead?: boolean;
   /** Serves ctx.search. Only a persistent worker has indexes; paused gets the wall time spent building them. */
   search?: (args: unknown[], tables: readonly string[], paused: (ms: number) => void) => unknown[];
 }
@@ -84,13 +86,13 @@ function plainGroupColumns(sql: string, table: string, id: string): Set<string> 
   return text;
 }
 
-// Approved Collection operations are hashed verbatim. At prepare time SQLite can seek
-// to the (sort, id) pair instead of scanning earlier pages for the generated OR.
+// Approved Collection operations are hashed verbatim. Choose an indexed plan at prepare time.
 function collectionPageSql(
   sql: string,
   params: readonly unknown[],
   request: GuestRequest,
   indexes?: ReadonlySet<string>,
+  generatedBoardRead?: boolean,
 ): string {
   if (!sql.endsWith(" LIMIT ?")) return sql;
   if (params.length === 1 && indexes?.size && sql.startsWith("SELECT DISTINCT ")) {
@@ -128,18 +130,46 @@ function collectionPageSql(
   }
   if (params.length === 2 && indexes?.size) {
     const [after, limit] = params;
-    if (typeof after === "string" ? !after : !Number.isSafeInteger(after)) return sql;
     if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 2) return sql;
-    const page = /^SELECT ("\w+"),"_record_version",("\w+")(?:,"\w+")* FROM ("\w+") WHERE /.exec(
+    const page = /^(SELECT ("\w+"),"_record_version",("\w+")(?:,"\w+")* FROM )("\w+") WHERE /.exec(
       sql,
     );
     if (!page) return sql;
-    const [prefix, id, column, table] = page;
+    const [prefix, select, id, column, table] = page;
     if (!indexes.has(`${table} (${column},${id})`)) return sql;
     const direction = sql.endsWith(" asc LIMIT ?") ? "asc" : "desc";
+    const sort = ` ORDER BY ${column} ${direction} NULLS FIRST,${id} ${direction}`;
+    if (generatedBoardRead && request.readOnly && limit === 51 && sql[prefix.length] === '"') {
+      const group = /^"\w+"/.exec(sql.slice(prefix.length))?.[0];
+      if (
+        !group ||
+        group === column ||
+        // SQLite can resolve even quoted TRUE/FALSE as literals in a compound query.
+        /"(?:true|false)"/i.test(select) ||
+        sql !== `${prefix}${group} IS ?${sort} LIMIT ?` ||
+        !indexes.has(`${table} (${group},${id})`)
+      )
+        return sql;
+      // Only try 512 sort-index lookups when the group has at least four times
+      // that many rows. The 51st match proves the next card fits in the prefix.
+      // Materialize only the decision, even when keys or projected fields are wide.
+      const match = `${group} IS ?1`;
+      // Testing the result of IS keeps its affinity and NULL semantics while letting
+      // SQLite walk the sort index. Only one branch runs, under the original limit.
+      return `WITH dohc_plan(dohc_sorted) AS MATERIALIZED (
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM ${table} WHERE ${match} LIMIT 1 OFFSET 2047)
+        THEN EXISTS (SELECT 1 FROM (SELECT ${group} FROM ${table}${sort} LIMIT 512)
+                     WHERE ${match} LIMIT 1 OFFSET 50) ELSE 0 END
+      )
+      SELECT * FROM (${prefix}(${match})=1${sort}
+        LIMIT CASE WHEN (SELECT dohc_sorted FROM dohc_plan) THEN ?2 ELSE 0 END)
+      UNION ALL
+      ${select}dohc_plan CROSS JOIN ${table} WHERE NOT dohc_sorted AND ${match}${sort} LIMIT ?2`;
+    }
+    if (typeof after === "string" ? !after : !Number.isSafeInteger(after)) return sql;
     const remaining = `${column} IS NULL AND ${id}${direction === "asc" ? ">" : "<"}?`;
     const present = `${column} IS NOT NULL`;
-    const order = ` ORDER BY ${column} ${direction} NULLS FIRST,${id} ${direction} LIMIT ?`;
+    const order = `${sort} LIMIT ?`;
     if (sql !== `${prefix}(${present} OR (${remaining}))${order}`) return sql;
     // SQLite can seek both disjoint ranges and merge them under one page limit.
     return `${prefix}${remaining} UNION ALL ${prefix}${present}${order}`;
@@ -915,7 +945,8 @@ function run(
             code: "invalid_input",
             message: `SQL parameter ${invalid + 1} must be text, a finite number, or null.`,
           });
-        if (!write) sql = collectionPageSql(sql, params, request, pageIndexes);
+        if (!write)
+          sql = collectionPageSql(sql, params, request, pageIndexes, options.generatedBoardRead);
         const reuse = last?.sql === sql ? last : undefined;
         authState.writable = write && request.readOnly === false;
         authState.sessionIntrospection = false;

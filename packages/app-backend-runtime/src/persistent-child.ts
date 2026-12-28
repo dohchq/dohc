@@ -717,6 +717,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
           {
             persistentConnection: true,
             schemaTables: config.tables,
+            generatedBoardRead: command.generatedBoardRead,
             search: (args, tables, paused) =>
               sidecar!.search(args, tables, cursor, outsideAppCode, paused),
           },

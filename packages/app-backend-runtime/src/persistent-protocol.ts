@@ -49,6 +49,8 @@ export interface PersistentOpenInput {
 }
 export interface PersistentPrepareInput {
   profile?: "bulk";
+  /** The supervisor verified the generated rules and executable for this read. */
+  generatedBoardRead?: boolean;
   /** Per-operation table access, bounded by the opened Collection. */
   tables?: string[];
   expected: DatasetCursor;
@@ -181,6 +183,7 @@ export type PersistentCommand =
   | { kind: "open"; input: OpenRequest }
   | {
       kind: "prepare";
+      generatedBoardRead?: boolean;
       expected: DatasetCursor;
       profile?: "bulk";
       guest: Omit<GuestRequest, "limits" | "source"> & { source?: string };
