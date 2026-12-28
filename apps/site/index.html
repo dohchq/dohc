@@ -180,26 +180,35 @@
 
   <section class="under" id="under-the-hood" data-theme="dark" aria-labelledby="under-title">
     <div class="section-head">
-      <h2 id="under-title">What each app can<br>read and change</h2>
-      <p class="section-lede runtime-overview">You can let the catalogue read your stock list and give the checkout permission to record sales.</p>
-      <div id="runtime-example" hidden>
-        <dl>
-          <div><dt>Your agent</dt><dd>builds a Sell button that checks whether any prints are left.</dd></div>
-          <div><dt>You</dt><dd>let the checkout read your stock list and record sales.</dd></div>
-          <div><dt>dohc</dt><dd>checks the stock, subtracts one print and records the sale in History.</dd></div>
-        </dl>
-      </div>
-      <a href="/docs/app-backend">Connect an app to a list</a>
+      <h2 id="under-title">dohc has its<br>own runtime</h2>
+      <p class="section-lede">It runs the apps your agent makes right on your computer, with nothing extra to install. It handles these six jobs so your app doesn’t have to.</p>
     </div>
-    <button type="button" class="bench" aria-expanded="false" aria-controls="runtime-example">
+    <button type="button" class="bench">
       <span class="engine-art">
         <img class="backdrop" src="/bench.png" width="340" height="268" loading="lazy" alt="">
-        <img class="block" src="/inline-six.png" width="248" height="218" alt="Twin-cam engine on a workbench" loading="lazy" decoding="async" />
+        <img class="block" src="/inline-six.png" width="248" height="218" alt="A six-cylinder engine on a workbench. Each cylinder lights up for one job dohc does." loading="lazy" decoding="async" />
         <img class="covers" src="/cam-covers.png" width="248" height="218" alt="" loading="lazy" decoding="async" />
+        <span class="fire"></span>
         <img class="cat" src="/awake.png" width="26" height="11" alt="" loading="lazy" decoding="async" />
       </span>
-      <span class="btn"><span>How a sale works</span><span>Back to app access</span></span>
+      <span class="btn"><span>Sell the last copy twice</span><span>Try again</span></span>
     </button>
+    <ul class="orders">
+      <li><img src="/ferry-thumb.webp" width="216" height="270" alt="" loading="lazy"><b>Buyer 1</b> Last Ferry <span class="stamp">Sold</span></li>
+      <li><img src="/ferry-thumb.webp" width="216" height="270" alt="" loading="lazy"><b>Buyer 2</b> Last Ferry <span class="stamp">Sold out</span></li>
+    </ul>
+    <p class="visually-hidden" role="status" data-result="Buyer 1 gets Last Ferry. Buyer 2 sees “Sold out.”"></p>
+    <div class="jobs">
+      <ol>
+        <li>Builds the app from code in your folder</li>
+        <li>Allows only reads and changes you approve</li>
+        <li>Runs each action without files or internet</li>
+        <li>Handles one sale at a time</li>
+        <li>Saves the whole change or none of it</li>
+        <li>Records it in History so you can undo it</li>
+      </ol>
+      <a href="/docs/runtime">How the dohc runtime works</a>
+    </div>
   </section>
 
   <section class="section lists" id="lists" aria-labelledby="lists-title" data-demo>

@@ -276,9 +276,13 @@ if (waitlist) {
   });
 }
 
-const bench = document.querySelector(".bench");
-bench?.addEventListener("click", () => {
-  const example = document.getElementById(bench.getAttribute("aria-controls"));
-  example.hidden = !example.hidden;
-  bench.setAttribute("aria-expanded", String(!example.hidden));
+const under = document.querySelector(".under");
+under?.querySelector(".bench").addEventListener("click", () => {
+  // Dropping the attribute for a frame restarts the run, so a second press fires all six again.
+  delete under.dataset.ran;
+  under.getBoundingClientRect();
+  under.dataset.ran = "";
+  const status = under.querySelector("[role=status]");
+  status.textContent = "";
+  setTimeout(() => (status.textContent = status.dataset.result), 100);
 });

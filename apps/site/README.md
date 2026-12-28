@@ -83,7 +83,8 @@ morning valley, stops at the garage and the desk by the window, and ends with a 
 valley at night. Between those places, widgets show one job at a time.
 
 The valley uses one pixel illustration per theme and a separate composition for narrow screens.
-The garage links to the engine. Lifting the covers shows how the runtime handles a sale.
+The garage links to the engine. Its six cylinders stand for the six jobs
+in the list beside it. Selling the last copy twice fires them in order, one frame of `sparks.png` each.
 `garage-wall.png` continues the wall beside the engine, and `desk.png` continues the desk below
 the window. The four `sunset` and `dusk` images are 64-pixel sky tiles, shown at four times their size.
 `smoke.png` holds 24 frames of chimney smoke. `fade.png` breaks the forest up into the page.

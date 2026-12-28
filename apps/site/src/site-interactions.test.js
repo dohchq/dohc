@@ -42,24 +42,21 @@ it("shows Drive availability and a working alternative at the desktop's #drive l
   expect(drive.querySelector('a[href^="https://drive.dohc.computer"]')).toBeNull();
 });
 
-it("opens the runtime example from the garage and returns to the overview", async () => {
+it("runs the last sale from the garage as often as you press", async () => {
   await mount(fixture.querySelector(".garage").hash);
-  const bench = document.querySelector(".bench");
-  const example = document.getElementById(bench.getAttribute("aria-controls"));
-  expect(example.hidden).toBe(true);
-  expect(bench.getAttribute("aria-expanded")).toBe("false");
-  bench.click();
-  expect(bench.getAttribute("aria-expanded")).toBe("true");
-  expect(example.hidden).toBe(false);
-  expect([...example.querySelectorAll("dt")].map((term) => term.textContent)).toEqual([
-    "Your agent",
-    "You",
-    "dohc",
-  ]);
-  expect(example.textContent).toContain("stock list");
-  bench.click();
-  expect(example.hidden).toBe(true);
-  expect(bench.getAttribute("aria-expanded")).toBe("false");
+  const under = document.querySelector(".under");
+  const status = under.querySelector("[role=status]");
+  expect(under.querySelectorAll(".jobs li")).toHaveLength(6);
+  expect(under.dataset.ran).toBeUndefined();
+  for (let press = 0; press < 2; press++) {
+    under.querySelector(".bench").click();
+    expect(under.dataset.ran).toBe("");
+    // Cleared first, so a screen reader hears the same result again.
+    expect(status.textContent).toBe("");
+    vi.advanceTimersByTime(100);
+    expect(status.textContent).toContain("Buyer 1 gets Last Ferry");
+    expect(status.textContent).toContain("Sold out");
+  }
 });
 
 describe("download architecture", () => {
