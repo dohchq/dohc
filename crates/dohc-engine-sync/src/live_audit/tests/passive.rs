@@ -20,63 +20,22 @@ fn apply_page(
     )
 }
 
-fn copy_blobs(source: &EngineStore, replica: &mut EngineStore) {
-    let blobs = source
-        .read_with(|c| {
-            c.prepare("SELECT bytes FROM binary_blobs")?
-                .query_map([], |r| r.get::<_, Vec<u8>>(0))?
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .unwrap();
-    let text: Vec<(String, i64, String)> = source
-        .read_with(|c| {
-            c.prepare("SELECT sha256,byte_length,text FROM blobs")?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .unwrap();
-    replica
-        .write_with(&NoFaults, |tx| {
-            for b in blobs {
-                put_binary_blob(tx, &b)?;
-            }
-            for (sha, length, body) in &text {
-                tx.execute(
-                    "INSERT OR IGNORE INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
-                    params![sha, length, body],
-                )
-                .map_err(StorageError::persist_public)?;
-            }
-            Ok::<_, StorageError>(())
-        })
-        .unwrap();
-}
 fn echo(source: &Fixture, replica: &mut EngineStore) {
-    copy_blobs(&source.store, replica);
-    deliver(replica, operations(&source.store));
-}
-fn deliver(replica: &mut EngineStore, ops: Vec<ReplicationEnvelope>) {
-    for mut op in ops {
-        op.relay_seq = Some(op.origin_seq + 1);
-        let result = crate::apply_replication_envelope(
-            replica,
-            &mut WriterDocCache::new(),
-            &op,
-            &NoFaults,
-            &NoLiveLeases,
-        )
-        .unwrap();
+    copy_blobs(&source.store, replica, TextInsert::IgnoreExisting);
+    for op in operations(&source.store) {
+        let result = import_op(replica, &op);
         assert!(
             matches!(
-                result.primary,
+                result,
                 ApplyDisposition::Applied(_) | ApplyDisposition::Skipped
             ),
             "{}: {:?}",
             op.op_kind,
-            result.primary
+            result
         );
     }
 }
+
 fn receiver(source: &Fixture) -> (ScratchDir, std::path::PathBuf, EngineStore) {
     let scratch = ScratchDir::new().unwrap();
     let path = scratch.path().join("replica.db");

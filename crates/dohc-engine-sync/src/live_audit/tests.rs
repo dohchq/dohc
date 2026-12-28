@@ -280,24 +280,7 @@ fn length_claim_pull(
     )
     .unwrap();
     contact(&mut receiver);
-    let blobs: Vec<Vec<u8>> = source
-        .store
-        .read_with(|conn| {
-            conn.prepare("SELECT bytes FROM binary_blobs")
-                .unwrap()
-                .query_map([], |r| r.get(0))
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .unwrap();
-    receiver
-        .write_with(&NoFaults, |tx| {
-            for bytes in &blobs {
-                put_binary_blob(tx, bytes)?;
-            }
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
+    copy_binary_blobs(&source.store, &mut receiver);
     let mut pending = Vec::new();
     for mut op in pushed {
         op.relay_seq = Some(op.origin_seq + 1);
@@ -705,22 +688,7 @@ fn import_confirmed_projection(deferred: bool, confirmation: Confirmation) {
     };
     apply_event(&mut f, event);
     let (_scratch, path, mut receiver) = open_store();
-    let blobs: Vec<Vec<u8>> = f
-        .store
-        .read_with(|conn| {
-            conn.prepare("SELECT bytes FROM binary_blobs")?
-                .query_map([], |row| row.get(0))?
-                .collect()
-        })
-        .unwrap();
-    receiver
-        .write_with(&NoFaults, |tx| {
-            for bytes in &blobs {
-                put_binary_blob(tx, bytes)?;
-            }
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
+    copy_binary_blobs(&f.store, &mut receiver);
     let mut cache = WriterDocCache::new();
     let mut projection = None;
     for mut op in operations(&f.store) {
@@ -1063,7 +1031,7 @@ fn audit_record_refused(
         .replacen(&before, &after, 1)
         .replacen(&original, &rewritten, 1);
     let (_scratch, _path, mut receiver) = open_store();
-    copy_audit_blobs(&f.store, &mut receiver);
+    copy_binary_blobs(&f.store, &mut receiver);
     let dohc_engine_storage::TxnOutcome::Committed(forged_manifest) = receiver
         .write_with(&NoFaults, |tx| {
             let mut writer = chunks::ChunkWriter::new(tx);
@@ -1194,41 +1162,8 @@ fn admitted_link_history_roundtrips_without_creating_native_authority() {
         .unwrap()
         .clone();
     let (_scratch, path, mut receiver) = open_store();
-    let blobs: Vec<Vec<u8>> = f
-        .store
-        .read_with(|conn| {
-            conn.prepare("SELECT bytes FROM binary_blobs")
-                .unwrap()
-                .query_map([], |r| r.get(0))
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .unwrap();
-    receiver
-        .write_with(&NoFaults, |tx| {
-            for bytes in &blobs {
-                put_binary_blob(tx, bytes)?;
-            }
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-    for mut op in after {
-        op.relay_seq = Some(op.origin_seq + 1);
-        let result = crate::apply_replication_envelope(
-            &mut receiver,
-            &mut WriterDocCache::new(),
-            &op,
-            &NoFaults,
-            &NoLiveLeases,
-        )
-        .unwrap();
-        assert!(
-            matches!(result.primary, ApplyDisposition::Applied(_)),
-            "{}: {:?}",
-            op.op_kind,
-            result.primary
-        );
-    }
+    copy_binary_blobs(&f.store, &mut receiver);
+    import_applied(&mut receiver, &after);
     assert_eq!(count(&receiver, "live_audit_events"), 1);
     for table in [
         "live_device_update_applications",
@@ -1504,57 +1439,37 @@ fn moment_authors(store: &EngineStore, moment_id: &str) -> Option<serde_json::Va
 
 fn receiver_with_blobs(f: &Fixture) -> (ScratchDir, std::path::PathBuf, EngineStore) {
     let (scratch, path, mut receiver) = open_store();
-    let binary: Vec<Vec<u8>> = f
-        .store
-        .read_with(|conn| {
-            conn.prepare("SELECT bytes FROM binary_blobs")?
-                .query_map([], |r| r.get(0))?
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .unwrap();
-    let text: Vec<(String, i64, String)> = f
-        .store
-        .read_with(|conn| {
-            conn.prepare("SELECT sha256,byte_length,text FROM blobs")?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .unwrap();
-    receiver
-        .write_with(&NoFaults, |tx| {
-            for bytes in &binary {
-                put_binary_blob(tx, bytes)?;
-            }
-            for (sha, length, body) in &text {
-                tx.execute(
-                    "INSERT OR IGNORE INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
-                    params![sha, length, body],
-                )
-                .map_err(SyncError::persist)?;
-            }
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
+    copy_blobs(&f.store, &mut receiver, TextInsert::IgnoreExisting);
     (scratch, path, receiver)
 }
 
-fn import_all(receiver: &mut EngineStore, ops: &[ReplicationEnvelope]) -> Vec<(String, bool)> {
-    ops.iter()
-        .map(|op| {
-            let mut op = op.clone();
-            op.relay_seq = Some(op.origin_seq + 1);
-            let result = crate::apply_replication_envelope(
-                receiver,
-                &mut WriterDocCache::new(),
-                &op,
-                &NoFaults,
-                &NoLiveLeases,
-            )
-            .unwrap();
-            let applied = matches!(result.primary, ApplyDisposition::Applied(_));
-            (op.op_kind, applied)
-        })
-        .collect()
+fn import_op(
+    receiver: &mut EngineStore,
+    op: &ReplicationEnvelope,
+) -> ApplyDisposition<crate::RoutedApply> {
+    let mut op = op.clone();
+    op.relay_seq = Some(op.origin_seq + 1);
+    crate::apply_replication_envelope(
+        receiver,
+        &mut WriterDocCache::new(),
+        &op,
+        &NoFaults,
+        &NoLiveLeases,
+    )
+    .unwrap()
+    .primary
+}
+
+fn import_applied(receiver: &mut EngineStore, ops: &[ReplicationEnvelope]) {
+    for op in ops {
+        let result = import_op(receiver, op);
+        assert!(
+            matches!(result, ApplyDisposition::Applied(_)),
+            "{}: {:?}",
+            op.op_kind,
+            result
+        );
+    }
 }
 
 /// An ordinary owner device can publish live audit evidence its own engine
@@ -1667,13 +1582,13 @@ fn ordinary_audit_evidence_cannot_credit_an_imported_moment() {
         }
 
         let (_scratch, path, mut receiver) = receiver_with_blobs(&f);
-        for (kind, applied) in import_all(&mut receiver, &ops) {
-            assert!(applied, "{kind}");
-        }
+        import_applied(&mut receiver, &ops);
         assert_eq!(count(&receiver, "live_audit_events"), 3);
         assert_eq!(count(&receiver, "live_audit_settlements"), 1);
         assert_eq!(moment_authors(&receiver, &moment_id), None);
-        import_all(&mut receiver, &ops);
+        for op in &ops {
+            import_op(&mut receiver, op);
+        }
         assert_eq!(moment_authors(&receiver, &moment_id), None);
         drop(receiver);
         let receiver = EngineStore::open(&path, 400).unwrap();
@@ -1682,23 +1597,17 @@ fn ordinary_audit_evidence_cannot_credit_an_imported_moment() {
         assert_eq!(moment_authors(&f.store, &moment_id), Some(host));
 
         if !native_settlements {
-            let forged: Vec<_> = ops
-                .iter()
-                .map(|op| {
-                    let mut op = op.clone();
-                    if op.op_kind == settlement_record::SETTLEMENT_OP {
-                        op.payload["record"]["previousCursor"] = json!(1);
-                    }
-                    op
-                })
-                .collect();
             let (_scratch, _path, mut receiver) = receiver_with_blobs(&f);
-            let applied = import_all(&mut receiver, &forged);
-            assert!(
-                applied
-                    .iter()
-                    .any(|(kind, applied)| kind == settlement_record::SETTLEMENT_OP && !applied)
-            );
+            for mut op in ops {
+                let settlement = op.op_kind == settlement_record::SETTLEMENT_OP;
+                if settlement {
+                    op.payload["record"]["previousCursor"] = json!(1);
+                }
+                let result = import_op(&mut receiver, &op);
+                if settlement {
+                    assert!(!matches!(result, ApplyDisposition::Applied(_)));
+                }
+            }
             assert_eq!(moment_authors(&receiver, &moment_id), None);
         }
     }
@@ -2117,41 +2026,7 @@ fn imported_owner(
     journal_ordinary_edit(&mut source, &key, &doc);
     let ops = operations(&source.store);
     let (scratch, path, mut store) = open_store();
-    let (binary, text) = source
-        .store
-        .read_with(|conn| {
-            let binary: Vec<Vec<u8>> = conn
-                .prepare("SELECT bytes FROM binary_blobs")
-                .unwrap()
-                .query_map([], |r| r.get(0))
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-            let text: Vec<(String, i64, String)> = conn
-                .prepare("SELECT sha256,byte_length,text FROM blobs")
-                .unwrap()
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-            Ok::<_, SyncError>((binary, text))
-        })
-        .unwrap();
-    store
-        .write_with(&NoFaults, |tx| {
-            for bytes in &binary {
-                put_binary_blob(tx, bytes)?;
-            }
-            for (digest, length, body) in &text {
-                tx.execute(
-                    "INSERT INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)",
-                    params![digest, length, body],
-                )
-                .map_err(SyncError::persist)?;
-            }
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
+    copy_blobs(&source.store, &mut store, TextInsert::Strict);
     crate::adopt_join_identity(
         &mut store,
         "ws",
@@ -2162,23 +2037,7 @@ fn imported_owner(
         &NoFaults,
     )
     .unwrap();
-    for mut op in ops.clone() {
-        op.relay_seq = Some(op.origin_seq + 1);
-        let applied = crate::apply_replication_envelope(
-            &mut store,
-            &mut WriterDocCache::new(),
-            &op,
-            &NoFaults,
-            &NoLiveLeases,
-        )
-        .unwrap();
-        assert!(
-            matches!(applied.primary, ApplyDisposition::Applied(_)),
-            "{}: {:?}",
-            op.op_kind,
-            applied.primary
-        );
-    }
+    import_applied(&mut store, &ops);
     crate::commit_relay_cursor(
         &mut store,
         "ws",
@@ -2396,7 +2255,47 @@ fn update_native_audit_fixture() {
     .unwrap();
 }
 
-fn copy_audit_blobs(source: &EngineStore, target: &mut EngineStore) {
+enum TextInsert {
+    Strict,
+    IgnoreExisting,
+}
+
+fn copy_blobs(source: &EngineStore, target: &mut EngineStore, text_insert: TextInsert) {
+    let insert = match text_insert {
+        TextInsert::Strict => "INSERT INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)",
+        TextInsert::IgnoreExisting => {
+            "INSERT OR IGNORE INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)"
+        }
+    };
+    type Text = Vec<(String, i64, String)>;
+    let (binary, text): (Vec<Vec<u8>>, Text) = source
+        .read_with(|c| {
+            let binary = c
+                .prepare("SELECT bytes FROM binary_blobs")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            let text = c
+                .prepare("SELECT sha256,byte_length,text FROM blobs")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            Ok::<_, rusqlite::Error>((binary, text))
+        })
+        .unwrap();
+    target
+        .write_with(&NoFaults, |tx| {
+            for bytes in &binary {
+                put_binary_blob(tx, bytes)?;
+            }
+            for (sha, length, body) in &text {
+                tx.execute(insert, params![sha, length, body])
+                    .map_err(SyncError::persist)?;
+            }
+            Ok::<_, SyncError>(())
+        })
+        .unwrap();
+}
+
+fn copy_binary_blobs(source: &EngineStore, target: &mut EngineStore) {
     let blobs: Vec<Vec<u8>> = source
         .read_with(|conn| {
             conn.prepare("SELECT bytes FROM binary_blobs")?
@@ -2444,35 +2343,7 @@ fn a_parked_hosted_document_resumes_its_activation_after_it_returns() {
     let (_scratch, _path, mut store) = open_store();
     crate::create_hosted_replica(&mut store, "ws", HOST, "epoch", "stream", 250, &NoFaults)
         .unwrap();
-    let (binary, text) = source
-        .store
-        .read_with(|conn| {
-            let binary: Vec<Vec<u8>> = conn
-                .prepare("SELECT bytes FROM binary_blobs")?
-                .query_map([], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            let text: Vec<(String, i64, String)> = conn
-                .prepare("SELECT sha256,byte_length,text FROM blobs")?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<_, _>>()?;
-            Ok::<_, rusqlite::Error>((binary, text))
-        })
-        .unwrap();
-    store
-        .write_with(&NoFaults, |tx| {
-            for bytes in &binary {
-                put_binary_blob(tx, bytes)?;
-            }
-            for (digest, length, body) in &text {
-                tx.execute(
-                    "INSERT INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)",
-                    params![digest, length, body],
-                )
-                .map_err(SyncError::persist)?;
-            }
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
+    copy_blobs(&source.store, &mut store, TextInsert::Strict);
     let scope = |store: &mut EngineStore, token: &str, documents: &[(&str, &str)]| {
         let documents = documents
             .iter()
