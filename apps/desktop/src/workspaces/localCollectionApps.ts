@@ -528,19 +528,15 @@ export function createLocalCollectionApps(options: {
           limit: 500,
         }),
       );
-      let more = page.more;
       for (const file of page.files) {
-        cursor = file.path;
-        // Skip a nested folder in one step: `0` follows `/` in byte order.
-        const nested = file.path.indexOf("/", folder.length + 1);
-        if (nested >= 0) {
-          cursor = `${file.path.slice(0, nested)}0`;
-          more = true;
-          break;
-        }
         if (isAppCollectionRecordPath(folder, file.path)) yield file;
       }
-      if (!more || page.files.length === 0) return;
+      const last = page.files.at(-1);
+      if (!page.more || !last) return;
+      // Only a folder at the end of the page can continue onto the next one.
+      // Seeking past `folder0` skips all of `folder/` in byte order. The exact key can't be a record.
+      const nested = last.path.indexOf("/", folder.length + 1);
+      cursor = nested < 0 ? last.path : `${last.path.slice(0, nested)}0`;
     }
   }
   async function list(
