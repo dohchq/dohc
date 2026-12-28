@@ -2679,13 +2679,13 @@ With `--json`, prints `{ schemaVersion, threads: { lane?, id, title, commentCoun
 dohc chat show <thread-message-or-group> [options]
 ```
 
-Show a thread or message and mark the thread read, or show a group's posts and conversation.
+Show a thread or message and mark the thread read, or show a group's posts and conversation. For a decision, read the reply named by resolvedByMessageId in the full thread. It may add instructions to the chosen option.
 
 - `--peek`: Show it without changing what is marked read. A read-only shared view requires it.
 - `--before <position>`: For a group, show the page older than this position, as printed after older:.
 - `--limit <count>`: For a group, show at most this many items. The default is 50, the most 100.
 
-With `--json`, prints `{ schemaVersion, thread: { id, title, group, commentCount, openDecisionCount, ownerOnly?: true }, dispatch: { paused, lastRun }, messages: { id, author, body, createdAtMs, parentMessageId?, decisionState?, decisionOptions?, decisionOptionDetails?, decisionChosenOption?, attachments, runId?, agentRequests?, authorReported?, work? }[] }` or `{ schemaVersion, stream: { group, items, nextBefore, readPosition } }`.
+With `--json`, prints `{ schemaVersion, thread: { id, title, group, commentCount, openDecisionCount, ownerOnly?: true }, dispatch: { paused, lastRun }, messages: { id, author, body, createdAtMs, parentMessageId?, decisionState?, decisionOptions?, decisionOptionDetails?, decisionChosenOption?, resolvedByMessageId?, attachments, runId?, agentRequests?, authorReported?, work? }[] }` or `{ schemaVersion, stream: { group, items, nextBefore, readPosition } }`.
 
 #### `dohc chat post`
 

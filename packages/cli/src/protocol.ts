@@ -1351,6 +1351,7 @@ const cliShowMessageSchema = z
     decisionOptions: z.array(z.string()).optional(),
     decisionOptionDetails: z.array(z.string().nullable()).optional(),
     decisionChosenOption: z.string().optional(),
+    resolvedByMessageId: z.string().min(1).optional(),
     attachments: z.array(cliAttachmentSchema),
     runId: z.string().min(1).optional(),
     agentRequests: z.array(agentRequestSchema).optional(),

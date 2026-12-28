@@ -1259,7 +1259,7 @@ const CHAT_VERBS = {
     verb: "show",
     capabilityId: "chat.show",
     summary:
-      "Show a thread or message and mark the thread read, or show a group's posts and conversation.",
+      "Show a thread or message and mark the thread read, or show a group's posts and conversation. For a decision, read the reply named by resolvedByMessageId in the full thread. It may add instructions to the chosen option.",
     operands: "<thread-message-or-group>",
     flags: [
       {

@@ -53,6 +53,7 @@ function messageForMarkdown(
       options?: readonly string[];
       optionDetails?: readonly (string | null)[];
       chosenOption?: string;
+      resolvedByMessageId?: string;
     }
   >,
 ): CliShowThreadResult["messages"][number] {
@@ -72,6 +73,7 @@ function messageForMarkdown(
       : {}),
     ...(decision?.optionDetails ? { decisionOptionDetails: [...decision.optionDetails] } : {}),
     ...(decision?.chosenOption ? { decisionChosenOption: decision.chosenOption } : {}),
+    ...(decision?.resolvedByMessageId ? { resolvedByMessageId: decision.resolvedByMessageId } : {}),
     attachments: message.attachments.map((attachment) => ({
       ...(attachment.objectId ? { objectId: attachment.objectId } : {}),
       ...(attachment.pathHint ? { pathHint: attachment.pathHint } : {}),
@@ -157,10 +159,14 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
         state: decision.state,
         ...(decision.options ? { options: decision.options } : {}),
         ...(decision.optionDetails ? { optionDetails: decision.optionDetails } : {}),
-        ...(decision.chosenOption &&
-        (!decision.resolvedByMessageId || (readableIds?.has(decision.resolvedByMessageId) ?? true))
-          ? { chosenOption: decision.chosenOption }
-          : {}),
+        ...(decision.resolvedByMessageId &&
+        readableIds &&
+        !readableIds.has(decision.resolvedByMessageId)
+          ? {}
+          : {
+              chosenOption: decision.chosenOption,
+              resolvedByMessageId: decision.resolvedByMessageId,
+            }),
       },
     ]),
   );
