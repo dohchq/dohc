@@ -78,7 +78,6 @@ function fakeClock(start: number) {
 function fakeSource(schedules: ScheduledAutomation[], initial: AutomationScheduleMark[] = []) {
   const marks = new Map(initial.map((mark) => [mark.automationId, mark]));
   const steps: Array<{ automationId: string; run: number[]; throughMs: number }> = [];
-  let settled: () => void = () => undefined;
   const source: ScheduleSource = {
     schedules: () => schedules,
     scheduleMarks: async () => [...marks.values()],
@@ -86,23 +85,10 @@ function fakeSource(schedules: ScheduledAutomation[], initial: AutomationSchedul
       steps.push({ automationId, run, throughMs });
       const mark = { automationId, scheduleHash: hash, throughMs };
       marks.set(automationId, mark);
-      queueMicrotask(settled);
       return mark;
     },
   };
-  return {
-    source,
-    steps,
-    marks,
-    stepped: (count: number) =>
-      new Promise<void>((resolve) => {
-        const check = () => {
-          if (steps.length >= count) resolve();
-          else settled = check;
-        };
-        check();
-      }),
-  };
+  return { source, steps, marks };
 }
 
 const here: ScheduleHost = {
