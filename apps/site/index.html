@@ -168,8 +168,9 @@
 
   <section class="under" id="under-the-hood" data-theme="dark" aria-labelledby="under-title">
     <div class="section-head">
-      <h2 id="under-title">dohc has its<br>own runtime</h2>
-      <p class="section-lede">Your agent makes an app.<br>dohc runs it on your own computer.</p>
+      <h2 id="under-title">Need an app?<br>Ask your agent.</h2>
+      <p class="section-lede">Your agent builds it. It runs on your computer using dohc’s own runtime.</p>
+      <p class="wish"><span>Make me a calculator for print bundles. Take 10% off for 3 or more.</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7"/></svg></p>
       <a href="/docs/runtime">How the runtime works</a>
     </div>
     <div class="engine-art">
@@ -180,66 +181,74 @@
       <img class="cat" src="/awake.png" width="26" height="11" alt="" loading="lazy" decoding="async" />
       <button type="button" aria-label="Start the engine"></button>
     </div>
-  </section>
-
-  <section class="section lists" id="lists" aria-labelledby="lists-title" data-demo>
-    <!-- shortlist-demo -->
+    <div class="calc" role="group" aria-labelledby="calc-title">
+      <h3 id="calc-title">Print calculator</h3>
+      <div class="calc-count"><button type="button" aria-label="Fewer prints">−</button><span data-count>3 prints</span><button type="button" aria-label="More prints">+</button></div>
+      <p class="calc-total" role="status">Total <b>$75.60</b></p>
+      <p class="calc-off" data-says="10% off for 3 or more prints">10% off for 3 or more prints</p>
+    </div>
   </section>
 
   <section class="folder" id="folder" data-theme="dark" aria-labelledby="folder-title">
     <img class="window" src="/library.png" width="1080" height="270" alt="A cat asleep by a book and a mug at the window" loading="lazy" decoding="async" />
     <div class="desk">
       <div class="section-head">
-        <h2 id="folder-title">Your files live in<br>a regular folder</h2>
-        <p class="section-lede">Open your notes and app code in any text editor on your computer. You can work offline without an account.</p>
-        <a href="/docs">Get started with dohc</a>
+        <h2 id="folder-title">Edit the file.<br>Watch the canvas.</h2>
+        <p class="section-lede">Your notes are ordinary files in a folder on your computer. Use any text editor, with no account or internet.</p>
       </div>
-      <ul class="things" aria-label="Files in a dohc folder">
-        <li class="thing sketch"><svg viewBox="0 0 240 170" role="img" aria-label="A hand-drawn map from the flat to the lookout"><g fill="none" stroke="#1e1e1e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M24 118l1-31 23-19 24 20-1 31q-24 2-47-1M41 118l1-18 13 0 0 18"/><path stroke="#e8590c" stroke-dasharray="7 8" d="M82 108c30 12 44-6 40-28s22-38 52-28"/><path stroke="#1971c2" d="M10 146c14-8 22 8 36 0s22 8 36 0 22 8 36 0 22 8 36 0 22 8 36 0 22 8 36 0"/><path fill="#ffec99" d="M205 24a17 17 0 1 1-1-.5"/><path d="M178 74l15-28 14 28M184 64l18 0"/></g><g font-family="Comic Sans MS, Segoe Print, cursive" font-size="15" fill="#1e1e1e"><text x="24" y="58">flat</text><text x="172" y="94">lookout</text></g></svg><span>First night.excalidraw</span></li>
-        <li class="thing code"><pre>export function <b>settleUp</b>(guests, spent) {
-  <i>// Counting in cents keeps
-  // every payment exact.</i>
-  const balance = new Map();
-  let total = 0;</pre><span>trip-planner</span></li>
-        <li class="thing paper"><pre><b># First night</b>
+      <div class="same-file">
+        <div class="editor">
+          <p class="editor-bar"><i></i><i></i><i></i><span>Launch notes.md</span></p>
+          <div class="editor-text"><textarea aria-label="Launch notes.md" spellcheck="false" autocomplete="off" data-from="10" data-to="9"># Friday print launch
 
-Friday, May 7
+Doors open at 9
 
-- Pick up the keys at 4
-- Meet at the flat at 6
-- Pizza on the way back</pre><span>Trip plan.md</span></li>
-        <li class="thing print"><img src="/tram.png" width="272" height="120" alt="A yellow Lisbon tram beside the Tagus" loading="lazy" decoding="async" draggable="false"><span>tram.png</span></li>
-      </ul>
+- Hang Night Watch by the door
+- Put price cards on the table</textarea><i class="editor-caret" aria-hidden="true"></i></div>
+        </div>
+        <div class="follows">
+          <p class="follows-bar"><svg aria-hidden="true"><use href="#dohc-mark"/></svg>Print launch</p>
+          <div class="follows-note"><h3>Friday print launch</h3><p></p><p>Doors open at 9</p><p></p><p class="dot">Hang Night Watch by the door</p><p class="dot">Put price cards on the table</p></div>
+        </div>
+        <div class="print"><img src="/lemons-thumb.webp" width="216" height="270" alt="Three lemons on a blue and white plate" loading="lazy" draggable="false"><span>Lemon Season.png</span></div>
+      </div>
+      <p class="type-hint">Try changing the time. <a href="/docs">Get started with dohc</a></p>
     </div>
   </section>
 
-  <section class="section sharing" id="drive" aria-labelledby="sharing-title">
-    <div class="section-head">
-      <h2 id="sharing-title">What friends can<br>see and do</h2>
-      <p class="section-lede">Invite friends to a canvas and they’ll see its group chat and every synced file in its folder. You can include lists, too. If you just need a vote, <a href="/examples/shortlist">publish the ballot on its own</a>.</p>
-      <div class="levels">
-        <div role="group" aria-label="What friends can do"><button type="button" aria-pressed="true" data-says="Read the trip plan and the group chat.">View</button><button type="button" aria-pressed="false" data-says="Leave comments and join the group chat.">Comment</button><button type="button" aria-pressed="false" data-says="Edit the trip plan and rearrange the canvas.">Edit</button></div>
-        <p role="status">Read the trip plan and the group chat.</p>
-      </div>
+  <section class="overnight afternoon" id="drive" aria-labelledby="sharing-title" data-level="edit" data-done>
+    <div class="sky" aria-hidden="true">
+      <i class="sky-band"></i><i class="sky-band"></i><i class="sky-band"></i>
+      <i class="sky-light"></i>
+      <svg class="cloud" viewBox="0 0 96 20" shape-rendering="crispEdges"><use href="#cloud"/></svg>
+      <svg class="cloud" viewBox="0 0 60 12" shape-rendering="crispEdges"><use href="#wisp"/></svg>
+      <i class="sky-ridge"></i><i class="sky-ridge"></i>
     </div>
-    <div class="guest-view" data-paper="Mint" data-level="View" aria-hidden="true">
-      <div class="w-body">
-        <strong>Trip plan</strong>
-        <p>Friday, May 7</p>
-        <p>Pick up the keys at 4</p>
-        <p class="meet">Meet at the flat at <b><s>6</s><em>7</em></b></p>
-        <p>Pizza on the way back</p>
+    <h2 id="sharing-title">Invite a friend.<br>Choose what they can do.</h2>
+    <div class="launch">
+      <div class="launch-bar"><span><svg aria-hidden="true"><use href="#dohc-mark"/></svg>Print launch</span><span class="crew" role="img" aria-label="You and Maya"><i>Y</i><i>M</i></span></div>
+      <div class="party">
+        <div class="side">
+          <article class="card card-notes"><h3>Launch notes</h3><div class="card-body"><p>friday launch</p><p>new prints!</p><p>need page, post, email</p><p>doors open at 9</p></div></article>
+          <article class="card card-prints"><h3>Prints</h3><div class="card-body"><img src="/lemons-thumb.webp" width="216" height="270" alt="Three lemons on a blue and white plate" loading="lazy"><img src="/night-thumb.webp" width="216" height="270" alt="A black cat on a roof under the full moon" loading="lazy"></div></article>
+        </div>
+        <article class="card card-page"><h3>Launch page</h3><div class="card-body"><div class="cover"><img src="/lemons-print.webp" width="344" height="430" alt="" loading="lazy"><img src="/night-print.webp" width="344" height="430" alt="" loading="lazy"></div><p>Low Tide Prints</p><strong><span data-title data-before="New prints out Friday">Night Watch and friends, out Friday</span></strong><small>See the catalogue</small></div></article>
       </div>
-      <p class="remark"><i class="cx-face" data-face="2">M</i>Can we meet at 7 instead?</p>
-      <p class="guest"><svg viewBox="0 0 24 24"><path d="M4 2 21 13l-8 1.6L8.6 22Z"/></svg><span>Maya</span></p>
+      <div class="says"><b><i>M</i>Maya</b>Can we put Night Watch first? My cat insists.</div>
+      <span class="pointer" aria-hidden="true"><svg viewBox="0 0 20 22"><path d="m2 2 15 9-7 1.500-3.500 7z"/></svg>Maya</span>
     </div>
-    <div class="w drive-offer">
+    <ol class="steps">
+      <li><button type="button" data-level-step="view" aria-pressed="false">Can view</button></li>
+      <li><button type="button" data-level-step="comment" aria-pressed="false">Can comment</button></li>
+      <li><button type="button" data-level-step="edit" aria-pressed="true">Can edit</button></li>
+    </ol>
+    <div class="drive-offer" data-theme="dark">
       <img class="mailbox" src="/mailbox.png" width="36" height="36" alt="" loading="lazy" decoding="async" />
       <div class="drive-state">
         <h3>dohc Drive</h3>
         <p class="drive-status">Service paused</p>
-        <p>Sync, sharing and published apps on Drive are offline, even if you have an invite. You can still work locally.</p>
-        <p>For now, you’ll need your own server to sync, share or publish apps. Self-hosting is free. <a href="/docs/self-host">Set up your server</a></p>
+        <p>Sync, sharing and published apps on Drive are offline, even with an invite. You can still work locally.</p>
+        <p>To sync, share or publish apps, you’ll need your own server. Self-hosting is free. <a href="/docs/self-host">Set up your server</a></p>
       </div>
       <div class="drive-news">
         <form class="waitlist" data-waitlist method="post" action="https://app.loops.so/api/newsletter-form/cmuegff8m01nl0j182sc6dixh">

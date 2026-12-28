@@ -275,26 +275,3 @@ if (waitlist) {
     }
   });
 }
-
-const under = document.querySelector(".under");
-if (under) {
-  const start = () => {
-    // Dropping the attribute for a frame restarts the run.
-    delete under.dataset.ran;
-    under.getBoundingClientRect();
-    under.dataset.ran = "";
-  };
-  under.querySelector("button").addEventListener("click", start);
-  // It starts by itself the first time you reach it.
-  if (matchMedia("(prefers-reduced-motion: no-preference)").matches) {
-    const arrival = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry.isIntersecting) return;
-        arrival.disconnect();
-        if (!("ran" in under.dataset)) start();
-      },
-      { threshold: 0.6 },
-    );
-    arrival.observe(under.querySelector(".engine-art"));
-  }
-}

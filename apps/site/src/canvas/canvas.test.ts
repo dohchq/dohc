@@ -3,7 +3,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { salesByPrint } from "../../../../examples/print-shop/sales-dashboard/sales.ts";
 import { settleUp } from "../../../../examples/trip/trip-planner/settle.ts";
 import page from "../../index.html?raw";
-import { shortlistHtml } from "../shortlist.ts";
 import { home } from "./content.ts";
 import { repaint } from "./store.ts";
 import { shellHtml } from "./view.ts";
@@ -44,9 +43,7 @@ beforeEach(async () => {
   );
   vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
   const built = new DOMParser().parseFromString(
-    page
-      .replace("<!-- canvas-demo -->", shellHtml(home))
-      .replace("<!-- shortlist-demo -->", shortlistHtml),
+    page.replace("<!-- canvas-demo -->", shellHtml(home)),
     "text/html",
   );
   document.body.innerHTML = built.body.innerHTML;
@@ -306,29 +303,4 @@ it("stops the agent when the demo is reset", () => {
   expect(get(card("planner")).textContent).toContain("2 of 4");
   expect(get(card("plan")).textContent).not.toContain(trip.ask!.line);
   expect(get("[data-ask]").textContent).toBe("Ask");
-});
-
-it("confirms either choice beside the same itinerary without editing the route", () => {
-  const plan = get(".kyoto-day").textContent;
-  const answer = get(".kyoto-decision output");
-  const initial = answer.textContent;
-  answer.scrollIntoView = vi.fn();
-  for (const place of ["Kyoto Railway Museum", "Nishiki Market"]) {
-    click(`.kyoto-vote input[value="${place}"]`);
-    click(".kyoto-vote button");
-    expect(answer.textContent).toContain(place);
-    expect(get(".kyoto-day").textContent).toBe(plan);
-    click(".kyoto-vote button");
-    expect(answer.textContent).toBe(initial);
-  }
-});
-
-it("says what each level of sharing allows", () => {
-  const levels = get(".levels");
-  const edit = levels.querySelectorAll("button")[2]!;
-  edit.click();
-  expect(edit.getAttribute("aria-pressed")).toBe("true");
-  expect(levels.querySelectorAll('[aria-pressed="true"]')).toHaveLength(1);
-  expect(levels.querySelector('[role="status"]')!.textContent).toBe(edit.dataset.says);
-  expect(get(".guest-view").dataset.level).toBe("Edit");
 });

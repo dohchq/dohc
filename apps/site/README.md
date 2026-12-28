@@ -15,12 +15,18 @@ memory until they reload the page.
 | `store.ts` | The guest list, print stock and sales book shared by the widgets |
 
 Print fair and Shop share the stock and sales book. The prints are WebP previews of the
-artwork in `examples/little-shop/catalogue`. The Shortlist example updates a decision beside
-the Kyoto itinerary, leaving the route alone.
+artwork in `examples/little-shop/catalogue`.
 
 `src/overnight.ts` runs the print launch below the demo: you ask in the evening, agents work
 through the night and you decide in the morning. It's scripted. The HTML holds the finished
 morning, so the section also works without the script or motion.
+
+`src/scenes.ts` runs three shorter scenes the same way. Each plays once when you reach it, then
+hands over to you:
+
+- **Garage:** you ask for an app, the engine builds it and the calculator works.
+- **Desk:** a file changes in a text editor and the note on the canvas follows. You can type in it.
+- **Friend:** Maya looks, comments and edits. Pick a level to see what it allows.
 
 When the desktop canvas changes, check that the demo still matches it.
 
@@ -80,15 +86,16 @@ The site's accent follows the desktop palette. Dots mark a canvas, so pages don'
 
 `styles.css` holds the colors and everything the pages share. `canvas.css` styles the demo
 and the widgets around the home page. `overnight.css` styles the print launch, including its own sky and
-canvas colors for each time of day. `home.css` styles the rest of the home page.
+canvas colors for each time of day. `scenes.css` styles the garage, the desk and the friend.
+`home.css` styles the rest of the home page.
 
 The home page is a day in the valley, and each part of it is a place. It starts with the
 morning valley, stops at the garage and the desk by the window, and ends with a sunset and the
-valley at night. Between those places, widgets show one job at a time.
+valley at night. Each scene shows one job in two short lines, so you understand it before you read on.
 
 The valley uses one pixel illustration per theme and a separate composition for narrow screens.
-The garage links to the engine. It starts the first time you scroll to it, and again when you click
-it. The cylinders fire in a straight six's real order, one frame of `sparks.png` each.
+The garage links to the engine. It starts once the request beside it is typed, and again when you
+click it. The cylinders fire in a straight six's real order, one frame of `sparks.png` each.
 `garage-wall.png` continues the wall beside the engine, and `desk.png` continues the desk below
 the window. The four `sunset` and `dusk` images are 64-pixel sky tiles, shown at four times their size.
 `smoke.png` holds 24 frames of chimney smoke. `fade.png` breaks the forest up into the page.

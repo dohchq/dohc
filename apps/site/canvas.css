@@ -57,41 +57,6 @@
 /* On the page itself, widgets take the page's own night colors. */
 [data-theme='dark'] { --cx-card: #1c2339; --cx-ink: #fff9ed; --cx-muted: #c0cbdf; }
 
-/* ---------- widgets on the page ---------- */
-
-.w { position: relative; color: var(--cx-ink); min-width: 0; }
-@media (hover: hover) {
-  .w-head { cursor: grab; }
-  .w[data-lift] { transition: none; }
-  .w[data-lift] .w-head { cursor: grabbing; }
-}
-.w-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: fit-content;
-  max-width: 100%;
-  min-height: 36px;
-  margin: 0 0 10px;
-  padding: 4px 14px 4px 11px;
-  border-radius: 14px;
-  background: var(--cx-card);
-  box-shadow: 0 0 0 1px var(--cx-line), 0 4px 12px -6px var(--cx-depth);
-  font-size: 15px;
-  font-weight: 610;
-  letter-spacing: -.025em;
-  line-height: 1.3;
-}
-.w-head img { width: 20px; height: 20px; image-rendering: pixelated; }
-.line-icon { width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
-.w-body {
-  padding: 18px 20px;
-  border-radius: 19px;
-  background: var(--cx-card);
-  box-shadow: 0 0 0 1px var(--cx-line), 0 2px 3px -1px var(--cx-depth), 0 8px 16px -12px var(--cx-depth);
-}
-.link-arrow { fill: none; stroke: var(--sketch); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
-
 /* ---------- the live canvas ---------- */
 
 .cx {

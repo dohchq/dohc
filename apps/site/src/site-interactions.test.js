@@ -35,33 +35,6 @@ const mount = async (selector) => {
   await Promise.resolve();
 };
 
-it("starts the engine when you reach the garage, then as often as you press", async () => {
-  let arrive;
-  const disconnect = vi.fn();
-  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn() }));
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = disconnect;
-      constructor(callback) {
-        arrive = callback;
-      }
-    },
-  );
-  await mount(fixture.querySelector(".garage").hash);
-  const under = document.querySelector(".under");
-  arrive([{ isIntersecting: false }]);
-  expect(under.dataset.ran).toBeUndefined();
-  arrive([{ isIntersecting: true }]);
-  expect(under.dataset.ran).toBe("");
-  expect(disconnect).toHaveBeenCalled();
-  delete under.dataset.ran;
-  under.querySelector("button").click();
-  expect(under.dataset.ran).toBe("");
-});
-
 describe("download architecture", () => {
   it.each([
     [undefined, "mac", "https://example.com/arm64.dmg", false],
