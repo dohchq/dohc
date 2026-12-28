@@ -395,6 +395,14 @@ describe("WorkspaceFileMutationOwner", () => {
       test.owner.createFile(trustedEvent, {
         workspaceId: test.workspace.workspaceId,
         relativePath: "new.txt",
+        initialText: "private",
+        expectedVersionId: "main",
+      }),
+    ).rejects.toThrow(/version/i);
+    await expect(
+      test.owner.createFile(trustedEvent, {
+        workspaceId: test.workspace.workspaceId,
+        relativePath: "new.txt",
         initialText: "new\n",
       }),
     ).resolves.toEqual({ path: "new.txt" });
@@ -964,6 +972,66 @@ describe("a person's own file writes", () => {
     }
     const changed = { status: "version-changed" };
 
+    it("keeps reads behind the guarded disk create while History is unavailable", async () => {
+      const test = await harness();
+      const relativePath = "canvas.dohc.json";
+      let read: Promise<string> | undefined;
+      test.setCapture({
+        writeAuthoredFile: async () => {
+          throw new CaptureNotReadyError(Error("offline"));
+        },
+        withOpenVersion: async (work) => {
+          read = readWorkspaceText(test.rootPath, relativePath).then(
+            ({ text }) => text,
+            () => "missing",
+          );
+          return work("main");
+        },
+      });
+      await test.owner.createFile(trustedEvent, {
+        workspaceId: test.workspace.workspaceId,
+        relativePath,
+        initialText: "marker",
+        exclusive: true,
+        expectedVersionId: "main",
+      });
+      expect(await read).toBe("marker");
+    });
+
+    it.each(["ready", "down"])(
+      "creates a marker only in its own version with the engine %s",
+      async (state) => {
+        const { test, engine, daemon, stop } = await setup();
+        const relativePath = "canvas-" + crypto.randomUUID() + "/canvas.dohc.json";
+        const path = join(test.rootPath, relativePath);
+        const create = (expectedVersionId: string, initialText: string) =>
+          test.owner.createFile(trustedEvent, {
+            workspaceId: test.workspace.workspaceId,
+            relativePath,
+            initialText,
+            exclusive: true,
+            expectedVersionId,
+          });
+        try {
+          const { activeVersionId } = await engine.createVersion("Draft");
+          daemon.down = state === "down";
+          await expect(create("main", "wrong")).rejects.toThrow("workspace version changed");
+          await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+          const attempts = await Promise.allSettled([
+            create(activeVersionId, "one"),
+            create(activeVersionId, "two"),
+          ]);
+          expect(attempts.filter((a) => a.status === "fulfilled")).toHaveLength(1);
+          expect(attempts.find((a) => a.status === "rejected")?.reason.message).toContain("EEXIST");
+          expect(await readFile(path, "utf8")).toBe(
+            attempts[0].status === "fulfilled" ? "one" : "two",
+          );
+        } finally {
+          await stop();
+        }
+      },
+    );
+
     it("lands on Main while the engine is down, and never as another version's", async () => {
       const { engine, daemon, save, onDisk, stop } = await setup();
       try {
@@ -1036,6 +1104,16 @@ describe("a person's own file writes", () => {
           }
           await expect(save("draft")).rejects.toThrow("History is unavailable");
           expect(await onDisk()).toBe("first");
+          // A new marker has no matching file hash to allow an unconfirmed Main.
+          await expect(
+            test.owner.createFile(trustedEvent, {
+              workspaceId: test.workspace.workspaceId,
+              relativePath: "canvas.dohc.json",
+              initialText: "new",
+              exclusive: true,
+              expectedVersionId: "main",
+            }),
+          ).rejects.toThrow("History is unavailable");
           await expect(save("main")).resolves.toMatchObject({ status: "written" });
           expect(await onDisk()).toBe("second");
         } finally {

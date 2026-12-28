@@ -375,6 +375,8 @@ export function createWorkspaceFileMutationOwner<
         event,
         request,
         async ({ input, workspace, receivedShare, signal, capture }) => {
+          if (receivedShare && input.expectedVersionId !== undefined)
+            throw new Error("A received share cannot create a file in a workspace version.");
           if (!receivedShare) assertWritableWorkspace(workspace);
           return withStaleSensitiveWorkspaceOperation(workspace.rootPath, async (lease) => {
             const path = receivedShare
@@ -809,33 +811,41 @@ async function saveTextAs(
 async function createFileAs(
   lease: Parameters<typeof withOrderedWorkspaceTargetPathInLease>[1],
   rootPath: string,
-  input: { relativePath: string; initialText: string; exclusive?: boolean },
+  input: CreateWorkspaceFilePayload,
   person: LocalPersonAuthor,
   capture: MutationCapture | null,
   signal: AbortSignal,
 ): Promise<string> {
-  const { normalized, target } = await prepareNewFile(
-    rootPath,
-    input.relativePath,
-    input.initialText,
-  );
+  const { relativePath, initialText, exclusive, expectedVersionId } = input;
+  const { normalized, target } = await prepareNewFile(rootPath, relativePath, initialText);
+  const create = () => createFile(rootPath, relativePath, initialText, { exclusive });
   try {
-    const written = await withOrderedWorkspaceTargetPathInLease(rootPath, lease, target, () =>
-      writeAsPerson(capture, rootPath, target, input.initialText, person, {
+    const path = await withOrderedWorkspaceTargetPathInLease(rootPath, lease, target, async () => {
+      const written = await writeAsPerson(capture, rootPath, target, initialText, person, {
         createOnly: true,
+        ...(expectedVersionId !== undefined && { expectedVersionId }),
         signal,
-      }),
-    );
-    if (written) return normalized;
+      });
+      if (written) return normalized;
+      if (expectedVersionId === undefined) return null;
+      // A new file has no previous hash to check. Keep the file's turn and the
+      // confirmed version through the disk create when History couldn't take it.
+      if (!capture) throw historyUnavailable();
+      return capture.withOpenVersion(async (open) => {
+        if (open === null) throw historyUnavailable();
+        if (open !== expectedVersionId) throw new AuthoredVersionChangedError();
+        await stillChecked(rootPath, target);
+        return create();
+      });
+    });
+    if (path !== null) return path;
   } catch (error) {
     if (!targetExists(error)) throw error;
     // Without `exclusive`, a file already there is the one asked for.
-    if (!input.exclusive) return normalized;
-    throw Object.assign(new Error(`EEXIST: file already exists, ${input.relativePath}`), {
+    if (!exclusive) return normalized;
+    throw Object.assign(new Error(`EEXIST: file already exists, ${relativePath}`), {
       code: "EEXIST",
     });
   }
-  return await createFile(rootPath, input.relativePath, input.initialText, {
-    exclusive: input.exclusive,
-  });
+  return create();
 }

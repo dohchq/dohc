@@ -1063,6 +1063,7 @@ export const CreateWorkspaceFilePayload = z
     relativePath: PATH_STRING,
     initialText: z.string(),
     exclusive: z.boolean().optional(),
+    expectedVersionId: z.string().min(1).max(200).optional(),
   })
   .superRefine(({ relativePath, initialText }, ctx) => {
     const reason = newFileTextLimitReason(relativePath, utf8ByteLength(initialText));
