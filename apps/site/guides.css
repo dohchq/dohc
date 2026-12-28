@@ -71,6 +71,7 @@
   box-shadow: var(--shadow-paper);
   padding: 12px;
 }
+.doc-search[open] { animation: panel-open .16s ease-out; }
 .doc-search::backdrop { background: #09142588; backdrop-filter: blur(4px); }
 html:has(.doc-search[open]) { overflow: hidden; }
 .doc-search > div { display: flex; gap: 10px; align-items: center; padding: 6px 8px 14px; border-bottom: 1px solid var(--line); }
@@ -308,6 +309,7 @@ article > .doc-meta { display: none; }
   .guide-toggle::after { content: '+'; }
   .guide-toggle[aria-expanded=true]::after { content: '−'; }
   .guide-toggle[aria-expanded=false] + #guides { display: none; }
+  .guide-toggle[aria-expanded=true] + #guides { animation: panel-open .16s ease-out; }
   #guides { position: absolute; top: 100%; left: 0; padding: 0 14px 20px; max-height: calc(90svh - var(--nav-size) - 60px); overflow-y: auto; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow-paper); background: var(--panel); width: 100%; display: grid; grid-template-columns: repeat(auto-fit,minmax(160px,1fr)); gap: 12px; }
   .doc-outline { margin-bottom: 6px; }
   .doc-outline:not(:has(details)) { display: none; }

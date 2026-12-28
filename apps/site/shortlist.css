@@ -9,6 +9,8 @@
   letter-spacing: -.02em;
 }
 .kyoto-demo > .link-arrow { width: 100%; padding: 10%; translate: 0 60px; }
+.kyoto-demo .link-arrow use { stroke: var(--cx-accent); clip-path: inset(0 100% 0 0); }
+.kyoto-demo:has([data-decided]) .link-arrow use { clip-path: inset(0); transition: clip-path .34s ease-in-out; }
 .kyoto-canvas {
   display: grid;
   gap: 16px;
@@ -110,8 +112,8 @@
 .kyoto-decision p, .kyoto-decision span { color: var(--cx-muted); }
 .kyoto-decision output { display: block; font-size: 15px; scroll-margin-bottom: 90px; }
 .kyoto-decision strong { display: block; margin: 4px 0; font-size: 21px; line-height: 1.2; letter-spacing: -.045em; }
-.kyoto-decision [data-decided] { animation: kyoto-arrive .38s cubic-bezier(.22, 1.5, .36, 1); }
-@keyframes kyoto-arrive { from { opacity: 0; transform: translateY(6px); } }
+.kyoto-decision [data-decided] { animation: kyoto-arrive .32s ease-out; }
+@keyframes kyoto-arrive { from { opacity: .5; transform: translateY(4px); } }
 .kyoto-decision:has([data-decided]) { box-shadow: 0 0 0 2px var(--cx-accent), 0 10px 26px -10px var(--cx-depth); }
 
 @media (max-width: 760px) {

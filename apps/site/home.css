@@ -90,6 +90,29 @@
 @keyframes shoot { 0%, 100% { opacity: 0; transform: none; } 1% { opacity: 1; } 5% { opacity: 0; transform: translateX(26vw); } }
 @keyframes puff { from { opacity: .8; transform: none; } to { opacity: 0; transform: translate(130%, -520%) scale(2.1); } }
 
+/* Catch the light on two ripples, a few seconds apart. */
+@media (prefers-reduced-motion: no-preference) {
+  .scene::before, .scene::after {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    left: 47%;
+    top: 60.8%;
+    width: clamp(10px, 1.6%, 32px);
+    height: 2px;
+    background: #fffde5;
+    opacity: 0;
+    animation: glint 9s ease-in-out infinite;
+  }
+  .scene::after { left: 53%; top: 63%; animation-delay: -5s; }
+  [data-theme='dark'] .scene::before, [data-theme='dark'] .scene::after { background: #ffdcce; }
+}
+@keyframes glint {
+  0% { opacity: 0; transform: translateX(-20%) scaleX(.3); }
+  14% { opacity: .85; transform: none; }
+  32%, 100% { opacity: 0; transform: translateX(25%) scaleX(.5); }
+}
+
 .hero p {
   font-size: clamp(18px, 1.46vw, 22px);
   font-weight: 450;
@@ -141,6 +164,8 @@
   .hero { padding: 34px 14px clamp(160px, 44vw, 220px); }
   .valley { height: calc(113% + var(--nav-size)); }
   .scene { background-image: var(--sky-small); }
+  .scene::before { left: 16%; top: 80.8%; }
+  .scene::after { left: 23%; top: 82.5%; }
   .garage { left: 56%; top: 67%; width: 32%; height: 18%; }
   .smoke { left: 76.6%; top: 65.2%; width: 2.6%; }
   .headlight { left: 24%; top: 79.6%; width: 34%; height: 8%; }
@@ -325,6 +350,10 @@ body, .nav.scrolled { transition: background-color .6s; }
 .stall-print button:active:enabled, .receipt button:active { scale: .96; }
 .stall-print button:disabled { background: var(--cx-hover); color: var(--cx-muted); cursor: default; }
 .stall-print:has(:disabled) img { filter: saturate(.55); }
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  .stall-print img { transition: transform .2s ease-out; }
+  .stall-print:has(button:enabled:is(:hover, :focus-visible)) img { transform: translateY(-4px) rotate(-1.5deg); }
+}
 @container (min-width: 461px) {
   .stall-print:has(:disabled)::after {
     content: 'Sold';

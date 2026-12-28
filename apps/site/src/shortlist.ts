@@ -33,7 +33,8 @@ export function shortlistHtml(): string {
       <p class="kyoto-tab"><i data-swatch="Paper"></i>Together</p>
     </div>
     <svg class="link-arrow" viewBox="0 0 110 64" aria-hidden="true">
-      <path d="M5 12C30 46 71 55 105 35m-17-4 17 4-7 15"/>
+      <path id="kyoto-arrow" d="M5 12C30 46 71 55 105 35m-17-4 17 4-7 15"/>
+      <use href="#kyoto-arrow"/>
     </svg>
     <div class="kyoto-canvas" data-paper="Mint">
       <div class="kyoto-day w-body">
