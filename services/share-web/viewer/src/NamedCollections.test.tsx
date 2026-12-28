@@ -1062,7 +1062,19 @@ it("keeps an invitation saved notice when a default record is followed by a deni
   expect(button("OK")).toBeDefined();
 });
 
-it.each(["readable", "write-only", "failed records", "failed description", "denied", "restored"])(
+const refreshResults = [
+  "readable",
+  "write-only",
+  "failed records",
+  "failed description",
+  "denied",
+  "restored",
+  "invalid",
+  "revoked",
+  "changed history",
+  "lost read",
+];
+it.each(refreshResults)(
   "keeps the next upload only while the receipt refresh allows it (%s)",
   async (access) => {
     let refresh = () => {},
@@ -1072,11 +1084,11 @@ it.each(["readable", "write-only", "failed records", "failed description", "deni
     const page = new Promise<void>((resolve) => (records = resolve));
     const uploading = new Promise<void>((resolve) => (finish = resolve));
     let sent = 0,
-      found = false,
-      started = false;
+      found = false;
+    let signal: AbortSignal | null | undefined;
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/collection-attachment/upload")) {
-        started = true;
+        signal = init?.signal;
         await uploading;
         return jsonResponse({
           ok: true,
@@ -1090,8 +1102,11 @@ it.each(["readable", "write-only", "failed records", "failed description", "deni
       if (operation === "collection") {
         if (found) await reading;
         if (found && access === "failed description") return offline();
+        if (found && access === "invalid") return jsonResponse({ ok: true, result: {} });
         return described({
           ...writable,
+          canCreate: !(found && access === "revoked"),
+          canDelete: found && access === "changed history",
           createFields: [
             ...writable.createFields,
             { fieldId: "receipt", name: "Receipt", type: "attachment" },
@@ -1107,7 +1122,7 @@ it.each(["readable", "write-only", "failed records", "failed description", "deni
             ok: true,
             result: { status: "ready", rows: [], history: "b".repeat(64) },
           });
-        if (access !== "readable")
+        if (access !== "readable" && (access !== "lost read" || found))
           return jsonResponse({ ok: true, result: { status: "unavailable", reason: "no-read" } });
         return jsonResponse({ ok: true, result: { status: "ready", rows: [] } });
       }
@@ -1134,12 +1149,21 @@ it.each(["readable", "write-only", "failed records", "failed description", "deni
     await act(async () => {
       input.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    expect(started).toBe(true);
+    expect(signal?.aborted).toBe(false);
     await act(async () => refresh());
-    expect(input.isConnected).toBe(true);
+    const invalidated = ["invalid", "revoked", "changed history"].includes(access);
+    expect(signal?.aborted).toBe(invalidated);
+    if (!invalidated) expect(input.isConnected).toBe(true);
     await act(async () => records());
+    const cancelled = invalidated || ["denied", "restored", "lost read"].includes(access);
+    expect(signal?.aborted).toBe(cancelled);
     await act(async () => finish());
-    if (access === "denied" || access === "restored") {
+    if (access === "changed history") {
+      expect(control().value).toBe("Dinner");
+      expect(host.textContent).not.toContain("receipt.pdf");
+      return;
+    }
+    if (cancelled) {
       expect(input.isConnected).toBe(false);
       expect(host.textContent).toContain("Dinner");
       expect(button("Save record")).toBeUndefined();

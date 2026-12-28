@@ -1002,6 +1002,11 @@ export function CollectionTable(props: {
       quiet && adding.current?.tableId === chosen && adding.current?.session === session
         ? adding.current
         : null;
+    // Detaching a file input doesn't stop a request already sending its file.
+    const stopCreateUpload = () => {
+      if (openCreate.current) cancelUploads();
+      quietCreate = null;
+    };
     reads.current?.abort();
     choosing.current = chosen;
     const controller = (reads.current = reading.current = new AbortController()),
@@ -1022,7 +1027,7 @@ export function CollectionTable(props: {
       )) as unknown as Described;
       if (!pending()) return null;
       if (!validDescription(rules, collection.datasetId)) {
-        quietCreate = null;
+        stopCreateUpload();
         throw Error("Unavailable");
       }
       const picked = widget
@@ -1046,6 +1051,12 @@ export function CollectionTable(props: {
         current(prior) &&
         prior.tableId === picked?.tableId &&
         compatible(prior.rules, prior.tableId, { description: rules });
+      if (
+        (prior && !matches) ||
+        !picked ||
+        !sameCreateContext(adding.current, rules, picked.tableId, session)
+      )
+        stopCreateUpload();
       if (!matches) {
         if (prior)
           invalidate(
@@ -1069,8 +1080,6 @@ export function CollectionTable(props: {
         if (after) after = undefined;
         // A write-only table has no read context. Preserve its file input
         // while the unchanged description waits for the records response.
-        if (prior || !picked || !sameCreateContext(quietCreate, rules, picked.tableId, session))
-          quietCreate = null;
         const keepCreate = quietCreate && quietCreate === adding.current;
         setState((state) => (keepCreate && state === "no-read" ? state : "loading"));
       }
@@ -1114,11 +1123,9 @@ export function CollectionTable(props: {
       }
       if (!pending() || !page) return null;
       const refusal = observeRecords(page, rules, picked.tableId, controller);
+      if (refusal === "history") stopCreateUpload();
       if (crossed()) return interrupted();
-      if (refusal === "history") {
-        quietCreate = null;
-        throw Error("Unavailable");
-      }
+      if (refusal === "history") throw Error("Unavailable");
       setUnfiltered(!queried && Object.keys(query).length > 0);
       setDescribed(rules);
       setTableId(picked.tableId);
@@ -1134,6 +1141,8 @@ export function CollectionTable(props: {
         return { rules, tableId: picked.tableId, session };
       });
       if (refusal === "no-read" || page.status !== "ready") {
+        if (openCreate.current?.original && !openCreate.current.original.writeOnly)
+          stopCreateUpload();
         invalidate("denied");
         setState("no-read");
         return null;
