@@ -46,6 +46,7 @@ import {
 import {
   adjust,
   edges,
+  enclosingBounds,
   fitCamera,
   footerRoom,
   landIn,
@@ -159,6 +160,8 @@ interface Gesture {
   edge?: Edge;
   // The other selected widgets a drag takes along, as they were on screen and where they were saved.
   group?: Map<string, { shown: Bounds; saved: Bounds }>;
+  // The whole selection at the start of the drag, until a widget leaves it.
+  outline?: Bounds;
   // Draws a box that adds to this selection.
   box?: ReadonlySet<string>;
   // What a press that never moves does to the selection.
@@ -172,6 +175,8 @@ interface Gesture {
 // Moving farther than this is a drag, not a click.
 const CLICK_PX = 4;
 const SNAP_PX = 8;
+// Dividing by a fractional zoom can put an edge just outside the inclusive radius.
+const SNAP_EPSILON = 1e-9;
 // How much a dragged widget grows, up to a few screen pixels for a large one.
 const LIFT = 0.015;
 const LIFT_PX = 8;
@@ -203,8 +208,52 @@ function preview(g: Gesture, point: Point, neighbors: readonly Bounds[]) {
   const dy = point.y - g.start.y;
   const { camera: c, placement: p } = g;
   if (!p) return { camera: { ...c, x: c.x + dx, y: c.y + dy } };
-  const next = snapTo(p.bounds, g.edge, dx / c.zoom, dy / c.zoom, neighbors, SNAP_PX / c.zoom);
-  return { id: p.id, bounds: next.bounds, guides: next.guides };
+  // Snap the outside of the selection once, independent of which grip was pressed.
+  if (g.group?.size && !g.outline)
+    g.outline = enclosingBounds([
+      p.bounds,
+      ...Array.from(g.group.values(), (other) => other.shown),
+    ]);
+  const box = g.outline ?? p.bounds;
+  const { bounds, guides } = snapTo(
+    box,
+    g.edge,
+    dx / c.zoom,
+    dy / c.zoom,
+    neighbors,
+    SNAP_PX / c.zoom + SNAP_EPSILON,
+  );
+  if (g.edge) return { id: p.id, bounds, guides };
+  for (const guide of guides) {
+    const { axis, at } = guide;
+    const size = axis === "x" ? "width" : "height";
+    // Use the target itself, without round-tripping through the pointer delta.
+    if (Math.abs(bounds[axis] - at) < SNAP_EPSILON) {
+      bounds[axis] = at;
+      continue;
+    }
+    const start = at - bounds[size];
+    if (Math.abs(bounds[axis] - start) >= SNAP_EPSILON) continue;
+    bounds[axis] = start;
+    // When both edges match, tiny differences in the two distances can flip
+    // the guide across the widget. Keep it on the leading edge.
+    const across = axis === "x" ? "y" : "x";
+    const breadth = axis === "x" ? "height" : "width";
+    if (
+      neighbors.some(
+        (n) =>
+          n[size] === bounds[size] &&
+          Math.abs(n[axis] - start) < SNAP_EPSILON &&
+          n[across] >= guide.from &&
+          n[across] + n[breadth] <= guide.to,
+      )
+    )
+      guide.at = start;
+  }
+  const grabbed = g.outline
+    ? { ...p.bounds, x: bounds.x + (p.bounds.x - box.x), y: bounds.y + (p.bounds.y - box.y) }
+    : bounds;
+  return { id: p.id, bounds: grabbed, guides };
 }
 
 // Wheel events less than this far apart are one gesture: one swipe, with its
@@ -305,6 +354,7 @@ function CanvasStageInner(props: Props) {
         : props.placements,
     [props.placements, held],
   );
+  const byId = useMemo(() => new Map(placements.map((p) => [p.id, p])), [placements]);
   const stage = useRef<HTMLDivElement>(null);
   const plane = useRef<HTMLDivElement>(null);
   const frame = useRef<number | null>(null);
@@ -792,8 +842,8 @@ function CanvasStageInner(props: Props) {
     for (const [other, { shown }] of g.group ?? [])
       places.set(other, {
         ...shown,
-        x: shown.x + next.x - bounds.x,
-        y: shown.y + next.y - bounds.y,
+        x: shown.x + (next.x - bounds.x),
+        y: shown.y + (next.y - bounds.y),
       });
     return places;
   }
@@ -829,8 +879,7 @@ function CanvasStageInner(props: Props) {
   function showGuides(camera: Camera, guides: readonly Guide[], b?: Bounds) {
     for (const axis of ["x", "y"] as const) {
       const guide = guides.find((item) => item.axis === axis);
-      // Two widgets just as wide line up at both edges, and rounding picks which one shows.
-      // The middle stays put, so only a new place ticks.
+      // Only a new place ticks.
       const middle = guide && b && b[axis] + b[axis === "x" ? "width" : "height"] / 2;
       const before = snappedAt.current[axis];
       snappedAt.current[axis] = middle;
@@ -951,7 +1000,7 @@ function CanvasStageInner(props: Props) {
     draftCards.current = null;
     if (dragged) notifyCardDraft();
     for (const [id, at] of dragged ?? []) {
-      const saved = placements.find((item) => item.id === id);
+      const saved = byId.get(id);
       applyCardStyle(id, expandedId === id ? null : (saved?.bounds ?? at));
     }
     if (dragged) window.dispatchEvent(new Event(CANVAS_MOVED));
@@ -1029,18 +1078,20 @@ function CanvasStageInner(props: Props) {
     shownPlacements.current = inkPlacements;
     const g = gesture.current;
     const p = g?.placement;
-    const saved = p && placements.find((item) => item.id === p.id);
-    // Another edit moved or removed one of the others. The drag goes on without it.
+    const saved = p && byId.get(p.id);
+    // A widget moved, disappeared or became read-only. The drag goes on without it.
     for (const [id, was] of g?.group ?? []) {
-      const now = placements.find((item) => item.id === id);
-      if (now && same(was.saved, now.bounds)) continue;
+      const now = byId.get(id);
+      if (now && movable(id) && same(was.saved, now.bounds)) continue;
       g!.group!.delete(id);
+      g!.outline = undefined;
       const at = draftCards.current?.get(id);
       if (!now || !at) continue;
       applyCardStyle(id, now.bounds);
       cardMotion.place(id, at);
     }
-    if (g && (!active() || expandedId || (p && !(saved && same(g.saved!, saved.bounds))))) {
+    const lostGrip = p && (!saved || !movable(p.id) || !same(g.saved!, saved.bounds));
+    if (g && (!active() || expandedId || lostGrip)) {
       // Another edit moved it. It goes there from where it is on screen, and the others go back.
       for (const [id, bounds] of draftCards.current ?? []) cardMotion.place(id, bounds);
       finish();
