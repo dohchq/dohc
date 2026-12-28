@@ -86,7 +86,7 @@ export function AppRunScreen() {
               serverOrigin={origin}
               leaving={leaving.signal}
               onShown={onShown}
-              onStopped={() => runner.stop()}
+              onStopped={() => runner.stop(running)}
             />
           )}
         </Arrival>

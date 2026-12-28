@@ -92,6 +92,25 @@ describe("a launch", () => {
     expect(runner.state()!.key).not.toBe(key);
   });
 
+  it("reports a failed renewal to the original opener, even after a successful renewal", async () => {
+    const { server, runner, apps } = await running();
+    const first = runner.state()!;
+    const renew = () => apps.open({ ...app, opening: first.opening }, still);
+    expect(await renew()).toBe(true);
+    const second = runner.state()!;
+    runner.stop(first);
+    expect(runner.state()).toBe(second);
+    server.on("POST", "/sync/ws-1/ops/appLaunch", "offline");
+    await expect(renew()).rejects.toThrow();
+    runner.stop(second);
+    expect(runner.stopped()?.opening).toBe(first.opening);
+    expect(runner.state()).toBeNull();
+    answerLaunch(server);
+    expect(await apps.open(app, still)).toBe(true);
+    expect(runner.stopped()).toBeNull();
+    expect(runner.state()!.opening).not.toBe(first.opening);
+  });
+
   it("never shows once the review is left, the store stops, the phone signs out or the workspace changes", async () => {
     for (const end of ["review left", "store stopped", "sign-out", "workspace changed"] as const) {
       const { server, runner, apps } = setup();
