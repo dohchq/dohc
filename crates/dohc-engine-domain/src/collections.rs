@@ -3993,6 +3993,8 @@ fn unindexed_or_conflicted_relation_targets_still_present(
         return Ok(HashSet::new());
     }
 
+    // Use the same folder range as COLLECTION_SNAPSHOTS_SQL for both current
+    // files and conflict history. The remaining slash check excludes nested files.
     let mut statement = conn
         .prepare(
             "SELECT witness.sha256 FROM (\
@@ -4000,8 +4002,7 @@ fn unindexed_or_conflicted_relation_targets_still_present(
                JOIN blobs b ON b.sha256=s.blob_sha256 \
                WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.content_kind='text' \
                  AND lower(substr(s.path,-3))='.md' \
-                 AND substr(s.path,1,length(?3))=?3 \
-                 AND substr(s.path,length(?3)+1,1)='/' \
+                 AND s.path>=?3||'/' AND s.path<?3||'0' \
                  AND instr(substr(s.path,length(?3)+2),'/')=0 \
                UNION ALL \
                SELECT s.path,b.sha256,m.moment_order FROM snapshots s \
@@ -4010,8 +4011,7 @@ fn unindexed_or_conflicted_relation_targets_still_present(
                JOIN blobs b ON b.sha256=m.after_blob_sha256 \
                WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.content_kind='text' \
                  AND m.after_content_kind='text' AND lower(substr(s.path,-3))='.md' \
-                 AND substr(s.path,1,length(?3))=?3 \
-                 AND substr(s.path,length(?3)+1,1)='/' \
+                 AND s.path>=?3||'/' AND s.path<?3||'0' \
                  AND instr(substr(s.path,length(?3)+2),'/')=0 \
                  AND EXISTS (SELECT 1 FROM conflicts c \
                    WHERE c.workspace_id=s.workspace_id \
