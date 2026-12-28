@@ -456,11 +456,50 @@ mod tests {
                 store.table_row_count("ydoc_docs").unwrap(),
                 i64::from(success)
             );
+            if success {
+                // Retry the committed bootstrap without the reader that verified the file.
+                cache.reader_resolver = None;
+                assert_eq!(
+                    run(&mut store, &mut cache, &handle, &vector, &NoFaults).unwrap(),
+                    BootstrapResult::Bootstrapped(LiveApplicationBootstrapAck::new(
+                        &input(&vector),
+                        0,
+                        true
+                    ))
+                );
+                assert_eq!(counts(&store), (1, 2, 1, 1));
+                for present in [1, 2] {
+                    reject_wrong_preimage(&mut store, &mut cache, &handle, &vector, present, None);
+                }
+            }
             if case == "self-anchor" {
                 assert_eq!(store.table_row_count("snapshots").unwrap(), 0);
             }
         }
     }
+    fn reject_wrong_preimage(
+        store: &mut EngineStore,
+        cache: &mut WriterDocCache,
+        handle: &ApplicationHandle,
+        vector: &Vector,
+        present: i64,
+        digest: Option<&str>,
+    ) {
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE moments SET before_present=?1, before_blob_sha256=?2 WHERE moment_id=?3",
+                    params![present, digest, input(vector).bootstrap_moment_id],
+                )
+                .map_err(write_sql)
+            })
+            .unwrap();
+        assert!(matches!(
+            run(store, cache, handle, vector, &NoFaults),
+            Err(Error::Application(ApplicationError::Corrupt))
+        ));
+    }
+
     fn input(vector: &Vector) -> LiveApplicationBootstrap {
         LiveApplicationBootstrap {
             bootstrap_id: "bootstrap-1".into(),
@@ -772,6 +811,8 @@ mod tests {
                     committed
                 ))
             );
+            let digest = input(&vector).projected_markdown_digest;
+            reject_wrong_preimage(&mut store, &mut cache, &handle, &vector, 2, Some(&digest));
         }
     }
 }

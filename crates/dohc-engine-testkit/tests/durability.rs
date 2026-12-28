@@ -112,3 +112,31 @@ fn foreign_unversioned_database_is_rejected_without_mutation() {
 
     assert_rejected_without_mutation(&db, "foreign-database");
 }
+
+#[test]
+fn only_the_literal_sqlite_prefix_marks_internal_objects() {
+    let scratch = ScratchDir::new().unwrap();
+    let db = engine_db_path(&scratch).unwrap();
+    let execute = |sql| {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+    };
+    execute(
+        "CREATE TABLE sqliteCache (id INTEGER PRIMARY KEY AUTOINCREMENT);
+         INSERT INTO sqliteCache DEFAULT VALUES;",
+    );
+    assert_rejected_without_mutation(&db, "foreign-database");
+
+    execute("ALTER TABLE sqliteCache RENAME TO sqlite3");
+    assert_eq!(
+        EngineStore::open_read_only(&db).unwrap_err().code(),
+        "foreign-database"
+    );
+    assert_rejected_without_mutation(&db, "foreign-database");
+
+    // Dropping the last user table leaves SQLite's own sqlite_sequence.
+    execute("DROP TABLE sqlite3");
+    EngineStore::open(&db, 100).expect("internal objects alone allow initialization");
+}

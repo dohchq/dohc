@@ -1561,8 +1561,68 @@ fn stored_message(engine: &EngineStore, message_id: &str) -> (String, Option<i64
 }
 
 #[test]
+fn a_pull_interrupted_after_append_accepts_only_its_matching_tombstone() {
+    use super::late_messages::pull_with;
+
+    let (_scratch, path, mut engine) = open_synced_store();
+    imported_chat_fixture(&mut engine, "peer");
+    let append = envelope(
+        "phone",
+        0,
+        "chat.message.append",
+        message_append("m", "thread-imported", "Hello"),
+    );
+    let fault = ScriptedFaults::crash_at(FaultPoint::SyncBetweenApplyAndCursorCommit);
+    assert!(matches!(
+        pull_with(&mut engine, vec![(40, append)], fault.as_ref()).unwrap(),
+        SyncPassOutcome::CrashedAfterApply { applied: 1, .. }
+    ));
+    drop(engine);
+
+    let mut engine = EngineStore::open(&path, 3_000).unwrap();
+    let tombstone = |message, thread| {
+        envelope(
+            "phone",
+            0,
+            "chat.message.tombstone",
+            message_tombstone(message, thread),
+        )
+    };
+    for other in [
+        (40, tombstone("other", "thread-imported")),
+        (40, tombstone("m", "other")),
+        (41, tombstone("m", "thread-imported")),
+    ] {
+        assert!(matches!(
+            pull_with(&mut engine, vec![other], &NoFaults),
+            Err(RelayError::InvalidResponse)
+        ));
+        assert_eq!(stored_message(&engine, "m").0, "Hello");
+        assert_eq!(read_relay_cursor(&engine, "ws").unwrap(), None);
+    }
+    let replay = vec![(40, tombstone("m", "thread-imported"))];
+    let SyncPassOutcome::Complete {
+        pending_cursor: Some(cursor),
+        skipped: 1,
+        refused: 0,
+        ..
+    } = pull_with(&mut engine, replay, &NoFaults).unwrap()
+    else {
+        panic!("expected a redelivered append");
+    };
+    assert_eq!(
+        stored_message(&engine, "m"),
+        (String::new(), Some(50), 0, 0, 0)
+    );
+    commit_relay_cursor(&mut engine, "ws", &cursor, &NoFaults, &NoLiveLeases, 3_001).unwrap();
+    assert_eq!(read_relay_cursor(&engine, "ws").unwrap().unwrap().cursor, 1);
+}
+
+#[test]
 fn a_tombstone_over_its_journaled_append_is_accepted_and_a_delete_comes_only_from_the_relay() {
-    let (_scratch, _path, mut engine) = open_store();
+    use super::late_messages::pull_with;
+
+    let (_scratch, _path, mut engine) = open_synced_store();
     imported_chat_fixture(&mut engine, "peer");
     LinkedChatStore::new(&mut engine)
         .send_message(
@@ -1618,6 +1678,15 @@ fn a_tombstone_over_its_journaled_append_is_accepted_and_a_delete_comes_only_fro
     assert!(matches!(
         apply_chat_envelope(&mut engine, &other, &NoFaults),
         Err(SyncError::CoordinateDiverged)
+    ));
+    assert!(matches!(
+        pull_with(&mut engine, vec![(recorded_at_ms, other)], &NoFaults),
+        Err(RelayError::OriginDiverged)
+    ));
+    let page = vec![(recorded_at_ms, tombstone.clone())];
+    assert!(matches!(
+        pull_with(&mut engine, page, &NoFaults).unwrap(),
+        SyncPassOutcome::Complete { skipped: 1, .. }
     ));
     assert_eq!(
         apply_chat_envelope(&mut engine, &tombstone, &NoFaults).expect("tombstone"),

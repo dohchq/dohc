@@ -1686,6 +1686,53 @@ mod tests {
     }
 
     #[test]
+    fn clearing_a_damaged_stop_must_preserve_the_only_copy() {
+        use super::super::release;
+        let (_dir, mut store, observed, checkpoint) = fixture();
+        install(&mut store, &observed, &checkpoint);
+        let key = key(&observed.binding).unwrap();
+        // An unreadable Stop with no saved copy can still be cleared.
+        store
+            .write_with(&NoFaults, |tx| {
+                release::request_in_tx(tx, &key, true, 1)?;
+                tx.execute("UPDATE owner_live_stops SET binding_json='{}'", [])
+                    .map_err(write_sql)?;
+                release::clear_in_tx(tx, &key)
+            })
+            .unwrap();
+        assert_eq!(store.table_row_count("owner_live_stops").unwrap(), 0);
+
+        let mut cache = crate::WriterDocCache::default();
+        held_note(&mut store, &mut cache, &observed, &checkpoint);
+        let stop =
+            release::pause_cached(&mut store, &mut cache, &pause_input(&observed), &NoFaults)
+                .unwrap();
+        let copy = copy_text(&store).unwrap().into_bytes();
+        let digest = hex_sha256(&copy);
+        let mut unknown = serde_json::to_value(&stop).unwrap();
+        unknown["unknown"] = serde_json::json!(true);
+        let mut missing = serde_json::to_value(&stop).unwrap();
+        missing["paused"] = serde_json::Value::Null;
+        for damaged in [unknown, missing] {
+            store
+                .write_with(&NoFaults, |tx| {
+                    tx.execute(
+                        "UPDATE owner_live_stops SET binding_json=?1",
+                        [damaged.to_string()],
+                    )
+                    .map_err(write_sql)
+                })
+                .unwrap();
+            assert!(matches!(
+                store.write_with(&NoFaults, |tx| release::clear_in_tx(tx, &key)),
+                Err(OwnerOutboxError::StopConflict)
+            ));
+            assert_eq!(store.table_row_count("owner_live_stops").unwrap(), 1);
+            assert_eq!(store.get_binary_blob(&digest).unwrap().as_ref(), Some(&copy));
+        }
+    }
+
+    #[test]
     fn owner_unapplied_entries_are_in_copy_not_note() {
         use super::super::release;
         let (_dir, mut store, observed, checkpoint) = fixture();
