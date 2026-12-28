@@ -14,6 +14,7 @@ export type Side = (typeof sides)[number];
 // body at the edge doesn't help someone find a question above the screen.
 export function direction(bounds: Bounds, camera: Camera, area: ReturnType<typeof viewport>) {
   const { center, width, height } = area;
+  if (width <= 0 || height <= 0) return null;
   const dx = camera.x + (bounds.x + 22) * camera.zoom - center.x;
   const dy = camera.y + (bounds.y + 18) * camera.zoom - center.y;
   const w = Math.max(1, width / 2 - 4);

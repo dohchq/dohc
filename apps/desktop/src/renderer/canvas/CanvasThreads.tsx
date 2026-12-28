@@ -39,6 +39,7 @@ import {
   type ThreadAnswerView,
 } from "../workbench/AgentThreadAnswerDialog";
 import type { NeedsYouStore } from "./needsYou/NeedsYou";
+import { Ended } from "./needsYou/NeedsYouCards";
 import { createNeedsYouSends } from "./needsYou/needsYouSends";
 import { threadQuestionId } from "./needsYou/needsYouStack";
 import { useSeenWidget, type Items } from "./seen";
@@ -214,7 +215,7 @@ const print = (text: string) => textHash(text.trim()).toString(36);
 
 // Session-only drafts survive a canvas switch. Never put thread text in the layout.
 export type ThreadDrafts = Map<string, { message: string; requestId: string }>;
-type QuestionFocus = { childId?: string; title: string; requestId: string | null };
+type QuestionFocus = { id?: string; childId?: string; title: string; requestId: string | null };
 const childOf = (focus?: QuestionFocus | null) =>
   focus?.childId ? { id: focus.childId, title: focus.title } : undefined;
 
@@ -391,14 +392,21 @@ export function CanvasThread(
     )
       void retry();
   }, [questionFocus]);
+  // A deeper descendant may need T3 Code while its linked parent is idle.
+  const toolId = question?.requestId === null ? question.id : undefined;
+  const toolWaiting = useSyncExternalStore(
+    props.questionStore?.stack.subscribe ?? never,
+    () => !toolId || props.questionStore?.stack.view().pending.some((q) => q.id === toolId),
+  );
   useLayoutEffect(() => {
-    if (!question || pending || !view) return;
-    if (view.waiting && view.questionId === question.requestId && question.requestId !== null)
-      return;
-    if (question.requestId === null && document.activeElement === root.current)
-      approval.current?.focus();
-    answer(undefined);
-  }, [question, view, pending]);
+    if (question?.requestId !== null) return;
+    if (!toolWaiting) {
+      if (document.activeElement === approval.current) root.current?.focus({ preventScroll: true });
+      answer(undefined);
+    } else if (view && document.activeElement === root.current) approval.current?.focus();
+  }, [question, toolWaiting, view]);
+  const askedId = view?.waiting ? view.questionId : null;
+  const formId = question?.requestId ?? askedId;
   const menu = useMemo<MenuEntry[]>(() => {
     const children = view?.children ?? [];
     return [
@@ -454,6 +462,19 @@ export function CanvasThread(
       ref={root}
       role="group"
       aria-label={view?.title ?? child?.title ?? link.title}
+      onKeyDown={(event) => {
+        if (
+          event.target !== root.current ||
+          !question ||
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          isComposingKey(event)
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        answer(undefined);
+      }}
       tabIndex={-1}
     >
       <WidgetMenuItems entries={menu} />
@@ -539,14 +560,16 @@ export function CanvasThread(
       )}
       {view && (
         <>
-          {view.waiting && view.questionId ? (
+          {formId && (
             <ThreadQuestion
-              key={JSON.stringify([draftKey, view.questionId])}
+              key={JSON.stringify([draftKey, formId])}
+              asked={formId === askedId}
+              loading={pending}
               target={target}
               title={view.title}
-              requestId={view.questionId}
+              requestId={formId}
               store={props.questionStore}
-              focus={question?.requestId === view.questionId ? question : undefined}
+              focus={question?.requestId === formId ? question : undefined}
               root={root}
               composer={box}
               holdBox={holdBox}
@@ -555,22 +578,22 @@ export function CanvasThread(
               retry={retry}
               failed={failed}
             />
-          ) : (
-            (view.waiting || view.readOnly) && (
-              <div className="cv-thread-notice">
-                <button
-                  ref={approval}
-                  className="cv-btn"
-                  onMouseDown={holdBox}
-                  onClick={(event) => {
-                    leaveBox(event);
-                    void open();
-                  }}
-                >
-                  Open in T3 Code <ExternalLink size={14} />
-                </button>
-              </div>
-            )
+          )}
+          {((!formId && (view.waiting || view.readOnly)) || question?.requestId === null) && (
+            <div className="cv-thread-notice">
+              {question?.requestId === null && <span>{question.title} needs you in T3 Code.</span>}
+              <button
+                ref={approval}
+                className="cv-btn"
+                onMouseDown={holdBox}
+                onClick={(event) => {
+                  leaveBox(event);
+                  void open();
+                }}
+              >
+                Open in T3 Code <ExternalLink size={14} />
+              </button>
+            </div>
           )}
           {!view.readOnly && (!view.waiting || writing) && (
             <div className="cv-thread-send">
@@ -621,6 +644,8 @@ function ThreadQuestion(props: {
   target: Scope & { linkId: string; childId?: string };
   title: string;
   requestId: string;
+  asked: boolean;
+  loading: boolean;
   store?: NeedsYouStore;
   focus?: QuestionFocus;
   root: RefObject<HTMLDivElement | null>;
@@ -650,14 +675,29 @@ function ThreadQuestion(props: {
   const known = useRef(store?.stack.holds(id));
   const answers = useRequestSequence();
   const [taken, setTaken] = useState(false);
-  const over = taken || (known.current && !listed);
+  const over = taken || (known.current && !listed) || (!props.asked && !props.loading);
+  const words = [...drafts.values()].map((a) => a.text.trim()).filter(Boolean);
+  const recover = over && !taken && focus && words.length > 0 && !send.sending;
+  const retire = over && !recover && !send.sending;
+  const leave = () => {
+    root.current?.focus({ preventScroll: true });
+    props.answer();
+    void retry();
+  };
   useLayoutEffect(() => {
     if (listed) known.current = true;
-    if (over) {
+    if (
+      recover &&
+      (document.activeElement === root.current || document.activeElement === document.body)
+    )
+      panel.current?.querySelector<HTMLElement>("[data-first-focus]")?.focus();
+    if (retire) {
+      if (focus && document.activeElement === document.body)
+        root.current?.focus({ preventScroll: true });
       props.answer();
-      void retry();
+      if (props.asked) void retry();
     }
-  }, [listed, over, retry, props.answer]);
+  }, [listed, retire, recover, retry, props.answer, props.asked, root, focus]);
 
   const panel = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -681,7 +721,25 @@ function ThreadQuestion(props: {
     setView("loading");
     (props.composer.current ?? toggle.current)?.focus();
   }
-  if (over) return null;
+  if (retire || (!props.asked && !over && !send.sending)) return null;
+  if (recover)
+    return (
+      <div
+        className="cv-thread-answer"
+        ref={panel}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && !isComposingKey(event)) {
+            event.stopPropagation();
+            event.preventDefault();
+            leave();
+          }
+        }}
+      >
+        <Ended label="Close" written={words} unsure={send.failure !== null} next={leave}>
+          This no longer waits for you.
+        </Ended>
+      </div>
+    );
   return (
     <div
       ref={panel}
@@ -721,7 +779,8 @@ function ThreadQuestion(props: {
           agentName={title}
           tool="T3 Code"
           requestId={requestId}
-          asked
+          asked={props.asked}
+          leaveLabel="Close"
           drafts={drafts}
           onDraftsChange={(change) => {
             if (store) store.drafts.setThread(id, change);
@@ -732,10 +791,7 @@ function ThreadQuestion(props: {
           failure={send.failure}
           holdsFocus={holdsFocus}
           onView={setView}
-          onLeave={() => {
-            close();
-            void retry();
-          }}
+          onLeave={leave}
           onAnswering={(words) => {
             if (holdsFocus()) root.current?.focus({ preventScroll: true });
             const token = answers.next();

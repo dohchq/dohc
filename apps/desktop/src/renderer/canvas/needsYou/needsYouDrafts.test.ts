@@ -87,6 +87,25 @@ it("keeps a previously saved single note with its original option", () => {
   });
 });
 
+it("retains the saved reply for a Room retry even without unsent words", () => {
+  const drafts = open(memory());
+  drafts.setChat("a", { text: "Yes", posted: { body: "Yes", messageId: "m" } });
+  expect(drafts.written("a")).toBe(false);
+  expect(drafts.hasChatDraft("a")).toBe(true);
+  drafts.clear("a");
+  expect(drafts.hasChatDraft("a")).toBe(false);
+});
+
+it("keeps an inline thread answer through a list read that predates the widget", () => {
+  const drafts = open(memory());
+  drafts.setThread("t", () => new Map([[0, { picked: [], own: true, text: "Sunday" }]]));
+  drafts.keepOnly("threads", () => false);
+  expect(drafts.thread("t").get(0)?.text).toBe("Sunday");
+  drafts.keepOnly("threads", () => true);
+  drafts.keepOnly("threads", () => false);
+  expect(drafts.written("t")).toBe(false);
+});
+
 it("drops drafts of questions that stopped waiting, one source at a time", () => {
   const drafts = open(memory());
   drafts.setChat("a", { text: "one" });

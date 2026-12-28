@@ -63,7 +63,9 @@ For a single item, right-click its row and choose **Add to canvas**, or ask your
 
 On desktop, Shift-click the titles of the record and the photo and choose **New private canvas**. Change a field there and check it in **Shop**. The new canvas has its own Room. Private threads, drawings and earlier messages stay behind.
 
-On desktop, select the number on a canvas tab to answer its questions without switching canvases. Select the number on **All canvases** to work through everything waiting in your home, including questions without a tab and T3 Code requests forwarded through Room agents. Selecting the tab name still opens the canvas.
+On desktop, select a canvas name to return to your last view. Select its number to go straight to a waiting question. Select the number again to visit the next one. A question mark on a Room or linked thread points to work you can answer there. If the widget is out of view, follow the arrow at the edge of the canvas. On a phone, tap the **Needs you** arrow to scroll to a waiting Room.
+
+Select the number on **All canvases** to review questions across your home, including questions without a tab. If a Room has no widget, its canvas number opens a list of that canvas’s questions.
 
 When a Room question in **Needs you** contains a record link, select it to check the details before answering. On a phone, unfinished answers stay on that device. Reopening a draft never sends it. If someone else answers first, you can still copy your text or discard the draft.
 

@@ -615,6 +615,15 @@ export function ChatLane(props: {
     selectSingleOther,
   } = batch;
 
+  // The highlighted message and the answer controls must point to the same poll.
+  const { setActiveId, setCollapsed } = batch;
+  const focusedPoll = focusMessageId && batch.pollIds.has(focusMessageId) ? focusMessageId : null;
+  useEffect(() => {
+    if (!focusedPoll) return;
+    setActiveId(focusedPoll);
+    setCollapsed(false);
+  }, [focusedPoll, setActiveId, setCollapsed]);
+
   const submitBatchPolls = useCallback(() => {
     const first = batchPolls[0];
     if (!first) return;

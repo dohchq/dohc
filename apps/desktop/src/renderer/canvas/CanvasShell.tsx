@@ -2891,7 +2891,12 @@ function Desk({
         canvas: source.canvasId,
         card,
         question,
-        thread: { childId: source.childId, title: question.title, requestId: question.requestId },
+        thread: {
+          id: question.id,
+          childId: source.childId,
+          title: question.title,
+          requestId: question.requestId,
+        },
       });
     } else {
       const channelId =
@@ -2904,8 +2909,9 @@ function Desk({
       if (!room?.layout.cards.some((c) => c.reference === "room")) return false;
       const inline =
         question.kind === "thread" ||
-        needsYouStore.drafts.written(question.id) ||
-        needsYouStore.sends.of(question.id).sending;
+        needsYouStore.drafts.hasChatDraft(question.id) ||
+        needsYouStore.sends.of(question.id).sending ||
+        needsYouStore.sends.of(question.id).failure !== null;
       const card = openChatTarget({
         channelId,
         ...(!inline && question.kind === "chat"
@@ -2913,7 +2919,13 @@ function Desk({
           : {}),
       });
       if (!card) return false;
-      setQuestionFocus({ canvas: room.layout.id, card: card.id, question, inline });
+      // Visiting the very same question again should restore the keyboard, too.
+      setQuestionFocus({
+        canvas: room.layout.id,
+        card: card.id,
+        question: { ...question },
+        inline,
+      });
     }
     setDrawing(undefined);
     return true;
@@ -4250,7 +4262,7 @@ type QuestionFocus = {
   card: string;
   question: WaitingQuestion;
   inline?: boolean;
-  thread?: { childId?: string; title: string; requestId: string | null };
+  thread?: { id: string; childId?: string; title: string; requestId: string | null };
 };
 interface LayerDeskBridge {
   questionStore: NeedsYouStore;
@@ -4818,6 +4830,7 @@ const CanvasLayer = memo(function CanvasLayer({
           <RoomAnswer
             key={questionHere.question.id}
             question={questionHere.question}
+            revision={contextForCard.revision}
             store={d.questionStore}
             home={d.questionHome}
             close={d.closeQuestion}

@@ -18,6 +18,7 @@ import { WorkspaceSessionProvider } from "../../workspace/workspaceSession";
 import { WORKSPACE_ACTIVITY_REFRESH_MAX_WAIT_MS } from "../../workspaceActivityCoalescer";
 import { IconPicker } from "../../IconPicker";
 import { RECHECK_MS } from "./needsYouStack";
+import { RoomAnswer } from "./NeedsYouCards";
 import {
   NeedsYou,
   UNHEARD_MS,
@@ -316,6 +317,87 @@ it("visits a placed question, leaving the home list closed and the questions wai
   fireEvent.click(badge);
   expect(screen.queryByTestId("needs-you")).toBeNull();
   expect(badge.textContent).toBe("2");
+});
+
+it("returns a saved reply to its widget and retries just the resolution", async () => {
+  const { desktop } = stubHome([STOCK]);
+  desktop.sendChatMessage.mockResolvedValueOnce({
+    message: { id: "reply", threadId: "t" },
+    resolveFailures: [{ messageId: "stock", failure: "Busy" }],
+  });
+  show();
+  const list = await openList();
+  fireEvent.click(await list.findByRole("button", { name: /^20/u }));
+  fireEvent.click(list.getByTestId("needs-you-poll-send"));
+  await list.findByTestId("needs-you-mark-again");
+  closeList();
+  const store = stores.get("home")!;
+  const question = store.stack.view().pending[0]!;
+  const close = vi.fn();
+  const home: NeedsYouHome = {
+    workspaceId: "home",
+    report,
+    notice: vi.fn(),
+    canvasOf: () => ({ id: SHOP, title: "Shop" }),
+    ...went,
+  };
+  const ui = () => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <article className="cv-card">
+        <button className="cv-grip">Title</button>
+        <RoomAnswer
+          revision={0}
+          question={{ ...question }}
+          store={store}
+          home={home}
+          close={close}
+        />
+      </article>
+    </WorkspaceSessionProvider>
+  );
+  const panel = render(ui());
+  const retry = await screen.findByTestId("needs-you-mark-again");
+  expect(document.activeElement).toBe(retry);
+  const title = screen.getByText("Title");
+  act(() => title.focus());
+  panel.rerender(ui());
+  expect(document.activeElement).toBe(retry);
+  fireEvent.click(retry);
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(document.activeElement).toBe(title);
+  expect(desktop.sendChatMessage).toHaveBeenCalledTimes(1);
+  expect(desktop.resolveChatDecision).toHaveBeenCalledTimes(1);
+});
+
+it("keeps an unfinished Room answer on screen when the question ends elsewhere", async () => {
+  stubHome([NAME]);
+  show();
+  await count();
+  const store = stores.get("home")!;
+  const question = store.stack.view().pending[0]!;
+  store.drafts.setChat(question.id, { text: "Before the opening" });
+  const home: NeedsYouHome = {
+    workspaceId: "home",
+    report,
+    notice: vi.fn(),
+    canvasOf: () => ({ id: SHOP, title: "Shop" }),
+    ...went,
+  };
+  const close = vi.fn();
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <RoomAnswer revision={0} question={question} store={store} home={home} close={close} />
+    </WorkspaceSessionProvider>,
+  );
+  const field = await screen.findByDisplayValue("Before the opening");
+  act(() => field.focus());
+  act(() => store.stack.ended(question.id, true));
+  expect(screen.getByText("Before the opening").tagName).toBe("BLOCKQUOTE");
+  expect(close).not.toHaveBeenCalled();
+  const done = screen.getByRole("button", { name: "Close" });
+  expect(document.activeElement).toBe(done);
+  fireEvent.click(done);
+  expect(close).toHaveBeenCalledOnce();
 });
 
 it("shows nothing while nothing waits", async () => {

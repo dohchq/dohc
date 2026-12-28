@@ -8,6 +8,7 @@ const area = viewport({ width: 1100, height: 720 });
 
 it("follows a waiting title even when most of its widget is still on screen", () => {
   expect(direction(bounds, camera, area)).toBeNull();
+  expect(direction(bounds, camera, viewport({ width: 0, height: 0 }))).toBeNull();
   expect(direction(bounds, { ...camera, y: -150 }, area)?.side).toBe("above");
   expect(direction(bounds, { ...camera, x: 2000 }, area)?.side).toBe("right");
   expect(direction(bounds, { ...camera, x: -2000 }, area)?.side).toBe("left");

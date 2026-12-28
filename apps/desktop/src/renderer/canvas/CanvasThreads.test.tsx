@@ -564,6 +564,16 @@ it("opens the requested child once per visit and shares its draft with quick rev
   expect(bridgeMock.answerCanvasThreadQuestion).not.toHaveBeenCalled();
 });
 
+it("gives a deeper waiting thread a way back to T3 Code", async () => {
+  const { go } = linkedQuestion();
+  await screen.findByLabelText("Message Review the launch");
+  go({ title: "Check the carrier", requestId: null });
+  const open = await screen.findByRole("button", { name: "Open in T3 Code" });
+  expect(document.activeElement).toBe(open);
+  fireEvent.click(open);
+  expect(bridgeMock.openCanvasThread).toHaveBeenCalled();
+});
+
 it("shares sends, failures and completion while the thread still shows the old question", async () => {
   const { drafts, sends, stack, go } = linkedQuestion();
   const done = sends.begin(id)!;
@@ -592,6 +602,20 @@ it("shares sends, failures and completion while the thread still shows the old q
   expect(stack.view().waiting).toBe(0);
   expect(sends.of(id).sending).toBe(false);
   expect(screen.queryByRole("button", { name: "Answer question" })).toBeNull();
+});
+
+it("keeps unsent words visible when a question ends elsewhere", async () => {
+  const { stack, go } = linkedQuestion();
+  go(focus);
+  const field = await screen.findByLabelText("Which size?");
+  fireEvent.change(field, { target: { value: "Check the label first" } });
+  act(() => stack.readThreads({ whole: true, questions: [] }));
+  expect(screen.getByText("Check the label first").tagName).toBe("BLOCKQUOTE");
+  const close = screen.getByRole("button", { name: "Close" });
+  expect(document.activeElement).toBe(close);
+  fireEvent.click(close);
+  expect(document.activeElement?.className).toBe("cv-thread");
+  expect(bridgeMock.answerCanvasThreadQuestion).not.toHaveBeenCalled();
 });
 
 it("retires a question answered in quick review and ignores a stale visit", async () => {

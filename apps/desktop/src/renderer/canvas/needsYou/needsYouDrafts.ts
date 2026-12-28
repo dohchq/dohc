@@ -75,6 +75,7 @@ const NO_THREAD: ThreadAnswerDrafts = new Map();
 
 export interface NeedsYouDrafts {
   chat(id: string): ChatDraft;
+  hasChatDraft(id: string): boolean;
   thread(id: string): ThreadAnswerDrafts;
   setChat(id: string, change: ChatDraft | ((current: ChatDraft) => ChatDraft)): void;
   setThread(id: string, change: (current: ThreadAnswerDrafts) => ThreadAnswerDrafts): void;
@@ -96,6 +97,9 @@ export function createNeedsYouDrafts(options: {
 }): NeedsYouDrafts {
   const chats = new Map<string, ChatDraft>();
   const threads = new Map<string, ThreadAnswerDrafts>();
+  // A thread widget can show a question before the home list hears about it.
+  // An older complete read must not erase what someone is typing there.
+  const awaitingList = new Set<string>();
   const listeners = new Set<() => void>();
   let told = false;
   /** The saved text this window last read or wrote. */
@@ -152,6 +156,7 @@ export function createNeedsYouDrafts(options: {
   };
   return {
     chat: (id) => chats.get(id) ?? NO_CHAT,
+    hasChatDraft: (id) => chats.has(id),
     thread: (id) => threads.get(id) ?? NO_THREAD,
     setChat(id, change) {
       load();
@@ -166,6 +171,7 @@ export function createNeedsYouDrafts(options: {
     },
     setThread(id, change) {
       load();
+      awaitingList.add(id);
       threads.set(id, change(threads.get(id) ?? NO_THREAD));
       changed();
     },
@@ -178,6 +184,7 @@ export function createNeedsYouDrafts(options: {
     },
     clear(id) {
       const loaded = load();
+      awaitingList.delete(id);
       const had = chats.delete(id);
       if (threads.delete(id) || had) changed();
       else if (loaded) tell();
@@ -185,7 +192,11 @@ export function createNeedsYouDrafts(options: {
     keepOnly(kind, waits) {
       const loaded = load();
       const drafts: Map<string, unknown> = kind === "chats" ? chats : threads;
-      const over = [...drafts.keys()].filter((id) => !waits(id));
+      const over = [...drafts.keys()].filter((id) => {
+        if (!waits(id)) return kind === "chats" || !awaitingList.has(id);
+        awaitingList.delete(id);
+        return false;
+      });
       for (const id of over) drafts.delete(id);
       if (over.length > 0) changed();
       else if (loaded) tell();

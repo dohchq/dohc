@@ -34,6 +34,7 @@ function lane(
   reads?: ReturnType<typeof emptyChatThreadReads>,
   fileCandidates?: { path: string; label: string }[],
   readOnly?: string,
+  focusMessageId?: string,
 ) {
   return (
     <WorkspaceSessionProvider workspaceId={workspaceId}>
@@ -45,6 +46,7 @@ function lane(
             mentionCandidates={[]}
             fileCandidates={fileCandidates}
             readOnly={readOnly}
+            focusMessageId={focusMessageId}
             onError={onError}
             revision={0}
             {...(reads ? { reads } : {})}
@@ -735,6 +737,19 @@ describe("ChatLane", () => {
       ];
       return { messages: [q1, q2, q3], decisions };
     }
+
+    it("opens the answer controls for the poll visited on the canvas", async () => {
+      const { messages, decisions } = threePolls();
+      bridgeMock.listChatMessages.mockResolvedValue({ messages });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions });
+      const go = (id: string) =>
+        lane("room-chat", "workspace-a", undefined, undefined, undefined, id);
+      const { rerender } = render(go("q2"));
+      const prompt = await screen.findByTestId("chats-lane-multi-poll-prompt");
+      await waitFor(() => expect(prompt.textContent).toContain("How should Money look?"));
+      rerender(go("q1"));
+      await waitFor(() => expect(prompt.textContent).toContain("How much of Wallet"));
+    });
 
     it("retries all failed targets through one Try again action and retains any still failing", async () => {
       const { messages, decisions } = threePolls();

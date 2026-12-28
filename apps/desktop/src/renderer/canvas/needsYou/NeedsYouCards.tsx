@@ -628,7 +628,6 @@ function JustBefore({
   );
 }
 
-/** Also used when a badge changes the scope but leaves the same question mounted. */
 /** A Room already answers its own messages. Only a private agent request or
  * an answer begun in quick review needs that same form inside the widget. */
 export function RoomAnswer({
@@ -636,7 +635,9 @@ export function RoomAnswer({
   store,
   home,
   close,
+  revision,
 }: {
+  revision: number;
   question: ChatQuestion | ThreadQuestion;
   store: NeedsYouStore;
   home: NeedsYouHome;
@@ -647,12 +648,37 @@ export function RoomAnswer({
   const waiting = useSyncExternalStore(stack.subscribe, () =>
     stack.view().pending.some((q) => q.id === question.id),
   );
+  const { id } = question;
+  const { sending, failure } = useSyncExternalStore(store.sends.subscribe, () =>
+    store.sends.of(id),
+  );
+  const finished = !waiting && !sending;
+  const recovering = finished && stack.holds(id) && store.drafts.written(id);
   const holdsFocus = useCallback(() => document.activeElement === root.current, []);
+  const back = () => {
+    const panel = root.current;
+    if (panel?.contains(document.activeElement))
+      panel
+        .closest(".cv-card")
+        ?.querySelector<HTMLElement>(".cv-grip")
+        ?.focus({ preventScroll: true });
+    close();
+  };
   useLayoutEffect(() => {
-    if (!waiting) return close();
+    if (finished && !recovering) return back();
+    if (
+      !waiting &&
+      document.activeElement !== document.body &&
+      !root.current?.contains(document.activeElement)
+    )
+      return;
     root.current?.focus({ preventScroll: true });
     if (root.current) focusAnswer(root.current);
-  }, [waiting, question]);
+  }, [finished, recovering, question]);
+  useLayoutEffect(() => {
+    if (sending && root.current?.contains(document.activeElement))
+      root.current.focus({ preventScroll: true });
+  }, [sending]);
   const props = {
     home,
     store,
@@ -667,19 +693,36 @@ export function RoomAnswer({
       ref={root}
       tabIndex={-1}
       className="cv-room-answer"
+      onBlur={(event) => {
+        if (!event.relatedTarget && event.target.matches(":disabled") && document.hasFocus())
+          root.current?.focus({ preventScroll: true });
+      }}
       onKeyDown={(event) => {
         if (event.key === "Escape" && !event.defaultPrevented && !isComposingKey(event)) {
           event.preventDefault();
           event.stopPropagation();
-          close();
+          back();
         }
       }}
     >
-      <GhostButton className="self-start" onClick={close}>
+      <GhostButton className="self-start" onClick={back}>
         Back to Room
       </GhostButton>
-      {question.kind === "chat" ? (
-        <ChatQuestionCard {...props} question={question} chatRevision={null} />
+      {recovering ? (
+        <Ended
+          written={
+            question.kind === "chat"
+              ? unsentChatAnswers(store.drafts.chat(id))
+              : [...store.drafts.thread(id).values()].map((a) => a.text.trim()).filter(Boolean)
+          }
+          unsure={failure !== null}
+          next={back}
+          label="Close"
+        >
+          This no longer waits for you.
+        </Ended>
+      ) : question.kind === "chat" ? (
+        <ChatQuestionCard {...props} question={question} chatRevision={revision} />
       ) : (
         <ThreadQuestionCard {...props} question={question} />
       )}
@@ -687,6 +730,7 @@ export function RoomAnswer({
   );
 }
 
+/** Also used when a badge changes the scope but leaves the same question mounted. */
 export function focusAnswer(root: HTMLElement) {
   const first = (selector: string) => root.querySelector<HTMLElement>(selector);
   (
@@ -781,7 +825,8 @@ const Loading = () => (
 );
 
 /** A question that stopped waiting. It stays until the person moves on, with anything they had written. */
-function Ended(props: {
+export function Ended(props: {
+  label?: string;
   written: string[];
   unsure: boolean;
   next: () => void;
@@ -804,7 +849,7 @@ function Ended(props: {
         data-testid="needs-you-next"
         onClick={props.next}
       >
-        Next
+        {props.label ?? "Next"}
       </SecondaryButton>
     </div>
   );

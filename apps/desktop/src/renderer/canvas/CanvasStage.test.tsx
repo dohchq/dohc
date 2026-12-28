@@ -219,6 +219,17 @@ it("returns from an overview at reading size and leaves an already legible targe
   expect(onCamera).not.toHaveBeenCalled();
 });
 
+it("frames the heading and answer of a large widget even from a close-up", () => {
+  const { ref, stage, onCamera } = setup();
+  stage.getBoundingClientRect = () => new DOMRect(0, 0, 800, 800);
+  act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 2 }));
+  const bounds = { x: 1500, y: 2000, width: 440, height: 840 };
+  act(() => ref.current!.reveal(bounds, "read"));
+  expect(onCamera.mock.lastCall?.[0]).toEqual(
+    fitCamera(stage.getBoundingClientRect(), [{ bounds }], 1),
+  );
+});
+
 it("pans only far enough to show a newly placed note", () => {
   const { stage, ref, onCamera } = setup();
   const { width } = viewport(stage.getBoundingClientRect());

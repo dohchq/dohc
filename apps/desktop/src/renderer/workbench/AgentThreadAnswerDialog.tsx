@@ -125,6 +125,7 @@ export function AgentThreadAnswerForm(
     onAnswered?: () => void;
     // Closes the dialog, or leaves a question that ended.
     onLeave: () => void;
+    leaveLabel?: string;
     // Tells a host what shows, so it can place focus and offer to skip.
     onView?: (view: ThreadAnswerView) => void;
     // An answer sent before this form showed is still on its way.
@@ -343,7 +344,7 @@ export function AgentThreadAnswerForm(
               data-testid="agent-thread-answer-close"
               onClick={props.onLeave}
             >
-              {dialog ? "Close" : "Next"}
+              {props.leaveLabel ?? (dialog ? "Close" : "Next")}
             </SecondaryButton>
           </div>
         </>
