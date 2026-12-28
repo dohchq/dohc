@@ -1535,7 +1535,10 @@ test("an emailed invitation opens dohc from a real browser", async () => {
   await createCanvasList(owner.page, "Stock");
   await addRow(canvasWidget(owner.page, "Stock"), "Lanterns");
   const readStock = () => savedTexts(owner.page, home.workspaceId, "Stock");
-  await expect.poll(readStock, { timeout: 60_000 }).toContain("Lanterns");
+  await expect.poll(async () => {
+    try { return await readStock(); }
+    catch (e) { if (String(e).includes("The list is missing.")) return []; throw e; }
+  }, { timeout: 60_000 }).toContain("Lanterns");
   const stock = await owner.page.evaluate(async (workspaceId) => {
     const result = await (window as unknown as Api).dohcDesktop.dataset({
       action: "list", workspaceId, limit: 50,
@@ -2145,7 +2148,11 @@ test("a local save is recoverable in Notices after another computer replaces or 
     await expect(row).toBeVisible();
     const target=join(out,"Recovered-"+f.path.replaceAll("/","-"));
     await row.getByRole("button",{name:"Save As…"}).click();
-    execFileSync("powershell",["-NoProfile","-File",join(process.cwd(),"../../rc/save-dialog.ps1"),String(two.child!.pid),target],{timeout:30000});
+    await delay(1800);
+    screenshotDesktop("save-dialog");
+    try {
+      execFileSync("powershell",["-NoProfile","-File",join(process.cwd(),"../../rc/save-dialog.ps1"),String(two.child!.pid),target],{timeout:40000});
+    } finally { screenshotDesktop("save-dialog-after"); }
     await within("saved a byte-identical local copy outside the home",45,()=>existsSync(target)&&readFileSync(target).equals(f.local));
     expect((await kept()).some(d=>d.path===f.path)).toBe(true);
     say("Recovered "+(remove?"after removal":"after overwrite")+" from Notices after restart: "+f.path);
