@@ -198,10 +198,7 @@ pub fn journal_local_op_coordinate_in_tx(
             reason: dohc_engine_domain::HOSTED_REPLICA_WRITE_REFUSED,
         });
     }
-    let payload_json = serde_json::to_string(payload).map_err(|_| SyncError::InvalidInput {
-        reason: "payload is not valid JSON",
-    })?;
-    journal_local_payload_json_in_tx(tx, workspace_id, op_kind, &payload_json, now_ms)
+    journal_local_payload_json_in_tx(tx, workspace_id, op_kind, &payload.to_string(), now_ms)
 }
 
 pub(crate) fn journal_live_update_in_tx(
@@ -694,15 +691,8 @@ fn create_sync_identity(
 /// owner-lane fields a share view never sends; they are stored because the
 /// row requires them.
 ///
-/// The caller has already applied the level gate: only Edit reaches this
-/// function. Recording the identity and file lane together makes it
-/// impossible to create the stale Comment-only identity shape this function
-/// once supported for the removed received-chat push lane. A Comment view's
-/// chat now mints its own identity on its first post, as a member's does, and
-/// `push_share_view_groups` sends it. An op the relay refuses on its own is
-/// set aside; a push refused whole, as when the share ended or a membership
-/// dropped to View, leaves the posts queued. A received canvas at View sets
-/// its unsent Comments aside.
+/// Only Edit reaches this function. Record the identity and file lane together.
+/// A Comment view creates its chat identity on the first post.
 ///
 /// Idempotent by design — the caller runs it on every open and every refresh.
 /// An existing identity wins, so a later call cannot re-mint an origin and
@@ -856,15 +846,7 @@ pub fn read_replication_acked_seq(
     store.read_with(|conn| read_ack_conn(conn, workspace_id, origin_id))
 }
 
-pub(crate) fn read_ack_tx(
-    tx: &Transaction<'_>,
-    workspace_id: &str,
-    origin_id: &str,
-) -> Result<i64, SyncError> {
-    read_ack_conn(tx, workspace_id, origin_id)
-}
-
-fn read_ack_conn(
+pub(crate) fn read_ack_conn(
     conn: &rusqlite::Connection,
     workspace_id: &str,
     origin_id: &str,
