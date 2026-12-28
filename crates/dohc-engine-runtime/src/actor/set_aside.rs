@@ -34,6 +34,9 @@ use crate::error::RuntimeError;
 pub enum Placement {
     /// The folder can't hold the file, so the page leaves the disk alone.
     SetAside,
+    /// A protected file is still on a volume where it cannot be removed
+    /// safely. Ending the pull would allow capture to send it back.
+    StorageBlocked,
     /// The file was set aside and fits now. One that can't be written stays
     /// set aside and never stops the page.
     Arriving,
@@ -46,6 +49,7 @@ impl Placement {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SetAside => "setAside",
+            Self::StorageBlocked => "storageBlocked",
             Self::Arriving => "arriving",
             Self::Stored => "stored",
         }
@@ -232,13 +236,37 @@ pub(super) fn place_page_on_store(
         .collect();
     let mut aside: Vec<(String, SetAsideReason)> = Vec::new();
     let mut placed = Vec::with_capacity(changes.len());
+    let mut absent = Vec::new();
     for change in changes {
         let was_aside = rows.contains(&change.path);
+        let protected_delete = cfg!(windows)
+            && change.version_id == active
+            && change.operation == "delete"
+            && change.content_kind == "secret";
+        // A locked desktop cannot apply a protected removal. If the file
+        // is already gone, retire the removal now. After a crash and unlock,
+        // a newly restored file at that name belongs to the user.
+        let gone = protected_delete
+            && name_fits(root_dir, &change.path)
+            && match std::fs::symlink_metadata(root_dir.join(&change.path)) {
+                Ok(info) => info.is_dir() && !info.is_symlink(),
+                Err(error) => matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ),
+            };
+        if gone {
+            absent.push(change.path.clone());
+        }
         let placement = if change.version_id != active {
             None
         } else if let Some(reason) = reason(&change)? {
-            aside.push((change.path.clone(), reason));
-            Some(Placement::SetAside)
+            if protected_delete && !gone && reason == SetAsideReason::Rules {
+                Some(Placement::StorageBlocked)
+            } else {
+                aside.push((change.path.clone(), reason));
+                Some(Placement::SetAside)
+            }
         } else if was_aside && change.operation == "write" && !policy.is_degraded() {
             Some(Placement::Arriving)
         } else if was_aside {
@@ -280,6 +308,23 @@ pub(super) fn place_page_on_store(
             change,
             placement: Some(Placement::Arriving),
         }));
+    }
+    if !absent.is_empty() {
+        let outcome = store.write_with(&NoFaults, |tx| {
+            for path in &absent {
+                dohc_engine_storage::pulled_removals::clear_in(
+                    tx,
+                    workspace_id,
+                    &active,
+                    path,
+                    &path_collision_key(path),
+                )?;
+            }
+            Ok::<_, DomainError>(())
+        })?;
+        if matches!(outcome, TxnOutcome::Crashed { .. }) {
+            return Err(RuntimeError::OperationCrashed);
+        }
     }
     set_aside(store, workspace_id, &active, &aside, now_ms)?;
     Ok(placed)

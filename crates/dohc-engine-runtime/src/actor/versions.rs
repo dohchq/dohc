@@ -1052,6 +1052,23 @@ impl ActorHandle {
                 {
                     return Err(DomainError::ConflictStaleTarget.into());
                 }
+                // Unlock can reach this path without a planned relay page.
+                // Respect the same storage decision before touching the file.
+                if let Some(reason) = dohc_engine_files::set_aside_reason(
+                    &root,
+                    &path,
+                    true,
+                    &read_engine_search_policy(&root),
+                ) {
+                    super::set_aside::set_aside(
+                        store,
+                        &workspace,
+                        &version,
+                        &[(path, reason)],
+                        now_ms,
+                    )?;
+                    return Ok(ProtectedPlacement::Done);
+                }
                 Some(
                     SecretFileStore::new(store, &key)
                         .materialize_secret_file(&workspace, &version, &path)?
@@ -1084,21 +1101,27 @@ impl ActorHandle {
                     copy = Some((version.as_str(), id));
                 }
             }
-            if observed.is_none() && is_folder(&root, &path) {
-                if delete {
-                    return Ok(ProtectedPlacement::Done);
-                }
-                if super::materialization::empty_tree_stays(store, &root, &holds, &path) {
-                    return Err(DomainError::ConflictStaleTarget.into());
-                }
+            let folder = observed.is_none() && is_folder(&root, &path);
+            if folder
+                && !delete
+                && super::materialization::empty_tree_stays(store, &root, &holds, &path)
+            {
+                return Err(DomainError::ConflictStaleTarget.into());
             }
-            match place_protected_pull(
-                &root,
-                &path,
-                observed.as_ref().map(SecretPlaintext::as_bytes),
-                incoming.as_ref().map(SecretPlaintext::as_bytes),
-                copy,
-            ) {
+            let placement = if folder && delete {
+                // The old file is gone. Spend the removal just as we would
+                // for an absent name, before a new file can take its place.
+                Ok(())
+            } else {
+                place_protected_pull(
+                    &root,
+                    &path,
+                    observed.as_ref().map(SecretPlaintext::as_bytes),
+                    incoming.as_ref().map(SecretPlaintext::as_bytes),
+                    copy,
+                )
+            };
+            match placement {
                 Ok(()) => {
                     // First sight during reconciliation does not claim a
                     // foreign tip. Record the verified placement here, so
@@ -2398,6 +2421,7 @@ pub(super) fn materialize_relay_page_on_store(
     let mut arriving = Vec::new();
     for change in placed {
         match change.placement {
+            Some(Placement::StorageBlocked) => return Err(DomainError::ConflictStaleTarget.into()),
             Some(Placement::SetAside) => {}
             Some(Placement::Arriving) => arriving.push(change.change),
             Some(Placement::Stored) | None => page.push(change.change),

@@ -1,4 +1,5 @@
 import { mkdir, readdir, rmdir, readFile, rename, writeFile, rm, utimes } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -29,6 +30,39 @@ afterEach(() => {
 });
 
 describe.skipIf(engine.missing)("desktop saves while applying a pull", () => {
+  it("places a stored binary over an empty directory", async () => {
+    await twoDevices({
+      seed: (here) => writeAndCapture(here.daemon, here.root, path, remote),
+      prepare: (root) => mkdir(join(root, path)),
+      work: async (_here, there) => {
+        vi.spyOn(VersionedLiveAdapter.prototype, "readBinaryFileUpTo").mockResolvedValue({
+          sha256: createHash("sha256").update(remote).digest("hex"),
+        });
+        await pull(there);
+        expect(await readFile(join(there.root, path))).toEqual(remote);
+      },
+    });
+  }, 60000);
+  it("keeps a local save private under a stored binary", async () => {
+    await twoDevices({
+      seed: (here) => writeAndCapture(here.daemon, here.root, path, remote),
+      work: async (_here, there) => {
+        vi.spyOn(VersionedLiveAdapter.prototype, "readBinaryFileUpTo").mockImplementationOnce(
+          async () => {
+            await writeFile(join(there.root, path), local);
+            return { sha256: createHash("sha256").update(remote).digest("hex") };
+          },
+        );
+        await pull(there);
+        expect(await readFile(join(there.root, path))).toEqual(remote);
+        expect((await there.daemon.capture.listKeptCopies()).keptCopies.map((c) => c.path)).toEqual(
+          [path],
+        );
+        expect((await readdir(there.root)).filter((n) => n.includes("kept copy"))).toEqual([]);
+      },
+    });
+  }, 60000);
+
   it("places a file over a tree of empty directories", async () => {
     const name = "report.txt";
     await twoDevices({

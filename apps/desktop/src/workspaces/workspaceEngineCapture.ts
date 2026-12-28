@@ -3148,7 +3148,8 @@ export function createWorkspaceEngineCapture(
                 ? Buffer.from(operation.text)
                 : operation.bytes;
           const stored = incoming instanceof Uint8Array ? null : incoming;
-          const guarded = !!pull && (operation.kind === "delete" || incoming instanceof Uint8Array);
+          const target =
+            incoming instanceof Uint8Array ? sha256Bytes(incoming) : (stored?.sha256 ?? "delete");
           const checked = await outsideCopies.beforeWrite(
             operation.path,
             incoming,
@@ -3159,10 +3160,10 @@ export function createWorkspaceEngineCapture(
             async (path, sha256) =>
               copy === "unrecorded" &&
               (pull?.recordedArrivals.get(path) === sha256 || isRecorded(operation, path, sha256)),
-            incoming || guarded
+            incoming || pull
               ? async (diskSha256, keepAs, diskIdentity, moveReceiptId) => {
                   copied = true;
-                  if (guarded && pull && !moveReceiptId) {
+                  if (pull && !stored && !moveReceiptId) {
                     const { engine } = await lookupContext();
                     const skipped = await engine.materializeHeads([
                       {
@@ -3170,7 +3171,7 @@ export function createWorkspaceEngineCapture(
                         diskSha256,
                         pull: {
                           versionId: pull.versionId,
-                          target: incoming instanceof Uint8Array ? sha256Bytes(incoming) : "delete",
+                          target,
                           keepOriginal: false,
                           moveOriginal: { diskIdentity, keepAs },
                         },
@@ -3197,7 +3198,7 @@ export function createWorkspaceEngineCapture(
                   );
                 }
               : undefined,
-            guarded
+            pull
               ? operation.kind === "write"
                 ? MAX_ENGINE_CAPTURE_TEXT_BYTES
                 : MAX_ENGINE_CAPTURE_BINARY_BYTES
@@ -3210,7 +3211,7 @@ export function createWorkspaceEngineCapture(
             for (const arrival of checked.recordedArrivals)
               pull.recordedArrivals.set(arrival, checked.diskSha256);
           }
-          if (guarded && operation.kind === "delete") await diskWriter.clearTemporary(absolute);
+          if (pull && operation.kind === "delete") await diskWriter.clearTemporary(absolute);
           if (copied || checked.unchanged) continue;
           copied = checked.kept;
           // If the plain path was already absent, clear only the interrupted
@@ -3227,13 +3228,11 @@ export function createWorkspaceEngineCapture(
             pull.heads.push({
               path: operation.path,
               diskSha256: checked.diskSha256,
-              ...(guarded && {
-                pull: {
-                  versionId: pull.versionId,
-                  target: incoming instanceof Uint8Array ? sha256Bytes(incoming) : "delete",
-                  keepOriginal: checked.keepPrivately === true,
-                },
-              }),
+              pull: {
+                versionId: pull.versionId,
+                target,
+                keepOriginal: checked.keepPrivately === true,
+              },
             });
             continue;
           }
@@ -9464,12 +9463,22 @@ export function createWorkspaceEngineCapture(
             // from or delete the newly active version's disk projection.
             if (change.versionId !== activeVersionId) return null;
             const { path } = change;
+            if (change.placement === "storageBlocked")
+              throw new Error(
+                `This drive can’t safely remove ${path}. Sync will retry when the workspace is on a local NTFS drive.`,
+              );
             const target = { path, fits: change.placement !== undefined };
             // A locked computer has no authority to change a protected
             // file, including one the owner removed on another device.
             if (change.contentKind === "secret") {
               locked ??= !(await secretKeyFileExists());
-              if (locked) return null;
+              if (locked) {
+                if (change.operation === "delete" && (await presentOnDisk(path))) {
+                  options.onProtectedFilesLocked?.(true);
+                  throw new Error("Unlock protected files to finish syncing " + path + ".");
+                }
+                return null;
+              }
             }
             if (change.operation === "delete") {
               return {
@@ -9575,8 +9584,19 @@ export function createWorkspaceEngineCapture(
             operation.kind === "write" &&
             nameFitsDisk(operation.path) &&
             !(await presentOnDisk(operation.path))
-          )
-            absent.push(operation);
+          ) {
+            if (process.platform !== "win32") absent.push(operation);
+            else {
+              // Restore only an absent file. A save since the check belongs
+              // to the user, and the engine rechecks storage on this path.
+              await engine.placeProtectedPull({
+                versionId: activeVersionId,
+                path: operation.path,
+                delete: false,
+                observed: null,
+              });
+            }
+          }
         await materialize(absent, policy);
         await engine.reconcileCapture?.();
         options.onProtectedFilesLocked?.(false);

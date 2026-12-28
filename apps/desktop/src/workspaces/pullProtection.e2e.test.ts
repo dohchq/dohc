@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -161,8 +161,8 @@ describe.skipIf(engine.missing || process.platform !== "win32")(
       60000,
     );
 
-    it.each(["restored", "new", "reopened"])(
-      "leaves a %s file alone when a finished deletion arrives again",
+    it.each(["restored", "new", "reopened", "folder"])(
+      "leaves later saves alone when a finished deletion arrives again (%s)",
       async (phase) => {
         await twoDevices({
           passphrase: "disposable fixture only",
@@ -178,14 +178,20 @@ describe.skipIf(engine.missing || process.platform !== "win32")(
               there.daemon.relay.pull((apply) =>
                 there.daemon.capture.runRelaySync((materialize) =>
                   apply(async (paths) => {
+                    if (phase === "folder") {
+                      await rm(file);
+                      await mkdir(file);
+                    }
                     await materialize(paths);
-                    await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+                    if (phase === "folder") await rmdir(file);
+                    else await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
                     throw new Error("stopped before cursor commit");
                   }),
                 ),
               ),
             ).rejects.toThrow("stopped before cursor commit");
-            const local = phase === "restored" ? "SAMPLE=initial\n" : "SAMPLE=new\n";
+            const local =
+              phase === "restored" || phase === "folder" ? "SAMPLE=initial\n" : "SAMPLE=new\n";
             await writeFile(file, local);
             if (phase === "reopened") await there.reopen();
             await pull(there);

@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 import { type PathLike } from "node:fs";
 import {
+  link as hardLink,
   lstat,
   mkdir,
   open,
@@ -473,7 +474,32 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     },
   );
 
-  it("has the engine write a file too large for one message, and keeps what was there", async () => {
+  it("keeps a protected removal pending when the disk cannot apply it", async () => {
+    const root = await createTestScratch("relay-protected-storage-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    const engine = liveCapture(root, new VersionedLoopbackEngine());
+    try {
+      await write(root, ".env", "SAMPLE=before");
+      await expect(
+        engine.runRelaySync((page) =>
+          page([
+            {
+              path: ".env",
+              versionId: "main",
+              operation: "delete",
+              contentKind: "secret",
+              placement: "storageBlocked",
+            },
+          ]),
+        ),
+      ).rejects.toThrow(/remove .env/);
+      expect((await readFile(join(root, ".env"), "utf8")) === "SAMPLE=before").toBe(true);
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("has the engine write a file too large for one message, and keeps a linked original", async () => {
     const root = await createTestScratch("relay-large-file-");
     await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
     const loopback = new VersionedLoopbackEngine();
@@ -482,6 +508,8 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     for (const path of paths)
       loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [...film], origin: "sync" });
     await write(root, "film.mov", "only here");
+    // Linked originals must keep the existing inode for the other name.
+    await hardLink(join(root, "film.mov"), join(root, "linked.mov"));
     const requests: Request[] = [];
     let edited = false;
     const onError = vi.fn();
@@ -518,7 +546,19 @@ describe("workspaceEngineCapture relay sync materialization", () => {
       const sent = (method: string) =>
         requests.filter((request) => request.method === method).map((request) => request.params);
       expect(sent("files.materializeHeads")).toEqual([
-        { files: [{ path: "new.mov", diskSha256: null }] },
+        {
+          files: [
+            {
+              path: "new.mov",
+              diskSha256: null,
+              pull: {
+                versionId: "main",
+                target: createHash("sha256").update(film).digest("hex"),
+                keepOriginal: false,
+              },
+            },
+          ],
+        },
       ]);
       expect(sent("files.replace")).toEqual(
         ["only here", "a second edit"].map((text) => ({
@@ -544,6 +584,7 @@ describe("workspaceEngineCapture relay sync materialization", () => {
       const large = "real/film.mov";
       const small = "link/film (kept copy).mov";
       await write(root, large, "local");
+      await hardLink(join(root, large), join(root, "linked.mov"));
       await symlink(
         join(root, "real"),
         join(root, "link"),
