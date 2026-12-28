@@ -12,6 +12,16 @@ enum PictureFile {
   /// The types every reader of a chat draws. Anything else is converted.
   static let kept: Set<String> = Set([UTType.jpeg, .png, .gif, .webP].map(\.identifier))
 
+  /// The most memory a picture may take once decoded: 104 MP at 8 bits a color, or 52 MP at up to 16, as HDR takes. An
+  /// iPhone's largest photo is 48 MP. The 108 and 200 MP that some Android phones take are over it, though a JPEG that
+  /// size is copied without being decoded.
+  static let maxDecodedBytes = 400 * 1024 * 1024
+
+  /// Whether a picture that says it has this size may be decoded. A few bytes can say any size.
+  static func decodes(width: Int, height: Int, depth: Int) -> Bool {
+    Double(width) * Double(height) * 4 * (Double(max(depth, 8)) / 8).rounded(.up) <= Double(maxDecodedBytes)
+  }
+
   /// The same compressed picture without its metadata, or nil if it isn't one of the `kept` types or doesn't parse.
   static func withoutMetadata(_ data: Data) -> (data: Data, type: UTType)? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -20,7 +30,8 @@ enum PictureFile {
     let orientation = orientation(source, 0)
     // Only a JPEG's orientation is written back; another type that has one is rare, and is converted.
     guard type == .jpeg || orientation == 1 else { return nil }
-    let bytes = [UInt8](data)
+    // Read in place, checked at each step, and starting at 0 even if `data` is part of something larger.
+    let bytes = Data(data)
     let copy: Data?
     switch type {
     case .jpeg: copy = jpeg(bytes, orientation: UInt8(orientation))
@@ -31,11 +42,17 @@ enum PictureFile {
     return copy.map { ($0, type) }
   }
 
-  /// The picture decoded and encoded again: as a PNG if it has transparency or was lossless, or else as a JPEG.
+  /// The picture decoded and encoded again: as a PNG if it has transparency or was lossless, or else as a JPEG. Nil if
+  /// it can't be read or is too large to decode.
   static func converted(_ data: Data) -> (data: Data, type: UTType)? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
     let index = CGImageSourceGetPrimaryImageIndex(source)
-    guard let image = CGImageSourceCreateImageAtIndex(source, index, nil) else { return nil }
+    let says = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+    guard let width = says?[kCGImagePropertyPixelWidth] as? Int,
+      let height = says?[kCGImagePropertyPixelHeight] as? Int,
+      decodes(width: width, height: height, depth: says?[kCGImagePropertyDepth] as? Int ?? 8),
+      let image = CGImageSourceCreateImageAtIndex(source, index, nil)
+    else { return nil }
     let from = (CGImageSourceGetType(source) as String?).flatMap { UTType($0) }
     let opaque = [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
     let lossless = from.map { [UTType.png, .tiff, .bmp, .gif].contains($0) } ?? false
@@ -58,16 +75,16 @@ enum PictureFile {
   }
 
   /// The big-endian number in the `count` bytes at `at`, which must be there.
-  private static func number(_ bytes: [UInt8], _ at: Int, _ count: Int) -> Int {
+  private static func number(_ bytes: Data, _ at: Int, _ count: Int) -> Int {
     bytes[at..<at + count].reduce(0) { $0 << 8 | Int($1) }
   }
 
   /// The text in the `count` bytes at `at`, or in as many of them as there are.
-  private static func name(_ bytes: [UInt8], _ at: Int, _ count: Int) -> String {
+  private static func name(_ bytes: Data, _ at: Int, _ count: Int) -> String {
     String(decoding: bytes[min(at, bytes.count)..<min(at + count, bytes.count)], as: UTF8.self)
   }
 
-  private static func jpeg(_ bytes: [UInt8], orientation: UInt8) -> Data? {
+  private static func jpeg(_ bytes: Data, orientation: UInt8) -> Data? {
     guard bytes.starts(with: [0xff, 0xd8]) else { return nil }
     var out = Data(capacity: bytes.count)
     out += [0xff, 0xd8]
@@ -90,7 +107,14 @@ enum PictureFile {
       }
       let draws: Bool
       switch marker {
-      case 0xe0: draws = name(bytes, at + 4, 5) == "JFIF\0"
+      case 0xe0:
+        // The header's version and density, without the small copy it may hold, which can show what was cropped away.
+        if end >= at + 18, name(bytes, at + 4, 5) == "JFIF\0" {
+          out += [0xff, 0xe0, 0, 16]
+          out += bytes[(at + 4)..<(at + 16)]
+          out += [0, 0]
+        }
+        draws = false
       case 0xe2: draws = name(bytes, at + 4, 12) == "ICC_PROFILE\0"
       case 0xee: draws = name(bytes, at + 4, 5) == "Adobe"
       default: draws = marker < 0xe0
@@ -111,7 +135,7 @@ enum PictureFile {
     return nil
   }
 
-  private static func png(_ bytes: [UInt8]) -> Data? {
+  private static func png(_ bytes: Data) -> Data? {
     let draws: Set<String> = [
       "IHDR", "PLTE", "IDAT", "IEND", "tRNS", "gAMA", "cHRM", "sRGB", "iCCP", "cICP", "mDCV", "cLLI", "sBIT", "bKGD",
       "pHYs", "acTL", "fcTL", "fdAT",
@@ -136,7 +160,7 @@ enum PictureFile {
     return nil
   }
 
-  private static func gif(_ bytes: [UInt8]) -> Data? {
+  private static func gif(_ bytes: Data) -> Data? {
     func table(_ flags: UInt8) -> Int { flags & 0x80 == 0 ? 0 : 3 << (Int(flags & 7) + 1) }
     guard bytes.count > 13 else { return nil }
     var at = 13 + table(bytes[10])
@@ -147,6 +171,10 @@ enum PictureFile {
       let start = at
       var draws = true
       switch bytes[at] {
+      case 0:
+        // Some writers leave a stray zero between blocks, which readers skip.
+        at += 1
+        continue
       case 0x21:
         // Timing and plain text draw. Of the applications' own blocks, only the ones that loop it or color it do.
         let label = name(bytes, at + 3, 11)
@@ -167,28 +195,29 @@ enum PictureFile {
     return out + [0x3b]
   }
 
-  private static func webP(_ bytes: [UInt8]) -> Data? {
+  private static func webP(_ bytes: Data) -> Data? {
     let draws: Set<String> = ["VP8 ", "VP8L", "VP8X", "ALPH", "ANIM", "ANMF", "ICCP"]
-    func size(_ at: Int) -> Int { number(Array(bytes[at..<at + 4].reversed()), 0, 4) }
+    func size(_ at: Int) -> Int { (0..<4).reduce(0) { $0 | Int(bytes[at + $1]) << (8 * $1) } }
     guard bytes.count > 20 else { return nil }
     let last = 8 + size(4)
     guard last <= bytes.count else { return nil }
-    var chunks = Data(capacity: bytes.count)
+    var out = Data(capacity: bytes.count)
+    out += bytes[..<12]
     var at = 12
     while at + 8 <= last {
       let chunk = name(bytes, at, 4)
       let end = at + 8 + (size(at + 4) + 1) / 2 * 2
       guard end <= last else { return nil }
       if draws.contains(chunk) {
-        var part = Array(bytes[at..<end])
         // The header's flags no longer promise EXIF or XMP.
-        if chunk == "VP8X", part.count > 8 { part[8] &= ~0x0c }
-        chunks += part
+        let flags = out.count + 8
+        out += bytes[at..<end]
+        if chunk == "VP8X", flags < out.count { out[flags] &= ~0x0c }
       }
       at = end
     }
-    guard at == last, !chunks.isEmpty else { return nil }
-    let length = UInt32(chunks.count + 4)
-    return Data("RIFF".utf8) + withUnsafeBytes(of: length.littleEndian) { Data($0) } + Data("WEBP".utf8) + chunks
+    guard at == last, out.count > 12 else { return nil }
+    out.replaceSubrange(4..<8, with: withUnsafeBytes(of: UInt32(out.count - 8).littleEndian) { Data($0) })
+    return out
   }
 }

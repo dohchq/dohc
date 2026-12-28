@@ -78,18 +78,10 @@ final class ComposerTextView: UITextView {
       return
     }
     onPasteStarted?()
-    PastedPicture.queue.async { [weak self] in
-      let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dohc-paste", isDirectory: true)
-      try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-      let copies = pictures.compactMap { $0.save(in: folder) }
-      DispatchQueue.main.async {
-        // UIKit can keep the text view for a moment after the composer around it has gone.
-        guard let self = self, self.superview != nil else {
-          for copy in copies { try? FileManager.default.removeItem(at: copy) }
-          return
-        }
-        self.onPastePictures?(copies.map(\.absoluteString), pictures.count - copies.count)
-      }
+    // React Native takes the composer out of its parent when the chat closes, and UIKit can keep either view a while.
+    let shown = { [weak self] in self?.superview?.superview != nil }
+    PastedPicture.save(pictures, wanted: shown) { [weak self] files, failed in
+      self?.onPastePictures?(files.map(\.absoluteString), failed)
     }
   }
 

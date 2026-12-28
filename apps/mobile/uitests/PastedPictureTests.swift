@@ -8,15 +8,10 @@ import XCTest
 final class PastedPictureTests: XCTestCase {
   private let secret = "SECRETPLACE"
   private lazy var pasteboard = UIPasteboard.withUniqueName()
-  private lazy var folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 
-  override func setUpWithError() throws {
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-  }
-
-  override func tearDownWithError() throws {
+  override func tearDown() {
     UIPasteboard.remove(withName: pasteboard.name)
-    try FileManager.default.removeItem(at: folder)
+    try? FileManager.default.removeItem(at: PastedPicture.folder)
   }
 
   /// Noise in Display P3, so a second encoding or a lost color profile shows.
@@ -76,14 +71,23 @@ final class PastedPictureTests: XCTestCase {
     return chunk("RIFF", body)
   }
 
-  private func pasted() throws -> [(name: String, data: Data)?] {
-    try XCTUnwrap(PastedPicture.read(pasteboard)).map { picture in
-      try picture.save(in: folder).map { ($0.pathExtension, try Data(contentsOf: $0)) }
+  private func pasted() throws -> (files: [(name: String, data: Data)], failed: Int) {
+    let done = expectation(description: "The pictures should be saved")
+    var saved: (files: [URL], failed: Int) = ([], 0)
+    PastedPicture.save(try XCTUnwrap(PastedPicture.read(pasteboard)), wanted: { true }) {
+      saved = ($0, $1)
+      done.fulfill()
     }
+    wait(for: [done], timeout: 60)
+    return (try saved.files.map { ($0.pathExtension, try Data(contentsOf: $0)) }, saved.failed)
   }
 
   func testAPhotoLosesItsPlaceAndKeepsItsPictureOrientationAndColors() throws {
-    let jpeg = try tagged(.jpeg, orientation: 6)
+    // Its header holds a preview, 4 pixels by 1, which in a cropped photo can show what was cropped away.
+    let header = Data([0xff, 0xe0, 0, 28]) + Data("JFIF\0".utf8) + [1, 2, 1, 0, 144, 0, 144, 4, 1]
+    let preview = header + Data((secret + " ").utf8)
+    let photo = try tagged(.jpeg, orientation: 6)
+    let jpeg = photo.prefix(2) + preview + photo.dropFirst(2)
     // As an HDR photo does, it carries a second picture after its own, with metadata of its own.
     pasteboard.items = [
       [UTType.jpeg.identifier: jpeg + jpeg],
@@ -91,7 +95,7 @@ final class PastedPictureTests: XCTestCase {
       [UTType.png.identifier: try tagged(.png)],
       [UTType.png.identifier: try tagged(.png, orientation: 6)],
     ]
-    let copies = try pasted().map { try XCTUnwrap($0) }
+    let copies = try pasted().files
     XCTAssertEqual(copies.map(\.name), ["jpg", "jpg", "png", "png"])
     for copy in copies {
       XCTAssertFalse(says(copy.data), "A pasted \(copy.name) should not say where it was taken")
@@ -99,15 +103,46 @@ final class PastedPictureTests: XCTestCase {
     }
     XCTAssertEqual(copies.map { properties($0.data)[kCGImagePropertyOrientation] as? Int ?? 1 }, [6, 6, 1, 6])
     XCTAssertEqual(try frames(copies[0].data), try frames(jpeg), "The JPEG should not be encoded again")
+    XCTAssertEqual(properties(copies[0].data)[kCGImagePropertyDPIWidth] as? Int, 144)
     XCTAssertEqual(try frames(copies[2].data), try frames(tagged(.png)))
   }
 
+  func testAPictureTooLargeToDecodeFails() throws {
+    // One bit a pixel, so it's quick to make here, but 432 MB once decoded.
+    let blank = try XCTUnwrap(CGDataProvider(data: Data(count: 1500 * 9000) as CFData))
+    let image = try XCTUnwrap(CGImage(
+      width: 12_000, height: 9_000, bitsPerComponent: 1, bitsPerPixel: 1, bytesPerRow: 1500,
+      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: [], provider: blank, decode: nil, shouldInterpolate: false,
+      intent: .defaultIntent))
+    let data = NSMutableData()
+    let file = try XCTUnwrap(CGImageDestinationCreateWithData(data, UTType.tiff.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(file, image, nil)
+    XCTAssertTrue(CGImageDestinationFinalize(file))
+    pasteboard.setData(data as Data, forPasteboardType: UTType.tiff.identifier)
+    let copies = try pasted()
+    XCTAssertEqual(copies.files.count, 0)
+    XCTAssertEqual(copies.failed, 1)
+  }
+
+  func testAPasteLeavesNoFileOnceItsComposerHasGone() throws {
+    let left = { try FileManager.default.contentsOfDirectory(atPath: PastedPicture.folder.path).count }
+    pasteboard.setData(try tagged(.jpeg), forPasteboardType: UTType.jpeg.identifier)
+    let pictures = try XCTUnwrap(PastedPicture.read(pasteboard))
+    PastedPicture.save(pictures, wanted: { XCTAssertNotEqual(try? left(), 0); return false }) { _, _ in
+      XCTFail("Nothing should hear of the pictures")
+    }
+    // The next paste is saved after it.
+    XCTAssertEqual(try pasted().files.count, 1)
+    XCTAssertEqual(try left(), 1)
+  }
+
   func testAnAnimationKeepsItsFramesAndLosesItsPlace() throws {
-    var gif = try tagged(.gif, frames: 3)
-    gif.insert(contentsOf: [0x21, 0xfe, UInt8(secret.utf8.count)] + Array(secret.utf8) + [0], at: gif.count - 1)
+    // As some writers leave it: a stray zero between blocks, and no end.
+    var gif = try tagged(.gif, frames: 3).dropLast()
+    gif += [0, 0x21, 0xfe, UInt8(secret.utf8.count)] + Array(secret.utf8) + [0]
     let webP = try animatedWebP(xmp: secret)
     pasteboard.items = [[UTType.gif.identifier: gif], [UTType.webP.identifier: webP]]
-    let copies = try pasted().map { try XCTUnwrap($0) }
+    let copies = try pasted().files
     XCTAssertEqual(copies.map(\.name), ["gif", "webp"])
     XCTAssertFalse(copies.contains { says($0.data) })
     XCTAssertEqual(try frames(copies[0].data), try frames(gif))
@@ -115,23 +150,24 @@ final class PastedPictureTests: XCTestCase {
     XCTAssertEqual(copies[1].data, try animatedWebP(xmp: nil))
   }
 
-  func testAnUnreadablePictureCountsAsOneFailureAndTheRestKeepTheirOrder() throws {
+  func testEachUnreadablePictureCountsAsAFailureAndTheRestKeepTheirOrder() throws {
     pasteboard.items = [
       [UTType.png.identifier: try tagged(.png)],
       [UTType.jpeg.identifier: Data("not a picture".utf8)],
+      [UTType.jpeg.identifier: Data()],
+      ["com.apple.uikit.image": UIImage(cgImage: try picture())],
       [UTType.utf8PlainText.identifier: Data("text".utf8)],
       [UTType.heic.identifier: try tagged(.heic), UTType.jpeg.identifier: try tagged(.jpeg)],
     ]
-    XCTAssertEqual(try pasted().map { $0?.name }, ["png", nil, "jpg"])
+    let copies = try pasted()
+    XCTAssertEqual(copies.files.map(\.name), ["png", "png", "jpg"])
+    XCTAssertEqual(copies.failed, 2)
   }
 
   func testAnImageWithoutAFileStillPastesWithItsTransparency() throws {
     pasteboard.image = UIImage(cgImage: try picture(alpha: .premultipliedLast))
-    print("A copied UIImage offers \(pasteboard.types)")
-    let copy = try XCTUnwrap(try pasted().first ?? nil)
+    let copy = try XCTUnwrap(try pasted().files.first)
     XCTAssertEqual(copy.name, "png")
     XCTAssertEqual(properties(copy.data)[kCGImagePropertyHasAlpha] as? Bool, true)
-    let saved = try XCTUnwrap(PastedPicture.image(UIImage(cgImage: picture())).save(in: folder))
-    XCTAssertEqual(try frames(Data(contentsOf: saved)).count, 1)
   }
 }
