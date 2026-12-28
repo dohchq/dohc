@@ -9,7 +9,7 @@ import test from "node:test";
 import { load } from "js-yaml";
 import { requireCiPassVerdict } from "../tools/rust-engine-program/require-ci-pass-verdict.mjs";
 import { JS_SHARDS } from "./verification/shards.mjs";
-import { CLOUD_JOB_GRAPH } from "./verification/cloud-aggregate.mjs";
+import { CLOUD_JOB_GRAPH, completedGateTiming } from "./verification/cloud-aggregate.mjs";
 import { RUST_SHARDS } from "./verification/cloud-rust.mjs";
 import { ciEvidence } from "./verification/verify.mjs";
 
@@ -17,6 +17,40 @@ import { ciEvidence } from "./verification/verify.mjs";
 // without one, so every call here supplies it.
 const CHECKOUT_HEAD = "1f47af310e5b8a1d3c9f0e7a2b4d6c8e1f2a3b4c";
 const check = (log) => requireCiPassVerdict(log, () => CHECKOUT_HEAD);
+
+test("a stalled worker checkout cannot hide another worker exceeding the JS budget", () => {
+  const at = (seconds) => new Date(seconds * 1000).toISOString();
+  const jobs = Object.values(CLOUD_JOB_GRAPH).flatMap(({ names }) =>
+    names.map((name) => ({
+      name,
+      status: "completed",
+      conclusion: "success",
+      head_sha: CHECKOUT_HEAD,
+      created_at: at(0),
+      started_at: at(0),
+      completed_at: at(1),
+    })),
+  );
+  const worker = (index) => jobs.find((job) => job.name === `JS worker ${index}`);
+  const checkout = {
+    name: "Run actions/checkout@abc",
+    conclusion: "success",
+    started_at: at(1),
+    completed_at: at(168),
+  };
+  Object.assign(worker(0), { completed_at: at(486), steps: [checkout] });
+  worker(1).completed_at = at(314);
+  const measure = () => completedGateTiming("js", jobs, CHECKOUT_HEAD);
+  const result = measure();
+  assert.equal(result.spanSeconds, 486);
+  assert.equal(result.seconds, 349);
+  assert.match(result.warning, /checkout/);
+  worker(1).completed_at = at(401);
+  assert.throws(measure, /401s/);
+  worker(1).completed_at = at(314);
+  checkout.completed_at = at(500);
+  assert.throws(measure, /486s/);
+});
 
 const workflow = await readFile(
   new URL("../.github/workflows/pr-checks.yml", import.meta.url),

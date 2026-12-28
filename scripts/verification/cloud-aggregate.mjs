@@ -190,8 +190,23 @@ function jobReadyAt(job, metadata) {
 }
 
 const CONTENTION_SECONDS = 30;
+const WORKER_CHECKOUT_SECONDS = 30;
 
-function gateCompletionDelay(jobs) {
+// Only the initial checkout on independent JS workers. Preparation and Rust
+// jobs have dependents whose wait time cannot be attributed to checkout.
+function checkoutDelay(job) {
+  if (!CLOUD_JOB_GRAPH["javascript-workers"].names.includes(job.name)) return 0;
+  if (!Array.isArray(job.steps)) return 0;
+  const step = job.steps.find((step) => step.name?.startsWith("Run actions/checkout@"));
+  if (step?.conclusion !== "success") return 0;
+  const start = Date.parse(step.started_at);
+  const end = Date.parse(step.completed_at);
+  if (!(Date.parse(job.started_at) <= start && start <= end && end <= Date.parse(job.completed_at)))
+    return 0;
+  return Math.max(0, (end - start) / 1000 - WORKER_CHECKOUT_SECONDS);
+}
+
+function gateCompletionDelay(jobs, delays) {
   let workFinishedAt = -Infinity;
   let jobsFinishedAt = -Infinity;
   for (const job of jobs) {
@@ -205,8 +220,9 @@ function gateCompletionDelay(jobs) {
       !(Date.parse(job.started_at) <= stepEnd && stepEnd <= jobEnd)
     )
       return null;
-    workFinishedAt = Math.max(workFinishedAt, stepEnd);
-    jobsFinishedAt = Math.max(jobsFinishedAt, jobEnd);
+    const delay = delays.get(job) * 1000;
+    workFinishedAt = Math.max(workFinishedAt, stepEnd - delay);
+    jobsFinishedAt = Math.max(jobsFinishedAt, jobEnd - delay);
   }
   return Number.isFinite(workFinishedAt) ? (jobsFinishedAt - workFinishedAt) / 1000 : null;
 }
@@ -224,11 +240,13 @@ function gateTiming(scope, required, metadata = required) {
   const start = Date.parse(required.find((job) => job.name === "what changed").started_at);
   const spanSeconds =
     (Math.max(...required.map((job) => Date.parse(job.completed_at))) - start) / 1000;
+  const delays = new Map(required.map((job) => [job, checkoutDelay(job)]));
   const jobs = required.map((job) => ({
     name: job.name,
     createdAt: job.created_at,
     startedAt: job.started_at,
     finishedAt: job.completed_at,
+    checkoutDelaySeconds: delays.get(job),
     conclusion: job.conclusion,
     runnerWaitSeconds:
       Math.max(0, (Date.parse(job.started_at) - jobReadyAt(job, metadata)) / 1000) || 0,
@@ -236,10 +254,12 @@ function gateTiming(scope, required, metadata = required) {
   const longest = jobs
     .filter((job) => job.name !== "what changed")
     .reduce((a, b) => (a.runnerWaitSeconds > b.runnerWaitSeconds ? a : b));
-  const completionDelaySeconds = gateCompletionDelay(required);
+  const completionDelaySeconds = gateCompletionDelay(required, delays);
   const runnerContended = longest.runnerWaitSeconds > CONTENTION_SECONDS;
   const completionContended = completionDelaySeconds > CONTENTION_SECONDS;
-  const seconds = spanSeconds;
+  const seconds = Math.max(
+    ...jobs.map((job) => (Date.parse(job.finishedAt) - start) / 1000 - job.checkoutDelaySeconds),
+  );
   const targetSeconds = scope === "js" ? 300 : 600;
   const budgetSeconds = scope === "js" ? 400 : 700;
   const rerun = required.some(carriedOver);
@@ -270,6 +290,19 @@ function gateTiming(scope, required, metadata = required) {
   ]
     .filter(Boolean)
     .join("; ");
+  const warnings = [];
+  if (spanSeconds > seconds)
+    warnings.push(
+      `${scope} took ${spanSeconds}s including checkout. Counting up to ${WORKER_CHECKOUT_SECONDS}s of checkout per JS worker gives ${seconds}s.`,
+    );
+  if (timing === "unmeasured")
+    warnings.push(
+      `${scope} timing unmeasured: ${seconds}s exceeds the ${targetSeconds}s target; ${delay}.`,
+    );
+  if (timing === "over target")
+    warnings.push(
+      `${scope} timing over target: ${seconds}s exceeds the ${targetSeconds}s target; the gate fails above ${budgetSeconds}s.`,
+    );
   return {
     spanSeconds,
     seconds,
@@ -279,15 +312,7 @@ function gateTiming(scope, required, metadata = required) {
     contended,
     timing,
     jobs,
-    ...(timing === "unmeasured"
-      ? {
-          warning: `${scope} timing unmeasured: ${seconds}s exceeds the ${targetSeconds}s target; ${delay}.`,
-        }
-      : timing === "over target"
-        ? {
-            warning: `${scope} timing over target: ${seconds}s exceeds the ${targetSeconds}s target; the gate fails above ${budgetSeconds}s.`,
-          }
-        : {}),
+    ...(warnings.length ? { warning: warnings.join(" ") } : {}),
   };
 }
 

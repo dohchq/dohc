@@ -56,6 +56,7 @@ A merge requires every selected job to pass on a commit covering the change. See
 - Reuse a passing run after a rebase if unchanged; rerun only what new edits affect.
 - Check platform-specific behavior on that platform. Windows screenshot differences do not block merge (note them for follow-up).
 - **Cloud PR checks** ([pr-checks.yml](../../.github/workflows/pr-checks.yml)) run on ready repo PRs (not drafts or forks) and replace local `pnpm verify:pr`. Android, Windows package, and `editing together and share page` run in the cloud only. iOS UI tests are advisory. When main's cache has no matching engine, Windows package builds a pull request's engine without optimizing dohc's own crates; its job summary says which engine it used, and the run on main after the merge uses the optimized one. If a confinement job fails, use **Re-run all jobs**, not **Re-run failed jobs**. Timing targets/limits: 300 s / 400 s JS, 600 s / 700 s Rust; receipt `timing` is `within budget`, `over target` (passes with warning), `over budget` (fails), or `unmeasured` (>30 s runner wait).
+- The JS budget counts up to 30 s of each worker's successful initial checkout. The last adjusted finish determines the gate time (`seconds`). The receipt keeps the actual elapsed time (`spanSeconds`) and each worker's excluded `checkoutDelaySeconds`. Failed checkouts still fail the gate.
 - Each push to main runs every gate as `Main verification`. When merges land close together, a waiting run gives way to the newest.
 
 ### Run the gates locally
