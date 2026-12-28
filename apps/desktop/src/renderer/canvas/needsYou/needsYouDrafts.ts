@@ -76,6 +76,8 @@ const NO_THREAD: ThreadAnswerDrafts = new Map();
 export interface NeedsYouDrafts {
   chat(id: string): ChatDraft;
   hasChatDraft(id: string): boolean;
+  /** Release a Room draft only after saving it here without overwriting another answer. */
+  adoptChat(id: string, draft: ChatDraft): boolean;
   thread(id: string): ThreadAnswerDrafts;
   setChat(id: string, change: ChatDraft | ((current: ChatDraft) => ChatDraft)): void;
   setThread(id: string, change: (current: ThreadAnswerDrafts) => ThreadAnswerDrafts): void;
@@ -141,7 +143,7 @@ export function createNeedsYouDrafts(options: {
   const tell = () => {
     for (const listener of listeners) listener();
   };
-  const changed = () => {
+  const changed = (rollback?: () => void) => {
     const next = text();
     try {
       if (next === null) options.storage().removeItem(options.storageKey);
@@ -149,16 +151,27 @@ export function createNeedsYouDrafts(options: {
       known = next;
       told = false;
     } catch (cause) {
+      rollback?.();
       // Said once, not on each letter.
       if (!told) options.onUnsaved(cause);
       told = true;
     }
     tell();
+    return !told;
   };
   return {
     chat: (id) => chats.get(id) ?? NO_CHAT,
     hasChatDraft: (id) => chats.has(id),
     thread: (id) => threads.get(id) ?? NO_THREAD,
+    adoptChat(id, draft) {
+      const loaded = load();
+      if (chats.has(id)) {
+        if (loaded) tell();
+        return false;
+      }
+      chats.set(id, draft);
+      return changed(() => chats.delete(id));
+    },
     setChat(id, change) {
       load();
       const current = chats.get(id) ?? NO_CHAT;

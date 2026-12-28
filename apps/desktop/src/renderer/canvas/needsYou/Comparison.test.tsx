@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { stubDesktopBridge } from "../../desktopBridge.fixture";
 import { WorkspaceSessionProvider } from "../../workspace/workspaceSession";
+import { createTextDraft } from "../../workbench/textDraft";
 import { DecisionWidget } from "./NeedsYouCards";
 import { createNeedsYouDrafts } from "./needsYouDrafts";
 import { createNeedsYouSends } from "./needsYouSends";
@@ -14,7 +15,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function comparison(channel = "launch") {
+function comparison(channel = "launch", answers = createTextDraft()) {
   const threadId = "studio";
   const messageId = "question";
   const channelId = "launch";
@@ -31,6 +32,7 @@ function comparison(channel = "launch") {
       threadId,
       messageId,
       attachmentId,
+      objectId: attachmentId,
       pathHint: attachmentId + ".png",
       targetKind: "file",
     })),
@@ -70,6 +72,7 @@ function comparison(channel = "launch") {
   const widget = (revision: number) => (
     <WorkspaceSessionProvider workspaceId="home">
       <DecisionWidget
+        answers={answers}
         home={home}
         store={store}
         decision={{ threadId, messageId, images }}
@@ -81,6 +84,8 @@ function comparison(channel = "launch") {
   const { rerender } = render(widget(0));
   return {
     desktop,
+    drafts,
+    id,
     stack,
     answerFromPhone() {
       desktop.listChatThreadDecisions.mockResolvedValue({
@@ -98,6 +103,28 @@ function comparison(channel = "launch") {
     },
   };
 }
+
+it("carries a Room choice and every note into a newly paired comparison", async () => {
+  const answers = createTextDraft();
+  answers.set(
+    JSON.stringify({
+      question: { choice: 1, notes: { 0: "Crop", 1: "Keep" }, other: "Alternative" },
+      another: { choice: 0, notes: {}, other: "" },
+    }),
+  );
+  const { drafts, id } = comparison("launch", answers);
+  const widget = within(await screen.findByTestId("comparison"));
+  expect((widget.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep");
+  expect(drafts.chat(id)).toEqual({
+    option: "Night",
+    notes: [
+      ["Daylight", "Crop"],
+      ["Night", "Keep"],
+    ],
+    text: "Alternative",
+  });
+  expect(Object.keys(JSON.parse(answers.get()))).toEqual(["another"]);
+});
 
 it("never reads the contents of a comparison from another Room", async () => {
   const { desktop } = comparison("another");

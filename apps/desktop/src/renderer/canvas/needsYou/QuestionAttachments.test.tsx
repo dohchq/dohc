@@ -243,7 +243,11 @@ it("lets the reader pair two pictures once and revisit the saved comparison", ()
     state: "open" as const,
     options: ["Tiles", "Poster"],
   };
-  const view = render(<CompareOnCanvas message={question} poll={poll} compare={compare} />);
+  const tracked = {
+    ...question,
+    attachments: question.attachments!.map((file) => ({ ...file, objectId: file.attachmentId })),
+  };
+  const view = render(<CompareOnCanvas message={tracked} poll={poll} compare={compare} />);
   const button = () => screen.getByRole("button", { name: "Compare on canvas" });
   fireEvent.click(button());
   expect(compare).not.toHaveBeenCalled();

@@ -8,6 +8,7 @@ import {
   bindDecision,
   boundsBesideRoom,
   placeDecision,
+  decisionOn,
   isDecisionCard,
   type DecisionPlacement,
 } from "@dohc/workspace-contracts/canvas";
@@ -50,7 +51,7 @@ import {
   readCanvasLayout,
   readRoomLayout,
 } from "../workspaces/roomLayout";
-import { agentRoomStanding, roomChannel, roomOf } from "../workspaces/room";
+import { agentRoomStanding, ownRoomMessage, roomChannel, roomOf } from "../workspaces/room";
 import { HIDDEN_IN_NAMES } from "@dohc/workspace-contracts/names";
 import { isAppFolder } from "@dohc/workspace-core/sites";
 import type { CliServerOptions, CliWorkspaceContext } from "./cliServer";
@@ -745,6 +746,11 @@ async function comparePictures(
   );
   if (!poll) throw new CliCommandError("Choose an open poll in this Room.");
   const message = await store.getMessage({ workspaceId, messageId });
+  if (
+    message.author.kind !== "agent" ||
+    !ownRoomMessage(options.roomHome?.(workspaceId) ?? null)(message)
+  )
+    throw new CliCommandError("Choose an open question from your agent in this Room.");
   const decision = bindDecision({ ...input, threadId, messageId }, message, poll);
   if (!decision)
     throw new CliCommandError(
@@ -762,6 +768,11 @@ async function comparePictures(
       );
   }
   check();
+  const existing = decisionOn(layout.cards, decision);
+  if (existing && JSON.stringify(existing.decision.images) !== JSON.stringify(decision.images))
+    throw new CliCommandError(
+      "This question already has a different pairing. Check the comparison on the canvas.",
+    );
   const { layout: next, card, status } = placeDecision(layout, decision, bounds);
   return {
     check,

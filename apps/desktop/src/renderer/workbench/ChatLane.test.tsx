@@ -609,6 +609,49 @@ describe("ChatLane", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it("keeps a personal poll answerable when it is outside Needs You", async () => {
+    const poll = message({ id: "poll", body: "Which frame?", authorKind: "human" });
+    poll.attachments = ["one", "two"].map((attachmentId) => ({
+      attachmentId,
+      objectId: attachmentId,
+      threadId: poll.threadId,
+      messageId: poll.id,
+      pathHint: attachmentId + ".png",
+      targetKind: "file",
+      createdAtMs: 1,
+    }));
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [poll] });
+    bridgeMock.listChatThreadDecisions.mockResolvedValue({
+      decisions: [
+        {
+          threadId: poll.threadId,
+          messageId: poll.id,
+          atMs: 1,
+          state: "open",
+          options: ["First", "Second"],
+        },
+      ],
+    });
+    render(
+      <WorkspaceSessionProvider workspaceId="workspace-a">
+        <ReactionStoreProvider workspaceId="workspace-a">
+          <PendingSendsProvider workspaceId="workspace-a">
+            <RoomLane
+              workspaceId="workspace-a"
+              channel={channel({ id: "channel-1", type: "chat" })}
+              mentionCandidates={[]}
+              onError={onError}
+              revision={0}
+              compare={vi.fn()}
+            />
+          </PendingSendsProvider>
+        </ReactionStoreProvider>
+      </WorkspaceSessionProvider>,
+    );
+    await screen.findByText("First");
+    expect(screen.queryByText("Compare on canvas")).toBeNull();
+  });
+
   describe("returning to a resolved poll's answer", () => {
     function resolvedPoll(body: string, chosenOption?: string, parentMessageId?: string) {
       const poll = message({ id: "poll", body: "Which layout?", createdAtMs: 1 });

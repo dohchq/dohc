@@ -40,6 +40,8 @@ import { ChatMarkdown } from "../../workbench/ChatMarkdown";
 import { chatAuthorLabel } from "../../workbench/chatMessages";
 import { showMessage } from "../../workbench/chatsOnScreen";
 import { changeFileOf, DecisionStatus } from "../../workbench/ChatPosts";
+import { roomPollAnswer, takeAnswers } from "../../workbench/MultiPollDock";
+import type { TextDraft } from "../../workbench/textDraft";
 import { PeekLoading } from "../../workbench/peekSummary";
 import { WorkStatus } from "../../workbench/WorkCard";
 import { WorkRefDisclosure, WorkRefPeekBody } from "../../workbench/workReferences";
@@ -253,6 +255,7 @@ function useChatAnswer(
 /** Only the Room's own question can be answered here. A saved placement
  * remains useful after resolution, when there is no longer a waiting card. */
 export function DecisionWidget({
+  answers,
   decision,
   channelId,
   store,
@@ -260,6 +263,7 @@ export function DecisionWidget({
   revision,
   focus,
 }: {
+  answers: TextDraft;
   decision: DecisionCard["decision"];
   channelId: string;
   store: NeedsYouStore;
@@ -281,6 +285,27 @@ export function DecisionWidget({
   const { read, asked, draft, setNote, sending, error, failure, markAgain, answerOption } =
     useChatAnswer({ id, threadId, messageId, post: false }, store, home, !waiting, channelId);
   useRevisionChange(revision, read.retry);
+  const frames = asked && decisionImages(decision, asked.message, asked.decision);
+  const movable =
+    waiting &&
+    !sending &&
+    shown === home.workspaceId &&
+    frames &&
+    asked?.decision.state === "open" &&
+    changeFileOf(asked.message) === undefined;
+  const saved = useSyncExternalStore(answers.subscribe, answers.get);
+  const roomDraft = useMemo(
+    () =>
+      movable && asked?.decision.options
+        ? roomPollAnswer(saved, messageId, asked.decision.options)
+        : undefined,
+    [movable, asked, messageId, saved],
+  );
+  useLayoutEffect(() => {
+    if (!roomDraft || answers.get() !== saved || drafts.hasChatDraft(id)) return;
+    const release = takeAnswers(answers, [messageId]);
+    if (drafts.adoptChat(id, roomDraft)) release();
+  }, [answers, saved, drafts, id, messageId, roomDraft]);
   if (shown !== home.workspaceId) return null;
   if (read.error !== null || read.value === null)
     return (
@@ -290,7 +315,6 @@ export function DecisionWidget({
     );
   if (!asked) return <Loading />;
   const open = () => home.openChat({ channelId, threadId, messageId });
-  const frames = decisionImages(decision, asked.message, asked.decision);
   if (!frames || changeFileOf(asked.message) !== undefined)
     return (
       <div className="cv-empty">
@@ -326,7 +350,7 @@ export function DecisionWidget({
       open={open}
       sending={sending}
       send={
-        waiting && !resolved && !draft.posted
+        waiting && !resolved && !draft.posted && !roomDraft
           ? (option) => void answerOption(option, note)
           : undefined
       }
@@ -341,7 +365,7 @@ export function DecisionWidget({
               label="Close"
               written={recovery}
               unsure={failure !== null}
-              next={() => stack.leave(id)}
+              next={() => (stack.holds(id) ? stack.leave(id) : drafts.clear(id))}
             >
               This question was answered elsewhere.
             </Ended>
@@ -349,6 +373,8 @@ export function DecisionWidget({
         </>
       ) : (
         <>
+          {!waiting && !sending && <p>Answer this question in Room.</p>}
+          {roomDraft && <p>Finish your draft in Room.</p>}
           {error && (
             <p role="alert" className="cv-needs-failure">
               {error}

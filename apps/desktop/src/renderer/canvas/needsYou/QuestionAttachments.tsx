@@ -212,6 +212,9 @@ export function CompareOnCanvas({
     ),
   );
   if (!pairs[0] || !pairs[1]) return null;
+  const sameName = basenameOf(files[0]!.pathHint!) === basenameOf(files[1]!.pathHint!);
+  const label = (file: ChatAttachmentRecord) =>
+    sameName ? file.pathHint! : basenameOf(file.pathHint!);
   return pairing ? (
     <div className="flex flex-col items-start gap-1 text-xs">
       <span>Which picture is “{options[0]}”?</span>
@@ -219,18 +222,13 @@ export function CompareOnCanvas({
         <SecondaryButton
           size="compact"
           key={file.attachmentId}
+          aria-label={label(file)}
           onClick={() => {
             pair(false);
             compare(pairs[i]!);
           }}
         >
-          <MiddleCutName
-            name={
-              basenameOf(files[0]!.pathHint!) === basenameOf(files[1]!.pathHint!)
-                ? file.pathHint!
-                : basenameOf(file.pathHint!)
-            }
-          />
+          <MiddleCutName name={label(file)} />
         </SecondaryButton>
       ))}
       <GhostButton onClick={() => pair(false)}>Cancel</GhostButton>

@@ -403,8 +403,8 @@ it("links choices to tracked pictures regardless of sort order and keeps one pla
     id: key.messageId,
     threadId: key.threadId,
     attachments: [
-      { ...key, pathHint: "a.png", attachmentId: "first" },
-      { ...key, pathHint: "z.png", attachmentId: "last" },
+      { ...key, pathHint: "a.png", attachmentId: "first", objectId: "a" },
+      { ...key, pathHint: "z.png", attachmentId: "last", objectId: "z" },
     ],
   };
   const poll = { ...key, options: ["Light", "Dark"], state: "open" };
@@ -416,6 +416,12 @@ it("links choices to tracked pictures regardless of sort order and keeps one pla
     ],
   };
   const decision = bindDecision(input, message, poll)!;
+  const untracked = {
+    ...message,
+    attachments: message.attachments.map((a) => ({ ...a, objectId: undefined })),
+  };
+  expect(bindDecision(input, untracked, poll)).toBeUndefined();
+  expect(decisionImages(decision, untracked, poll)).toBeUndefined();
   expect(decision.images.map((i) => i.attachmentId)).toEqual(["last", "first"]);
   expect(
     bindDecision({ ...input, images: [input.images[0]!, input.images[0]!] }, message, poll),
@@ -432,5 +438,18 @@ it("links choices to tracked pictures regardless of sort order and keeps one pla
   expect(saved.cards.filter(isDecisionCard)).toEqual([card]);
   expect(print(layout)).not.toContain("z.png");
   expect(placeDecision(saved, decision, bounds).card).toEqual(card);
+  const base = { ...saved, cards: [room] };
+  const second = placeDecision(base, decision).layout;
+  expect(JSON.parse(combineLayouts(print(base), print(saved), print(second))).cards).toHaveLength(
+    2,
+  );
+  const reversed = placeDecision(base, {
+    ...decision,
+    images: decision.images.map((image, i) => ({
+      ...image,
+      attachmentId: decision.images[1 - i]!.attachmentId,
+    })),
+  }).layout;
+  expect(() => combineLayouts(print(base), print(saved), print(reversed))).toThrow(LayoutConflict);
   expect(workReferences(saved.cards)).toEqual([]);
 });

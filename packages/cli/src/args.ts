@@ -2942,7 +2942,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         ],
         notes: [
           "Run dohc chat link --path <path> on the Markdown file or the app or list folder. For one Data Collection record, add --record <JSON ID> to that command, preserving the ID's type. Add --table if needed. Place the 43 characters inside the work link. Omit --view for a record. Repeating a placement returns the existing widget.",
-          "For a visual choice, first post one poll with two options and two attached images. Pass --decision with { threadId, messageId, images: [{ option, path }, { option, path }] }. Use the returned IDs, exact labels and attached workspace paths. Omit the reference and --view. Retry placement without reposting the poll.",
+          "For a visual choice, first post one poll as an agent in a private Room with two options and two attached images. Pass --decision with { threadId, messageId, images: [{ option, path }, { option, path }] }. Use the returned IDs, exact labels and attached workspace paths. Omit the reference and --view. Retry placement without reposting the poll.",
           "A view is { kind: table|board|calendar, field, search, filters, sort }. A calendar needs a date field and a board needs a field to group by, using a field id from dataset describe. With --view, the same list can have one widget per kind and field.",
         ],
         parse: (input) => {

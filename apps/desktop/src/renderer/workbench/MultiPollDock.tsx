@@ -68,6 +68,26 @@ function readAnswers(saved: string): z.infer<typeof UnsentAnswers> {
 const saveAnswers = (answers: TextDraft, next: z.infer<typeof UnsentAnswers>) =>
   answers.set(Object.keys(next).length > 0 ? JSON.stringify(next) : "");
 
+// Once a poll has a comparison, both views use the same answer. Preserve
+// notes on the other options without ever adding them to the selected reply.
+export function roomPollAnswer(saved: string, messageId: string, options: readonly string[]) {
+  if (!saved) return;
+  const answer = readAnswers(saved)[messageId];
+  if (!answer) return;
+  const { choice, notes, other } = answer;
+  const entries: [string, string][] = [];
+  options.forEach((option, i) => {
+    const note = notes[i];
+    if (note) entries.push([option, note]);
+  });
+  if (typeof choice !== "number" && !other && !entries.length) return;
+  return {
+    option: typeof choice === "number" ? options[choice] : undefined,
+    text: other,
+    notes: entries,
+  };
+}
+
 function openDrafts(
   saved: string,
   decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>,

@@ -76,6 +76,7 @@ const NO_RUNS: Readonly<Record<string, ChatRunRecord>> = {};
 export function ChatLane(props: {
   /** Only the private home can read question pictures from the local workspace. */
   previewQuestionFiles?: boolean;
+  canCompare?: (message: ChatMessageRecord) => boolean;
   comparisons?: readonly DecisionCard[];
   compare?: (decision: DecisionCard["decision"], inRoom?: boolean) => void;
   workspaceId: string;
@@ -619,6 +620,7 @@ export function ChatLane(props: {
         !props.compare ||
         !props.comparisons?.length ||
         !poll ||
+        (poll.state === "open" && !props.canCompare?.(message)) ||
         changeFileOf(message) !== undefined ||
         postThreadIds.includes(message.threadId)
       )
@@ -626,7 +628,7 @@ export function ChatLane(props: {
       const card = decisionOn(props.comparisons, poll);
       if (card && decisionImages(card.decision, message, poll)) return card;
     },
-    [props.compare, props.comparisons, decisionsByMessage, postThreadIds],
+    [props.compare, props.canCompare, props.comparisons, decisionsByMessage, postThreadIds],
   );
   const isExcludedFromBatch = useCallback(
     (message: ChatMessageRecord) =>
@@ -800,6 +802,7 @@ export function ChatLane(props: {
             />
           ) : null}
           {props.compare &&
+            (comparison || props.canCompare?.(message)) &&
             !postThreadIds.includes(message.threadId) &&
             decision?.options?.length === 2 &&
             changeFile === undefined && (
@@ -895,6 +898,7 @@ export function ChatLane(props: {
       readOnly,
       props.previewQuestionFiles,
       props.compare,
+      props.canCompare,
       comparisonFor,
       postThreadIds,
       props.messageFooter,

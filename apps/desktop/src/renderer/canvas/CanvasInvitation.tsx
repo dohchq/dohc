@@ -8,6 +8,7 @@ import {
 } from "@dohc/security-contract/share-selector";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
+import { isDecisionCard } from "@dohc/workspace-contracts/canvas";
 import { isBrowserCard, isKnownCard } from "../../canvasLayout";
 import type { ShareAccess } from "../../ipc/bridgeContract";
 import { basenameOf, dirnameOf } from "../path";
@@ -66,6 +67,10 @@ function widgetRows(
   const picks = new Map(included.map((list) => [list.datasetId, list.operationIds]));
   for (const card of cards) {
     const { reference } = card;
+    if (isDecisionCard(card)) {
+      rows.set(card.id, { name: "Comparison", detail: "Comparison left out" });
+      continue;
+    }
     if (!isKnownCard(card)) {
       rows.set(card.id, { name: "Unknown widget", detail: "Left out · needs a newer dohc" });
       continue;

@@ -179,6 +179,7 @@ import {
   EarlierChats,
   EarlierChatsButton,
   RoomAgents,
+  roomAnswers,
 } from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
@@ -3307,6 +3308,7 @@ function Desk({
         .pending.find(
           (q) =>
             q.kind === "chat" &&
+            !q.post &&
             q.threadId === decision.threadId &&
             q.messageId === decision.messageId &&
             q.channelId === record.channel.id,
@@ -3319,6 +3321,10 @@ function Desk({
         return;
       }
       if (existing) return showComparison(canvas, existing.id, question);
+      if (!question) {
+        notice("This question is no longer waiting here. Check the latest reply in Room.");
+        return;
+      }
       let card: string | undefined;
       const { changed, step } = change(canvas, (layout) => {
         const placed = placeDecision(layout, decision);
@@ -4575,6 +4581,10 @@ const CanvasLayer = memo(function CanvasLayer({
   useSparks(root, seen, workspaceId, placements, visible);
   const visit = useCallback<Visit>((questions) => deskRef.current.visit(questions), [deskRef]);
   const roomId = record.channel.id;
+  const answers = useMemo(
+    () => roomAnswers({ workspaceId, channel: record.channel, report }),
+    [workspaceId, record.channel, report],
+  );
   const lightsHere = useMemo(
     () => ({ lights: agentLights, canvasId: canvas, roomId }),
     [agentLights, canvas, roomId],
@@ -4854,6 +4864,7 @@ const CanvasLayer = memo(function CanvasLayer({
           <DecisionWidget
             key={JSON.stringify(p.decision)}
             decision={p.decision}
+            answers={answers}
             channelId={roomId}
             store={d.questionStore}
             home={d.questionHome}
@@ -5076,6 +5087,7 @@ const CanvasLayer = memo(function CanvasLayer({
       focusRoomHere,
       comparisons,
       compare,
+      answers,
       roomId,
       roomFocusHere,
       questionHere,

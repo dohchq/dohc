@@ -1912,6 +1912,22 @@ describe("CLI socket server", () => {
         images,
       };
       const place = () => invokeAny("canvasPlace", { ...owner(), decision });
+      const personal = await context.store.sendMessage({
+        workspaceId: WORKSPACE_ID,
+        threadId: thread.id,
+        authorActorKey: null,
+        author: { kind: "human", displayName: "Sam" },
+        body: "Which frame?",
+        needsDecision: true,
+        options: images.map((i) => i.option),
+        attachments,
+      });
+      await expect(
+        invokeAny("canvasPlace", {
+          ...owner(),
+          decision: { ...decision, messageId: cliMessageId(personal.id) },
+        }),
+      ).rejects.toThrow(/agent/);
       await expect(
         invokeAny("canvasPlace", {
           ...owner(),

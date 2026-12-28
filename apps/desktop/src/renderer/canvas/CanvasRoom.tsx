@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { History as HistoryIcon, X } from "lucide-react";
 import { z } from "zod";
@@ -193,6 +194,13 @@ function AgentSymbol({ agent }: { agent?: Agent }) {
 const roomScope = (workspaceId: string, channel: CanvasContext["channel"]) =>
   "dohc:room:" + JSON.stringify([workspaceId, channel.wireId ?? channel.id]);
 
+export const roomAnswers = ({
+  workspaceId,
+  channel,
+  report,
+}: Pick<CanvasContext, "workspaceId" | "channel" | "report">) =>
+  roomDraft(roomScope(workspaceId, channel) + ":answers", report);
+const noQuestions = () => () => {};
 export function appendDrawingDraft(
   ctx: Pick<CanvasContext, "workspaceId" | "channel" | "report" | "open">,
   paths: string[],
@@ -430,7 +438,24 @@ const Room = memo(function Room({
     ctx.versionEpoch,
   );
   const [text] = useState(() => roomDraft(scope, report));
-  const [answers] = useState(() => roomDraft(scope + ":answers", report));
+  const [answers] = useState(() => roomAnswers(ctx));
+  const stack = questionStore?.stack;
+  const pending = useSyncExternalStore(
+    stack?.subscribe ?? noQuestions,
+    () => stack?.view().pending,
+  );
+  const canCompare = useCallback(
+    (message: ChatMessageRecord) =>
+      !!pending?.some(
+        (q) =>
+          q.kind === "chat" &&
+          !q.post &&
+          q.channelId === channel.id &&
+          q.threadId === message.threadId &&
+          q.messageId === message.id,
+      ),
+    [pending, channel.id],
+  );
   const replyDraft = useRoomReplyDraft(scope, report);
   const { undoAgentRun } = ctx;
   const undoRun = useMemo(
@@ -532,6 +557,7 @@ const Room = memo(function Room({
           previewQuestionFiles={!shared}
           comparisons={comparisons}
           compare={shared ? undefined : compare}
+          canCompare={canCompare}
           asking={!!question.panel}
           onAskAgent={(message, reveal) => {
             setChoice("");

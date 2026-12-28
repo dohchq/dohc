@@ -344,7 +344,11 @@ export const hasNewerSettings = (layout: Layout) =>
   [
     newerFields(Layout, layout),
     ...layout.cards.map((c) =>
-      isKnownCard(c) ? newerFields(isBrowserCard(c) ? BrowserCard : WorkCard, c) : c,
+      isDecisionCard(c)
+        ? newerFields(DecisionCard, c)
+        : isKnownCard(c)
+          ? newerFields(isBrowserCard(c) ? BrowserCard : WorkCard, c)
+          : c,
     ),
   ].some((fields) => Object.keys(fields).length > 0);
 
@@ -382,7 +386,23 @@ export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
       .filter((c): c is WorkCard => !before.has(c.id) && isWorkCard(c))
       .map(placement),
   );
+  // A poll has one pairing. Independently placing it must not make
+  // opposite choices appear to refer to the same picture.
+  const paired = [...mine.values()].filter(isDecisionCard);
   for (const c of theirs.values()) {
+    if (!mine.has(c.id) && !before.has(c.id) && isDecisionCard(c)) {
+      const existing = decisionOn(paired, c.decision);
+      if (existing) {
+        if (
+          before.has(existing.id) ||
+          JSON.stringify(existing.decision.images) !== JSON.stringify(c.decision.images) ||
+          JSON.stringify(newerFields(DecisionCard, existing)) !==
+            JSON.stringify(newerFields(DecisionCard, c))
+        )
+          throw new LayoutConflict();
+        theirs.delete(c.id);
+      }
+    }
     if (!mine.has(c.id) && !before.has(c.id) && isWorkCard(c) && added.has(placement(c)))
       theirs.delete(c.id);
   }
@@ -507,6 +527,7 @@ function pictures(input: DecisionPlacement | Bound, message: PictureMessage, pol
     const { attachmentId, pathHint: path, objectId, headingAnchor } = matches[0]!;
     if (
       !path ||
+      !objectId?.trim() ||
       headingAnchor ||
       !isSafeRelativePath(path) ||
       fileKindForPath(path).displayKind !== "image"
