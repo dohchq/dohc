@@ -491,7 +491,8 @@ const press = async (name: string, within?: ParentNode) => {
 };
 const dialog = () => document.querySelector("dialog");
 const asked = () => settle(() => dialog() !== null);
-const slot = () => host.querySelector('[aria-label="Unsent list changes"]');
+const slot = () =>
+  host.querySelector('[aria-label="Unsent list changes"], [aria-label="List changes"]');
 const cards = () => host.querySelector("section.cv-card")!;
 
 async function open(path: string) {
@@ -1366,6 +1367,69 @@ describe("the account", () => {
 });
 
 describe("signing out", () => {
+  async function savedNotice() {
+    await openTrip();
+    fates = ["lost-answer", { rulesChanged: true }];
+    await add("Ferry");
+    await shows("dohc could not confirm this change.");
+    await goTo("Work");
+    await press("Try again", slot()!);
+    await shows("This record had already saved.");
+  }
+
+  it("doesn't warn about losing a confirmed record before OK", async () => {
+    const moved = vi.spyOn(navigate, "to").mockReturnValue();
+    await savedNotice();
+    expect(leaving()).toBe(false);
+    const files = [...host.querySelectorAll("a")].find((each) => each.textContent === "Files")!;
+    await act(async () => files.click());
+    expect(moved).toHaveBeenCalled();
+    await press("Sign out");
+    expect(dialog()).toBeNull();
+    await settle(() => host.querySelector('input[type="password"]') !== null);
+  });
+
+  it("counts only the unconfirmed change alongside a saved notice", async () => {
+    await savedNotice();
+    await goTo("Trip");
+    fates = ["lost-request"];
+    await edit("1010");
+    await shows("dohc could not confirm this change.");
+    expect(leaving()).toBe(true);
+    const files = [...host.querySelectorAll("a")].find((each) => each.textContent === "Files")!;
+    await act(async () => files.click());
+    await asked();
+    expect(dialog()!.textContent).toContain("1 list change in this tab hasn't been confirmed.");
+    await press("Cancel", dialog()!);
+    await press("Sign out");
+    await asked();
+    expect(dialog()!.textContent).toContain("1 list change in this tab hasn't been confirmed.");
+  });
+
+  it("keeps a saved notice private during a failed account check", async () => {
+    await savedNotice();
+    sessionFails = true;
+    await sleep();
+    await wake();
+    await shows("dohc could not check your account.");
+    expect(text()).not.toContain("Ferry");
+    expect(text()).not.toContain("unsent list");
+    expect(leaving()).toBe(false);
+    sessionFails = false;
+    await press("Try again", slot()!);
+    await shows("This record had already saved.");
+  });
+
+  it("clears a saved notice without reporting lost work on session expiry", async () => {
+    await savedNotice();
+    await sleep();
+    user = null;
+    await wake();
+    await settle(() => host.querySelector('input[type="password"]') !== null);
+    expect(text()).not.toContain("were deleted");
+    expect(text()).not.toContain("Ferry");
+  });
+
   it("asks nothing when this tab keeps no change", async () => {
     await openTrip();
     await press("Sign out");

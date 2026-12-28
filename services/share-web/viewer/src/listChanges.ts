@@ -173,6 +173,10 @@ export class ListChanges {
   get count() {
     return this.#snapshot.changes.length;
   }
+  /** A saved notice stays private until OK, but leaving cannot lose that record. */
+  get unconfirmedChanges() {
+    return this.#snapshot.changes.filter((change) => change.state !== "saved");
+  }
   get account() {
     return this.#account;
   }
@@ -255,7 +259,7 @@ export class ListChanges {
   signedOut() {
     this.#session = {};
     this.#stopChecking();
-    const deleted = this.#snapshot.deleted || this.count > 0;
+    const deleted = this.#snapshot.deleted || this.unconfirmedChanges.length > 0;
     this.#keep([]);
     this.#set({ deleted });
   }
@@ -316,8 +320,9 @@ export class ListChanges {
       if (this.#checking?.controller !== controller) return "late";
       this.#checking = null;
       this.#failed = false;
-      const same = user !== null && user.id === this.#account,
-        before = this.count;
+      const same = user !== null && user.id === this.#account;
+      const deleted =
+        user === null && (this.#snapshot.deleted || this.unconfirmedChanges.length > 0);
       if (!same) this.#session = {};
       if (same) this.#unsure = this.#away;
       this.#other = user !== null && !same;
@@ -326,7 +331,7 @@ export class ListChanges {
         hidden: this.#away || (!same && this.#copies.size > 0),
         checkFailed: false,
         // Someone else signed in learns nothing of what went.
-        deleted: user === null && (this.#snapshot.deleted || this.count < before),
+        deleted,
       });
       this.onUser?.(user);
       return same ? "same" : "other";
@@ -555,7 +560,7 @@ export class ListChanges {
   }
   /** Whether the browser should ask before the page goes. */
   warns() {
-    return this.count > 0 && !this.#leaving;
+    return this.unconfirmedChanges.length > 0 && !this.#leaving;
   }
 }
 
