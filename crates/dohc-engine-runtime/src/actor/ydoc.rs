@@ -321,6 +321,7 @@ impl ActorHandle {
         &self,
         workspace_id: String,
         input: dohc_engine_collab::owner_outbox::enrollment::OwnerEnrollmentInput,
+        leases: dohc_engine_collab::LeaseRegistry,
         limits: dohc_engine_collab::OwnerOutboxLimits,
         now_ms: i64,
         token: CancellationToken,
@@ -336,6 +337,17 @@ impl ActorHandle {
                 &input.binding.main_version_id,
                 &input.binding.object_id,
             )?;
+            // A pull can park an edit behind the open editor without moving
+            // the captured head. Installing the owner draft would switch the
+            // editor's resync away from the drain that writes that edit to
+            // disk. Treat the capture as stale until the editor catches up.
+            let claim = &input.binding.lineage_claim_id;
+            if !input.recovery
+                && leases.bound_claim(&key).as_ref() == Some(claim)
+                && dohc_engine_sync::live_session_has_drainable_deferred_ydoc(store, &key, claim)?
+            {
+                return Ok(Err(OwnerOutboxError::ParentMismatch));
+            }
             cache.remove(&key);
             Ok(owner_commit(store.write_with(&NoFaults, |tx| {
                 dohc_engine_collab::owner_outbox::enrollment::enroll_in_tx(

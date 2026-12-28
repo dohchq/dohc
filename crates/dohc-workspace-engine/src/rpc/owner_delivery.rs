@@ -886,6 +886,7 @@ impl EngineService {
                     host_vector: bytes,
                     recovery: params.recovery,
                 },
+                self.leases.scoped(&guard.open.root),
                 limits,
                 now_ms()?,
                 cancellation.token(),
