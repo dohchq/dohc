@@ -1049,6 +1049,12 @@ test("22 lists refused partway all arrive once after a retry", async () => {
   await shoot(desk, "lists-refused");
   say(`refused: ${await storageWords(desk)}`);
   const words = await desk.getByRole("alert").allInnerTexts();
+  const settings = desk.getByTestId("settings-row-sync-workspace");
+  await settings.scrollIntoViewIfNeeded();
+  const message = await settings.innerText();
+  say("Settings explains storage limit: "+message.includes("storage limit"));
+  say("Alert reports rules changed: "+words.some(text=>text.includes("rules changed")));
+  await shoot(desk,"lists-refused-settings");
   for (const alert of words) say(`the app says: ${alert.replaceAll("\n", " | ")}`);
   expect(await listsOf(desk, home.workspaceId)).toEqual(names);
   let tries = 0;
@@ -1076,7 +1082,7 @@ test("22 lists refused partway all arrive once after a retry", async () => {
   say(`sync turned on after ${tries} more tries`);
   expect(tries).toBeGreaterThan(0);
   await allListsArrive(pc, who, web, home.workspaceId, names);
-  expect(words.join(" ")).toContain("storage limit");
+  expect(message).toContain("storage limit");
 });
 
 test("22 lists start syncing with room to spare", async () => {
