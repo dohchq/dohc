@@ -270,6 +270,7 @@ describe("local document Collection apps", () => {
   it("pages records and scans file metadata past the same nested folder", async () => {
     const f = await fixture();
     const files = f.engine.files();
+    const listFiles = vi.spyOn(f.engine.api, "listFiles");
     const first = "trip/responses/a.md",
       last = "trip/responses/b0.md";
     const text = "---\ndestination: Tokyo\nnote: private\n---\n";
@@ -277,19 +278,50 @@ describe("local document Collection apps", () => {
     files.set(first, text);
     files.set("trip/responses/b/nested.md", text);
     files.set(last, text);
+    files.set("trip/responses/z/nested.md", text);
     const page = await f.list({ limit: 1 });
     expect(page).toEqual({
       records: [{ path: first, recordId: null, fields: { destination: "Tokyo" } }],
       nextPath: first,
     });
+    expect(listFiles).toHaveBeenCalledTimes(2);
+    listFiles.mockClear();
     expect(await f.list({ limit: 1, afterPath: first })).toMatchObject({
       records: [{ path: last }],
       nextPath: null,
     });
+    expect(listFiles).toHaveBeenCalledTimes(1);
+    listFiles.mockClear();
     const { publicationId, authorityRevision } = f.published;
     expect(await f.host.apps.collectionFiles(publicationId, authorityRevision)).toEqual(
       [first, last].map((path) => ({ path, latestMomentId: path, sha256: text })),
     );
+    expect(listFiles).toHaveBeenCalledTimes(2);
+  });
+
+  it("seeks past only the trailing subtree of a shortened metadata page in byte order", async () => {
+    const f = await fixture();
+    const files = f.engine.files();
+    const folder = "trip/responses";
+    const records = ["a0.md", "folder0.md", "\uE000.md", "😀.MD"].map(
+      (name) => `${folder}/${name}`,
+    );
+    for (const path of records) files.set(path, "");
+    files.set(`${folder}/a/nested.md`, "");
+    files.set(`${folder}/folder0`, "");
+    for (let i = 0; i < 1_000; i++) files.set(`${folder}/folder/sub/${i}.md`, "");
+    const list = f.engine.api.listFiles;
+    // a/nested.md, a0.md, collection.yaml, then the first entry in folder/.
+    const pages = vi
+      .spyOn(f.engine.api, "listFiles")
+      .mockImplementationOnce((input) => list({ ...input, limit: 4 }));
+    const { publicationId, authorityRevision } = f.published;
+    const found = await f.host.apps.collectionFiles(publicationId, authorityRevision);
+    expect(found.map((file) => file.path)).toEqual(records);
+    expect(pages.mock.calls.map(([input]) => input)).toEqual([
+      { folder, versionId: "main", limit: 500 },
+      { folder, versionId: "main", limit: 500, afterPath: `${folder}/folder0` },
+    ]);
   });
 
   it("reads the first overflowing record but leaves later engine failures for the next page", async () => {
