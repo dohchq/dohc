@@ -299,6 +299,7 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
     "android",
     "together",
     "windows",
+    "new-tests",
   ]);
   assert.equal(workflowExpression(job.name, workflowContext()), "PR verification");
   assert.equal(
@@ -438,7 +439,10 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
       {
         env: {
           ...process.env,
-          JOBS: JSON.stringify(jobs),
+          JOBS: JSON.stringify({
+            "new-tests": { result: event === "pull_request" ? "success" : "skipped" },
+            ...jobs,
+          }),
           EVENT_NAME: event,
           REQUESTED_GATE: "all",
           TIMING_JOBS: JSON.stringify(completed),
@@ -483,6 +487,8 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
     none = jobs();
   assert.equal(run(all).status, 0);
   assert.equal(run(none).status, 0);
+  for (const result of ["failure", "cancelled", "skipped"])
+    assert.equal(run({ ...none, "new-tests": { result } }).status, 1, `new tests ${result}`);
   for (const name of [
     "javascript-engine",
     "javascript-prepare",
