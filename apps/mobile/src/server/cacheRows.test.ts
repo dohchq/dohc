@@ -106,6 +106,19 @@ describe("saving views", () => {
       "page:3.md",
     ]);
   });
+
+  it("counts each view's exact bytes, wherever its emoji fall", async () => {
+    const disk = keptDisk();
+    const { files } = launch(disk);
+    const emoji = "😀".repeat(20_000);
+    files.write(SCOPE_A, () => ({
+      views: [saved("page:even.md", emoji), saved("page:odd.md", `會\ud800${emoji}`)],
+    }));
+    await files.flush();
+    const rows = disk.cache.sql("SELECT bytes, length(CAST(value AS BLOB)) AS real FROM view_rows");
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row.bytes).toBe(row.real);
+  });
 });
 
 describe("deleting views", () => {
