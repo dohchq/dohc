@@ -31,6 +31,7 @@ it("uses the same isolated subscription session flags, with MCP only on the dohc
       "--ignore-rules",
       "--ephemeral",
       "workspace-write",
+      "features.apps=false",
       'forced_login_method="chatgpt"',
     ]),
   );

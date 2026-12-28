@@ -780,6 +780,8 @@ it("excludes the tab opened before the idle check and tracks later named edits o
   expect(checked).not.toHaveBeenCalled();
   notes.rememberPages([{ ...card, source: { kind: "file", path } }]);
   notes.file(card.id, "before");
+  notes.seen(card.id);
+  expect(notes.changed()).toBe(false);
   const tokens = vi.fn(async () => ({ tokens: ["after"] }));
   home.named.fileTokens = tokens;
   const save = (file: string) =>
