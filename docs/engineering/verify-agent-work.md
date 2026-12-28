@@ -1,13 +1,29 @@
-# Verify desktop work
+# Verify a change
 
-Commands and rules for worktree setup, local QA, previews, and PR verification.
+Work in a separate checkout or worktree for each change. Keep its dependencies, builds, profiles and test data isolated. Run commands from the repository root.
 
 ## Prepare the checkout
 
-1. Work in a worktree from your target base with isolated dependencies, builds, and profiles. (Windows requires PowerShell 7 `pwsh.exe` on `PATH`.)
-2. Run `pnpm setup:worktree`. On Linux, also run `pnpm exec playwright install-deps chromium` once (requires admin).
-3. Run `pnpm run doctor` (`pnpm doctor` is pnpm's own command).
-4. Run `pnpm qa:prepare` to build the native engine and desktop (desktop tests reject missing or stale builds).
+### Run a focused check
+
+Start with [one unit test](../../CONTRIBUTING.md#run-one-test). Choose the command that matches the file.
+
+| Goal | Command |
+| --- | --- |
+| One workspace Vitest file, with its package configuration and runtime build if needed | `pnpm test apps/desktop/src/renderer/canvas/useCanvasLayouts.test.tsx` |
+| An example included in [desktop Vitest](../../apps/desktop/vitest.config.ts) | `pnpm test examples/family-supper/supper.test.mts` |
+| One named test, using a package-relative path | `pnpm --filter @dohc/workspace-core exec vitest run src/paths.test.ts -t "reserves the top-level"` |
+| Repository tooling (Node test runner) | `node --test scripts/verification/js-tests.test.mjs` |
+| All test steps for a package | `pnpm test --package @dohc/workspace-core` |
+| See which checks a branch and local edits select, including untracked files | `pnpm verify:plan --base origin/main` |
+
+Direct Vitest commands skip the build. For tests importing the app runtime, run `pnpm --filter @dohc/app-backend-runtime build` first and after runtime changes. Check the summary for skipped tests. For tests that need the native engine, prepare it below and set `DOHC_REQUIRE_ENGINE_E2E=1` to fail if it's missing.
+
+### Prepare desktop and native tests
+
+1. Install the [pinned Rust toolchain](../../rust-toolchain.toml) in addition to the [unit test prerequisites](../../CONTRIBUTING.md#run-one-test).
+2. Run `pnpm setup:worktree`. This installs dependencies, checks Electron and runs the doctor. To repeat diagnostics use `pnpm run doctor` (`pnpm doctor` is pnpm's own command). On Linux, also run `pnpm exec playwright install-deps chromium` once (requires admin).
+3. Run `pnpm qa:prepare` for tests that use a built engine or desktop. `pnpm qa:smoke` and `pnpm qa:e2e` handle preparation themselves.
 
 For local Rust checks, install versions matching `.github/workflows/pr-checks.yml` within the [Rust build budget](../../.agents/skills/rust-gate/SKILL.md#cargo-outside-the-gate):
 
@@ -19,11 +35,12 @@ cargo install cargo-nextest --locked --version 0.9.143
 
 ## Prove the change
 
-While you edit, run only the checks for what you changed. Run the full `pnpm test:repo` once, after your last edit.
+For a bug fix, show the focused test failing before the fix and passing afterward. After the last edit, run `pnpm fmt` on the changed JS/TS files, typecheck affected packages and run `pnpm test:repo:source`. For repository tooling, run `pnpm test:repo` instead, which includes the source checks. See [repository tests](#repository-tests) for how the gate selects these.
 
 Save a long command's full output to a file and search the file. Don't rerun the command to filter its output differently:
 
 ```sh
+node -e "require('node:fs').mkdirSync('.agent-artifacts', { recursive: true })"
 pnpm test:repo > .agent-artifacts/test-repo.log 2>&1
 ```
 

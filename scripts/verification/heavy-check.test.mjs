@@ -607,10 +607,32 @@ describe("heavy check slots", { concurrency: 4 }, () => {
     },
   );
 
+  test("pnpm test queues suites but still handles file arguments while the slot is busy", async (t) => {
+    const host = fixture(t);
+    const { scripts } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+    const [node, entry, ...options] = scripts.test.split(" ");
+    assert.equal(node, "node");
+    const invoke = (...args) => host.start([join(repoRoot, entry), ...options, ...args]);
+    host.hold("suite");
+    await until(() => host.started("suite"), "the suite");
+    const bad = invoke("missing.test.ts");
+    await until(
+      () =>
+        bad.stderr.includes("Expected an existing Vitest file") ||
+        bad.stderr.includes("waiting for a check slot"),
+      "the file argument",
+    );
+    assert.match(bad.stderr, /Expected an existing Vitest file/);
+    assert.deepEqual(await bad.closed, [1, null]);
+    for (const args of [[], ["--package", "@dohc/workspace-core"]]) {
+      const suite = invoke(...args);
+      await until(() => suite.stderr.includes("waiting for a check slot"), "the suite to queue");
+    }
+  });
+
   test("the commands agents run take a slot, and the verifier's lane is exempt", () => {
     const { scripts } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
     for (const name of [
-      "test",
       "typecheck",
       "qa:smoke",
       "qa:e2e",
