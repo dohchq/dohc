@@ -11,6 +11,7 @@ import { workspaceDraftStore } from "./liveDraftRecovery";
 import * as Y from "yjs";
 import { insertElementRevision } from "@dohc/excalidraw-scene";
 import { createHash, randomUUID } from "node:crypto";
+import { getEventListeners } from "node:events";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as nodeFs from "node:fs";
 import { Readable } from "node:stream";
@@ -1371,6 +1372,26 @@ function typeInto(
   body.insert(index ?? body.length, text);
   session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
 }
+
+it("a refused open leaves no quit listener behind for the next attempt", async () => {
+  const fixture = await daemonDeathCapture("dohc-ydoc-refused-open-", "ydoc-refused-open");
+  const quitSignal = new AbortController().signal;
+  const refusal = new Error("provider refused");
+  await expect(
+    openSessionAlone(
+      fixture,
+      {},
+      {
+        quitSignal,
+        openProvider: async () => {
+          throw refusal;
+        },
+      },
+    ),
+  ).rejects.toBe(refusal);
+  expect(getEventListeners(quitSignal, "abort")).toHaveLength(0);
+  expect(fixture.relaunchListeners()).toBe(0);
+});
 
 it("keeps every keystroke typed while the daemon is dead and replays them into the replacement", async () => {
   const fixture = await daemonDeathCapture("dohc-ydoc-daemon-death-", "ydoc-daemon-death");
@@ -3501,6 +3522,24 @@ it("finishes a renderer close at quit that started before the outage, and takes 
   renderer.destroy();
 });
 
+// Vitest removes test scratch in afterEach, before onTestFinished. Close the
+// session first so stopping capture cannot start another checkpoint there.
+async function openCheckpointEditor(
+  cleanup: AsyncDisposableStack,
+  capture: WorkspaceEngineCapture,
+  input?: Parameters<typeof openRenderer>[2],
+) {
+  const renderer = new Y.Doc();
+  cleanup.defer(() => renderer.destroy());
+  cleanup.defer(() => capture.stop());
+  const session = await openRenderer(capture, renderer, input);
+  cleanup.defer(() => {
+    capture.beginShutdown();
+    return session.close({ shuttingDown: true });
+  });
+  return { renderer, session };
+}
+
 it("retires already admitted typing without losing later outage edits", async () => {
   const workspaceId = "outage-admitted-retirement";
   const fixture = await daemonDeathCapture("outage-admitted-retirement-", workspaceId);
@@ -3517,13 +3556,8 @@ it("retires already admitted typing without losing later outage edits", async ()
     writeTypingCheckpoint: checkpoints.writeTypingCheckpoint,
     retireTypingCheckpoint: checkpoints.retireTypingCheckpoint,
   });
-  const renderer = new Y.Doc();
-  onTestFinished(async () => {
-    state.daemonAlive = true;
-    await capture.stop();
-    renderer.destroy();
-  });
-  const session = await openRenderer(capture, renderer);
+  await using cleanup = new AsyncDisposableStack();
+  const { renderer, session } = await openCheckpointEditor(cleanup, capture);
   typeInto(renderer, session, "admitted ");
   await session.settleNow();
   const admittedCount = state.durableUpdates.length;
@@ -3560,13 +3594,8 @@ it("keeps drawing changes made while the engine is gone in a checkpoint", async 
     writeTypingCheckpoint: (checkpoint) => writeTypingCheckpoint(directory, checkpoint),
     writeTypingCheckpointSync: (checkpoint) => writeTypingCheckpointSync(directory, checkpoint),
   });
-  const renderer = new Y.Doc();
-  onTestFinished(async () => {
-    state.daemonAlive = true;
-    await capture.stop();
-    renderer.destroy();
-  });
-  const session = await openRenderer(capture, renderer, {
+  await using cleanup = new AsyncDisposableStack();
+  const { renderer, session } = await openCheckpointEditor(cleanup, capture, {
     path: "drawing.excalidraw",
     contentKind: "scene",
   });
@@ -3629,14 +3658,9 @@ it("retires the final synchronous checkpoint after an aborted OS session end", a
     writeTypingCheckpointSync: checkpoints.writeTypingCheckpointSync,
     retireTypingCheckpoint: checkpoints.retireTypingCheckpoint,
   });
-  const renderer = new Y.Doc();
-  onTestFinished(async () => {
-    release();
-    state.daemonAlive = true;
-    await capture.stop();
-    renderer.destroy();
-  });
-  const session = await openRenderer(capture, renderer);
+  await using cleanup = new AsyncDisposableStack();
+  const { renderer, session } = await openCheckpointEditor(cleanup, capture);
+  cleanup.defer(() => release());
   state.daemonAlive = false;
   notifyDeath(transportDeath());
   await flushTypingCheckpoints(workspaceId);
@@ -3694,19 +3718,16 @@ it("combines queued checkpoint flushes and waits for the newest disk write", asy
       await writeTypingCheckpoint(directory, checkpoint);
     },
   });
-  const renderer = new Y.Doc();
   let olderFlush = Promise.resolve();
   let newerFlush = Promise.resolve();
-  onTestFinished(async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { renderer, session } = await openCheckpointEditor(cleanup, capture);
+  cleanup.defer(async () => {
     first.resolve();
     older.resolve();
     newer.resolve();
     await Promise.allSettled([olderFlush, newerFlush]);
-    state.daemonAlive = true;
-    await capture.stop();
-    renderer.destroy();
   });
-  const session = await openRenderer(capture, renderer);
   state.daemonAlive = false;
   notifyDeath(transportDeath());
   typeInto(renderer, session, "INITIAL ");
@@ -3758,14 +3779,9 @@ it("retires the checkpoint actually stored by A when newer B fails", async () =>
     },
     retireTypingCheckpoint: checkpoints.retireTypingCheckpoint,
   });
-  const renderer = new Y.Doc();
-  onTestFinished(async () => {
-    gate.resolve();
-    state.daemonAlive = true;
-    await capture.stop();
-    renderer.destroy();
-  });
-  const session = await openRenderer(capture, renderer);
+  await using cleanup = new AsyncDisposableStack();
+  const { renderer, session } = await openCheckpointEditor(cleanup, capture);
+  cleanup.defer(() => gate.resolve());
   state.daemonAlive = false;
   notifyDeath(transportDeath());
   await flushTypingCheckpoints(workspaceId);

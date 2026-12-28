@@ -607,28 +607,6 @@ export async function openRestartSafeRustYDocSession(
     const snapshot = checkpointSnapshot();
     if (snapshot) checkpointWriter.flushSync(snapshot);
   };
-  const unregisterTypingCheckpoint = registerTypingCheckpoint({
-    workspaceId,
-    flush: flushCheckpoint,
-    pending: () => checkpointBase !== null && !checkpointTypingIsDurable(),
-    identity: { checkpointId, path: input.path },
-    flushSync: flushCheckpointSync,
-    unresolved: () => checkpointBase !== null,
-  });
-  // The engine records an edit only after the saves ahead of it, and a
-  // large note's save can outlast the quit budget. Typing it has not
-  // recorded at quit goes to the checkpoint, which the next launch imports.
-  // A record before exit retires the checkpoint as usual.
-  const checkpointAtShutdown = (): void => {
-    if (!closed && canonicalDoc !== null && !checkpointTypingIsDurable()) checkpointUnresolved();
-  };
-  deps.quitSignal.addEventListener("abort", checkpointAtShutdown, { once: true });
-  let stopRevivingOnRelaunch = (): void => undefined;
-  const unregisterCheckpoint = (): void => {
-    deps.quitSignal.removeEventListener("abort", checkpointAtShutdown);
-    unregisterTypingCheckpoint();
-    stopRevivingOnRelaunch();
-  };
   const retireCheckpointIfDurable = (): void => {
     if (!checkpointBase || !checkpointTypingIsDurable()) return;
     deps.onTypingCheckpointRecovered?.(input.path);
@@ -2082,7 +2060,7 @@ export async function openRestartSafeRustYDocSession(
   // settles that typing. Only that typing: a session holding none waits for
   // an edit, a settle or a close, as before. Like every settle, the revival
   // asks the removal fence first.
-  stopRevivingOnRelaunch = sessions.onClientChanged(() => {
+  const stopRevivingOnRelaunch = sessions.onClientChanged(() => {
     if (closed || !sessions.hasAvailableClient()) return;
     void append(async () => {
       if (current !== null || canonicalDoc === null) return;
@@ -2092,6 +2070,29 @@ export async function openRestartSafeRustYDocSession(
       await reviveDeadSession(canonicalDoc);
     }).catch((error: unknown) => onError(`Y.Doc revival of ${input.path}`, error));
   });
+  // A refused open hands back no session to close. Only a successful open
+  // can own a checkpoint and listen for quit.
+  const unregisterTypingCheckpoint = registerTypingCheckpoint({
+    workspaceId,
+    flush: flushCheckpoint,
+    pending: () => checkpointBase !== null && !checkpointTypingIsDurable(),
+    identity: { checkpointId, path: input.path },
+    flushSync: flushCheckpointSync,
+    unresolved: () => checkpointBase !== null,
+  });
+  // The engine records an edit only after the saves ahead of it, and a
+  // large note's save can outlast the quit budget. Typing it has not
+  // recorded at quit goes to the checkpoint, which the next launch imports.
+  // A record before exit retires the checkpoint as usual.
+  const checkpointAtShutdown = (): void => {
+    if (!closed && canonicalDoc !== null && !checkpointTypingIsDurable()) checkpointUnresolved();
+  };
+  deps.quitSignal.addEventListener("abort", checkpointAtShutdown, { once: true });
+  const unregisterCheckpoint = (): void => {
+    deps.quitSignal.removeEventListener("abort", checkpointAtShutdown);
+    unregisterTypingCheckpoint();
+    stopRevivingOnRelaunch();
+  };
   return {
     session: restartSafeSession,
     head: openedHead,
