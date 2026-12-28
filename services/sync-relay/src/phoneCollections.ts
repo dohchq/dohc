@@ -1369,8 +1369,6 @@ export function createPhoneCollections(options: {
       throw error;
     }
     const page = readRows(result, PHONE_COLLECTION_PAGE);
-    const attachments = table.fields.filter((field) => field.type === "attachment");
-    const fileIds = new Set<string>();
     const relGroups = new Map<
       string,
       {
@@ -1388,10 +1386,6 @@ export function createPhoneCollections(options: {
       if (!row || typeof row !== "object" || Array.isArray(row)) continue;
       const values = row.values;
       if (!values || typeof values !== "object" || Array.isArray(values)) continue;
-      for (const field of attachments) {
-        const value = values[field.fieldId];
-        if (typeof value === "string" && FILE_ID.test(value)) fileIds.add(value);
-      }
       for (const field of relFields) {
         const keys = relationKeys(field.relation, values[field.fieldId]);
         if (!keys.length) continue;
@@ -1524,15 +1518,18 @@ export function createPhoneCollections(options: {
     if (labelFailure) {
       // Only the records that need a lost label go, as one read alone fails. Those that need an untried one are asked
       // for again. At least one is lost, so that comes to an end.
+      const linked = (row: AppBackendJson) => {
+        const { values } = row as { values: Record<string, AppBackendJson> };
+        return relFields.flatMap((field) => {
+          const group = relGroups.get(groupKey(field.relation))!;
+          return relationKeys(field.relation, values[field.fieldId]).map((item) => ({
+            group,
+            encoded: JSON.stringify(item),
+          }));
+        });
+      };
       const needs = (row: AppBackendJson, which: "lost" | "untried") =>
-        relFields.some((field) =>
-          relationKeys(
-            field.relation,
-            (row as { values: Record<string, AppBackendJson> }).values[field.fieldId],
-          ).some((item) =>
-            relGroups.get(groupKey(field.relation))![which].has(JSON.stringify(item)),
-          ),
-        );
+        linked(row).some(({ group, encoded }) => group[which].has(encoded));
       const left = page.rows.filter((row) => !needs(row, "lost"));
       page.rows = left.filter((row) => !needs(row, "untried"));
       unread = [
@@ -1542,6 +1539,22 @@ export function createPhoneCollections(options: {
         ...unread!,
       ];
       if (!page.rows.length && !unread.length) throw labelFailure;
+      const shown = page.rows.flatMap(linked);
+      for (const { relation, labels } of resolved)
+        for (const encoded of Object.keys(labels))
+          if (!shown.some((link) => link.group.relation === relation && link.encoded === encoded))
+            delete labels[encoded];
+    }
+    const attachments = table.fields.filter((field) => field.type === "attachment");
+    const fileIds = new Set<string>();
+    for (const row of page.rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+      const values = row.values;
+      if (!values || typeof values !== "object" || Array.isArray(values)) continue;
+      for (const field of attachments) {
+        const value = values[field.fieldId];
+        if (typeof value === "string" && FILE_ID.test(value)) fileIds.add(value);
+      }
     }
     const fresh = await answers(datasetId);
     const freshTable = fresh.tables.find((t) => t.tableId === tableId);

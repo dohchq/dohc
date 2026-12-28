@@ -1853,6 +1853,7 @@ it("resolves cross-dataset relation labels and enforces visibility on the target
     idempotencyKey: id(510),
   });
   // Wire PEOPLE.NAME as a cross-dataset relation targeting TARGET_DS.ACCOUNTS.ACC_ID.
+  let many = false;
   f.describing((desc) =>
     desc.datasetId !== DATASET
       ? desc
@@ -1873,7 +1874,7 @@ it("resolves cross-dataset relation labels and enforces visibility on the target
                             datasetId: TARGET_DS,
                             tableId: ACCOUNTS,
                             fieldId: ACC_ID,
-                            many: false,
+                            many,
                           },
                         },
                   ),
@@ -1927,6 +1928,48 @@ it("resolves cross-dataset relation labels and enforces visibility on the target
   failing({ 3: spent });
   const alone = { datasetId: DATASET, tableId: PEOPLE, recordId: "r00" };
   expect((await f.op("collectionRecords", alone)).status).toBe(503);
+  // Nor does the answer name a left-out record's file, or a label only it links to.
+  f.during(() => undefined);
+  const file = (n: number) => `receipt-file-000${n}`;
+  for (const n of [0, 1])
+    f.storage.db
+      .prepare(
+        `INSERT INTO sync_relay_dataset_files(workspace_id,dataset_id,file_id,principal_key,app_id,retry_key,metadata,expires_at_ms,attached_revision,storage_bytes) VALUES ('w',?,?,'p','a',?,?,0,1,1)`,
+      )
+      .run(DATASET, file(n), file(n), JSON.stringify({ name: `Receipt ${n}.pdf` }));
+  const links: Record<string, string[]> = { r00: ["Acme", "Globex", "Far"], r01: ["Acme"] };
+  many = true;
+  const real = f.host.invoke;
+  const spy = vi.spyOn(f.host, "invoke").mockImplementation(async (auth, call) => {
+    const { after, filters } = call.input as { after?: object; filters?: { value: string }[] };
+    if (call.datasetId === DATASET) {
+      const answer = await real(auth, call);
+      const [row] = (answer.result as { rows: { values: Record<string, unknown> }[] }).rows;
+      const key = filters![0]!.value;
+      Object.assign(row!.values, { [NAME]: links[key]!, [RECEIPT]: file(key === "r00" ? 0 : 1) });
+      return answer;
+    }
+    if (after) throw spent;
+    const rows = ["Acme", "Globex"].map((name) => ({
+      id: name,
+      version: 1,
+      values: { [ACC_ID]: name, [ACC_NAME]: `${name} Corp` },
+    }));
+    return { result: { rows, nextCursor: { id: "Globex", value: "Globex" } } } as never;
+  });
+  try {
+    const kept = await byId(f, ["r00", "r01"]);
+    expect(rowKeys(kept)).toEqual(["r01"]);
+    expect(kept.body.result).toMatchObject({ unread: [] });
+    const { files, relations } = kept.body.result as { files: object; relations: object };
+    expect({ files, relations }).toEqual({
+      files: { [file(1)]: "Receipt 1.pdf" },
+      relations: { [NAME]: { '"Acme"': "Acme Corp" } },
+    });
+  } finally {
+    spy.mockRestore();
+    many = false;
+  }
   // Losing access while labels resolve still refuses it all.
   run = 0;
   f.during(() => {
