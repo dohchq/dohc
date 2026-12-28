@@ -1156,6 +1156,19 @@ describe("a personal agent in a canvas Room", () => {
     const [question] = (await page(recent.olderCursor)).messages;
     expect(question).toMatchObject({ ...poll, decisionState: "resolved", chosenOption: "B", resolvedByMessageId: "answer" });
     expect(recent.messages.find((m) => m.messageId === question!.resolvedByMessageId)?.body).toBe("B\n\nKeep the newer photos");
+
+    expect(f.storage.deleteWorkspaceMessage({
+      workspaceId: WS_A,
+      threadId,
+      messageId: "answer",
+      actor: {kind: "account", userId: OWNER},
+      nowMs: 10,
+    }).ok).toBe(true);
+    const after = (await ok(await tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM }))) as ChatPage;
+    const remaining = after.messages.find((m) => m.messageId === "question");
+    expect(remaining).toMatchObject({decisionState: "resolved"});
+    expect(remaining).not.toHaveProperty("resolvedByMessageId");
+    expect(remaining).not.toHaveProperty("chosenOption");
   });
 
   it("learns nothing of where other people posted in it", async () => {
@@ -1190,7 +1203,21 @@ describe("a personal agent in a canvas Room", () => {
         ]),
       }),
     );
-    fromComputer(f, WS_A, [ownerSays("shared", "thread-room", "@Helper while shared")]);
+    fromComputer(f, WS_A, [
+      ownerSays("shared", "thread-room", "@Helper while shared"),
+      {
+        opKind: "chat.decision.set",
+        payload: {
+          threadId: "thread-room",
+          messageId: "private",
+          state: "resolved",
+          atMs: 5,
+          options: ["A", "B"],
+          chosenOption: "B",
+          resolvedByMessageId: "from-ben",
+        },
+      },
+    ]);
     answer = await waitOnce(f, agent, { cursor: answer.cursor });
     expect(ids(answer)).toEqual([]);
     await expectRefused(await read());
@@ -1198,6 +1225,9 @@ describe("a personal agent in a canvas Room", () => {
     // Once the share ends, the Room shows the agent its person's messages alone, and a new mention wakes it.
     await ok(await f.h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" })));
     expect(await roomChat()).toEqual(["shared", "private"]);
+    const history = await ok(await read());
+    expect(JSON.stringify(history)).not.toContain("from-ben");
+    expect(JSON.stringify(history)).not.toContain("chosenOption");
     fromComputer(f, WS_A, [ownerSays("after", "thread-room", "@Helper after")]);
     expect(ids(await waitOnce(f, agent, { cursor: answer.cursor }))).toEqual(["after"]);
   });
