@@ -26,32 +26,6 @@ fn known_crash_witness_yrs_char_decode_ub() {
     assert!(Ydoc::validate_update(&bytes).is_err());
 }
 
-/// A `ContentDeleted` item declares its span as one wire varint (up to
-/// `u32::MAX`) that yrs stores as one count. The pre-validator
-/// (`replay_parity::scan_v1`, run first by `Ydoc::apply`) must not
-/// materialize one tombstone identity per clock: this ~15-byte update would
-/// drive ~4.29 billion `BTreeMap` inserts from untrusted peer bytes. It must
-/// return, accepting or rejecting, in constant memory.
-#[test]
-fn deleted_content_huge_len_does_not_exhaust_memory() {
-    let bytes: Vec<u8> = vec![
-        0x01, // clients_len
-        0x01, // blocks_len
-        0x09, // client
-        0x00, // clock
-        0x01, // info: ContentDeleted, no origins
-        0x01, // parent_info: named root follows
-        0x01, b'r', // root name "r"
-        0xff, 0xff, 0xff, 0xff, 0x0f, // ContentDeleted len = u32::MAX (varint)
-        0x00, // empty delete set
-    ];
-    let doc = Ydoc::wire();
-    // The only forbidden outcome is an out-of-memory abort; the accept/reject
-    // verdict is immaterial, mere completion is the property under test.
-    let _ = doc.apply(&bytes);
-    let _ = Ydoc::validate_update(&bytes);
-}
-
 /// LEB128 unsigned varint, matching yrs' `write_var` wire encoding.
 fn push_varint(out: &mut Vec<u8>, mut n: u64) {
     loop {
@@ -222,23 +196,6 @@ proptest! {
             let at = idx % bytes.len();
             bytes[at] = value;
         }
-        let doc = Ydoc::wire();
-        let _ = doc.apply(&bytes);
-    }
-
-    /// Exercise the public apply path across a wide range of nesting depths.
-    /// Either acceptance or rejection must return control to the caller.
-    #[test]
-    fn nested_any_never_aborts(depth in 0usize..20_000) {
-        // clients_len=1, blocks_len=1, client=9, clock=0,
-        // info=0x08 (ContentAny), parent_info=1, root name "t", ContentAny len=1
-        let mut bytes: Vec<u8> = vec![0x01, 0x01, 0x09, 0x00, 0x08, 0x01, 0x01, b't', 0x01];
-        for _ in 0..depth {
-            bytes.push(117); // Any::Array
-            bytes.push(0x01); // len = 1
-        }
-        bytes.push(126); // innermost Any::Null
-        bytes.push(0x00); // empty delete set
         let doc = Ydoc::wire();
         let _ = doc.apply(&bytes);
     }

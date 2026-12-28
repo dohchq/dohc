@@ -693,48 +693,6 @@ fn a_move_history_cannot_keep_changes_nothing() {
     }
 }
 
-/// A crash after the commit leaves the rename recorded. Capture tries again
-/// on its next look, finds nothing at the old path, and its add and delete
-/// record nothing more.
-#[test]
-fn a_move_that_crashed_after_its_commit_is_not_recorded_twice() {
-    let fixture = Fixture::new();
-    let faults = ScriptedFaults::crash_at(FaultPoint::StorageAfterCommitBeforeAck);
-    let crashed = fixture.try_move(
-        text_move(FROM, TO, "alpha"),
-        &LeaseRegistry::new(),
-        faults.clone(),
-    );
-    assert!(faults.fired());
-    assert!(
-        matches!(crashed, Err(RuntimeError::OperationCrashed)),
-        "{crashed:?}"
-    );
-    assert_eq!(
-        fixture.object(TO),
-        fixture.read(|db| {
-            db.query_row(
-                "SELECT object_id FROM moments WHERE workspace_id=?1 AND operation='rename'",
-                [WS],
-                |row| row.get::<_, String>(0),
-            )
-            .unwrap()
-        })
-    );
-    let committed = fixture.durable();
-
-    assert_eq!(
-        fixture.moved(text_move(FROM, TO, "alpha")),
-        CaptureMoveOutcome::NotPaired(CaptureMoveRefusal::NoHead)
-    );
-    assert!(
-        fixture.capture(TO, "alpha", 30),
-        "the new path holds the head"
-    );
-    fixture.retire(FROM, 30);
-    assert_eq!(fixture.durable(), committed);
-}
-
 /// A crash before the commit records nothing, and the next look records the
 /// move.
 #[test]

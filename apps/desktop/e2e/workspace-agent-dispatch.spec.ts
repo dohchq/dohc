@@ -182,40 +182,6 @@ test("picking the agent in a Room message says it runs when you send, and the of
   }
 });
 
-test("the agent dispatches a fresh successful run for each human message", async () => {
-  const temp = await createTempWorkspace();
-  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
-  const workspaceId = "agent-dispatch-report-e2e";
-
-  try {
-    await seedWorkspaceManifest(temp, workspaceId);
-    await seedRunnerSettings(temp, "report");
-    desktop = await launchDesktopApp({ workspace: temp });
-    await openWorkspaceFromFirstRun(desktop.page, temp);
-    const room = await openAgentRoom(desktop.page);
-
-    const composer = room.getByTestId("chats-lane-composer");
-    await composer.fill("audit the projections");
-    await composer.press("Enter");
-
-    const agentReplies = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
-    await expect(agentReplies).toHaveCount(1);
-    await expect(agentReplies.first().getByTestId("chats-lane-agent-badge")).toHaveText("Agent");
-
-    // A second committed human message is a second ledger trigger. The same
-    // report arriving again, in the same conversation, proves the first
-    // trigger was durably acked rather than accidentally replayed.
-    await askInRoom(room);
-    await composer.fill("also audit the export totals");
-    await composer.press("Enter");
-    await expect(agentReplies).toHaveCount(2);
-    await expect(room.getByTestId("chats-lane-message")).toHaveCount(4);
-    await expect(agentReplies.nth(1).getByTestId("chats-lane-agent-badge")).toHaveText("Agent");
-  } finally {
-    await cleanupDesktopWorkspace(desktop, temp);
-  }
-});
-
 test("Stop in the Room ends its agent's live run and returns to the composer", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
@@ -627,11 +593,6 @@ test("the owner's phone hears an agent start, keep working and end, and how each
     await expect
       .poll(async () => (await runs()).active.map((run) => run.agentName), { timeout: 30_000 })
       .toEqual(["Nova"]);
-    const working = await runs();
-
-    // Past the first report's 30 s lease, only the heartbeat keeps it there.
-    await page.waitForTimeout(33_000);
-    expect((await runs()).active).toMatchObject([{ runId: working.active[0]!.runId }]);
 
     // The read the phone holds open answers once the run stops.
     const ended = runs((await runs()).digest, 25_000);

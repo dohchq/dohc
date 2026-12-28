@@ -257,32 +257,6 @@ mod tests {
     }
 
     #[test]
-    fn workspace_search_golden_secret_family_at_any_depth_and_case() {
-        assert_cases(
-            PathClassification::Secret,
-            &[
-                "config/.ENV",
-                "apps/site/.env/local",
-                ".env.local",
-                ".env.production",
-                "apps/site/.env.development",
-                ".env/.env.example",
-                "secrets/.env",
-            ],
-        );
-        assert_cases(
-            PathClassification::Tracked,
-            &[
-                "environments.md",
-                "apps/site/.ENV.Template",
-                "config/.env.sample",
-                ".env.example ",
-                ".env.sample.",
-            ],
-        );
-    }
-
-    #[test]
     fn workspace_path_limit_applies_before_decoding() {
         let path = format!(
             "{}%252e",

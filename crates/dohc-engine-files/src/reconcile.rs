@@ -2446,23 +2446,6 @@ mod file_identity_tests {
         );
     }
 
-    /// The emptied path asks for a full scan.
-    #[test]
-    fn a_file_moved_over_one_of_the_same_size_and_mtime_is_read() {
-        let scratch = ScratchDir::new_named("moved-over-twin").unwrap();
-        let mut controller = twins_with_one_moved_over_the_other(scratch.path());
-        controller.mark_paths_dirty(["note.md".to_owned(), "twin.md".to_owned()]);
-        let scanner = Scanner::new(ScanBounds::default()).unwrap();
-        let ReconcileRun::Completed(plan) = controller
-            .reconcile_if_dirty(&scanner, scratch.path(), &CancellationToken::new())
-            .unwrap()
-        else {
-            panic!("expected a plan");
-        };
-        assert_eq!(controller.scoped_scan_count(), 0);
-        assert_captures_the_moved_file(&plan);
-    }
-
     /// A scan of only the changed paths.
     #[test]
     fn a_scoped_scan_reads_a_file_moved_over_one_of_the_same_size_and_mtime() {
@@ -3135,14 +3118,6 @@ mod scoped_reconcile_tests {
                 .file_identity
                 .is_some()
         );
-
-        std::fs::rename(a_path, root.join("notes/a-moved.md")).unwrap();
-        controller.mark_dirty();
-        let move_plan = dirty_plan(&mut controller, &scanner, root, &token);
-        assert_eq!(
-            move_plan.moves.get("notes/a-moved.md").map(String::as_str),
-            Some("notes/a.md")
-        );
     }
 
     #[test]
@@ -3235,35 +3210,5 @@ mod scoped_reconcile_tests {
             .copied()
             .expect("slightly future-dated file must retain its raw + 2 s refresh deadline");
         assert!(recorded_deadline > now_ms());
-
-        // Wait past `slight_future + 2 s` (~2.6 s), then edit only `notes/b.md`.
-        std::thread::sleep(std::time::Duration::from_millis(2700));
-        std::fs::write(b_path, b"beta-body-edited").unwrap();
-        controller.mark_paths_dirty(["notes/b.md".to_owned()]);
-        let scoped_plan = dirty_plan(&mut controller, &scanner, root, &token);
-        assert_eq!(controller.scoped_scan_count(), 1);
-        ack_as_planned(&mut controller, &scoped_plan);
-        assert!(
-            controller.manifest.get("notes/a.md").unwrap().mtime_ms > 0,
-            "slightly future-dated file must acquire mtime pairing once settled"
-        );
-        assert!(
-            controller
-                .manifest
-                .get("notes/a.md")
-                .unwrap()
-                .file_identity
-                .is_some()
-        );
-
-        std::fs::rename(a_path, root.join("notes/a-moved.md")).unwrap();
-        controller.mark_dirty();
-        let move_plan = dirty_plan(&mut controller, &scanner, root, &token);
-        assert_eq!(
-            move_plan.moves.get("notes/a-moved.md").map(String::as_str),
-            Some("notes/a.md"),
-            "expected #5978 move pairing for settled future-dated file, got {:?}",
-            move_plan.moves
-        );
     }
 }

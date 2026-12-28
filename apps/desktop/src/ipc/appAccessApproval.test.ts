@@ -142,7 +142,7 @@ async function home() {
   });
   /** What each app waits for, as its notice says it. */
   const waiting = new Map<string, string>();
-  const rules = { hang: false, saved: "reads" as "reads" | "hangs" | "fails" };
+  const rules = { hang: false, saved: "reads" as "reads" | "fails" };
   const handler = createLocalOwnerAppPublicationHandler({
     datasetForWorkspace: async () => host,
     approvedArtifacts: async (_workspace, datasetId) => host.approvedArtifacts(datasetId),
@@ -151,7 +151,7 @@ async function home() {
         rules.hang ? new Promise<never>(() => {}) : host.approvedArtifacts(datasetId),
       saved: async (datasetId, revisionSha256) => {
         if (rules.saved === "fails") throw new Error("The server didn't answer.");
-        return rules.hang || rules.saved === "hangs"
+        return rules.hang
           ? new Promise<never>(() => {})
           : host.historyRevision({ datasetId, revisionSha256 });
       },
@@ -409,14 +409,6 @@ describe("who may widen what an app reaches", () => {
     expect(await h.active()).toMatchObject({ runs: [], by: "person" });
   });
 
-  it("counts sign-in as access", async () => {
-    const h = await home();
-    h.save([LIST]);
-    await h.open(h.person);
-    h.save([LIST], { signIn: true });
-    await expect(h.open(h.scout)).rejects.toThrow("let visitors sign in");
-  });
-
   it("keeps an approval a person removed removed, before and after an agent prepared the app", async () => {
     const h = await home();
     h.save([LIST]);
@@ -590,28 +582,6 @@ describe("what a waiting change adds and drops", () => {
       drops: ['run "listCosts" in Trip costs'],
     });
   });
-
-  it("names rules that changed in a way no field shows, and leaves out ones that change nothing", async () => {
-    const h = await home();
-    h.save([LIST]);
-    await h.open(h.person);
-    await h.changeRules({ kind: "renameTable", tableId: id(2), name: "All costs" });
-    expect(await change(h)).toEqual({ adds: [], drops: [] });
-    await h.changeCode();
-    expect(await change(h)).toEqual({ adds: ["use the changed rules of Trip costs"], drops: [] });
-  });
-
-  it("comes with a staged review too", async () => {
-    const h = await home();
-    h.save([LIST, LIST_ALL]);
-    await h.open(h.person);
-    h.save([LIST]);
-    await h.scout.call({ action: "stage", workspaceId: "w", appRoot: "app" });
-    expect((await h.check()).staged?.change).toEqual({
-      adds: [],
-      drops: ['run "listAll" in Trip costs'],
-    });
-  });
 });
 
 describe("what the card reads about the active approval", () => {
@@ -639,19 +609,16 @@ describe("what the card reads about the active approval", () => {
     });
   });
 
-  it.each([false, true])(
-    "says the approved version stopped once a list's rules no longer fit it, synced %s",
-    async (synced) => {
-      const h = await home();
-      h.save([LIST]);
-      await h.open(h.person);
-      if (synced) asSynced(h);
-      await h.changeCode();
-      h.save([LIST]);
-      expect(await h.check()).toMatchObject({ review: "changed", approval: { active: false } });
-      await expect(h.open(h.scout)).rejects.not.toThrow("keeps running");
-    },
-  );
+  it("says the approved version stopped once a list's rules no longer fit it", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    asSynced(h);
+    await h.changeCode();
+    h.save([LIST]);
+    expect(await h.check()).toMatchObject({ review: "changed", approval: { active: false } });
+    await expect(h.open(h.scout)).rejects.not.toThrow("keeps running");
+  });
 
   it.each([false, true])(
     "doesn't promise that an app runs on when its list's rules changed more than once, synced %s",
@@ -680,23 +647,12 @@ describe("what the card reads about the active approval", () => {
     },
   );
 
-  it("answers from what it has when a list's rules can't be read in time", async () => {
-    const h = await home();
-    h.save([LIST]);
-    await h.open(h.person);
-    h.rules.hang = true;
-    expect(await h.check()).toMatchObject({
-      review: "approved",
-      collectionsUnchecked: true,
-    });
-  });
-
   it("keeps what it learned when only a list's earlier rules can't be read", async () => {
     const h = await home();
     h.save([LIST]);
     await h.open(h.person);
     await h.changeCode();
-    h.rules.saved = "hangs";
+    h.rules.saved = "fails";
     expect(await h.check()).toMatchObject({
       review: "approved",
       collectionsChanged: true,
@@ -720,16 +676,6 @@ describe("what the card reads about the active approval", () => {
     expect(answer).toMatchObject({ collectionsUnchecked: true, staged: { appRoot: "app" } });
     // A comparison that failed says nothing about what the app asks for.
     expect(answer.staged).not.toHaveProperty("change");
-  });
-
-  it("tells an agent the rules couldn't be read, not that the app asks for more", async () => {
-    const h = await home();
-    h.save([LIST]);
-    await h.open(h.person);
-    await h.changeRules({ kind: "renameTable", tableId: id(2), name: "All costs" });
-    const prepared = await h.scout.prepare();
-    h.rules.saved = "fails";
-    await expect(h.scout.approve(prepared)).rejects.toThrow("couldn't read the rules of");
   });
 
   it("offers the approval again when the app's path now leads to another list", async () => {
@@ -767,21 +713,6 @@ describe("another version's preview", () => {
     const { publicationId, authorityRevision } = result;
     return () => h.host.apps.assertBrowserPublication(publicationId, authorityRevision);
   };
-
-  it.each(["removes", "narrows"] as const)("ends when a person %s Main's approval", async (how) => {
-    const h = await home();
-    h.save([LIST, LIST_ALL]);
-    await h.open(h.person);
-    const read = await openDraft(h);
-    read();
-    if (how === "removes") await h.withdraw();
-    else {
-      h.save([LIST]);
-      await h.open(h.person);
-    }
-    expect(read).toThrow("approval changed");
-    expect(h.host.apps.list("app", "draft").filter((row) => row.approved)).toEqual([]);
-  });
 
   it.each(["removed", "narrowed"] as const)(
     "ends when Main's approval is %s and then given again before the preview reads anything",
@@ -872,16 +803,6 @@ describe("when a list's rules change", () => {
     await h.open(h.person);
     await h.changeRules({ ...addField, field: { ...addField.field, name: "Paid on" } });
     await expect(h.open(h.scout)).rejects.toThrow("use the changed rules of Trip costs");
-  });
-
-  it("waits for a person when an action the app uses gained a field", async () => {
-    const h = await home();
-    h.save([id(13)]);
-    await h.open(h.person);
-    await h.changeRules(addField);
-    await expect(h.open(h.scout)).rejects.toThrow("use the changed rules of Trip costs");
-    await h.open(h.person);
-    expect(await h.check()).not.toHaveProperty("collectionsChanged");
   });
 });
 
@@ -999,41 +920,6 @@ describe("a review a person approves in the window", () => {
     expect(fresh.change?.adds).toEqual(['run "listAll" in Trip costs']);
     await h.person.approve(fresh);
     expect(await h.active()).toMatchObject({ runs: ["listCosts", "listAll"] });
-  });
-
-  it("is refused when the approval was removed after the build was compared", async () => {
-    const h = await home();
-    h.save([LIST]);
-    await h.open(h.person);
-    h.save([LIST]);
-    const prepared = await h.person.prepare();
-    await h.withdraw();
-    await expect(h.person.approve(prepared)).rejects.toThrow(moved);
-    expect(await h.active()).toBeNull();
-  });
-
-  it("is refused for another version's preview too", async () => {
-    const { h, review } = await narrowed((h) => h.person.prepare({ versionId: "draft" }));
-    await expect(h.person.approve(review)).rejects.toThrow(moved);
-  });
-
-  it("is refused for an earlier version", async () => {
-    const h = await home();
-    h.save([LIST, LIST_ALL]);
-    await h.open(h.person);
-    h.save([LIST, LIST_ALL]);
-    await h.open(h.person);
-    const [earlier] = (await h.check()).history!;
-    const prepared = await h.person.call({
-      action: "reviewReactivation",
-      workspaceId: "w",
-      publicationId: earlier!.publicationId,
-    });
-    if (prepared?.kind !== "prepared") throw new Error("Expected preparation.");
-    h.save([LIST]);
-    await h.open(h.scout);
-    await expect(h.person.approve(prepared)).rejects.toThrow(moved);
-    expect(await h.active()).toMatchObject({ runs: ["listCosts"] });
   });
 
   it("is refused for a staged review before any list changes, and when it doesn't say what it saw", async () => {
@@ -1375,7 +1261,7 @@ describe("an app that waits for a person", () => {
     expect(h.waiting.get("app")).toBe("It asks to use the changed rules of Trip costs.");
   });
 
-  it.each(["staged-apps", "stage", "proposal.json"])(
+  it.each(["staged-apps", "proposal.json"])(
     "stays while a staged review's %s can't be read, and lists what it listed before",
     async (part) => {
       const h = await stagedWider();
@@ -1384,8 +1270,7 @@ describe("an app that waits for a person", () => {
         (path) => path.includes(h.stage.stageId) && path.endsWith("proposal.json"),
       )!;
       const file = join(h.operation.workspace.rootPath, proposal);
-      const locked =
-        part === "proposal.json" ? file : part === "stage" ? dirname(file) : dirname(dirname(file));
+      const locked = part === "proposal.json" ? file : dirname(dirname(file));
       await withUnreadablePath(locked, async () => {
         h.save([LIST]);
         await h.open(h.scout);

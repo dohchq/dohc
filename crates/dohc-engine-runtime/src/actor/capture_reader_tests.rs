@@ -178,7 +178,6 @@ async fn outside_reader_fold_owner_and_joined_keep_tree_marks_settle_and_history
             "Changed\n\n- parent\n  - child",
             "Changed\n\n- parent\n  - child\n",
             "Changed\r\n\r\n- parent\r\n  - child",
-            "Changed beside list\n\n- parent\n  - child\n",
             "A **bold** word, an *italic* word, and a [link](https://example.com).\n\n- parent\n  - child\n",
             "Changed\r\n\r\n- parent\r\n  - child\r\n",
         ] {

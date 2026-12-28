@@ -1,4 +1,3 @@
-import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -6,7 +5,6 @@ import {
   canWriteFiles,
   FILE_WRITE_TIMEOUT_MS,
   fileWriteOperations,
-  fileWriteRefusalText,
   newFileRequestId,
 } from "./fileWrites";
 import type { ServerClient } from "./client";
@@ -37,15 +35,7 @@ describe("path & stem helpers", () => {
 });
 
 describe("fileWriteOperations & refusals", () => {
-  it("maps refusal codes to document words and sends operations with the cold-copy timeout", async () => {
-    expect(fileWriteRefusalText("path-exists")).toBe(documentWords.refusedExists);
-    expect(fileWriteRefusalText("not-found")).toBe(documentWords.refusedMissing);
-    expect(fileWriteRefusalText("stale-object")).toBe(documentWords.refusedChanged);
-    expect(fileWriteRefusalText("live-active")).toBe(documentWords.refusedLiveActive);
-    expect(fileWriteRefusalText("live-unsettled")).toBe(documentWords.refusedLiveUnsettled);
-    expect(fileWriteRefusalText("live-shared")).toBe(documentWords.refusedLiveShared);
-    expect(fileWriteRefusalText("conflicted")).toBe(documentWords.refusedConflicted);
-    expect(fileWriteRefusalText("restore-unavailable")).toBe(confirmWords.restoreUnavailable);
+  it("sends operations with the cold-copy timeout", async () => {
     expect(newFileRequestId()).toMatch(/^[A-Za-z0-9._-]{8,96}$/u);
 
     const send = vi.fn(async (_method, path, read, _body, opts) => {

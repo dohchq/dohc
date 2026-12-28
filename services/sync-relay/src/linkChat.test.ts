@@ -1,7 +1,6 @@
 import { TokenBucketLimiter } from "@dohc/service-http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscussionActivityHub } from "./discussionActivity";
-import { authorizeLinkChatAction, authorizeLinkShareAction } from "./shareAuthorization";
 import { hashLinkProfileSecret } from "./linkSecurity";
 import { CHAT_HISTORY_WINDOWS } from "./namedRecipientChat";
 import { LINK_CHAT_MESSAGE_ID_PREFIX, LINK_CHAT_ORIGIN_PREFIX } from "./relayLogInputs";
@@ -386,22 +385,6 @@ describe("link chat on a Group share", () => {
       ).status,
     ).toBe(404);
 
-    const files = authorizeLinkShareAction({
-      storage: f.storage,
-      grantId: link.grantId,
-      action: "read",
-    });
-    expect(files).toMatchObject({
-      ok: true,
-      effectiveSelector: { paths: ["team"], versionId: null, access: "edit" },
-    });
-    expect(
-      authorizeLinkShareAction({ storage: f.storage, grantId: link.grantId, action: "live-edit" }),
-    ).toEqual({ ok: false, reason: "gauntlet" });
-    expect(
-      authorizeLinkChatAction({ storage: f.storage, grantId: link.grantId, action: "append" }),
-    ).toMatchObject({ ok: true });
-
     const fileShare = await f.h(
       request(
         OWNER,
@@ -422,13 +405,6 @@ describe("link chat on a Group share", () => {
     expect(
       await json(await f.h(linkRequest(fileCapability, "/sync/link/current"))),
     ).not.toHaveProperty("channel");
-    expect(
-      authorizeLinkChatAction({
-        storage: f.storage,
-        grantId: String(fileLink.grantId),
-        action: "read",
-      }),
-    ).toEqual({ ok: false, reason: "gauntlet" });
   });
 });
 

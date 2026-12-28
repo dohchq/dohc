@@ -80,62 +80,15 @@ fn prepared_step(
     result
 }
 
-#[derive(Default)]
-struct Relay {
-    lookups: usize,
-    pulls: usize,
-    deferred: bool,
-}
-
-impl Relay {
-    fn answer(&mut self, request: &RelayIoRequest) -> RelayIoResponse {
-        match request {
-            RelayIoRequest::Pull(_) => {
-                self.pulls += 1;
-                RelayIoResponse::Pull(PullResponse {
-                    work_references: Vec::new(),
-                    next_reference_after: None,
-                    reference_has_more: false,
-                    ops: Vec::new(),
-                    next_cursor: 0,
-                    has_more: false,
-                })
-            }
-            RelayIoRequest::LookupCoordinates(requests) => {
-                assert!(requests.len() <= 256);
-                self.lookups += requests.len();
-                RelayIoResponse::LookupCoordinates(
-                    requests
-                        .iter()
-                        .map(|request| self.coordinate(request))
-                        .collect(),
-                )
-            }
-            other => panic!("unexpected repair request: {other:?}"),
-        }
-    }
-
-    fn coordinate(&self, request: &LogCoordinateRequest) -> LogCoordinateResponse {
-        if !self.deferred {
-            return LogCoordinateResponse::Absent;
-        }
-        let object = format!("doc-{:05}", request.origin_seq);
-        let claim =
-            dohc_engine_storage::hex_sha256(&dohc_engine_collab::Ydoc::wire().encode_full_state());
-        LogCoordinateResponse::Present(dohc_engine_sync::ReplicationEnvelope {
-            workspace_id: request.workspace_id.clone(),
-            origin_id: request.origin_id.clone(),
-            origin_seq: request.origin_seq,
-            op_kind: "ydoc.update".into(),
-            recorded_at_ms: 1_000,
-            relay_seq: Some(request.origin_seq + 1),
-            settlement_admission: None,
-            admitted_author_snapshot: None,
-            payload: serde_json::json!({"versionId":"main", "objectId":object,
-                "path":format!("{object}.md"), "contentKind":"plaintext",
-                "lineageClaimId":claim, "updateBlobSha256":claim, "isBaseState":false}),
-        })
-    }
+fn empty_pull() -> RelayIoResponse {
+    RelayIoResponse::Pull(PullResponse {
+        work_references: Vec::new(),
+        next_reference_after: None,
+        reference_has_more: false,
+        ops: Vec::new(),
+        next_cursor: 0,
+        has_more: false,
+    })
 }
 
 fn remaining(store: &EngineStore) -> i64 {
@@ -157,32 +110,6 @@ fn one_group(store: &mut EngineStore) {
         tx.execute("UPDATE replication_log SET payload_json=json_set(payload_json,'$.objectId','doc-00000','$.path','doc-00000.md')", []).map_err(StorageError::persist_public)?;
         Ok::<_, StorageError>(())
     }).unwrap();
-}
-
-fn finish(store: &mut EngineStore, relay: &mut Relay) -> usize {
-    let transport = DeferredRelayTransport::default();
-    let mut cache = WriterDocCache::new();
-    let mut reruns = 0;
-    loop {
-        match prepared_step(store, &mut cache, transport.clone()) {
-            Ok(RelayOperationOutcome::Sync(SyncPassOutcome::Complete { .. })) => {
-                if remaining(store) == 0 {
-                    break;
-                }
-            }
-            Err(RuntimeError::Relay(RelayError::Local(reason))) if reason == RELAY_IO_PENDING => {
-                let request = transport.take_pending().unwrap();
-                if !matches!(request, RelayIoRequest::Pull(_)) {
-                    reruns += 1;
-                }
-                let response = relay.answer(&request);
-                transport.complete(request, Ok(response));
-            }
-            other => panic!("repair failed: {other:?}"),
-        }
-    }
-    assert_eq!(remaining(store), 0);
-    reruns
 }
 
 #[test]
@@ -208,7 +135,7 @@ fn base_repair_group_wider_than_a_batch_commits_whole_and_chooses_lowest_sequenc
             Err(RuntimeError::Relay(RelayError::Local(reason))) if reason == RELAY_IO_PENDING => {
                 let request = transport.take_pending().unwrap();
                 let response = match &request {
-                    RelayIoRequest::Pull(_) => Relay::default().answer(&request),
+                    RelayIoRequest::Pull(_) => empty_pull(),
                     RelayIoRequest::LookupCoordinates(coordinates) => {
                         assert_eq!(
                             remaining(&store),
@@ -256,115 +183,4 @@ fn base_repair_group_wider_than_a_batch_commits_whole_and_chooses_lowest_sequenc
         })
         .unwrap();
     assert_eq!(seq, Some(1), "the minimum is in the second batch");
-}
-
-#[test]
-#[ignore = "manual base repair benchmark; run alone with --ignored --nocapture"]
-fn base_repair_deferred_benchmark() {
-    for coordinates in [50, 500, 2_000] {
-        let mut samples = Vec::new();
-        let mut reruns = Vec::new();
-        let mut requests = Vec::new();
-        for sample in 0..=5 {
-            let (_scratch, _path, mut store) = fixture(coordinates);
-            let mut relay = Relay::default();
-            let start = std::time::Instant::now();
-            let passes = finish(&mut store, &mut relay);
-            let elapsed = start.elapsed().as_micros();
-            assert_eq!(relay.lookups, coordinates);
-            if sample > 0 {
-                samples.push(elapsed);
-                reruns.push(passes);
-                requests.push(relay.pulls + relay.lookups);
-            }
-        }
-        let mut sorted = samples.clone();
-        sorted.sort_unstable();
-        println!(
-            "{}",
-            serde_json::json!({"benchmark":"base_repair_deferred", "coordinates":coordinates,
-            "samples_us":samples, "median_us":sorted[2], "repair_reruns":reruns, "relay_requests":requests,
-            "transport":"deferred bridge with immediate in-process Absent replies; empty pull page", "build":"debug"})
-        );
-    }
-}
-
-fn lookup_requests(count: i64) -> Vec<LogCoordinateRequest> {
-    (0..count)
-        .map(|origin_seq| LogCoordinateRequest {
-            workspace_id: "ws".into(),
-            replication_epoch: "epoch".into(),
-            stream_identity: "stream".into(),
-            origin_id: "peer".into(),
-            origin_seq,
-        })
-        .collect()
-}
-
-#[test]
-#[ignore = "manual HTTP coordinate benchmark; run alone with --ignored --nocapture"]
-fn base_repair_coordinate_http_batch_benchmark() {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    for coordinates in [50_usize, 500, 2_000] {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            for _ in 0..coordinates * 6 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut request = Vec::new();
-                let mut bytes = [0; 4096];
-                while !request.windows(4).any(|part| part == b"\r\n\r\n") {
-                    let read = stream.read(&mut bytes).unwrap();
-                    assert_ne!(read, 0);
-                    request.extend_from_slice(&bytes[..read]);
-                }
-                let body = r#"{"status":"absent"}"#;
-                write!(stream,
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
-                stream.flush().unwrap();
-            }
-        });
-        let transport = Arc::new(
-            HttpRelayTransport::new_insecure_loopback_for_tests(
-                format!("http://{address}"),
-                "token",
-            )
-            .unwrap(),
-        );
-        let requests = lookup_requests(coordinates as i64);
-        let mut samples = Vec::new();
-        for sample in 0..=5 {
-            let started = std::time::Instant::now();
-            for chunk in requests.chunks(MAX_BASE_REPAIR_LOOKUPS) {
-                let result = runtime
-                    .block_on(execute_http_request(
-                        Arc::clone(&transport),
-                        RelayIoRequest::LookupCoordinates(chunk.to_vec()),
-                        CancellationToken::new(),
-                    ))
-                    .unwrap();
-                assert!(matches!(result, RelayIoResponse::LookupCoordinates(replies)
-                    if replies == vec![LogCoordinateResponse::Absent; chunk.len()]));
-            }
-            if sample > 0 {
-                samples.push(started.elapsed().as_micros());
-            }
-        }
-        server.join().unwrap();
-        let mut sorted = samples.clone();
-        sorted.sort_unstable();
-        println!(
-            "{}",
-            serde_json::json!({"benchmark":"base_repair_coordinate_http", "coordinates":coordinates,
-                "samples_us":samples, "median_us":sorted[2], "lookup_rounds":coordinates.div_ceil(MAX_BASE_REPAIR_LOOKUPS),
-                "relay_requests":coordinates, "transport":"immediate loopback HTTP Absent replies; no pull/store", "build":"debug"})
-        );
-    }
 }

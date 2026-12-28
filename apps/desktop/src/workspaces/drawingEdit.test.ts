@@ -65,25 +65,6 @@ describe("editDrawing", () => {
     expect(applied[0]).toMatchObject({ attribution: { agentRunId: "run-1" } });
     expect(provider.settleNow).toHaveBeenCalledOnce();
   });
-
-  it("refuses a stale expectedVersion without writing", async () => {
-    const doc = new Y.Doc();
-    const { live, shown, provider } = sessions(doc);
-    await editDrawing(live, {
-      ...target,
-      edit: { add: [{ id: "a", type: "ellipse", x: 0, y: 0 }] },
-    });
-    const result = await editDrawing(live, {
-      ...target,
-      edit: { update: [{ id: "a", expectedVersion: 0, x: 9 }] },
-    });
-    expect(result).toEqual({
-      ok: false,
-      reason: expect.stringContaining("a is at version 1, not 0"),
-    });
-    expect(shown).toHaveLength(1);
-    expect(provider.settleNow).toHaveBeenCalledOnce();
-  });
 });
 
 describe("createDrawing", () => {

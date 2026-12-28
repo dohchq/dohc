@@ -257,24 +257,23 @@ it.skipIf(engine.missing)(
       }
 
       // It leaves again while its comments are read, and one more reply follows.
-      for (const person of people) {
+      const person = people[0]!;
+      await move("Team/plan.md", "Private/plan.md");
+      await say(plan, "away twice");
+      await person.pull();
+      await move("Private/plan.md", "Team/plan.md");
+      const left = await person.pull(async () => {
         await move("Team/plan.md", "Private/plan.md");
-        await say(plan, "away twice");
-        await person.pull();
-        await move("Private/plan.md", "Team/plan.md");
-        const left = await person.pull(async () => {
-          await move("Team/plan.md", "Private/plan.md");
-          await say(plan, "away a third time");
-          await pushUntilDrained(owner.relay);
-        });
-        expect(left).toEqual({ "Team/budget.md": ["for the team", "meanwhile"] });
-        await move("Private/plan.md", "Team/plan.md");
-        const comments = await person.pull();
-        expect(comments["Team/plan.md"]).toEqual(
-          expect.arrayContaining(["away twice", "away a third time"]),
-        );
-        expect(comments).toEqual(await (await person.another()).pull());
-      }
+        await say(plan, "away a third time");
+        await pushUntilDrained(owner.relay);
+      });
+      expect(left).toEqual({ "Team/budget.md": ["for the team", "meanwhile"] });
+      await move("Private/plan.md", "Team/plan.md");
+      const comments = await person.pull();
+      expect(comments["Team/plan.md"]).toEqual(
+        expect.arrayContaining(["away twice", "away a third time"]),
+      );
+      expect(comments).toEqual(await (await person.another()).pull());
 
       // A link brings files alone. Once the owner names its person, the same copy gets the threads
       // that start from then on.

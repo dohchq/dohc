@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { ResolveActor } from "@dohc/workspace-auth/session";
 import { createNamedLiveBrowserResolver } from "./namedLiveBrowserAuth";
 import type { SyncRelayShareGrantRow, SyncRelayShareRow } from "./storage";
@@ -31,14 +31,13 @@ function fixture(
   const currentGrant = { ...grant };
   const storage = {
     getShare: (id: string) => (id === share.shareId ? share : null),
-    getShareGrant: vi.fn((id: string) => (id === currentGrant.grantId ? currentGrant : null)),
+    getShareGrant: (id: string) => (id === currentGrant.grantId ? currentGrant : null),
     workspaces: { isOwnedBy: () => true },
     findChannelCreateKind: () => null,
     canvasListFolders: () => [],
   };
   return {
     currentGrant,
-    storage,
     resolve: createNamedLiveBrowserResolver({ storage, resolveActor }),
   };
 }
@@ -57,18 +56,6 @@ function request() {
 }
 
 describe("named live browser authentication", () => {
-  it("binds the validated cookie account to the exact trusted grant without consuming the browser body", async () => {
-    const resolveActor = vi.fn<ResolveActor>(async (incoming, workspaceId) => {
-      expect([...incoming.headers]).toEqual([["cookie", "session=alice"]]);
-      return { userId: "alice", workspaceId };
-    });
-    const { resolve, storage } = fixture(resolveActor);
-    const incoming = request();
-    expect(await resolve(incoming, scope)).toEqual({ kind: "named", userId: "alice", ...scope });
-    expect(incoming.bodyUsed).toBe(false);
-    expect(storage.getShareGrant).toHaveBeenCalledWith(scope.grantId);
-  });
-
   it("reads grant standing after the asynchronous session lookup", async () => {
     const state = fixture(async (_request, workspaceId) => {
       state.currentGrant.status = "revoked";

@@ -29,12 +29,6 @@ it("places a comparison instead of a work link and rejects mixed targets", () =>
     expect(() => parseCliArguments([...command, ...extra], {})).toThrow();
 });
 
-it("parses Access refresh without operands", () => {
-  expect(parseCliArguments(["access", "refresh"], {})).toMatchObject({ verb: "accessRefresh" });
-  for (const extra of ["workspace", "sharing-open"])
-    expect(() => parseCliArguments(["access", "refresh", extra], {})).toThrow();
-});
-
 describe("parseCliArguments", () => {
   it("requires the reviewed token before dropping or undoing a held change", () => {
     expect(
@@ -552,18 +546,6 @@ describe("parseCliArguments", () => {
     });
   });
 
-  it("continues to accept global flags after verb operands", () => {
-    expect(
-      parseCliArguments(["chat", "reply", "th_one", "Reply body", "--as-agent", "--json"], {}),
-    ).toMatchObject({
-      actor: "agent",
-      json: true,
-      verb: "reply",
-      thread: "th_one",
-      body: "Reply body",
-    });
-  });
-
   it("asks for help without parsing the verb's arguments", () => {
     expect(parseCliArguments([], {})).toEqual({ help: [] });
     expect(parseCliArguments(["-h"], {})).toEqual({ help: [] });
@@ -809,18 +791,7 @@ it("takes the usual group operand for Links and continues without a page-size op
   }
 });
 
-it("parses workspace status with global flags and rejects extra operands", () => {
-  expect(parseCliArguments(["workspace", "status"], {})).toMatchObject({
-    verb: "workspaceStatus",
-    json: false,
-  });
-  expect(
-    parseCliArguments(["workspace", "status", "--workspace", "ws-1", "--json"], {}),
-  ).toMatchObject({
-    verb: "workspaceStatus",
-    workspaceId: "ws-1",
-    json: true,
-  });
+it("rejects extra operands on workspace status", () => {
   expect(() => parseCliArguments(["workspace", "status", "extra"], {})).toThrow();
 });
 

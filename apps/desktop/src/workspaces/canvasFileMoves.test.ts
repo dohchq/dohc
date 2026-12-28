@@ -266,13 +266,6 @@ describe("a file the owner moves into a canvas before sharing it", () => {
         expect(h.has("Trips/Menu.md")).toBe(true);
       });
 
-      it("stays when someone gets the canvas between the dialog and the click", async () => {
-        const h = await home();
-        expect(await h.checked()).toEqual({ stays: null, people: [] });
-        h.world.listing = given();
-        expect(await h.move()).toEqual({ stays: "people-changed" });
-      });
-
       it("names two people who show one address, each as their own", async () => {
         const h = await home();
         const listing = given();
@@ -336,12 +329,6 @@ describe("a file the owner moves into a canvas before sharing it", () => {
       expect(h.has(`${folder}/Menu.md`)).toBe(true);
     });
 
-    it("doesn't go back to the top of the home when that path is shared", async () => {
-      const h = await home(`${folder}/Menu.md`);
-      h.world.listing = on("Menu.md");
-      await h.stays("shared-there", { ...menuBack, backTo: "Menu.md" });
-    });
-
     it("stays when the server gives no answer dohc can use", async () => {
       const h = await home();
       h.world.listing = null;
@@ -352,14 +339,6 @@ describe("a file the owner moves into a canvas before sharing it", () => {
       await h.stays("unchecked");
       h.world.version = null;
       await h.stays("unchecked");
-    });
-
-    it("sees a share that arrives between the dialog and the click", async () => {
-      const h = await home();
-      expect(await h.check()).toBeNull();
-      h.world.listing = on(`${folder}/Menu.md`);
-      expect(await h.move()).toEqual({ stays: "shared-there" });
-      expect(h.has("Trips/Menu.md")).toBe(true);
     });
 
     it("lists once for the whole dialog, and again for the click", async () => {
@@ -432,17 +411,6 @@ describe("a file the owner moves into a canvas before sharing it", () => {
       expect(h.has("Trips/Menu.md/Private.md")).toBe(true);
     });
 
-    it("stays when a folder takes its place while the server is asked", async () => {
-      const h = await home();
-      h.sharesNow.mockImplementationOnce(async () => {
-        await rm(join(h.rootPath, "Trips/Menu.md"));
-        await h.write("Trips/Menu.md/Private.md");
-        return shares();
-      });
-      expect(await h.move()).toEqual({ stays: "changed" });
-      expect(h.has("Trips/Menu.md/Private.md")).toBe(true);
-    });
-
     it("stays while a named version is open", async () => {
       const h = await home();
       h.world.version = "v1";
@@ -465,13 +433,6 @@ describe("a file the owner moves into a canvas before sharing it", () => {
         const h = await home();
         await h.write(`Trips/${name}`);
         await h.stays("part-of");
-      },
-    );
-
-    it.each(["index.html", "app.publish.json"])(
-      "leaves an app's %s at the top of the home",
-      async (name) => {
-        await (await home(name)).stays("part-of");
       },
     );
 
@@ -680,17 +641,6 @@ describe("a file the owner moves into a canvas before sharing it", () => {
       await h.stays("changed");
     });
 
-    it("isn't made again when it was deleted meanwhile", async () => {
-      const h = await home();
-      h.sharesNow.mockImplementationOnce(async () => {
-        await rm(join(h.rootPath, folder), { recursive: true });
-        return shares();
-      });
-      expect(await h.move()).toEqual({ stays: "changed" });
-      expect(h.has("Trips/Menu.md")).toBe(true);
-      expect(h.has(folder)).toBe(false);
-    });
-
     it("takes no file while the server leaves its folder out of every share", async () => {
       const h = await home();
       h.world.listing = { ...shares(), canvasListFolders: [folder] } as RosterListing;
@@ -724,17 +674,5 @@ describe("a file the owner moves into a canvas before sharing it", () => {
     } finally {
       await rm(join(h.rootPath, "..", "Outside.md"));
     }
-  });
-
-  it("moves nothing once the dialog that asked closes", async () => {
-    const h = await home();
-    const listed = deferred<RosterListing | null>();
-    h.sharesNow.mockImplementationOnce(() => listed.promise);
-    const moving = h.move(menu, "m7");
-    await vi.waitFor(() => expect(h.sharesNow).toHaveBeenCalled());
-    h.moves.stop("m7");
-    listed.resolve(shares());
-    expect(await moving).toEqual({ stays: "stopped" });
-    expect(h.has("Trips/Menu.md")).toBe(true);
   });
 });

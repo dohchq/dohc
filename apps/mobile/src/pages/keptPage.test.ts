@@ -10,9 +10,10 @@ import { deleteAccountRows, type KeptStore } from "../server/keptStore";
 import { createSampleClient } from "../server/sample";
 import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
 import { createKeptPage, type KeptPageEdits } from "./keptPage";
+import { fromBase64 } from "./liveBridge";
 import { createPageDrafts, type KeptPage, type PageDrafts } from "./pageDrafts";
 import { createPageLive, type PageLive } from "./pageLive";
-import { createSampleRelay, LIVE_PAGE, samplePageOps } from "./sample";
+import { createSampleRelay, LIVE_PAGE, PACKING_DOC, samplePageOps } from "./sample";
 
 // A page's unconfirmed edits through everything but the web view: the editor's provider, the page session, a relay that
 // keeps the document, and a real kept.db.
@@ -182,15 +183,6 @@ const enter = (doc: Y.Doc, at: number, text = "", path: string[] = []) => {
 };
 const endOf = (doc: Y.Doc, text: string) => body(doc).indexOf(text) + text.length;
 
-it("writes nothing for edits the server confirms", async () => {
-  const page = await open();
-  page.type("One");
-  await confirmed(page);
-  await waited();
-  expect(rows()).toBe(0);
-  expect(await drafts.count(me)).toBe(0);
-});
-
 it("puts edits the server never got back after a restart, once, beside what was written since", async () => {
   const page = await open();
   page.line.up = false;
@@ -280,10 +272,7 @@ it("shows a property that changed on the server since, and never replaces it", a
   await vi.waitFor(() => expect(rows()).toBe(0));
 });
 
-it.each([
-  ["removed", new Map()],
-  ["renamed", new Map([["status", "draft"]])],
-])("shows an edit to a property %s since, and never brings it back", async (_, renamed) => {
+it("shows an edit to a property removed since, and never brings it back", async () => {
   await changeAndClose(me, (doc) => {
     patchFrontmatter(doc, new Map([["stage", "draft"]]));
   });
@@ -293,7 +282,7 @@ it.each([
   await saved("stage: phone");
   relaunch();
   await changeAndClose(account("b"), (doc) => {
-    patchFrontmatter(doc, renamed, ["stage"]);
+    patchFrontmatter(doc, new Map(), ["stage"]);
   });
 
   const again = await open();
@@ -303,7 +292,6 @@ it.each([
 });
 
 it.each([
-  ["removal", new Map(), ["stage"]],
   ["rename", new Map([["status", "draft"]]), ["stage"]],
 ])("shows the %s of a property someone set again since", async (_, values, removed) => {
   await changeAndClose(me, (doc) => {
@@ -326,9 +314,26 @@ it.each([
   expect(rows()).toBe(1);
 });
 
+it("shows an edit made at the end of a line deleted since, and leaves the page alone", async () => {
+  const page = await open();
+  page.line.up = false;
+  put(page.doc, LINE, " Mine");
+  await saved("Mine");
+  relaunch();
+  const other = await open(account("b"));
+  cut(other.doc, LINE);
+  await confirmed(other);
+  const now = other.text();
+  await other.close();
+
+  const again = await open();
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  expect(asked[0]!.draft.markdown).toContain("Mine");
+  expect(again.text()).toBe(now);
+  expect(rows()).toBe(1);
+});
+
 it.each<[string, (doc: Y.Doc) => void, (doc: Y.Doc) => void]>([
-  ["at the end of a line deleted since", (doc) => put(doc, LINE, " Mine"), (doc) => cut(doc, LINE)],
-  ["inside a line deleted since", (doc) => put(doc, "Swimwear", " Mine"), (doc) => cut(doc, LINE)],
   [
     "beside words replaced since",
     (doc) => put(doc, "Swimwear", " Mine"),
@@ -391,23 +396,15 @@ it.each<[string, (doc: Y.Doc) => void, (doc: Y.Doc) => void]>([
     },
     (doc) => cut(doc, "\nA light jacket for the evenings by the river"),
   ],
-])("shows an edit made %s, and leaves the page alone", async (_, mine, theirs) => {
-  const page = await open();
-  page.line.up = false;
-  mine(page.doc);
-  await saved("Mine");
-  relaunch();
-  const other = await open(account("b"));
-  theirs(other.doc);
-  await confirmed(other);
-  const now = other.text();
-  await other.close();
-
-  const again = await open();
-  await vi.waitFor(() => expect(asked).toHaveLength(1));
-  expect(asked[0]!.draft.markdown).toContain("Mine");
-  expect(again.text()).toBe(now);
-  expect(rows()).toBe(1);
+])("refuses an edit made %s", (_, mine, theirs) => {
+  const [phone, server] = [new Y.Doc(), new Y.Doc()];
+  Y.applyUpdate(phone, fromBase64(PACKING_DOC));
+  Y.applyUpdate(server, fromBase64(PACKING_DOC));
+  const updates: Uint8Array[] = [];
+  phone.on("update", (update: Uint8Array) => updates.push(update));
+  mine(phone);
+  theirs(server);
+  expect(fits(server, updates, Y.encodeSnapshot(Y.snapshot(phone)))).toBe(false);
 });
 
 it("puts a new item back when someone else added one to another list", async () => {

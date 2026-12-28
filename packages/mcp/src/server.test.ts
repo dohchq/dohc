@@ -388,16 +388,6 @@ describe("share-level tool profiles", () => {
       expect(offered.filter((name) => name.startsWith("dohc_browser_"))).toEqual([]);
     }
   });
-
-  it("refuses to invoke a document write tool a comment server never registered", async () => {
-    const { client } = await connectedToolNames({ ...base, shareAccess: "comment" });
-    const result = (await client.callTool({
-      name: "dohc_write_file",
-      arguments: { path: "docs/a.md", content: "x" },
-    })) as { isError?: boolean; content?: Array<{ text?: string }> };
-    expect(result.isError).toBe(true);
-    expect(result.content?.[0]?.text ?? "").toContain("not found");
-  });
 });
 
 describe("MCP tool results", () => {

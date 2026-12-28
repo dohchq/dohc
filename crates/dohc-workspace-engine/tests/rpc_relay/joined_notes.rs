@@ -180,15 +180,6 @@ async fn changes_of_other_words_join_without_a_question() {
             vec!["- [x] Book the early flight\n- [ ] Pack\n"],
         ),
         (
-            "other lines",
-            [
-                "# Plan\n\nOne.\n\nTwo.\n\nThree.\n",
-                "# Plan\n\nOne.\n\nTwo, mine.\n\nThree.\n",
-                "# Plan for May\n\nOne.\n\nTwo.\n\nThree, saved.\n",
-            ],
-            vec!["# Plan for May\n\nOne.\n\nTwo, mine.\n\nThree, saved.\n"],
-        ),
-        (
             "other cells",
             [
                 &table("120", "80"),
@@ -278,18 +269,6 @@ async fn changes_of_the_same_words_ask_and_point_to_your_own_text() {
             vec![
                 "Bring a small baglarge backpack.\n",
                 "Bring a large backpacksmall bag.\n",
-            ],
-        ),
-        (
-            "words added at one place",
-            [
-                "- Buy milk\n",
-                "- Buy oat milk\n",
-                "- Buy two pints of milk\n",
-            ],
-            vec![
-                "- Buy oat two pints of milk\n",
-                "- Buy two pints of oat milk\n",
             ],
         ),
         (

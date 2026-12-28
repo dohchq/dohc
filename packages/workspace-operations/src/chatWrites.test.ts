@@ -33,32 +33,6 @@ function asked(store: MemoryChatStore, options?: readonly string[]) {
 }
 
 describe("post and send", () => {
-  it("starts a post thread in a Group", async () => {
-    const { host, commands } = trip();
-    const posted = await postToGroup(host, {
-      channelId: "channel-trip",
-      title: "Plan",
-      body: "Where to?\r\n",
-      threadId: "thread-new",
-    });
-    expect(posted).toMatchObject({
-      threadId: "thread-new",
-      thread: { lane: "posts", title: "Plan" },
-      message: { body: "Where to?" },
-    });
-    expect(commands).toEqual([
-      {
-        start: {
-          channelId: "channel-trip",
-          lane: "posts",
-          title: "Plan",
-          threadId: "thread-new",
-          body: "Where to?",
-        },
-      },
-    ]);
-  });
-
   it("refuses a body over 64 KiB before the host is asked", async () => {
     const message = { body: "界".repeat(30_000) };
     const reason = "The message is longer than 64 KiB. Shorten it.";

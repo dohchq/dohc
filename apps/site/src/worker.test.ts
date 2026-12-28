@@ -251,17 +251,6 @@ it("negotiates text/markdown for /docs and /examples while preserving 304 revali
     );
   }
 
-  const engMd = await worker.fetch(
-    new Request("https://dohc.computer/engineering/sandboxed-personal-apps", {
-      headers: { accept: "text/markdown" },
-    }),
-    { ASSETS: contentAssets },
-  );
-  expect(engMd.status).toBe(200);
-  expect(engMd.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
-  expect(engMd.headers.get("vary")).toBe("Accept");
-  expect(engMd.headers.get("content-signal")).toBe("search=yes, ai-input=yes, ai-train=yes");
-
   const directMd304 = await worker.fetch(
     new Request("https://dohc.computer/docs.md", {
       headers: { "if-none-match": MD_ETAG },

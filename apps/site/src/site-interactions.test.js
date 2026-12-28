@@ -35,13 +35,6 @@ const mount = async (selector) => {
   await Promise.resolve();
 };
 
-it("shows Drive availability and a working alternative at the desktop's #drive link", () => {
-  const drive = fixture.getElementById("drive");
-  expect(drive.textContent).toContain("Service paused");
-  expect(drive.querySelector('a[href="/docs/self-host#publish-apps"]')).toBeTruthy();
-  expect(drive.querySelector('a[href^="https://drive.dohc.computer"]')).toBeNull();
-});
-
 it("reveals the planner's Collection permissions at the workbench", async () => {
   await mount(fixture.querySelector(".garage").hash);
   const bench = document.querySelector(".bench");

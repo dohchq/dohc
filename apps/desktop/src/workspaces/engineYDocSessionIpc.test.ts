@@ -527,25 +527,6 @@ describe("engine Y.Doc IPC adapter", () => {
     expect(h.session.applyLocalUpdate).not.toHaveBeenCalled();
   });
 
-  it("says an open page with nothing unsaved was deleted outside dohc", async () => {
-    const sender = new FakeSender(7);
-    const h = harness();
-    await h.ipc.open(sender, openPayload);
-
-    const before = sender.sent.length;
-    // A deleted folder's own facts name each file in it.
-    h.ipc.noteDeletedOutside(AUTHORITY_ID, "notes");
-    expect(sender.sent).toHaveLength(before);
-    h.ipc.noteDeletedOutside(AUTHORITY_ID, openPayload.path);
-    expect(sender.sent.at(-1)?.payload).toEqual({
-      sessionId: openPayload.sessionId,
-      ...DOCUMENT,
-      typingUnresolved: false,
-      ...engineSaveState("deleted"),
-      seq: 0,
-    });
-  });
-
   it("keeps the edits of a page deleted outside dohc so Save it again can put it back", async () => {
     const sender = new FakeSender(7);
     const h = harness();

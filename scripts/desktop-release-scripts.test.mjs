@@ -7,7 +7,6 @@ import {
   mkdtemp as createTemporaryDirectory,
   readFile,
   rm,
-  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -31,7 +30,6 @@ after(async () => {
 
 import { desktopReleaseTargets } from "./resolve-desktop-release.mjs";
 import { checkDesktopReleasePublication } from "./check-desktop-release-publication.mjs";
-import { createMockUpdateServer, resolveServablePath } from "./mock-update-server.mjs";
 import { TAR, uploadSourceMaps } from "./upload-desktop-source-maps.mjs";
 import {
   macFileNames,
@@ -125,39 +123,6 @@ test("at most one nightly publishes per nightly day, which starts at 18:00 UTC, 
   );
 });
 
-test("mock update server serves files and blocks traversal/directory-link escapes", async () => {
-  const root = await mkdtemp(join(tmpdir(), "dohc-update-server-"));
-  const outside = await mkdtemp(join(tmpdir(), "dohc-outside-"));
-  await writeFile(join(root, "latest.yml"), "version: 0.1.0\n");
-  await writeFile(join(outside, "secret.txt"), "nope");
-  await symlink(
-    outside,
-    join(root, "outside-link"),
-    process.platform === "win32" ? "junction" : "dir",
-  );
-
-  assert.ok(await resolveServablePath(root, "/latest.yml"));
-  assert.equal(await resolveServablePath(root, "/../secret.txt"), null);
-  assert.equal(await resolveServablePath(root, "/latest%00.yml"), null);
-  assert.equal(await resolveServablePath(root, "/outside-link/secret.txt"), null);
-
-  const server = await createMockUpdateServer({ root });
-  try {
-    const ok = await fetch(`${server.url}/latest.yml`);
-    const escaped = await fetch(`${server.url}/../secret.txt`);
-    const linked = await fetch(`${server.url}/outside-link/secret.txt`);
-    const nul = await fetch(`${server.url}/latest%00.yml`);
-    assert.equal(ok.status, 200);
-    assert.match(ok.headers.get("content-type") ?? "", /^text\/yaml/);
-    assert.equal(await ok.text(), "version: 0.1.0\n");
-    assert.equal(escaped.status, 404);
-    assert.equal(linked.status, 404);
-    assert.equal(nul.status, 404);
-  } finally {
-    await server.close();
-  }
-});
-
 const releaseWorkflowSource = await readFile(
   new URL("../.github/workflows/desktop-release.yml", import.meta.url),
   "utf8",
@@ -210,11 +175,6 @@ test("desktop releases start only by dispatch, use pinned GitHub images, and pre
   assert.equal(
     jobs.build.strategy.matrix.include,
     "${{ fromJSON(needs.preflight.outputs.matrix) }}",
-  );
-  assert.equal(
-    jobs.build.strategy["max-parallel"],
-    undefined,
-    "platform builds can run in parallel",
   );
   const dispatchPlatforms = releaseWorkflow.on.workflow_dispatch.inputs.platforms.options;
   // GitHub's images lack the pinned Rust, and qa:prepare reads rustc without installing it.

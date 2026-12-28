@@ -162,23 +162,6 @@ describe("MentionComposer autocomplete", () => {
     expect(onRosterPick).toHaveBeenLastCalledWith({ candidate: candidates[0], from, to: from + 6 });
   });
 
-  it("keeps the chosen agent when a file is inserted before it", async () => {
-    const user = userEvent.setup();
-    const onRosterPick = vi.fn();
-    render(<Harness onRosterPick={onRosterPick} />);
-    const composer = screen.getByTestId("chats-composer") as HTMLTextAreaElement;
-    await user.type(composer, " @ag");
-    await user.click(await screen.findByTestId("chats-mention-option"));
-    expect(onRosterPick).toHaveBeenLastCalledWith(expect.objectContaining({ from: 1, to: 7 }));
-    await user.keyboard("{Home}@plan");
-    await user.click(await screen.findByTestId("chats-file-mention-option"));
-    await user.click(await screen.findByTestId("chats-file-mention-whole"));
-    const from = composer.value.indexOf("@agent");
-    expect(composer.value.indexOf("@[docs/plan.md]")).toBe(0);
-    expect(from).toBeGreaterThan(0);
-    expect(onRosterPick).toHaveBeenLastCalledWith({ candidate: candidates[0], from, to: from + 6 });
-  });
-
   it("does not accept a candidate or send on Enter while IME composing (menu open)", async () => {
     const onSend = vi.fn();
     render(<Harness onSend={onSend} />);

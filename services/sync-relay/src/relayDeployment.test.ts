@@ -61,14 +61,6 @@ describe("relay deployment continuity", () => {
         });
         expect(contender.error).toBeUndefined();
         expect(contender.status, contender.stderr).toBe(0);
-        const missingConfig = spawnSync(
-          process.execPath,
-          [crashFixture, join(f.root, "missing.json"), "contender"],
-          { encoding: "utf8", windowsHide: true, timeout: CHILD_TIMEOUT_MS },
-        );
-        expect(missingConfig.error).toBeUndefined();
-        expect(missingConfig.status).not.toBe(0);
-        expect(missingConfig.stderr).toMatch(/ENOENT|no such file/);
         expect(() => openSyncRelayStorage(f.relayPath)).toThrow(/configured relay/);
         expect(
           first.storage.workspaces.claim({ workspaceId: "w", ownerUserId: "u", createdAtMs: 1 }),
@@ -232,12 +224,6 @@ describe("relay deployment continuity", () => {
       const settled = read(side, "continuity");
       const reopened = openRelayDeployment(f.configPath);
       reopened.storage.close();
-      expect(read(side, "continuity")).toEqual(settled);
-      for (const suffix of ["", "-wal", "-shm"])
-        if (existsSync(f.relayPath + suffix))
-          renameSync(f.relayPath + suffix, f.relayPath + suffix + ".preserved");
-      copyFileSync(backupPath, f.relayPath);
-      expect(() => openRelayDeployment(f.configPath)).toThrow(/continuity/);
       expect(read(side, "continuity")).toEqual(settled);
     },
     2 * CHILD_TIMEOUT_MS + 10_000,

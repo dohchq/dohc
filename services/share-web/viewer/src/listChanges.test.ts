@@ -119,21 +119,6 @@ it("ignores an answer that comes after the changes were cleared", async () => {
   expect(lists.count).toBe(0);
 });
 
-it("asks before it sends a change that names no history, and sends only after a yes", async () => {
-  answers = ["none", { saved: { version: 5 } }];
-  history = undefined;
-  const old = change("a");
-  delete (old.request as { history?: string }).history;
-  await lists.submit(old);
-  await left("a", "saving");
-  expect(await lists.tryAgain("a")).toBe("ask");
-  expect(state("a")).toBe("unconfirmed");
-  expect(keys).toEqual(["a"]);
-  await lists.tryAgain("a", true);
-  await vi.waitFor(() => expect(lists.count).toBe(0));
-  expect(keys).toEqual(["a", "a"]);
-});
-
 it.each([
   { name: {} },
   { fields: [{ fieldId: "amount", type: "number", editable: true, name: {} }] },

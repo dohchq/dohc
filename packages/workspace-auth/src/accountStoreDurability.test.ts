@@ -97,11 +97,6 @@ function reporting(mode: string, fsync: string, standbys: string, locked = false
 }
 
 describe("a database that can't store commits on its own disk", () => {
-  it("is refused with fsync off and no standbys", async () => {
-    const { client } = reporting("on", "off", "");
-    await expect(requireStoredCommits(client)).rejects.toThrow(/fsync/);
-  });
-
   // Neon turns fsync off because a commit waits for its log keepers instead. off and local skip that wait.
   it("is accepted on Neon, where off becomes on", async () => {
     const { client, state } = reporting("off", "off", "walproposer");

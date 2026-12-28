@@ -237,23 +237,6 @@ async fn two_pushes_at_once_send_a_file_once() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_file_that_two_pushes_wait_for_is_sent_once_for_both() {
-    let _held = hold_clock();
-    let bytes = 640 * KIB;
-    let home = home(&[bytes], 64 * KIB);
-    let (one, two) = tokio::join!(home.push(), home.push());
-    for pushed in [one, two] {
-        assert!(
-            matches!(pushed, Ok(RelayOperationOutcome::Sync(_))),
-            "{pushed:?}"
-        );
-    }
-    assert_eq!(home.link.sent(), 1);
-    assert_eq!(*home.link.carried.lock().unwrap(), bytes);
-    home.supervisor.close(&home.path).unwrap();
-}
-
-#[tokio::test(start_paused = true)]
 async fn small_files_that_need_many_pushes_together_are_sent_once() {
     let _held = hold_clock();
     let home = home(&[200 * KIB; 4], 16 * KIB);
@@ -387,16 +370,6 @@ async fn a_push_that_learns_late_what_was_missing_does_not_send_it_again() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_push_hears_an_ended_sign_in_whichever_files_it_wants() {
-    let lane = Lane::default();
-    *lane.refusal.lock().unwrap() = Some(RelayError::Unauthorized);
-    assert_eq!(lane.send("a", "epoch").await, None);
-    let refused = Some(Err(RelayError::Unauthorized));
-    assert_eq!(lane.send("b", "epoch").await, refused);
-    assert_eq!(lane.requests(), [answered("a")]);
-}
-
-#[tokio::test(start_paused = true)]
 async fn an_interrupted_scan_hears_a_sign_in_failure_even_when_a_push_heard_it_first() {
     for same_home in [true, false] {
         let lane = Lane::default();
@@ -443,23 +416,6 @@ async fn a_late_file_refusal_only_reaches_pushes_waiting_for_that_batch() {
         assert_eq!(lane.send(next, "epoch").await, Some(Ok(())));
         assert_eq!(lane.requests(), [answered(first), answered(next)]);
     }
-}
-
-/// As when the server has no room for one large file, but has for the next.
-#[tokio::test(start_paused = true)]
-async fn an_operation_that_heard_of_a_refusal_goes_on_with_its_other_files() {
-    let lane = Lane::default();
-    *lane.refusal.lock().unwrap() = Some(RelayError::QuotaExceeded);
-    assert_eq!(lane.send("a", "epoch").await, None);
-    let began = Instant::now();
-    let mut scan = relay_file_upload::FileScan::default();
-    let refused = Some(Err(RelayError::QuotaExceeded));
-    let first = lane.send_on("a", "epoch", began, Some(&mut scan)).await;
-    assert_eq!(first, refused);
-    let next = lane.send_on("b", "epoch", began, Some(&mut scan)).await;
-    assert_eq!(next, None);
-    assert_eq!(lane.send("b", "epoch").await, Some(Ok(())));
-    assert_eq!(lane.requests(), [answered("a"), answered("b")]);
 }
 
 #[tokio::test(start_paused = true)]

@@ -1,5 +1,5 @@
 import { writeFile, copyFile, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { duplicateWorkspaceFile } from "./workspaceDuplicate";
 import { readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
@@ -82,7 +82,9 @@ it("settles before retaining content, mints the id, and chooses the next name on
 });
 it("refuses a path that escapes the workspace", async () => {
   const f = await fixture();
-  await expect(f.run("../outside.md")).rejects.toThrow();
+  const outside = await createTestScratch("dohc-outside-");
+  await writeFile(join(outside, "outside.md"), "Outside");
+  await expect(f.run(`../${basename(outside)}/outside.md`)).rejects.toThrow("traversal");
   expect(f.engine.duplicateFile).not.toHaveBeenCalled();
 });
 

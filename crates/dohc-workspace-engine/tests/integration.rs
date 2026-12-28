@@ -16,8 +16,6 @@ mod history_day_pages;
 mod history_metadata_page;
 #[path = "history_object_page.rs"]
 mod history_object_page;
-#[path = "history_operations_round2.rs"]
-mod history_operations_round2;
 #[path = "history_operations_round3.rs"]
 mod history_operations_round3;
 #[path = "history_page_benchmark.rs"]

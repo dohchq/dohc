@@ -217,16 +217,6 @@ it("asks again whose words an alert shown before dohc ran holds, when the phone'
   expect(f.kept()).toEqual([{ chat_id: "t1", text: "Tuesday" }]);
 });
 
-it("keeps the words by itself once the registration can be read", async () => {
-  const server = offlineServer();
-  const f = await openFrom({}, server, failRegistration, 20);
-  await f.settle();
-  expect(world.toasts.at(-1)).toMatchObject({ title: accountWords.savedUnreadable });
-  f.disk.failReads = null;
-  await f.settle();
-  expect(f.kept()).toEqual([{ chat_id: "t1", text: "Tuesday" }]);
-});
-
 const opens = () => {
   const server = testServer();
   server.on("GET", "/sync/push/devices", "offline");

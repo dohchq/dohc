@@ -1294,7 +1294,6 @@ mod recover;
 mod recovery_converges;
 mod recovery_names;
 pub(crate) mod relay_pull;
-mod relay_pull_bench;
 mod remote_changes;
 mod secret;
 mod sent_large_files;

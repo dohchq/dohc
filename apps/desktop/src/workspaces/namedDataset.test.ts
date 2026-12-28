@@ -31,11 +31,6 @@ it("refuses ended-share requests with the access reason before transport", () =>
   );
   expect(deps.relayJson).not.toHaveBeenCalled();
 });
-it.each([null])("refuses damaged or wrong-origin share markers before transport", (shareView) => {
-  const deps = input();
-  expect(() => createNamedDatasetData({ ...deps, shareView })).toThrow();
-  expect(deps.relayJson).not.toHaveBeenCalled();
-});
 it("refuses a received share's Collections while another account is signed in, before transport", async () => {
   const deps = input();
   for (const credentials of [

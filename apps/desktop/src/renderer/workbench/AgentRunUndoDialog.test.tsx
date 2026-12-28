@@ -164,14 +164,7 @@ describe("AgentRunUndoDialog", () => {
     const props = renderDialog({ onBeforeRestore });
 
     await screen.findByTestId("agent-run-undo-restorable");
-    expect(screen.getByText("Undo changes from Rover")).toBeTruthy();
-    expect(
-      screen.getByText("Files saved while Rover was running on the active version."),
-    ).toBeTruthy();
-    expect(screen.getByText(/not changed here, except removed app responses/)).toBeTruthy();
     expect(screen.getByText("Restore earlier version (2 edits)")).toBeTruthy();
-    expect(screen.getByText("Remove created file")).toBeTruthy();
-    expect(screen.getByText("Changed again after this agent run.")).toBeTruthy();
 
     const confirm = screen.getByTestId("agent-run-undo-confirm");
     expect(confirm.textContent).toBe("Undo 2 files");

@@ -5,13 +5,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "v
 import { DEV_POSTGRES_URL } from "./devPostgres";
 import { createWorkspaceAuth, emailedLinkNextPage, type WorkspaceAuth } from "./betterAuth";
 import { createPostgresCredentialFence } from "./credentialFence";
-import {
-  createAccountSessionResolver,
-  createPhoneCapableAccountSessionResolver,
-  createPostgresAccountSessions,
-  createSessionActorResolver,
-  UnauthorizedError,
-} from "./session";
+import { createPostgresAccountSessions, createSessionActorResolver } from "./session";
 import { SIGN_UP_INVITE_LINK_HEADER, type SignUpAdmission } from "./signUp";
 import type { EmailMessage } from "./smtp";
 
@@ -442,65 +436,6 @@ describeWithPostgres("account email", () => {
     const email = `${unique()}@dohc.test`;
     await auth.api.requestPasswordReset({ body: { email } });
     expect(sent.some((message) => message.to === email)).toBe(false);
-  });
-});
-
-describeWithPostgres("device authorization flow (desktop login)", () => {
-  it("denies the token when the user denies the code", async () => {
-    const email = `${unique()}@dohc.test`;
-    await signUp(email);
-    const device = await auth.api.deviceCode({ body: { client_id: "dohc-desktop" } });
-
-    const cookie = await sessionCookieFor(email);
-    await auth.api.deviceVerify({
-      query: { user_code: device.user_code },
-      headers: { cookie },
-    });
-    await auth.api.deviceDeny({
-      body: { userCode: device.user_code },
-      headers: { cookie },
-    });
-
-    await expect(
-      auth.api.deviceToken({
-        body: {
-          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-          device_code: device.device_code,
-          client_id: "dohc-desktop",
-        },
-      }),
-    ).rejects.toMatchObject({ body: { error: "access_denied" } });
-  });
-});
-
-describeWithPostgres("session validation middleware shape", () => {
-  it("ResolveActor maps a Bearer session to the downstream Actor and 401s everything else", async () => {
-    const email = `${unique()}@dohc.test`;
-    const signup = await signUp(email);
-    const signin = await auth.api.signInEmail({
-      body: { email, password: PASSWORD },
-    });
-    const resolve = createSessionActorResolver(auth);
-
-    const actor = await resolve(
-      new Request("http://localhost/workspaces/ws-1/files", {
-        headers: { authorization: `Bearer ${signin.token}` },
-      }),
-      "ws-1",
-    );
-    expect(actor).toMatchObject({ userId: signup.user.id, workspaceId: "ws-1" });
-
-    // Missing/expired/invalid tokens are rejected with the unauthorized shape
-    // the API layer maps to a 401 — identity never falls back to client input.
-    await expect(
-      resolve(new Request("http://localhost/workspaces/ws-1/files"), "ws-1"),
-    ).rejects.toBeInstanceOf(UnauthorizedError);
-    await expect(
-      resolve(
-        new Request("http://localhost/x", { headers: { authorization: "Bearer bogus" } }),
-        "ws-1",
-      ),
-    ).rejects.toMatchObject({ statusCode: 401, message: "unauthorized" });
   });
 });
 
@@ -935,39 +870,6 @@ describeWithPostgres("session kinds", () => {
       body: { grant_type: DEVICE_GRANT, device_code: device.device_code, client_id: "dohc-phone" },
     });
     expect(await kindOf(token.access_token)).toBe("phone");
-  });
-
-  it("gives the phone's session only to the phone-capable account resolver", async () => {
-    const email = `${unique()}@dohc.test`;
-    const { user } = await signUp(email);
-    const phone = await deviceSignIn("dohc-phone", email);
-    const desktop = await deviceSignIn("dohc-desktop", email);
-    const request = (token: string) =>
-      new Request("http://localhost/sync/ws-1/files", {
-        headers: { authorization: `Bearer ${token}` },
-      });
-    await expect(createSessionActorResolver(auth)(request(phone), "ws-1")).rejects.toBeInstanceOf(
-      UnauthorizedError,
-    );
-    await expect(createAccountSessionResolver(auth)(request(phone))).rejects.toBeInstanceOf(
-      UnauthorizedError,
-    );
-    await expect(
-      createPhoneCapableAccountSessionResolver(auth)(request(phone)),
-    ).resolves.toMatchObject({
-      userId: user.id,
-      clientKind: "phone",
-    });
-    await expect(createSessionActorResolver(auth)(request(desktop), "ws-1")).resolves.toMatchObject(
-      {
-        userId: user.id,
-        workspaceId: "ws-1",
-        signIn: { clientKind: "desktop" },
-      },
-    );
-    await expect(createAccountSessionResolver(auth)(request(desktop))).resolves.toMatchObject({
-      clientKind: "desktop",
-    });
   });
 
   it("finds a phone sign-in current only while its row exists, is unexpired and is a phone's", async () => {

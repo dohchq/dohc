@@ -154,19 +154,6 @@ describe("cloud credential store", () => {
     },
   );
 
-  it("reads an undecryptable token as logged-out", async () => {
-    await writeFile(
-      credentialFile(),
-      JSON.stringify({
-        ...credentials,
-        version: 1,
-        token: `enc:${Buffer.from("sealed-elsewhere").toString("base64")}`,
-      }),
-    );
-    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
-    expect(await store.load()).toBeNull();
-  });
-
   it("lets Disconnect name a sign-in whose token it can't read, and still removes it", async () => {
     const key = { locked: false };
     const cipher: TokenCipher = {

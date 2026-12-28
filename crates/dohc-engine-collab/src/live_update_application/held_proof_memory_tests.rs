@@ -718,13 +718,3 @@ fn measure_held_proof_peak_heap() {
     }
     measure_released_hold(50_000);
 }
-
-#[test]
-#[ignore = "measurement: run with --release --ignored --nocapture --test-threads=1"]
-#[should_panic(expected = "PendingContributionDependencies")]
-fn a_measurement_refuses_an_incomplete_preservation() {
-    let small = rich(4 * 1024, 400);
-    let edits = many_edits(&small, 2);
-    let stored = lineage(&small, ContentKind::Richdoc, &[], &edits);
-    measure("the second of two edits alone", &stored, &edits[1..], &Expected::Containing("Retained item 1."));
-}

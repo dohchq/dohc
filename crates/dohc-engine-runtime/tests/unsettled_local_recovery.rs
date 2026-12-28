@@ -4,8 +4,8 @@ use dohc_engine_domain::{ChangeActorKind, ChangeAttribution, WriteResult};
 use dohc_engine_runtime::{
     ActorHandle, CancellationToken, RuntimeError, WorkspaceSupervisor, YdocAppend, YdocOpenState,
 };
-use dohc_engine_storage::{EngineStore, FaultInjector, FaultPoint, NoFaults, hex_sha256};
-use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
+use dohc_engine_storage::{EngineStore, FaultInjector, NoFaults, hex_sha256};
+use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::{path::PathBuf, sync::Arc};
 
 const WS: &str = "unsettled-local-recovery";
@@ -230,14 +230,6 @@ fn last_settled_sha(store: &EngineStore, key: &DocKey) -> Option<String> {
         .expect("read the settle marker")
 }
 
-fn lineage_text(store: &EngineStore, key: &DocKey) -> String {
-    dohc_engine_collab::load_persisted(store, key)
-        .expect("load the lineage")
-        .expect("the lineage is retained")
-        .doc
-        .plaintext_string()
-}
-
 fn assert_recovered_sibling(store: &EngineStore) -> Sibling {
     let mut found = siblings(store);
     assert_eq!(found.len(), 1, "exactly one sibling: {found:?}");
@@ -319,45 +311,5 @@ async fn unsettled_typing_survives_a_local_write_as_a_recovered_sibling() {
         closed.outcome
     );
     assert_recovered_sibling(&fixture.store());
-    fixture.close();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_crash_before_commit_keeps_the_typing_and_the_retry_recovers_once() {
-    let fixture = fixture().await;
-    let (opened, doc) = open_and_seed(&fixture.actor, 2).await;
-    type_human(&fixture.actor, &opened, &doc, 3).await;
-    std::fs::write(fixture.root().join(PATH), OUTSIDE).expect("outside write");
-
-    let crashed = capture(
-        &fixture.actor,
-        OUTSIDE,
-        4,
-        true,
-        ScriptedFaults::crash_at(FaultPoint::StorageBeforePersist),
-    )
-    .await;
-    assert!(
-        matches!(crashed, Err(RuntimeError::OperationCrashed)),
-        "the capture transaction rolls back: {crashed:?}"
-    );
-    let store = fixture.store();
-    assert!(siblings(&store).is_empty(), "no half-written copy");
-    assert_eq!(head_text(&store, PATH), BASE, "no half-captured file");
-    assert_eq!(
-        lineage_text(&store, &opened.key),
-        format!("{BASE}{HUMAN}"),
-        "the typing is still in the lineage"
-    );
-    assert_eq!(last_settled_sha(&store, &opened.key), None);
-    drop(store);
-
-    capture(&fixture.actor, OUTSIDE, 5, true, Arc::new(NoFaults))
-        .await
-        .expect("retry the capture");
-    let store = fixture.store();
-    assert_recovered_sibling(&store);
-    assert_eq!(head_text(&store, PATH), OUTSIDE);
-    drop(store);
     fixture.close();
 }

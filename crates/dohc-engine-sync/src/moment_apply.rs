@@ -22,9 +22,6 @@ use crate::ydoc_apply::ImportedTextHead;
 use crate::{ApplyOutcome, LeaseProbe, ReplicationEnvelope, SyncError, apply_envelope_with};
 
 #[cfg(test)]
-mod openhold_measurement;
-
-#[cfg(test)]
 mod held_claim_tests;
 pub(crate) mod large_files;
 pub(crate) mod open_artifacts;

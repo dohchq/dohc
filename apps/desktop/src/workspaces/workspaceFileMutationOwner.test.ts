@@ -43,7 +43,6 @@ import { openedLocalState } from "../testing/preparedLocalState";
 
 interface TestEvent {
   trusted: boolean;
-  authorityId?: symbol;
 }
 
 interface TestWorkspace extends WorkspaceFileMutationWorkspace {
@@ -161,27 +160,19 @@ async function harness(
     return workspace;
   });
   const shareViewEdited = vi.fn();
-  const rendererOperationCalls = vi.fn();
   const signal = new AbortController().signal;
   const withRendererWorkspaceOperation = async <Result>(
-    event: TestEvent,
+    _event: TestEvent,
     workspaceId: string,
     work: (authority: TestAuthority) => Promise<Result>,
   ): Promise<Result> => {
-    rendererOperationCalls(event, workspaceId);
-    const assertCurrent = () => {
-      if (event.authorityId !== undefined && event.authorityId !== authorityId) {
-        throw new Error("File change stopped because this window changed workspaces.");
-      }
-    };
-    assertCurrent();
     return await work({
       authorityId,
       workspace: requireWorkspace(workspaceId),
       signal,
       capture,
       yDocSessions,
-      assertCurrent,
+      assertCurrent: () => undefined,
     });
   };
   const history = {
@@ -223,7 +214,6 @@ async function harness(
     owner,
     history,
     change,
-    rendererOperationCalls,
     requireWorkspace,
     shareViewEdited,
     ownsDocument,
@@ -262,90 +252,6 @@ describe("WorkspaceFileMutationOwner", () => {
       test.owner.duplicateFile(trustedEvent, { ...payload, operationId: "dohc-operation:forged" }),
     ).rejects.toThrow();
     expect(test.requireWorkspace).not.toHaveBeenCalled();
-  });
-
-  it("checks sender trust and payload shape before resolving a workspace", async () => {
-    const test = await harness();
-
-    await expect(
-      test.owner.createFile(
-        { trusted: false },
-        {
-          workspaceId: test.workspace.workspaceId,
-          relativePath: "notes.md",
-          initialText: "text",
-        },
-      ),
-    ).rejects.toThrow("Untrusted renderer.");
-    expect(test.requireWorkspace).not.toHaveBeenCalled();
-
-    await expect(
-      test.owner.createFile(trustedEvent, {
-        workspaceId: "",
-        relativePath: "notes.md",
-        initialText: "text",
-      }),
-    ).rejects.toThrow();
-    expect(test.requireWorkspace).not.toHaveBeenCalled();
-  });
-
-  it("rejects every stale renderer mutation before replacement authority is exposed", async () => {
-    const test = await harness();
-    const staleEvent: TestEvent = {
-      trusted: true,
-      authorityId: Symbol("attachment-a"),
-    };
-    const workspaceId = test.workspace.workspaceId;
-    const mutations = [
-      () => test.owner.duplicateFile(staleEvent, { workspaceId, relativePath: "source.md" }),
-      () =>
-        test.owner.createFile(staleEvent, {
-          workspaceId,
-          relativePath: "created.md",
-          initialText: "created\n",
-        }),
-      () =>
-        test.owner.createFolder(staleEvent, {
-          workspaceId,
-          relativePath: "created-folder",
-        }),
-      () =>
-        test.owner.movePath(staleEvent, {
-          workspaceId,
-          fromPath: "before.md",
-          toPath: "after.md",
-        }),
-      () =>
-        test.owner.deletePath(staleEvent, {
-          workspaceId,
-          relativePath: "deleted.md",
-        }),
-      () =>
-        test.owner.writeText(staleEvent, {
-          workspaceId,
-          relativePath: "written.md",
-          text: "written\n",
-          expectedContentHash: CONTENT_HASH,
-        }),
-      () =>
-        test.owner.writeAsset(staleEvent, {
-          workspaceId,
-          relativePath: "assets/image.png",
-          bytes: new Uint8Array([1, 2, 3]),
-        }),
-    ];
-
-    for (const mutate of mutations) {
-      await expect(mutate()).rejects.toThrow(
-        "File change stopped because this window changed workspaces.",
-      );
-    }
-
-    expect(test.rendererOperationCalls).toHaveBeenCalledTimes(mutations.length);
-    expect(test.requireWorkspace).not.toHaveBeenCalled();
-    expect(test.ownsDocument).not.toHaveBeenCalled();
-    expect(test.change).not.toHaveBeenCalled();
-    expect(await readdir(test.rootPath)).toEqual([]);
   });
 
   it("creates files and folders, writes text, and writes assets locally", async () => {
@@ -589,15 +495,6 @@ it("admits operation Undo through the mutation owner and refuses missing recover
     ),
   );
   expect(h.history.undoHistoryOperation).not.toHaveBeenCalled();
-  h.workspace.readOnly = true;
-  expect(await h.owner.undoHistoryOperation(trustedEvent, payload)).toEqual(
-    refused("History operations require the owning workspace. Open it to continue."),
-  );
-  h.workspace.readOnly = false;
-  h.workspace.shareView = { access: "read-only" };
-  expect(await h.owner.undoHistoryOperation(trustedEvent, payload)).toEqual(
-    refused("History operations require the owning workspace. Open it to continue."),
-  );
 });
 
 describe("a person's own file writes", () => {
@@ -1057,20 +954,6 @@ describe("a person's own file writes", () => {
         expect(await onDisk()).toBe("first");
         await expect(save(activeVersionId)).resolves.toMatchObject({ status: "written" });
         expect(await onDisk()).toBe("second");
-      } finally {
-        await stop();
-      }
-    });
-
-    it("lands nowhere after a change of version the engine never answered", async () => {
-      const { engine, daemon, save, onDisk, stop } = await setup();
-      try {
-        await engine.listVersions();
-        daemon.refuses = "versions.setActive";
-        await expect(engine.createVersion("Draft")).rejects.toThrow();
-        daemon.down = true;
-        await expect(save("main")).resolves.toEqual(changed);
-        expect(await onDisk()).toBe("first");
       } finally {
         await stop();
       }

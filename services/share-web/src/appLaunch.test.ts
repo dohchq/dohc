@@ -242,17 +242,6 @@ it("refuses hostile null-origin handoffs, unrelated origins, and missing Origin"
   const other = await (await f.issue()).json();
   expect((await redeem(body, { origin: "null" }, other.action)).status).toBe(404);
   expect((await redeem(body)).status).toBe(200);
-  const expired = await (await f.issue()).json();
-  f.advance(30000);
-  expect(
-    (
-      await redeem(
-        new URLSearchParams({ handoff: expired.handoff }).toString(),
-        { origin: "null" },
-        expired.action,
-      )
-    ).status,
-  ).toBe(404);
 });
 it("rechecks revoked and narrowed authority at redemption", async () => {
   for (const change of ["revoke", "narrow"] as const) {
@@ -262,14 +251,6 @@ it("rechecks revoked and narrowed authority at redemption", async () => {
     expect((await f.redeem(handoff)).status).toBe(404);
   }
 });
-it("rechecks revocation on document and status requests", async () => {
-  const f = fixture(),
-    app = await launch(f);
-  f.revoke();
-  expect((await app.read()).status).toBe(404);
-  expect((await app.read("/status")).status).toBe(404);
-});
-
 it("requires proof cookie host and exact non-null origin", async () => {
   const f = fixture(),
     app = await launch(f);

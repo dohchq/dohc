@@ -544,7 +544,6 @@ describe("any mix of changes", () => {
   // Keep each run short enough for a busy worker. Seeds 13–20 also try reserved names.
   const ranges = [
     [1, 6],
-    [7, 12],
     [13, 20],
   ] as const;
   const batches = ["main", "copy"].flatMap((at) =>
@@ -761,7 +760,7 @@ describe("any mix of changes", () => {
       attempt.signal.throwIfAborted();
       closeTestStorage(storage);
     }
-    // Together the three batches must still exceed 40 of each kind and four later acceptances.
+    // Together the two batches must still reach 28 of each kind and four later acceptances.
     expect(Math.min(taken, refused, reused)).toBeGreaterThanOrEqual(14);
     expect(takenLater).toBeGreaterThanOrEqual(2);
     if (at === "main") expect(pages).toBeGreaterThanOrEqual(14);

@@ -3108,31 +3108,6 @@ it("a failed delete restores the detached locked debt instead of cancelling it",
   await capture.stop();
 });
 
-it("a rename refuses while its debt payment is still locked", async () => {
-  // The payment resolves when it merely re-armed against a
-  // still-held lock. Proceeding would read the stale pre-lock artifact and
-  // commit it through writeIfChanged — replacing the canonical Y.Doc head
-  // with pre-lock text, which the finisher's path rollback cannot undo. The
-  // registry is the proof: still named means it did not land, so the rename
-  // refuses and the debt stays.
-  const { capture, state, rootPath } = await lockedRebindCapture("dohc-ydoc-rename-locked-");
-  await writeFile(join(rootPath, "note.md"), "stale pre-lock artifact\n", "utf8");
-  const { session } = await openWithOneEdit(capture, "must not be lost");
-
-  state.locked = true;
-  state.replicated = true;
-  await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
-
-  await expect(capture.beginFileRename("note.md", "renamed.md")).rejects.toThrow(
-    /Another program still has note\.md open/,
-  );
-  expect(state.settledContents).toEqual([]);
-
-  state.locked = false;
-  await expect.poll(() => state.settledContents, { timeout: 15_000 }).toEqual(["must not be lost"]);
-  await capture.stop();
-});
-
 it("a folder move settles and closes a live child session before opening its window", async () => {
   // The move seam's vacate is prefix-based, like the delete seam's. Vacating
   // only the exact fromPath/toPath would let a live Y.Doc session on a

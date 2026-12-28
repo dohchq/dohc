@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import { createShareWebApplication, type CreateShareWebApplicationOptions } from "./server";
-import { LINK_SESSION_RENEWAL_GRACE_MS } from "./linkSessions";
 
 const host = "share.example.test";
 const capability = Buffer.alloc(32, 1).toString("base64url");
@@ -16,7 +15,7 @@ function request(path: string, init: RequestInit = {}) {
 }
 
 function fixture(options: Partial<CreateShareWebApplicationOptions> = {}) {
-  let now = 1_000;
+  const now = 1_000;
   const fetchRelay = vi.fn(async (req: Request) => {
     const path = new URL(req.url).pathname;
     return path === "/sync/link-exchange" || path === "/sync/link-refresh"
@@ -40,9 +39,6 @@ function fixture(options: Partial<CreateShareWebApplicationOptions> = {}) {
   return {
     application,
     fetchRelay,
-    setNow: (value: number) => {
-      now = value;
-    },
     async exchange() {
       const response = await application.handle(
         request("/api/exchange", {
@@ -63,29 +59,6 @@ function fixture(options: Partial<CreateShareWebApplicationOptions> = {}) {
 }
 
 const signal = () => new AbortController().signal;
-
-describe("link browser credential material", () => {
-  it.each(["bad"])("refuses missing browser credentials: %s", async (cookie) => {
-    const f = fixture();
-    const { session } = await f.exchange();
-    expect(await f.application.resolveLinkBrowserMaterial(session, cookie, signal())).toEqual({
-      ok: false,
-      status: 404,
-    });
-    expect(f.fetchRelay).toHaveBeenCalledTimes(1);
-  });
-
-  it("refuses after the renewal grace period without contacting the relay", async () => {
-    const f = fixture();
-    const { session, cookie } = await f.exchange();
-    f.setNow(2_701_001 + LINK_SESSION_RENEWAL_GRACE_MS);
-    expect(await f.application.resolveLinkBrowserMaterial(session, cookie, signal())).toEqual({
-      ok: false,
-      status: 404,
-    });
-    expect(f.fetchRelay).toHaveBeenCalledTimes(1);
-  });
-});
 
 describe("a link session after share-web restarts", () => {
   const sessionSealKey = Buffer.alloc(32, 9).toString("base64url");

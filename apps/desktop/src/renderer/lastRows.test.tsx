@@ -6,7 +6,6 @@ import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { deferred } from "../testing/deferred";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import { sizeListTable, resetListPages } from "../testing/listPage";
-import { requestTransactionalRecordFocus } from "./collections/transactionalRecordFocus";
 import type { CollectionTableView } from "./collectionTableViews";
 import { LastRows, LastRowsProvider } from "./lastRows";
 import {
@@ -270,31 +269,6 @@ describe("a list that comes back to a canvas", () => {
     await at.answer(found("Alicia", 4));
     expect(screen.getByRole("complementary", { name: "Alicia" })).toBeTruthy();
     expect(at.reads).toHaveLength(2);
-  });
-
-  it("opens a record from search with what the read finds, never with what it last showed", async () => {
-    const at = await left();
-    at.comeBack();
-    act(() =>
-      requestTransactionalRecordFocus({
-        workspaceId: "w",
-        datasetPath: "work/dataset.json",
-        tableId: "tasks",
-        lookup: { kind: "key", recordKey: "1" },
-      }),
-    );
-    expect(screen.getByRole("complementary").textContent).not.toContain("Alice");
-    await at.answer(found("Alicia", 4));
-    expect(screen.getByRole("complementary", { name: "Alicia" })).toBeTruthy();
-  });
-
-  it("keeps where the person scrolled when the read ends", async () => {
-    const at = await left();
-    at.comeBack();
-    grid().scrollTop = 120;
-    await at.answer(found("Alicia", 4));
-    expect(cell("Alicia")).toBeTruthy();
-    expect(grid().scrollTop).toBe(120);
   });
 
   it("clears the rows and says why when the read fails", async () => {

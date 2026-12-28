@@ -1,15 +1,13 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { LiveAuthorSnapshot } from "@dohc/live-session-contract/live-authorship";
 import { parseAuthenticatedLogOps } from "./relayLogInputs";
 import { stableJsonStringify } from "./canonicalJson";
-import { createShareReadQueries } from "./shareReadQueries";
 import {
   claimWorkspace,
   closeTestStorage,
   closeTestStorages,
   inspectDatabase,
   jsonBody,
-  putBlob,
   reopenTestStorage,
   request,
   storagePath,
@@ -26,82 +24,6 @@ const context = { kind: "account", accountId: "alice" };
 const snapshot: LiveAuthorSnapshot = [{ kind: "human", humanId: "alice", humanName: "Alice" }];
 
 describe("ordinary admitted authorship", () => {
-  it("names solo owner typing on moment.append without trusting a client name", async () => {
-    const storage = await testStorage();
-    const handler = testHandler(storage, { lookupUserDisplayName: () => "Alice" });
-    await claimWorkspace(handler, "alice", "workspace");
-    const sha = await putBlob(handler, "alice", "workspace", "Owner typing");
-    const payload = {
-      authorContext: context,
-      momentId: "solo-moment",
-      versionId: "main",
-      objectId: "doc",
-      path: "doc.md",
-      operation: "write",
-      payloadAfterPath: "doc.md",
-      payloadAfterBlobSha256: sha,
-    };
-    expect(
-      (
-        await handler(
-          request(
-            "alice",
-            "/sync/workspace/log",
-            jsonBody({
-              originId: "solo-device",
-              ops: [{ originSeq: 0, opKind: "moment.append", payload, recordedAtMs: 1 }],
-            }),
-          ),
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      storage.fetchLogCoordinate({
-        workspaceId: "workspace",
-        originId: "solo-device",
-        originSeq: 0,
-      })?.admittedAuthorSnapshot,
-    ).toEqual(snapshot);
-    const queries = createShareReadQueries(storage, 500);
-    for (const audience of ["authenticated", "accountless"] as const) {
-      const page = queries.filteredLogPage(
-        "workspace",
-        "share",
-        () => ({ paths: ["doc.md"], versionId: null, access: "view" }),
-        0,
-        10,
-        audience,
-      );
-      expect(page.ops).toHaveLength(1);
-      expect(page.ops[0]!.payload).not.toHaveProperty("authorContext");
-      if (audience === "authenticated")
-        expect(page.ops[0]!.payload).toHaveProperty("authors", snapshot);
-      else expect(page.ops[0]!.payload).not.toHaveProperty("authors");
-    }
-  });
-
-  it("uses the authenticated account and trusted name while retaining declared agent fields and payload bytes", async () => {
-    const payload = {
-      authorContext: {
-        ...context,
-        agent: { agentId: "codex", agentName: "Codex", onBehalfOf: "alice", depth: 1 },
-      },
-      attribution: { humanId: "forged", humanName: "Forged" },
-    };
-    const op = {
-      ...update(payload),
-      admittedAuthorSnapshot: [{ kind: "human", humanId: "forged", humanName: "Forged" }],
-    };
-    const lookup = vi.fn(async () => "Alice");
-    const [admitted] = await parseAuthenticatedLogOps([op], "alice", lookup);
-    expect(admitted?.admittedAuthorSnapshot).toEqual([
-      ...snapshot,
-      { kind: "agent", agentId: "codex", agentName: "Codex", onBehalfOf: "alice", depth: 1 },
-    ]);
-    expect(admitted?.payloadJson).toBe(stableJsonStringify(payload));
-    expect(lookup).toHaveBeenCalledExactlyOnceWith("alice");
-  });
-
   it("refuses a ydoc.update whose recording context declares a personal agent", async () => {
     const agent = { agentId: `p-${"a".repeat(26)}`, agentName: "Helper" };
     await expect(

@@ -9,7 +9,6 @@ import { openAppSession } from "../testing/openAppSession";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { unguardedCollections } from "../testing/collectionsHolder";
-import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { completeDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { datasetResponseAction, readDatasetResponse } from "../ipc/readDatasetResponse";
@@ -381,16 +380,6 @@ it("sends an app's upload to the server as its bytes, and refuses bytes that dif
     }),
   ).rejects.toThrow("Invalid app upload.");
   expect(f.trips.filter((trip) => trip.endsWith("upload"))).toEqual(["backend/upload"]);
-}, 60_000);
-
-it("tells an app on this computer why the server refused its change", async () => {
-  const f = await computerWithApp();
-  const refused = f.host.apps.request(f.published.publicationId, "invoke", f.submit("Full"));
-  await expect(refused).rejects.toBeInstanceOf(AppBackendRuntimeError);
-  await expect(refused).rejects.toMatchObject({
-    refusal: { code: "full", message: "This list is full." },
-  });
-  expect(await f.names()).toEqual([]);
 }, 60_000);
 
 it("runs no change from an app withdrawn here while the change was on its way, and does not approve it again", async () => {

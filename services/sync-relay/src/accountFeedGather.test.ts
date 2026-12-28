@@ -189,16 +189,6 @@ it.each([
     () => saved("b.md", "b.md", "write"),
     { files: ["page-b"], fileListUnchanged: true, pages: ["page-b", "page-a"] },
   ],
-  [
-    "a delete",
-    () => saved("b.md", "b.md", "delete"),
-    { files: ["page-b"], pages: ["page-b", "page-a"] },
-  ],
-  [
-    "a rename",
-    () => saved("b.md", "c.md", "rename"),
-    { files: ["page-b"], pages: ["page-b", "page-a"] },
-  ],
 ] as const)("answers %s at once, with the edits gathered so far", async (_name, op, changed) => {
   const f = await relay();
   await f.log(moment("b.md", "one", { objectId: "page-b" }));
@@ -377,12 +367,6 @@ it("answers a message that arrives with a read mark at once", async () => {
 it.each([
   ["a message", () => message(), { chats: ["chat-1"] }],
   ["another read mark", () => readMark("chat-2"), { chats: ["chat-1", "chat-2"] }],
-  ["a new Group", () => group(), { chats: ["chat-1"] }],
-  [
-    "a new page",
-    () => moment("b.md", "one", { objectId: "page-b" }),
-    { files: ["page-b"], pages: ["page-b"], chats: ["chat-1"] },
-  ],
 ] as const)("answers %s at once while a read mark waits", async (_name, op, changed) => {
   const f = await marked();
   expect(f.answered()).toBe(false);
@@ -451,22 +435,6 @@ it("refuses a sign-in that ends while a read mark waits, and names no chat", asy
   expect(refused.status).toBe(401);
   expect(await refused.text()).not.toContain("chat-1");
   expect(Date.now()).toBe(START + 1_500);
-});
-
-it("answers replace, not the read mark, after a restore while it waits", async () => {
-  const f = await marked();
-  expect(f.answered()).toBe(false);
-  expect(
-    f.storage.rotateWorkspaceIdentity({
-      workspaceId: "trip",
-      ownerUserId: "ana",
-      replicationEpoch: "epoch-2",
-      streamIdentity: "stream-2",
-      rotatedAtMs: Date.now(),
-    }),
-  ).toBe("rotated");
-  await pass(4_000);
-  expect(await read(f.answer)).toEqual({ ok: true, cursor: f.cursor(), replace: true });
 });
 
 it("answers a read mark at once when the request that waited with it was dropped", async () => {

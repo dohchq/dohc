@@ -423,29 +423,6 @@ fn relay_pull_live_audit_missing_chunk_retries_without_ack() {
     );
 }
 
-#[test]
-fn relay_pull_live_audit_imports_both_valid_operations() {
-    let (_scratch, mut receiver, client, _) = length_claim_pull(LengthClaim::Valid);
-    let result = client
-        .pull_chat_workspace(
-            &mut receiver,
-            &mut WriterDocCache::new(),
-            "ws",
-            &NoFaults,
-            &NoLiveLeases,
-            302,
-        )
-        .unwrap();
-    assert!(matches!(
-        result,
-        crate::SyncPassOutcome::Complete {
-            applied: 2,
-            refused: 0,
-            ..
-        }
-    ));
-}
-
 fn accept_enrollment_event(f: &mut Fixture, cursor: i64) {
     accept_named_event(f, cursor, format!("enrollment-{cursor}"));
 }

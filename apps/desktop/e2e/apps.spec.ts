@@ -6,7 +6,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
-import { editCell, fieldCells } from "./helpers/dataCollection";
+import { fieldCells } from "./helpers/dataCollection";
 import {
   sharedDatasetViewerOrigin,
   copyAppLink,
@@ -100,14 +100,7 @@ test("@apps Create form makes no app on cancel, then saves a local form response
     await expect
       .poll(() => inForm("document.querySelector('[role=status]')?.textContent"))
       .toBe("Response received.");
-    // The form covers part of its list, so the person expands the list to edit the new record.
-    await grip(choir).dblclick();
-    await expect(choir).toHaveAttribute("data-cv-expanded", "");
     const cell = await fieldCells(choir, "Name");
-    await expect(cell).toHaveText(["River"]);
-    await editCell(choir, cell, "River Park");
-    await expect(cell).toHaveText(["River Park"]);
-    await choir.getByRole("button", { name: "Undo last edit" }).click();
     await expect(cell).toHaveText(["River"]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);

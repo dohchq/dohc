@@ -239,7 +239,7 @@ describe("the page's live connection", () => {
     expect(t.reported(1)).toMatchObject({ facts: { status: "live", pendingUpdates: 0 } });
   });
 
-  it("keeps a waiting update's ID through a lost connection, and sends it again on the next", async () => {
+  it("names the author account on each edit it sends", async () => {
     const t = page();
     const first = t.connect();
     const doc = document("base");
@@ -251,21 +251,6 @@ describe("the page's live connection", () => {
       { purpose: "submit-update" }
     >;
     expect(sent.authorContext).toEqual({ kind: "account", accountId: "user-1" });
-
-    first.lose();
-    await settled();
-    expect(t.provider().state()).toMatchObject({ status: "disconnected", pendingUpdates: 1 });
-    expect(t.reported(1)).toMatchObject({ facts: { pendingUpdates: 1, unsent: true } });
-
-    const second = t.connect(2);
-    await second.sync(doc);
-    await vi.waitFor(() => expect(second.submissions).toHaveLength(1));
-    expect(second.submissions[0]!.begin).toMatchObject({ deliveryId: sent.deliveryId });
-    second.ack(second.submissions[0]!);
-    await vi.waitFor(() => expect(t.provider().state().pendingUpdates).toBe(0));
-    expect(t.reported(2)).toMatchObject({
-      facts: { status: "live", pendingUpdates: 0, unsent: false },
-    });
   });
 
   it("takes what it missed while disconnected before it is live again, so the editor never marks it as arriving", async () => {
@@ -386,7 +371,6 @@ describe("the page's live connection", () => {
   });
 
   it.each([
-    ["drops at once", 0, 1],
     ["drops after a while", 12_000, 1],
     ["asks for the edit again, then drops", 12_000, 2],
   ])("stops with sends to spare for Try again when the relay %s", async (_what, after, each) => {

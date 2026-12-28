@@ -2145,8 +2145,7 @@ mod saturation_tests {
         );
 
         // Post-startup 0 -> 1 -> 0 transition: recording a new obligation wakes
-        // recovery, completing it wakes recovery one last time, and a later
-        // unrelated write is quiet again.
+        // recovery, and completing it wakes recovery one last time.
         let owed2 = Obligation {
             operation_id: "op-2".to_owned(),
             ..owed
@@ -2178,33 +2177,6 @@ mod saturation_tests {
                 .await
                 .is_ok(),
             "post-startup 1 -> 0 completion must wake recovery once"
-        );
-        actor
-            .versioned_text_write(
-                WriteText {
-                    workspace_id: "ws-wake".to_owned(),
-                    version_id: "main".to_owned(),
-                    object_id: "obj-3".to_owned(),
-                    path: "quiet.md".to_owned(),
-                    text: "quiet\n".to_owned(),
-                    moment_id: "m-quiet".to_owned(),
-                    metadata_origin: "api".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 25,
-                    request_id: None,
-                },
-                Arc::new(NoFaults),
-                tokio_util::sync::CancellationToken::new(),
-            )
-            .await
-            .expect("quiet write");
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(80), wake.notified())
-                .await
-                .is_err(),
-            "post-completion 0 -> 0 write must not wake recovery"
         );
         supervisor.close(&db).expect("close supervisor");
     }

@@ -2,7 +2,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_USER_SETTINGS } from "../../desktop/src/settings/userSettings";
 import {
-  answerDemoJoinedLane,
   configureDemoDesktopBridge,
   demoExplorerMenu,
   demoLinkEdges,
@@ -53,15 +52,6 @@ describe("searchDemoDocuments", () => {
         caseSensitive: true,
       }).map((entry) => entry.preview),
     ).toEqual(["## Checklist", "## Findings"]);
-  });
-});
-
-describe("answerDemoJoinedLane", () => {
-  it("answers exactly the requested wire ids with no grant", () => {
-    expect(answerDemoJoinedLane(["wire-general", "wire-projects"])).toEqual([
-      { channelWireId: "wire-general", joined: null },
-      { channelWireId: "wire-projects", joined: null },
-    ]);
   });
 });
 

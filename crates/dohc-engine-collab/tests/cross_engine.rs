@@ -335,13 +335,6 @@ fn redefine_string_clock_as(base: &[u8], content_ref: u8, content_payload: &[u8]
 
 fn cross_type_redefinition_cases() -> Vec<(&'static str, u8, Vec<u8>)> {
     let deleted = vec![0x01u8]; // ContentDeleted: read_len = 1 (one tombstone clock)
-    let json = {
-        // A legacy JSON item. The scan refuses one wherever it sits, so this
-        // case is refused before the clock it names is compared.
-        let mut p = vec![0x00u8];
-        p.extend_from_slice(&lib0_string("\"b\""));
-        p
-    };
     let binary = vec![0x01u8, b'b']; // ContentBinary: read_buf len=1, one byte
     let embed = lib0_string("true"); // ContentEmbed: read_json = a JSON string
     let format = {
@@ -353,7 +346,6 @@ fn cross_type_redefinition_cases() -> Vec<(&'static str, u8, Vec<u8>)> {
     let type_ref = vec![0x01u8]; // ContentType: TypeRef::Map (TYPE_REFS_MAP = 1)
     vec![
         ("deleted", 1, deleted),
-        ("json", 2, json),
         ("binary", 3, binary),
         ("embed", 5, embed),
         ("format", 6, format),

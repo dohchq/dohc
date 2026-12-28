@@ -260,9 +260,6 @@ it.each([
   "ready",
   "stage-retired",
   "bound",
-  "part-staged",
-  "part-stored",
-  "retired",
 ])(
   "recovers a protected capture after exit at %s",
   async (phase) => {

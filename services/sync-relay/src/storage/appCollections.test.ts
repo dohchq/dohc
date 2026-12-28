@@ -196,11 +196,6 @@ const setApproval = (f: ReturnType<typeof fixture>, next: AppCollectionCapabilit
   f.storage.approveAppCollection({ ...f.owner, expectedAuthorityRevision: 2, capability: next });
 const CHANGED = "Collection access changed while deploying.";
 
-it("approves the next version within what the live one may use", () => {
-  const f = fixture();
-  expect(nextVersion(f).approve()).toMatchObject({ authorityRevision: 2 });
-});
-
 it.each<[string, (f: ReturnType<typeof fixture>) => unknown]>([
   ["ended the live version's Collection access", (f) => setApproval(f, null)],
   [

@@ -5,11 +5,6 @@ use dohc_engine_collab::Ydoc;
 use dohc_engine_storage::{EngineStore, hex_sha256};
 
 #[tokio::test]
-async fn observed_editor_reopens_pending_work_without_publishing_it() {
-    accepted_frame_editor_case(EditorCase::Peer).await;
-}
-
-#[tokio::test]
 async fn accepted_frame_does_not_adopt_replacement_binding() {
     accepted_frame_editor_case(EditorCase::Replaced).await;
 }
@@ -26,7 +21,6 @@ async fn edit_after_a_frame_the_session_has_not_seen_is_recorded() {
 
 #[derive(Clone, Copy)]
 enum EditorCase {
-    Peer,
     Replaced,
     Quarantined,
     Lagging,

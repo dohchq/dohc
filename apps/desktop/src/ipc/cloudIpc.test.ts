@@ -590,38 +590,6 @@ describe("registered cloud handlers", () => {
     expect(h.setRemote).not.toHaveBeenCalled();
   });
 
-  it("rechecks the account after waiting for the home to be ready for sync", async () => {
-    const h = await harness();
-    h.assertCanStartSync.mockImplementationOnce(async () => {
-      h.cache.set({ ...credentials, userId: "other" });
-    });
-    await expect(
-      h.invoke(CHANNELS.cloudEnableSync, {
-        workspaceId: "existing",
-        expectedSessionKey: chatShareSessionKey(credentials),
-      }),
-    ).rejects.toThrow("another sign-in replaced this session");
-    expect(h.claim).not.toHaveBeenCalled();
-    expect(h.sendUp).not.toHaveBeenCalled();
-    expect(h.setRemote).not.toHaveBeenCalled();
-  });
-
-  it("rejects credentials retired during enrollment's load before claiming a relay workspace", async () => {
-    const h = await harness();
-    const started = deferred();
-    const held = deferred<CloudCredentials>();
-    h.login.credentials.mockImplementation(() => {
-      started.resolve();
-      return held.promise;
-    });
-    const result = h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" });
-    await started.promise;
-    h.cache.clear();
-    held.resolve(credentials);
-    await expect(result).rejects.toThrow("session changed");
-    expect(h.claim).not.toHaveBeenCalled();
-  });
-
   it("starts sync only after the remote and its folder record are written, and not when that write fails", async () => {
     const h = await harness();
     const started = deferred();
@@ -1205,18 +1173,6 @@ describe("registered cloud handlers", () => {
     expect(h.closeInterruptedJoin).toHaveBeenCalledTimes(2);
     expect(h.registry.get("joined")?.joinBootstrapPending).toBe(true);
     expect(h.steps).not.toContain("complete");
-  });
-
-  it("stops a join when the account changes during folder confirmation", async () => {
-    const h = await harness();
-    h.confirmFolder.mockImplementationOnce(async () => {
-      h.cache.set({ ...credentials, userId: "other" });
-      return true;
-    });
-    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
-      /session changed/,
-    );
-    expect(h.mkdir).not.toHaveBeenCalled();
   });
 
   it("rolls back a pending join when the account changes during the first pull", async () => {

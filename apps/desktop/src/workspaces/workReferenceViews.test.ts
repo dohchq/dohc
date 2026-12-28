@@ -18,22 +18,7 @@ const found = (
 const versioned = { versionId: "v", objectId: "o" };
 
 describe("what a work link shows and opens", () => {
-  it("opens files, apps and records by path, and a Collection as a Collection", () => {
-    expect(
-      workReferenceView(REF, found({ kind: "file", ...versioned }, { path: "Trip/plan.md" })).open,
-    ).toEqual({ to: "file", path: "Trip/plan.md" });
-    // An app link names its app.publish.json, and opens the app by its folder.
-    expect(
-      workReferenceView(
-        REF,
-        found({ kind: "app", ...versioned }, { path: "apps/signup/app.publish.json" }),
-      ),
-    ).toEqual({
-      reference: REF,
-      kind: "app",
-      label: "apps/signup",
-      open: { to: "app", path: "apps/signup" },
-    });
+  it("opens records by path, and a Collection as a Collection", () => {
     expect(
       workReferenceView(
         REF,

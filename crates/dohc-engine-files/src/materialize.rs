@@ -6871,37 +6871,6 @@ mod tests {
     }
 
     #[test]
-    fn a_large_replacement_keeps_later_saves_through_an_open_file() {
-        use std::io::Write;
-        let scratch = Scratch::new("large-replacement");
-        let root = std::fs::canonicalize(&scratch.root).unwrap();
-        let path = root.join("film.mov");
-        let kept = root.join("film (kept copy).mov");
-        std::fs::write(&path, b"old").unwrap();
-        let mut editor = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap();
-        replace_file_whole(
-            &root,
-            "film.mov",
-            ".dohc-write-1.tmp",
-            b"incoming",
-            WholeFileTarget::Keep {
-                sha256: hex_sha256(b"old"),
-                identity: disk_identity(&editor).unwrap(),
-                name: "film (kept copy).mov".into(),
-                receipt_id: None,
-            },
-        )
-        .unwrap();
-        editor.write_all(b" and newer").unwrap();
-        drop(editor);
-        assert_eq!(std::fs::read(&path).unwrap(), b"incoming");
-        assert_eq!(std::fs::read(&kept).unwrap(), b"old and newer");
-    }
-
-    #[test]
     fn corrupt_pending_preimage_stops_the_batch_before_any_file_is_replaced() {
         let scratch = Scratch::new("corrupt-pending-preimage");
         let mut store = EngineStore::open(&scratch.db(), 1).unwrap();

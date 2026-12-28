@@ -180,21 +180,6 @@ it("answers a Group made between two requests without waiting", async () => {
   expect(await f.follow({ since }).page()).toMatchObject({ messages: [], nextCursor: f.head() });
 });
 
-it("delivers a message sent after its Group's create arrived late", async () => {
-  const f = await fixture();
-  const first = f.follow();
-  await f.editFiles(first, 1);
-  // The thread and its message reach the log before the Group they are in.
-  f.append(chatThreadCreate("t-late", "wire-late"), say("early", "t-late"));
-  await f.editFiles(first, 1);
-  f.append(chatChannelCreate("wire-late", { type: "both", folderPath: "late" }));
-  const { nextCursor } = await first.page();
-  const second = f.follow({ since: nextCursor });
-  await f.editFiles(second, 1);
-  f.append(say("later", "t-late"));
-  expect(ids(await second.page())).toEqual(["later"]);
-});
-
 it("delivers a message that arrives together with its Group's late create", async () => {
   const f = await fixture();
   const answer = f.follow();

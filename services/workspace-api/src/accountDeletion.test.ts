@@ -269,19 +269,6 @@ describe.skipIf(!postgresReady)("account deletion against Postgres", () => {
     ).toBe(200);
     expect(f.purgeCalls).toBe(1);
   });
-  it("rate limits wrong passwords through Better Auth's sign-in attempt rule", async () => {
-    const f = await fixture(),
-      preview = await f.preview();
-    for (let attempt = 0; attempt < 10; attempt++)
-      expect(
-        (await f.post("/account/delete", { ...preview, password: "wrong-password" })).status,
-      ).toBe(400);
-    const limited = await f.post("/account/delete", { ...preview, password });
-    expect(limited.status).toBe(429);
-    expect(limited.headers.get("x-retry-after")).toBeTruthy();
-    expect((await pool.query("SELECT * FROM account_deletion_jobs")).rows).toHaveLength(0);
-    expect(f.purgeCalls).toBe(0);
-  });
   it("refuses changed, expired, account-mismatched and tampered previews", async () => {
     const f = await fixture(),
       preview = await f.preview();

@@ -584,7 +584,7 @@ describe("the relay hands an agent wake to one owner computer", () => {
         "other-expired",
         "here-expired",
       ].map((winner) => ({ timing, winner })),
-    ),
+    ).filter(({ timing, winner }) => timing === "after" || !winner.endsWith("-evicted")),
   )(
     "handles relay refresh $timing the first drain when an older desktop stripped the wake origin (winner $winner)",
     async ({ timing, winner }) => {

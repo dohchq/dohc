@@ -6,9 +6,6 @@ use dohc_engine_sync::{ReplicationEnvelope, journal_moment_append_in_tx, read_pu
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[path = "relay_cache_tests.rs"]
-mod cache_tests;
-
 #[path = "relay_push_retention_tests.rs"]
 mod retention_tests;
 

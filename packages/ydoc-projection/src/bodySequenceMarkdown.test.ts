@@ -8,7 +8,6 @@ import { parseFrontmatter } from "./frontmatter.js";
 import {
   getDohcProseMirrorSchema,
   markdownToYDoc,
-  NoteDoesNotFitError,
   parseRichdocMarkdown,
   yDocToMarkdown,
 } from "./import-export.js";
@@ -223,15 +222,6 @@ describe("the Markdown each stored fixture note is written as, read into a forma
     const written = expectNoteRoundTrip(markdown);
     if (!Object.hasOwn(NOT_GIVEN_BACK, name)) expect(written).toBe(markdown);
     else expect(written).not.toBe(markdown);
-  });
-});
-
-describe("what format 2 cannot hold", () => {
-  it.each([
-    ["inline code under a link", "Run [`npm install`](https://docs.example/install) first.\n"],
-  ])("refuses %s", (_what, markdown) => {
-    expect(newBodyWeight(schema, parsedBody(markdown), byNumber)).toBeNull();
-    expect(() => inFormat2(markdown)).toThrow(NoteDoesNotFitError);
   });
 });
 

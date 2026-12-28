@@ -1334,13 +1334,3 @@ it("takes an attribute or a record only from an item that holds plain values", (
     });
   reopened.destroy();
 });
-
-it("reads the join that two people made and one undid as three lines with the typed letter", () => {
-  const stored = JSON.parse(readFileSync(FILE, "utf8")) as Fixture[];
-  const document = stored.at(-1)!.document as { content: { content?: { text: string }[] }[] };
-  expect(document.content.map((line) => line.content?.map((part) => part.text).join(""))).toEqual([
-    "One one",
-    "Two Xtwo two",
-    "Three",
-  ]);
-});

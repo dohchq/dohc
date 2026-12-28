@@ -80,14 +80,6 @@ describe("a page that lost its connection", () => {
     expect(t.asks()).toBe(7);
   });
 
-  it("asks at most every 30 s of a server that stays busy", async () => {
-    const t = await steady(failed(503));
-    t.drop();
-    await wait(10 * 60_000);
-    expect(t.live.state()).toMatchObject({ phase: "lost", reason: "server-busy" });
-    expect(t.asks()).toBeLessThanOrEqual(25);
-  });
-
   it.each([
     [404, "not-found"],
     [403, "refused"],

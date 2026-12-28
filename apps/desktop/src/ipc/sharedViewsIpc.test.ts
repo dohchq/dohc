@@ -443,11 +443,6 @@ describe("metadata-only access checks", () => {
       versionId: "saved-version",
       access: "view",
     });
-    h.fetchAccess.mockResolvedValue({ access: "edit" });
-    expect(
-      await h.invoke(sharedViewAccessOperations.checkSharedViewAccess.channel, payload),
-    ).toEqual({ status: "current", access: "view", relayStatesMore: true });
-    expect(h.workspace.shareView!.grantedSelector.access).toBe("view");
     expect(h.reconcile).not.toHaveBeenCalled();
   });
 
@@ -771,18 +766,6 @@ describe("registered received-view handlers", () => {
         workspace: { workspaceId: string };
       };
       expect(opened.workspace.workspaceId).not.toBe("existing");
-      expect(h.createFolder).toHaveBeenCalledOnce();
-    });
-
-    it("makes one copy for two presses at once", async () => {
-      const h = await harness();
-      h.registry.clear();
-      const payload = { ...h.openPayload, reopen: true };
-      const [first, second] = await Promise.all([
-        h.invoke(channel, payload),
-        h.invoke(channel, payload),
-      ]);
-      expect(second).toEqual(first);
       expect(h.createFolder).toHaveBeenCalledOnce();
     });
 

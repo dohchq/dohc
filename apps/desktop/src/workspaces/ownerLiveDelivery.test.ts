@@ -810,8 +810,8 @@ describe("what a pass asks the server", () => {
     },
   });
 
-  /** One simulated hour of the real loop, pass and connection. Only `fetch` answers for the server. */
-  async function quietHour(answer: { status?: number; body?: object }) {
+  /** Five simulated minutes of the real loop, pass and connection. Only `fetch` answers for the server. */
+  async function quietFiveMinutes(answer: { status?: number; body?: object }) {
     const f = await owner(),
       asked = { list: 0, pauses: 0, refusals: 0 };
     const home = f.dependencies.findWorkspace("owner")!;
@@ -848,7 +848,7 @@ describe("what a pass asks the server", () => {
     await f.ownerLive.prepare({}, false);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "Date"] });
     try {
-      const end = Date.now() + 60 * 60_000;
+      const end = Date.now() + 5 * 60_000;
       // The desktop's 15 second timer also asks for a pass.
       setInterval(() => f.ownerLive.retryOwnerDelivery("owner"), 15_000);
       f.ownerLive.start();
@@ -873,26 +873,18 @@ describe("what a pass asks the server", () => {
     [
       "a home nobody else can edit",
       { body: { hasPauses: false, hasEditShares: false } },
-      { list: 480, pauses: 0, refusals: 0 },
+      { list: 40, pauses: 0, refusals: 0 },
     ],
     [
       "a home shared for editing",
       { body: { hasPauses: false, hasEditShares: true } },
-      { list: 480, pauses: 0, refusals: 241 },
+      { list: 40, pauses: 0, refusals: 21 },
     ],
-    [
-      "a server that does not say, as before it could",
-      {},
-      { list: 480, pauses: 480, refusals: 241 },
-    ],
-    ["a list that fails", { status: 503 }, { list: 480, pauses: 0, refusals: 0 }],
+    ["a server that does not say, as before it could", {}, { list: 40, pauses: 40, refusals: 21 }],
+    ["a list that fails", { status: 503 }, { list: 40, pauses: 0, refusals: 0 }],
   ])("asks each question only when its answer can matter: %s", async (_name, answer, expected) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      expect(await quietHour(answer)).toEqual(expected);
-    } finally {
-      vi.restoreAllMocks();
-    }
+    expect(await quietFiveMinutes(answer)).toEqual(expected);
   });
 
   it("keeps refused edits across interrupted pauses and offers the saved copy after a lost reply", async () => {

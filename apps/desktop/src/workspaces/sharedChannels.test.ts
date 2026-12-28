@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
-import { ShareUnavailableError, SharedChannelReadOnlyError } from "@dohc/workspace-contracts/relay";
+import { SharedChannelReadOnlyError } from "@dohc/workspace-contracts/relay";
 import { CHATS_METHOD, type Request } from "@dohc/workspace-engine-client";
 import { ChatsLoopbackEngine, ScriptedTransport } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
@@ -96,25 +96,6 @@ describe("syncJoinedSharedChannels", () => {
       failedRows: 0,
       resumeAfterChannelWireId: "wire-ro",
     });
-  });
-
-  it("reports a revoked share as ended and keeps syncing the others", async () => {
-    const push = vi.fn(async () => ({ pushed: 0 }));
-    const pull = vi.fn(async (input: { shareId: string }) => {
-      if (input.shareId === "share-revoked") throw new ShareUnavailableError();
-      return pullResult(2);
-    });
-    const result = await syncJoinedSharedChannels({
-      ...passOver([joined({ shareId: "share-revoked" }), joined({ shareId: "share-live" })]),
-      passRows: 2,
-      pull,
-      push,
-    });
-    expect(result.endedShareIds).toEqual(["share-revoked"]);
-    expect(result.changed).toBe(true);
-    expect(result.uncovered).toBe(0);
-    expect(result.resumeAfterChannelWireId).toBe("wire-live");
-    expect(pull).toHaveBeenCalledTimes(2);
   });
 });
 

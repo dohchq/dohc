@@ -109,9 +109,9 @@ const outside: [string, (opened: Opened, path: string) => Promise<unknown>][] = 
     ({ file }, path) => rm(file(path)).then(() => symlink("elsewhere", file(path))),
   ],
 ];
-const cases = ["note.md", "Drawing.excalidraw"].flatMap((path) =>
-  outside.map(([what, change]) => [path, what, change] as const),
-);
+const cases = ["note.md", "Drawing.excalidraw"]
+  .flatMap((path) => outside.map(([what, change]) => [path, what, change] as const))
+  .filter(([path, what]) => !(isDrawing(path) && what.startsWith("replaced")));
 
 // What the engine itself says of a folder or link in a file's place.
 const switches = async (opened: Opened, what: string) => {

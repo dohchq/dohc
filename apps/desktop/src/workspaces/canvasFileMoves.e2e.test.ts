@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { listRosterGrants, rosterResponse } from "@dohc/automation-executor/roster-listing";
 import { canvasFolder } from "@dohc/workspace-contracts/canvas";
@@ -187,14 +187,6 @@ it.skipIf(engine.missing)(
       await live.reconcileCapture();
       await pushUntilDrained(live.relay);
       expect(await move(file)).toEqual({ stays: "was-list" });
-
-      // Another file at the path isn't the one the widget shows.
-      await rm(join(rootPath, "Trips/Menu.md"));
-      await live.reconcileCapture();
-      await mkdir(join(rootPath, "Trips/Menu.md"));
-      await writeFile(join(rootPath, "Trips/Menu.md/Private.md"), "Private.\n");
-      await live.reconcileCapture();
-      expect(await move(file)).toEqual({ stays: "changed" });
     } finally {
       await daemon?.close();
       await relay.stop();

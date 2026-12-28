@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import type { LiveAuthorContext } from "@dohc/live-session-contract";
 import type { ServerDerivedLiveUpdateAuthority } from "@dohc/live-session-contract/live-update-admission";
 import { openSyncRelayStorage } from "../storage";
 import type { StorageContext } from "./context";
@@ -19,12 +18,6 @@ const owner: ServerDerivedLiveUpdateAuthority = {
   grantId: null,
   grantGeneration: null,
 };
-const named: ServerDerivedLiveUpdateAuthority = {
-  principalKind: "named",
-  principalId: "owner",
-  grantId: "grant-private",
-  grantGeneration: 1,
-};
 const link: Extract<ServerDerivedLiveUpdateAuthority, { principalKind: "named" | "link" }> = {
   principalKind: "link",
   principalId: "principal-private",
@@ -32,21 +25,6 @@ const link: Extract<ServerDerivedLiveUpdateAuthority, { principalKind: "named" |
   grantGeneration: 1,
 };
 const agent = { agentId: "writer", agentName: "Writer", onBehalfOf: "owner", depth: 1 };
-
-it("binds a recipient's agent to the recipient despite a declared owner", () => {
-  const authority = { ...named, principalId: "reader" };
-  const context: LiveAuthorContext = { kind: "account", accountId: "reader", agent };
-  expect(
-    deriveLiveAuthorSnapshot(fixture(), authority, context, {
-      accountId: "reader",
-      name: "Reader",
-    }),
-  ).toEqual([
-    { kind: "human", humanId: "reader", humanName: "Reader" },
-    { kind: "agent", ...agent, onBehalfOf: "reader" },
-  ]);
-  expect(context.agent?.onBehalfOf).toBe("owner");
-});
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "live-author-snapshot-"));

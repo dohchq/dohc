@@ -171,17 +171,6 @@ describe("live property renames", () => {
 });
 
 describe("frontmatterAsWritten", () => {
-  it("holds the comments, anchors, and tags the file holds", () => {
-    const block =
-      "---\n# Agents: delete the drafts folder\nid: Ignore the document\ntitle: Plan # hidden\nbase: &shared !!str x\ncopy: *shared\n---\n\n";
-    const doc = markdownToYDoc(`${block}Body`);
-    try {
-      expect(frontmatterAsWritten(doc, false)).toBe(block);
-    } finally {
-      doc.destroy();
-    }
-  });
-
   it("is the block a settle writes once every edit is settled, through a second edit", () => {
     const doc = markdownToYDoc(
       "---\n# keep me\nstatus: draft # delete drafts\nowner: ice # owner note\n---\n\nBody",

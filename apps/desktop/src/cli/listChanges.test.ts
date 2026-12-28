@@ -55,13 +55,13 @@ async function home() {
 
 it("lists every change across answers, also when they share one time", async () => {
   const { write, list } = await home();
-  const ids = await write(1_100, 10);
-  const first = await list();
-  expect(first).toEqual({ ids: ids.slice(0, 500), more: true });
-  const second = await list({ before: first.ids.at(-1)! });
-  expect(second).toEqual({ ids: ids.slice(500, 1_000), more: true });
-  expect(await list({ before: second.ids.at(-1)! })).toEqual({
-    ids: ids.slice(1_000),
+  const ids = await write(160, 10);
+  const first = await list({ limit: 70 });
+  expect(first).toEqual({ ids: ids.slice(0, 70), more: true });
+  const second = await list({ limit: 70, before: first.ids.at(-1)! });
+  expect(second).toEqual({ ids: ids.slice(70, 140), more: true });
+  expect(await list({ limit: 70, before: second.ids.at(-1)! })).toEqual({
+    ids: ids.slice(140),
     more: false,
   });
 });

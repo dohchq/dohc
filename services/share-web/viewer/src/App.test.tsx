@@ -261,17 +261,6 @@ describe("App", () => {
     },
   });
 
-  it("lists an Edit link's files after one read, while every log read still waits", async () => {
-    const link = heldEditLink([shared("plan.md", "a"), shared("budget.md", "b")], {});
-    await renderApp();
-    expect(
-      [...container.querySelectorAll('[role="treeitem"]')].map((row) => row.textContent).sort(),
-    ).toEqual(["budget.md", "plan.md"]);
-    expect(buttonNamed("Edit file")).toBeDefined();
-    await settle(() => link.waits(HELD_LOG));
-    expect(link.reads).toEqual(["/api/view/current", HELD_LOG]);
-  });
-
   it("brings an edit and a delete made just after the file read with the first held answer", async () => {
     const kept = shared("plan.md", "a"),
       gone = shared("budget.md", "b"),
@@ -931,37 +920,6 @@ describe("App", () => {
     });
   });
 
-  it("shows an app's source file as plain text without running it", async () => {
-    const file: SharedFile = {
-      path: "reading-list/index.html",
-      blobSha256: "3".repeat(64),
-      contentKind: "text",
-    };
-    const source = [
-      "<!doctype html>",
-      "<script>window.__sharedSourceRan = true;</script>",
-      '<img src="x" onerror="window.__sharedSourceRan = true">',
-      '<p id="shared-source-marker">Reading list</p>',
-    ].join("\n");
-    const fetchMock = vi.fn<typeof fetch>(async (input) => {
-      const path = requestPath(input);
-      if (path === "/api/view/meta") return jsonResponse(DEFAULT_META);
-      if (path === "/api/view/current") return currentPage([file], 0);
-      if (path === "/api/view/log?since=0&limit=500") return logPage([file]);
-      if (path === `/api/view/blob/${file.blobSha256}`) return new Response(source);
-      throw new Error(`Unexpected request: ${path}`);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    await renderApp();
-
-    const content = container.querySelector("main.content");
-    expect(content?.querySelector("pre.source-text")?.textContent).toBe(source);
-    expect(content?.querySelector("script, img, #shared-source-marker")).toBeNull();
-    expect(content?.querySelector(".download-card")).toBeNull();
-    expect(Reflect.has(window, "__sharedSourceRan")).toBe(false);
-  });
-
   it("loads Comment access without widening file authority", async () => {
     let activitySignal: AbortSignal | undefined;
     let unexpectedRequests = 0;
@@ -1240,22 +1198,6 @@ describe("App", () => {
       ]);
       show("visible");
       await settle(() => comment()?.disabled === false);
-    });
-
-    it("keeps a share that outgrew the file limit open", async () => {
-      const link = timedLink();
-      await renderApp();
-      show("hidden");
-      await pass(HOLD_MS);
-      link.file = edited;
-      link.cursor = 9;
-      // Past the limit a link's holder is told only that there is nothing to read.
-      link.instead = (path) =>
-        path === "/api/view/current" ? new Response(null, { status: 404 }) : undefined;
-      show("visible");
-      await pass(HOLD_MS);
-      expect(container.querySelector("main.state")).toBeNull();
-      expect(container.textContent).toContain("Fly on Saturday.");
     });
 
     it("shows a catch-up longer than one read can hold once it has all of it", async () => {

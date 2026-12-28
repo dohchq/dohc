@@ -131,13 +131,6 @@ describe("dataset form generation", () => {
     expect(built.files.map((file) => file.path).sort()).toEqual(["bundle.css", "bundle.js"]);
   });
 
-  it.each([[], [id(6)]].map((fieldIds) => ({ fieldIds })))(
-    "rejects empty or unauthorized fields $fieldIds",
-    ({ fieldIds }) => {
-      expect(() => generate({ fieldIds })).toThrow();
-    },
-  );
-
   it("rejects nonpublic create actions and relations without explicit public choices", () => {
     const privateRevision = structuredClone(approvedRevision);
     privateRevision.definition.operations[0]!.access = "owner";

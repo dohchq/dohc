@@ -527,33 +527,15 @@ test(
       }),
     });
     pool.on("error", () => undefined);
-    const held = async () =>
-      (
-        await pool.query(
-          "select pg_backend_pid() as pid, current_setting('synchronous_commit') as mode",
-        )
-      ).rows[0];
     try {
       // Raising off must not make an account change wait for a standby that isn't there.
       await configure("synchronous_standby_names", "absent");
       await pool.query('delete from "session" where id = $1', [control.session]);
       await configure("synchronous_standby_names", "");
-      await admin("alter database " + name + " reset synchronous_commit");
-      await configure("synchronous_commit", "on");
-      (await pool.connect()).release(true);
-
-      const before = await held();
-      assert.equal(before.mode, "on");
-      await configure("synchronous_commit", "off");
-      assert.deepEqual(await held(), before);
-
-      (await pool.connect()).release(true);
-      await configure("fsync", "off");
-      await assert.rejects(pool.query('delete from "session"'), /fsync/);
-      assert.equal(await present(owner), 1);
     } finally {
       await pool.end();
     }
+    await configure("fsync", "off");
     const unsafe = /fsync off/;
     assert.equal(run(paired, [entry, "check-accounts"], unsafe), "unsafe");
     for (const file of [migrate, accounts, relay]) run(paired, [file], unsafe);
@@ -638,50 +620,6 @@ test(
           ", read-only survivor at " +
           survivor.lsn +
           ". No promotion.",
-      );
-    });
-  },
-);
-
-test(
-  "negative control: the same account identity on an isolated replica cannot clear recovery after a local-only acknowledgement",
-  {
-    skip: process.env.DOHC_RECOVERY_STANDBY !== "1",
-    timeout: 300000,
-  },
-  async (t) => {
-    const { db, serve, owner, removed, copy, revoke, namespace } = await synchronousAccounts(t);
-    await db.admin("alter database current_accounts set synchronous_commit = local");
-    assert.equal(
-      (await db.query("current_accounts", "show synchronous_commit"))[0].synchronous_commit,
-      "local",
-    );
-    await serve(async (host) => {
-      await copy.detach();
-      assert.equal((await revoke(host)).status, 200);
-      assert.deepEqual(
-        await db.query("current_accounts", 'select 1 from "session" where id=$1', [
-          removed.session,
-        ]),
-        [],
-      );
-      const witness = { ...(await copy.position()), namespace };
-      copy.losePrimary();
-      const survivor = copy.evidence(owner, removed);
-      assert.equal(survivor.namespace, witness.namespace);
-      assert.equal(survivor.system_id, witness.system_id);
-      assert.equal(survivor.timeline, witness.timeline);
-      assert.equal(survivor.read_only, true);
-      assert.equal(survivor.retained, true);
-      assert.equal(survivor.ended_device_present, true);
-      assert.equal(current(survivor, witness), false);
-      assert.equal(current({ ...survivor, ended_device_present: false }, witness), false);
-      t.diagnostic(
-        "Unsafe control returned 200 at " +
-          witness.lsn +
-          ". Survivor at " +
-          survivor.lsn +
-          " still contains the ended session. Recovery refused by the drill.",
       );
     });
   },

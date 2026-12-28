@@ -126,23 +126,3 @@ fn a_released_window_folds_only_over_a_proven_base_equal_to_the_head() {
         "no chain"
     );
 }
-
-#[test]
-fn a_released_window_refuses_a_disk_edit_over_content_its_file_never_showed() {
-    let mut f = released_without_carried();
-    let update = f.doc.richdoc_append_paragraph("Typed after the release");
-    f.store
-        .write_with(&NoFaults, |tx| {
-            durable::record_update_in_tx(tx, &f.key, &update, None, None, 40)
-        })
-        .unwrap();
-    assert!(
-        diverged(disk_capture(&f, &edited_on_disk(&f), &local_doc(&f))),
-        "own unapplied edits"
-    );
-}
-
-/// A proven base the head differs from, not an unproven one.
-fn diverged(decided: Result<ReleasedCapture, ApplicationError>) -> bool {
-    matches!(decided, Err(ApplicationError::Conflict))
-}

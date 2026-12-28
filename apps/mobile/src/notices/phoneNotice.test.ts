@@ -33,15 +33,6 @@ const listed = (
 ): WorkspaceList => ({ status: "ready", workspaces, problem: null, pending: new Set(pending) });
 
 describe("where a Notice opens on the phone", () => {
-  it("opens a thread at its message in the Notice's own workspace", () => {
-    expect(phoneTarget(record, listed([trip]))).toEqual({
-      kind: "thread",
-      workspaceId: "w1",
-      threadId: "thread-1",
-      messageId: "m-1",
-    });
-  });
-
   it("opens nothing in a workspace the phone hides, can't open, doesn't own, or is still changing", () => {
     expect(phoneTarget(record, listed([{ ...trip, showOnPhone: false }]))).toBeNull();
     expect(phoneTarget(record, listed([{ ...trip, canOpen: false }]))).toBeNull();

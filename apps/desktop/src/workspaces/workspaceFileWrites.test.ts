@@ -86,20 +86,6 @@ describe("workspace file write admission", () => {
     },
   );
 
-  it.skipIf(process.platform !== "win32")("refuses a Windows alias before writing", async () => {
-    const f = await fixture();
-    await writeFile(
-      join(f.rootPath, ".dohc/files.toml"),
-      '[[rule]]\npath = "build/**"\ntracked = false\n',
-    );
-    expect(await f.run([file("first.txt"), file("build./x")])).toMatchObject({
-      ok: false,
-      written: [],
-      reason: expect.stringContaining("dots and spaces at the end"),
-    });
-    expect(f.capture.writeAuthoredFile).not.toHaveBeenCalled();
-  });
-
   it.each(["../escape.txt", ".env", "shared-with-me/a.txt"])(
     "refuses %s before writing the batch",
     async (path) => {

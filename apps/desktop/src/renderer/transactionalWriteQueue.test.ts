@@ -599,18 +599,6 @@ describe("what a person has seen", () => {
     expect(state(page, 1, name)).toBeUndefined();
   });
 
-  it("keeps an edit the host refused when an older saved page shows the same value", async () => {
-    const given = host(),
-      { queue, page } = open(given);
-    queue.enqueue({ ...edit(at(2, {}), name, "Mine"), ...seen("Alice") }, page);
-    given.calls[0]!.answer.reject(stale());
-    await vi.waitFor(() => expect(state(page, 1, name)).toBe("refused"));
-    page.readShown(page.readStarted(), [at(1, { name: "Mine" })]);
-    expect(state(page, 1, name)).toBe("refused");
-    page.readShown(page.readStarted(), [at(4, { name: "Mine" })]);
-    expect(state(page, 1, name)).toBeUndefined();
-  });
-
   it("keeps a refused edit when a saved page at the very version it was sent shows the same value", async () => {
     const given = host(),
       { queue, page } = open(given);

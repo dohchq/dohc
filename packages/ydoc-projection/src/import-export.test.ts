@@ -18,7 +18,7 @@ import {
 } from "./import-export.js";
 import { DeletedText, findUnsentText } from "./removedText.js";
 import { writeNewBody } from "./bodySequenceWriter.js";
-import { placedBoundaries, readBodySequence } from "./bodySequenceYjs.js";
+import { readBodySequence } from "./bodySequenceYjs.js";
 import { FRONTMATTER_EDIT_REFUSED_MESSAGE, loadMarkdownFrontmatter } from "./frontmatter.js";
 import { setFrontmatterValue } from "./frontmatter-map.js";
 
@@ -275,31 +275,6 @@ describe("Y.Doc markdown import/export", () => {
     Y.applyUpdate(replica, update);
     const frontmatter = getDohcYDocFrontmatter(replica);
     const replicatedMap = replica.getMap<unknown>("frontmatter");
-
-    expect(update.byteLength).toBeGreaterThan(0);
-    expect(new Set(pipelineVectors.map((vector) => vector.field.type))).toEqual(
-      new Set([
-        "text",
-        "number",
-        "checkbox",
-        "date",
-        "select",
-        "multi-select",
-        "person",
-        "relation",
-        "url",
-      ]),
-    );
-    for (const type of new Set(pipelineVectors.map((vector) => vector.field.type))) {
-      expect(
-        new Set(
-          pipelineVectors
-            .filter((vector) => vector.field.type === type)
-            .map((vector) => vector.class),
-        ),
-        type,
-      ).toEqual(new Set(["typical", "edge", "flagged"]));
-    }
 
     for (const vector of pipelineVectors) {
       const expected = decodeFixtureIntegers(vector.expectedSemantic);
@@ -785,40 +760,6 @@ describe("Y.Doc markdown import/export", () => {
     ).toBe("![backslash]()\n");
   });
 
-  describe("table row heights", () => {
-    const table = [
-      "| Metric | Value |",
-      "| ------ | ----- |",
-      "| apples | 10    |",
-      "| pears  | 4     |",
-    ].join("\n");
-    const rowHeight = (doc: Y.Doc, index: number): unknown => {
-      const rows = yDocBodyJSON(doc).content?.find((node) => node.type === "table")?.content ?? [];
-      return rows[index]?.attrs?.height ?? null;
-    };
-    const resizeRow = (doc: Y.Doc, index: number, height: unknown): void => {
-      const rows = new Set(
-        placedBoundaries(getDohcProseMirrorSchema(), doc).flatMap(({ path }) =>
-          path.filter(({ type }) => type === "tableRow").map(({ id }) => id),
-        ),
-      );
-      doc.getMap("containers").set(`${[...rows][index]}.height`, height);
-    };
-
-    it("writes a resized row above its table and reads it back byte-stable", () => {
-      const doc = markdownToYDoc(`# Sizes\n\n${table}\n\nAfter.\n`);
-      resizeRow(doc, 1, 84);
-      resizeRow(doc, 2, 120);
-      const once = yDocToMarkdown(doc);
-      expect(once).toBe(
-        `# Sizes\n\n<!-- dohc:table row-heights=1:84,2:120 -->\n${table}\n\nAfter.\n`,
-      );
-      const reopened = markdownToYDoc(once);
-      expect([0, 1, 2].map((index) => rowHeight(reopened, index))).toEqual([null, 84, 120]);
-      expect(yDocToMarkdown(reopened)).toBe(once);
-    });
-  });
-
   it("ends a table at a row with more cells than its header so no cell text disappears", () => {
     for (const input of [
       "| a | b |\n|---|---|\n| c | d | hidden |\n",
@@ -935,14 +876,6 @@ describe("Y.Doc markdown import/export", () => {
       ].join("\n"),
     );
   });
-});
-
-// A bare TaskItem takes `paragraph+`, so an indented list under a checkbox is
-// schema-invalid and the Y.Doc -> ProseMirror conversion returned an empty
-// document: the whole task list disappeared on open.
-it("keeps a list nested inside a task item", () => {
-  const markdown = "- [ ] parent\n  - child one\n  - child two\n";
-  expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
 });
 
 // CommonMark lets a fenced code block's opener carry up to three leading

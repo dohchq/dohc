@@ -105,26 +105,7 @@ it("keeps its width on screen when zoomed out, up to a limit", () => {
   expect(scale()).toBe("1");
 });
 
-it("says nothing to assistive technology", () => {
-  const ring = show(true).ring()!;
-  expect(ring.getAttribute("aria-hidden")).toBe("true");
-  expect(ring.textContent).toBe("");
-});
-
 const lapping = () => document.documentElement.hasAttribute("data-cv-light-lap");
-
-it("travels one lap, rests, and goes again without starting or ending the light", () => {
-  const light = show(true);
-  const ring = light.ring();
-  expect(lapping()).toBe(true);
-  wait(12_000);
-  expect(lapping()).toBe(false);
-  wait(18_000);
-  expect(lapping()).toBe(true);
-  wait(12_000);
-  expect(light.ring()).toBe(ring);
-  expect(motions).toHaveLength(0);
-});
 
 it("rests as long when short lights keep coming on, and stops when none is left", () => {
   const long = show(true);

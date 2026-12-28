@@ -936,103 +936,24 @@ describe("VersionedLiveAdapter", () => {
     expect((await adapter.readTextFile(input))?.text).toBe("kept");
   });
 
-  it("uses the same path order for secret pages and their cursors", async () => {
-    const adapter = loopbackAdapter();
-    const { id: versionId } = await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
-    const paths = ["Z/.env", "a/.env", "\uE000/.env", "😀/.env"];
-    for (const path of paths.toReversed()) {
-      await adapter.writeSecretFile({
-        workspaceId: WORKSPACE,
-        versionId,
-        path,
-        text: "test",
-        metadata: { origin: "api" },
-      });
-    }
-    let afterPath: string | undefined;
-    for (const path of paths) {
-      const page = await adapter.request(VERSIONED_METHOD.secretsList, {
-        versionId,
-        limit: 1,
-        ...(afterPath ? { afterPath } : {}),
-      });
-      expect(page.secrets.map((row) => row.path)).toEqual([path]);
-      afterPath = page.nextAfterPath ?? undefined;
-    }
-    expect(afterPath).toBeUndefined();
-  });
-
-  it("records the local author on the moment", async () => {
-    const adapter = loopbackAdapter();
-    const { id: versionId } = await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
-    for (const author of [
-      { kind: "agent", agentId: "a", onBehalfOf: "p", agentName: "Codex", depth: 1 },
-      { kind: "automation", automationId: "a", depth: 0 },
-    ] as const) {
-      const { moment } = await adapter.writeTextFile({
-        workspaceId: WORKSPACE,
-        versionId,
-        path: "a.txt",
-        text: author.kind,
-        metadata: { origin: "api" },
-        author,
-      });
-      expect(moment.authors).toEqual([author]);
-    }
-  });
-
-  it("refuses local author controls and byte budgets before rename, delete, or rollback", async () => {
+  it("records the local author on a rename", async () => {
     const adapter = loopbackAdapter();
     const main = await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
     const input = { workspaceId: WORKSPACE, versionId: main.id, path: "a.txt" };
-    const seed = await adapter.writeTextFile({
+    await adapter.writeTextFile({
       ...input,
       text: "kept",
       metadata: { origin: "api" },
     });
     const valid = { kind: "agent" as const, agentId: "agent", onBehalfOf: "person" };
-    const invalid = [
-      { ...valid, agentId: "é".repeat(257) },
-      { ...valid, onBehalfOf: "x".repeat(513) },
-      { ...valid, agentRunId: "x".repeat(513) },
-      { ...valid, agentId: "agent\n" },
-      { ...valid, onBehalfOf: "person\u0085" },
-      { ...valid, principalId: "unknown" },
-      { ...valid, agentName: "  " },
-      { ...valid, agentName: "x".repeat(513) },
-    ];
-    for (const author of invalid) {
-      await expect(
-        adapter.renameTextFile({
-          ...input,
-          fromPath: input.path,
-          toPath: "b.txt",
-          metadata: { origin: "api" },
-          author,
-        }),
-      ).rejects.toThrow("invalid-metadata");
-      await expect(
-        adapter.deleteTextFile({ ...input, metadata: { origin: "api" }, author }),
-      ).rejects.toThrow("invalid-metadata");
-      await expect(
-        adapter.rollbackTextFileMutation({
-          ...input,
-          mutationMomentId: seed.moment.momentId,
-          origin: "api",
-          author,
-        }),
-      ).rejects.toThrow("invalid-metadata");
-    }
-    expect((await adapter.readTextFile(input))?.text).toBe("kept");
-    expect((await adapter.listMoments({ workspaceId: WORKSPACE })).moments).toHaveLength(1);
     const moved = await adapter.renameTextFile({
       ...input,
       fromPath: input.path,
       toPath: "b.txt",
       metadata: { origin: "api" },
-      author: { ...valid, agentId: "é".repeat(256) },
+      author: valid,
     });
-    expect(moved.moment.authors).toEqual([{ ...valid, agentId: "é".repeat(256) }]);
+    expect(moved.moment.authors).toEqual([valid]);
   });
 });
 

@@ -23,7 +23,7 @@ window.addEventListener("message", (event) => {
 
 test("@canvas-cutover-shares a recipient allows and opens an app they built, then offers it to the canvas's owner, who reviews it, accepts it and opens it on their own list", async ({
   browser,
-}, info) => {
+}) => {
   test.setTimeout(420_000);
   await withReceivedCanvas(
     async ({
@@ -71,17 +71,6 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
           await writeFile(join(apps, appRoot, "main.ts"), appSource(read));
           await writeFile(join(apps, appRoot, "notes.md"), "Mine, and not part of the app.");
         };
-        const shots = async (name: string) => {
-          for (const theme of ["dark", "light"]) {
-            await page.evaluate((value) => {
-              document.documentElement.dataset.theme = value;
-            }, theme);
-            await page.screenshot({
-              path: info.outputPath(`${name}-${theme}.png`),
-              animations: "disabled",
-            });
-          }
-        };
         // Where the person's browser is sent, in place of opening it on this computer.
         await recipient.app.evaluate(({ shell }) => {
           const opened: string[] = [];
@@ -109,7 +98,6 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
         await test.step("Before there is an app, the list says how to get one", async () => {
           await openList();
           await expect(list).toContainText("Ask your agent to build one");
-          await shots("0-empty");
           await page.keyboard.press("Escape");
         });
 
@@ -129,22 +117,18 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
             .getByTestId("workspace-shell-notice")
             .filter({ hasText: "Stock board waits for you" });
           await expect(waits).toContainText("It asks to use Stock.");
-          await shots("1-notice");
           await waits.getByRole("button", { name: "Your apps" }).click();
           await expect(list.getByRole("listitem")).toHaveCount(2);
           await expect(row).toContainText("Waits for you");
           await expect(row.getByRole("button", { name: "Open", exact: true })).toHaveCount(0);
-          await shots("1-waits");
           await row.getByRole("button", { name: "App access" }).click();
           await expect(card.getByTestId("app-access")).toContainText("Stock");
           await expect(card.getByTestId("app-publication-approve")).toBeEnabled();
           await expect(card).not.toContainText(/publish|preview|private home/i);
-          await shots("2-access");
           await card.getByTestId("app-publication-approve").click();
           await expect(card).toBeHidden({ timeout: 30_000 });
           await expect(row).toContainText("Ready to open");
           await expect(row.getByRole("button", { name: "App access" })).toBeFocused();
-          await shots("3-ready");
           await expect.poll(async () => (await opened()).length).toBe(1);
           await row.getByRole("button", { name: "Open", exact: true }).click();
           await expect.poll(async () => (await opened()).length).toBe(2);
@@ -155,7 +139,6 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
             await expect(app.frameLocator("iframe").locator("#stock")).toContainText("Lanterns", {
               timeout: 30_000,
             });
-            await app.screenshot({ path: info.outputPath("4-opened.png") });
           } finally {
             await context.close();
           }
@@ -175,7 +158,6 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
           );
           await expect(card.getByTestId("app-earlier-versions")).toBeVisible();
           await expect(card.getByRole("button", { name: "Remove approval" })).toBeVisible();
-          await shots("5-within");
           await card.getByRole("button", { name: "Close" }).click();
           await page.keyboard.press("Escape");
           await expect(list).toBeHidden();
@@ -190,13 +172,11 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
           await openList();
           await expect(row).toContainText("Changes wait for you");
           await expect(row.getByRole("button", { name: "Open", exact: true })).toBeVisible();
-          await shots("6-wider-waits");
           await row.getByRole("button", { name: "App access" }).click();
           await expect(card.getByTestId("app-access-change")).toContainText("Can also run", {
             timeout: 30_000,
           });
           await expect(card.getByTestId("app-publication-approve")).toBeEnabled();
-          await shots("7-wider-access");
           await card.getByRole("button", { name: "Close" }).click();
           await write("Stock board");
           const back = await approveAsAgent();
@@ -209,7 +189,6 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
         await expect(list).toBeHidden();
         const banner = page.getByTestId("shared-view-banner");
         await expect(banner).toContainText("waiting for review", { timeout: 60_000 });
-        await shots("8-offered");
 
         // The owner sees which list it asks for, in their own words, before anything lands.
         const home = owner.page;
@@ -227,7 +206,6 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
         );
         await expect(review.getByTestId("proposal-review-file")).toHaveCount(2);
         await expect(review).not.toContainText("notes.md");
-        await home.screenshot({ path: info.outputPath("owner-review.png") });
         await review.getByTestId("proposal-review-accept").click();
         await expect(review).toBeHidden({ timeout: 30_000 });
         // Settings comes back once the review closes, so Escape can meet it at either step.
@@ -247,7 +225,6 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
         // Accepting ran nothing. The owner adds the app and allows it like any other.
         const widget = await placeCanvasApp(home, `${folder}/Stock board`);
         await expect(widget.getByTestId("app-access")).toContainText("Read records from Stock");
-        await home.screenshot({ path: info.outputPath("owner-access.png") });
         await widget.getByRole("button", { name: "Allow and open", exact: true }).click();
         await expect
           .poll(
@@ -274,7 +251,6 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
             { timeout: 60_000 },
           )
           .toContain("Lanterns");
-        await home.screenshot({ path: info.outputPath("owner-open.png") });
 
         // Once the accepted app reaches their copy, its name is taken.
         await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -308,7 +284,6 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
         await rename(join(apps, "Stock board"), join(apps, "Moved"));
         await openList();
         await expect(row).toContainText("Folder missing");
-        await shots("9-folder-missing");
         await page.keyboard.press("Escape");
         await rename(join(apps, "Moved"), join(apps, "Stock board"));
         await openList();
@@ -319,11 +294,9 @@ test("@canvas-cutover-shares a recipient allows and opens an app they built, the
         await card.getByRole("button", { name: "Remove approval" }).click();
         await expect(card.getByTestId("app-publication-approve")).toBeEnabled({ timeout: 30_000 });
         await expect(card).not.toContainText(/share link|publish/i);
-        await shots("10-stopped-access");
         await card.getByRole("button", { name: "Close" }).click();
         await expect(row).toContainText("Stopped");
         await expect(row.getByRole("button", { name: "Open", exact: true })).toHaveCount(0);
-        await shots("11-stopped");
         await page.keyboard.press("Escape");
         const stopped = await approveAsAgent();
         expect(JSON.stringify(stopped.content)).toContain(

@@ -95,22 +95,6 @@ function harness(share = false) {
   };
 }
 describe("chat Links authority", () => {
-  it("returns null for an unknown conversation before reading candidates", async () => {
-    const h = harness();
-    h.store.listChannels.mockResolvedValue([]);
-    expect(await h.read("w", { channelWireId: "missing" })).toBeNull();
-    expect(h.store.linksPage).not.toHaveBeenCalled();
-  });
-  it("uses a listed wire ID without looking up any channels, even in a mixed list", async () => {
-    const h = harness();
-    h.store.listChannels.mockResolvedValue([
-      { id: "legacy" },
-      { id: "other", wireId: "other-wire" },
-      { id: "channel", wireId: "wire" },
-    ]);
-    expect(await h.read("w", { channelWireId: "wire" })).toMatchObject({ nextCursor: "sealed" });
-    expect(h.store.getChannelWireId).not.toHaveBeenCalled();
-  });
   it("never matches a local ID or retries an explicitly unmapped channel", async () => {
     const h = harness();
     h.store.listChannels.mockResolvedValue([

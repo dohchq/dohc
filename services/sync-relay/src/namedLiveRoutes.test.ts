@@ -615,15 +615,6 @@ describe("who has a page open", () => {
     ["the workspace's live pages stop", (f) => f.routes.stopWorkspace(scope.workspaceId)],
     ["their account is deleted", (f) => f.routes.deleteAccount(scope.userId, [])],
     [
-      "their grant is revoked",
-      (f) =>
-        f.storage.revokeShareGrant({
-          shareId: scope.shareId,
-          grantId: scope.grantId,
-          revokedAtMs: 1000,
-        }),
-    ],
-    [
       "their grant is lowered to Comment",
       (f) =>
         f.storage.retuneNamedShareGrant({

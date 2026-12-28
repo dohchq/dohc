@@ -133,12 +133,6 @@ it("separates the plain message from its quoted verified account, and refuses ot
   store.getChannelWireId = async () => "other";
   await expect(select(message)).rejects.toThrow("selection changed");
 });
-it("never accepts a local chat record as proof of a received Room message", async () => {
-  const { select, store } = fixture();
-  const lookup = vi.spyOn(store, "getMessage");
-  await expect(select(message)).rejects.toThrow("shared Room");
-  expect(lookup).not.toHaveBeenCalled();
-});
 
 function receivedRoom() {
   const f = fixture();

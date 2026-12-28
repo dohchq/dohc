@@ -660,17 +660,6 @@ describe("editing a page", () => {
     expect(session.close).toHaveBeenCalled();
   });
 
-  it("keeps unsent text to copy or download when the page leaves the canvas elsewhere", async () => {
-    const session = await edit();
-    await act(async () => session.type("Leave at ten."));
-    canvases[TRIP] = trip([]);
-    await act(async () => window.dispatchEvent(new Event("online")));
-    await settle(() => host.querySelector('[aria-label="Unsent edits"]') !== null);
-    expect(
-      host.querySelector<HTMLTextAreaElement>('[aria-label="Unsent edits"] textarea')!.value,
-    ).toContain("Leave at ten.");
-  });
-
   it("finishes an ordinary save before Done or another page, without asking", async () => {
     const session = await edit();
     for (const [leave, next] of [

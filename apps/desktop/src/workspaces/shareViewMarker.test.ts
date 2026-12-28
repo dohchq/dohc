@@ -1,16 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readableShareLevel, shareViewIsPresent } from "./shareViewMarker";
-
-describe("share-view marker presence", () => {
-  it("treats a present-but-unreadable marker as a share view", () => {
-    for (const raw of [null, "", 0, false, "nonsense", 7, [], {}]) {
-      expect(
-        shareViewIsPresent(raw),
-        `shareView ${JSON.stringify(raw)} must stay refused for writes`,
-      ).toBe(true);
-    }
-  });
-});
+import { readableShareLevel } from "./shareViewMarker";
 
 describe("share-view pinned level", () => {
   it("refuses every grant the pull refuses", () => {

@@ -1,12 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dohc_engine_domain::{
-    CollectionFilter, CollectionIndexedValueValidation, CollectionQuery,
-    CollectionSchemaReasonCode, CollectionSchemaStatus, CollectionSort, DeleteTextFile,
-    DomainError, FieldDefinition, MAX_COLLECTION_QUERY_LIMIT, NoFaults, TxnOutcome,
-    VersionedTextStore, WriteText, get_collection, get_collection_record,
-    index_collection_frontmatter_apply_in_tx, list_collections, query_collection_records,
-    reconcile_collections_in_tx, set_collection_adoption_state_in_tx,
+    CollectionFilter, CollectionIndexedValueValidation, CollectionQuery, CollectionSort,
+    DeleteTextFile, DomainError, FieldDefinition, NoFaults, TxnOutcome, VersionedTextStore,
+    WriteText, get_collection_record, index_collection_frontmatter_apply_in_tx,
+    query_collection_records, reconcile_collections_in_tx, set_collection_adoption_state_in_tx,
 };
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, open_main_store};
@@ -18,7 +16,6 @@ const WORKSPACE_ID: &str = "collection-query-workspace";
 const VERSION_ID: &str = "main";
 const FIRST_TASK_ID: &str = "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb";
 const SECOND_TASK_ID: &str = "rec_cccccccccccccccccccccccccc";
-const DEGRADED_RECORD_ID: &str = "rec_dddddddddddddddddddddddddd";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,14 +110,6 @@ fn seeded_store() -> (ScratchDir, EngineStore) {
         7,
     )
     .expect("second task");
-    write_text(&mut store, "broken/collection.yaml", "fields: [", 8).expect("broken schema");
-    write_text(
-        &mut store,
-        "broken/record.md",
-        &format!("---\nid: {DEGRADED_RECORD_ID}\nRaw: survives\n---\n"),
-        9,
-    )
-    .expect("degraded record");
 
     let reconciled = store
         .write_with(&NoFaults, |tx| {
@@ -777,51 +766,4 @@ fn deleted_record_id_stays_reserved_and_keeps_its_history() {
             Some("alpha-editor".to_owned()),
         )
     );
-}
-
-#[test]
-fn every_read_answers_for_a_degraded_collection() {
-    let (_scratch, store) = seeded_store();
-    let listed = store
-        .read_with(|conn| list_collections(conn, WORKSPACE_ID, MAX_COLLECTION_QUERY_LIMIT, None))
-        .expect("list collections");
-    let summary = listed
-        .collections
-        .iter()
-        .find(|collection| collection.path == "broken")
-        .expect("degraded collection listed");
-    assert_eq!(summary.status, CollectionSchemaStatus::Degraded);
-    assert_eq!(
-        summary.reasons[0].code,
-        CollectionSchemaReasonCode::InvalidYaml
-    );
-
-    let collection = store
-        .read_with(|conn| get_collection(conn, WORKSPACE_ID, "broken"))
-        .expect("get collection")
-        .expect("degraded collection exists");
-    assert_eq!(collection.status, CollectionSchemaStatus::Degraded);
-    assert_eq!(collection.record_count, 1);
-
-    let query = store
-        .read_with(|conn| {
-            query_collection_records(conn, WORKSPACE_ID, "broken", &CollectionQuery::default())
-        })
-        .expect("query degraded collection")
-        .expect("degraded collection exists");
-    assert_eq!(query.collection.status, CollectionSchemaStatus::Degraded);
-    assert_eq!(query.records.len(), 1);
-    assert!(matches!(
-        query.records[0].values[0].validation,
-        CollectionIndexedValueValidation::Untyped
-    ));
-
-    let record = store
-        .read_with(|conn| {
-            get_collection_record(conn, WORKSPACE_ID, "broken", DEGRADED_RECORD_ID, 10, None)
-        })
-        .expect("get degraded record")
-        .expect("degraded record exists");
-    assert_eq!(record.collection.status, CollectionSchemaStatus::Degraded);
-    assert_eq!(record.record.values[0].value, json!("survives"));
 }

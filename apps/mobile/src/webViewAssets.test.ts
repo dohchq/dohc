@@ -118,17 +118,6 @@ beforeEach(() => {
 });
 
 describe("the editor files", () => {
-  it("never opens files left by a copy that did not finish", async () => {
-    const { cachedEditorHtmlUri, editorHtmlUri } = await import("./pages/editorFile");
-    const { editorAssets } = disk;
-    disk.paths.add("cache/editor-testver");
-    for (const entry of editorAssets) disk.paths.add("cache/editor-testver/" + entry.target);
-    expect(cachedEditorHtmlUri()).toBeNull();
-    await editorHtmlUri();
-    expect(disk.assets.size).toBe(editorAssets.length);
-    expect(cachedEditorHtmlUri()).toBe("cache/editor-testver/page.html");
-  });
-
   it("are written again after a write fails, and nothing half-written is kept", async () => {
     const { editorHtmlUri } = await import("./pages/editorFile");
     disk.failing = true;

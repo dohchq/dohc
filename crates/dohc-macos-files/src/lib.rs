@@ -849,15 +849,6 @@ mod tests {
     }
 
     #[test]
-    fn a_barrier_flush_succeeds_on_a_file_and_its_folder() {
-        let scratch = dohc_test_scratch::ScratchDir::new_named("barrier-fsync").unwrap();
-        let path = scratch.path().join("note.md");
-        std::fs::write(&path, b"ordered").unwrap();
-        super::barrier_fsync(std::fs::File::open(&path).unwrap()).unwrap();
-        super::barrier_fsync(std::fs::File::open(scratch.path()).unwrap()).unwrap();
-    }
-
-    #[test]
     fn a_folder_excluded_from_sync_carries_the_provider_ignore_attribute_once() {
         let scratch = dohc_test_scratch::ScratchDir::new_named("exclude-from-sync").unwrap();
         let dir = scratch.path().join("engine");

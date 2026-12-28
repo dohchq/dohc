@@ -235,20 +235,6 @@ it("gives up on a server without this read", async () => {
   expect(waits).toHaveLength(1);
 });
 
-it("takes all the time since it asked off a lease, however the answer looks", async () => {
-  const { wakes, waits, ids } = setup();
-  wakes.wantRuns("w1");
-  await settle();
-  await waits[0]!.answer(answered("7", "b", run("r-1", 30_000)));
-  // The server answered after 5 s, with nothing new to tell it from a wait held out, and the answer took 15 s to come.
-  await vi.advanceTimersByTimeAsync(20_000);
-  await waits[1]!.answer(answered("7", "b", run("r-1", 25_000)));
-  await vi.advanceTimersByTimeAsync(9_999);
-  expect(ids()).toEqual(["r-1"]);
-  await vi.advanceTimersByTimeAsync(1);
-  expect(ids(), "30 s after the last proof").toEqual([]);
-});
-
 it("keeps a run whose lease already proved longer when another run's end answers a wait", async () => {
   const { wakes, waits, ids } = setup();
   wakes.wantRuns("w1");

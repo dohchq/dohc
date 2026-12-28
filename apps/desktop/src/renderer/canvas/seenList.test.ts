@@ -78,15 +78,6 @@ it("keeps a mark it has not shown over a restart, and shows it once", async () =
   expect(canvas().beat("a")).toBe(0);
 });
 
-it("compares with what it showed before a restart", async () => {
-  const seen = canvas();
-  show(seen, "a", 4, "x", 1);
-  await vi.waitFor(() => expect(stored()).toContain("list"));
-  const again = canvas();
-  show(again, "a", 5, "y", 2);
-  expect(again.beat("a")).toBeGreaterThan(0);
-});
-
 it("lights when someone else changes the fields, not when this widget does", async () => {
   const seen = canvas();
   seen.fields("a", "f1", "r1");

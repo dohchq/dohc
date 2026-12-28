@@ -106,16 +106,6 @@ const follow = (h: SyncRelayHandler, since: number, limit = 40) =>
   page(h, { since: String(since), limit: String(limit) });
 const ids = (page: Page) => page.messages.map((message) => message.messageId);
 
-it("opens a chat behind 10,000 file changes with its messages", async () => {
-  const { storage, h } = await fixture([
-    ...many(30, (index) => say(`m-${index}`)),
-    ...fileChanges(10_000),
-  ]);
-  const page = await read(h);
-  expect(ids(page)).toEqual(many(30, (index) => `m-${29 - index}`));
-  expect(page).toMatchObject({ olderCursor: null, nextCursor: storage.shareLogHead(WORKSPACE) });
-});
-
 it("answers with none after eight windows, and reads on from there when asked", async () => {
   const rows = CHAT_HISTORY_WINDOWS * CHAT_HISTORY_SCAN_WINDOW;
   const { storage, h } = await fixture([say("m-0"), say("m-1"), ...fileChanges(rows)]);

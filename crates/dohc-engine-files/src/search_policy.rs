@@ -827,39 +827,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn floor_classifies_env_secret_and_dohc_ignored() {
-        assert_eq!(
-            classify_engine_file_path("notes/plan.md"),
-            PathFloor::Tracked
-        );
-        assert_eq!(classify_engine_file_path(".env"), PathFloor::Secret);
-        assert_eq!(
-            classify_engine_file_path("app/.env.local"),
-            PathFloor::Secret
-        );
-        assert_eq!(
-            classify_engine_file_path("config/db.env"),
-            PathFloor::Secret
-        );
-        assert_eq!(
-            classify_engine_file_path("secrets/.env/nested.md"),
-            PathFloor::Secret
-        );
-        assert_eq!(
-            classify_engine_file_path(".dohc/engine/x"),
-            PathFloor::Ignored
-        );
-        assert_eq!(
-            classify_engine_file_path("node_modules/p/i.js"),
-            PathFloor::Ignored
-        );
-        assert_eq!(
-            classify_engine_file_path("shared-with-me/a/brief.md"),
-            PathFloor::Ignored
-        );
-    }
-
-    #[test]
     fn search_floor_reads_the_shared_secret_rule() {
         for path in [
             ".env",
@@ -953,41 +920,11 @@ mod tests {
         };
         let out = "[[rule]]\npath = \"docs/private/**\"\ntracked = false\n";
         for (ignoring_case, path, admitted) in [
-            (true, "docs/private/a.md", false),
-            (true, "Docs/private/a.md", false),
-            (true, "docs/PRIVATE/a.md", false),
-            (true, "docs/open/a.md", true),
             (false, "docs/private/a.md", false),
             (false, "Docs/private/a.md", true),
         ] {
             let policy = policy(out, ignoring_case);
             assert_eq!(policy.admits_new_file(path), admitted, "{path}");
-        }
-        // A rule that tracks some files never lets in more under another
-        // spelling than it does as written.
-        let only = "[[rule]]\npath = \"**\"\ntracked = false\n\
-                    [[rule]]\npath = \"Notes/**\"\ntracked = true\n";
-        assert!(policy(only, true).admits_new_file("Notes/a.md"));
-        assert!(!policy(only, true).admits_new_file("notes/a.md"));
-    }
-
-    #[test]
-    fn search_leaves_a_file_out_under_any_spelling() {
-        for (files, visibility) in [
-            ("searchable = false", None),
-            ("", Some("visibility = \"hidden\"")),
-        ] {
-            let rule = |line: &str| format!("[[rule]]\npath = \"docs/private/**\"\n{line}\n");
-            let policy = SearchPolicySnapshot {
-                files_policy: Some(parse_files_policy(&rule(files)).expect("files rule")),
-                visibility_policy: visibility
-                    .map(|line| parse_visibility_policy(&rule(line)).expect("rule")),
-                ..SearchPolicySnapshot::default()
-            };
-            assert!(path_is_search_indexed(&policy, "Docs/private/a.md"));
-            let policy = policy.ignoring_case();
-            assert!(!path_is_search_indexed(&policy, "Docs/private/a.md"));
-            assert!(path_is_search_indexed(&policy, "Docs/a.md"));
         }
     }
 

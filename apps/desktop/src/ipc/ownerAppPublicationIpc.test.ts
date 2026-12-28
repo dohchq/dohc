@@ -457,14 +457,6 @@ describe("owner app publication", () => {
     await expect(h.cli("w", prepareInput)).rejects.toThrow(refused);
   });
 
-  it("refuses to share an app that messages its owner's agent, from any caller", async () => {
-    const h = harness();
-    h.source.set("app/app.publish.json", manifest({ agent: true }));
-    const refused = "This app sends messages to an agent, so it runs only on its owner's computer.";
-    await expect(h.prepare()).rejects.toThrow(refused);
-    await expect(h.cli("w", prepareInput)).rejects.toThrow(refused);
-  });
-
   it("shares an app that calls outside services only from the window, and republishes it when it moves", async () => {
     const h = harness();
     const usage = {

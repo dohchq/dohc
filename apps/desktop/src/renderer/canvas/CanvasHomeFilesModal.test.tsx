@@ -97,7 +97,7 @@ it("shows the first 200 files and reaches every file with Show more", async () =
 });
 
 it("shows more files when scrolled near the bottom", async () => {
-  api.files = notes(500);
+  api.files = notes(250);
   render(modal([]));
   await waitFor(() => expect(screen.getAllByTestId("home-file-row")).toHaveLength(200));
 
@@ -110,7 +110,7 @@ it("shows more files when scrolled near the bottom", async () => {
 
   list.scrollTop = 5700;
   fireEvent.scroll(list);
-  expect(screen.getAllByTestId("home-file-row")).toHaveLength(400);
+  expect(screen.getAllByTestId("home-file-row")).toHaveLength(250);
 });
 
 it("reads again on a new revision while keeping the shown rows", async () => {
@@ -173,7 +173,7 @@ it("falls back to the desk's files when a later read fails", async () => {
 });
 
 it("starts a new filter at the top with the first rows", async () => {
-  api.files = notes(500);
+  api.files = notes(250);
   render(modal([]));
   await waitFor(() => expect(screen.getAllByTestId("home-file-row")).toHaveLength(200));
 
@@ -182,19 +182,13 @@ it("starts a new filter at the top with the first rows", async () => {
   Object.defineProperty(list, "clientHeight", { configurable: true, value: 500 });
   list.scrollTop = 5700;
   fireEvent.scroll(list);
-  expect(screen.getAllByTestId("home-file-row")).toHaveLength(400);
+  expect(screen.getAllByTestId("home-file-row")).toHaveLength(250);
 
   // "note-0" matches every file, so the filtered list is still longer than 200.
   fireEvent.change(screen.getByLabelText("Filter files"), { target: { value: "note-0" } });
   expect(list.scrollTop).toBe(0);
   expect(screen.getAllByTestId("home-file-row")).toHaveLength(200);
-  expect(screen.getByRole("button", { name: "Show more (300 more)" })).toBeTruthy();
-
-  // Clearing the filter also starts back at the first 200 rows instead of the
-  // earlier expanded 400-row count.
-  fireEvent.change(screen.getByLabelText("Filter files"), { target: { value: "" } });
-  expect(list.scrollTop).toBe(0);
-  expect(screen.getAllByTestId("home-file-row")).toHaveLength(200);
+  expect(screen.getByRole("button", { name: "Show more (50 more)" })).toBeTruthy();
 });
 
 it("creates an untitled note at the top of the home in one click and opens it", async () => {

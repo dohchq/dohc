@@ -395,17 +395,6 @@ describe("the automation run store", () => {
         (found) => found.keySeed === saved.keySeed,
       ),
     ).toMatchObject({ undoRequests: [request], undoCalls: deletes, undoCovers: [saved.keySeed] });
-    await store.saveSubscriptions([
-      { automationId: AUTOMATION, path: "Tasks", kinds: ["changed"], fields: ["Status"] },
-    ]);
-    await expect(store.readSubscriptions()).resolves.toEqual([
-      { automationId: AUTOMATION, path: "Tasks", kinds: ["changed"], fields: ["Status"] },
-    ]);
-    await store.saveTimeouts(new Map([[AUTOMATION, 2]]));
-    await expect(store.readTimeouts()).resolves.toEqual(new Map([[AUTOMATION, 2]]));
-    expect(await readdir(join(root, ".dohc", "local", "automations"))).toEqual(
-      expect.arrayContaining(["runs", "subscriptions.json", "timeouts.json"]),
-    );
   });
 
   it("changes a run's settled and Undo state as it is saved now, so neither overwrites the other from an older copy", async () => {

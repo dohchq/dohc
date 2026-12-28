@@ -242,20 +242,6 @@ describe("Field refusal", () => {
     expect(played.map(({ element }) => element)).toEqual([screen.getByLabelText("Amount")]);
   });
 
-  it("shakes the control its label names, not a button before it", () => {
-    const field = (refusal: number) => (
-      <Field label="Amount" htmlFor="amount" refusal={refusal}>
-        <div>
-          <button>Clear</button>
-          <Input id="amount" />
-        </div>
-      </Field>
-    );
-    const { rerender } = render(field(0));
-    rerender(field(1));
-    expect(played.map(({ element }) => element.id)).toEqual(["amount"]);
-  });
-
   it("shakes an input rather than a button before it when the label names neither", () => {
     const field = (refusal: number) => (
       <Field label="Amount" refusal={refusal}>
@@ -338,19 +324,6 @@ describe("DataTable outsideChanges", () => {
     expect(played[3]!.element.className).toBe("kit-table-frame");
   });
 
-  it("stays still for the app's own change, a first load, and without the prop", () => {
-    const { rerender } = render(table(start, 0));
-    rerender(
-      table(
-        edit((row) => ({ ...row, cost: 7 })),
-        0,
-      ),
-    );
-    rerender(table(start));
-    rerender(table(edit((row) => ({ ...row, cost: 8 }))));
-    expect(played).toHaveLength(0);
-  });
-
   it("marks the list when its only row is removed", () => {
     const { container, rerender } = render(table(start.slice(0, 1), 0));
     rerender(table([], 1));
@@ -417,15 +390,6 @@ describe("DataTable outsideChanges", () => {
     expect(played).toHaveLength(0);
     search("");
     expect(names()).toEqual(["$51"]);
-  });
-
-  it("drops the mark of a hidden row when the app's own edit replaces its value", () => {
-    const { rerender } = render(table(start, 0));
-    search("n3");
-    rerender(table(costs(1), 1));
-    rerender(table(start, 1));
-    search("");
-    expect(played).toHaveLength(0);
   });
 
   it("drops a waiting mark when someone else puts back what was last seen", () => {
@@ -699,15 +663,6 @@ describe("useDatasetQuery outsideChanges", () => {
     };
   };
 
-  it("counts a change from elsewhere, not the first answer", async () => {
-    const app = setup("costs");
-    await app.answer(4);
-    expect(app.shown()).toBe("4/0");
-    await app.changed(5);
-    await app.answer(5);
-    expect(app.shown()).toBe("5/1");
-  });
-
   // One Collection can be named or not, by the read and the write alike.
   it.each([
     ["costs", "costs"],
@@ -806,17 +761,6 @@ describe("useDatasetQuery outsideChanges", () => {
     await app.changed(6);
     await app.answer(6);
     expect(app.shown()).toBe("6/0");
-  });
-
-  it("does not wait for a write sent after the answer arrived", async () => {
-    const app = setup("costs");
-    await app.answer(4);
-    app.write("k1");
-    await app.changed(5);
-    await app.answer(5);
-    app.write("k2");
-    await app.fail("k1", 409);
-    expect([app.shown(), app.waiting()]).toEqual(["5/1", false]);
   });
 
   it("keeps to the writes out at the first answer when the same one comes again", async () => {

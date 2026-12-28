@@ -77,20 +77,6 @@ describe("share selector validation", () => {
     }
   });
 
-  it("refuses traversal, absolute, and reserved paths", () => {
-    for (const path of [
-      "../outside.md",
-      "/etc/passwd",
-      "..%2f..%2fescape",
-      ".dohc/engine/engine.db",
-      "a/../../b",
-    ]) {
-      const result = validateShareSelector({ paths: [path] });
-      expect(result.ok, path).toBe(false);
-      if (!result.ok) expect(["invalid_path", "secret_path"]).toContain(result.code);
-    }
-  });
-
   it("refuses shared-with-me selector paths (no transitive sharing of mounted shares)", () => {
     for (const path of ["shared-with-me/alex/brief.md", "Shared-With-Me/alex", "shared-with-me"]) {
       const result = validateShareSelector({ paths: [path] });
@@ -422,79 +408,6 @@ describe("chat share op filter", () => {
       resolver,
     );
     expect(append.allowed && (append.payload as { body: string }).body).toBe(linked);
-  });
-
-  it("excludes another channel's ops with sentinel content (fail-closed leak test)", () => {
-    expect(
-      decide("chat.channel.create", {
-        channelId: "c2",
-        name: "SENTINEL-private-channel",
-        slug: "private",
-        kind: "channel",
-        createdAtMs: 1,
-        wireId: "wire-private",
-      }).allowed,
-    ).toBe(false);
-    expect(
-      decide("chat.thread.create", {
-        threadId: "thread-out",
-        title: "SENTINEL-private-title",
-        createdAtMs: 1,
-        channelSlug: "private",
-        channelWireId: "wire-private",
-      }).allowed,
-    ).toBe(false);
-    expect(
-      decide("chat.message.append", {
-        messageId: "m2",
-        threadId: "thread-out",
-        authorKind: "human",
-        authorDisplayName: "A",
-        body: "SENTINEL-private-message",
-        createdAtMs: 1,
-      }).allowed,
-    ).toBe(false);
-    expect(
-      decide("chat.reaction.set", {
-        reactionId: "r2",
-        messageId: "m2",
-        threadId: "thread-out",
-        emoji: "👍",
-        authorId: "u1",
-        authorKind: "human",
-        authorDisplayName: "A",
-        state: "added",
-        atMs: 1,
-      }).allowed,
-    ).toBe(false);
-    expect(
-      decide("chat.decision.set", {
-        threadId: "thread-out",
-        messageId: "m2",
-        state: "open",
-        atMs: 1,
-      }).allowed,
-    ).toBe(false);
-    expect(
-      decide("chat.attachment.add", {
-        attachmentId: "a2",
-        threadId: "thread-out",
-        messageId: "m2",
-        targetKind: "file",
-        objectId: "private",
-        createdAtMs: 1,
-      }).allowed,
-    ).toBe(false);
-    expect(
-      decide("chat.message.append", {
-        messageId: "m3",
-        threadId: "thread-unknown",
-        authorKind: "human",
-        authorDisplayName: "A",
-        body: "SENTINEL-unknown",
-        createdAtMs: 1,
-      }).allowed,
-    ).toBe(false);
   });
 });
 

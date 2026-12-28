@@ -623,12 +623,7 @@ it("stops editing when the person loses Edit, and keeps the unsent text to copy,
     following("log")[0]!.answer({ ops: [], nextCursor: 7, hasMore: false, epochLogFloor: 0 }),
   );
   await settle(() => container.querySelector('[role="textbox"]') === null && recovery() !== null);
-  // One compact row under the page's band, in the page's flow, that opens in place to the text.
   expect(recovery()!.querySelector("summary")?.textContent).toBe("Unsent edits to plan.md");
-  expect(recovery()!.closest(".workspace-corner")).toBeNull();
-  expect(
-    container.querySelector("#workspace-main > .page-band + .workspace-kept")?.contains(recovery()),
-  ).toBe(true);
   // It says where the text lives.
   expect(recovery()!.textContent).toContain(
     "Only this tab has them. Copy or download them before you close it.",

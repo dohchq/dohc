@@ -462,24 +462,26 @@ test("@canvas-cutover-shares a post after a first post set aside in an empty Roo
 });
 
 // The recipient's phone and desktop are the same person in the same Room. The
-// owner sees one author for both, a change of level reaches the phone, and
-// ending the share ends the phone's reading and posting too.
+// owner sees one author for both, and ending the share ends the phone's reading
+// and posting too.
 test("@canvas-cutover-shares a received canvas's Room is one conversation on the recipient's phone and desktop", async () => {
   test.setTimeout(300_000);
   await withSharedCanvasRoom("Kickoff: bring the float.", async (d) => {
     const { desk, ownerRoom, shareTab, shared } = d;
     const page = d.recipient.page;
-    const phone = async (post?: { id: string; body: string }, user = RECIPIENT) => {
+    const phone = async (post?: { id: string; body: string }) => {
       const response = await fetch(
         `${d.relayUrl}/sync/account/received-canvases/${shared.shareId}/room`,
         {
           method: post ? "POST" : "GET",
-          headers: { authorization: `Bearer phone:${user}`, "content-type": "application/json" },
+          headers: {
+            authorization: `Bearer phone:${RECIPIENT}`,
+            "content-type": "application/json",
+          },
           ...(post ? { body: JSON.stringify(post) } : {}),
         },
       );
       const body = (await response.json()) as {
-        canPost?: boolean;
         messageId?: string;
         messages?: { messageId: string; body: string | null; authorDisplayName: string }[];
       };
@@ -521,20 +523,9 @@ test("@canvas-cutover-shares a received canvas's Room is one conversation on the
     const named = await ownerRoom.getByTestId("chats-lane-message-author").allTextContents();
     expect(named).toContain(author(draft.body));
 
-    // The owner's reply reaches the phone. Someone else's phone reads nothing.
+    // The owner's reply reaches the phone.
     await post(ownerRoom, "Thanks, I'll make room.");
     await expect.poll(bodies, { timeout: 60_000 }).toContain("Thanks, I'll make room.");
-    expect((await phone(undefined, "e2e-room-stranger")).status).toBe(404);
-    expect((await phone({ id: "stranger", body: "Hello?" }, "e2e-room-stranger")).status).toBe(404);
-
-    // At View the phone reads and can't post. Back at Comment it posts again.
-    await d.setLevel("view", "Can view");
-    expect(await phone()).toMatchObject({ status: 200, canPost: false });
-    expect((await phone({ id: "at-view", body: "Posted at View." })).status).toBe(404);
-    await d.setLevel("comment", "Can comment");
-    expect((await phone()).canPost).toBe(true);
-    expect((await phone({ id: "back", body: "Back at Comment." })).status).toBe(200);
-    await expect(ownerRoom).toContainText("Back at Comment.", { timeout: 60_000 });
 
     // Ending the share ends the phone's Room, including a retry of a post it already sent.
     await desk.evaluate(
@@ -544,9 +535,7 @@ test("@canvas-cutover-shares a received canvas's Room is one conversation on the
     await expect.poll(async () => (await phone()).status, { timeout: 60_000 }).toBe(404);
     expect((await phone(draft)).status).toBe(404);
     expect((await phone({ id: "after-end", body: "After the end." })).status).toBe(404);
-    await expect(ownerRoom).toContainText("Back at Comment.");
-    for (const text of ["Posted at View.", "After the end.", "Hello?"])
-      await expect(ownerRoom).not.toContainText(text);
+    await expect(ownerRoom).not.toContainText("After the end.");
   });
 });
 

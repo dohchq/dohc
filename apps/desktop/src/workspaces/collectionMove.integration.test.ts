@@ -383,11 +383,8 @@ it("finishes a move that stopped after the server kept it, before its answer arr
     uploads = 0;
   const {
     collection,
-    teammate,
     address,
-    invoke,
     ownerInvoke,
-    setGrant,
     sendUp,
     restart,
     controller,
@@ -420,13 +417,6 @@ it("finishes a move that stopped after the server kept it, before its answer arr
   });
   expect(transferStatus(id(1))?.state).toBe("imported");
   expect(await ownerInvoke(id(5), "owner-list")).toMatchObject({ result: [{ name: "Owner" }] });
-  await expect(collection("window", setGrant)).resolves.toEqual({ kind: "grant-updated" });
-  await expect(
-    teammate.invoke(invoke(id(6), "teammate-add", { name: "Teammate" })),
-  ).resolves.toMatchObject({ result: { name: "Teammate" } });
-  expect(await ownerInvoke(id(5), "owner-list-after")).toMatchObject({
-    result: [{ name: "Owner" }, { name: "Teammate" }],
-  });
   controller.abort();
 });
 

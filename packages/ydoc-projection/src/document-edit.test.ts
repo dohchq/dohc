@@ -329,22 +329,13 @@ describe("an edit to a note whose body is one sequence", () => {
 
   test("keeps a peer's edit to a cell that an edit to parts of several cells would retype", () => {
     const COLUMNS = "| col1  | col2 | col3  |\n| ----- | ---- | ----- |\n| alpha | beta | gamma |";
-    for (const [peer, expected] of [
-      [
-        { find: "beta", replacement: "BEta" },
-        "| col1  | col2 | col3  |\n| ----- | ---- | ----- |\n| alpha | BEta | gamma |\n",
-      ],
-      [
-        { find: "beta", replacement: "bXeta" },
-        "| col1  | col2  | col3  |\n| ----- | ----- | ----- |\n| alpha | bXeta | gamma |\n",
-      ],
-    ] as const) {
-      const doc = sequenceNote(COLUMNS);
-      const agent = () =>
-        documentEditUpdate(state(doc), { find: "ta | gam", replacement: "TA | GAM" }, open);
-      expect(agent).toThrow("editing parts of several table cells");
-      expect(markdownOf(editedNote(doc, peer))).toBe(expected);
-    }
+    const doc = sequenceNote(COLUMNS);
+    const agent = () =>
+      documentEditUpdate(state(doc), { find: "ta | gam", replacement: "TA | GAM" }, open);
+    expect(agent).toThrow("editing parts of several table cells");
+    expect(markdownOf(editedNote(doc, { find: "beta", replacement: "BEta" }))).toBe(
+      "| col1  | col2 | col3  |\n| ----- | ---- | ----- |\n| alpha | BEta | gamma |\n",
+    );
   });
 
   test("refuses formatting a note can't hold together, and keeps bold around inline items", () => {

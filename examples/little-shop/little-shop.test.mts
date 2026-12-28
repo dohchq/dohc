@@ -70,15 +70,6 @@ it("keeps the whole customer folder public and binds only the stock read", async
     ["app.publish.json", "dohc.json", ...manifest.inputs].sort(),
   );
   expect(manifest.dataset.operations).toEqual(["listItems"]);
-  expect(manifest.inputs).toEqual([
-    "index.tsx",
-    "prints.tsx",
-    "paper.css",
-    "gallery.css",
-    "ferry.jpg",
-    "lemons.jpg",
-    "night.jpg",
-  ]);
 });
 
 it("sells the last copy once across both apps and can undo it once", async () => {

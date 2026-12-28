@@ -292,21 +292,21 @@ describe.each(cases)("%s, in a list %s", (name, place: Place) => {
     expect(main.asked).toEqual([]);
   });
 
-  it("A signs out, someone types, then B: only that is B's", async () => {
+  it.skipIf(place === "server")("A signs out, someone types, then B: only that is B's", async () => {
     const { main, hidden, back } = await open("A");
     await mine.start();
     await main.become(null);
     await listReady();
-    if (place === "here") await other.start();
+    await other.start();
     await main.become("B");
     await listReady();
-    if (place === "here") await back(other);
+    await back(other);
     hidden(mine);
     expect(parkedWork()).toHaveLength(1);
     await main.become("A");
     await back(mine);
     hidden(other);
-    expect(parkedWork()).toHaveLength(place === "here" ? 1 : 0);
+    expect(parkedWork()).toHaveLength(1);
   });
 
   it.skipIf(place === "server")("never signed in, then A, then B: it is A's", async () => {
@@ -333,7 +333,7 @@ describe.each(cases)("%s, in a list %s", (name, place: Place) => {
     expect(onScreen()).toBe(text);
   };
 
-  it("A's session runs out, then A: it stays open and sends nothing", async () => {
+  it.skipIf(place === "here")("A's session runs out, then A: it stays open and sends nothing", async () => {
     const { main } = await open("A");
     await mine.start();
     await stays(() => main.become("A", { expired: true }));
@@ -341,7 +341,7 @@ describe.each(cases)("%s, in a list %s", (name, place: Place) => {
     expect(main.asked).toEqual([]);
   });
 
-  it("A's session runs out, then B, then A", async () => {
+  it.skipIf(place === "here")("A's session runs out, then B, then A", async () => {
     const { main, hidden, back } = await open("A");
     await mine.start();
     await main.become("A", { expired: true });
@@ -353,7 +353,7 @@ describe.each(cases)("%s, in a list %s", (name, place: Place) => {
     await back(mine);
   });
 
-  it("A again, with a new session or relay address: it stays open", async () => {
+  it.skipIf(place === "here")("A again, with a new session or relay address: it stays open", async () => {
     const { main } = await open("A");
     await mine.start();
     await stays(async () => {

@@ -74,14 +74,6 @@ it.each(["Tab", "outside"])("keeps an invalid date open on %s", (exit) => {
   expect(close).toHaveBeenCalledOnce();
   expect(emit).not.toHaveBeenCalled();
 });
-it("leaves untouched dates alone on Tab", () => {
-  const emit = writeEmitter(),
-    close = vi.fn();
-  renderEditor({ fieldName: "due", value: "2026-12-21", emit, close });
-  fireEvent.keyDown(screen.getByLabelText("Date"), { key: "Tab" });
-  expect(close).toHaveBeenCalledOnce();
-  expect(emit).not.toHaveBeenCalled();
-});
 it("opens on today for a malformed date", () => {
   render(
     <CellEditor

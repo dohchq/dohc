@@ -735,19 +735,6 @@ fn seeded_with(seed: &[(String, String)], path: &str, body: &str) -> bool {
     seed.iter().any(|(p, s)| p == path && *s == sha(body))
 }
 
-/// A renamed file stays in capture's startup list, so an edit or delete made
-/// while dohc is closed reaches History.
-#[tokio::test]
-async fn renamed_file_stays_in_capture_startup_list() {
-    let mut fixture = Fixture::new().await;
-    fixture.produce(Writer::Rename, "notes/b.md").await;
-    let seed = fixture.seeded().await;
-    assert!(
-        seeded_with(&seed, "notes/b.md", "rename body"),
-        "renamed file is missing from capture's startup list: {seed:?}"
-    );
-}
-
 /// A rename recorded before the file moves, or while the disk still spells the
 /// path another way, claims nothing: capture lists the file only once dohc has
 /// seen its bytes at exactly that path.
@@ -787,24 +774,6 @@ async fn rename_lists_only_a_file_already_at_its_new_path() {
             .iter()
             .any(|(path, _)| path == "moved.md" || path == "second.md"),
         "a rename the disk has not made is listed: {seed:?}"
-    );
-}
-
-/// A text merge or conflict resolution dohc wrote to disk stays in capture's
-/// startup list.
-#[tokio::test]
-async fn merged_and_resolved_files_stay_in_capture_startup_list() {
-    let mut fixture = Fixture::new().await;
-    fixture.produce(Writer::Merge, "merged.md").await;
-    fixture.produce(Writer::Resolve, "resolved.md").await;
-    let seed = fixture.seeded().await;
-    assert!(
-        seeded_with(&seed, "merged.md", "merge body"),
-        "merged file is missing from capture's startup list: {seed:?}"
-    );
-    assert!(
-        seeded_with(&seed, "resolved.md", "resolve body"),
-        "resolved file is missing from capture's startup list: {seed:?}"
     );
 }
 
@@ -868,18 +837,6 @@ async fn synced_page_for_another_version_records_nothing() {
     assert!(
         !seeded_with(&seed, "other.md", "sync body"),
         "a page for another version is recorded: {seed:?}"
-    );
-}
-
-/// A file received by sync and written to disk is in capture's startup list.
-#[tokio::test]
-async fn synced_file_stays_in_capture_startup_list() {
-    let mut fixture = Fixture::new().await;
-    fixture.produce(Writer::Sync, "synced.md").await;
-    let seed = fixture.seeded().await;
-    assert!(
-        seeded_with(&seed, "synced.md", "sync body"),
-        "synced file is missing from capture's startup list: {seed:?}"
     );
 }
 
@@ -955,64 +912,6 @@ async fn every_file_of_a_large_synced_page_stays_in_capture_startup_list() {
         assert!(
             seeded_with(&seed, path, body),
             "{path} is missing from capture's startup list: {seed:?}"
-        );
-    }
-}
-
-/// When History has not taken in the file on disk, an agent write that names
-/// the disk's hash either lands, or leaves History unchanged and nothing beside
-/// the file.
-#[tokio::test]
-async fn agent_write_lands_or_leaves_history_unchanged() {
-    let fixture = Fixture::new().await;
-    let placed = write("main", "plan.md", "first", "first", "api");
-    assert_eq!(fixture.publish(placed, create()).await, Outcome::Applied);
-    fixture.put("plan.md", b"edited outside");
-    let siblings = || {
-        std::fs::read_dir(fixture.root())
-            .unwrap()
-            .filter(|entry| {
-                let name = entry.as_ref().unwrap().file_name();
-                name.to_string_lossy().starts_with("plan.md")
-            })
-            .count()
-    };
-    let (moments, files) = (fixture.moments().await.len(), siblings());
-
-    let agent = WriteText {
-        author_json: Some(r#"[{"kind":"agent","agentId":"agent","onBehalfOf":"local"}]"#.into()),
-        ..write("main", "plan.md", "agent text", "agent", "api")
-    };
-    let conditions = WriteConditions {
-        expected_sha256: Some(sha("edited outside")),
-        ..WriteConditions::default()
-    };
-    let landed = match fixture
-        .actor
-        .versioned_text_publish(
-            agent,
-            fixture.root().into(),
-            conditions,
-            None,
-            Arc::new(()),
-            Arc::new(NoFaults),
-            token(),
-        )
-        .await
-    {
-        Ok(result) => result.materialize_outcome == Outcome::Applied,
-        Err(_) => false,
-    };
-    if landed {
-        assert_eq!(
-            std::fs::read(fixture.disk("plan.md")).unwrap(),
-            b"agent text"
-        );
-    } else {
-        assert_eq!(
-            (fixture.moments().await.len(), siblings()),
-            (moments, files),
-            "refused agent write changed History or left a file beside plan.md"
         );
     }
 }

@@ -11,19 +11,6 @@ const runs = (text: string) => {
 const text = (value: string) => ({ kind: "text" as const, text: value });
 
 describe("inline Markdown", () => {
-  it("draws bold, italic and strike", () => {
-    expect(runs("a **b** _c_ *d* ~~e~~")).toEqual([
-      text("a "),
-      { kind: "bold", children: [text("b")] },
-      text(" "),
-      { kind: "italic", children: [text("c")] },
-      text(" "),
-      { kind: "italic", children: [text("d")] },
-      text(" "),
-      { kind: "strike", children: [text("e")] },
-    ]);
-  });
-
   it("leaves snake_case and inner underscores as text", () => {
     expect(runs("call snake_case_identifier now")).toEqual([
       text("call snake_case_identifier now"),

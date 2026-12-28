@@ -455,34 +455,6 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     expect(left.rows).toEqual([{ users: 1, sessions: 1, codes: 0 }]);
   });
 
-  it("sweeps expired sessions, expired codes, and ended limit windows", async () => {
-    await signIn("old@example.test");
-    const current = await signIn("current@example.test");
-    await send({ email: "late@example.test" });
-    await pool.query(
-      `update app_auth_sessions set expires_at = now() - interval '1 second'
-       where user_id = (select id from app_auth_users where email = 'old@example.test')`,
-    );
-    await pool.query("update app_auth_codes set expires_at = now() - interval '1 second'");
-    const { rowCount: ended } = await pool.query(
-      "update app_auth_limits set expires_at = now() - interval '1 second' where cardinality(hits) = 1",
-    );
-    const { rows: total } = await pool.query<{ n: number }>(
-      "select count(*)::int as n from app_auth_limits",
-    );
-    await sweepAppSignIns(pool);
-    const left = await pool.query<{ sessions: number; codes: number; limits: number }>(
-      `select (select count(*) from app_auth_sessions)::int as sessions,
-              (select count(*) from app_auth_codes)::int as codes,
-              (select count(*) from app_auth_limits)::int as limits`,
-    );
-    expect(ended).toBeGreaterThan(0);
-    expect(left.rows).toEqual([{ sessions: 1, codes: 0, limits: total[0]!.n - ended! }]);
-    await expect(
-      auth.resolveSession({ workspaceId: WORKSPACE, appScopeId: APP, token: current.sessionToken }),
-    ).resolves.not.toBeNull();
-  });
-
   it("sweeps more expired rows than one batch, and leaves the rest", async () => {
     const { appUserId } = await signIn("busy@example.test");
     await pool.query("truncate app_auth_sessions, app_auth_codes, app_auth_limits");

@@ -302,16 +302,16 @@ describe("persistent dataset worker", () => {
   });
 
   it("refuses unsafe or mismatched migration without changing live data", async () => {
-    for (const migrationSql of [
-      "ATTACH DATABASE ':memory:' AS escape",
-      "DROP TABLE items",
-      "UPDATE items SET value='changed'; CREATE TABLE escape(id INTEGER PRIMARY KEY)",
-    ]) {
-      await fixture(async ({ root, open }) => {
-        const worker = await open();
-        const prepared = await worker.prepare(operation(initial, { id: 1, value: "original" }));
-        const cursor = await worker.finalize(event(prepared));
-        const path = join(root, "refused.sqlite");
+    await fixture(async ({ root, open }) => {
+      const worker = await open();
+      const prepared = await worker.prepare(operation(initial, { id: 1, value: "original" }));
+      const cursor = await worker.finalize(event(prepared));
+      const path = join(root, "refused.sqlite");
+      for (const migrationSql of [
+        "ATTACH DATABASE ':memory:' AS escape",
+        "DROP TABLE items",
+        "UPDATE items SET value='changed'; CREATE TABLE escape(id INTEGER PRIMARY KEY)",
+      ]) {
         await expect(
           worker.migrateCheckpoint({ path, schemaSql, tables: ["items"], migrationSql }),
         ).rejects.toThrow();
@@ -319,8 +319,8 @@ describe("persistent dataset worker", () => {
         expect((await worker.prepare({ ...operation(cursor), readOnly: true })).result).toEqual([
           { id: 1, value: "original" },
         ]);
-      });
-    }
+      }
+    });
   });
 
   it("ends native SQL at its CPU budget and requires journal recovery instead of silently restarting", async () => {

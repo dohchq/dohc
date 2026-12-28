@@ -540,12 +540,6 @@ it("stops polling a file that never starts uploading and still responds to Try a
   expect(await screen.findByText(/has sent 31%/)).toBeTruthy();
 });
 
-it("says a widget's missing page is not in the open version", async () => {
-  await openHome([card], undefined, "Cheaper trip");
-  expect(await screen.findByText("Not in the version “Cheaper trip”.")).toBeTruthy();
-  expect(screen.queryByText(/A file over 10 MB/)).toBeNull();
-});
-
 it("opens an app placed in a version as that version's, never as Main's, even when lookups fail", async () => {
   const home = await openHome([], undefined, "Cheaper trip");
   fireEvent.click(screen.getByRole("button", { name: "Add" }));
@@ -1422,18 +1416,6 @@ it("leaves a canvas settled when a Notice about its Room opens it", async () => 
   expect(shownCanvas()).toBe("Fair");
   expect(settledSign()).not.toBeNull();
   expect(tabs()).not.toContain("Fair");
-});
-
-it("brings a canvas back with Undo right after settling it", async () => {
-  await openHome();
-  fireEvent.click(screen.getByRole("button", { name: "Fair" }));
-  await waitFor(() => expect(shownCanvas()).toBe("Fair"));
-  await settleCanvas("Fair");
-  expect(shownCanvas()).not.toBe("Fair");
-  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
-  expect(shownCanvas()).toBe("Fair");
-  expect(settledSign()).toBeNull();
-  expect(tabs()).toContain("Fair");
 });
 
 it("keeps a settled canvas settled when its deletion is undone", async () => {

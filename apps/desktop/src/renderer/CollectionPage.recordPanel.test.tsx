@@ -2,7 +2,6 @@
 
 import { stubTableViewport } from "./layout.testSupport";
 import {
-  act,
   cleanup,
   fireEvent,
   render as renderBare,
@@ -20,7 +19,6 @@ import type {
   CollectionValue,
 } from "@dohc/workspace-contracts";
 import type { GetCollectionResult, QueryCollectionRecordsResult } from "../ipc/bridgeContract";
-import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
 import { CollectionPage, type CollectionPageProps } from "./CollectionPage";
 import { resetAutomationButtonsForTests } from "./collections/useAutomationButtons";
 import {
@@ -306,17 +304,8 @@ describe("text left in an editor that goes away with no press", () => {
 
 describe("Undo last edit in a Document Collection", () => {
   const offered = () => screen.queryByRole("button", { name: "Undo last edit" });
-  it.each([
-    ["Ctrl+Z", () => !fireEvent.keyDown(grid(), { key: "z", ctrlKey: true })],
-    [
-      "Edit > Undo",
-      () => {
-        const event = new Event(EDIT_HISTORY_EVENTS.undo, { bubbles: true, cancelable: true });
-        act(() => void grid().dispatchEvent(event));
-        return event.defaultPrevented;
-      },
-    ],
-  ] as const)("puts the field's value back once with %s", async (_how, undo) => {
+  it("puts the field's value back once with Ctrl+Z", async () => {
+    const undo = () => !fireEvent.keyDown(grid(), { key: "z", ctrlKey: true });
     const doc = liveDoc();
     doc.getMap("frontmatter").set("done", false);
     const view = renderPage(makeBridge([task("rec-1", "Plan")]));

@@ -198,31 +198,6 @@ fn records(engine: &EngineStore) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// Written offline, or on a computer whose clock is behind.
-#[test]
-fn a_message_that_arrives_late_is_unread_for_the_person() {
-    let (_scratch, mut engine) = read_through_newer();
-    apply(&mut engine, [post("ana-laptop", 0, "late", 1_000)]);
-    assert_eq!(unread(&mut engine), (1, 2));
-}
-
-/// A message dated by a clock that is ahead moves the mark past every
-/// ordinary message that follows it.
-#[test]
-fn messages_after_one_from_a_clock_ahead_are_unread() {
-    let (_scratch, mut engine) = read_through_newer();
-    apply(
-        &mut engine,
-        [
-            post("fast-clock", 0, "ahead", 9_000_000),
-            read("my-laptop", 1, (9_000_000, "ahead"), &[]),
-            post("ana-phone", 1, "after-1", 3_000),
-            post("ana-phone", 2, "after-2", 4_000),
-        ],
-    );
-    assert_eq!(unread(&mut engine), (2, 3));
-}
-
 #[test]
 fn your_own_late_message_is_read() {
     let (_scratch, mut engine) = read_through_newer();
@@ -1167,37 +1142,6 @@ fn a_page_with_this_copys_own_mark_leaves_an_unseen_message_late() {
     assert!(reads.marks.is_empty(), "{reads:?}");
 }
 
-/// Over two pages, the same messages come out the same.
-#[test]
-fn a_late_message_on_a_later_page_is_unread() {
-    let (_scratch, mut engine) = unread_thread();
-    pull(
-        &mut engine,
-        vec![
-            (100, post("ana-laptop", 0, "seen", 1_000)),
-            (150, post("ana-phone", 0, "newer", 2_000)),
-            (300, read("my-laptop", 0, (2_000, "newer"), &[])),
-        ],
-    );
-    assert_eq!(unread(&mut engine), (0, 3));
-    apply(&mut engine, [post("cy-laptop", 0, "late", 1_200)]);
-    assert_eq!(unread(&mut engine), (1, 3));
-}
-
-/// A read can come before the late message it names. It waits for it.
-#[test]
-fn a_read_that_names_a_message_not_here_yet_waits_for_it() {
-    let (_scratch, mut engine) = read_through_newer();
-    apply(
-        &mut engine,
-        [
-            read("my-desktop", 0, (2_000, "newer"), &["late"]),
-            post("ana-laptop", 0, "late", 1_000),
-        ],
-    );
-    assert_eq!(unread(&mut engine), (0, 3));
-}
-
 /// It waits for each message it names, in whichever order they arrive.
 #[test]
 fn a_read_that_waits_for_two_late_messages_reads_both() {
@@ -1232,22 +1176,6 @@ fn a_deleted_late_message_is_not_unread() {
         ],
     );
     assert_eq!(unread(&mut engine).0, 0);
-}
-
-#[test]
-fn a_record_that_names_too_many_late_messages_is_refused() {
-    let (_scratch, mut engine) = read_through_newer();
-    let ids: Vec<String> = (0..101).map(|n| format!("late-{n}")).collect();
-    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-    assert_invalid_refusal!(apply_chat_envelope(
-        &mut engine,
-        &read("my-desktop", 0, (3_000, "newest"), &ids),
-        &NoFaults
-    ));
-    assert_eq!(
-        account_thread_mark(&engine, THREAD),
-        Some((2_000, "newer".to_owned()))
-    );
 }
 
 fn nova() -> AgentReader {

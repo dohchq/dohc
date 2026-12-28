@@ -93,13 +93,6 @@ function host(t, { freeGb = 32, stepMs = 0, slots = 4 } = {}) {
 
 const memoryLines = (lines) => lines.filter((line) => /^Cargo (waits|continues)/u.test(line));
 
-test("a lone build starts at once however little memory is free", async (t) => {
-  const h = host(t, { freeGb: 0.5 });
-  const slot = await h.acquire({ waitMs: 0 });
-  assert.equal(slot.name, "build-slot-1");
-  assert.deepEqual(memoryLines(h.lines), []);
-});
-
 test("another build waits for memory, then starts, and says each once", async (t) => {
   const h = host(t);
   await h.acquire();

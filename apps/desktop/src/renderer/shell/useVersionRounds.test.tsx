@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   JoinVersionRoundsPayload,
@@ -61,21 +61,6 @@ it("saves the open edits before answering ready, and moves to the version the ch
   hear({ kind: "end", roundId: 1, changed: true, activeVersionId: "draft" });
   expect(changed).toHaveBeenCalledWith("draft");
   expect(release).toHaveBeenCalledOnce();
-});
-
-it("refuses with the reason its edits could not be saved", async () => {
-  const begin = vi.fn(async (): Promise<() => void> => {
-    throw new Error("A Collection write failed. Try again.");
-  });
-  renderHook(() => useVersionRounds("workspace", begin, vi.fn()));
-  hear({ kind: "begin", roundId: 2, workspaceId: "workspace" });
-  await waitFor(() =>
-    expect(bridge.answerVersionRound).toHaveBeenCalledWith({
-      roundId: 2,
-      ready: false,
-      reason: "A Collection write failed. Try again.",
-    }),
-  );
 });
 
 it("is asked only while it shows the workspace", () => {

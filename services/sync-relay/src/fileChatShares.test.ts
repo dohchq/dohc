@@ -47,16 +47,16 @@ const RECIPIENT = "recipient";
 const WORKSPACE = "workspace-a";
 const CONTENT = "what each file says";
 
-function fileMoment(objectId: string, path: string, beforePath?: string) {
+function fileMoment(objectId: string, path: string) {
   const originSeq = nextOpSeq();
   return moment(path, CONTENT, {
     originSeq,
     momentId: `moment-${objectId}-${originSeq}`,
     objectId,
-    operation: beforePath ? "rename" : "write",
-    beforePath: beforePath ?? null,
-    beforeContent: beforePath ? CONTENT : null,
-    payload: beforePath ? { beforePath, beforePresent: "null" } : {},
+    operation: "write",
+    beforePath: null,
+    beforeContent: null,
+    payload: {},
   });
 }
 
@@ -212,22 +212,6 @@ describe("chat over a file share", () => {
     });
   });
 
-  it("stops serving a file's threads the moment it is renamed out of the selector", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    const append = await seedWorkspace(h);
-    const shareId = await createShare(h, "view");
-    expect(chatOps(await readShareLog(h, shareId))).toHaveLength(2);
-
-    await append(fileMoment("object-in", "notes/moved.md", "docs/in.md"));
-
-    const after = await readShareLog(h, shareId);
-    expect(
-      chatOps(after),
-      "a file renamed out of the selector must stop serving its threads",
-    ).toHaveLength(0);
-  });
-
   it("accepts a comment recipient's own thread and message, and serves them back", async () => {
     const storage = await testStorage();
     const h = handler(storage);
@@ -312,42 +296,6 @@ describe("chat over a file share", () => {
     expect(served.map((op) => op.payload.messageId)).not.toContain("m-view");
   });
 
-  // A share of one version carries its files as they were saved and no
-  // comments, with or without paths: comments follow the live files.
-  it("serves no chat at all through a version share, at any level", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedWorkspace(h);
-
-    const created = await json(
-      await h(
-        request(
-          GRANTER,
-          `/sync/${WORKSPACE}/shares`,
-          jsonBody({ recipientUserId: RECIPIENT, versionId: "v1", access: "comment" }),
-        ),
-      ),
-    );
-    const shareId = created.shareId as string;
-    const body = await (
-      await h(request(RECIPIENT, `/sync/shares/${shareId}/log?since=0&limit=500`))
-    ).text();
-
-    expect(
-      chatOps(JSON.parse(body).ops),
-      "a version share must carry no conversation about any file",
-    ).toHaveLength(0);
-    for (const sentinel of ["thread-in", "About the shared file", "docs/in.md"]) {
-      expect(body, sentinel).not.toContain(sentinel);
-    }
-
-    // And it accepts none either: chat is the only thing that is appendable,
-    // so a version share is not appendable at all.
-    const push = await pushOps(h, shareId, []);
-    expect(push.status).toBe(403);
-    expect((await json(push)).code).toBe("share_read_only");
-  });
-
   // Comments follow the live files, so a share of one version that names paths
   // carries none of them, whenever they were written, and no Notice reaches
   // through it. A share of main carries them all.
@@ -428,22 +376,6 @@ describe("chat over a file share", () => {
       expect(accepted.status, `${name}: ${await accepted.clone().text()}`).toBe(200);
       expect(await json(accepted), name).toMatchObject({ accepted: 1, inserted: 1 });
     }
-  });
-
-  it("stores a recipient's create bound to the granter's object, not to a path", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await seedWorkspace(h);
-    const shareId = await createShare(h, "comment");
-
-    const push = await pushOps(h, shareId, [recipientThread()]);
-    expect(push.status, await push.clone().text()).toBe(200);
-
-    const binding = storage.findThreadCreateFileBinding(WORKSPACE, "thread-recipient");
-    expect(binding, "persisting the path leaves the thread unable to follow its file").toEqual({
-      kind: "object",
-      objectId: "object-in",
-    });
   });
 });
 

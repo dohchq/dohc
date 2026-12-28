@@ -487,47 +487,6 @@ describe("recipient canvas layouts", () => {
     await check(testHandler(reopenTestStorage(path)));
   });
 
-  it("keeps a page a page when the server refused to put it in the layout's place", async () => {
-    const { h } = await seedCanvas();
-    const recipient = { recipientUserId: RECIPIENT, paths: [CANVAS] };
-    const id = await createShare(h, OWNER, WORKSPACE, { ...recipient, access: "edit" });
-    const page = { objectId: "object-plan", beforeContent: "plan two" };
-    await putBlob(h, OWNER, WORKSPACE, "plan three");
-    await appendLog(h, OWNER, WORKSPACE, [
-      moment(LAYOUT, "plan two", { ...page, operation: "rename", beforePath: PAGE }),
-      // That computer goes on from its own move.
-      moment(LAYOUT, "plan three", { ...page, beforePath: LAYOUT }),
-    ]);
-    const { ops } = await readLog(h, id);
-    const saved = ops.filter(({ payload }) => payload.path === PAGE).at(-1)!;
-    expect(saved.payload.payloadAfterBlobSha256).toBe(sha256("plan two"));
-    for (const content of ["plan one", "plan two"])
-      expect(await blobStatus(h, id, content)).toBe(200);
-    expect(await blobStatus(h, id, original)).toBe(404);
-  });
-
-  it("keeps a JSON file itself when the server refused to put it in the layout's place", async () => {
-    const { h } = await seedCanvas();
-    const recipient = { recipientUserId: RECIPIENT, paths: [CANVAS] };
-    const id = await createShare(h, OWNER, WORKSPACE, { ...recipient, access: "edit" });
-    const [path, json] = [`${CANVAS}/settings.json`, '{"theme":"dark"}'];
-    const file = { objectId: "object-settings" };
-    await putBlob(h, OWNER, WORKSPACE, json);
-    await appendLog(h, OWNER, WORKSPACE, [
-      moment(path, json, file),
-      moment(LAYOUT, json, {
-        ...file,
-        operation: "rename",
-        beforePath: path,
-        beforeContent: json,
-      }),
-    ]);
-    const { ops } = await readLog(h, id);
-    const saved = ops.filter(({ payload }) => payload.path === path).at(-1)!;
-    expect(saved.payload.payloadAfterBlobSha256).toBe(sha256(json));
-    expect(await blobStatus(h, id, json)).toBe(200);
-  });
-
   const privateLayout = example("Private");
   const revisions = [
     { content: "a film", text: "a small film", shared: "a small film" },

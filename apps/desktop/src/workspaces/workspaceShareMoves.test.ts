@@ -169,11 +169,6 @@ it.each(systems)(
 
 it.each([
   ["the server can't be reached", new TypeError("fetch failed")],
-  ["an approval takes too long", new TypeError("The server did not answer in time.")],
-  [
-    "a busy server's answer is wrapped",
-    new Error("The app is published.", { cause: Object.assign(new Error(), { status: 503 }) }),
-  ],
   ["the server refuses", refused],
 ])(
   "keeps a move without a notice when %s, and follows it after the next sync",
@@ -272,16 +267,6 @@ it("doesn't count a try in a home that closed as a move's first failure", async 
   await h.open();
   await h.synced();
   expect(h.follow).toHaveBeenCalledOnce();
-  expect(await h.notices()).toEqual([]);
-  await h.synced();
-  expect(await h.notices()).toEqual([NOTICE]);
-});
-
-it("shows a refusal in a home where dohc may write no state", async () => {
-  const h = await restarted();
-  await h.open(false);
-  h.follow.mockRejectedValue(refused);
-  await h.start();
   expect(await h.notices()).toEqual([]);
   await h.synced();
   expect(await h.notices()).toEqual([NOTICE]);

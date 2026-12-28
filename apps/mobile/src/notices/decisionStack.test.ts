@@ -377,19 +377,6 @@ it("passes over a question answered elsewhere, and takes one asked again", async
   expect(h.top()).toBe("q1 open");
 });
 
-it("never takes a thread that lacks a question for its answer", async () => {
-  const h = harness([]);
-  h.threads.set("t2", "missing");
-  await h.lists([2]);
-  expect(h.top()).toBe("q2 unread");
-  expect(h.clear()).toBe(false);
-  // The server's copy catches up.
-  h.threads.set("t2", "open");
-  h.stack.retry();
-  await h.flush();
-  expect(h.top()).toBe("q2 open");
-});
-
 it("reads a thread again for a question asked in it since", async () => {
   const h = harness([4]);
   await h.lists([4]);
@@ -615,21 +602,6 @@ it("does not open a restored answer over a closed question or an unverified thre
   }
 });
 
-it("reconciles a restart after enqueue but before the draft cleared, preserving newer work", async () => {
-  const before = harness([1]);
-  await before.lists([1]);
-  await before.answer();
-  for (const body of ["Yes", "Edited"]) {
-    const h = harness([1]);
-    h.drafts.set(id(1), { selection: null, otherText: body });
-    await h.setRecords(before.records());
-    await h.lists([1]);
-    expect(h.drafts.get(id(1))?.otherText).toBe(body === "Yes" ? undefined : body);
-    expect(h.editor.state()).toBeNull();
-    expect(h.records()).toHaveLength(1);
-  }
-});
-
 it("brings back an answer that wasn't sent, and isn't clear while one is unsent", async () => {
   const h = harness([1]);
   await h.lists([1]);
@@ -824,22 +796,6 @@ it("clears the exact choice and note after interrupted enqueue, keeping subseque
     await h.lists([1]);
     expect(h.drafts.get(id(1))).toEqual(text === "After lunch" ? undefined : draft);
     expect(h.records()).toHaveLength(1);
-  }
-});
-
-it("keeps a choice picked since the one its answer took", async () => {
-  for (const [later, left] of [
-    ["19:52", undefined],
-    ["21:07", "21:07"],
-  ] as const) {
-    const h = harness([1]);
-    h.choices.set("t1", ["19:52", "21:07"]);
-    await h.lists([1]);
-    await h.editor.submit(h.editor.state()!, "19:52", "19:52");
-    h.drafts.set(id(1), { selection: { kind: "option", option: later }, otherText: "" });
-    await h.lands();
-    const selection = h.drafts.get(id(1))?.selection;
-    expect(selection?.kind === "option" ? selection.option : undefined).toBe(left);
   }
 });
 

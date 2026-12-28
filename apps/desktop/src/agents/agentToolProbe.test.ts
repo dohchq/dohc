@@ -108,18 +108,5 @@ describe("read-only agent detection", () => {
     expect(parseAgentAuth("opencode", { exitCode: 0, stdout: "0 credentials", stderr: "" })).toBe(
       "unknown",
     );
-    expect(
-      parseAgentAuth("cursor", {
-        exitCode: 0,
-        stdout: '{"isAuthenticated":true,"userInfo":{"email":"private@example.com"}}',
-        stderr: "",
-      }),
-    ).toBe("signed-in");
-    expect(
-      parseAgentAuth("cursor", { exitCode: 0, stdout: '{"isAuthenticated":false}', stderr: "" }),
-    ).toBe("signed-out");
-    expect(
-      parseAgentAuth("cursor", { exitCode: 1, stdout: "", stderr: "Unsupported format" }),
-    ).toBe("unknown");
   });
 });

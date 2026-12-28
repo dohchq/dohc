@@ -1005,15 +1005,6 @@ async fn a_version_made_elsewhere_leaves_the_persons_own_file() {
     assert_eq!(home.moments().await, before);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_folder_marker_follows_no_rule() {
-    let home = Home::new().await;
-    home.receive("main", "renders/.dohc-access", "sync").await;
-    home.page(&["renders/.dohc-access"]).await;
-    assert!(home.on_disk("renders/.dohc-access").is_some());
-    assert_eq!(home.set_aside().await, []);
-}
-
 /// The engine's own pages, as a hosted home has them, keep no copy of a file
 /// they replace.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -53,19 +53,6 @@ function context(
   };
 }
 
-it("pastes filenames, line breaks and formatting as plain text", async () => {
-  const create = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
-    path: relativePath,
-  }));
-  const ctx = context(create);
-  await pasteOnCanvas(ctx, "plan.md", []);
-  expect(create).toHaveBeenCalledWith(expect.objectContaining({ initialText: "plan\\.md" }));
-  await pasteOnCanvas(ctx, "# Shopping\r\n* apples\r\n* milk", []);
-  const input = create.mock.lastCall![0] as { initialText?: string };
-  const body = parseRichdocMarkdown(input.initialText!);
-  expect(body.content?.[0]?.content?.filter((node) => node.type === "hardBreak")).toHaveLength(2);
-});
-
 it.each([
   "    foo.bar()",
   "Price\n===\n$15",
@@ -404,17 +391,6 @@ it("lets no earlier note take or end a newer note's typing", async () => {
   expect(take(newer)).toBe("Pick");
 });
 
-it("tells a note placed after a newer one started that the newer one takes focus", async () => {
-  let created!: (file: { path: string }) => void;
-  const ctx = context(() => new Promise((resolve) => (created = resolve)));
-  const creating = createMarkdown(ctx);
-  const newer = holdTypeAhead(NOTE);
-  created({ path: "canvas-1/Untitled.md" });
-  await creating;
-  expect((ctx.open.mock.calls[0]![3] as TypeAheadHold).replaced).toBe(true);
-  expect(newer.replaced).toBe(false);
-});
-
 it("tells an earlier note it was replaced even when a press ended its typing first", () => {
   const older = holdTypeAhead(NOTE);
   // Clicking Markdown again presses before the newer note asks for typing.
@@ -478,12 +454,6 @@ function setup(
   );
   return { nav: screen.getByRole("navigation", { name: "Open canvases" }), scrollIntoView };
 }
-
-it("shows the current tab and New canvas from the first canvas", () => {
-  const { nav } = setup(false, tabs.slice(0, 1));
-  expect(nav.querySelector('[aria-current="page"]')?.textContent).toBe("Shop");
-  expect(screen.getByRole("button", { name: "New canvas" })).toBeTruthy();
-});
 
 it("scrolls an overflowing tab row sideways with a mouse wheel", () => {
   const { nav } = setup();

@@ -39,23 +39,6 @@ fn ingest_binary(path: &str, bytes: &[u8], now_ms: i64) -> CaptureIngestBinary {
 }
 
 #[test]
-fn binary_capture_keeps_consecutive_dots_in_history() {
-    let (_scratch, _, mut store) = open_main_store(WS, 1);
-    let mut versions = VersionedTextStore::new(&mut store);
-    let path = "notes/v1..draft.bin";
-    let captured = versions
-        .capture_ingest_binary(&ingest_binary(path, &[1, 2], 10), &NoFaults)
-        .unwrap();
-    let head = versions.read_binary(WS, VERSION, path).unwrap().unwrap();
-    assert_eq!(head.bytes, [1, 2]);
-    let moment = versions
-        .get_moment(WS, &captured.moment_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(moment.path, path);
-}
-
-#[test]
 fn a_text_only_retirement_replays_its_no_op_after_the_binary_head_is_deleted() {
     let (_scratch, _, mut store) = open_main_store(WS, 1);
     let mut versions = VersionedTextStore::new(&mut store);

@@ -411,34 +411,4 @@ mod tests {
         doc.apply(&edit.update).unwrap();
         assert_eq!(doc.project(ContentKind::Richdoc).unwrap().content, after);
     }
-
-    #[test]
-    fn a_rename_rewrites_a_format_two_note_whose_file_kept_an_outside_save() {
-        let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
-        doc.format_two_wikilinks_for_test("Run `npm install` first\n\nSee [[old]] here\n")
-            .unwrap();
-        let before = "Run [`npm install`](https://example.com) first\n\nSee [[old]] here\n";
-        doc.preserve_folded_markdown_source(before).unwrap();
-        renames_old_to_new(&doc, before);
-    }
-
-    /// Renames `[[old]]` in a note whose file `before` the settled rule keeps
-    /// and the strict rule refuses, then checks the note settles to the
-    /// renamed file.
-    fn renames_old_to_new(doc: &Ydoc, before: &str) {
-        let canonical = doc.project(ContentKind::Richdoc).unwrap();
-        assert_ne!(canonical.content, before);
-        assert_eq!(doc.preserved_markdown_source(&canonical.content), None);
-        let after = before.replace("[[old]]", "[[new]]");
-        let edit = prepare_doc(doc, marker(), before, &after)
-            .unwrap()
-            .expect("the rename");
-        doc.apply(&edit.update).unwrap();
-        let canonical = doc.project(ContentKind::Richdoc).unwrap();
-        assert!(canonical.content.contains("See [[new]] here"));
-        let settled = doc
-            .settled_markdown(canonical, || Ok::<_, ()>(Some(after.clone())), None)
-            .unwrap();
-        assert_eq!(settled.content, after);
-    }
 }

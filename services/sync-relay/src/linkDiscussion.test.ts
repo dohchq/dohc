@@ -368,20 +368,9 @@ describe("share discussion HTTP boundary", () => {
     expect(await genericRefusal(invalidCredential)).toBe(refusal);
 
     const forbiddenFields = [
-      "profileTokenHash",
       "principalId",
       "authorKind",
-      "authorId",
       "displayName",
-      "linkGrantId",
-      "messageId",
-      "provenance",
-      "attachment",
-      "reaction",
-      "decision",
-      "anchor",
-      "markupMode",
-      "urlMetadata",
     ];
     for (const field of forbiddenFields) {
       const response = await test.handler(

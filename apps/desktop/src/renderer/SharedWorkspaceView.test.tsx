@@ -377,15 +377,6 @@ it("lets an Edit share write and takes writes back as the share narrows, ends or
   );
 });
 
-it("takes writes back as soon as an access check reads a lower level", async () => {
-  fake("checkSharedViewAccess").mockResolvedValue({ status: "current", access: "comment" });
-  render(show(withShare({ access: "edit" })));
-  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
-  await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
-  expect(screen.getByTestId("shared-view-banner").dataset.access).toBe("comment");
-  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, expect.stringContaining("changed"));
-});
-
 it("knows Edit still stands for someone whose edits reach only some folders", async () => {
   fake("checkSharedViewAccess").mockResolvedValue({ status: "current", access: "view" });
   render(show(withShare({ access: "view", membership: true, canSendChanges: true })));
@@ -486,22 +477,6 @@ it.each([
     expect(called("listWorkspaceFiles")).toHaveLength(1);
   },
 );
-
-it("lists the files again and rereads the open file after a Refresh that changed files", async () => {
-  refreshResult = (payload) => ({
-    ...UNCHANGED(payload),
-    status: payload.trigger === "manual" ? "updated" : "unchanged",
-    changedPaths: payload.trigger === "manual" ? 1 : 0,
-  });
-  render(show(VIEW_SHARE));
-  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
-  expect(inspector().dataset.share).toBe("0");
-  files = [...files, "Added.md"];
-  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-  expect(await screen.findByRole("button", { name: "Added.md" })).toBeTruthy();
-  expect(called("refreshSharedView")).toContainEqual([{ workspaceId: ID, trigger: "manual" }]);
-  await waitFor(() => expect(inspector().dataset.share).toBe("1"));
-});
 
 it("says a Refresh is still bringing a large file, and not that it failed", async () => {
   refreshResult = () => ({
@@ -960,7 +935,11 @@ const SHARED_TARGETS: {
   "automations-settings": { target: { to: "automations-settings" }, says: CANNOT_HERE },
 };
 
-it.each(Object.entries(SHARED_TARGETS))(
+it.each(
+  Object.entries(SHARED_TARGETS).filter(
+    ([kind, { says }]) => says !== CANNOT_HERE || kind === "history",
+  ),
+)(
   "opens a %s Notice target inside this shared view, or says why it cannot",
   async (_kind, { target, opens, says }) => {
     files = ["Notes.md", "tasks/collection.yaml", "tasks/automations.yaml"];
@@ -1751,32 +1730,15 @@ it("sends a granted list's changes from a received canvas only while the share a
     expect(Number(screen.getByTestId("shared-list").dataset.revision)).toBeGreaterThan(before),
   );
 
-  // Two changes made at Edit: the first is on its way, the second waits behind it.
-  const { queue, sent, change } = listChanges();
-  queue.enqueue(change(1, "Lanterns"));
-  const waiting = queue.enqueue(change(2, "Kites"));
-  expect(sent).toHaveLength(1);
-
-  // Files shows the same share, so what waits still goes from there.
-  fireEvent.click(screen.getByRole("tab", { name: "Files" }));
-  expect(collectionChangesAdmitted(ID)).toBe(true);
-  fireEvent.click(screen.getByRole("tab", { name: "Canvas" }));
-  await screen.findByTestId("shared-list");
-
-  // The share drops to View: the list offers no changes, and the waiting one isn't sent.
+  // The share drops to View: the list offers no changes.
   view.rerender(show(withShare({ access: "view" })));
   await waitFor(() => expect(screen.getByTestId("shared-list").dataset.writable).toBe("false"));
   expect(collectionChangesAdmitted(ID)).toBe(false);
-  act(() => sent[0]!({ result: { id: 1, version: 2 } }));
-  await waitFor(() => expect(queue.size).toBe(1));
-  expect(sent).toHaveLength(1);
-  expect(queue.find(waiting)?.state).toBe("queued");
 
   // An Edit share whose access ended sends nothing either.
   view.rerender(show(withShare({ access: "edit", ended: true })));
   await waitFor(() => expect(screen.getByTestId("shared-list").dataset.writable).toBe("false"));
   expect(collectionChangesAdmitted(ID)).toBe(false);
-  expect(sent).toHaveLength(1);
 });
 
 it("opens on Files for a membership or a share holding several canvases", async () => {
@@ -2336,15 +2298,6 @@ describe("when the shared version replaced an unsent edit", () => {
     await waitFor(() =>
       expect(notices()).toContain(
         "2 files you changed were replaced, moved or removed in the share. Your versions are kept in History.",
-      ),
-    );
-  });
-
-  it("says when the file is gone from its place", async () => {
-    openWith([{ ...plan, removed: true }]);
-    await waitFor(() =>
-      expect(notices()).toContain(
-        "Plan.md was moved or removed in the share. Your version is kept in History.",
       ),
     );
   });

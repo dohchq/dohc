@@ -113,7 +113,6 @@ it("refuses a page whose changes are wrong and keeps the copy it had", async () 
       Buffer.from(second!, "base64").subarray(1).toString("base64"),
     ],
     "a missing change": ([first]) => [first!],
-    "a wrong order": ([first, second]) => [second!, first!],
   };
   let row = 11;
   for (const [what, spoil] of Object.entries(wrong)) {

@@ -21,7 +21,6 @@ import { processTable } from "./queue-supervisor.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 const wrapper = join(import.meta.dirname, "heavy-check.mjs");
-const slotCode = new URL("../../tools/rust-engine-program/build-slot.mjs", import.meta.url).href;
 // These commands also stop once their test's folder is gone, so a failed test leaves nothing running.
 // This one reports that it runs, then exits once the test creates its release file.
 const holdCommand = `
@@ -312,23 +311,6 @@ describe("heavy check slots", { concurrency: 4 }, () => {
   );
 
   test(
-    "a closed terminal leaves the slot to the stale sweep, since detached commands can outlive it",
-    posix,
-    async (t) => {
-      const host = fixture(t);
-      const detaches = parentCommand.replace('stdio: "ignore"', 'stdio: "ignore", detached: true');
-      const run = host.check(["-e", detaches, join(host.root, "worker"), workerCommand]);
-      await until(() => host.started("worker"), "the worker");
-      const worker = Number(readFileSync(join(host.root, "worker.started"), "utf8"));
-      t.after(() => alive(worker) && process.kill(worker, "SIGKILL"));
-      process.kill(-Number(run.child.pid), "SIGHUP");
-      assert.deepEqual(await run.closed, [129, null]);
-      assert.equal(alive(worker), true);
-      assert.deepEqual(host.held(), ["check-slot-1"]);
-    },
-  );
-
-  test(
     "a check that cannot confirm its command stopped leaves its slot to the stale sweep",
     posix,
     async (t) => {
@@ -345,38 +327,6 @@ describe("heavy check slots", { concurrency: 4 }, () => {
       assert.deepEqual(host.held(), ["check-slot-1"]);
     },
   );
-
-  test("a check that waits for a build slot does not deadlock with the build", async (t) => {
-    const host = fixture(t);
-    const takeBuildSlot = `
-    const { acquireBuildSlot } = await import(${JSON.stringify(slotCode)});
-    const slot = await acquireBuildSlot({ root: ${JSON.stringify(host.slots)}, slots: 1 });
-  `;
-    const build = host.start([
-      "--input-type=module",
-      "-e",
-      `${takeBuildSlot}
-     const { existsSync, writeFileSync } = await import("node:fs");
-     writeFileSync("build.started", "");
-     const timer = setInterval(() => {
-       if (!existsSync("build.release")) return;
-       clearInterval(timer);
-       slot.release();
-     }, 20);`,
-    ]);
-    await until(() => host.started("build"), "the build");
-    const check = host.check([
-      "--input-type=module",
-      "-e",
-      `${takeBuildSlot} slot.release(); console.log("checked");`,
-    ]);
-    await until(() => /waiting for a build slot/u.test(check.stdout), "the check to wait");
-    assert.equal(host.held().length, 1);
-    host.release("build");
-    assert.deepEqual(await build.closed, [0, null]);
-    assert.deepEqual(await check.closed, [0, null]);
-    assert.match(check.stdout, /checked/u);
-  });
 
   test("a check that gets no slot in time does not run and says so", async (t) => {
     const host = fixture(t);

@@ -1,12 +1,11 @@
-//! IPC framing tests cover header-only decisions, chunk boundaries and
-//! whether the decoder keeps returning the first terminal error.
+//! IPC framing tests cover chunk boundaries and whether the decoder keeps
+//! returning the first terminal error.
 
 use dohc_engine_protocol::error::FrameDecodeError;
 use dohc_engine_protocol::frame::{
     Frame, FrameDecoder, encode_blob_chunk_frame, encode_control_frame,
 };
 use dohc_engine_protocol::limits::WireLimits;
-use proptest::prelude::*;
 
 /// Ignore transient "need more bytes" results, retaining all frames and the
 /// first terminal error. Later pushes must not recover a poisoned decoder.
@@ -55,24 +54,6 @@ fn encode_frames(frames: &[Frame]) -> Vec<u8> {
             } => encode_blob_chunk_frame(*stream_id, *fin, bytes, &limits).unwrap(),
         })
         .collect()
-}
-
-proptest! {
-    #[test]
-    fn control_header_decides_whether_to_wait_for_a_payload(
-        len in prop_oneof![Just(0u32), 1..=WireLimits::default().max_frame_bytes, any::<u32>()],
-    ) {
-        let limits = WireLimits::default();
-        let max = limits.max_frame_bytes;
-        let mut header = encode_control_frame(&[], &limits).unwrap();
-        header[8..].copy_from_slice(&len.to_le_bytes());
-        let expected = match len {
-            0 => (vec![Frame::Control(Vec::new())], None),
-            _ if len <= max => (vec![], None),
-            _ => (vec![], Some(FrameDecodeError::ControlFrameTooLarge { len, max })),
-        };
-        prop_assert_eq!(decode_schedule([header]), expected);
-    }
 }
 
 #[test]

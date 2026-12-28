@@ -334,23 +334,6 @@ it.each(["version", "close", "second view"])(
   },
 );
 
-it("stays still for typing saved just after the note closed, and lights for the next change", async () => {
-  const doc = new Y.Doc();
-  const { view } = await open(doc);
-  act(() => view.getByText("Type").focus());
-  await type(doc, "mine");
-  view.unmount();
-  token = "2";
-  doc.destroy();
-  await pass(5_000);
-  expect((await open()).view.container).toBeTruthy();
-  expect(lit()).toBe(false);
-  cleanup();
-  token = "3";
-  await open();
-  expect(lit()).toBe(true);
-});
-
 it.each([true, false])(
   "keeps a note's last save when the version changes, never the other version's file, closed first: %s",
   async (closed) => {

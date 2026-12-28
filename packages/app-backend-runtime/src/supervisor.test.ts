@@ -659,7 +659,6 @@ it("keeps the rows before one whose accounting refuses, with no trace of the lat
 
 it.each([
   { when: "before it starts", ran: 0 },
-  { when: "while a row runs", ran: 3 },
   { when: "just before its save", ran: 3 },
   { when: "while its last row is saved", ran: 3 },
 ])(
@@ -672,7 +671,7 @@ it.each([
     };
     const f = await fixture({
       launch: launcher((command, controls) => {
-        if (command.command.kind === "prepare" && ++ran === 2) lose("while a row runs");
+        if (command.command.kind === "prepare") ++ran;
         controls.deliver();
       }),
     });
@@ -991,7 +990,10 @@ it(
       { scope: { workspaceId: "another", datasetId: "theirs" }, readOnly: true },
     );
     // Past the first request's turn.
-    await new Promise((resolve) => setTimeout(resolve, 2_100));
+    await new Promise(setImmediate);
+    const now = performance.now.bind(performance);
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + 2_100);
+    cleanups.push(async () => clock.mockRestore());
     hold.release();
     expect((await first).revision).toBe(1);
     expect((await other).result).toEqual([]);

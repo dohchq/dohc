@@ -372,14 +372,6 @@ it("shows saved search, filters and sort on a widget, each with its own remove b
   expect(change).toHaveBeenLastCalledWith({ ...saved, search: "", filters: [], sort: null });
 });
 
-it("offers Undo in a widget's head only after an edit", async () => {
-  widgetList(board);
-  await enabled("Move 1");
-  expect(screen.queryByRole("button", { name: "Undo last edit" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Move 1" }));
-  expect(await screen.findByRole("button", { name: "Undo last edit" })).toBeTruthy();
-});
-
 it("moves a card between related records where the page offers no picker for them", async () => {
   const moved: AppBackendJson[] = [];
   const invoke = async ({
