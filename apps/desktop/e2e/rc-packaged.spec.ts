@@ -1624,12 +1624,16 @@ test("an emailed invitation opens dohc from a real browser", async () => {
     await expect.soft(guest.page.getByText("Opening Room…")).toHaveCount(0, { timeout: 45_000 });
     await shoot(guest.page, "guest-canvas-settled");
   });
-  await test.step("a guest edits a shared list in Files and the owner receives the change", async () => {
+  await test.step("a guest returns from Files and edits an included list without its source files", async () => {
     const files = guest.page.getByRole("tab", { name: "Files", exact: true });
     await files.click();
     const file = guest.page.getByRole("navigation", { name: "Shared files" })
       .getByRole("button", { name: stock.datasetPath, exact: true });
-    await file.click({ timeout: 60_000 });
+    await expect(guest.page.getByRole("navigation", { name: "Shared files" })).toBeVisible();
+    await expect(file).toHaveCount(0);
+    await shoot(guest.page, "guest-files-no-source");
+    const canvas = guest.page.getByRole("tab", {name:"Canvas",exact:true});
+    await canvas.click();
     const grid = guest.page.getByRole("grid");
     const input = grid.locator("[data-cell-editor] input");
     await expect.poll(async () => {
@@ -1643,9 +1647,9 @@ test("an emailed invitation opens dohc from a real browser", async () => {
     await launch(owner);
     await ready(owner.page);
     await expect.poll(readStock, { timeout: 120_000 }).toEqual(["Paper lanterns"]);
-    await expect(files).toHaveAttribute("aria-selected", "true");
-    await expect(file).toHaveAttribute("aria-current", "true");
-    await shoot(guest.page, "guest-edited-stock-in-files");
+    await expect(canvas).toHaveAttribute("aria-selected", "true");
+    await expect(grid).toContainText("Paper lanterns");
+    await shoot(guest.page, "guest-edited-stock-after-files");
   });
   expect([...owner.errors, ...guest.errors]).toEqual([]);
 });
