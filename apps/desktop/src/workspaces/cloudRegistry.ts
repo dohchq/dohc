@@ -17,6 +17,9 @@ const queries = {
 export type CloudRegistry = Partial<Record<keyof typeof queries, string>>;
 const sources = Object.keys(queries) as (keyof typeof queries)[];
 
+/** Told each place that could not be read, as opposed to one that holds nothing. */
+export type ReportUnread = (source: string) => void;
+
 // reg.exe replaces characters outside the console code page before Node sees
 // them. Read strings through .NET in one process and send UTF-8. Only the
 // fixed keys above go into the command. Registry contents stay data.
@@ -35,35 +38,39 @@ function Read-CloudKey($key, $only) {
         continue
       }
       $value = $key.GetValue($name, $null, 'DoNotExpandEnvironmentNames')
-      if ($value -is [string]) { '    ' + $name + '    REG_SZ    ' + $value }
+      if ($value -is [string]) {
+        if ($value.Trim()) { '    ' + $name + '    REG_SZ    ' + $value }
+      } elseif ($null -ne $value) { $script:unread = $true }
     }
     if (!$only) {
       foreach ($child in $key.GetSubKeyNames()) {
         # A listed provider can be unreadable even when its siblings are available.
-        try { Read-CloudKey ($key.OpenSubKey($child)) '' } catch { continue }
+        try { Read-CloudKey ($key.OpenSubKey($child)) '' } catch { $script:unread = $true; continue }
       }
     }
   } finally { $key.Dispose() }
 }
-$out = @{}
+$out = @{ unread = @() }
 ${sources
   .map((source) => {
     const [key, only = ""] = queries[source];
     const hive = key.startsWith("HKLM\\") ? "LocalMachine" : "CurrentUser";
     const open = `[Microsoft.Win32.Registry]::${hive}.OpenSubKey('${key.slice(5)}')`;
-    return `try { $out.${source} = (Read-CloudKey (${open}) '${only}') -join [Environment]::NewLine } catch {}`;
+    return `$unread = $false
+try { $out.${source} = (Read-CloudKey (${open}) '${only}') -join [Environment]::NewLine } catch { $unread = $true }
+if ($unread) { $out.unread += '${source}' }`;
   })
   .join("\n")}
 ConvertTo-Json -InputObject $out -Compress
 `;
 
-function run(file: string, args: string[]): Promise<string | null> {
+function run(file: string, args: string[], timeout = 2_000): Promise<string | null> {
   return new Promise<string | null>((resolve) => {
     execFile(
       file,
       args,
       {
-        timeout: 2_000,
+        timeout,
         maxBuffer: 4 * 1024 * 1024,
         encoding: "utf8",
         windowsHide: true,
@@ -73,19 +80,24 @@ function run(file: string, args: string[]): Promise<string | null> {
   }).catch(() => null);
 }
 
-export async function readCloudRegistry(): Promise<CloudRegistry> {
+/**
+ * With `reportUnread`, a key counts as read only when Windows returned all of
+ * it. reg.exe can't tell a missing key from a refused one, so it isn't asked.
+ */
+export async function readCloudRegistry(reportUnread?: ReportUnread): Promise<CloudRegistry> {
   const system = win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32");
-  const output = await run(win32.join(system, "WindowsPowerShell", "v1.0", "powershell.exe"), [
-    "-NoProfile",
-    "-NonInteractive",
-    "-Command",
-    script,
-  ]);
+  const output = await run(
+    win32.join(system, "WindowsPowerShell", "v1.0", "powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-Command", script],
+    reportUnread ? 15_000 : undefined,
+  );
   const result: CloudRegistry = {};
+  let unread: unknown;
   if (output) {
     try {
       const parsed: unknown = JSON.parse(output);
       if (isRecord(parsed)) {
+        unread = parsed.unread;
         for (const source of sources) {
           const value = parsed[source];
           if (typeof value === "string") result[source] = value;
@@ -94,6 +106,13 @@ export async function readCloudRegistry(): Promise<CloudRegistry> {
     } catch {
       // Fall back to the individual queries below.
     }
+  }
+  if (reportUnread) {
+    for (const source of sources) {
+      if (result[source] === undefined || !Array.isArray(unread) || unread.includes(source))
+        reportUnread(source);
+    }
+    return result;
   }
   // A blocked shell or an unreadable key need not hide the other providers.
   await Promise.all(

@@ -1804,6 +1804,16 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     return { present: true, text: result.text };
   }
 
+  async observeRename(versionId: string, path: string): Promise<void> {
+    await this.workspaceRequest(WORKSPACE_METHOD.filesObserveRename, { versionId, path });
+  }
+
+  async placeProtectedPull(
+    input: WorkspaceMethodParamsMap[typeof WORKSPACE_METHOD.secretsPlacePull],
+  ) {
+    return (await this.workspaceRequest(WORKSPACE_METHOD.secretsPlacePull, input)).status;
+  }
+
   async secretTextRecorded(input: {
     workspaceId: string;
     path: string;
@@ -1850,6 +1860,30 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
 
   async clearCaptureRecovery(momentId: string): Promise<void> {
     await this.workspaceRequest(WORKSPACE_METHOD.captureClearRecovery, { momentId });
+  }
+
+  privateDraftBinding() {
+    return this.workspaceRequest(WORKSPACE_METHOD.privateDraftBinding, {});
+  }
+
+  privateDrafts(input: { proof: string | null }) {
+    return this.workspaceRequest(WORKSPACE_METHOD.privateDrafts, input);
+  }
+
+  preparePrivateDraft(input: { proof: string; id: string; destination: string }) {
+    return this.workspaceRequest(WORKSPACE_METHOD.preparePrivateDraft, input);
+  }
+
+  async finishPrivateDraft(input: {
+    proof: string;
+    ticket: string;
+    commit: boolean;
+  }): Promise<void> {
+    await this.workspaceRequest(WORKSPACE_METHOD.finishPrivateDraft, input);
+  }
+
+  async discardPrivateDraft(input: { proof: string; id: string }): Promise<void> {
+    await this.workspaceRequest(WORKSPACE_METHOD.discardPrivateDraft, input);
   }
 
   async listKeptCopies(): Promise<KeptCopiesListResult> {
@@ -1964,11 +1998,14 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     });
   }
 
-  /** Writes each text or large file's head where the disk still holds `diskSha256`, or no file for null. */
-  async materializeHeads(files: { path: string; diskSha256: string | null }[]): Promise<void> {
+  /** Apply approved heads and guarded pull removals in the workspace writer. */
+  async materializeHeads(
+    files: WorkspaceMethodParamsMap[typeof WORKSPACE_METHOD.filesMaterializeHeads]["files"],
+  ) {
     const answer = await this.workspaceRequest(WORKSPACE_METHOD.filesMaterializeHeads, { files });
     if ("blocked" in answer)
       throw new VersionFilesError({ kind: "blocked", files: answer.blocked });
+    return answer.skippedMoves ?? [];
   }
 
   /** Whether this workspace keeps files over 10 MB, and those in the version on disk. */

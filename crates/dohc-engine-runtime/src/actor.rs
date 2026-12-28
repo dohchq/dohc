@@ -95,7 +95,9 @@ pub use versioned::{
     BinaryWriteExecutionResult, MergeExecutionResult, PathClearSince, RollbackExecutionResult,
     TextWriteExecutionResult, WriteConditions,
 };
-pub use versions::{ActiveVersionSwitch, FileHead, HistoryPageRead};
+pub use versions::{ActiveVersionSwitch, ApprovedHead, FileHead, HistoryPageRead, PullTarget};
+#[cfg(windows)]
+pub use versions::{ProtectedPlacement, ProtectedPull};
 pub use ydoc::{
     ArtifactAssetDescriptor, YdocAppend, YdocCloseMaterialization, YdocCloseSessionOutcome,
     YdocOpenProbe, YdocOpenState, YdocPutSceneAsset, YdocResyncState, YdocSeedMaterialization,
@@ -1047,6 +1049,9 @@ impl ActorHandle {
         self.run(move |store, _| {
             let mut files = Vec::new();
             for row in store.list_kept_displacements(&workspace_id)? {
+                if dohc_engine_storage::materialize::is_private_pull(&row.job_id) {
+                    continue;
+                }
                 let dir = store
                     .staging_location(&row.job_id)?
                     .unwrap_or_else(|| ".dohc/engine/displaced".into());
@@ -1081,6 +1086,11 @@ impl ActorHandle {
                 .map_err(RuntimeError::Storage)
         })
         .await
+    }
+
+    /// The digest of the independent disk marker verified at owner open.
+    pub async fn private_draft_binding(&self) -> Result<Option<String>, RuntimeError> {
+        self.run(|store, _| Ok(store.draft_binding()?)).await
     }
 
     /// Whether this store already records a workspace other than `workspace_id`.

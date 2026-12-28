@@ -1,3 +1,4 @@
+import { machineRoots } from "../workspaces/machineRoots";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -705,6 +706,21 @@ describe("registered received-view handlers", () => {
     expect(h.readDir).not.toHaveBeenCalled();
     expect(h.mkdir).not.toHaveBeenCalled();
   });
+
+  it.runIf(process.platform === "win32")(
+    "reserves the folder on this computer before making it, until the share is open",
+    async () => {
+      const h = await harness();
+      const root = h.openPayload.rootPath;
+      const reserved: boolean[] = [];
+      h.mkdir.mockImplementation(async () => {
+        reserved.push(await machineRoots.anyReserved([root]));
+      });
+      await h.invoke(sharedViewAccessOperations.openSharedView.channel, h.openPayload);
+      expect(reserved).toEqual([true]);
+      expect(await machineRoots.anyReserved([root])).toBe(false);
+    },
+  );
 
   it("refuses chat-only shares and populated folders before creation", async () => {
     const h = await harness();

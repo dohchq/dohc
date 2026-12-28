@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { createEndedCopies, type ShareStanding } from "./endedCopy";
 import type { UnsentFiles } from "./endedCopyFiles";
 import { createPhysicalWorkspaceRemoval } from "./physicalWorkspaceRemoval";
+import { PrivateDraftsKeptError, type PrivateDraftRemovalGate } from "./privateDraftLifecycle";
 import type { RegistryEntry, ShareViewIdentity } from "./registryStore";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -21,7 +22,7 @@ const copyId = "copy";
 
 const files = (paths: string[] = []): UnsentFiles => ({ paths, recovery: [], complete: true });
 
-function harness(entry: Partial<RegistryEntry> = {}) {
+function harness(entry: Partial<RegistryEntry> = {}, privateDrafts?: PrivateDraftRemovalGate) {
   const row = {
     workspaceId: copyId,
     rootPath: "/files/Trip",
@@ -91,6 +92,7 @@ function harness(entry: Partial<RegistryEntry> = {}) {
       removeWorkspace,
       removeDrafts,
       removeSecrets: async () => {},
+      privateDrafts,
       onError: vi.fn(),
     }),
     forgottenShareViews: { remember, drop },
@@ -240,3 +242,23 @@ it("undoes at startup the mark of a whole copy meant for the trash, and never th
   await kept.copies.restoreInterrupted();
   expect(kept.world.rows[0]!.shareView).toMatchObject({ detached: "keep" });
 });
+
+it.each(["trash", "keep"] as const)(
+  "moves nothing on %s when the closed copy has private drafts, and says why",
+  async (action) => {
+    const kept = new PrivateDraftsKeptError("changed");
+    const release = vi.fn();
+    const h = harness(
+      {},
+      { begin: async () => ({ assertSettled: () => Promise.reject(kept), release }) },
+    );
+    expect(await h.copies[action](await h.token())).toEqual({
+      ok: false,
+      code: "failed",
+      reason: kept.message,
+    });
+    expect(h.calls).toEqual([]);
+    expect(h.world.rows).toHaveLength(1);
+    expect(release).toHaveBeenCalledOnce();
+  },
+);

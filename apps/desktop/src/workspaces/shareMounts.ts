@@ -11,6 +11,7 @@ import { isInside } from "../security/pathContainment";
 // The cross-process path rules have a Rust counterpart.
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { SHARED_WITH_ME_FOLDER } from "./createWorkspaceFolder";
+import { machineRoots } from "./machineRoots";
 import type { ShareViewSelector } from "./shareViewInfo";
 import { RelayUnauthorizedError, SharedFileArrivingError } from "@dohc/workspace-contracts/relay";
 import { ShareMountStatusRow } from "../ipc/bridgeContract";
@@ -461,10 +462,13 @@ async function createMountDirectory(
   const rootDir = mountRootFor(hostRoot, label);
   await assertRealMountRoot(hostRoot, label);
   const container = join(await realpath(hostRoot), SHARED_WITH_ME_FOLDER);
-  assertActive();
-  await mkdir(container, { recursive: true });
-  assertActive();
-  await mkdir(rootDir); // Not recursive: EEXIST refuses adoption
+  // The caller already holds the workspace lease, which comes before this lock.
+  await machineRoots.withLock(async () => {
+    assertActive();
+    await mkdir(container, { recursive: true });
+    assertActive();
+    await mkdir(rootDir); // Not recursive: EEXIST refuses adoption
+  });
 }
 
 // A mount needs file content to follow. A null selector is a different grant

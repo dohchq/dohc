@@ -133,6 +133,7 @@ function setupBridge(overrides: Record<string, unknown> = {}) {
     onCaptureHolds: vi.fn(() => () => undefined),
     getCaptureRecoveryStatus: vi.fn(async () => ({ captureRecoveries: [], mergeRemovals: [] })),
     listKeptCopies: vi.fn(async () => ({ copies: [], more: false })),
+    listPrivateDrafts: vi.fn(async () => ({ drafts: [] })),
     listAutomationHolds: vi.fn(async () => ({ holds: [] })),
     onAutomationHoldsChanged: vi.fn(() => () => undefined),
     listAutomationStops: vi.fn(async () => ({ stops: [] })),

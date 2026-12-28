@@ -54,6 +54,7 @@ import type { EngineRelayWorkspaceClient } from "../workspaces/engineRelayClient
 import { NOT_ON_SERVER } from "../workspaces/syncFailureWords";
 import { cloudSyncFolderCancelledError } from "../workspaces/cloudSyncFolder";
 import type { createJoinedWorkspaceRunner } from "../workspaces/createJoinedWorkspace";
+import { machineRoots } from "../workspaces/machineRoots";
 import {
   assertServerKeepsWorkspace,
   type fetchRelayKeyEnvelope,
@@ -93,6 +94,7 @@ export function registerCloudIpcHandlers<
     CloudLogin,
     "start" | "poll" | "status" | "logout" | "credentials" | "completedAttempt"
   >;
+  afterPublication?(change: () => Promise<void>): Promise<void>;
   clearCachedCredentials(): void;
   /** The same, for signing out, which leaves the windows nobody's. */
   signOutCachedCredentials(): void;
@@ -246,6 +248,8 @@ export function registerCloudIpcHandlers<
   // A sign-in was saved, but its credentials couldn't be read then, so homes
   // that already sync have no engine until a later read of them works.
   let reconcileOwed = false;
+  const afterPublication =
+    dependencies.afterPublication ?? ((change: () => Promise<void>) => change());
 
   registerHandler(CHANNELS.cloudLoginStart, async (event, payload) => {
     assertTrustedSender(event);
@@ -275,21 +279,23 @@ export function registerCloudIpcHandlers<
       // server or user id. Rebuild every relay-bound engine from the new
       // credential snapshot instead of letting an existing engine keep the
       // previous token.
-      await adoptCompletedCloudLoginSession({
-        clearCachedCredentials: () => clearCachedCredentials(),
-        stopEngines: async () => await activity.stopEngines(),
-        closeRelayTransportWorkspaces: async () =>
-          await closeAllRelayTransportWorkspaces({ accountChanged: true }),
-        refreshCredentialCache: async () => {
-          reconcileOwed = true;
-          await refreshCredentialCache();
-          reconcileOwed = false;
-        },
-        // Attach engines to already-open cloud-enabled workspaces that were
-        // opened local-only because no session existed yet.
-        reconcileCloud,
-        ...cloudSessionChange(() => incomingKey),
-      }).catch((error: unknown) => {
+      await afterPublication(() =>
+        adoptCompletedCloudLoginSession({
+          clearCachedCredentials: () => clearCachedCredentials(),
+          stopEngines: async () => await activity.stopEngines(),
+          closeRelayTransportWorkspaces: async () =>
+            await closeAllRelayTransportWorkspaces({ accountChanged: true }),
+          refreshCredentialCache: async () => {
+            reconcileOwed = true;
+            await refreshCredentialCache();
+            reconcileOwed = false;
+          },
+          // Attach engines to already-open cloud-enabled workspaces that were
+          // opened local-only because no session existed yet.
+          reconcileCloud,
+          ...cloudSessionChange(() => incomingKey),
+        }),
+      ).catch((error: unknown) => {
         console.error(`[desktop] sign-in saved, change to it failed: ${failureCode(error)}`);
         throw new Error(SIGN_IN_UNFINISHED, { cause: error });
       });
@@ -365,22 +371,24 @@ export function registerCloudIpcHandlers<
 
   registerHandler(CHANNELS.cloudLogout, async (event) => {
     assertTrustedSender(event);
-    await runCloudLogoutTransition({
-      clearCachedCredentials: () => signOutCachedCredentials(),
-      logout: async () => {
-        const removed = await cloudLogin().logout();
-        if (removed) dependencies.endSession(removed);
-      },
-      clearAccountCaches: dependencies.clearAccountCaches,
-      stopEngines: () => activity.stopEngines(),
-      closeRelayTransportWorkspaces: () =>
-        closeAllRelayTransportWorkspaces({ accountChanged: true }),
-      // Scope-free: logout changes every workspace's sync state at once.
-      notifyWorkspaceActivity: () => notifyRenderer(),
-      // Logout is a one-event transition to a known state: signed out. The
-      // key change is what makes every view clear and refresh.
-      notifyCloudSessionChanged: () => notifyCloudSessionChanged("ready"),
-    });
+    await afterPublication(() =>
+      runCloudLogoutTransition({
+        clearCachedCredentials: () => signOutCachedCredentials(),
+        logout: async () => {
+          const removed = await cloudLogin().logout();
+          if (removed) dependencies.endSession(removed);
+        },
+        clearAccountCaches: dependencies.clearAccountCaches,
+        stopEngines: () => activity.stopEngines(),
+        closeRelayTransportWorkspaces: () =>
+          closeAllRelayTransportWorkspaces({ accountChanged: true }),
+        // Scope-free: logout changes every workspace's sync state at once.
+        notifyWorkspaceActivity: () => notifyRenderer(),
+        // Logout is a one-event transition to a known state: signed out. The
+        // key change is what makes every view clear and refresh.
+        notifyCloudSessionChanged: () => notifyCloudSessionChanged("ready"),
+      }),
+    );
   });
 
   // Enabling sync claims the workspace id. The first claimant owns it. The
@@ -620,7 +628,9 @@ export function registerCloudIpcHandlers<
     if (joining.has(parsed.workspaceId)) throw new Error("This home is already downloading.");
     joining.add(parsed.workspaceId);
     try {
-      return await download(event, input, parsed);
+      return await machineRoots.withReservations((reserveRoot) =>
+        download(event, input, parsed, reserveRoot),
+      );
     } finally {
       joining.delete(parsed.workspaceId);
     }
@@ -630,6 +640,7 @@ export function registerCloudIpcHandlers<
     event: Event,
     input: CloudJoinWorkspacePayload,
     parsed: NonNullable<ReturnType<typeof parseSyncCode>>,
+    reserveRoot: (rootPath: string) => Promise<void>,
   ) {
     const credentials = requireCredentials(await loadAndCacheCurrentCredentials());
     const sessionChanged = new Error("Your server session changed. Choose the home again.");
@@ -832,6 +843,7 @@ export function registerCloudIpcHandlers<
         folderSegment(input.preferredName ?? "") ?? folderSegment(parsed.workspaceId) ?? "Home";
       const reserved = await firstFreeFolderName(base, name, usableRoot, async (path) => {
         await confirm(path);
+        await reserveRoot(path);
         await mkdir(base, { recursive: true });
         try {
           await mkdir(path, { recursive: false });
@@ -846,6 +858,7 @@ export function registerCloudIpcHandlers<
     const rootPath = custom ?? (await reserveDefault());
     if (custom) {
       await confirm(custom);
+      await reserveRoot(custom);
       await mkdir(custom, { recursive: true });
     }
     assertJoinSession();

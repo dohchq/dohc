@@ -584,6 +584,19 @@ impl EngineStore {
         Ok(stored.as_deref() == Some(token))
     }
 
+    /// Only the digest of the root binding verified on open may leave the writer.
+    pub fn draft_binding(&self) -> Result<Option<String>, StorageError> {
+        self.conn
+            .query_row(
+                "SELECT token FROM shadow_clone WHERE rowid_guard = 1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map(|token| token.map(|value| crate::hex_sha256(value.as_bytes())))
+            .map_err(StorageError::corrupt)
+    }
+
     /// Borrow the owned connection for a read-only closure (read-your-writes on
     /// the single writer). The versioning domain composes its history/read SQL
     /// through this seam so the connection never leaves the actor thread.

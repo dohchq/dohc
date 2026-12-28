@@ -94,6 +94,8 @@
   "desktop:save-kept-copy": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.kept.save" },
   "desktop:restore-protected-copy": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.protected.restore" },
   "desktop:discard-protected-copy": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.protected.discard" },
+  "desktop:list-private-drafts": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.private.list" },
+  "desktop:act-on-private-draft": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": { "saveAs": "file.private.save", "discard": "file.private.discard" } },
   "desktop:list-retained-copies": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.retained.list" },
   "desktop:delete-retained-copies": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.retained.delete" },
   "desktop:search-workspace": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "workspaceSearchHandlers.withWorkspaceOperation" }, "capability": "search.start" },

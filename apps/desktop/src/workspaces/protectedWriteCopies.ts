@@ -117,6 +117,26 @@ export function protectedWriteCopies(workspace: LocalStateWorkspace) {
     for (const name of known.keys()) if (!present.has(name)) known.delete(name);
     return [...known.values()].sort((a, b) => a.createdAtMs - b.createdAtMs);
   }
+  function preserve(path: string, text: string, versionId: string) {
+    return enqueue(async () => {
+      const dir = await directory();
+      // An unreadable copy is reported by list; it never blocks a new one.
+      for (const copy of await load(() => undefined)) {
+        if (copy.path !== path || copy.versionId !== versionId) continue;
+        const saved = await readCopy(dir, `${copy.id}.json`).catch(() => null);
+        if (saved?.text === text) return { id: copy.id, created: false };
+      }
+      const id = randomUUID();
+      const createdAtMs = Date.now();
+      // Written whole or not at all, at 0600, before the file is replaced.
+      await atomicWriteFile(
+        join(dir, `${id}.json`),
+        JSON.stringify({ path, id, versionId, createdAtMs, text }),
+      );
+      known.set(`${id}.json`, { path, id, versionId, createdAtMs });
+      return { id, created: true };
+    });
+  }
   return {
     list(onReadError: (error: unknown) => void = () => undefined): Promise<ProtectedCopyRow[]> {
       // Right after launch the sync client's first request reopens the
@@ -126,26 +146,9 @@ export function protectedWriteCopies(workspace: LocalStateWorkspace) {
         return copies.map((copy): ProtectedCopyRow => [copy.path, copy.id, copy.createdAtMs]);
       });
     },
-    // False when a copy of this path and version already holds this text.
-    keep(path: string, text: string, versionId: string): Promise<boolean> {
-      return enqueue(async () => {
-        const dir = await directory();
-        // An unreadable copy is reported by list; it never blocks a new one.
-        for (const copy of await load(() => undefined)) {
-          if (copy.path !== path || copy.versionId !== versionId) continue;
-          const saved = await readCopy(dir, `${copy.id}.json`).catch(() => null);
-          if (saved?.text === text) return false;
-        }
-        const id = randomUUID();
-        const createdAtMs = Date.now();
-        // Written whole or not at all, at 0600, before the file is replaced.
-        await atomicWriteFile(
-          join(dir, `${id}.json`),
-          JSON.stringify({ path, id, versionId, createdAtMs, text }),
-        );
-        known.set(`${id}.json`, { path, id, versionId, createdAtMs });
-        return true;
-      });
+    preserve,
+    async keep(path: string, text: string, versionId: string): Promise<boolean> {
+      return (await preserve(path, text, versionId)).created;
     },
     read(id: string): Promise<ProtectedCopy | null> {
       return enqueue(async () => {

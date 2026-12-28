@@ -12,6 +12,7 @@ import { basename, join, resolve } from "node:path";
 import type { UnsentFiles } from "./endedCopyFiles";
 import type { ForgottenShareViews } from "./forgottenShareViews";
 import type { createPhysicalWorkspaceRemoval } from "./physicalWorkspaceRemoval";
+import { PrivateDraftsKeptError } from "./privateDraftLifecycle";
 import type { RegistryEntry, ShareViewIdentity } from "./registryStore";
 import { recordedShareSelector } from "./shareViewRecords";
 import type { WorkspaceAuthorityBinding } from "./workspaceAuthorityOwner";
@@ -256,6 +257,7 @@ export function createEndedCopies(dependencies: {
       } catch (error) {
         dependencies.logError("[desktop] could not finish an ended copy's removal", error);
         if (stopped) return stopped;
+        if (error instanceof PrivateDraftsKeptError) return refuse("failed", error.message);
         if (step === "moving") {
           const detached = dependencies.findWorkspace(workspaceId)?.shareView?.detached;
           const what = action === "trash" ? "this copy" : "this copy's History";

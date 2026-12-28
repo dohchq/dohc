@@ -106,6 +106,15 @@ impl OutputItem {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args.len() == 2 && args[0] == "--verify-private-drafts" {
+        let digest = dohc_engine_files::materialize::private_draft::verified_versions(
+            std::path::Path::new(&args[1]),
+        )
+        .map_err(|_| io::Error::other("private draft verification failed"))?;
+        println!("{digest}");
+        return Ok(());
+    }
     if args == ["--replica-sandbox-check"] {
         let mut random = [0u8; 16];
         getrandom::fill(&mut random)?;

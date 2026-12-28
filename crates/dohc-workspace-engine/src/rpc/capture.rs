@@ -120,6 +120,24 @@ struct MaterializeHeadsParams {
 struct ApprovedFile {
     path: String,
     disk_sha256: Option<String>,
+    pull: Option<PullTarget>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PullTarget {
+    version_id: String,
+    target: String,
+    keep_original: bool,
+    draft_stamp: Option<String>,
+    move_original: Option<PullMove>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PullMove {
+    disk_identity: String,
+    keep_as: String,
 }
 
 #[derive(Deserialize)]
@@ -429,6 +447,45 @@ impl EngineService {
         Ok(json!({ "replaced": true }))
     }
 
+    pub(super) async fn files_observe_rename(
+        &self,
+        ctx: &RequestContext,
+        handle: Option<WorkspaceHandle>,
+        params: Value,
+    ) -> Result<Value, WireError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Destination {
+            path: String,
+            version_id: String,
+        }
+        let open = self.open(handle.as_ref())?;
+        if !open.is_local_owner() {
+            return Err(WireError::new(
+                ErrorCode::Forbidden,
+                "recording a rename needs the owning handle",
+            ));
+        }
+        let destination: Destination = parse(params)?;
+        let path = dohc_engine_domain::validate_addressable_plaintext_path(&destination.path)
+            .map_err(|e| map_runtime(e.into()))?;
+        let cancellation = OperationCancellation::new(ctx);
+        let _gate = cancellation
+            .lock_gate(&open.capture_apply_gate, "files.observeRename")
+            .await?;
+        open.actor
+            .observe_rename(
+                open.root.clone(),
+                open.workspace_id.clone(),
+                destination.version_id,
+                path,
+                now_ms()?,
+            )
+            .await
+            .map_err(map_runtime)?;
+        Ok(json!({ "checked": true }))
+    }
+
     /// `files.materializeHeads`: bring text and large files to their heads where the
     /// disk still holds what the caller approved, in one actor turn. Answers the
     /// files that could not take their write, by reason, as a version change does.
@@ -450,13 +507,27 @@ impl EngineService {
         for file in params.files {
             let path = dohc_engine_domain::validate_addressable_plaintext_path(&file.path)
                 .map_err(|error| map_runtime(error.into()))?;
-            approved.insert(
-                path,
-                file.disk_sha256.map_or(
+            let approval = dohc_engine_runtime::actor::ApprovedHead {
+                disk: file.disk_sha256.map_or(
                     dohc_engine_storage::Preimage::Absent,
                     dohc_engine_storage::Preimage::Present,
                 ),
-            );
+                pull: file
+                    .pull
+                    .map(|pull| dohc_engine_runtime::actor::PullTarget {
+                        version_id: pull.version_id,
+                        head: (pull.target != "delete").then_some(pull.target),
+                        keep_original: pull.keep_original,
+                        draft_stamp: pull.draft_stamp,
+                        move_original: pull.move_original.map(|m| (m.disk_identity, m.keep_as)),
+                    }),
+            };
+            if approved.insert(path, approval).is_some() {
+                return Err(WireError::new(
+                    ErrorCode::InvalidParams,
+                    "duplicate placement path",
+                ));
+            }
         }
         let cancellation = OperationCancellation::new(ctx);
         let _gate = tokio::select! {
@@ -465,7 +536,7 @@ impl EngineService {
         };
         let written = open
             .actor
-            .materialize_approved_heads(
+            .materialize_pull_heads(
                 open.workspace_id.clone(),
                 open.root.clone(),
                 approved,
@@ -474,7 +545,8 @@ impl EngineService {
             )
             .await;
         match written {
-            Ok(()) => Ok(json!({ "materialized": true })),
+            Ok(skipped) if skipped.is_empty() => Ok(json!({ "materialized": true })),
+            Ok(skipped) => Ok(json!({ "materialized": true, "skippedMoves": skipped })),
             Err(dohc_engine_runtime::RuntimeError::PageFilesBlocked(blocked)) => {
                 Ok(blocked_json(blocked))
             }

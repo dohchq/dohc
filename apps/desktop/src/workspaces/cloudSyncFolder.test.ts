@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { join } from "node:path";
-import { mkdir, readdir, rename } from "node:fs/promises";
+import { mkdir, readdir, rename, writeFile } from "node:fs/promises";
 import { createTestScratch } from "./testTemp";
 import { readCloudRegistry, type CloudRegistry } from "./cloudRegistry";
 import {
   type CloudSyncFolderProbe,
   type GoogleDriveSqliteRoots,
+  checkCloudSyncFolder,
   detectCloudSyncFolder,
   createCloudSyncConfirmationTracker,
   matchesRegisteredWorkspaceRoot,
@@ -267,4 +268,147 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Sync
     });
     await expect(detectCloudSyncFolder("C:\\Users\\ada\\Notes", probe)).resolves.toBe(null);
   });
+});
+
+describe("checkCloudSyncFolder", () => {
+  const FOLDER = "C:\\Users\\ada\\Rescued";
+  /** A computer where the folder exists and every provider answered. */
+  const readable = (options: Parameters<typeof windowsComputer>[0] = {}) => ({
+    ...windowsComputer(options),
+    realpath: async (path: string) => (path === FOLDER ? FOLDER : missingFile()),
+  });
+  const denied = async () => {
+    throw Object.assign(new Error("denied"), { code: "EACCES" });
+  };
+
+  it("is clear when no provider is installed, and names the one that syncs the folder", async () => {
+    expect(await checkCloudSyncFolder(FOLDER, readable())).toEqual({ kind: "clear" });
+    const probe = readable({ env: { OneDrive: "C:\\Users\\ada" } });
+    expect(await checkCloudSyncFolder(FOLDER, probe)).toMatchObject({
+      kind: "synced",
+      match: { service: "OneDrive" },
+    });
+  });
+
+  it("is uncertain about each source it can't read, where the ordinary check stays quiet", async () => {
+    const drive = (value: string) =>
+      `HKEY_CURRENT_USER\\Software\\Google\\DriveFS\n    PerAccountPreferences    REG_SZ    ${value}`;
+    const cases: [string, CloudSyncFolderProbe][] = [
+      ["registry", { ...readable(), readRegistry: denied }],
+      ["googleDriveSqlite", { ...readable(), readGoogleDriveSqlite: denied }],
+      ["boxSyncRootFile", { ...readable(), readFile: denied }],
+      ["dropboxInfo", { ...readable(), readFile: async () => "{" }],
+      ["dropboxInfo", { ...readable(), readFile: async () => '{"personal":{}}' }],
+      ["dropboxInfo", readable({ env: { APPDATA: undefined } })],
+      ["googleDrive", readable({ reg: { googleDriveHkcu: drive("{") } })],
+      [
+        "googleDrive",
+        readable({
+          reg: {
+            googleDriveHkcu: drive(
+              '{"per_account_preferences":[{"value":{"mirror_root_path":7}}]}',
+            ),
+          },
+        }),
+      ],
+      [
+        "oneDriveAccounts",
+        readable({
+          reg: {
+            oneDriveAccounts:
+              "HKEY_CURRENT_USER\\Software\\Microsoft\\OneDrive\\Accounts\\Personal\n    UserFolder    REG_SZ    %NOWHERE%\\OneDrive",
+          },
+        }),
+      ],
+      ["folder", windowsComputer()],
+      [
+        "syncedFolder",
+        {
+          ...readable({ env: { OneDrive: "D:\\OneDrive" } }),
+          realpath: async (path) => (path === FOLDER ? FOLDER : denied()),
+        },
+      ],
+    ];
+    for (const [source, probe] of cases) {
+      const found = await checkCloudSyncFolder(FOLDER, probe);
+      expect(found, source).toMatchObject({
+        kind: "uncertain",
+        sources: expect.arrayContaining([source]),
+      });
+      expect(await detectCloudSyncFolder(FOLDER, probe), source).toBeNull();
+    }
+  });
+
+  it("refuses a synced folder even when another provider can't be read", async () => {
+    const probe = { ...readable({ env: { OneDrive: "C:\\Users\\ada" } }), readRegistry: denied };
+    expect(await checkCloudSyncFolder(FOLDER, probe)).toMatchObject({ kind: "synced" });
+  });
+
+  it("believes a record that a whole drive syncs", async () => {
+    const probe = readable({ env: { OneDrive: "C:\\" } });
+    expect(await checkCloudSyncFolder(FOLDER, probe)).toMatchObject({ kind: "synced" });
+    expect(await detectCloudSyncFolder(FOLDER, probe)).toBeNull();
+  });
+
+  it("covers a Dropbox team's shared folders beside the person's own", async () => {
+    const team = "C:\\Users\\ada";
+    const info = { business: { path: `${team}\\Ada`, root_path: team } };
+    const probe = { ...readable(), readFile: async () => JSON.stringify(info) };
+    expect(await checkCloudSyncFolder(FOLDER, probe)).toMatchObject({
+      match: { service: "Dropbox", syncRoot: team },
+    });
+  });
+
+  it("tells a missing registry key from one Windows refused or cut short", async () => {
+    const all = {
+      hklmSyncRoots: "",
+      hkcuSyncRoots: "",
+      oneDriveAccounts: "",
+      googleDriveHkcu: "",
+      googleDrivePolicy: "",
+      googleDriveHklm: "",
+      boxPrefs: "",
+      boxCustomLocation: "",
+    };
+    const { boxPrefs: _unanswered, ...cut } = all;
+    const answers: [string, string[]][] = [
+      [JSON.stringify({ ...all, unread: [] }), []],
+      [JSON.stringify({ ...all, unread: ["hklmSyncRoots"] }), ["hklmSyncRoots"]],
+      [JSON.stringify({ ...cut, unread: [] }), ["boxPrefs"]],
+      [JSON.stringify(all), Object.keys(all)],
+      ["", Object.keys(all)],
+    ];
+    for (const [stdout, sources] of answers) {
+      command.mockReset();
+      command.mockImplementation((_file, _args, _options, done) => done(null, stdout));
+      const found = await checkCloudSyncFolder(FOLDER, {
+        ...readable(),
+        readRegistry: readCloudRegistry,
+      });
+      expect(found).toEqual(
+        sources.length === 0 ? { kind: "clear" } : { kind: "uncertain", sources },
+      );
+      // reg.exe can't tell the two apart, so it never decides.
+      expect(command).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each(["not a database", ""])(
+    "is uncertain about a Google Drive database it can't use (%j)",
+    async (contents) => {
+      const root = await createTestScratch("dohc-cloud-preferences-");
+      const file = join(root, "root_preference_sqlite.db");
+      const probe = {
+        ...readable(),
+        readGoogleDriveSqlite: (_path: string, report?: (source: string) => void) =>
+          readGoogleDriveRootsFromSqlite(file, report),
+      };
+      expect(await checkCloudSyncFolder(FOLDER, probe)).toEqual({ kind: "clear" });
+      await writeFile(file, contents);
+      expect(await checkCloudSyncFolder(FOLDER, probe)).toEqual({
+        kind: "uncertain",
+        sources: ["googleDriveSqlite"],
+      });
+    },
+  );
 });

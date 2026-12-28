@@ -18,15 +18,16 @@ export interface RelayMaterializedPath {
   // leave it out, so the page leaves the disk alone. "arriving": it was set
   // aside and fits now, and a failure to write it must not stop the page.
   // "stored": its name looks like one Windows makes for a longer name, but the
-  // disk has a file under exactly that name.
-  placement?: "setAside" | "arriving" | "stored";
+  // disk has a file under exactly that name. "storageBlocked" keeps a
+  // deletion pending when the disk cannot safely remove a protected file.
+  placement?: "setAside" | "arriving" | "stored" | "storageBlocked";
 }
 
 // Files History has that are missing from this computer's folder: the disk
 // can't use their names, this computer's rules leave them out, or they fit now
 // and wait for the next sync. `paths` names the first few.
 export interface SetAsideFiles {
-  reason: "name" | "rules" | "waiting";
+  reason: "name" | "rules" | "storage" | "waiting";
   count: number;
   paths: string[];
 }

@@ -96,6 +96,28 @@ describe("forgotten share views", () => {
     expect(await store.reopen(workspace, register)).toEqual(workspace);
   });
 
+  it("doesn't open a folder that may hold private drafts as a share, and keeps its record", async () => {
+    const { file, workspace, register, registered, saved } = await setup();
+    let answer: () => Promise<boolean> = async () => true;
+    const store = createForgottenShareViews({ file, holdsPrivateDrafts: () => answer() });
+    await store.remember(workspace, shareView);
+    await expect(store.reopen(workspace, register)).rejects.toThrow("private drafts");
+    answer = async () => Promise.reject(new Error("unreadable"));
+    await expect(store.reopen(workspace, register)).rejects.toThrow("private drafts");
+    expect(registered).toEqual([]);
+    expect(await saved()).toHaveLength(1);
+    answer = async () => false;
+    await store.reopen(workspace, register);
+    expect(registered[0]?.shareView).toMatchObject({ shareId: "share-1" });
+  });
+
+  it("opens the person's own folder again with its private drafts", async () => {
+    const { file, workspace, register, registered } = await setup();
+    const store = createForgottenShareViews({ file, holdsPrivateDrafts: async () => true });
+    await store.reopen(workspace, register);
+    expect(registered).toEqual([workspace]);
+  });
+
   it("keeps the record when registering fails", async () => {
     const { file, workspace, saved } = await setup();
     const store = createForgottenShareViews({ file });

@@ -48,6 +48,11 @@ export const WORKSPACE_METHOD = {
   watcherStatus: "watcher.status",
   captureClearRecovery: "capture.clearRecovery",
   captureImportRecovery: "capture.importRecovery",
+  privateDraftBinding: "privateDrafts.binding",
+  privateDrafts: "privateDrafts.list",
+  preparePrivateDraft: "privateDrafts.prepare",
+  finishPrivateDraft: "privateDrafts.finish",
+  discardPrivateDraft: "privateDrafts.discard",
   keptCopiesList: "keptCopies.list",
   keptCopiesSave: "keptCopies.save",
   heldNoteChange: "documents.heldChange",
@@ -65,7 +70,9 @@ export const WORKSPACE_METHOD = {
   captureDuplicateFile: "capture.duplicateFile",
   captureMoveFile: "capture.moveFile",
   filesReplace: "files.replace",
+  filesObserveRename: "files.observeRename",
   filesMaterializeHeads: "files.materializeHeads",
+  secretsPlacePull: "secrets.placePull",
   filesLarge: "files.large",
   filesLargeSync: "files.largeSync",
   filesTrackLarge: "files.trackLarge",
@@ -491,6 +498,19 @@ export type WorkspaceMethodParamsMap = {
   [WORKSPACE_METHOD.watcherStatus]: WorkspaceEmptyParams;
   [WORKSPACE_METHOD.captureClearRecovery]: WorkspaceJsonObject & { momentId: string };
   [WORKSPACE_METHOD.captureImportRecovery]: CaptureRecoveryImportParams;
+  [WORKSPACE_METHOD.privateDraftBinding]: WorkspaceEmptyParams;
+  [WORKSPACE_METHOD.privateDrafts]: WorkspaceJsonObject & { proof: string | null };
+  [WORKSPACE_METHOD.preparePrivateDraft]: WorkspaceJsonObject & {
+    proof: string;
+    id: string;
+    destination: string;
+  };
+  [WORKSPACE_METHOD.finishPrivateDraft]: WorkspaceJsonObject & {
+    proof: string;
+    ticket: string;
+    commit: boolean;
+  };
+  [WORKSPACE_METHOD.discardPrivateDraft]: WorkspaceJsonObject & { proof: string; id: string };
   [WORKSPACE_METHOD.keptCopiesList]: WorkspaceEmptyParams;
   [WORKSPACE_METHOD.keptCopiesSave]: WorkspaceJsonObject & { id: number };
   [WORKSPACE_METHOD.heldNoteChange]: HeldNoteChangeInput;
@@ -545,9 +565,30 @@ export type WorkspaceMethodParamsMap = {
           keepAs: string;
         })
     );
+  [WORKSPACE_METHOD.filesObserveRename]: WorkspaceJsonObject & { path: string; versionId: string };
+  [WORKSPACE_METHOD.secretsPlacePull]: WorkspaceJsonObject & {
+    path: string;
+    versionId: string;
+    delete: boolean;
+    observed: string | null;
+    copyId?: string;
+  };
   /** `diskSha256` is the file's digest the caller approved, or null for no file. */
   [WORKSPACE_METHOD.filesMaterializeHeads]: WorkspaceJsonObject & {
-    files: { path: string; diskSha256: string | null }[];
+    files: {
+      path: string;
+      diskSha256: string | null;
+      /** Bind a pull to the version and ordinary head inspected by the desktop. */
+      pull?: {
+        versionId: string;
+        target: string;
+        keepOriginal: boolean;
+        /** Only a non-secret digest goes to the placement writer. */
+        draftStamp?: string;
+        /** Keep an oversized or multiply linked original under its move receipt. */
+        moveOriginal?: { diskIdentity: string; keepAs: string };
+      };
+    }[];
   };
   [WORKSPACE_METHOD.filesLarge]: WorkspaceEmptyParams;
   [WORKSPACE_METHOD.filesLargeSync]: WorkspaceJsonObject & { references: string[] };
@@ -1417,7 +1458,7 @@ const WorkspaceResultSchemas = {
     setAsideFiles: Schema.mutable(
       Schema.Array(
         mutableStruct({
-          reason: Schema.Literals(["name", "rules", "waiting"]),
+          reason: Schema.Literals(["name", "rules", "storage", "waiting"]),
           count: NonNegativeIntSchema,
           paths: Schema.mutable(Schema.Array(Schema.NonEmptyString)),
         }),
@@ -1477,6 +1518,23 @@ const WorkspaceResultSchemas = {
     outcome: Schema.Literals(["replayed", "imported", "covered"]),
     momentId: Schema.NullOr(Schema.String),
   }),
+  [WORKSPACE_METHOD.privateDraftBinding]: mutableStruct({ binding: Schema.NonEmptyString }),
+  [WORKSPACE_METHOD.privateDrafts]: mutableStruct({
+    drafts: Schema.mutable(
+      Schema.Array(
+        mutableStruct({
+          id: Schema.NonEmptyString,
+          path: Schema.NonEmptyString,
+          keptAtMs: Schema.Int,
+          bytes: Schema.Int,
+        }),
+      ),
+    ),
+    blocked: Schema.Boolean,
+  }),
+  [WORKSPACE_METHOD.preparePrivateDraft]: mutableStruct({ ticket: Schema.NonEmptyString }),
+  [WORKSPACE_METHOD.finishPrivateDraft]: mutableStruct({ done: Schema.Literal(true) }),
+  [WORKSPACE_METHOD.discardPrivateDraft]: mutableStruct({ done: Schema.Literal(true) }),
   [WORKSPACE_METHOD.keptCopiesList]: mutableStruct({
     keptCopies: Schema.mutable(
       Schema.Array(
@@ -1555,8 +1613,15 @@ const WorkspaceResultSchemas = {
     }),
   ]),
   [WORKSPACE_METHOD.filesReplace]: mutableStruct({ replaced: Schema.Literal(true) }),
+  [WORKSPACE_METHOD.filesObserveRename]: mutableStruct({ checked: Schema.Literal(true) }),
+  [WORKSPACE_METHOD.secretsPlacePull]: mutableStruct({
+    status: Schema.Literals(["done", "changed", "keep"]),
+  }),
   [WORKSPACE_METHOD.filesMaterializeHeads]: Schema.Union([
-    mutableStruct({ materialized: Schema.Literal(true) }),
+    mutableStruct({
+      materialized: Schema.Literal(true),
+      skippedMoves: Schema.optional(Schema.Array(Schema.String)),
+    }),
     VersionBlockedSchema,
   ]),
   /** Whether this workspace keeps files over 10 MB, and those in the version on disk. */

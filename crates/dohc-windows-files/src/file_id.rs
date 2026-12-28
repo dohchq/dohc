@@ -36,9 +36,13 @@ pub fn volume_and_file_id(item: &File) -> io::Result<(u64, [u8; 16])> {
 /// and gives no other file that ID: a local NTFS or ReFS volume. A FAT or
 /// exFAT volume, or a network share, does not count.
 pub fn keeps_file_ids(item: &File) -> io::Result<bool> {
+    Ok(matches!(local_filesystem(item)?.as_str(), "NTFS" | "ReFS"))
+}
+
+pub(crate) fn local_filesystem(item: &File) -> io::Result<String> {
     let handle = item.as_raw_handle() as HANDLE;
     if on_share(item) {
-        return Ok(false);
+        return Ok(String::new());
     }
     // The longest name Windows gives a file system, with its terminator.
     let mut name = [0u16; 261];
@@ -64,7 +68,7 @@ pub fn keeps_file_ids(item: &File) -> io::Result<bool> {
         .position(|&unit| unit == 0)
         .unwrap_or(name.len());
     let name = String::from_utf16_lossy(&name[..length]);
-    Ok(matches!(name.as_str(), "NTFS" | "ReFS"))
+    Ok(name)
 }
 
 pub(crate) fn on_share(item: &File) -> bool {

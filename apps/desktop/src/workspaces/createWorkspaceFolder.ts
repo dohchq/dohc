@@ -23,6 +23,7 @@ import { recordJoined, recordNeverSynced, recordSynced, type Computer } from "./
 import { recordNewCollectionsHolder } from "./collectionsHolder";
 import { identityOf } from "./folderIdentity";
 import { inDohcFolder } from "./workspaceFiles";
+import { machineRoots } from "./machineRoots";
 
 export interface CreatedWorkspace {
   workspaceId: string;
@@ -298,9 +299,7 @@ export async function movableWorkspaceFolder(input: {
   return identityOf(folder);
 }
 
-export async function createWorkspaceFolder(
-  input: Parameters<typeof createWorkspaceFolderWithFreshness>[0],
-): Promise<CreatedWorkspace> {
+export async function createWorkspaceFolder(input: NewWorkspaceFolder): Promise<CreatedWorkspace> {
   return (await createWorkspaceFolderWithFreshness(input)).workspace;
 }
 
@@ -326,7 +325,14 @@ async function holdsOnlyNewMetadata(rootPath: string, metadataDir: string): Prom
  * or empty and still holds nothing else. An adopted manifest, a file that
  * arrived meanwhile, or a replaced folder leaves it null.
  */
-export async function createWorkspaceFolderWithFreshness(input: {
+export function createWorkspaceFolderWithFreshness(
+  input: NewWorkspaceFolder,
+): Promise<{ workspace: CreatedWorkspace; fresh: FreshWorkspaceFolder | null }> {
+  // Until the folder holds .dohc, only this lock tells a private save about it.
+  return machineRoots.withLock(() => makeWorkspaceFolder(input));
+}
+
+interface NewWorkspaceFolder {
   rootPath: string;
   // The home folder the root must not resolve to.
   homeDir: string;
@@ -345,7 +351,11 @@ export async function createWorkspaceFolderWithFreshness(input: {
   // Create makes a new folder: one that already holds files, or a workspace,
   // is refused before anything is written, so Create never adopts it.
   newFolderOnly?: boolean;
-}): Promise<{ workspace: CreatedWorkspace; fresh: FreshWorkspaceFolder | null }> {
+}
+
+async function makeWorkspaceFolder(
+  input: NewWorkspaceFolder,
+): Promise<{ workspace: CreatedWorkspace; fresh: FreshWorkspaceFolder | null }> {
   const folderCheck = validateAttachedFolder(input.rootPath);
   if (!folderCheck.ok) {
     throw new Error(`Invalid workspace root: ${folderCheck.reason}`);

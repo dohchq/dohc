@@ -140,6 +140,7 @@ it.skipIf(engine.missing || process.platform !== "win32")(
           }
           expect(await syncNow()).toBeNull();
           await landed();
+          expect((await there.capture.listKeptCopies()).keptCopies).toEqual([]);
         }
       } finally {
         await sync.stop();

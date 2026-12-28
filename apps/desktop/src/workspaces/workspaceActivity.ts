@@ -100,6 +100,10 @@ export class WorkspaceActivityState {
   agentRun: { workspace: ActivityWorkspace; run: ActiveAgentRun; secret?: string } | null = null;
   preservedStatus: SyncStatusResult | null = null;
   liveSessionsGeneration = 0;
+  // While above zero, no sync engine attaches, so no pull starts.
+  pullFences = 0;
+  // Settles once every engine this state let go of has finished its pull.
+  detachedPulls: Promise<unknown> = Promise.resolve();
   // Sync paused while Collection updates waited, and the reopen that ends
   // the wait did not finish. Only the engine answering that nothing waits
   // clears it.
@@ -928,6 +932,8 @@ export function createWorkspaceActivity(
       if (state.entry !== entry || entry.engine !== waiting) return;
       entry.engine = null;
     }
+    if (pullsFenced(state))
+      throw new Error("dohc is removing this workspace from the list. Try again when it finishes.");
     const engine = options.engineFor?.(workspace, entry.capture, engineOptions) ?? null;
     if (!engine) {
       // The home may be saved as synced by now, which its status has to show.
@@ -1046,7 +1052,7 @@ export function createWorkspaceActivity(
           await entry.capture?.resyncFileObservation();
           throw error;
         }),
-      Promise.resolve().then(() => entry.engine?.stop()),
+      Promise.resolve().then(() => stopDetached(state, entry.engine)),
     ]);
     const liveSessionsRetired = await Promise.allSettled([
       Promise.resolve().then(() => entry.capture?.settleAndCloseAllLiveSessions()),
@@ -1070,7 +1076,7 @@ export function createWorkspaceActivity(
   // engine starts its initial sync in the background.
   function reconcileCloud(state: WorkspaceActivityState): void {
     const entry = state.entry;
-    if (!entry || entry.engine) return;
+    if (!entry || entry.engine || pullsFenced(state)) return;
     const engine = options.engineFor?.(entry.workspace, entry.capture);
     if (!engine) return;
     entry.engine = engine;
@@ -1083,7 +1089,52 @@ export function createWorkspaceActivity(
   async function stopEngine(state: WorkspaceActivityState): Promise<void> {
     const engine = state.entry?.engine;
     if (state.entry) state.entry.engine = null;
-    await engine?.stop().catch(() => undefined);
+    await stopDetached(state, engine).catch(() => undefined);
+  }
+
+  // Sign-out and close detach an engine before its last pull ends, so a fence
+  // that finds no engine still has that pull to wait for.
+  function stopDetached(
+    state: WorkspaceActivityState,
+    engine: CloudSyncEngine | null | undefined,
+  ): Promise<void> {
+    if (!engine) return Promise.resolve();
+    const stopped = engine.stop();
+    state.detachedPulls = Promise.allSettled([state.detachedPulls, stopped]);
+    return stopped;
+  }
+
+  // Stops pulls and waits for the one that runs, until every fence is let go.
+  // The fence outlives a close and reopen of this attachment, and letting go
+  // after it retired attaches nothing. File observation and History go on.
+  async function fencePulls(
+    workspace: ActivityWorkspace,
+    state: WorkspaceActivityState,
+  ): Promise<() => void> {
+    state.pullFences += 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      state.pullFences -= 1;
+      if (!state.entry || pullsFenced(state)) return;
+      reconcileCloud(state);
+      notify({ workspaceId: workspace.workspaceId });
+    };
+    try {
+      const engine = state.entry?.engine;
+      if (state.entry) state.entry.engine = null;
+      await stopDetached(state, engine);
+      await state.detachedPulls;
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  function pullsFenced(state: WorkspaceActivityState): boolean {
+    return state.pullFences > 0;
   }
 
   function recordHeldFiles(
@@ -1369,6 +1420,8 @@ export function createWorkspaceActivity(
     protectedFilesUnlocked,
     reconcileCloud,
     stopEngine,
+    fencePulls,
+    pullsFenced,
     getStatus: statusFor,
     recordHeldFiles,
     recordShareViewStoreRefusal,

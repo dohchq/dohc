@@ -40,6 +40,22 @@ async function setup() {
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 describe("materialization keeps outside bytes before replacement", () => {
+  it.runIf(process.platform === "win32")(
+    "never publishes a private pull through a hard link",
+    async () => {
+      const { rootPath, copies, isRecorded } = await setup();
+      await writeFile(join(rootPath, "note.txt"), "only here");
+      await link(join(rootPath, "note.txt"), join(rootPath, "other.txt"));
+      const move = vi.fn(async () => {});
+      await expect(
+        copies.beforeWrite("note.txt", Buffer.from("incoming"), () => true, isRecorded, move, 1024),
+      ).rejects.toThrow(/link/);
+      expect(move).not.toHaveBeenCalled();
+      expect(await copies.list()).toEqual([]);
+      expect(await readFile(join(rootPath, "note.txt"), "utf8")).toBe("only here");
+    },
+  );
+
   it("keeps bytes with a different baseline and rediscovers the copy after restart", async () => {
     const { rootPath, workspace, copies, recorded, isRecorded } = await setup();
     await writeFile(join(rootPath, "n.md"), Buffer.from([65, 255, 0, 10]));

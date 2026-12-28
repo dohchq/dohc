@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod dacl;
 #[cfg(windows)]
+mod draft_export;
+#[cfg(windows)]
 mod file_id;
 #[cfg(windows)]
 pub mod in_place;
@@ -13,15 +15,17 @@ mod staged;
 #[cfg(windows)]
 pub use dacl::{Dacl, change_time_at, create_new_with_dacl};
 #[cfg(windows)]
+pub use draft_export::{DraftExport, write_private_record};
+#[cfg(windows)]
 pub use file_id::{keeps_file_ids, volume_and_file_id};
 #[cfg(windows)]
 pub use private_dir::{
     NotPrivate, NotPrivateReason, ensure_private_dir, ensure_private_dir_leaving,
-    ensure_private_staging_dir, hold_staging_dir, not_private,
+    ensure_private_staging_dir, hold_private_draft_dir, hold_staging_dir, not_private,
 };
 #[cfg(windows)]
 pub use staged::{
-    LeftReason, Restricted, StagedFile, make_staged_private, read_staged, restore_dacl,
+    LeftReason, PullFile, Restricted, StagedFile, make_staged_private, read_staged, restore_dacl,
 };
 
 #[cfg(windows)]

@@ -8,9 +8,11 @@ import type {
   RelayMaterializedPath,
 } from "@dohc/workspace-contracts/relay";
 import { createHash } from "node:crypto";
+import { resolveEngineFileTargets } from "./resolveEngineFiles";
 import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 import { type PathLike } from "node:fs";
 import {
+  link as hardLink,
   lstat,
   mkdir,
   open,
@@ -393,14 +395,15 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     const remove = vi.spyOn(diskWriter, "deletePath").mockRejectedValue(new Error("blocked"));
     const engine = liveCapture(root, new VersionedLoopbackEngine(), { diskWriter });
     try {
-      for (const path of ["real", "link/missing.bin"]) {
-        await expect(
-          engine.runRelaySync((page) =>
-            page([{ versionId: "main", path, operation: "delete", contentKind: "binary" }]),
-          ),
-        ).rejects.toThrow("blocked");
-        expect(remove).toHaveBeenCalledWith(join(root, path));
-      }
+      const receiveDelete = (path: string) =>
+        engine.runRelaySync((page) =>
+          page([{ versionId: "main", path, operation: "delete", contentKind: "binary" }]),
+        );
+      await receiveDelete("real");
+      expect(remove).not.toHaveBeenCalled();
+      expect((await lstat(join(root, "real"))).isDirectory()).toBe(true);
+      await expect(receiveDelete("link/missing.bin")).rejects.toThrow("blocked");
+      expect(remove).toHaveBeenCalledWith(join(root, "link/missing.bin"));
     } finally {
       await engine.stop();
     }
@@ -420,8 +423,13 @@ describe("workspaceEngineCapture relay sync materialization", () => {
         origin: "sync",
       });
       await write(root, "n.md", "AGENT-1");
-      if (copyFails) await write(root, ".dohc/local/outside-write-copies", "not a folder");
-      const engine = liveCapture(root, loopback);
+      const requests: Request[] = [];
+      const engine = capture(root, {
+        rustEngineSessions: mockLiveSessions(loopback, requests, async (request) => {
+          if (copyFails && request.method === "files.materializeHeads")
+            throw new Error("Could not preserve draft");
+        }),
+      });
       const commit = vi.fn(async () => undefined);
       try {
         const run = engine.runRelaySync((page) =>
@@ -441,19 +449,24 @@ describe("workspaceEngineCapture relay sync materialization", () => {
           ),
         );
         if (copyFails) {
-          await expect(run).rejects.toThrow(
-            "dohc could not keep a copy of n.md\nMove .dohc/local/outside-write-copies out of the way, then choose Try again.\nUntil then, dohc leaves n.md as it was.",
-          );
-          await expect(run).rejects.toThrow(
-            `Blocking file: ${join(root, ".dohc/local/outside-write-copies")}`,
-          );
-          await expect(run).rejects.toThrow("Cause:");
+          await expect(run).rejects.toThrow("Could not preserve draft");
           expect(commit).not.toHaveBeenCalled();
           expect(await readFile(join(root, "n.md"), "utf8")).toBe("AGENT-1");
         } else {
           await run;
           expect(commit).toHaveBeenCalledOnce();
-          expect(await readFile(join(root, "n (kept copy).md"), "utf8")).toBe("AGENT-1");
+          expect(await readdir(root)).not.toContain("n (kept copy).md");
+          expect(
+            requests.find((request) => request.method === "files.materializeHeads")?.params,
+          ).toEqual({
+            files: [
+              {
+                path: "n.md",
+                diskSha256: sha256Utf8("AGENT-1"),
+                pull: { versionId: "main", target: sha256Utf8("OWNER-1"), keepOriginal: true },
+              },
+            ],
+          });
           expect(await readFile(join(root, "n.md"), "utf8")).toBe("OWNER-1");
         }
       } finally {
@@ -462,7 +475,32 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     },
   );
 
-  it("has the engine write a file too large for one message, and keeps what was there", async () => {
+  it("keeps a protected removal pending when the disk cannot apply it", async () => {
+    const root = await createTestScratch("relay-protected-storage-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    const engine = liveCapture(root, new VersionedLoopbackEngine());
+    try {
+      await write(root, ".env", "SAMPLE=before");
+      await expect(
+        engine.runRelaySync((page) =>
+          page([
+            {
+              path: ".env",
+              versionId: "main",
+              operation: "delete",
+              contentKind: "secret",
+              placement: "storageBlocked",
+            },
+          ]),
+        ),
+      ).rejects.toThrow(/remove .env/);
+      expect((await readFile(join(root, ".env"), "utf8")) === "SAMPLE=before").toBe(true);
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("has the engine write a file too large for one message, and keeps a linked original", async () => {
     const root = await createTestScratch("relay-large-file-");
     await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
     const loopback = new VersionedLoopbackEngine();
@@ -471,6 +509,8 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     for (const path of paths)
       loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [...film], origin: "sync" });
     await write(root, "film.mov", "only here");
+    // Linked originals must keep the existing inode for the other name.
+    await hardLink(join(root, "film.mov"), join(root, "linked.mov"));
     const requests: Request[] = [];
     let edited = false;
     const onError = vi.fn();
@@ -496,6 +536,17 @@ describe("workspaceEngineCapture relay sync materialization", () => {
         ]),
       );
       expect(onError).toHaveBeenCalledWith("arrival of film.mov", expect.any(Error));
+      if (process.platform === "win32") {
+        await expect(
+          engine.runRelaySync((page) => page([{ ...change, path: "film.mov" }])),
+        ).rejects.toThrow(/link/);
+        expect(requests.some((request) => request.method === "files.replace")).toBe(false);
+        expect(await readFile(join(root, "film.mov"), "utf8")).toBe("only here");
+        expect(await readFile(join(root, "linked.mov"), "utf8")).toBe("only here");
+        expect(film.equals(await readFile(join(root, "new.mov")))).toBe(true);
+        expect(await readdir(root)).not.toContain("film (kept copy).mov");
+        return;
+      }
       expect(await readFile(join(root, "film.mov"), "utf8")).toBe("a second edit");
       // Before the move, the original stayed under its own name.
       await expect(lstat(join(root, "film (kept copy).mov"))).rejects.toMatchObject({
@@ -507,7 +558,19 @@ describe("workspaceEngineCapture relay sync materialization", () => {
       const sent = (method: string) =>
         requests.filter((request) => request.method === method).map((request) => request.params);
       expect(sent("files.materializeHeads")).toEqual([
-        { files: [{ path: "new.mov", diskSha256: null }] },
+        {
+          files: [
+            {
+              path: "new.mov",
+              diskSha256: null,
+              pull: {
+                versionId: "main",
+                target: createHash("sha256").update(film).digest("hex"),
+                keepOriginal: false,
+              },
+            },
+          ],
+        },
       ]);
       expect(sent("files.replace")).toEqual(
         ["only here", "a second edit"].map((text) => ({
@@ -533,6 +596,7 @@ describe("workspaceEngineCapture relay sync materialization", () => {
       const large = "real/film.mov";
       const small = "link/film (kept copy).mov";
       await write(root, large, "local");
+      await hardLink(join(root, large), join(root, "linked.mov"));
       await symlink(
         join(root, "real"),
         join(root, "link"),
@@ -556,6 +620,16 @@ describe("workspaceEngineCapture relay sync materialization", () => {
         const change = { versionId: "main", operation: "write", contentKind: "binary" } as const;
         const a = { ...change, path: large };
         const b = { ...change, path: small, placement: "arriving" } as const;
+        if (process.platform === "win32") {
+          await expect(engine.runRelaySync((page) => page(later ? [a] : [a, b]))).rejects.toThrow(
+            /link/,
+          );
+          await editor.write(" edit");
+          expect(await readFile(join(root, large), "utf8")).toBe("local edit");
+          expect(await readFile(join(root, "linked.mov"), "utf8")).toBe("local edit");
+          expect(await readdir(join(root, "real"))).toEqual(["film.mov"]);
+          return;
+        }
         if (later) {
           await engine.runRelaySync((page) => page([a]));
           await engine.runRelaySync((page) => page([b]));
@@ -722,6 +796,7 @@ describe("workspaceEngineCapture relay sync materialization", () => {
         }),
       ).toBe(false);
     } finally {
+      vi.mocked(lstat).mockReset();
       await engine.stop();
     }
   });
@@ -766,7 +841,25 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     const engine = liveCapture(root, loopback, { requests });
     try {
       await engine.runRelaySync((apply) => apply(page));
-      const batches = requests.filter((r) => r.method === "files.resolve").map((r) => r.params);
+      // A checked pull no longer needs a History lookup to keep a local
+      // save. Exercise the bounded resolver explicitly on the same page.
+      expect(requests.filter((r) => r.method === "files.resolve")).toEqual([]);
+      const batches: unknown[] = [];
+      await resolveEngineFileTargets(
+        {
+          resolveFiles: async ({ versionId, targets }) => {
+            batches.push({ versionId, targets });
+            return {
+              versionId: "main",
+              results: targets.map(() => ({ status: "invalid" as const })),
+            };
+          },
+        },
+        WORKSPACE_ID,
+        paths.map((path) => ({ path })),
+        undefined,
+        "main",
+      );
       expect(batches).toEqual([
         { versionId: "main", targets: paths.slice(0, -1).map((path) => ({ path })) },
         { versionId: "main", targets: [{ path: paths.at(-1) }] },

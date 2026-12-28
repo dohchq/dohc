@@ -13,6 +13,57 @@ import {
   RECOVERED_COPY,
 } from "./workspaceEngineCaptureRust.fixture";
 
+it
+  .skipIf(engine.missing)
+  .each(process.platform === "linux" ? ["film.mov"] : ["film.mov", "Film.mov"])(
+  "a newer captured head at %s prevents moving the original on a stale delete",
+  async (original) => {
+    const home = await openRealCapture("stale-move");
+    readLocalStateFrom(home.sessions);
+    try {
+      const path = "film.mov";
+      const file = join(home.root, original);
+      await writeFile(file, "latest");
+      await waitForPathMoments(home.capture, original, 1);
+      const copies = outsideWriteCopies({ ...home, rootPath: home.root });
+      await expect(
+        copies.beforeWrite(
+          path,
+          null,
+          () => true,
+          async () => false,
+          async (diskSha256, keepAs, diskIdentity) => {
+            return home.withEngine((client) =>
+              client
+                .materializeHeads([
+                  {
+                    path,
+                    diskSha256,
+                    pull: {
+                      versionId: "main",
+                      target: "delete",
+                      keepOriginal: false,
+                      moveOriginal: { diskIdentity, keepAs },
+                    },
+                  },
+                ])
+                .then((skipped) => (skipped?.includes(path) ? ("superseded" as const) : undefined)),
+            );
+          },
+          0,
+        ),
+      ).resolves.toMatchObject({ kept: false, unchanged: true });
+      expect(await copies.list()).toEqual([]);
+      expect(await readFile(file, "utf8")).toEqual("latest");
+      expect(await readdir(home.root)).not.toContain("film (kept copy).mov");
+    } finally {
+      readLocalStateFrom(null);
+      await home.stop();
+    }
+  },
+  60000,
+);
+
 it.skipIf(engine.missing)(
   "rechecks the file named by a move receipt after an identical save and a lost reply",
   async () => {

@@ -192,6 +192,33 @@ pub fn cancel_pending_jobs_for_path(
     }
 }
 
+/// A checked pull uses the same version/path identity as a switch, but
+/// must keep its no-replace semantics when the process restarts. Keep the
+/// switch prefix so all of the ordinary version and staleness gates apply.
+pub const PULL_SUFFIX: &str = "-pull";
+
+pub fn projection_identity(id: &str) -> &str {
+    if id.starts_with("version-switch-mat_") {
+        id.strip_suffix(PULL_SUFFIX).unwrap_or(id)
+    } else {
+        id
+    }
+}
+
+pub fn is_pull_projection(id: &str) -> bool {
+    projection_identity(id) != id
+}
+
+pub fn is_checked_pull(id: &str) -> bool {
+    id.starts_with("pull-original_") || is_pull_projection(id)
+}
+
+/// Only Windows has owner-bound private recovery. Other desktops still
+/// offer the original through the existing kept-copy action.
+pub fn is_private_pull(id: &str) -> bool {
+    cfg!(windows) && is_checked_pull(id)
+}
+
 /// Insert or refresh a durable projection intent. Active-version switching
 /// uses stable job ids so the same destination can be projected repeatedly
 /// after another version has occupied the workspace folder.

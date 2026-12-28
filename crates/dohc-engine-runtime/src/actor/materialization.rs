@@ -62,6 +62,44 @@ impl SelfWriteRecorder for () {
 }
 
 impl ActorHandle {
+    #[cfg(windows)]
+    pub async fn private_drafts(
+        &self,
+        root: PathBuf,
+        workspace: String,
+        proof: Option<String>,
+        now: i64,
+    ) -> Result<dohc_engine_files::materialize::private_draft::Inventory, RuntimeError> {
+        self.run(move |store, _| {
+            Ok(dohc_engine_files::materialize::private_draft::inventory(
+                store,
+                &root,
+                &workspace,
+                proof.as_deref(),
+                now,
+            )?)
+        })
+        .await
+    }
+
+    #[cfg(windows)]
+    pub async fn private_draft_action(
+        &self,
+        root: PathBuf,
+        workspace: String,
+        proof: String,
+        id: String,
+        action: dohc_engine_files::materialize::private_draft::Action,
+    ) -> Result<Option<dohc_engine_files::materialize::private_draft::PreparedDraft>, RuntimeError>
+    {
+        self.run(move |store, _| {
+            Ok(dohc_engine_files::materialize::private_draft::act(
+                store, &root, &workspace, &proof, &id, action,
+            )?)
+        })
+        .await
+    }
+
     pub async fn recover_open_document_artifacts(
         &self,
         workspace_id: String,
@@ -509,7 +547,7 @@ fn switch_projection_matches_active(
             &job.content_sha256,
             secret,
         );
-        if job.job_id != expected_job_id {
+        if dohc_engine_storage::materialize::projection_identity(&job.job_id) != expected_job_id {
             continue;
         }
         let matches = if secret {
@@ -593,6 +631,8 @@ impl MaterializationReplaySummary {
 
 #[derive(Clone, Copy)]
 pub(super) struct MaterializationReplayScope<'a> {
+    pub(super) pull_originals:
+        Option<&'a std::collections::HashMap<String, dohc_engine_files::materialize::PullOriginal>>,
     pub(super) holds: Option<&'a dohc_engine_files::PlacementHolds>,
     pub(super) workspace_id: &'a str,
     pub(super) self_writes: Option<&'a dyn SelfWriteRecorder>,
@@ -613,6 +653,7 @@ impl<'a> MaterializationReplayScope<'a> {
     pub(super) fn new(workspace_id: &'a str) -> Self {
         Self {
             workspace_id,
+            pull_originals: None,
             holds: None,
             self_writes: None,
             progress: None,
@@ -867,6 +908,15 @@ fn switch_folder_stays(
         return false;
     }
     let folder = job.target_path.as_str();
+    empty_tree_stays(store, root_dir, holds, folder)
+}
+
+pub(super) fn empty_tree_stays(
+    store: &EngineStore,
+    root_dir: &std::path::Path,
+    holds: &dohc_engine_files::PlacementHolds,
+    folder: &str,
+) -> bool {
     holds_inside(holds, folder)
         || !(folder_tree_clears(store, root_dir, folder, &|_| false, false)
             && folder_tree_clears(store, root_dir, folder, &|_| false, true))
@@ -1583,9 +1633,18 @@ fn replay_materializations(
             if let Some(recorder) = scope.self_writes {
                 recorder.record(scope.workspace_id, &job.target_path, &job.content_sha256);
             }
-            let outcome = dohc_engine_files::materialize::materialize_one_ordinary_prepared(
-                store, root_dir, job, &options, &prepared,
-            );
+            let outcome = if let Some(sha) = scope
+                .pull_originals
+                .and_then(|originals| originals.get(&job.job_id))
+            {
+                dohc_engine_files::materialize::materialize_checked_pull(
+                    store, root_dir, job, sha, &options, &prepared,
+                )
+            } else {
+                dohc_engine_files::materialize::materialize_one_ordinary_prepared(
+                    store, root_dir, job, &options, &prepared,
+                )
+            };
             if !matches!(
                 outcome,
                 Ok(JobOutcome::Completed | JobOutcome::AlreadyMaterialized)

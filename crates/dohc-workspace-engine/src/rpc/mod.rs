@@ -19,6 +19,8 @@ pub(super) mod markdown_recovery;
 pub(crate) mod ordinary_live_host;
 mod outside_change;
 pub(crate) mod owner_delivery;
+#[cfg(windows)]
+mod private_drafts;
 pub(super) mod reads;
 pub(super) mod rebuild;
 pub(crate) mod recovery_copies;

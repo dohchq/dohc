@@ -484,6 +484,7 @@ dependencies = [
  "dohc-test-scratch",
  "dohc-windows-files",
  "file-id",
+ "getrandom 0.4.3",
  "notify",
  "rustix",
  "same-file",
@@ -496,6 +497,7 @@ dependencies = [
  "toml",
  "unicode-normalization",
  "winapi-util",
+ "zeroize",
 ]
 
 [[package]]
@@ -680,6 +682,7 @@ version = "0.1.0"
 dependencies = [
  "dohc-test-scratch",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

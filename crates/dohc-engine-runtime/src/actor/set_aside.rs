@@ -34,6 +34,9 @@ use crate::error::RuntimeError;
 pub enum Placement {
     /// The folder can't hold the file, so the page leaves the disk alone.
     SetAside,
+    /// A protected file is still on a volume where it cannot be removed
+    /// safely. Ending the pull would allow capture to send it back.
+    StorageBlocked,
     /// The file was set aside and fits now. One that can't be written stays
     /// set aside and never stops the page.
     Arriving,
@@ -46,6 +49,7 @@ impl Placement {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::SetAside => "setAside",
+            Self::StorageBlocked => "storageBlocked",
             Self::Arriving => "arriving",
             Self::Stored => "stored",
         }
@@ -108,19 +112,29 @@ impl ActorHandle {
             let (names, rules): (Vec<_>, Vec<_>) = still
                 .into_iter()
                 .partition(|file| file.reason == SetAsideReason::Name.as_str());
-            Ok([("name", names), ("rules", rules), ("waiting", fits)]
+            // Protected paths never follow files.toml. The only rule
+            // keeping them out is this disk's private storage capability.
+            let (storage, rules): (Vec<_>, Vec<_>) = rules
                 .into_iter()
-                .filter(|(_, files)| !files.is_empty())
-                .map(|(reason, files)| SetAsideGroup {
-                    reason,
-                    count: files.len(),
-                    paths: files
-                        .into_iter()
-                        .take(NAMED_FILES)
-                        .map(|file| file.path)
-                        .collect(),
-                })
-                .collect())
+                .partition(|file| file.content_kind == FileContentKind::Secret);
+            Ok([
+                ("name", names),
+                ("rules", rules),
+                ("storage", storage),
+                ("waiting", fits),
+            ]
+            .into_iter()
+            .filter(|(_, files)| !files.is_empty())
+            .map(|(reason, files)| SetAsideGroup {
+                reason,
+                count: files.len(),
+                paths: files
+                    .into_iter()
+                    .take(NAMED_FILES)
+                    .map(|file| file.path)
+                    .collect(),
+            })
+            .collect())
         })
         .await
     }
@@ -136,6 +150,76 @@ fn active_version(
         Err(DomainError::WorkspaceNotFound) => Ok(None),
         Err(error) => Err(error.into()),
     }
+}
+
+/// A case-only rename retires the old head. If both heads still exist,
+/// the file already in the folder belongs to the other one.
+pub(super) fn protected_name_taken(
+    store: &EngineStore,
+    workspace: &str,
+    version: &str,
+    root: &Path,
+    path: &str,
+) -> Result<bool, RuntimeError> {
+    if cfg!(windows)
+        && let Ok(Some(stored)) = dohc_engine_files::reconcile::disk_spelling(root, path)
+        && stored != path
+        && path_collision_key(&stored) == path_collision_key(path)
+        && may_share_entry(root, path, &stored)
+    {
+        return super::versions::has_head(store, workspace, version, &stored, true);
+    }
+    Ok(false)
+}
+
+fn placement_reason(
+    store: &EngineStore,
+    workspace: &str,
+    version: &str,
+    root: &Path,
+    path: &str,
+    secret: bool,
+    policy: &dohc_engine_files::search_policy::SearchPolicySnapshot,
+) -> Result<Option<SetAsideReason>, RuntimeError> {
+    let reason = set_aside_reason(root, path, secret, policy);
+    if reason.is_none() && secret && protected_name_taken(store, workspace, version, root, path)? {
+        return Ok(Some(SetAsideReason::Name));
+    }
+    Ok(reason)
+}
+
+/// Match the exact removal, even when two spellings have the same disk key.
+pub(super) fn protected_removal_pending(
+    store: &EngineStore,
+    workspace: &str,
+    version: &str,
+    path: &str,
+) -> Result<bool, StorageError> {
+    Ok(store
+        .read_with(|conn| {
+            dohc_engine_storage::pulled_removals::waiting_in(
+                conn,
+                workspace,
+                version,
+                path,
+                &path_collision_key(path),
+            )
+        })?
+        .iter()
+        .any(|(_, p)| p == path))
+}
+
+/// Only a missing file or a real directory can spend a protected removal
+/// without opening the file. A link or an unreadable name is still occupied.
+pub(super) fn protected_file_gone(root: &Path, path: &str) -> bool {
+    name_fits(root, path)
+        && match std::fs::symlink_metadata(root.join(path)) {
+            Ok(info) => info.is_dir() && !info.is_symlink(),
+            Err(error) => matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ),
+        }
 }
 
 /// [`ActorHandle::place_pulled_page`] on the writer's store.
@@ -163,7 +247,15 @@ pub(super) fn place_page_on_store(
     let policy = read_engine_search_policy(root_dir);
     let reason = |change: &MomentMaterializationChange| {
         let secret = change.content_kind == "secret";
-        set_aside_reason(root_dir, &change.path, secret, &policy)
+        placement_reason(
+            store,
+            workspace_id,
+            &active,
+            root_dir,
+            &change.path,
+            secret,
+            &policy,
+        )
     };
     let (earlier, rows) = store.read_with(|conn| {
         Ok::<_, DomainError>((
@@ -178,13 +270,41 @@ pub(super) fn place_page_on_store(
         .collect();
     let mut aside: Vec<(String, SetAsideReason)> = Vec::new();
     let mut placed = Vec::with_capacity(changes.len());
+    let mut absent = Vec::new();
     for change in changes {
         let was_aside = rows.contains(&change.path);
+        let protected_delete = cfg!(windows)
+            && change.version_id == active
+            && change.operation == "delete"
+            && change.content_kind == "secret";
+        // A replayed deletion has no authority over a new local head.
+        // Skip it before checking the disk. Recording a set-aside row here
+        // would suppress subsequent edits and retirements of that head.
+        if protected_delete
+            && !protected_removal_pending(store, workspace_id, &active, &change.path)?
+        {
+            placed.push(PlacedChange {
+                change,
+                placement: Some(Placement::SetAside),
+            });
+            continue;
+        }
+        // A locked desktop cannot apply a protected removal. If the file
+        // is already gone, retire the removal now. After a crash and unlock,
+        // a newly restored file at that name belongs to the user.
+        let gone = protected_delete && protected_file_gone(root_dir, &change.path);
+        if gone {
+            absent.push(change.path.clone());
+        }
         let placement = if change.version_id != active {
             None
-        } else if let Some(reason) = reason(&change) {
-            aside.push((change.path.clone(), reason));
-            Some(Placement::SetAside)
+        } else if let Some(reason) = reason(&change)? {
+            if protected_delete && !gone && reason == SetAsideReason::Rules {
+                Some(Placement::StorageBlocked)
+            } else {
+                aside.push((change.path.clone(), reason));
+                Some(Placement::SetAside)
+            }
         } else if was_aside && change.operation == "write" && !policy.is_degraded() {
             Some(Placement::Arriving)
         } else if was_aside {
@@ -200,17 +320,21 @@ pub(super) fn place_page_on_store(
         placed.push(PlacedChange { change, placement });
     }
     if !policy.is_degraded() {
-        let mut arriving: Vec<_> = earlier
+        let mut arriving = Vec::new();
+        for file in earlier
             .into_iter()
             .filter(|file| !in_page.contains(&file.path))
-            .map(|file| MomentMaterializationChange {
+        {
+            let change = MomentMaterializationChange {
                 version_id: active.clone(),
                 path: file.path,
                 operation: "write",
                 content_kind: file.content_kind.as_str(),
-            })
-            .filter(|change| reason(change).is_none())
-            .collect();
+            };
+            if reason(&change)?.is_none() {
+                arriving.push(change);
+            }
+        }
         // Each page starts at another one, so files that can't be written
         // never keep the others waiting.
         if !arriving.is_empty() {
@@ -222,6 +346,23 @@ pub(super) fn place_page_on_store(
             change,
             placement: Some(Placement::Arriving),
         }));
+    }
+    if !absent.is_empty() {
+        let outcome = store.write_with(&NoFaults, |tx| {
+            for path in &absent {
+                dohc_engine_storage::pulled_removals::clear_in(
+                    tx,
+                    workspace_id,
+                    &active,
+                    path,
+                    &path_collision_key(path),
+                )?;
+            }
+            Ok::<_, DomainError>(())
+        })?;
+        if matches!(outcome, TxnOutcome::Crashed { .. }) {
+            return Err(RuntimeError::OperationCrashed);
+        }
     }
     set_aside(store, workspace_id, &active, &aside, now_ms)?;
     Ok(placed)
@@ -439,7 +580,17 @@ pub(super) fn sets_aside_write(
         if job.job_id.starts_with("version-switch-") {
             let policy = read_engine_search_policy(root_dir);
             let secret = job.job_id.starts_with("version-switch-secret-mat_");
-            if !policy.is_degraded() && set_aside_reason(root_dir, path, secret, &policy).is_none()
+            if !policy.is_degraded()
+                && placement_reason(
+                    store,
+                    workspace_id,
+                    &active,
+                    root_dir,
+                    path,
+                    secret,
+                    &policy,
+                )?
+                .is_none()
             {
                 return Ok(QueuedWrite::Arrives);
             }
@@ -613,7 +764,15 @@ pub(super) fn set_aside_now(
         let secret = file.content_kind == FileContentKind::Secret;
         if policy.is_degraded() {
             now.still.push(file);
-        } else if let Some(reason) = set_aside_reason(root_dir, &file.path, secret, &policy) {
+        } else if let Some(reason) = placement_reason(
+            store,
+            workspace_id,
+            version_id,
+            root_dir,
+            &file.path,
+            secret,
+            &policy,
+        )? {
             file.reason = reason.as_str().to_owned();
             now.still.push(file);
         } else {
@@ -621,4 +780,67 @@ pub(super) fn set_aside_now(
         }
     }
     Ok(now)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn replayed_removal_never_sets_aside_a_recaptured_secret() {
+    use dohc_engine_crypto::SecretDataKey;
+    use dohc_engine_domain::{CaptureSecret, SecretFileStore};
+
+    let (scratch, _, mut store) = dohc_engine_testkit::open_store();
+    super::versions::ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults)
+        .unwrap();
+    let key = SecretDataKey::from_bytes(&[0x11; 32]).unwrap();
+    let capture = |store: &mut EngineStore, text: &str, now_ms| {
+        SecretFileStore::new(store, &key)
+            .capture_secret(
+                &CaptureSecret {
+                    workspace_id: "ws".into(),
+                    version_id: "main".into(),
+                    path: ".env".into(),
+                    text: text.into(),
+                    metadata_origin: "local-file".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    now_ms,
+                    claim_foreign_head: true,
+                },
+                &NoFaults,
+            )
+            .unwrap();
+    };
+    capture(&mut store, "SAMPLE=restored", 2);
+    // The volume probe fails here, just as on a filesystem without
+    // persistent ACLs. Only the relay page still knows about the deletion.
+    let root = scratch.join("unavailable");
+    assert_eq!(
+        set_aside_reason(&root, ".env", true, &read_engine_search_policy(&root)),
+        Some(SetAsideReason::Rules)
+    );
+    let page = place_page_on_store(
+        &mut store,
+        "ws",
+        &root,
+        vec![MomentMaterializationChange {
+            version_id: "main".into(),
+            path: ".env".into(),
+            operation: "delete",
+            content_kind: "secret",
+        }],
+        3,
+    )
+    .unwrap();
+    assert_eq!(page[0].placement, Some(Placement::SetAside));
+    assert!(
+        !store
+            .read_with(|conn| is_set_aside_in(conn, "ws", "main", ".env"))
+            .unwrap()
+    );
+    capture(&mut store, "SAMPLE=edited", 4);
+    let latest = SecretFileStore::new(&mut store, &key)
+        .materialize_secret_file("ws", "main", ".env")
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.as_bytes(), b"SAMPLE=edited");
 }

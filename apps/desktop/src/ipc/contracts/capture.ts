@@ -158,7 +158,7 @@ const SYNC_STATUS_BASE_FIELDS = {
   setAsideFiles: z
     .array(
       z.object({
-        reason: z.enum(["name", "rules", "waiting"]),
+        reason: z.enum(["name", "rules", "storage", "waiting"]),
         count: z.number().int().positive(),
         paths: z.array(z.string().min(1)),
       }),

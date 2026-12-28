@@ -1698,7 +1698,7 @@ fn last_look_candidates_in(
         // switch job from another's.
         let switch_wrote_head = job_in_workspace
             && generation == updated_at_ms
-            && job_id
+            && dohc_engine_storage::materialize::projection_identity(&job_id)
                 == switch_projection_job_id(
                     ws,
                     version,
@@ -1898,6 +1898,58 @@ const NEWEST_JOB_AT_ALIAS_SQL: &str = "(SELECT n.rowid FROM materialization_jobs
      WHERE n.workspace_id IN (a.workspace_id, '') AND n.target_path = a.path \
      ORDER BY n.created_at_ms DESC, n.rowid DESC LIMIT 1)";
 
+/// A peer can send several changes before the next pull, and a user can
+/// deliberately restore an older revision. Consult the newest local write
+/// or observation, never an arbitrary matching revision in History.
+pub fn last_placed_by_version(
+    store: &EngineStore,
+    workspace: &str,
+    version: &str,
+    paths: &[&str],
+    sha: &str,
+) -> Result<bool, StorageError> {
+    store.read_with(|conn| {
+        // Check every verified spelling together. A folder rename can be
+        // delayed on disk while History advances through several spellings.
+        let latest = conn
+            .prepare_cached(
+                "SELECT j.job_id, j.workspace_id = ?1 AND j.operation = 'write' AND j.content_sha256 = ?3,
+                EXISTS (SELECT 1 FROM moments m WHERE m.workspace_id = ?1 AND m.version_id = ?4
+                    AND m.moment_order = j.target_generation AND m.path = j.target_path
+                    AND COALESCE(m.after_binary_sha256, m.after_blob_sha256) = ?3), j.target_path
+             FROM materialization_jobs j WHERE j.workspace_id IN (?1, '') AND j.target_path IN (SELECT value FROM json_each(?2))
+               AND j.status = 'complete'
+             ORDER BY j.created_at_ms DESC, j.rowid DESC LIMIT 1",
+            )
+            .map_err(StorageError::corrupt_public)?
+            .query_row(params![workspace, serde_json::json!(paths).to_string(), sha, version], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, bool>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .optional()
+            .map_err(StorageError::corrupt_public)?;
+        let Some((id, true, matching_moment, target_path)) = latest else {
+            return Ok(false);
+        };
+        if matching_moment && HEAD_WRITE_JOBS.iter().any(|prefix| id.starts_with(prefix)) {
+            return Ok(true);
+        }
+        Ok(dohc_engine_storage::materialize::projection_identity(&id)
+            == switch_projection_job_id(
+                workspace,
+                version,
+                &target_path,
+                MaterializationOperation::Write,
+                sha,
+                false,
+            ))
+    })
+}
+
 /// Record that dohc saw the head at `path` on disk holding `observed_sha256`,
 /// so [`head_on_disk_sql`] counts it until a job at the path is pending or
 /// newer. The caller read those bytes where the disk stores that path's file
@@ -1943,6 +1995,29 @@ pub fn record_head_observed_in_tx(
     let Some((moment_id, moment_order)) = head else {
         return Ok(false);
     };
+    record_disk_observation(
+        tx,
+        workspace_id,
+        path,
+        observed_sha256,
+        &moment_id,
+        moment_order,
+        now_ms,
+    )?;
+    Ok(true)
+}
+
+/// Preserve the observation made by capture before replacing its snapshot
+/// with an incoming head. Text captures and captured binary moves have no placement job.
+pub fn record_disk_observation(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    path: &str,
+    observed_sha256: &str,
+    moment_id: &str,
+    moment_order: i64,
+    now_ms: i64,
+) -> Result<(), StorageError> {
     // Job ids span workspaces; moment ids do not.
     let identity = format!("{workspace_id}\0{moment_id}");
     dohc_engine_storage::record_completed_job(
@@ -1956,8 +2031,7 @@ pub fn record_head_observed_in_tx(
             target_generation: moment_order,
             now_ms,
         },
-    )?;
-    Ok(true)
+    )
 }
 
 /// The id of a version switch's job that projects `content_sha256` to `path`
@@ -2018,7 +2092,7 @@ fn unwritten_switch_writes(
         let job: String = row.get(0).map_err(DomainError::sql_corrupt)?;
         let path: String = row.get(1).map_err(DomainError::sql_corrupt)?;
         let sha: String = row.get(2).map_err(DomainError::sql_corrupt)?;
-        if job
+        if dohc_engine_storage::materialize::projection_identity(&job)
             == switch_projection_job_id(
                 workspace,
                 version,

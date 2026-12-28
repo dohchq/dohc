@@ -12,6 +12,7 @@ import { storedShareViewReach } from "./shareViewReach";
 import { recordedShareSelector } from "./shareViewRecords";
 import { receivedReferencePin, type ReceivedReferencePin } from "./workspaceFileReferenceScopes";
 import { folderIdentity } from "./folderIdentity";
+import { mayHoldPrivateDrafts } from "./privateDraftLifecycle";
 
 // Share views the person forgot on this computer. Forget keeps the folder.
 // When the person opens that folder again, it opens as the same share, and
@@ -110,7 +111,15 @@ function parseRecord(value: unknown): ForgottenShareView | null {
 // As workspaceTrust spells a root: one folder, whichever slashes main used.
 const spelling = (rootPath: string) => normalizeRootPath(rootPath, process.platform);
 
-export function createForgottenShareViews({ file }: { file: string }) {
+export function createForgottenShareViews({
+  file,
+  // Whether a folder may hold the owner's private drafts. A share never takes
+  // them over, so such a folder doesn't open as one.
+  holdsPrivateDrafts = mayHoldPrivateDrafts,
+}: {
+  file: string;
+  holdsPrivateDrafts?: (rootPath: string) => Promise<boolean>;
+}) {
   // Forget and Open run one at a time, so neither acts on a record the other
   // has already replaced.
   let queue: Promise<unknown> = Promise.resolve();
@@ -256,6 +265,10 @@ export function createForgottenShareViews({ file }: { file: string }) {
           register(workspace);
           return workspace;
         }
+        if (await holdsPrivateDrafts(workspace.rootPath).catch(() => true))
+          throw new Error(
+            "This folder may hold private drafts from another workspace, so dohc didn't open it as a share. Its files are still in the folder.",
+          );
         if (record.skippedOps === null) {
           console.warn(
             "[desktop] a forgotten share's skipped-content record was damaged, so its notice is gone",
