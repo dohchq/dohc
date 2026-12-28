@@ -221,6 +221,7 @@ let server: {
   scenes: number;
   /** Refuses every Save's elements. */
   refuses?: boolean;
+  signedOut?: boolean;
   /** Elements that each Save sent. */
   sent: string[][];
   /** What someone else does just before each Save arrives. */
@@ -345,7 +346,7 @@ async function launch(load = true): Promise<Page> {
   } as unknown as ServerClient;
   const signIn = {
     client,
-    isCurrent: () => true,
+    isCurrent: () => !server.signedOut,
     origin: "https://example.test",
     userId: "someone",
   } as unknown as SignIn;
@@ -689,6 +690,78 @@ it("never saves over a sketch that changes before each try, and says so", async 
   expect(server.saved).toEqual([]);
   expect(kept()).toEqual([["sketch", ["shape"]]]);
   expect(screen.textContent).toContain(workspaceWords.sketchSaveConflict(1));
+});
+
+const AWAY = [
+  ["missing", { refusal: "missing" }, workspaceWords.sketchChangedElsewhere],
+  ["another file", { objectId: "another" }, workspaceWords.sketchChangedElsewhere],
+  ["in conflict", { readOnly: true }, workspaceWords.sketchConflictReadOnly],
+] as const;
+it.each(
+  AWAY.flatMap(([state, ...rest]) => [
+    [state, "stale", ...rest] as const,
+    [state, "refused", ...rest] as const,
+  ]),
+)(
+  "stops when the sketch is %s for a moment after a Save is %s",
+  async (_state, turnedDown, away, text) => {
+    const open = await launch();
+    await draw(open, "shape");
+    server.refuses = turnedDown === "refused";
+    const back = () => {
+      server.refuses = false;
+      delete server.refusal;
+      delete server.readOnly;
+      server.objectId = "sketch";
+      server.scene = [theirs("shape", 8)];
+    };
+    server.meanwhile = [
+      () => Object.assign(server, { scene: [theirs("other", 1)], ...away }),
+      // Back before a second try would arrive.
+      back,
+    ];
+    await save();
+    expect(server.sent).toEqual([["shape"]]);
+    expect(server.saved).toEqual([]);
+    expect(kept()).toEqual([["sketch", ["shape"]]]);
+    expect(screen.textContent).toContain(`${workspaceWords.sketchSaveFailed} ${text}`);
+    back();
+    server.meanwhile = [];
+    await save();
+    expect(server.saved).toEqual([]);
+    expect(screen.textContent).toContain(workspaceWords.sketchSaveConflict(1));
+  },
+);
+
+it("reads the sketch once for each Save turned down, and not at all once signed out", async () => {
+  const open = await launch();
+  await draw(open, "stroke");
+  server.reads = 0;
+  server.meanwhile = [
+    () => (server.scene = [theirs("other", 1)]),
+    () => {
+      server.older = true;
+      throw new ServerError("refused", 400, "bad_request");
+    },
+  ];
+  await save();
+  expect(server.saved).toEqual([["stroke"]]);
+  // One for each, and the refresh.
+  expect(server.reads).toBe(3);
+
+  server.older = false;
+  await reread();
+  await draw(open, "later");
+  server.reads = 0;
+  server.meanwhile = [
+    () => {
+      server.scene = [theirs("other", 2)];
+      server.signedOut = true;
+    },
+  ];
+  await save();
+  expect(server.sent.at(-1)).toEqual(["later"]);
+  expect(server.reads).toBe(0);
 });
 
 it("sends a Save that the server refuses once, and keeps its changes", async () => {

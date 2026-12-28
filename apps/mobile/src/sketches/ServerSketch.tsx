@@ -461,8 +461,9 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     const controller = new AbortController();
     saveAbortRef.current = controller;
     try {
+      const ended = () => controller.signal.aborted || !signIn.isCurrent() || !data.isOpen();
       const { elements, base } = await collectFromWeb();
-      if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
+      if (ended()) return false;
       const { objectId } = sceneRef.current;
       const readNow = async () =>
         (await readSketch(signIn.client, data.workspaceId, path, controller.signal)).value;
@@ -473,41 +474,53 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
         sceneRef.current.revision === undefined
           ? await readNow()
           : { ...sceneRef.current, kind: "sketch" };
-      let answer: SketchSaveResult | null = null;
-      for (let tries = 0; answer === null || answer.kind === "stale"; tries += 1) {
-        if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
-        if (now.kind === "sketch" && now.objectId === objectId) {
-          const conflicts = changedElsewhere({ elements, base }, serverRevisions(now.elements));
-          if (conflicts.some((each) => !toldConflicts.includes(each))) {
-            setEdit((prev) => ({ ...prev, saving: false, conflicts }));
-            void data.refresh(sketchView);
-            return false;
-          }
-        }
-        if (tries === MAX_SAVE_TRIES) {
-          const error = { text: workspaceWords.sketchSaveFailed, retryable: true };
-          setEdit((prev) => ({ ...prev, saving: false, error }));
+      let answer: SketchSaveResult | null;
+      for (let tries = 0; ; tries += 1) {
+        if (ended()) return false;
+        const stop = (text: string, retryable = false) => {
+          setEdit((prev) => ({ ...prev, saving: false, error: { text, retryable } }));
+          void data.refresh(sketchView);
+          return false;
+        };
+        // Any other sketch, or none, can't be checked, and this one could be back before the Save arrives.
+        if (now.kind !== "sketch" || now.objectId !== objectId)
+          return stop(
+            now.kind === "too-large"
+              ? documentWords.tooLargeToOpen
+              : now.kind === "invalid"
+                ? workspaceWords.sketchInvalid
+                : workspaceWords.sketchChangedElsewhere,
+          );
+        if (now.readOnly) return stop(workspaceWords.sketchConflictReadOnly);
+        const conflicts = changedElsewhere({ elements, base }, serverRevisions(now.elements));
+        if (conflicts.some((each) => !toldConflicts.includes(each))) {
+          setEdit((prev) => ({ ...prev, saving: false, conflicts }));
           void data.refresh(sketchView);
           return false;
         }
+        if (tries === MAX_SAVE_TRIES) return stop(workspaceWords.sketchSaveFailed, true);
         const attemptState = nextSaveAttempt(saveAttemptRef.current, elements, Crypto.randomUUID);
         saveAttemptRef.current = attemptState;
-        const checked = now.kind === "sketch" && now.revision !== undefined ? now : undefined;
+        answer = null;
+        let refused: unknown;
         try {
           answer = await saveSketch(
             signIn.client,
             data.workspaceId,
             { path, objectId, requestId: attemptState.requestId, elements },
             controller.signal,
-            checked,
+            now,
           );
         } catch (err: unknown) {
-          if (!checked || !refusesRequest(err)) throw err;
-          // Either these edits are refused, or the server went back to an older version, whose scenes have no revision.
-          now = await readNow();
-          if (now.kind === "sketch" && now.revision !== undefined) throw err;
+          if (now.revision === undefined || !refusesRequest(err)) throw err;
+          refused = err;
         }
-        if (answer?.kind === "stale") now = await readNow();
+        if (answer && answer.kind !== "stale") break;
+        if (ended()) return false;
+        now = await readNow();
+        // Either these edits are refused, or the server went back to an older version, whose scenes have no revision.
+        if (!answer && now.kind === "sketch" && now.objectId === objectId && now.revision)
+          throw refused;
       }
       if (answer.kind === "saved" && signIn.isCurrent())
         sketchDrafts.onServer(signIn, data.workspaceId, answer.objectId, answer.elements, {
