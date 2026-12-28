@@ -191,14 +191,17 @@ export function ChatLane(props: {
     }),
     [targetAgentId, modelTool, pickedModel],
   );
-  // Lands once per message asked for: scrolls to it, washes it and moves
-  // focus to it.
-  const [flashMessageId, setFlashMessageId] = useState<string | null>(null);
+  // Two polls can point to the same answer. Focus it on every jump, even
+  // when the previous flash is still visible.
+  const [flash, setFlash] = useState<{ messageId: string } | null>(null);
+  const jumpToMessage = useCallback((messageId: string) => {
+    if (!listRef.current?.scrollToMessage(messageId)) return false;
+    setFlash({ messageId });
+    return true;
+  }, []);
   const landed = useRef<string | null>(null);
   const onFocusLanded = useRef(props.onFocusLanded);
   onFocusLanded.current = props.onFocusLanded;
-  const flashTimer = useRef(0);
-  useEffect(() => () => window.clearTimeout(flashTimer.current), []);
   const agentOffer = useAgentOffer({
     workspaceId,
     scope: `${workspaceId}:lane:${channelId}`,
@@ -235,21 +238,22 @@ export function ChatLane(props: {
     const key = `${channelId}:${focusMessageId}`;
     if (landed.current === key) return;
     const frame = requestAnimationFrame(() => {
-      if (landed.current === key || !listRef.current?.scrollToMessage(focusMessageId)) return;
+      if (landed.current === key || !jumpToMessage(focusMessageId)) return;
       landed.current = key;
-      setFlashMessageId(focusMessageId);
-      window.clearTimeout(flashTimer.current);
-      flashTimer.current = window.setTimeout(() => setFlashMessageId(null), TARGET_FLASH_MS);
       onFocusLanded.current?.(focusMessageId);
     });
     return () => cancelAnimationFrame(frame);
-  }, [channelId, focusMessageId, loading, messages]);
+  }, [channelId, focusMessageId, jumpToMessage, loading, messages]);
   // A row the list mounts for the scroll paints a frame later.
   useEffect(() => {
-    if (flashMessageId === null) return;
-    const frame = requestAnimationFrame(() => focusMessage(document, flashMessageId));
-    return () => cancelAnimationFrame(frame);
-  }, [flashMessageId]);
+    if (!flash) return;
+    const frame = requestAnimationFrame(() => focusMessage(document, flash.messageId));
+    const timer = window.setTimeout(() => setFlash(null), TARGET_FLASH_MS);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [flash]);
 
   useEffect(() => {
     if (settledMessageId === null) return;
@@ -591,11 +595,12 @@ export function ChatLane(props: {
       changeFileOf(message) !== undefined || postThreadIds.includes(message.threadId),
     [postThreadIds],
   );
+  const shownMessages = messageDelete.shown(messages);
   const batch = useBatchPolls({
     resetKey: `${workspaceId}:${channelId}`,
     inlineNotes: true,
     answers,
-    messages: messageDelete.shown(messages),
+    messages: shownMessages,
     decisionsByMessage,
     isExcluded: isExcludedFromBatch,
   });
@@ -663,7 +668,7 @@ export function ChatLane(props: {
       const asked = decision ? changeFileOf(message) : undefined;
       const appliedBy =
         decision?.state === "resolved"
-          ? messages.find((reply) => reply.id === decision.resolvedByMessageId)
+          ? shownMessages.find((reply) => reply.id === decision.resolvedByMessageId)
           : undefined;
       // The change a review applied, when it wasn't the one asked.
       const changeFile =
@@ -683,11 +688,19 @@ export function ChatLane(props: {
       const inBatch = batch.pollIds.has(message.id);
       const stagedDraft = readOnly ? undefined : batch.drafts.get(message.id);
       const selectedOption = stagedDraft?.mode === "option" ? stagedDraft.option : undefined;
-      const declined =
-        decision?.state === "resolved" &&
-        (decision.options?.length ?? 0) > 0 &&
-        !decision.chosenOption &&
-        appliedBy?.body.trim() === DECLINE_POLL_BODY;
+      const pollReply =
+        decision?.options?.length &&
+        changeFile === undefined &&
+        decision.threadId === message.threadId &&
+        appliedBy?.threadId === message.threadId &&
+        appliedBy.id !== message.id &&
+        appliedBy.deletedAtMs === undefined
+          ? appliedBy
+          : undefined;
+      const answerText = pollReply?.body.trim();
+      const declined = !decision?.chosenOption && answerText === DECLINE_POLL_BODY;
+      const showAnswer =
+        !readOnly && !declined && answerText && answerText !== decision?.chosenOption;
       // Under a message: its question, and why the agent didn't answer it. A
       // choice answers at once. Answer starts a reply in the question's thread.
       const resolve = readOnly
@@ -747,6 +760,15 @@ export function ChatLane(props: {
               {...singlePollActions}
             />
           ) : null}
+          {showAnswer && pollReply ? (
+            <button
+              type="button"
+              className="block min-h-6 rounded text-[12px] text-muted underline decoration-line underline-offset-2 hover:text-ink hover:decoration-ink"
+              onClick={() => jumpToMessage(pollReply.id)}
+            >
+              Show answer
+            </button>
+          ) : null}
           {message.work ? <WorkStatus testIdPrefix="chats-lane" work={message.work} /> : null}
           {failedRun && message.id === failedEnd ? (
             <FailedRunLine
@@ -788,6 +810,8 @@ export function ChatLane(props: {
       props.messageFooter,
       decisionsByMessage,
       messages,
+      shownMessages,
+      jumpToMessage,
       workspaceId,
       props.onOpenPath,
       props.onOpenAgentSettings,
@@ -848,7 +872,7 @@ export function ChatLane(props: {
         replyDraftStore={room.replyDraft}
         testIdPrefix="chats-lane"
         chatIds={reactionThreads}
-        messages={messageDelete.shown(messages)}
+        messages={shownMessages}
         runs={runs}
         {...(props.onUndoRun ? { onUndoRun: props.onUndoRun } : {})}
         loading={loading}
@@ -968,7 +992,7 @@ export function ChatLane(props: {
         workingMessageId={dispatch?.liveTriggerMessageId ?? null}
         listRef={listRef}
         firstUnreadMessageId={firstUnreadMessageId}
-        flashMessageId={flashMessageId}
+        flashMessageId={flash?.messageId}
         settledMessageId={settledMessageId}
       />
       <DispatchAnnouncement

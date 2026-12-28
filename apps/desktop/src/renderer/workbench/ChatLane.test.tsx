@@ -33,6 +33,7 @@ function lane(
   workspaceId = "workspace-a",
   reads?: ReturnType<typeof emptyChatThreadReads>,
   fileCandidates?: { path: string; label: string }[],
+  readOnly?: string,
 ) {
   return (
     <WorkspaceSessionProvider workspaceId={workspaceId}>
@@ -43,6 +44,7 @@ function lane(
             channel={channel({ id, type: "chat" })}
             mentionCandidates={[]}
             fileCandidates={fileCandidates}
+            readOnly={readOnly}
             onError={onError}
             revision={0}
             {...(reads ? { reads } : {})}
@@ -537,6 +539,113 @@ describe("ChatLane", () => {
     expect(screen.queryByTestId("chats-lane-change-edited")).toBeNull();
     expect(screen.queryByText("Undone")).toBeNull();
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  describe("returning to a resolved poll's answer", () => {
+    function resolvedPoll(body: string, chosenOption?: string, parentMessageId?: string) {
+      const poll = message({ id: "poll", body: "Which layout?", createdAtMs: 1 });
+      const answer = message({ id: "answer", body, parentMessageId, createdAtMs: 2 });
+      const later = message({
+        id: "later",
+        body: "Another reply",
+        parentMessageId,
+        createdAtMs: 3,
+      });
+      const decision = {
+        threadId: poll.threadId,
+        messageId: poll.id,
+        state: "resolved",
+        atMs: 2,
+        options: ["A", "B"],
+        chosenOption,
+        resolvedByMessageId: answer.id,
+      };
+      bridgeMock.listChatMessages.mockResolvedValue({ messages: [poll, answer, later] });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
+      return { poll, answer, later, decision };
+    }
+
+    it("opens the thread and focuses the qualifying reply, even after a later reply", async () => {
+      resolvedPoll("A\n\nKeep the newer photos", "A", "poll");
+      render(lane());
+      const show = await screen.findByRole("button", { name: "Show answer" });
+      expect(screen.queryByRole("complementary", { name: "Thread" })).toBeNull();
+      show.focus();
+      await userEvent.keyboard("{Enter}");
+      const panel = await screen.findByRole("complementary", { name: "Thread" });
+      const row = within(panel).getByText("Keep the newer photos").closest("[data-message-id]");
+      await waitFor(() => expect(document.activeElement).toBe(row));
+      expect(row?.classList.contains("dohc-target-flash")).toBe(true);
+      expect(bridgeMock.listChatMessages).toHaveBeenCalledOnce();
+      expect(bridgeMock.listChatThreadDecisions).toHaveBeenCalledOnce();
+      expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+    });
+
+    it("returns from a narrow thread to the free-form reply in the conversation", async () => {
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(private callback: (entries: { contentRect: DOMRect }[]) => void) {}
+          observe(node: HTMLElement) {
+            if (node.dataset.testid === "chats-lane")
+              this.callback([{ contentRect: new DOMRect(0, 0, 400, 600) }]);
+          }
+          unobserve() {}
+          disconnect() {}
+        },
+      );
+      resolvedPoll("Use a new layout");
+      render(lane());
+      const poll = (await screen.findByText("Which layout?")).closest("li")!;
+      fireEvent.click(within(poll).getByRole("button", { name: "Reply in thread" }));
+      fireEvent.click(screen.getByRole("button", { name: "Show answer" }));
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-message-id")).toBe("answer"),
+      );
+    });
+
+    it("points each poll in a batch at the same saved answer", async () => {
+      const { poll, answer, decision } = resolvedPoll("1. A\n   Keep the caption\n\n2. B", "A");
+      const second = message({ id: "second", body: "Which size?", createdAtMs: 1 });
+      bridgeMock.listChatMessages.mockResolvedValue({ messages: [poll, second, answer] });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({
+        decisions: [decision, { ...decision, messageId: second.id, chosenOption: "B" }],
+      });
+      render(lane());
+      const actions = await screen.findAllByRole("button", { name: "Show answer" });
+      expect(actions).toHaveLength(2);
+      for (const action of actions) {
+        action.focus();
+        fireEvent.click(action);
+        await waitFor(() =>
+          expect(document.activeElement?.getAttribute("data-message-id")).toBe("answer"),
+        );
+      }
+    });
+
+    it.each([
+      ["a bare choice", { body: " A " }, { chosenOption: "A" }],
+      ["a decline", { body: "Declined." }, {}],
+      ["an empty reply", { body: "  " }, {}],
+      ["a deleted reply", { deletedAtMs: 4 }, {}],
+      ["a missing reply", {}, { resolvedByMessageId: "missing" }],
+      ["a different chat", { threadId: "elsewhere" }, {}],
+      ["a bare question", {}, { options: [] }],
+    ] as const)("omits the jump for %s", async (_, reply, poll) => {
+      const { answer, decision } = resolvedPoll("An alternative");
+      Object.assign(answer, reply);
+      Object.assign(decision, poll);
+      render(lane());
+      await screen.findByTestId("chats-lane-decision-resolved");
+      expect(screen.queryByRole("button", { name: "Show answer" })).toBeNull();
+    });
+
+    it("keeps the action out of a read-only Room", async () => {
+      resolvedPoll("An alternative");
+      render(lane("channel-1", "workspace-a", undefined, undefined, "View only"));
+      await screen.findByTestId("chats-lane-decision-resolved");
+      expect(screen.queryByRole("button", { name: "Show answer" })).toBeNull();
+    });
   });
 
   describe("multi-poll batch box, free-form answers, and decline", () => {
