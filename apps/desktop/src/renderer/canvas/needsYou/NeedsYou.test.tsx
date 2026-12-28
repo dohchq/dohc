@@ -187,7 +187,15 @@ const went = { openChat: vi.fn(), openWidget: vi.fn(), openPath: vi.fn() };
 const report = vi.fn();
 // What the window holds, until dohc restarts.
 let stores: NeedsYouStores = new Map();
-function List({ behind = false, place }: { behind?: boolean; place?: string }) {
+function List({
+  behind = false,
+  place,
+  tabs,
+}: {
+  behind?: boolean;
+  place?: string;
+  tabs?: boolean;
+}) {
   const store = useNeedsYouStore("home", report, stores);
   const home: NeedsYouHome = {
     workspaceId: "home",
@@ -196,7 +204,19 @@ function List({ behind = false, place }: { behind?: boolean; place?: string }) {
     canvasOf: () => ({ id: SHOP, title: "Shop" }),
     ...went,
   };
-  return <NeedsYou key={place} home={home} store={store} behind={behind} />;
+  return (
+    <NeedsYou key={place} home={home} store={store} behind={behind}>
+      {tabs
+        ? ({ badge, panel }) => (
+            <>
+              {badge()}
+              {badge({ id: SHOP, title: "Shop" })}
+              {panel}
+            </>
+          )
+        : undefined}
+    </NeedsYou>
+  );
 }
 const show = () =>
   render(
@@ -240,6 +260,28 @@ it("shows nothing while nothing waits", async () => {
   await waitFor(() => expect(desktop.readWaitingAgentQuestions).toHaveBeenCalled());
   await act(async () => undefined);
   expect(screen.queryByTestId("needs-you-count")).toBeNull();
+});
+
+it("finishes a canvas without pulling in a question that only the home can place", async () => {
+  stubHome(
+    [STOCK],
+    [{ ...branch, source: { from: "room", chatThreadId: "other", agentId: "nova" } }],
+  );
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <List tabs />
+    </WorkspaceSessionProvider>,
+  );
+  const total = await count();
+  await waitFor(() => expect(total.textContent).toBe("2"));
+  fireEvent.click(screen.getByRole("button", { name: "Shop · 1 question needs you" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^20/u }));
+  fireEvent.click(screen.getByTestId("needs-you-poll-send"));
+  await screen.findByText("All clear");
+  expect(screen.queryByTestId("canvas-needs-you")).toBeNull();
+  expect(total.textContent).toBe("1");
+  fireEvent.click(total);
+  await screen.findByText("What should it be called?");
 });
 
 const TEA = "A".repeat(43);

@@ -73,15 +73,15 @@
 .cv-desk:not([data-cv-paper=Lakeside],[data-cv-backdrop]) :is(.cv-bar,.cv-saving:not(:empty)) {
   background:var(--cv-paper);box-shadow:0 0 0 5px var(--cv-paper);border-radius:10px;
 }
-.cv-tools,.cv-strip,.cv-needs-place,.cv-dock,.cv-version,[data-cv-paper=Lakeside] .cv-bar,.cv-desk[data-cv-backdrop] .cv-bar {
+.cv-tools,.cv-strip,.cv-dock,.cv-version,[data-cv-paper=Lakeside] .cv-bar,.cv-desk[data-cv-backdrop] .cv-bar {
   background:var(--cv-glass);
   box-shadow:0 1px 2px #5039110b,0 7px 18px -8px light-dark(#50391125,#0007),0 0 0 1px var(--cv-line);
   border-radius:18px;
   backdrop-filter:blur(16px) saturate(125%);
 }
-.cv-desk[data-cv-moving] :is(.cv-tools,.cv-strip,.cv-needs-place,.cv-dock,.cv-version),
+.cv-desk[data-cv-moving] :is(.cv-tools,.cv-strip,.cv-dock,.cv-version),
 .cv-desk[data-cv-moving]:is([data-cv-paper=Lakeside],[data-cv-backdrop]) .cv-bar,
-:is(.cv-desk,.cv-shared)[data-cv-backdrop=live] :is(.cv-tools,.cv-strip,.cv-needs-place,.cv-dock,.cv-version,.cv-bar) {
+:is(.cv-desk,.cv-shared)[data-cv-backdrop=live] :is(.cv-tools,.cv-strip,.cv-dock,.cv-version,.cv-bar) {
   backdrop-filter:none;
 }
 :is([data-cv-paper=Lakeside],.cv-desk[data-cv-backdrop]) .cv-bar {padding:6px 8px 6px 13px}
@@ -130,14 +130,20 @@
   display:grid;grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr);column-gap:14px;align-items:center;
 }
 .cv-strip,.cv-actions,.cv-zoom,.cv-tabs {display:flex;align-items:center;min-width:0}
-.cv-strip,.cv-needs-place,.cv-actions>* {pointer-events:auto}
+.cv-strip,.cv-actions>* {pointer-events:auto}
 .cv-strip {
   position:relative;grid-column:2;justify-self:center;gap:7px;padding:6px;
   max-width:calc(100vw - 610px);border-radius:19px;
 }
 .cv-shell .cv-new {height:34px;width:35px;margin-left:1px}
 .cv-new::before {content:"";height:18px;width:1px;background:var(--cv-line);position:absolute;margin-right:44px}
-.cv-tabs {gap:3px;overflow-x:auto;scrollbar-width:none}
+.cv-tabs {gap:3px;overflow-x:auto;scrollbar-width:none;padding-block:14px 3px;margin-block:-14px -3px}
+.cv-tab-slot {
+  position:relative;flex:none;max-width:100%;
+  @media (prefers-reduced-motion:no-preference) {transition:transform 120ms ease}
+  &[data-cv-held] {z-index:1;transition:none}
+  &[data-cv-held] .cv-btn {cursor:grabbing;transition:none;transform:none;background:var(--cv-card);box-shadow:inset 0 0 0 1px var(--cv-line)}
+}
 .cv-tabs .cv-btn:focus-visible {outline-offset:-2px}
 .cv-actions {grid-column:3;justify-self:end;gap:13px}
 @media (max-width:1100px) {
@@ -162,7 +168,7 @@
 /* Too short for both rows as well, so a full-size widget or drawing takes the tabs' place.
    Back to canvas and Done drawing bring them back. */
 @media (max-width:660px) and (max-height:400px) {
-  .cv-shell:has([data-current-canvas] > :is([data-cv-has-expanded],[data-cv-ink-active])):not(:has(.cv-needs-place .cv-pop)) .cv-strip:not(:has(.cv-pop,[role=menu])) {display:none}
+  .cv-shell:has([data-current-canvas] > :is([data-cv-has-expanded],[data-cv-ink-active])):not(:has(.cv-footer .cv-needs)) .cv-strip:not(:has(.cv-pop,[role=menu])) {display:none}
   .cv-shell .cv-card[data-cv-expanded] {bottom:74px}
   .cv-shell .cv-welcome {
     padding:0;background:none;
@@ -176,7 +182,6 @@
   & span {max-width:155px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   &[aria-current] {background:var(--cv-hover);font-weight:600}
   &[data-cv-reuse] {box-shadow:inset 0 0 0 2px var(--cv-accent);background:var(--cv-hover)}
-  &[data-cv-held] {position:relative;z-index:1;cursor:grabbing;transition:none;transform:none;background:var(--cv-card);box-shadow:inset 0 0 0 1px var(--cv-line)}
   & i {width:19px;height:15px;border-radius:4px;background:linear-gradient(146deg,#ffcd87 43%,#fb7c34 44% 66%,#c63819 67%)}
   & [data-swatch=Mint] {background:linear-gradient(146deg,#c4e69d 43%,#59b49c 44% 66%,#266555 67%)}
   & [data-swatch=Dusk] {background:linear-gradient(146deg,#3e3564 43%,#8b78d4 44% 66%,#6253ad 67%)}
@@ -205,13 +210,14 @@
   & .cv-strip:has([aria-current]):not(:hover,:has(:focus-visible,[aria-expanded=true],[data-cv-held])) {
     background:transparent;box-shadow:none;backdrop-filter:none;pointer-events:none;
     /* Room inside the scrolling row for the pill's ring and shadow. */
-    & .cv-tabs {padding-block:3px 17px;margin-block:-3px -17px}
+    & .cv-tabs {padding-bottom:17px;margin-bottom:-17px}
     & .cv-btn[aria-current] {
       pointer-events:auto;background:var(--cv-glass);
       box-shadow:0 1px 2px #5039110b,0 7px 18px -8px light-dark(#50391125,#0007),0 0 0 1px var(--cv-line);
     }
     /* Keep these in the tab order while focus moves between controls. */
-    & :is(.cv-btn:not([aria-current]),.cv-new,.cv-all) {opacity:0;pointer-events:none}
+    & .cv-btn[aria-current] + .cv-needs-badge {pointer-events:auto}
+    & :is(.cv-btn:not([aria-current]),.cv-new,.cv-all,.cv-all ~ .cv-needs-badge,.cv-btn:not([aria-current]) + .cv-needs-badge) {opacity:0;pointer-events:none}
   }
   & .cv-strip:is(:hover,:has(:focus-visible,[aria-expanded=true],[data-cv-held])) .cv-more-tabs {opacity:0}
   /* Only the Focus toggle shows, as its own pill. The zoom keeps its space,

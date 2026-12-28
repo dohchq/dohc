@@ -10,6 +10,7 @@ const FRAME_MS = 1000 / 60;
 
 interface TabDrag {
   tab: HTMLElement;
+  button: HTMLElement;
   // The tabs it can trade places with, itself included, and its place among them.
   group: HTMLElement[];
   from: number;
@@ -107,7 +108,7 @@ export function useTabDrag(order: string, move: (from: string, to: string) => vo
     release.current?.();
     release.current = null;
     const { tab, group, from, to } = d;
-    if (tab.hasPointerCapture?.(d.pointerId)) tab.releasePointerCapture(d.pointerId);
+    if (d.button.hasPointerCapture?.(d.pointerId)) d.button.releasePointerCapture(d.pointerId);
     if (!d.held) return;
     const nav = tab.parentElement;
     const shown = group.map((item) => item.getBoundingClientRect().left);
@@ -117,7 +118,7 @@ export function useTabDrag(order: string, move: (from: string, to: string) => vo
       item.style.transition = "none";
       shift(item, 0);
     }
-    if (drop && to !== from) flushSync(() => move(tab.dataset.cvTab!, group[to]!.dataset.cvTab!));
+    if (drop && to !== from) flushSync(() => move(tab.dataset.cvSlot!, group[to]!.dataset.cvSlot!));
     // Showing the current tab must not move the row out from under the drop.
     if (nav) nav.scrollLeft = scrollLeft;
     // Each tab is home now. Slide it there from where it was on screen.
@@ -142,13 +143,16 @@ export function useTabDrag(order: string, move: (from: string, to: string) => vo
       travel.current = 0;
       // A finger scrolls the row.
       if (event.button !== 0 || event.pointerType === "touch" || group.length < 2) return;
-      const tab = event.currentTarget;
+      // Slide the badge with its tab, keeping the original button as the click target.
+      const button = event.currentTarget;
+      const tab = button.parentElement!;
       const nav = tab.parentElement!;
       const from = group.indexOf(tab);
       const x = event.clientX;
       const row = (tab.offsetParent ?? nav).getBoundingClientRect().left;
       drag.current = {
         tab,
+        button,
         group,
         from,
         to: from,
@@ -164,7 +168,7 @@ export function useTabDrag(order: string, move: (from: string, to: string) => vo
         at: 0,
         rest: 0,
       };
-      tab.setPointerCapture?.(event.pointerId);
+      button.setPointerCapture?.(event.pointerId);
       const key = (e: KeyboardEvent) => {
         if (e.key !== "Escape" || !drag.current?.held) return;
         e.preventDefault();

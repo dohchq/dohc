@@ -24,6 +24,7 @@ import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
 import { importCanvasFiles } from "./canvasImport";
+import type { QuestionControls } from "./needsYou/NeedsYou";
 import { useTabDrag } from "./tabDrag";
 import { holdTypeAhead, refuseTypeAhead, renameTypeAhead } from "./typeAhead";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
@@ -203,8 +204,7 @@ export function CanvasFooter({
   id: string;
   expanded: boolean;
   picker: ReactNode;
-  /** What waits for the person's answer in this home, beside the tabs. */
-  needsYou?: ReactNode;
+  needsYou?: QuestionControls;
   createLabel: string;
   tabs: {
     id: string;
@@ -303,81 +303,84 @@ export function CanvasFooter({
         }}
       >
         {picker}
+        {needsYou?.badge()}
         <nav className="cv-tabs" aria-label="Open canvases" ref={scrollTabsWithWheel}>
           {tabs.map((tab, index) => {
             const movable =
               tabs[index - 1]?.pinned === tab.pinned || tabs[index + 1]?.pinned === tab.pinned;
             return (
-              <button
-                key={tab.id}
-                data-cv-tab={tab.id}
-                ref={tab.id === id ? current : undefined}
-                aria-current={tab.id === id ? "page" : undefined}
-                className="cv-btn"
-                title={tab.title}
-                aria-description={
-                  movable ? "Drag or press Alt plus Left or Right Arrow to move." : undefined
-                }
-                onPointerDown={(event) =>
-                  drag.press(
-                    event,
-                    [...event.currentTarget.parentElement!.children].filter(
-                      (_, i) => tabs[i]?.pinned === tab.pinned,
-                    ) as HTMLElement[],
-                  )
-                }
-                onPointerMove={drag.track}
-                onPointerUp={drag.track}
-                onPointerCancel={drag.track}
-                onLostPointerCapture={drag.track}
-                aria-haspopup="menu"
-                aria-expanded={target?.id === tab.id}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  drag.cancel();
-                  event.currentTarget.focus({ preventScroll: true });
-                  setMenu({
-                    id: tab.id,
-                    at: { x: event.clientX, y: event.clientY },
-                    keyboard: false,
-                  });
-                }}
-                onKeyDown={(event) => {
-                  if (isContextMenuKey(event)) {
+              <div className="cv-tab-slot" key={tab.id} data-cv-slot={tab.id}>
+                <button
+                  data-cv-tab={tab.id}
+                  ref={tab.id === id ? current : undefined}
+                  aria-current={tab.id === id ? "page" : undefined}
+                  className="cv-btn"
+                  title={tab.title}
+                  aria-description={
+                    movable ? "Drag or press Alt plus Left or Right Arrow to move." : undefined
+                  }
+                  onPointerDown={(event) =>
+                    drag.press(
+                      event,
+                      [...event.currentTarget.closest("nav")!.children].filter(
+                        (_, i) => tabs[i]?.pinned === tab.pinned,
+                      ) as HTMLElement[],
+                    )
+                  }
+                  onPointerMove={drag.track}
+                  onPointerUp={drag.track}
+                  onPointerCancel={drag.track}
+                  onLostPointerCapture={drag.track}
+                  aria-haspopup="menu"
+                  aria-expanded={target?.id === tab.id}
+                  onContextMenu={(event) => {
                     event.preventDefault();
+                    event.stopPropagation();
                     drag.cancel();
-                    const box = event.currentTarget.getBoundingClientRect();
-                    setMenu({ id: tab.id, at: { x: box.left, y: box.top }, keyboard: true });
-                    return;
-                  }
-                  if (!event.altKey || (event.key !== "ArrowLeft" && event.key !== "ArrowRight"))
-                    return;
-                  event.preventDefault();
-                  const next = tabs[index + (event.key === "ArrowLeft" ? -1 : 1)];
-                  if (next?.pinned !== tab.pinned) {
-                    if (!event.repeat) refuse(event.currentTarget);
-                    return;
-                  }
-                  moved.current = event.currentTarget;
-                  moveCanvas(tab.id, next.id);
-                }}
-                onClick={(event) => {
-                  if (drag.dragged(event)) return;
-                  if (expanded || tab.id !== id) select(tab.id);
-                }}
-                onDoubleClick={(event) => {
-                  if (drag.dragged(event)) return;
-                  for (const entry of tab.actions())
-                    if (typeof entry === "object" && "onSelect" in entry && entry.id === "rename")
-                      entry.onSelect();
-                }}
-              >
-                <i aria-hidden data-swatch={tab.style} />
-                <span>{tab.title}</span>
-                {tab.pinned && <Pin size={12} aria-hidden />}
-                {focusMode && tab.id === id && <ChevronDown className="cv-more-tabs" size={13} />}
-              </button>
+                    event.currentTarget.focus({ preventScroll: true });
+                    setMenu({
+                      id: tab.id,
+                      at: { x: event.clientX, y: event.clientY },
+                      keyboard: false,
+                    });
+                  }}
+                  onKeyDown={(event) => {
+                    if (isContextMenuKey(event)) {
+                      event.preventDefault();
+                      drag.cancel();
+                      const box = event.currentTarget.getBoundingClientRect();
+                      setMenu({ id: tab.id, at: { x: box.left, y: box.top }, keyboard: true });
+                      return;
+                    }
+                    if (!event.altKey || (event.key !== "ArrowLeft" && event.key !== "ArrowRight"))
+                      return;
+                    event.preventDefault();
+                    const next = tabs[index + (event.key === "ArrowLeft" ? -1 : 1)];
+                    if (next?.pinned !== tab.pinned) {
+                      if (!event.repeat) refuse(event.currentTarget);
+                      return;
+                    }
+                    moved.current = event.currentTarget;
+                    moveCanvas(tab.id, next.id);
+                  }}
+                  onClick={(event) => {
+                    if (drag.dragged(event)) return;
+                    if (expanded || tab.id !== id) select(tab.id);
+                  }}
+                  onDoubleClick={(event) => {
+                    if (drag.dragged(event)) return;
+                    for (const entry of tab.actions())
+                      if (typeof entry === "object" && "onSelect" in entry && entry.id === "rename")
+                        entry.onSelect();
+                  }}
+                >
+                  <i aria-hidden data-swatch={tab.style} />
+                  <span>{tab.title}</span>
+                  {tab.pinned && <Pin size={12} aria-hidden />}
+                  {focusMode && tab.id === id && <ChevronDown className="cv-more-tabs" size={13} />}
+                </button>
+                {needsYou?.badge({ id: tab.id, title: tab.title })}
+              </div>
             );
           })}
         </nav>
@@ -404,8 +407,7 @@ export function CanvasFooter({
           <Plus size={16} />
         </button>
       </div>
-      {/* Outside the tabs, so it comes and goes without moving one from under the pointer. */}
-      <div className="cv-needs-place">{needsYou}</div>
+      {needsYou?.panel}
       <div className="cv-actions">
         <nav className="cv-dock" aria-label="Canvas tools">
           <div className="cv-zoom">

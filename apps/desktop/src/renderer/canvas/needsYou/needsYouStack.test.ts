@@ -34,6 +34,30 @@ function setup(begun: Set<string> = new Set()) {
 }
 
 describe("needs you stack", () => {
+  it("keeps next and skipped questions on the chosen canvas while the home count stays live", () => {
+    const { stack, top } = setup();
+    const a = chat("a", 1);
+    const b = chat("b", 3);
+    const other = { ...chat("other", 2), channelId: "fair" };
+    stack.readChats(whole(a, other, b));
+    stack.open((q) => q.kind === "chat" && q.channelId === "fair");
+    expect(top()).toBe(other.id);
+    stack.skip(other.id);
+    expect(stack.view()).toMatchObject({ card: null, waiting: 3, skipped: 1 });
+    stack.open((q) => q.kind === "chat" && q.channelId === "shop");
+    expect(stack.view()).toMatchObject({ card: a, after: 1, skipped: 0 });
+    stack.skip(a.id);
+    expect(top()).toBe(b.id);
+    stack.answered(b.id, "Sent");
+    expect(stack.view()).toMatchObject({ card: null, waiting: 2, skipped: 1 });
+    stack.unskip();
+    stack.answered(a.id, "Sent");
+    expect(stack.view()).toMatchObject({ card: null, waiting: 1, skipped: 0 });
+    stack.close();
+    stack.open();
+    expect(top()).toBe(other.id);
+  });
+
   it.each(["chats", "threads"])("shows the oldest question first when %s answer first", (first) => {
     const { stack, top } = setup();
     const older = thread("older", 10);
@@ -139,6 +163,7 @@ describe("needs you stack", () => {
       card: null,
       ended: false,
       waiting: 0,
+      pending: [],
       skipped: 0,
       after: 0,
       unsent: 0,

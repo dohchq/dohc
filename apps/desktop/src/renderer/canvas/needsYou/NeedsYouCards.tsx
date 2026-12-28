@@ -54,6 +54,7 @@ import { QuestionAttachments } from "./QuestionAttachments";
 export const CardBehind = createContext(false);
 
 type CardProps<Question> = {
+  scopeId?: string;
   question: Question;
   ended: boolean;
   home: NeedsYouHome;
@@ -67,6 +68,7 @@ type Answer = { chosenOption?: string; files?: ReturnType<typeof extractChatFile
 /** A message that asked for a decision, answered where the Room would answer it. */
 export function ChatQuestionCard({
   question,
+  scopeId,
   chatRevision,
   ended,
   home,
@@ -218,7 +220,7 @@ export function ChatQuestionCard({
               : "question"
       }
       holdsFocus={holdsFocus}
-      from={canvas?.title}
+      from={canvas?.id === scopeId ? undefined : canvas?.title}
       askedAtMs={question.askedAtMs}
       who={asked && <Author message={asked.message} />}
       open={change ? undefined : chat}
@@ -452,6 +454,7 @@ const endedWords = (decision: ChatDecisionRecord) =>
 /** A question box in T3 Code, answered there from here. dohc keeps no copy of it. */
 export function ThreadQuestionCard({
   question,
+  scopeId,
   ended,
   home,
   store,
@@ -511,7 +514,7 @@ export function ThreadQuestionCard({
     <Card
       shows={shows}
       holdsFocus={holdsFocus}
-      from={canvas?.title}
+      from={canvas?.id === scopeId ? undefined : canvas?.title}
       askedAtMs={question.askedAtMs}
       who={title}
       open={

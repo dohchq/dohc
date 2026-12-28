@@ -521,7 +521,7 @@ function layOutTabs() {
   vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (
     this: HTMLElement,
   ) {
-    return this.dataset.cvTab ? place(this) : 0;
+    return this.dataset.cvSlot ? place(this) : 0;
   });
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
 }
@@ -617,7 +617,7 @@ it("scrolls the row while a dragged tab is held at an end, once it is taken ther
   vi.useFakeTimers();
   const { tab, at } = dragSetup();
   const shop = tab("Shop");
-  const nav = shop.parentElement!;
+  const nav = shop.closest("nav")!;
   vi.spyOn(nav, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 40));
   Object.defineProperty(nav, "clientWidth", { value: 200 });
   // Whole pixels only, as on most screens.
