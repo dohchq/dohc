@@ -650,18 +650,102 @@ it("never attaches a custom answer or a previous choice's note to another choice
   );
 });
 
-it("shows an unsent choice and note when someone else answered", async () => {
-  const home = stubHome([STOCK]);
-  show();
-  const list = await openList();
-  fireEvent.click(await list.findByText("50"));
-  fireEvent.click(list.getByRole("button", { name: "Add a note" }));
+it("restores each choice's note and the custom reply independently, then sends only the selected one", async () => {
+  const { desktop } = stubHome([STOCK]);
+  const first = show();
+  let list = await openList();
+  fireEvent.click(await list.findByText("20"));
+  fireEvent.click(list.getByText("Add a note"));
   fireEvent.change(list.getByLabelText("Note for this choice"), { target: { value: "For today" } });
-  await home.answeredElsewhere("stock", "20");
-  await list.findByText("Already answered: 20");
-  expect(list.getByText("50 For today").textContent).toBe("50\n\nFor today");
-  expect(home.desktop.sendChatMessage).not.toHaveBeenCalled();
+  fireEvent.click(list.getByText("50"));
+  fireEvent.click(list.getByText("Add a note"));
+  fireEvent.change(list.getByLabelText("Note for this choice"), {
+    target: { value: "For Friday" },
+  });
+  fireEvent.click(list.getByText("20"));
+  expect(list.queryByDisplayValue("For today")).toBeTruthy();
+  fireEvent.click(list.getByText("20"));
+  expect(list.queryByRole("textbox")).toBeNull();
+  fireEvent.click(list.getByText("20"));
+  expect(list.queryByDisplayValue("For today")).toBeTruthy();
+  fireEvent.click(list.getByTestId("needs-you-poll-other"));
+  fireEvent.change(list.getByTestId("needs-you-poll-other-input"), { target: { value: "30" } });
+  first.unmount();
+  stores = new Map();
+  show();
+  list = await openList();
+  await list.findByDisplayValue("30");
+  fireEvent.click(list.getByText("50"));
+  expect(list.getByDisplayValue("For Friday")).toBeTruthy();
+  fireEvent.click(list.getByTestId("needs-you-poll-cancel"));
+  fireEvent.click(list.getByTestId("needs-you-poll-other"));
+  expect(list.getByDisplayValue("30")).toBeTruthy();
+  fireEvent.click(list.getByText("20"));
+  expect(list.getByDisplayValue("For today")).toBeTruthy();
+  fireEvent.click(list.getByTestId("needs-you-poll-send"));
+  await list.findByText("All clear");
+  expect(desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      body: "20\n\nFor today",
+      resolves: [{ messageId: "stock", chosenOption: "20" }],
+    }),
+  );
 });
+
+it.each(["before sending", "during the send", "after the mark failed"])(
+  "recovers every unsent alternative separately when someone else answers %s",
+  async (when) => {
+    const home = stubHome([STOCK]);
+    show();
+    const list = await openList();
+    fireEvent.click(await list.findByTestId("needs-you-poll-other"));
+    fireEvent.change(list.getByTestId("needs-you-poll-other-input"), { target: { value: "30" } });
+    fireEvent.click(list.getByText("20"));
+    fireEvent.click(list.getByText("Add a note"));
+    fireEvent.change(list.getByLabelText("Note for this choice"), {
+      target: { value: "For today" },
+    });
+    fireEvent.click(list.getByText("50"));
+    fireEvent.click(list.getByText("Add a note"));
+    fireEvent.change(list.getByLabelText("Note for this choice"), {
+      target: { value: "For Friday" },
+    });
+    const sent = deferred<unknown>();
+    const message = { id: "reply", threadId: "t" };
+    if (when !== "before sending") {
+      home.desktop.sendChatMessage.mockReturnValueOnce(sent.promise);
+      fireEvent.click(list.getByTestId("needs-you-poll-send"));
+      if (when === "after the mark failed") {
+        await act(async () =>
+          sent.resolve({
+            message,
+            resolveFailures: [{ messageId: "stock", failure: "Busy" }],
+          }),
+        );
+        await list.findByTestId("needs-you-mark-again");
+      }
+    }
+    await home.answeredElsewhere("stock", "20");
+    if (when === "during the send") {
+      await act(async () =>
+        sent.resolve({
+          message,
+          resolved: [{ messageId: "stock", resolvedByMessageId: "other" }],
+        }),
+      );
+    }
+    await list.findByText("Already answered: 20");
+    expect(list.getByText("20 For today").textContent).toBe("20\n\nFor today");
+    expect(list.getByText("30").textContent).toBe("30");
+    if (when === "before sending") {
+      expect(list.getByText("50 For Friday").textContent).toBe("50\n\nFor Friday");
+      expect(home.desktop.sendChatMessage).not.toHaveBeenCalled();
+    } else {
+      expect(list.queryByText(/For Friday/u)).toBeNull();
+      expect(home.desktop.sendChatMessage).toHaveBeenCalledTimes(1);
+    }
+  },
+);
 
 it("leaves a note visible on Escape and keeps it out of a custom answer", async () => {
   const { desktop } = stubHome([STOCK]);

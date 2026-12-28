@@ -1,3 +1,4 @@
+import { choiceReplyBody } from "@dohc/interface-words/notices";
 import { z } from "zod";
 import type { ThreadAnswerDrafts } from "../../workbench/AgentThreadAnswerDialog";
 
@@ -6,8 +7,8 @@ import type { ThreadAnswerDrafts } from "../../workbench/AgentThreadAnswerDialog
 
 const ChatDraft = z.object({
   option: z.string().optional(),
-  // A choice can coexist with an earlier custom answer in text. Never send that as its note.
-  note: z.string().optional(),
+  // Option labels are arbitrary strings. Keep them as map entries, separate from the custom answer.
+  notes: z.array(z.tuple([z.string(), z.string()])).optional(),
   text: z.string(),
   // A reply that saved while its question stayed open. Trying again marks the question answered with this reply and
   // never posts another.
@@ -16,11 +17,32 @@ const ChatDraft = z.object({
     .optional(),
 });
 export type ChatDraft = z.infer<typeof ChatDraft>;
+const SavedChat = ChatDraft.extend({ note: z.string().optional() }).transform(
+  ({ note, ...draft }) => {
+    // Older drafts kept only the selected option's note.
+    if (note && draft.option !== undefined && !draft.notes) draft.notes = [[draft.option, note]];
+    return draft;
+  },
+);
 const ThreadDraft = z.object({ picked: z.array(z.number()), own: z.boolean(), text: z.string() });
 const Saved = z.object({
-  chats: z.array(z.tuple([z.string(), ChatDraft])),
+  chats: z.array(z.tuple([z.string(), SavedChat])),
   threads: z.array(z.tuple([z.string(), z.array(z.tuple([z.number(), ThreadDraft]))])),
 });
+
+/** Keep hidden alternatives for recovery, excluding the reply that already reached the Room. */
+export function unsentChatAnswers({ notes, text, posted }: ChatDraft): string[] {
+  const wasSent = (option: string | undefined, body: string) =>
+    posted?.chosenOption === option && posted?.body === body;
+  const answers: string[] = [];
+  for (const [option, note] of notes ?? []) {
+    if (!note.trim()) continue;
+    const body = choiceReplyBody(option, note);
+    if (!wasSent(option, body)) answers.push(body);
+  }
+  if (text.trim() && !wasSent(undefined, text.trim())) answers.push(text);
+  return answers;
+}
 
 const readSaved = (text: string | null) => {
   const { chats, threads } =
@@ -54,7 +76,7 @@ const NO_THREAD: ThreadAnswerDrafts = new Map();
 export interface NeedsYouDrafts {
   chat(id: string): ChatDraft;
   thread(id: string): ThreadAnswerDrafts;
-  setChat(id: string, draft: ChatDraft): void;
+  setChat(id: string, change: ChatDraft | ((current: ChatDraft) => ChatDraft)): void;
   setThread(id: string, change: (current: ThreadAnswerDrafts) => ThreadAnswerDrafts): void;
   /** Whether the draft holds words of the person's that weren't sent. Marks alone are quick to make again. */
   written(id: string): boolean;
@@ -131,11 +153,14 @@ export function createNeedsYouDrafts(options: {
   return {
     chat: (id) => chats.get(id) ?? NO_CHAT,
     thread: (id) => threads.get(id) ?? NO_THREAD,
-    setChat(id, draft) {
+    setChat(id, change) {
       load();
+      const current = chats.get(id) ?? NO_CHAT;
+      const draft = typeof change === "function" ? change(current) : change;
       // It may be written from before another window sent a reply.
-      const posted = draft.posted ?? chats.get(id)?.posted;
-      if (draft.option === undefined && !draft.text && !posted) chats.delete(id);
+      const posted = draft.posted ?? current.posted;
+      if (draft.option === undefined && !draft.text && !draft.notes?.length && !posted)
+        chats.delete(id);
       else chats.set(id, posted ? { ...draft, posted } : draft);
       changed();
     },
@@ -147,7 +172,7 @@ export function createNeedsYouDrafts(options: {
     written(id) {
       const chat = chats.get(id);
       return (
-        (!chat?.posted && !!(chat?.note?.trim() || chat?.text.trim())) ||
+        (chat !== undefined && unsentChatAnswers(chat).length > 0) ||
         [...(threads.get(id)?.values() ?? [])].some(({ text }) => !!text.trim())
       );
     },
