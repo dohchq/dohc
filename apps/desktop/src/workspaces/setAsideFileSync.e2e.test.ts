@@ -54,6 +54,76 @@ const picture = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]);
 afterEach(() => readLocalStateFrom(null));
 
 describe.skipIf(engine.missing)("a file from another computer that this one can't hold", () => {
+  it("keeps files on the other computer when a rule starts leaving them out", async () => {
+    const note = "renders/note.md";
+    const photo = "renders/picture.png";
+    const missing = "renders/missing.md";
+    await twoDevices({
+      seed: async (here) => {
+        await write(here, note, "shared\n");
+        await write(here, photo, picture);
+        await write(here, missing, "also shared\n");
+      },
+      work: async (here, there) => {
+        await pull(there);
+        expect(await text(there, note)).toBe("shared\n");
+        expect(await readFile(join(there.root, photo))).toEqual(picture);
+        await there.reopen(async (root) => {
+          await leaveOutRenders(root);
+          await rm(join(root, missing));
+        });
+        await writeFile(join(there.root, note), "private\n");
+        await restartLookAndSend(there, here);
+        expect([note, photo, missing].filter((path) => !has(here, path))).toEqual([]);
+        expect(await deletedPaths(there)).toEqual([]);
+        expect(await text(here, note)).toBe("shared\n");
+        expect(await readFile(join(here.root, photo))).toEqual(picture);
+        const { sessions, workspace } = there.daemon;
+        await sessions.run(workspace, async (binding) => {
+          const { workspaceId } = workspace;
+          const adapter = new VersionedLiveAdapter(binding.client, binding.workspace, {
+            workspaceId,
+          });
+          const version = { workspaceId, versionId: "main" };
+          expect(await adapter.readTextFile({ ...version, path: note })).toBeNull();
+          expect(await adapter.readBinaryFile({ ...version, path: photo })).toBeNull();
+          expect(await adapter.listTextFileMetadata({ ...version, under: "renders" })).toEqual([]);
+        });
+        await expect(openEditor(there.daemon, note)).rejects.toMatchObject({
+          code: "uncaptured-artifact",
+        });
+
+        await write(here, note, "new shared text\n");
+        await push(here);
+        await pull(there);
+        expect(await text(there, note)).toBe("private\n");
+        await rm(join(there.root, ".dohc/files.toml"));
+        await there.daemon.reconcileCapture();
+        await pull(there);
+        expect(await text(there, note)).toBe("new shared text\n");
+        expect(await text(there, missing)).toBe("also shared\n");
+        await expectPullOriginal(there, note, Buffer.from("private\n"));
+
+        // Change the rules again while running. A real deletion on the other
+        // computer must leave this computer's own file alone.
+        await leaveOutRenders(there.root);
+        await there.daemon.reconcileCapture();
+        const own = Buffer.from([0, 3, 2, 1]);
+        await writeFile(join(there.root, photo), own);
+        await there.daemon.reconcileCapture();
+        await push(there);
+        await pull(here);
+        expect(await readFile(join(here.root, photo))).toEqual(picture);
+        await rm(join(here.root, photo));
+        await here.daemon.reconcileCapture();
+        await push(here);
+        await pull(there);
+        expect(await readFile(join(there.root, photo))).toEqual(own);
+        expect(await deletedPaths(there)).toEqual([photo]);
+      },
+    });
+  }, 120_000);
+
   for (const { why, folder, prepare, skip } of [
     {
       why: "this computer's rules leave out",

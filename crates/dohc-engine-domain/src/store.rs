@@ -878,6 +878,9 @@ impl<'a> VersionedTextStore<'a> {
                      LEFT JOIN blobs b ON b.sha256 = s.blob_sha256 \
                      LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
                      WHERE s.workspace_id = ?1 AND s.version_id = ?2 AND s.path > ?3 \
+                       AND NOT EXISTS (SELECT 1 FROM set_aside_files f \
+                         WHERE f.workspace_id = s.workspace_id AND f.version_id = s.version_id \
+                           AND f.path = s.path AND f.reason = 'rules') \
                      ORDER BY s.path LIMIT ?4",
                 )
                 .map_err(DomainError::sql_corrupt)?;

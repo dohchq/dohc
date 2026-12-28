@@ -341,7 +341,7 @@ export async function typeAtEnd(editor: OpenEditor, text: string): Promise<void>
 export interface Device {
   daemon: LiveDaemonCapture;
   root: string;
-  reopen(): Promise<void>;
+  reopen(whileClosed?: (root: string) => Promise<void>): Promise<void>;
 }
 
 /** Windows keeps private saves out of the ordinary list. Other desktops
@@ -405,8 +405,9 @@ export async function twoDevices(options: {
     const opened: Device = {
       root,
       daemon: await first({ workspaceId, rootPath: root, relay }),
-      async reopen() {
+      async reopen(whileClosed) {
         await opened.daemon.close();
+        await whileClosed?.(root);
         opened.daemon = await openLiveDaemonCapture({ workspaceId, rootPath: root, relay });
       },
     };

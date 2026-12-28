@@ -33,7 +33,7 @@ it("names the files missing from this computer and why, until they arrive", () =
     tone: "warning",
     message: expect.stringContaining("rename it on another device"),
   });
-  expect(row("3 files")).toMatchObject({
+  expect(row("3 files are excluded from sync here")).toMatchObject({
     message: expect.stringContaining(".dohc/files.toml"),
     paths: rules.paths,
     lastLine: "And 1 more.",

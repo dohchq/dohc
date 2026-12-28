@@ -14,7 +14,7 @@ function messageFor(reason: Reason, one: boolean): string {
         ? `This computer can't use the name of this file, or of a folder it is in. ${kept} To get it here, rename it on another device.`
         : `This computer can't use the names of these files, or of folders they are in. ${kept} To get them here, rename them on another device.`;
     case "rules":
-      return `The rules in .dohc/files.toml leave ${one ? "this file" : "these files"} out of this computer's folder. ${kept} To get ${one ? "it" : "them"} here, change those rules.`;
+      return `The rules in .dohc/files.toml exclude ${one ? "this file" : "these files"} from sync on this computer. ${kept} Any local edits stay here.`;
     case "storage":
       return "This drive can’t safely save protected files. They stay in encrypted History. Use a local NTFS drive to keep them on this computer.";
     case "waiting":
@@ -58,9 +58,13 @@ export function useSetAsideFileNotices(
         tone: "warning",
         quiet,
         title:
-          count === 1
-            ? `Not on this computer: ${paths[0]}`
-            : `${count} files are not on this computer`,
+          reason === "rules"
+            ? count === 1
+              ? `Excluded from sync here: ${paths[0]}`
+              : `${count} files are excluded from sync here`
+            : count === 1
+              ? `Not on this computer: ${paths[0]}`
+              : `${count} files are not on this computer`,
         message: messageFor(reason, count === 1),
         ...(count > 1 ? { paths } : {}),
         ...(more > 0 ? { lastLine: `And ${more} more.` } : {}),

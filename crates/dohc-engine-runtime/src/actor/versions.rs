@@ -1526,6 +1526,8 @@ fn plan_plaintext_switch(
         root_dir,
     )?;
     let mut previous_inner = PreviousPaths::new(workspace_id, previous_version_id);
+    let local_only = policy.files_policy.is_none()
+        || store.read_with(|conn| dohc_engine_sync::workspace_is_local_only(conn, workspace_id))?;
     let mut projections = Vec::new();
     for snapshot in &target {
         if token.is_cancelled() {
@@ -1549,9 +1551,9 @@ fn plan_plaintext_switch(
             )
             .tracked
         {
-            // The folder lacks what another computer put here, and capture
-            // must not read that as a deletion.
-            if !snapshot.captured {
+            // A captured head can also be shared. The next look at this
+            // version must not mistake the rule for a deletion.
+            if !snapshot.captured || !local_only {
                 aside.push((snapshot.path.clone(), SetAsideReason::Rules));
             }
             continue;

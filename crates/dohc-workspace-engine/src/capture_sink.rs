@@ -17,7 +17,7 @@ use dohc_engine_files::{
 };
 use dohc_engine_runtime::actor::{
     CAPTURE_NEW_FILE_LIVE, CAPTURE_WAITS_FOR_PULL, CAPTURE_WAITS_FOR_SWITCH,
-    CAPTURE_WRITE_WAITS_FOR_SESSION, CapturePlacementPath, FileHead,
+    CAPTURE_WRITE_WAITS_FOR_SESSION, CapturePlacementPath, CaptureRetireCause, FileHead,
 };
 use dohc_engine_runtime::search::{
     FilesPolicyRule, SearchPolicySnapshot, read_engine_search_policy, resolve_effective_policy,
@@ -1288,7 +1288,7 @@ impl StoreCaptureSink {
     /// None for a plain live delete); the pass correlation id always rides so
     /// a mid-pass delete cannot split the history group.
     fn retire_head(&self, path: &str, summary: Option<String>) -> Result<(), CaptureError> {
-        self.retire_head_with(path, summary, true, false, None, None)
+        self.retire_head_with(path, summary, true, CaptureRetireCause::Replaced)
             .map(|_| ())
     }
 
@@ -1302,8 +1302,13 @@ impl StoreCaptureSink {
         summary: Option<String>,
         seen_sha256: Option<&str>,
     ) -> Result<(), CaptureError> {
-        self.retire_head_with(path, summary, true, true, seen_sha256, None)
-            .map(|_| ())
+        self.retire_head_with(
+            path,
+            summary,
+            true,
+            CaptureRetireCause::Missing(seen_sha256.map(str::to_owned)),
+        )
+        .map(|_| ())
     }
 
     /// A deleted file's head waits while its document is open: the session
@@ -1364,6 +1369,11 @@ impl StoreCaptureSink {
                 .map(|()| RetireOutcome::Retired)
             }
             (PathClassification::Tracked, Some(normalized)) if normalized == path => {
+                // The rule and the local removal can both happen while closed.
+                if !self.policy_tracks(path)? {
+                    self.retire_policy_excluded(path)?;
+                    return Ok(RetireOutcome::Retired);
+                }
                 // As in `StdAbsenceProbe`, refuse to retire a regular file
                 // that reappeared since the scan. Keep the path dirty so
                 // the next scan captures the live content.
@@ -1409,9 +1419,10 @@ impl StoreCaptureSink {
             path,
             self.provenance.for_path(path).summary,
             true,
-            false,
-            None,
-            Some(to),
+            CaptureRetireCause::Respelled {
+                to: to.path.clone(),
+                sha256: to.sha256.clone(),
+            },
         ) {
             Ok(retired) => {
                 if retired && self.policy_tracks(path)? {
@@ -1429,11 +1440,10 @@ impl StoreCaptureSink {
         path: &str,
         summary: Option<String>,
         allow_ydoc_origin: bool,
-        confirm_absent: bool,
-        seen_sha256: Option<&str>,
-        respelled_to: Option<&Respelling>,
+        cause: CaptureRetireCause,
     ) -> Result<bool, CaptureError> {
         let root_guard = self.root_guard()?;
+        let confirm_absent = matches!(cause, CaptureRetireCause::Missing(_));
         let input = CaptureRetire {
             workspace_id: self.workspace_id.clone(),
             version_id: self.version_id.clone(),
@@ -1449,27 +1459,16 @@ impl StoreCaptureSink {
             only_if_capture_origin: !(confirm_absent && dohc_engine_files::is_access_marker(path)),
             allow_ydoc_origin,
         };
-        let result = self.batch_retry.run_single(|| match respelled_to {
-            Some(to) => self.actor.capture_retire_respelled_blocking_guarded(
+        let result = self.batch_retry.run_single(|| {
+            self.actor.capture_retire_blocking_guarded(
                 input.clone(),
-                to.path.clone(),
-                to.sha256.clone(),
+                cause.clone(),
                 self.shadow_root.clone(),
                 Arc::new(self.self_writes.clone()),
                 self.leases.clone(),
                 Arc::new(NoFaults),
                 Arc::clone(&root_guard),
-            ),
-            None => self.actor.capture_retire_materialized_blocking_guarded(
-                input.clone(),
-                self.shadow_root.clone(),
-                confirm_absent,
-                seen_sha256.map(str::to_owned),
-                Arc::new(self.self_writes.clone()),
-                self.leases.clone(),
-                Arc::new(NoFaults),
-                Arc::clone(&root_guard),
-            ),
+            )
         });
         match result {
             Ok(result) => {
@@ -1481,7 +1480,9 @@ impl StoreCaptureSink {
             // A name the store refuses to address can never hold a head;
             // there is nothing to retire.
             Err(RuntimeError::Domain(DomainError::InvalidPath { .. })) => Ok(false),
-            Err(RuntimeError::Sync(RetryableState { .. })) if respelled_to.is_some() => {
+            Err(RuntimeError::Sync(RetryableState { .. }))
+                if matches!(cause, CaptureRetireCause::Respelled { .. }) =>
+            {
                 Err(RESPELLED_RETIRE_WAITS)
             }
             Err(RuntimeError::Sync(RetryableState { reason }))
@@ -2017,20 +2018,21 @@ impl StoreCaptureSink {
         }
     }
 
-    /// Retire a path the current policy excludes, without the absence check.
-    ///
-    /// The driver calls this for `retained_unread` paths: they are still on
-    /// disk by definition (that is why the scanner retained them), so the
-    /// public [`CaptureSink::retire`] would refuse with a reappearance
-    /// guard and the narrowed head would survive forever. Policy exclusion is
-    /// an OWNERSHIP decision — presence on disk is irrelevant to it — while
-    /// the ownership and canonical-name guards still apply.
+    /// A rule gives up the disk path whether present, missing or unreadable.
+    /// A shared head stays in History, just as if the rule preceded the pull.
     pub fn retire_policy_excluded(&mut self, path: &str) -> Result<(), CaptureError> {
         match classify_engine_file_path_normalized(path) {
             (PathClassification::Ignored, _) => Ok(()),
             (PathClassification::Secret, _) => Ok(()),
             (PathClassification::Tracked, Some(normalized)) if normalized == path => {
-                self.retire_head(path, Some("Stopped tracking by policy".to_owned()))
+                self.self_writes.clear_path(&self.workspace_id, path);
+                self.retire_head_with(
+                    path,
+                    Some("Stopped tracking by policy".to_owned()),
+                    true,
+                    CaptureRetireCause::Excluded,
+                )
+                .map(|_| ())
             }
             (PathClassification::Tracked, _) => Ok(()),
         }
@@ -2169,20 +2171,7 @@ impl CaptureSink for StoreCaptureSink {
             return Ok(IngestOutcome::NotOwned);
         }
         if !self.policy_tracks(path)? {
-            // Retire the stale head when `.dohc/files.toml` stops tracking
-            // the path so the engine no longer serves opted-out content.
-            //
-            // The driver rebuilds from captured state after a policy change.
-            // Narrowed entries get a sentinel hash so unchanged files reach
-            // this branch. Retaining those entries also preserves deletion
-            // detection for files removed while the workspace was closed.
-            //
-            // A pending self-write identity must not outlive the exclusion:
-            // if the path is tracked again later with the old settled bytes
-            // on disk, a stale entry would suppress a genuine external
-            // revert.
-            self.self_writes.clear_path(&self.workspace_id, path);
-            self.retire_head(path, Some("Stopped tracking by policy".to_owned()))?;
+            self.retire_policy_excluded(path)?;
             return Ok(IngestOutcome::NotOwned);
         }
         if !self.policy_admits_new_file(path) && !self.respelled.contains(path) {
@@ -2266,9 +2255,7 @@ impl CaptureSink for StoreCaptureSink {
                     path,
                     Some("Stopped tracking non-text content".to_owned()),
                     false,
-                    false,
-                    None,
-                    None,
+                    CaptureRetireCause::Replaced,
                 )?;
                 if !retired {
                     self.unchanged_non_ownable.insert(path.to_owned());
@@ -2312,6 +2299,10 @@ impl CaptureSink for StoreCaptureSink {
             && stored_under_other_spelling(&self.shadow_root, path);
         if !respelled {
             return self.retire(path).map(RespelledRetire::from);
+        }
+        if !self.policy_tracks(path)? {
+            self.retire_policy_excluded(path)?;
+            return Ok(RespelledRetire::Retired);
         }
         match self.record_respelling(path, to)? {
             Some(settled) => Ok(settled),

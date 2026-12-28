@@ -4185,6 +4185,15 @@ export function createWorkspaceEngineCapture(
           throw new YDocSessionUnreleasedError(input.path, dischargeError);
         }
       }
+      // The shared page can still be in History while the file on this
+      // computer is private. Opening that file must use the plain editor.
+      if (
+        !retained &&
+        !policyTracksPath(input.path, await readPolicyForTask()) &&
+        (await absentHeadDiskState(rootPath, input.path)) !== "missing"
+      ) {
+        throw new YDocUncapturedArtifactError(input.path);
+      }
       // Resolve the active version through this capture's store, then open the
       // provider through the same Rust workspace-session owner. Capture,
       // version work, and Y.Doc work therefore share one daemon workspace lease.
