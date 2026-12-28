@@ -184,6 +184,21 @@ function widgetSummary(target: TableTarget, table: CollectionTable, view: Collec
 const entersAgain = ({ request }: KeptChange["change"], table: CollectionTable) =>
   table.createFields.length > 0 || !("values" in request && request.values);
 
+function useReloadOnReturn(collections: WorkspaceCollections | null) {
+  useEffect(() => {
+    if (!collections) return;
+    let away = AppState.currentState === "background";
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "background") away = true;
+      else if (next === "active" && away) {
+        away = false;
+        void collections.reload();
+      }
+    });
+    return () => subscription.remove();
+  }, [collections]);
+}
+
 function Records({
   collections,
   datasetId,
@@ -211,17 +226,7 @@ function Records({
     void collections.open(datasetId, target);
     return () => collections.close(datasetId);
   }, [collections, datasetId, target]);
-  useEffect(() => {
-    let away = false;
-    const subscription = AppState.addEventListener("change", (next) => {
-      if (next === "background") away = true;
-      else if (next === "active" && away) {
-        away = false;
-        void collections.reload();
-      }
-    });
-    return () => subscription.remove();
-  }, [collections]);
+  useReloadOnReturn(collections);
   const reload = useCallback(() => void collections.reload(), [collections]);
   const more = useCallback(() => void collections.more(), [collections]);
   const view = state?.datasetId === datasetId && state.target === target ? state : null;
@@ -719,6 +724,8 @@ export function RecordScreen() {
     collections?.subscribe ?? nothing,
     useCallback(() => collections?.view() ?? null, [collections]),
   );
+  // Only a record opened directly from a canvas or app has no list underneath to refresh it.
+  useReloadOnReturn(view?.target?.recordId !== undefined ? collections : null);
   const changes = useSyncExternalStore(
     collections?.subscribe ?? nothing,
     useCallback(() => collections?.changes() ?? NO_CHANGES, [collections]),
