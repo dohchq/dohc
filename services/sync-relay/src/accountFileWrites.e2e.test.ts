@@ -72,6 +72,7 @@ import { createShowOnPhone } from "../../../apps/desktop/src/workspaces/showOnPh
 import { installWorkspaceDataKey } from "../../../apps/desktop/src/workspaces/workspaceDataKey";
 import { readLocalStateFrom } from "../../../apps/desktop/src/workspaces/workspaceLocalState";
 import { createWorkspaceEngineCapture } from "../../../apps/desktop/src/workspaces/workspaceEngineCapture";
+import { deleteWorkspacePathByHand } from "../../../apps/desktop/src/workspaces/workspaceFileMoves";
 import { bootstrapJoinedWorkspace } from "../../../apps/desktop/src/workspaces/workspaceJoinEnrollment";
 import {
   AUTOMATION_REPLICA_BEARER_PREFIX,
@@ -156,7 +157,6 @@ async function startRealStack(
     pullLimitOverride?: () => number | null;
     maxVisibleSeq?: () => number | null;
     onLogFetch?: () => void;
-    saveEveryMs?: number;
     phoneSignedOut?: () => boolean;
   } = {},
 ) {
@@ -321,7 +321,6 @@ async function startRealStack(
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  const hostErrors: unknown[] = [];
   selfHost = await startSelfHostedLiveHost({
     trustedAccount: (accountId) => ({ accountId, name: "Owner" }),
     storage,
@@ -333,7 +332,6 @@ async function startRealStack(
     key,
     reconcileIntervalMs: 100,
     onError: (error) => {
-      hostErrors.push(error);
       console.error("[test-selfHost]", error);
     },
   });
@@ -359,7 +357,7 @@ async function startRealStack(
     maxAppliedBytes: Math.min(bounds.maxSubmissionBytes, bounds.maxAppliedUpdateBytes),
     policy: namedLiveConfig.validation,
     validate: namedLiveConfig.validate,
-    saveEveryMs: options.saveEveryMs ?? 100,
+    saveEveryMs: 100,
     async openSaver(document, signal) {
       const ownerUserId = storage.workspaces.owner(document.workspaceId);
       if (!ownerUserId) throw new Error("Workspace has no owner.");
@@ -593,8 +591,6 @@ async function startRealStack(
     origin,
     storage,
     copies: () => copies!,
-    selfHost: () => selfHost!,
-    rooms: () => rooms!,
     phoneOp,
     requestOp,
     openPhoneLive,
@@ -625,16 +621,28 @@ function openPhoneCanvases(stack: Awaited<ReturnType<typeof startRealStack>>) {
   return { data, signIn, model };
 }
 
-async function openDesktop(stack: Awaited<ReturnType<typeof startRealStack>>) {
-  const desktopRoot = join(stack.root, "desktop");
+async function openDesktop(
+  stack: Awaited<ReturnType<typeof startRealStack>>,
+  arrival?: "desktop-a" | "desktop-b",
+) {
+  const desktopRoot = join(stack.root, arrival ?? "desktop");
   await mkdir(desktopRoot, { recursive: true });
   const desktop = await openLiveDaemonWorkspace(
     { workspaceId: WORKSPACE, rootPath: desktopRoot },
     { maxRestarts: 0, allowInsecureLoopbackForTests: false },
   );
   cleanup.push(() => desktop.close());
-  // Writers of `.dohc/local` ask the engine's open, as the desktop's do.
-  readLocalStateFrom(desktop.sessions);
+  const startCapture = () => {
+    const desktopCapture = createWorkspaceEngineCapture({
+      ...desktop.workspace,
+      rustEngineSessions: desktop.sessions,
+    });
+    cleanup.push(() => desktopCapture.stop());
+    return desktopCapture;
+  };
+  // The two arrival orders start capture before joining and have no single local-state reader.
+  const earlyCapture = arrival && startCapture();
+  if (!arrival) readLocalStateFrom(desktop.sessions);
   const relay = desktop.relay.bind({ ...desktop.workspace, relay: stack.relayConnection });
   const probe = await probeRelayWorkspace({
     workspaceId: WORKSPACE,
@@ -646,12 +654,16 @@ async function openDesktop(stack: Awaited<ReturnType<typeof startRealStack>>) {
     transport: relay,
     installDataKey: async (key) => await installWorkspaceDataKey(desktopRoot, key),
   });
-  const desktopCapture = createWorkspaceEngineCapture({
-    ...desktop.workspace,
-    rustEngineSessions: desktop.sessions,
-  });
-  cleanup.push(() => desktopCapture.stop());
-  return { desktop, desktopRoot, relay, desktopCapture };
+  const desktopCapture = earlyCapture ?? startCapture();
+  const push = async () => {
+    for (let more = true; more;) more = (await relay.push()).hasMore;
+  };
+  const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
+  const onDesktop = <T>(work: (files: VersionedLiveAdapter) => Promise<T>) =>
+    desktop.sessions.run(desktop.workspace, async ({ client, workspace: handle }) =>
+      work(new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE })),
+    );
+  return { desktop, desktopRoot, relay, desktopCapture, push, pull, onDesktop };
 }
 
 describe.skipIf(engine.missing)(
@@ -751,8 +763,8 @@ describe.skipIf(engine.missing)(
         expect(
           await stack.phoneOp("createCanvas", { requestId, title: "Another trip" }),
         ).toMatchObject({ ok: false });
-        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
-        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        const { desktop, desktopRoot, push, pull } = await openDesktop(stack);
+        await pull();
         const layout = Layout.parse(JSON.parse(await readFile(join(desktopRoot, path), "utf8")));
         expect(layout).toMatchObject({
           id: requestId,
@@ -785,7 +797,7 @@ describe.skipIf(engine.missing)(
               metadata: { origin: "api" },
             });
           });
-          for (let more = true; more;) more = (await relay.push()).hasMore;
+          await push();
         };
         const before = KnownCard.parse(layout.cards[0]);
         const other = {
@@ -828,7 +840,7 @@ describe.skipIf(engine.missing)(
         expect(await phone.arrangeCanvas(moves)).toMatchObject(first);
         await stack.restartCopies();
         expect(await phone.arrangeCanvas(moves)).toMatchObject(first);
-        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        await pull();
         const moved = { ...before, bounds: { ...before.bounds, ...moves.changes[0]!.to } };
         const readDisk = async () =>
           Layout.parse(JSON.parse(await readFile(join(desktopRoot, path), "utf8")));
@@ -843,7 +855,7 @@ describe.skipIf(engine.missing)(
         };
         expect(await arrange(remove)).toMatchObject(first);
         expect(await arrange(moves)).toMatchObject(stale);
-        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        await pull();
         expect((await readDisk()).cards).toEqual([other]);
         for (const broken of ["{", "{}"]) {
           await writeLayout(broken);
@@ -879,15 +891,7 @@ describe.skipIf(engine.missing)(
         });
         await live.disconnect();
 
-        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
-        const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
-        const push = async () => {
-          for (let more = true; more;) more = (await relay.push()).hasMore;
-        };
-        const onDesktop = <T>(work: (files: VersionedLiveAdapter) => Promise<T>) =>
-          desktop.sessions.run(desktop.workspace, async ({ client, workspace: handle }) =>
-            work(new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE })),
-          );
+        const { desktopRoot, push, pull, onDesktop } = await openDesktop(stack);
         const file = {
           workspaceId: WORKSPACE,
           versionId: "main",
@@ -929,11 +933,7 @@ describe.skipIf(engine.missing)(
       "matches the Room of a desktop canvas for a phone canvas move and respects desktop undo",
       async () => {
         const stack = await startRealStack();
-        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
-        const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
-        const push = async () => {
-          for (let more = true; more;) more = (await relay.push()).hasMore;
-        };
+        const { desktop, desktopRoot, push, pull } = await openDesktop(stack);
         await pull();
         const workspaceId = WORKSPACE;
         const layout = newCanvas("Route", randomUUID());
@@ -1090,11 +1090,7 @@ describe.skipIf(engine.missing)(
             })
           ).status,
         ).toBe(400);
-        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
-        const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
-        const push = async () => {
-          for (let more = true; more;) more = (await relay.push()).hasMore;
-        };
+        const { desktop, desktopRoot, push, pull } = await openDesktop(stack);
         await pull();
         const read = async () => JSON.parse(await readFile(join(desktopRoot, path), "utf8"));
         expect((await read()).elements).toMatchObject([
@@ -1294,8 +1290,8 @@ describe.skipIf(engine.missing)(
         });
         const at = placed[reference];
         const created = at?.kind === "file" ? at.currentChange?.id : undefined;
-        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
-        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        const { desktop, desktopRoot, push, pull } = await openDesktop(stack);
+        await pull();
         expect(JSON.parse(await readFile(join(desktopRoot, canvas.path), "utf8"))).toEqual(saved);
         await desktop.sessions.run(desktop.workspace, async ({ client, workspace }) => {
           const files = new VersionedLiveAdapter(client, workspace, { workspaceId });
@@ -1307,7 +1303,7 @@ describe.skipIf(engine.missing)(
           });
         });
         const writeOnDesktop = async (cards: Layout["cards"]) => {
-          await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+          await pull();
           await desktop.sessions.run(desktop.workspace, async ({ client, workspace }) => {
             const files = new VersionedLiveAdapter(client, workspace, { workspaceId });
             await files.writeTextFile({
@@ -1319,7 +1315,7 @@ describe.skipIf(engine.missing)(
               metadata: { origin: "api" },
             });
           });
-          for (let more = true; more;) more = (await relay.push()).hasMore;
+          await push();
         };
         // A second desktop can publish a reference that sorts before the one on the canvas.
         stack.storage.appendLogBatch({
@@ -1451,8 +1447,7 @@ describe.skipIf(engine.missing)(
           "createCanvas",
           { requestId: id, title: "Route" },
         );
-        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
-        const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        const { desktop, desktopRoot, push, pull } = await openDesktop(stack);
         await pull();
         const layout = Layout.parse(JSON.parse(await readFile(join(desktopRoot, path), "utf8")));
         const before = KnownCard.parse(layout.cards[0]);
@@ -1477,7 +1472,7 @@ describe.skipIf(engine.missing)(
           changes: [{ before, to: { x: 445, y: 222 } }],
         };
         expect(await stack.phoneOp("arrangeCanvas", move)).toMatchObject({ ok: true, objectId });
-        for (let more = true; more;) more = (await relay.push()).hasMore;
+        await push();
         await pull();
         const conflicts = await desktop.sessions.run(desktop.workspace, ({ client, workspace }) =>
           new VersionedLiveAdapter(client, workspace, { workspaceId }).listTextConflicts({
@@ -1541,29 +1536,12 @@ describe.skipIf(engine.missing)(
 
         // 3A. Arrival Order A: Desktop A pulls 1 op per page (file moment materializes BEFORE ydoc lineage),
         //     with PR #4833's backgroundLiveStart active on each pull page.
-        const rootA = join(stack.root, "desktop-a");
-        await mkdir(rootA, { recursive: true });
-        const desktopA = await openLiveDaemonWorkspace(
-          { workspaceId: WORKSPACE, rootPath: rootA },
-          { maxRestarts: 0, allowInsecureLoopbackForTests: false },
-        );
-        cleanup.push(() => desktopA.close());
-        const captureA = createWorkspaceEngineCapture({
-          ...desktopA.workspace,
-          rustEngineSessions: desktopA.sessions,
-        });
-        cleanup.push(() => captureA.stop());
-        const relayA = desktopA.relay.bind({ ...desktopA.workspace, relay: stack.relayConnection });
-        const probeA = await probeRelayWorkspace({
-          workspaceId: WORKSPACE,
-          relay: stack.relayConnection,
-        });
-        await bootstrapJoinedWorkspace({
-          workspaceId: WORKSPACE,
-          identity: probeA.identity,
-          transport: relayA,
-          installDataKey: async (key) => await installWorkspaceDataKey(rootA, key),
-        });
+        const {
+          desktop: desktopA,
+          desktopRoot: rootA,
+          desktopCapture: captureA,
+          relay: relayA,
+        } = await openDesktop(stack, "desktop-a");
 
         const showOnPhone = createShowOnPhone({
           session: async () => ({
@@ -1696,30 +1674,13 @@ describe.skipIf(engine.missing)(
         // 3B. Arrival Order B: Desktop B pulls all ops together (lineage + file + live edits in one batch)
         //     and opens live note directly without conflict or quarantine.
         pullLimit = null;
-        const rootB = join(stack.root, "desktop-b");
-        await mkdir(rootB, { recursive: true });
-        const desktopB = await openLiveDaemonWorkspace(
-          { workspaceId: WORKSPACE, rootPath: rootB },
-          { maxRestarts: 0, allowInsecureLoopbackForTests: false },
-        );
-        cleanup.push(() => desktopB.close());
-        const captureB = createWorkspaceEngineCapture({
-          ...desktopB.workspace,
-          rustEngineSessions: desktopB.sessions,
-        });
-        cleanup.push(() => captureB.stop());
-        const relayB = desktopB.relay.bind({ ...desktopB.workspace, relay: stack.relayConnection });
-        const probeB = await probeRelayWorkspace({
-          workspaceId: WORKSPACE,
-          relay: stack.relayConnection,
-        });
-        await bootstrapJoinedWorkspace({
-          workspaceId: WORKSPACE,
-          identity: probeB.identity,
-          transport: relayB,
-          installDataKey: async (key) => await installWorkspaceDataKey(rootB, key),
-        });
-        await relayB.pull((apply) => captureB.runRelaySync(apply));
+        const {
+          desktop: desktopB,
+          desktopRoot: rootB,
+          desktopCapture: captureB,
+          pull: pullB,
+        } = await openDesktop(stack, "desktop-b");
+        await pullB();
         expect(await readFile(join(rootB, "notes/from-phone.md"), "utf8")).toContain(
           "Hello from phone live",
         );
@@ -1747,7 +1708,7 @@ describe.skipIf(engine.missing)(
       async () => {
         let signedOut = false;
         const stack = await startRealStack({ phoneSignedOut: () => signedOut });
-        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
+        const { desktop, desktopCapture, push, pull, onDesktop } = await openDesktop(stack);
         type Row = {
           path: string;
           objectId: string;
@@ -1762,14 +1723,6 @@ describe.skipIf(engine.missing)(
               {},
             )
           ).files;
-        const push = async () => {
-          for (let more = true; more;) more = (await relay.push()).hasMore;
-        };
-        const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
-        const onDesktop = <T>(work: (files: VersionedLiveAdapter) => Promise<T>) =>
-          desktop.sessions.run(desktop.workspace, async ({ client, workspace: handle }) =>
-            work(new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE })),
-          );
         const write = (path: string, text: string) =>
           onDesktop(async (files) => {
             const written = await files.writeTextFile({
@@ -1782,18 +1735,19 @@ describe.skipIf(engine.missing)(
             });
             return written.object.id;
           });
-        // Off the disk too, as an app delete leaves it: a file still there is captured as a new page.
-        const remove = async (path: string) => {
-          await rm(join(desktopRoot, path), { force: true });
-          await onDesktop((files) =>
-            files.deleteTextFile({
-              workspaceId: WORKSPACE,
-              versionId: "main",
-              path,
-              metadata: { origin: "api" },
-            }),
+        // Desktop holds capture across the disk removal and the corresponding History entry.
+        const remove = (path: string) =>
+          deleteWorkspacePathByHand(
+            { workspace: desktop.workspace, assertCurrent: () => {} },
+            path,
+            { kind: "human", humanId: OWNER },
+            {
+              capture: desktopCapture,
+              requestId: randomUUID(),
+              markDeleted: () => {},
+              trashItem: (target) => rm(target),
+            },
           );
-        };
         const phoneDelete = (path: string, objectId: string) =>
           stack.phoneOp<{ ok: boolean; deleteMomentId?: string }>("deleteFile", {
             path,
@@ -1889,11 +1843,11 @@ describe.skipIf(engine.missing)(
         await live.waitSettled("Someone's newer words");
         await live.disconnect();
         await remove("notes/edited.md");
-        await push().catch(() => undefined);
+        await push();
         await pull();
         await push();
-        const listed = (await deleted()).some((row) => row.objectId === edited);
-        expect(listed).toBe((await text("notes/edited.md").catch(() => undefined)) === undefined);
+        expect((await deleted()).map((row) => row.objectId)).not.toContain(edited);
+        expect(await text("notes/edited.md")).toContain("Someone's newer words");
 
         // The name was used again since. While taken it says so, in any capitals; once free both come back.
         const first = await write("notes/reused.md", "First page\n");
@@ -1960,6 +1914,22 @@ describe.skipIf(engine.missing)(
           await live.disconnect();
         };
         const list = () => stack.phoneOp<Versions>("pageVersions", page);
+        // The copy can already show the Y.Doc edit before the host's file moment arrives.
+        // A restore with that interim head would be stale before it checks for a live editor.
+        const listedAfterSave = () =>
+          vi.waitUntil(
+            async () => {
+              const versions = await list();
+              expect(versions.ok).toBe(true);
+              const saved = stack.storage.objectMoment({
+                workspaceId: WORKSPACE,
+                versionId: "main",
+                objectId,
+              });
+              return versions.headMomentId === saved?.momentId && versions;
+            },
+            { timeout: REAL_DAEMON_DEADLINE_MS },
+          );
         const text = async (momentId: string) =>
           (
             await stack.phoneOp<{ ok: boolean; text?: string }>("readPageVersion", {
@@ -1977,7 +1947,7 @@ describe.skipIf(engine.missing)(
 
         await type("First plan");
         await type("Second plan");
-        const listed = await list();
+        const listed = await listedAfterSave();
         const texts = await Promise.all(listed.versions.map((one) => text(one.momentId)));
         expect(texts[0]).toContain("First plan");
         expect(texts[0]).not.toContain("Second plan");
@@ -1985,7 +1955,8 @@ describe.skipIf(engine.missing)(
 
         // Someone typing in the page stops a restore, and so does an edit made since the list was read.
         const typing = await stack.openPhoneLive(path);
-        expect(await restore(first.momentId, listed.headMomentId, "while-open")).toMatchObject({
+        const blocked = await restore(first.momentId, listed.headMomentId, "while-open");
+        expect(blocked, JSON.stringify(blocked)).toMatchObject({
           ok: false,
           refusal: "live-active",
         });
@@ -1997,7 +1968,7 @@ describe.skipIf(engine.missing)(
         });
         expect(await current()).toContain("Third plan");
 
-        const newest = await list();
+        const newest = await listedAfterSave();
         const latest = (await current())!;
         // A collision detected in the engine transaction must not turn into a server error.
         const collision = vi
@@ -2146,16 +2117,9 @@ describe.skipIf(engine.missing)(
       "does not confirm a refused %s or its retry when the computer saved first",
       async (action) => {
         const stack = await startRealStack();
-        const { desktop, relay, desktopCapture } = await openDesktop(stack);
-        const push = async () => {
-          for (let more = true; more;) more = (await relay.push()).hasMore;
-        };
+        const { push, pull, onDesktop } = await openDesktop(stack);
         const path = "notes/concurrent.md";
         const file = { workspaceId: WORKSPACE, versionId: "main", path };
-        const onDesktop = <T>(work: (files: VersionedLiveAdapter) => Promise<T>) =>
-          desktop.sessions.run(desktop.workspace, async ({ client, workspace: handle }) =>
-            work(new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE })),
-          );
         const write = (text: string) =>
           onDesktop((files) =>
             files.writeTextFile({
@@ -2184,7 +2148,7 @@ describe.skipIf(engine.missing)(
         const accepted = action === "undo" ? await restore(original) : undefined;
         if (accepted) {
           expect(accepted).toMatchObject({ ok: true, restoredMomentId: expect.any(String) });
-          await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+          await pull();
         }
         const request = accepted
           ? {
@@ -2268,7 +2232,7 @@ describe.skipIf(engine.missing)(
         );
         expect(reply).toMatchObject({ ok: false, refusal: "restore-refused" });
         expect(reply).not.toHaveProperty("restoredMomentId");
-        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        await pull();
         const copies = async () => ({
           server: await inspect(server),
           desktop: await onDesktop(inspect),
@@ -2299,7 +2263,7 @@ describe.skipIf(engine.missing)(
         } finally {
           replay.mockRestore();
         }
-        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        await pull();
         expect(await copies()).toEqual(after);
         expect(rows()).toEqual(published);
       },
@@ -2317,17 +2281,9 @@ describe.skipIf(engine.missing)(
       "preserves offline typing on a live page started on %s (%s, %s, sent %s restore)",
       async (made, where, typed, arrives) => {
         const stack = await startRealStack();
-        const { desktop, relay, desktopCapture } = await openDesktop(stack);
-        const push = async () => {
-          for (let more = true; more;) more = (await relay.push()).hasMore;
-        };
-        const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        const { desktopCapture, push, pull, onDesktop } = await openDesktop(stack);
         const path = "notes/trip.md";
         const file = { workspaceId: WORKSPACE, versionId: "main", path };
-        const onDesktop = <T>(work: (files: VersionedLiveAdapter) => Promise<T>) =>
-          desktop.sessions.run(desktop.workspace, async ({ client, workspace: handle }) =>
-            work(new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE })),
-          );
         const one = "Alpha one.\n\nBeta two.\n\nGamma three.\n\nDelta four.\n";
         const two =
           "Alpha changed.\n\nBeta two.\n\nGamma changed.\n\nDelta four.\n\nEpsilon added.\n";
@@ -2534,17 +2490,9 @@ describe.skipIf(engine.missing)(
       "keeps a computer's %s offline typing that reaches the server %s a phone restores an earlier version",
       async (typed, arrives) => {
         const stack = await startRealStack();
-        const { desktop, relay, desktopCapture } = await openDesktop(stack);
-        const push = async () => {
-          for (let more = true; more;) more = (await relay.push()).hasMore;
-        };
-        const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        const { desktopCapture, push, pull, onDesktop } = await openDesktop(stack);
         const path = "notes/late-typing.md";
         const file = { workspaceId: WORKSPACE, versionId: "main", path };
-        const onDesktop = <T>(work: (files: VersionedLiveAdapter) => Promise<T>) =>
-          desktop.sessions.run(desktop.workspace, async ({ client, workspace: handle }) =>
-            work(new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE })),
-          );
         const earlier = "---\nstatus: draft\nowner: ana\n---\n\nAlpha\n\nBravo\n";
         const { object } = await onDesktop((files) =>
           files.writeTextFile({
@@ -2701,16 +2649,9 @@ describe.skipIf(engine.missing)(
       "still lists and restores a page deleted on the phone when a computer's offline %s arrives later",
       async (late) => {
         const stack = await startRealStack();
-        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
-        const push = async () => {
-          for (let more = true; more;) more = (await relay.push()).hasMore;
-        };
+        const { desktopRoot, desktopCapture, push, pull, onDesktop } = await openDesktop(stack);
         const path = "notes/late.md";
         const file = { workspaceId: WORKSPACE, versionId: "main", path };
-        const onDesktop = <T>(work: (files: VersionedLiveAdapter) => Promise<T>) =>
-          desktop.sessions.run(desktop.workspace, async ({ client, workspace: handle }) =>
-            work(new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE })),
-          );
         const write = async (text: string) =>
           (
             await onDesktop((files) =>
@@ -2798,7 +2739,7 @@ describe.skipIf(engine.missing)(
         );
         expect(await deleted()).toEqual([]);
         // The computer keeps its own change, in a conflict for the person to settle.
-        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        await pull();
         const kept =
           late === "edit"
             ? { path, text: "Edited offline\n" }
@@ -2818,10 +2759,7 @@ describe.skipIf(engine.missing)(
       "Proofs 3-4 (PR 8c): restoreDeletedFile preserves objectId, re-seeds live lineage for immediate live editing, restores sketches, is idempotent, and maps occupied/unavailable refusals",
       async () => {
         const stack = await startRealStack();
-        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
-        const pushDesktop = async () => {
-          for (let more = true; more;) more = (await relay.push()).hasMore;
-        };
+        const { desktop, desktopRoot, desktopCapture, push, pull } = await openDesktop(stack);
 
         // Create and live-edit a Markdown page on phone, then attach a file-comment thread linked to its objectId.
         const page = await stack.phoneOp<{ ok: true; path: string; objectId: string }>(
@@ -2832,7 +2770,7 @@ describe.skipIf(engine.missing)(
         await liveBefore.editMarkdown("Important live content before delete");
         await liveBefore.waitSettled("Important live content before delete");
         await liveBefore.disconnect();
-        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        await pull();
         const commentThreadId = await desktop.sessions.run(
           desktop.workspace,
           async ({ client, workspace: handle }) => {
@@ -2853,7 +2791,7 @@ describe.skipIf(engine.missing)(
             return thread.id;
           },
         );
-        await pushDesktop();
+        await push();
         expect(
           await stack.phoneOp<{ threads: Array<{ id: string }> }>("fileChats", {
             path: "notes/undo-me.md",
@@ -2922,7 +2860,7 @@ describe.skipIf(engine.missing)(
         // Desktop syncs and sees the restored file + post-restore live edit with exact same objectId and zero conflicts.
         await vi.waitFor(
           async () => {
-            await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+            await pull();
             expect(await readFile(join(desktopRoot, "notes/undo-me.md"), "utf8")).toContain(
               "Edited live after restore",
             );
@@ -2972,7 +2910,7 @@ describe.skipIf(engine.missing)(
               })
             ).object.id,
         );
-        await pushDesktop();
+        await push();
         const delSketch = await stack.phoneOp<{
           ok: true;
           path: string;
@@ -2991,7 +2929,7 @@ describe.skipIf(engine.missing)(
             requestId: "req-restore-sketch",
           }),
         ).toEqual({ ok: true, path: "sketches/undo.excalidraw", objectId: sketchObjId });
-        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        await pull();
         expect(await readFile(join(desktopRoot, "sketches/undo.excalidraw"), "utf8")).toBe(
           sketchScene,
         );
@@ -3067,7 +3005,7 @@ describe.skipIf(engine.missing)(
           },
         );
         expect(uploaded).toMatchObject({ ok: true, path: "assets/photo.png" });
-        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        await pull();
         expect(new Uint8Array(await readFile(join(desktopRoot, "assets/photo.png")))).toEqual(
           pngBytes,
         );
@@ -3090,7 +3028,7 @@ describe.skipIf(engine.missing)(
             bytesBase64: video.toString("base64"),
           }),
         ).toMatchObject({ ok: true, path: "assets/clip.mp4" });
-        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        await pull();
         expect((await readFile(join(desktopRoot, "assets/clip.mp4"))).equals(video)).toBe(true);
       },
       4 * REAL_DAEMON_DEADLINE_MS,
