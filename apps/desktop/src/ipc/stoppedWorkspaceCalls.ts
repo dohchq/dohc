@@ -1,4 +1,4 @@
-import type { SyncStatusResult } from "./bridgeContract";
+import type { SyncStatusResult } from "./contracts/capture";
 import { engineStoreRefusalRecovery } from "./bridgeConstants";
 import { CHANNELS } from "./channels";
 import { datasetOperations } from "./datasetOperations";

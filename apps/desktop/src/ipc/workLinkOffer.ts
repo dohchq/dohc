@@ -1,4 +1,4 @@
-import type { WorkspaceSummary } from "./bridgeContract";
+import type { WorkspaceSummary } from "./contracts/workspaces";
 
 // A workspace offers work links while it syncs, because its server serves
 // them. A local-only or paused workspace offers none. Main and the renderer

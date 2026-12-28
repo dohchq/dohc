@@ -243,6 +243,7 @@ export * from "./contracts/shareHandoff";
 export * from "./contracts/shares";
 export * from "./contracts/sites";
 export * from "./contracts/versions";
+// The sync engine refers here for the ShareSkippedOpsSummary limits in workspaces.ts.
 export * from "./contracts/workspaces";
 
 export interface DohcDesktopBridge

@@ -1,5 +1,5 @@
 import { WORKSPACE_POLICY_PATHS } from "@dohc/security-contract/effective-policy";
-import { isValidShareVersionId, SHARE_ACCESS_VALUES } from "@dohc/security-contract/share-selector";
+import { SHARE_ACCESS_VALUES } from "@dohc/security-contract/share-selector";
 import { isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
 import { z } from "zod";
 import {
@@ -71,8 +71,6 @@ export const SITE_ROOT_STRING = PATH_STRING.refine(
 // Only edit opens file writes (`shareViewTakesLocalWrites`).
 // The chat grant's own binary access is a different field.
 export const SHARE_ACCESS = z.enum(SHARE_ACCESS_VALUES);
-// The relay's own rule, so this side reads no version id the relay would refuse.
-export const SHARE_VERSION_ID = z.string().refine(isValidShareVersionId);
 export type ShareAccess = z.infer<typeof SHARE_ACCESS>;
 
 export const WorkspaceIdPayload = z.object({

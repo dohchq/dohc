@@ -1,4 +1,8 @@
-import { MAX_CANVAS_SHARE_LISTS, shareAccessRank } from "@dohc/security-contract/share-selector";
+import {
+  isValidShareVersionId,
+  MAX_CANVAS_SHARE_LISTS,
+  shareAccessRank,
+} from "@dohc/security-contract/share-selector";
 import {
   RelayShareLinkAgent,
   ShareLinkAgentDisconnectInput,
@@ -11,9 +15,11 @@ import {
   PATH_STRING,
   Sha256Hex,
   SHARE_ACCESS,
-  SHARE_VERSION_ID,
   WORKSPACE_ID,
 } from "./fields";
+
+// The relay's own rule, so this side reads no version id the relay would refuse.
+const SHARE_VERSION_ID = z.string().refine(isValidShareVersionId);
 
 export const RelayShareSelector = z.object({
   paths: z.array(PATH_STRING).max(100),

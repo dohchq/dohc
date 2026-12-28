@@ -160,8 +160,8 @@ export const IMPORT_SKIPPED_PATH_MAX_CHARS = 32_767;
 export const IMPORT_COLLISION_RENAMES = 99;
 
 // Workspace content search streams batches main→renderer. The bounds mirror
-// workspaceSearch.ts (the producer); bridgeContract's SearchResultsEvent
-// schema enforces them at both ends of the channel.
+// workspaceSearch.ts (the producer). SearchResultsEvent in contracts/search.ts
+// enforces them at both ends of the channel.
 export const SEARCH_EVENT_MAX_ENTRIES = 50;
 export const SEARCH_EVENT_MAX_PREVIEW_CHARS = 250;
 export const SEARCH_EVENT_MAX_ID_CHARS = 64;

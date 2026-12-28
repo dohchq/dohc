@@ -28,7 +28,7 @@ const SHARE_PROPOSAL_ID = z.string().min(1).max(128);
 // when the granter opens that file.
 // Rows a share-changes listing may carry, bounding a body dohc did not write
 // and must parse in one go. Same class of thing and the same number as the
-// chat-share lanes' own cap (MAX_CHAT_CHANNEL_SHARE_ROWS, declared below):
+// chat-share lanes' own cap (MAX_CHAT_CHANNEL_SHARE_ROWS in sharedViews.ts):
 // relay-supplied rows this surface renders. Nothing here measured a smaller
 // healthy range, so nothing here may state one.
 const MAX_SHARE_PROPOSAL_ROWS = 4096;

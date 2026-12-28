@@ -1,5 +1,5 @@
 import { isWorkspaceUpdatingRefusal } from "@dohc/workspace-engine-client";
-import type { WorkspaceSearchStartResult, workspaceSearchOperations } from "./bridgeContract";
+import type { WorkspaceSearchStartResult, workspaceSearchOperations } from "./contracts/search";
 import type { OperationHandlers } from "./operationTable";
 import type {
   WorkspaceSearchAuthority,

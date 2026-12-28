@@ -194,18 +194,24 @@ export function lazySchemas() {
       sourcemap = Boolean(config.build.sourcemap);
     },
 
-    // While `z` still has its own name, mark each value that calls it.
+    // Mark derivations before Rollup drops unused exports. IPC contracts also
+    // build schemas from shared fields, e.g. WorkspaceIdPayload.strict().
     transform(code, id) {
-      if (id.includes("node_modules") || !code.includes("zod")) return null;
+      const contract = id.includes("/ipc/contracts/");
+      if (id.includes("node_modules") || (!contract && !code.includes("zod"))) return null;
       const ast = this.parse(code);
-      const zod = new Set(
+      const schemaImports = new Set(
         ast.body
-          .filter(({ type, source }) => type === "ImportDeclaration" && source.value === "zod")
+          .filter(
+            ({ type, source }) =>
+              type === "ImportDeclaration" &&
+              (source.value === "zod" || (contract && source.value === "./fields")),
+          )
           .flatMap(({ specifiers }) => specifiers.map(({ local }) => local.name)),
       );
       const all = constants(ast);
       const lazy = new Set();
-      const builds = (node) => readsNow(node, (name) => zod.has(name) || lazy.has(name));
+      const builds = (node) => readsNow(node, (name) => schemaImports.has(name) || lazy.has(name));
       const isTable = (init) => init.type === "ObjectExpression" && !spreads(init).some(builds);
       // Marking what reads a marked value lets Rollup drop it when nothing uses it.
       for (let size = -1; size !== lazy.size;) {
