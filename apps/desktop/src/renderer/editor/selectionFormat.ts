@@ -1,5 +1,6 @@
 import { TextSelection, type EditorState, type Selection } from "@tiptap/pm/state";
 import { outlineState } from "@dohc/ydoc-projection/outline-editing";
+import { LITERAL_PUNCTUATION } from "@dohc/ydoc-projection/literal-punctuation";
 import { turnIntoIdAt, type BlockMenuTurnIntoId } from "./blockControls";
 import { isCodeBlock } from "./pmHelpers";
 
@@ -23,11 +24,13 @@ type FormatMark = (typeof FORMAT_MARKS)[number];
 
 export type SelectionFormat = {
   block: BlockMenuTurnIntoId;
+  canRewrite: boolean;
   outline: ReturnType<typeof outlineState>;
 } & Record<FormatMark, boolean>;
 
 export const NO_SELECTION_FORMAT: SelectionFormat = Object.freeze({
   block: "paragraph",
+  canRewrite: false,
   outline: null,
   bold: false,
   italic: false,
@@ -54,6 +57,7 @@ export function selectionFormat(state: EditorState): SelectionFormat {
   const { selection, schema, doc } = state;
   if (!hasFormattableSelection(selection)) return NO_SELECTION_FORMAT;
   const { $from, from, to } = selection;
+  let canRewrite = $from.parent.type === schema.nodes.paragraph && $from.sameParent(selection.$to);
   const types = FORMAT_MARKS.map((name) => schema.marks[name]);
   const selected = types.map(() => 0);
   const matched = types.map(() => 0);
@@ -67,6 +71,10 @@ export function selectionFormat(state: EditorState): SelectionFormat {
       Math.max(0, from - contentStart),
       Math.min(block.content.size, to - contentStart),
       (node, pos, parent) => {
+        if (canRewrite && node.isInline) {
+          canRewrite =
+            node.isText && node.marks.every((mark) => mark.type.name === LITERAL_PUNCTUATION);
+        }
         if (!node.isText && node.marks.length === 0) return;
         const range = Math.min(to, pos + node.nodeSize) - Math.max(from, pos);
         types.forEach((type, i) => {
@@ -84,6 +92,7 @@ export function selectionFormat(state: EditorState): SelectionFormat {
   const format: SelectionFormat = {
     ...NO_SELECTION_FORMAT,
     block: turnIntoIdAt($from),
+    canRewrite,
     outline: outlineState(state),
   };
   FORMAT_MARKS.forEach((name, i) => {

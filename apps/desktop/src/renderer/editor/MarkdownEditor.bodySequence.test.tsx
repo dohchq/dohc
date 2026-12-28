@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
 import { createRef } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
+import { stubEditorLayout } from "./editorLayout.testSupport";
 
 type EditorElement = HTMLElement & { editor: Editor };
 
@@ -28,6 +29,7 @@ function note(markdown: string): Y.Doc {
 function LiveEditor(props: {
   ydoc: Y.Doc;
   pane?: string;
+  readOnly?: boolean;
   handle?: React.Ref<MarkdownEditorHandle>;
 }) {
   return (
@@ -35,6 +37,7 @@ function LiveEditor(props: {
       <MarkdownEditor
         ref={props.handle}
         value=""
+        readOnly={props.readOnly}
         onDirty={vi.fn()}
         workspaceId="workspace-1"
         path="plan.md"
@@ -79,12 +82,115 @@ function typeAtEnd(editor: Editor, text: string) {
   });
 }
 
+function tryRewrite(editor: Editor, from: number, to: number) {
+  act(() => {
+    editor.commands.setTextSelection({ from, to });
+  });
+  key(editor, { key: "r", code: "KeyR", altKey: true });
+}
+
+beforeEach(stubEditorLayout);
+
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   for (const doc of docs.splice(0)) doc.destroy();
 });
 
 describe("MarkdownEditor on a format-2 note", () => {
+  it("previews privately, applies plain text once, and undoes just the rewrite", async () => {
+    const ydoc = note("Pack bags");
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    typeAtEnd(editor, " today");
+    act(() => {
+      editor.commands.setTextSelection({ from: 6, to: 10 });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Try rewrite" }));
+    const after = screen.getByRole("textbox", { name: "After" });
+    expect(document.activeElement).toBe(after);
+    expect(screen.getByText("bags")).toBeTruthy();
+    fireEvent.change(after, { target: { value: "*lunch*" } });
+    expect(yDocToMarkdown(ydoc)).toBe("Pack bags today\n");
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(yDocToMarkdown(ydoc)).toBe("Pack &#42;lunch&#42; today\n");
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(yDocToMarkdown(ydoc)).toBe("Pack bags today\n");
+    key(editor, { key: "z", keyCode: 90 });
+    expect(yDocToMarkdown(ydoc)).toBe("Pack bags\n");
+  });
+
+  it("keeps a draft available to copy when another pane changes the page", async () => {
+    const ydoc = note("Pack bags");
+    render(
+      <>
+        <LiveEditor ydoc={ydoc} />
+        <LiveEditor ydoc={ydoc} pane="two" />
+      </>,
+    );
+    const editor = await editorIn();
+    const other = await editorIn("two");
+    tryRewrite(editor, 1, 5);
+    const after = screen.getByRole("textbox", { name: "After" });
+    fireEvent.change(after, { target: { value: "Bring" } });
+    typeAtEnd(other, " tomorrow");
+    expect(screen.getByDisplayValue("Bring")).toBe(after);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Apply" }).disabled).toBe(true);
+    fireEvent.keyDown(after, { key: "Enter", ctrlKey: true });
+    expect(yDocToMarkdown(ydoc)).toBe("Pack bags tomorrow\n");
+    fireEvent.keyDown(after, { key: "Escape" });
+    expect(screen.queryByDisplayValue("Bring")).toBeNull();
+  });
+
+  it("never transfers a draft to another selection or through a read-only switch", async () => {
+    const ydoc = note("Pack Pack");
+    const pane = render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    tryRewrite(editor, 1, 5);
+    const after = screen.getByRole("textbox", { name: "After" });
+    fireEvent.change(after, { target: { value: "Bring" } });
+    tryRewrite(editor, 6, 10);
+    fireEvent.keyDown(after, { key: "Enter", ctrlKey: true });
+    expect(yDocToMarkdown(ydoc)).toBe("Pack Pack\n");
+    pane.rerender(<LiveEditor ydoc={ydoc} readOnly />);
+    tryRewrite(editor, 1, 5);
+    expect(screen.queryByRole("textbox", { name: "After" })).toBeNull();
+    pane.rerender(<LiveEditor ydoc={ydoc} />);
+    expect(screen.queryByDisplayValue("Bring")).toBeNull();
+  });
+
+  it("applies by keyboard and retires its Undo button before a later edit", async () => {
+    const ydoc = note("Pack");
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    tryRewrite(editor, 1, 5);
+    const after = screen.getByRole("textbox", { name: "After" });
+    fireEvent.change(after, { target: { value: "Bring" } });
+    fireEvent.keyDown(after, { key: "Enter", ctrlKey: true, isComposing: true });
+    expect(yDocToMarkdown(ydoc)).toBe("Pack\n");
+    fireEvent.keyDown(after, { key: "Enter", ctrlKey: true });
+    expect(yDocToMarkdown(ydoc)).toBe("Bring\n");
+    typeAtEnd(editor, " bags");
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    key(editor, { key: "z", keyCode: 90 });
+    expect(yDocToMarkdown(ydoc)).toBe("Bring\n");
+  });
+
+  it("leaves rich selections, multiple paragraphs, and multiline drafts alone", async () => {
+    const ydoc = note("**Pack** bags\n\nLunch");
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    tryRewrite(editor, 1, 6);
+    tryRewrite(editor, 6, 15);
+    expect(screen.queryByRole("textbox", { name: "After" })).toBeNull();
+    tryRewrite(editor, 6, 10);
+    const after = screen.getByRole("textbox", { name: "After" });
+    fireEvent.change(after, { target: { value: "two\nlines" } });
+    fireEvent.keyDown(after, { key: "Enter", ctrlKey: true });
+    expect(yDocToMarkdown(ydoc)).toBe("**Pack** bags\n\nLunch\n");
+  });
+
   it("writes edits to the sequence, and undoes them by key and from the Edit menu", async () => {
     const ydoc = note("# Plan\n\nPack");
     render(<LiveEditor ydoc={ydoc} />);
