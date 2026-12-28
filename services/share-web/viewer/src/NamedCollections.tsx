@@ -15,7 +15,8 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { fetchShareWeb } from "./apiVersion";
-import { call, type CollectionTarget, type OnRefused } from "./collectionCall";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { call, savedCreate, type CollectionTarget, type OnRefused } from "./collectionCall";
 import { CopyWork } from "./CopyWork";
 import {
   compatible,
@@ -28,7 +29,13 @@ import {
   type Observation,
 } from "./collectionContext";
 import { Icon } from "./icons";
-import { ACCOUNT_UNCHECKED, KeptChange, useKeptLists, useListChanges } from "./KeptListChanges";
+import {
+  ACCOUNT_UNCHECKED,
+  KeptChange,
+  STOP_CHECKING,
+  useKeptLists,
+  useListChanges,
+} from "./KeptListChanges";
 import {
   ListChanges,
   sameRecord,
@@ -149,6 +156,8 @@ type Deleting = {
   attempt?: DeleteAttempt;
 };
 type Creating = {
+  receipt?: "asking" | "checking" | "saved";
+  original?: { tableId: string; fields: CreateField[]; writeOnly: boolean };
   id: object;
   copy?: DraftCopy;
   drafts: Record<string, DraftValue>;
@@ -1200,6 +1209,7 @@ export function CollectionTable(props: {
     (editing.saving === true || changed(editing) || (!editing.from && !!editing.notice));
   const createDirty =
     creating !== null &&
+    creating.receipt !== "saved" &&
     (creating.copy !== undefined ||
       !creating.from ||
       creating.saving === true ||
@@ -1212,11 +1222,21 @@ export function CollectionTable(props: {
     if (!identityState?.hidden) setCheckingDelete(pendingDelete);
   }, [pendingDelete, identityState?.hidden]);
   const privateDelete = pendingDelete || (identityState?.hidden && checkingDelete);
-  // A grant can outlive a sign-in. Its old confirmation cannot.
+  // The invitation can outlive this sign-in. Keep a draft and its receipt private
+  // while the page checks who came back, including after a failed refresh.
+  const privateCreate = !!creating?.original;
+  useLayoutEffect(() => {
+    if (privateCreate) return identity?.protectCopy();
+  }, [identity, privateCreate]);
   const grantSession = useRef(identity?.session);
   useLayoutEffect(() => {
     if (!lists && grantSession.current !== identity?.session) {
       grantSession.current = identity?.session;
+      if (openCreate.current?.original) {
+        writes.current?.abort();
+        cancelUploads();
+        setCreating(null);
+      }
       retireDelete("rules");
     }
   }, [identity?.session, lists]);
@@ -1284,6 +1304,23 @@ export function CollectionTable(props: {
     };
   }, [lists]);
 
+  const source = creating?.from;
+  const currentSource = source && lists?.get(source.id);
+  const checkedSource =
+    currentSource && currentSource.request === source?.request && currentSource.state === "saved"
+      ? currentSource
+      : undefined;
+  const checkingSource = !!source && snapshot?.checking.has(source.id);
+  const lockedSource = checkingSource || !!checkedSource;
+  // Some invitations allow adding without seeing the table's records.
+  const canUseTable = state === "ready" || (state === "no-read" && creating?.original?.writeOnly);
+  const changedFields =
+    !!creating?.original &&
+    (creating.original.tableId !== tableId ||
+      !table?.canCreate ||
+      hasUnsupportedRequiredCreate ||
+      JSON.stringify(creating.original.fields) !== JSON.stringify(table.createFields ?? []));
+
   const canReopenCreate = (change: ListChange) =>
     addContext &&
     sameRules(addContext.rules, change.request) &&
@@ -1292,7 +1329,13 @@ export function CollectionTable(props: {
   const reopen = (change: ListChange, loadRow = false) => {
     if (lists?.get(change.id)?.request !== change.request || !inline(change)) return;
     if (change.kind === "create") {
-      if (!canReopenCreate(change) || adding.current !== addContext) return;
+      if (
+        change.state === "saved" ||
+        lists.snapshot().checking.has(change.id) ||
+        !canReopenCreate(change) ||
+        adding.current !== addContext
+      )
+        return;
       clearTable();
       return setCreating({
         id: {},
@@ -1749,6 +1792,7 @@ export function CollectionTable(props: {
       !table ||
       !creating ||
       creating.saving ||
+      lockedSource ||
       creating.copy !== undefined ||
       openCreate.current !== creating ||
       !addContext ||
@@ -1847,6 +1891,7 @@ export function CollectionTable(props: {
       openCreate.current === creating &&
       creating.copy === undefined &&
       !creating.saving &&
+      !checkedSource &&
       gone(creating.from)
     ) {
       if (matchesKept(creating)) {
@@ -1873,9 +1918,27 @@ export function CollectionTable(props: {
   }, [lists, lists?.session, key, collection.datasetId]);
   useEffect(() => lists?.onSettled((each) => latest.current.settled(each)), [lists]);
 
+  async function discardCreate(form: Creating) {
+    if (openCreate.current !== form || !form.attempt || form.receipt !== "asking") return;
+    writes.current?.abort();
+    const controller = (writes.current = new AbortController());
+    setCreating({ ...form, receipt: "checking" });
+    const saved = await savedCreate(target, form.attempt, controller.signal);
+    if (controller.signal.aborted || openCreate.current?.id !== form.id) return;
+    setCreating(saved ? { ...form, receipt: "saved", notice: undefined } : null);
+    if (saved) void load(undefined, tableId, true);
+  }
+  function cancelCreate(form: Creating) {
+    if (openCreate.current !== form) return;
+    cancelUploads();
+    setCreating(form.attempt ? { ...form, receipt: "asking" } : null);
+  }
   const submitCreate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (lockedSource || creating?.receipt || changedFields || openCreate.current !== creating)
+      return;
     if (kept) return addKept();
+    if (!canUseTable) return;
     if (!described || !table || !creating || creating.saving) return;
     const wasUncertain = creating.uncertain === true;
     let attempt: CreateRequest;
@@ -1927,39 +1990,43 @@ export function CollectionTable(props: {
       setSaved(null);
       return void load();
     }
-    if (answer.rulesChanged) {
-      rejected(described, "rules");
-      if (wasUncertain) {
-        setCreating(null);
-        setTableNotice(
-          "The Collection's rules changed while retrying an unconfirmed save. Check the table before adding the record again.",
-        );
-      } else {
-        setCreating({
-          ...sending,
-          saving: false,
-          uncertain: false,
-          attempt: undefined,
-          notice: "The Collection's rules changed. Check the values and save again.",
-        });
+    if (wasUncertain) {
+      setCreating({ ...sending, receipt: "checking" });
+      const saved = await savedCreate(target, attempt, controller.signal);
+      if (controller.signal.aborted || openCreate.current?.id !== sending.id) return;
+      if (saved) {
+        setCreating({ ...sending, saving: false, receipt: "saved" });
+        return void load(undefined, tableId, true);
       }
-      return void load();
-    }
-    if (answer.historyChanged) {
-      rejected(described, "history");
-      if (wasUncertain) {
-        setCreating(null);
-        setTableNotice(`${collectionWords.historyChanged} ${collectionWords.mayBeInList}`);
-      } else {
+      if (saved === null)
+        return setCreating({ ...sending, saving: false, notice: NOTICES.uncertain });
+      if (answer.rulesChanged || answer.historyChanged) {
+        rejected(described, answer.rulesChanged ? "rules" : "history");
         setCreating({
           ...sending,
           saving: false,
           uncertain: false,
-          attempt: undefined,
           told: true,
-          notice: collectionWords.addRestoredBody,
+          notice: answer.rulesChanged
+            ? "The Collection's rules changed while retrying an unconfirmed save. Check the table before adding the record again."
+            : `${collectionWords.historyChanged} ${collectionWords.mayBeInList}`,
         });
+        // No new attempt until a successful read verifies the table and all its fields.
+        return void load();
       }
+    }
+    if (answer.rulesChanged || answer.historyChanged) {
+      rejected(described, answer.rulesChanged ? "rules" : "history");
+      setCreating({
+        ...sending,
+        saving: false,
+        uncertain: false,
+        attempt: undefined,
+        told: answer.historyChanged,
+        notice: answer.historyChanged
+          ? collectionWords.addRestoredBody
+          : "The Collection's rules changed. Check the values and save again.",
+      });
       return void load();
     }
     if (wasUncertain) {
@@ -2184,7 +2251,7 @@ export function CollectionTable(props: {
     );
   }
   const deleteStatus = hideDelete ? (
-    privateDelete &&
+    (privateDelete || privateCreate) &&
     identityState?.checkFailed &&
     identity &&
     !identity.count && (
@@ -2206,6 +2273,65 @@ export function CollectionTable(props: {
   const separatePicker = protectDraft && editField?.type === "attachment";
   const hideTable = hideDelete && (privateDelete || identity?.protectsDelete(collection.datasetId));
   if (hideTable && !(hidden && separatePicker && state === "ready")) return deleteStatus;
+  if (privateCreate && hideDelete) return deleteStatus;
+  if (creating?.receipt === "saved" || creating?.receipt === "checking")
+    return (
+      <section className="content named-collection">
+        <p role="status">
+          {creating.receipt === "checking"
+            ? sharingWords.checkingRecord
+            : sharingWords.recordAlreadySaved}
+        </p>
+        {creating.receipt === "saved" && (
+          <button
+            type="button"
+            className="handoff-button primary"
+            onClick={() => setCreating(null)}
+          >
+            {sharingWords.acknowledgeRecord}
+          </button>
+        )}
+      </section>
+    );
+
+  if (creating?.receipt === "asking")
+    return (
+      <ConfirmDialog
+        words={STOP_CHECKING}
+        cancel={() => setCreating({ ...creating, receipt: undefined })}
+        confirm={() => void discardCreate(creating)}
+      />
+    );
+  if (
+    creating?.original &&
+    (changedFields ||
+      state === "no-table" ||
+      state === "failed" ||
+      (state === "no-read" && !canUseTable))
+  ) {
+    const text = createText(
+      creating,
+      creating.original.fields.filter((field) => EDITORS.has(field.type)),
+    );
+    return (
+      <section className="content named-collection">
+        <p role="alert">{creating.notice ?? collectionWords.rulesReplaced}</p>
+        <pre>{text}</pre>
+        <CopyWork
+          text={text}
+          label="Copy unsent change"
+          failure="dohc could not copy this change. Select its text to copy it."
+        />
+        <button
+          type="button"
+          className="handoff-button secondary"
+          onClick={() => cancelCreate(creating)}
+        >
+          Cancel
+        </button>
+      </section>
+    );
+  }
   if (state === "loading" || state === "slow")
     return (
       <section className="content named-collection">
@@ -2664,7 +2790,7 @@ export function CollectionTable(props: {
       <div className="named-collection-header">
         <h2>{collection.name}</h2>
         {selector}
-        {addContext && !creating && (
+        {addContext && table && !creating && (
           <button
             type="button"
             className="handoff-button primary"
@@ -2674,6 +2800,13 @@ export function CollectionTable(props: {
               clearTable();
               setCreating({
                 id: {},
+                original: kept
+                  ? undefined
+                  : {
+                      tableId: table.tableId,
+                      fields: table.createFields ?? [],
+                      writeOnly: state === "no-read",
+                    },
                 drafts: initialCreateDrafts(supportedCreateFields),
                 history: described?.history,
               });
@@ -2747,6 +2880,7 @@ export function CollectionTable(props: {
                       current.id !== creating.id ||
                       current.copy !== undefined ||
                       current.saving ||
+                      lockedSource ||
                       current.uncertain
                     )
                       return current;
@@ -2772,35 +2906,36 @@ export function CollectionTable(props: {
                         : current.createLabels,
                     };
                   }),
-                { autoFocus: index === 0, disabled: creating.saving || creating.uncertain },
+                {
+                  autoFocus: index === 0,
+                  disabled: lockedSource || creating.saving || creating.uncertain,
+                },
               )}
             </div>
           ))}
-          <div className="named-create-actions">
-            <button
-              type="submit"
-              className="handoff-button primary"
-              disabled={creating.saving || uploadingField !== null}
-            >
-              {creating.saving ? "Saving…" : creating.uncertain ? "Try again" : "Save record"}
-            </button>
-            <button
-              type="button"
-              className="handoff-button secondary"
-              disabled={creating.saving}
-              onClick={() => {
-                if (openCreate.current !== creating) return;
-                cancelUploads();
-                setCreating(null);
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-          {creating.notice && <p role="alert">{creating.notice}</p>}
+          {!lockedSource && (
+            <div className="named-create-actions">
+              <button
+                type="submit"
+                className="handoff-button primary"
+                disabled={creating.saving || uploadingField !== null}
+              >
+                {creating.saving ? "Saving…" : creating.uncertain ? "Try again" : "Save record"}
+              </button>
+              <button
+                type="button"
+                className="handoff-button secondary"
+                disabled={creating.saving}
+                onClick={() => cancelCreate(creating)}
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+          {!lockedSource && creating.notice && <p role="alert">{creating.notice}</p>}
           {kept && creating.from && !creating.saving && (
             <KeptChange
-              change={creating.from}
+              change={checkedSource ?? creating.from}
               kept={kept}
               open
               said={creating.notice !== undefined}

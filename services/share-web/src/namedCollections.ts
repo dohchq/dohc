@@ -23,6 +23,7 @@ const OPERATIONS = [
   "collectionRecords",
   "collectionEdit",
   "collectionCreate",
+  "collectionSaved",
   "collectionDelete",
   "collectionRelationOptions",
 ];

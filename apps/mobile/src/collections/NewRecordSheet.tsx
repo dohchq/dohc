@@ -80,7 +80,12 @@ export function NewRecordSheet(props: {
     [setField],
   );
   const upload = useAttachmentUpload({ store: collections, tableId: table.tableId, onUploaded });
-  const locked = saving || failed || kept?.waiting === true || upload.uploadingField !== null;
+  const cannotClose =
+    saving ||
+    kept?.state === "checking" ||
+    kept?.state === "saved" ||
+    upload.uploadingField !== null;
+  const locked = cannotClose || failed || kept?.waiting === true;
   const { pick: pickAttachment, clearField: clearAttachment } = upload;
   // One set of handlers per field, kept across renders, so typing in one field leaves the others' memoized inputs be.
   const handlers = useMemo(
@@ -162,7 +167,7 @@ export function NewRecordSheet(props: {
         picking ? collectionWords.done : again ? collectionWords.addAgain : collectionWords.create
       }
       actionDisabled={locked}
-      closeDisabled={upload.uploadingField !== null}
+      closeDisabled={cannotClose}
       hideCancel={!!picking}
       dirty={!picking && !failed && JSON.stringify(drafts) !== openedDrafts.current}
       onClose={picking ? () => setPickingId(null) : onClose}

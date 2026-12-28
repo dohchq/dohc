@@ -68,6 +68,7 @@ let host: HTMLDivElement,
   /** What the rows' own answer names, when it differs from the rules. */
   rowsHistory: (() => string | undefined) | null,
   receipts: Map<string, object>,
+  lookupStatus: number,
   writes: Write[],
   fates: Fate[],
   listFails: boolean | 404,
@@ -85,6 +86,8 @@ let host: HTMLDivElement,
   refreshedLabel: string | undefined,
   twoTables: boolean,
   otherList: boolean,
+  plansOnly: boolean,
+  itemOnly: boolean,
   /** Trip shows its list twice, and Work shows a page. */
   twoWidgets: boolean,
   withPage: boolean,
@@ -273,6 +276,11 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
       if (operation === "collection") {
         if (listFails === 404) return jsonResponse({ ok: false }, 404);
         if (listFails) throw new TypeError("fetch failed");
+        const replacement = itemOnly
+          ? { ...PLANS, tableId: "costs" }
+          : plansOnly || replaced
+            ? PLANS
+            : null;
         return jsonResponse({
           ok: true,
           result: {
@@ -282,8 +290,8 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
             revision: replaced || newRules ? 2 : 1,
             revisionSha256: (replaced || newRules ? "b" : "a").repeat(64),
             ...named(history_),
-            tables: replaced
-              ? [PLANS]
+            tables: replacement
+              ? [replacement]
               : [
                   {
                     tableId: "costs",
@@ -379,6 +387,10 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
               : {}),
           },
         });
+      if (operation === "collectionSaved")
+        return lookupStatus === 200
+          ? jsonResponse({ ok: true, result: { saved: receipts.has(String(args.idempotencyKey)) } })
+          : jsonResponse({ ok: false }, lookupStatus);
       const write = { operation, ...args } as Write;
       writes.push(write);
       const fate = fates.shift();
@@ -427,6 +439,7 @@ beforeEach(() => {
   history_ = FIRST;
   rowsHistory = null;
   receipts = new Map();
+  lookupStatus = 200;
   writes = [];
   fates = [];
   release = letGo = heldPath = null;
@@ -438,6 +451,7 @@ beforeEach(() => {
   labelField = null;
   manyRelations = false;
   refreshedLabel = undefined;
+  itemOnly = plansOnly = false;
   visible("visible");
   stubLayout(() => narrow);
   vi.stubGlobal("fetch", vi.fn(answer));
@@ -563,6 +577,194 @@ describe("moving to another canvas and back", () => {
       await settle(() => button("Edit Item: Ferry") !== undefined);
     },
   );
+
+  it.each(["Try again", "Discard"])(
+    "keeps the saved confirmation after %s until OK",
+    async (action) => {
+      await openTrip();
+      fates = ["lost-answer", { rulesChanged: true }];
+      await add("Ferry");
+      await shows("dohc could not confirm this change.");
+      await goTo("Work");
+      await press(action, slot()!);
+      if (action === "Discard") await press("Discard", dialog()!);
+      await shows("This record had already saved. Removing this copy doesn't delete it.");
+      expect(button("Add again", slot()!)).toBeUndefined();
+      await press("OK", slot()!);
+      await settle(() => slot() === null);
+      expect(items()).toEqual(["Hotel", "Train", "Ferry"]);
+    },
+  );
+
+  it.each([200, 503])("a delayed Discard (%s) leaves the next draft alone", async (status) => {
+    twoTables = true;
+    await open(ownerPagePath(HOME));
+    await press("Trip budget");
+    fates = ["lost-request", { rulesChanged: true }];
+    await add("Ferry");
+    await press("Try again");
+    await press("Add again");
+    heldPath = "collectionSaved";
+    lookupStatus = status;
+    await press("Discard");
+    await press("Discard", dialog()!);
+    await shows("Checking whether this saved…");
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Table"]')!;
+    await act(async () => {
+      select.value = "plans";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await press("New record");
+    const draft = () => host.querySelector<HTMLTextAreaElement>(".named-create-form textarea");
+    setControlValue(draft()!, "Keep the tickets");
+    await act(async () => letGo!());
+    expect(draft()?.value).toBe("Keep the tickets");
+    expect(writes).toHaveLength(2);
+  });
+
+  it.each(["Edit", "Delete", "Undo"])(
+    "a receipt refresh never moves %s to the replacement table",
+    async (action) => {
+      await open(ownerPagePath(HOME));
+      await press("Trip budget");
+      fates = ["lost-answer"];
+      await add("Ferry");
+      heldPath = "collectionSaved";
+      await press("Discard");
+      await press("Discard", dialog()!);
+      await shows("Checking whether this saved…");
+      if (action === "Edit") {
+        await press("Edit Amount: 960");
+        setControlValue(
+          host.querySelector<HTMLInputElement>(".named-cell-editor input")!,
+          "001.60",
+        );
+      } else if (action === "Delete") {
+        await press("Delete");
+        expect(button("Confirm delete")).toBeDefined();
+      } else {
+        await edit("1010");
+        await settle(() => !!button("Undo"));
+      }
+      replaced = true;
+      await act(async () => letGo!());
+      await shows("This record had already saved.");
+      expect(button("Save")).toBeUndefined();
+      expect(button("Confirm delete")).toBeUndefined();
+      expect(button("Undo")).toBeUndefined();
+      if (action === "Edit") expect(text()).toContain("001.60");
+      expect(writes).toHaveLength(action === "Undo" ? 2 : 1);
+    },
+  );
+
+  it("never redirects another draft when a receipt refresh removes its table", async () => {
+    await open(ownerPagePath(HOME));
+    await press("Trip budget");
+    fates = ["lost-answer"];
+    await add("Ferry");
+    heldPath = "collectionSaved";
+    await press("Discard");
+    await press("Discard", dialog()!);
+    await shows("Checking whether this saved…");
+    await press("New record");
+    setControlValue(
+      host.querySelector<HTMLTextAreaElement>(".named-create-form textarea")!,
+      "Keep the tickets",
+    );
+    plansOnly = true;
+    await act(async () => letGo!());
+    expect(button("Save record")).toBeUndefined();
+    expect(text()).toContain("Keep the tickets");
+    expect(writes).toHaveLength(1);
+    await press("Cancel");
+    expect(host.querySelector(".named-create-form")).toBeNull();
+  });
+
+  it("keeps the saved message visible while another draft can only be copied", async () => {
+    await openTrip();
+    fates = ["lost-answer"];
+    await add("Ferry");
+    heldPath = "collectionSaved";
+    await press("Discard");
+    await press("Discard", dialog()!);
+    await shows("Checking whether this saved…");
+    await press("New record");
+    setControlValue(
+      host.querySelector<HTMLTextAreaElement>(".named-create-form textarea")!,
+      "Keep the tickets",
+    );
+    itemOnly = true;
+    await act(async () => letGo!());
+    expect(text()).toContain("Keep the tickets");
+    expect(text()).toContain("This record had already saved.");
+    expect(button("Save record")).toBeUndefined();
+    await press("OK");
+    expect(text()).not.toContain("This record had already saved.");
+    expect(text()).toContain("Keep the tickets");
+    expect(writes).toHaveLength(1);
+  });
+
+  it("locks an open form while checking, then keeps the saved message through a failed refresh", async () => {
+    await openTrip();
+    fates = ["lost-request", { rulesChanged: true }];
+    await add("Ferry");
+    await press("Try again");
+    await press("Add again");
+    receipts.set(writes[0]!.idempotencyKey, {});
+    heldPath = "collectionSaved";
+    await press("Discard");
+    await press("Discard", dialog()!);
+    await shows("Checking whether this saved…");
+    const form = host.querySelector<HTMLFormElement>(".named-create-form")!;
+    expect(form.querySelector("textarea")!.disabled).toBe(true);
+    await act(async () => form.requestSubmit());
+    expect(writes).toHaveLength(2);
+    listFails = true;
+    await act(async () => letGo!());
+    await shows("This record had already saved.");
+    expect(form.querySelector("textarea")!.disabled).toBe(true);
+    expect(text()).not.toContain("sent or discarded elsewhere");
+    await press("OK");
+    await settle(() => !host.querySelector(".named-create-form"));
+  });
+
+  it("keeps retry available when the server is busy, and supports a proxy without receipt reads", async () => {
+    await openTrip();
+    fates = ["lost-request", { rulesChanged: true }, { rulesChanged: true }];
+    await add("Ferry");
+    lookupStatus = 503;
+    await press("Try again");
+    await shows("dohc could not confirm this change.");
+    expect(button("Add again")).toBeUndefined();
+    const sessions = () =>
+      vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/api/account/session"))
+        .length;
+    const before = sessions();
+    lookupStatus = 404;
+    await press("Try again");
+    await shows("This may already be in the list.");
+    expect(sessions()).toBe(before);
+    lookupStatus = 503;
+    await press("Discard");
+    await press("Discard", dialog()!);
+    await settle(() => !text().includes("Ferry"));
+  });
+
+  it("drops an old receipt answer when another account signs in while the page is hidden", async () => {
+    await openTrip();
+    fates = ["lost-answer", { historyChanged: true }];
+    await add("Ferry");
+    heldPath = "collectionSaved";
+    await press("Try again");
+    await shows("Checking whether this saved…");
+    await sleep();
+    user = { id: "lee", name: "Lee" };
+    await wake();
+    await shows("This browser is now signed in as Lee.");
+    await act(async () => letGo!());
+    expect(text()).not.toContain("Ferry");
+    expect(text()).not.toContain("This record had already saved.");
+  });
 
   it("keeps a change still being saved, and shows it saved on the way back", async () => {
     await openTrip();
@@ -812,9 +1014,9 @@ describe("one record at a time", () => {
     expect(writes).toHaveLength(2);
   });
 
-  it("asks to check the list before a record refused on a later try is added again", async () => {
+  it("asks to check the list before a record without a receipt is added again", async () => {
     await openTrip();
-    fates = ["lost-answer", { refused: { code: "invalid", message: "No." } }];
+    fates = ["lost-request", { refused: { code: "invalid", message: "No." } }];
     await add("Ferry");
     await press("Try again");
     await shows("This may already be in the list. Check before adding it again.");
@@ -2924,7 +3126,8 @@ describe("record actions across a refresh", () => {
       expect(toggle().checked).toBe(false);
       await act(async () => toggle().click());
       expect(button("Edit Detail: Mia")).toBeDefined();
-      fates = ["lost-answer", { refused: { code: "invalid", message: "No." } }];
+      // A request that never reached the server can still be re-entered.
+      fates = ["lost-request", { refused: { code: "invalid", message: "No." } }];
       await fill("Bus");
       await shows(LOST);
       const summary = "Item: Bus\nDetail: Maya";

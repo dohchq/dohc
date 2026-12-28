@@ -62,7 +62,7 @@ const SEND_UNCHECKED: ConfirmWords = {
   keep: "Cancel",
   discard: "Try again",
 };
-const STOP_CHECKING: ConfirmWords = {
+export const STOP_CHECKING: ConfirmWords = {
   title: sharingWords.discardListChange,
   body: [sharingWords.discardListBody],
   keep: "Cancel",
@@ -119,17 +119,16 @@ export function KeptChange({
   onDiscard?(): void;
 }) {
   const { id, state, text } = change;
-  const { paused } = useListChanges(lists)!;
+  const { paused, checking } = useListChanges(lists)!;
   const retry = async () => {
     if ((await lists.tryAgain(id)) === "ask" && (await ask(SEND_UNCHECKED)))
       // The yes is for this change as it is, so one entered again meanwhile isn't sent.
       if (lists.get(id)?.request === change.request) await lists.tryAgain(id, true);
   };
   const discard = async () => {
-    if (state !== "refused" && !(await ask(STOP_CHECKING))) return;
-    if (lists.get(id)?.request !== change.request) return;
-    lists.discard(id);
-    onDiscard?.();
+    if (state !== "refused" && state !== "saved" && !(await ask(STOP_CHECKING))) return;
+    if (lists.get(id) !== change) return;
+    if (await lists.discard(id)) onDiscard?.();
   };
   const what = change.kind === "create" ? collectionWords.newRecord : change.field;
   return (
@@ -138,7 +137,16 @@ export function KeptChange({
         <p className="named-kept-name">{[change.list, what].filter(Boolean).join(" · ")}</p>
       )}
       {!open && text && <p className="named-kept-value">{text}</p>}
-      {state === "saving" ? (
+      {checking.has(id) ? (
+        <p role="status">{sharingWords.checkingRecord}</p>
+      ) : state === "saved" ? (
+        <>
+          <p role="status">{sharingWords.recordAlreadySaved}</p>
+          <button type="button" className="handoff-button secondary" onClick={() => void discard()}>
+            {sharingWords.acknowledgeRecord}
+          </button>
+        </>
+      ) : state === "saving" ? (
         <Saving />
       ) : (
         <>

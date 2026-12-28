@@ -1,6 +1,7 @@
 import type { SignIn } from "../server/account";
 import { each, isFields, text } from "../server/api";
-import { shownProblem } from "../server/client";
+import { ServerError, shownProblem } from "../server/client";
+import { savedCreate } from "../server/phoneCollections";
 import { StoreError, type KeptStore, type Row, type Sql } from "../server/keptStore";
 import type {
   ChangeAnswer,
@@ -80,7 +81,7 @@ export interface KeptChange {
   readonly id: string;
   readonly change: Submission;
   /** `saving` while a request, or a write, read or delete of its row, is running. */
-  readonly state: "saving" | "unconfirmed" | "refused";
+  readonly state: "saving" | "checking" | "saved" | "unconfirmed" | "refused";
   /** The refusal of a `refused` change. */
   readonly refusal: Refused | null;
   /** Trying again can't settle it: the person checks the list, then enters it again or discards it. */
@@ -94,7 +95,7 @@ export interface KeptChange {
 
 /** Whose change it is. Both parts are checked before it's shown or sent. */
 export interface Place {
-  readonly signIn: Pick<SignIn, "origin" | "userId" | "isCurrent">;
+  readonly signIn: Pick<SignIn, "origin" | "userId" | "isCurrent" | "client">;
   readonly workspaceId: string;
 }
 
@@ -143,7 +144,8 @@ interface Entry {
   readonly userId: string;
   readonly workspaceId: string;
   change: Submission;
-  state: "unconfirmed" | "refused";
+  state: "unconfirmed" | "refused" | "saved";
+  checking?: boolean;
   refusal: Refused | null;
   check: boolean;
   why: Why | null;
@@ -351,6 +353,26 @@ export function createKeptChanges({
       }
   }
 
+  /** Called only while holding this entry busy. A receipt never removes the person's local copy. */
+  async function lookup(place: Place, entry: Entry) {
+    if (entry.change.kind !== "create" || !place.signIn.isCurrent() || held()) return null;
+    entry.checking = true;
+    emit();
+    const saved = await savedCreate(
+      place.signIn.client,
+      { workspaceId: place.workspaceId },
+      entry.change.request,
+    );
+    entry.checking = false;
+    if (!place.signIn.isCurrent() || entries.get(entry.id) !== entry) return null;
+    if (saved) {
+      entry.state = "saved";
+      entry.check = false;
+      entry.why = null;
+    }
+    return saved;
+  }
+
   function settle(
     id: string,
     key: string,
@@ -358,13 +380,21 @@ export function createKeptChanges({
     first: boolean,
   ): Outcome {
     const entry = entries.get(id);
-    if (!entry || keyOf(entry.change) !== key) return KEPT;
+    if (!entry || entry.state === "saved" || entry.checking || keyOf(entry.change) !== key)
+      return KEPT;
     entry.busy = false;
     if ("error" in answer) {
       // A cancelled request, or one a 401 ended, says nothing more: it may have saved.
       const problem = shownProblem(answer.error);
       entry.why = problem && { kind: "problem", problem };
-      entry.check = !first && problem === "refused";
+      entry.check =
+        !first &&
+        problem === "refused" &&
+        !(
+          entry.change.kind === "create" &&
+          answer.error instanceof ServerError &&
+          answer.error.problem === "not-found"
+        );
     } else if (answer.kind === "saved") {
       entries.delete(id);
       if (!entry.change.unkept && entry.row !== null) {
@@ -413,6 +443,21 @@ export function createKeptChanges({
     } catch (error) {
       answer = { error };
     }
+    if (
+      !first &&
+      change.kind === "create" &&
+      ("error" in answer
+        ? shownProblem(answer.error) === "refused" &&
+          !(answer.error instanceof ServerError && answer.error.problem === "not-found")
+        : answer.kind !== "saved")
+    ) {
+      const saved = await lookup(place, entry);
+      if (saved !== false) {
+        entry.busy = false;
+        emit();
+        return KEPT;
+      }
+    }
     return settle(entry.id, keyOf(change), answer, first);
   }
 
@@ -431,7 +476,7 @@ export function createKeptChanges({
           .map((entry): KeptChange => ({
             id: entry.id,
             change: entry.change,
-            state: entry.busy ? "saving" : entry.state,
+            state: entry.checking ? "checking" : entry.busy ? "saving" : entry.state,
             refusal: entry.refusal,
             check: entry.check,
             why: entry.why,
@@ -550,8 +595,14 @@ export function createKeptChanges({
       emit();
       const stop = (await stops?.()) ?? null;
       if (stop) {
-        entry.why = stop.why;
-        entry.check = stop.check;
+        if (
+          !stop.check ||
+          entry.change.kind !== "create" ||
+          (await lookup(place, entry)) === false
+        ) {
+          entry.why = stop.why;
+          entry.check = stop.check;
+        }
       } else if (await secure(place, entry, entry.change)) return run(place, entry, send);
       entry.busy = false;
       emit();
@@ -560,7 +611,7 @@ export function createKeptChanges({
 
     async replace(place, id, change, send) {
       const entry = free(place, id);
-      if (!entry) return KEPT;
+      if (!entry || entry.state === "saved") return KEPT;
       entry.busy = true;
       emit();
       if (!(await secure(place, entry, change))) {
@@ -580,8 +631,16 @@ export function createKeptChanges({
 
     async discard(place, id) {
       const entry = free(place, id);
-      if (!entry) return false;
+      if (!entry || !place.signIn.isCurrent()) return false;
       entry.busy = true;
+      if (entry.state === "unconfirmed" && entry.change.kind === "create") {
+        const saved = await lookup(place, entry);
+        if (saved || !place.signIn.isCurrent() || entries.get(id) !== entry) {
+          entry.busy = false;
+          emit();
+          return false;
+        }
+      }
       emit();
       await remove(entry);
       entry.busy = false;
