@@ -65,7 +65,9 @@ export const WORKSPACE_METHOD = {
   captureDuplicateFile: "capture.duplicateFile",
   captureMoveFile: "capture.moveFile",
   filesReplace: "files.replace",
+  filesObserveRename: "files.observeRename",
   filesMaterializeHeads: "files.materializeHeads",
+  secretsPlacePull: "secrets.placePull",
   filesLarge: "files.large",
   filesLargeSync: "files.largeSync",
   filesTrackLarge: "files.trackLarge",
@@ -545,6 +547,14 @@ export type WorkspaceMethodParamsMap = {
           keepAs: string;
         })
     );
+  [WORKSPACE_METHOD.filesObserveRename]: WorkspaceJsonObject & { path: string; versionId: string };
+  [WORKSPACE_METHOD.secretsPlacePull]: WorkspaceJsonObject & {
+    path: string;
+    versionId: string;
+    delete: boolean;
+    observed: string | null;
+    copyId?: string;
+  };
   /** `diskSha256` is the file's digest the caller approved, or null for no file. */
   [WORKSPACE_METHOD.filesMaterializeHeads]: WorkspaceJsonObject & {
     files: {
@@ -1566,6 +1576,8 @@ const WorkspaceResultSchemas = {
     }),
   ]),
   [WORKSPACE_METHOD.filesReplace]: mutableStruct({ replaced: Schema.Literal(true) }),
+  [WORKSPACE_METHOD.filesObserveRename]: mutableStruct({ checked: Schema.Literal(true) }),
+  [WORKSPACE_METHOD.secretsPlacePull]: mutableStruct({ placed: Schema.Boolean }),
   [WORKSPACE_METHOD.filesMaterializeHeads]: Schema.Union([
     mutableStruct({
       materialized: Schema.Literal(true),

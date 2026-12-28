@@ -602,7 +602,7 @@ impl<'a> SecretFileStore<'a> {
     /// Mark the current tip's secret materialization as complete (capture
     /// verified the plaintext on disk), and the file as no longer set aside. A
     /// missing tip is a no-op.
-    fn mark_tip_materialized(
+    pub fn mark_tip_materialized(
         &mut self,
         workspace_id: &str,
         version_id: &str,

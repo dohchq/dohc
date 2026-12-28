@@ -446,6 +446,45 @@ impl EngineService {
         Ok(json!({ "replaced": true }))
     }
 
+    pub(super) async fn files_observe_rename(
+        &self,
+        ctx: &RequestContext,
+        handle: Option<WorkspaceHandle>,
+        params: Value,
+    ) -> Result<Value, WireError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Destination {
+            path: String,
+            version_id: String,
+        }
+        let open = self.open(handle.as_ref())?;
+        if !open.is_local_owner() {
+            return Err(WireError::new(
+                ErrorCode::Forbidden,
+                "recording a rename needs the owning handle",
+            ));
+        }
+        let destination: Destination = parse(params)?;
+        let path = dohc_engine_domain::validate_addressable_plaintext_path(&destination.path)
+            .map_err(|e| map_runtime(e.into()))?;
+        let cancellation = OperationCancellation::new(ctx);
+        let _gate = cancellation
+            .lock_gate(&open.capture_apply_gate, "files.observeRename")
+            .await?;
+        open.actor
+            .observe_rename(
+                open.root.clone(),
+                open.workspace_id.clone(),
+                destination.version_id,
+                path,
+                now_ms()?,
+            )
+            .await
+            .map_err(map_runtime)?;
+        Ok(json!({ "checked": true }))
+    }
+
     /// `files.materializeHeads`: bring text and large files to their heads where the
     /// disk still holds what the caller approved, in one actor turn. Answers the
     /// files that could not take their write, by reason, as a version change does.

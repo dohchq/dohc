@@ -3101,14 +3101,14 @@ export function createWorkspaceEngineCapture(
       return false;
     }
     // Before a protected file is replaced, keep its text on this computer
-    // when protected History lacks it. True when this call kept a copy;
+    // when protected History lacks it. Return its id for native verification.
     // "skip" leaves content the store cannot hold as it is, as a version
     // switch does.
     async function keepProtectedChange(
       operation: Extract<MaterializeOperation, { kind: "write" | "delete" }>,
-    ): Promise<boolean | "skip"> {
+      disk: Awaited<ReturnType<typeof readContainedSecretState>>,
+    ): Promise<false | "skip" | { id: string; created: boolean }> {
       const { path } = operation;
-      const disk = await readContainedSecretState(rootPath, path);
       if (disk.kind === "absent") return false;
       if (disk.kind === "unreadable") {
         throw await OutsideWriteCopyError.from(
@@ -3126,7 +3126,7 @@ export function createWorkspaceEngineCapture(
         return false;
       const { versionId } = await lookupContext();
       return await protectedCopies
-        .keep(path, disk.text, versionId)
+        .preserve(path, disk.text, versionId)
         .catch(async (error: unknown) => {
           // Every failure here names paths only; this guards the notice anyway.
           const named =
@@ -3257,9 +3257,44 @@ export function createWorkspaceEngineCapture(
             continue;
           }
         } else {
-          const kept = await keepProtectedChange(operation);
+          // A Windows pull removes only the bytes the owner has retained.
+          // If an editor saves during that check, inspect and keep the new
+          // text before trying again. A busy editor gets normal sync backoff.
+          if (pull && process.platform === "win32") {
+            const { engine } = await lookupContext();
+            await diskWriter.clearTemporary(absolute);
+            for (let attempt = 0; ; attempt++) {
+              const disk = await readContainedSecretState(rootPath, operation.path);
+              const kept = await keepProtectedChange(operation, disk);
+              if (kept === "skip") break;
+              keptProtected ||= kept && kept.created;
+              if (disk.kind !== "absent" && disk.kind !== "text")
+                throw new Error("The protected file could not be checked.");
+              if (operation.kind === "delete")
+                cancel = registerExpectedEngineEvents([{ path: operation.path }]);
+              if (
+                await engine.placeProtectedPull({
+                  versionId: pull.versionId,
+                  path: operation.path,
+                  delete: operation.kind === "delete",
+                  observed: disk.kind === "text" ? disk.text : null,
+                  ...(kept && { copyId: kept.id }),
+                })
+              )
+                break;
+              cancel?.();
+              cancel = undefined;
+              if (attempt >= 4)
+                throw new Error("The protected file is still changing. Sync will try again.");
+            }
+            continue;
+          }
+          const kept = await keepProtectedChange(
+            operation,
+            await readContainedSecretState(rootPath, operation.path),
+          );
           if (kept === "skip") continue;
-          keptProtected = kept;
+          keptProtected = kept && kept.created;
         }
         if (operation.kind === "write") {
           await diskWriter.writeTextFile(absolute, operation.text);
@@ -9357,7 +9392,18 @@ export function createWorkspaceEngineCapture(
           }
           const cancel = registerExpectedEngineEvents([{ path: fromPath }]);
           return async (ok: boolean) => {
-            if (ok) return finishWithoutRollback(true);
+            if (ok) {
+              // The disk move already succeeded. A failed observation must
+              // neither roll it back nor hold up subsequent capture.
+              try {
+                await engine.observeRename(versionId, toPath);
+              } catch (error) {
+                onError("checking the renamed file", error);
+              } finally {
+                await finishWithoutRollback(true);
+              }
+              return;
+            }
             cancel();
             // The disk move failed after the engine recorded the rename: rename
             // back so engine state keeps mirroring the folder. Both rename

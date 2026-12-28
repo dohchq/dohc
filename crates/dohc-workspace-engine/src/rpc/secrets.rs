@@ -234,6 +234,60 @@ async fn read_history_key(
 }
 
 impl EngineService {
+    #[cfg(windows)]
+    pub(super) async fn secrets_place_pull(
+        &self,
+        ctx: &RequestContext,
+        handle: Option<WorkspaceHandle>,
+        params: Value,
+    ) -> Result<Value, WireError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Placement {
+            version_id: String,
+            path: String,
+            delete: bool,
+            observed: Option<String>,
+            copy_id: Option<String>,
+        }
+        let open = self.open(handle.as_ref())?;
+        if !open.is_local_owner() || !open.has_private_local_state() {
+            return Err(WireError::new(
+                ErrorCode::Forbidden,
+                "protected placement needs the local owner",
+            ));
+        }
+        let params: Placement = parse(params)?;
+        let observed = params
+            .observed
+            .map(|s| dohc_engine_crypto::SecretPlaintext::new(s.into_bytes()));
+        let cancellation = OperationCancellation::new(ctx);
+        let _gate = cancellation
+            .lock_gate(&open.capture_apply_gate, "secrets.placePull")
+            .await?;
+        let key = read_history_key(&cancellation, &open, "secrets.placePull")
+            .await?
+            .ok_or_else(key_unavailable)?;
+        let placed = open
+            .actor
+            .place_protected_pull(
+                open.workspace_id.clone(),
+                open.root.clone(),
+                dohc_engine_runtime::actor::ProtectedPull {
+                    now_ms: now_ms()?,
+                    version: params.version_id,
+                    path: params.path,
+                    delete: params.delete,
+                    observed,
+                    copy_id: params.copy_id,
+                },
+                key,
+            )
+            .await
+            .map_err(map_runtime)?;
+        Ok(json!({"placed":placed}))
+    }
+
     pub(super) async fn secrets_list(
         &self,
         ctx: &RequestContext,

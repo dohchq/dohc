@@ -1804,6 +1804,16 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     return { present: true, text: result.text };
   }
 
+  async observeRename(versionId: string, path: string): Promise<void> {
+    await this.workspaceRequest(WORKSPACE_METHOD.filesObserveRename, { versionId, path });
+  }
+
+  async placeProtectedPull(
+    input: WorkspaceMethodParamsMap[typeof WORKSPACE_METHOD.secretsPlacePull],
+  ): Promise<boolean> {
+    return (await this.workspaceRequest(WORKSPACE_METHOD.secretsPlacePull, input)).placed;
+  }
+
   async secretTextRecorded(input: {
     workspaceId: string;
     path: string;

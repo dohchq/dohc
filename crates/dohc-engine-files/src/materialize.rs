@@ -145,8 +145,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod prepared;
+#[cfg(windows)]
+mod protected_pull;
 mod pull;
 use dohc_engine_storage::materialize::is_pull_projection;
+#[cfg(windows)]
+pub use protected_pull::{clear_protected_staging, place_protected_pull};
 pub use pull::{materialize_checked_pull, pull_target_held};
 #[cfg(windows)]
 mod readonly_link;

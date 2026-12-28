@@ -362,10 +362,113 @@ fn system_time(steps: i64) -> Option<SystemTime> {
     }
 }
 
+/// Remove only a regular file whose bytes still match the saved copy.
+/// Deny other writers and renames from the first read through disposition.
+/// The caller keeps all parent directories pinned for this operation.
+pub fn remove_if_unchanged(path: &Path, expected: &[u8]) -> io::Result<bool> {
+    use std::io::Read;
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_READ_DATA,
+        FileDispositionInfoEx, SetFileInformationByHandle,
+    };
+    let file = match File::options()
+        .access_mode(FILE_READ_DATA | FILE_READ_ATTRIBUTES | DELETE | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    let (mut file, _) = in_place(file, path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || crate::file_id::local_filesystem(&file)? != "NTFS"
+    {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    if metadata.len() != expected.len() as u64 {
+        return Ok(false);
+    }
+    let mut bytes = zeroize::Zeroizing::new(vec![0u8; expected.len()]);
+    file.read_exact(&mut bytes)?;
+    if bytes.as_slice() != expected {
+        return Ok(false);
+    }
+    let disposition = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE
+            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+            | FILE_DISPOSITION_FLAG_FORCE_IMAGE_SECTION_CHECK,
+    };
+    // SAFETY: Both the open file and the disposition struct outlive this
+    // synchronous call. Windows does not retain the pointer.
+    #[allow(unsafe_code)]
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfoEx,
+            std::ptr::from_ref(&disposition).cast(),
+            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // POSIX disposition vacates the name when this handle closes.
+    drop(file);
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use dohc_test_scratch::ScratchDir;
+
+    #[test]
+    fn checked_removal_refuses_changed_bytes_and_active_writers() {
+        let scratch = ScratchDir::new_named("checked-remove").unwrap();
+        let path = root(scratch.path()).unwrap().join(".env");
+        assert!(!remove_if_unchanged(&path, b"old").unwrap());
+        std::fs::write(&path, b"new").unwrap();
+        assert!(!remove_if_unchanged(&path, b"old").unwrap());
+        assert!(!remove_if_unchanged(&path, b"").unwrap());
+        let writer = File::options()
+            .write(true)
+            .share_mode(SHARE_ALL)
+            .open(&path)
+            .unwrap();
+        let error = remove_if_unchanged(&path, b"new").unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(32));
+        drop(writer);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn checked_removal_respects_read_only_and_preserves_open_readers() {
+        use std::io::Read;
+        let scratch = ScratchDir::new_named("checked-reader").unwrap();
+        let path = root(scratch.path()).unwrap().join(".env");
+        std::fs::write(&path, b"old").unwrap();
+        let permissions = path.metadata().unwrap().permissions();
+        let mut read_only = permissions.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        let result = remove_if_unchanged(&path, b"old");
+        std::fs::set_permissions(&path, permissions).unwrap();
+        assert!(result.is_err());
+        let mut reader = open_file(&path).unwrap();
+        assert!(remove_if_unchanged(&path, b"old").unwrap());
+        assert!(!path.try_exists().unwrap());
+        std::fs::write(&path, b"new").unwrap();
+        let mut observed = Vec::new();
+        reader.read_to_end(&mut observed).unwrap();
+        assert_eq!(observed, b"old");
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
 
     fn junction(link: &Path, target: &Path) {
         let made = std::process::Command::new("cmd")

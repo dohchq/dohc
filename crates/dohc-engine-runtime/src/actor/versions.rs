@@ -949,6 +949,154 @@ impl AliasHeads {
     }
 }
 
+#[cfg(windows)]
+pub struct ProtectedPull {
+    pub now_ms: i64,
+    pub version: String,
+    pub path: String,
+    pub delete: bool,
+    pub observed: Option<dohc_engine_crypto::SecretPlaintext>,
+    pub copy_id: Option<String>,
+}
+
+#[cfg(windows)]
+impl ActorHandle {
+    pub async fn clear_protected_staging(&self, root: PathBuf) -> Result<(), RuntimeError> {
+        self.run(move |_store, _cache| {
+            dohc_engine_files::materialize::clear_protected_staging(&root)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// A protected pull must neither leave ordinary recovery artifacts nor
+    /// retire a file captured while its relay page was being redelivered.
+    pub async fn place_protected_pull(
+        &self,
+        workspace: String,
+        root: PathBuf,
+        pull: ProtectedPull,
+        key: SecretDataKey,
+    ) -> Result<bool, RuntimeError> {
+        let ProtectedPull {
+            now_ms,
+            version,
+            path,
+            delete,
+            observed,
+            copy_id,
+        } = pull;
+        use dohc_engine_crypto::SecretPlaintext;
+        use dohc_engine_files::materialize::{place_protected_pull, pull_target_held};
+        self.run(move |store, _cache| {
+            if store.is_passive()
+                || VersionedTextStore::new(store)
+                    .get_active_version(&workspace)?
+                    .version_id
+                    != version
+                || dohc_engine_domain::validate_secret_path(&path)? != path
+                || !name_fits(&root, &path)
+                || observed
+                    .as_ref()
+                    .is_some_and(|s| s.len() > dohc_engine_domain::MAX_SECRET_FILE_BYTES)
+                || pull_target_held(
+                    store,
+                    &root,
+                    &workspace,
+                    &path,
+                    &PlacementHolds::load(store, &workspace)?,
+                )?
+            {
+                return Err(DomainError::ConflictStaleTarget.into());
+            }
+            let owned = store.read_with(|conn| {
+                dohc_engine_domain::secret_tip_capture_owned(conn, &workspace, &version, &path)
+            })?;
+            let incoming = if delete {
+                // A previous run can retire the removal just before a crash
+                // leaves its cursor behind. Never delete a new occupant then.
+                if owned.is_some()
+                    || !store
+                        .read_with(|conn| {
+                            dohc_engine_storage::pulled_removals::waiting_in(
+                                conn,
+                                &workspace,
+                                &version,
+                                &path,
+                                &path_collision_key(&path),
+                            )
+                        })?
+                        .iter()
+                        .any(|(_, p)| p == &path)
+                    || (reaches_other_spelling(&root, &path)
+                        && !AliasHeads::load(store, &workspace, &version)?
+                            .owners(&root, &path)
+                            .is_empty())
+                {
+                    return Ok(true);
+                }
+                None
+            } else {
+                // A local capture already owns this tip. Vacating it, even
+                // briefly, could turn an interrupted replacement into a delete.
+                if owned == Some(true) {
+                    return Ok(true);
+                }
+                if owned != Some(false) || has_head(store, &workspace, &version, &path, false)? {
+                    return Err(DomainError::ConflictStaleTarget.into());
+                }
+                Some(
+                    SecretFileStore::new(store, &key)
+                        .materialize_secret_file(&workspace, &version, &path)?
+                        .ok_or(DomainError::ConflictStaleTarget)?,
+                )
+            };
+            let copy = if let Some(disk) = &observed
+                && Some(disk) != incoming.as_ref()
+                && !SecretFileStore::new(store, &key).secret_text_recorded(
+                    &workspace,
+                    &path,
+                    disk.as_bytes(),
+                )? {
+                Some((
+                    version.as_str(),
+                    copy_id
+                        .as_deref()
+                        .ok_or(dohc_engine_files::MaterializeError::RecoveryUnavailable)?,
+                ))
+            } else {
+                None
+            };
+            match place_protected_pull(
+                &root,
+                &path,
+                observed.as_ref().map(SecretPlaintext::as_bytes),
+                incoming.as_ref().map(SecretPlaintext::as_bytes),
+                copy,
+            ) {
+                Ok(()) => {
+                    // First sight during reconciliation does not claim a
+                    // foreign tip. Record the verified placement here, so
+                    // an immediate user deletion can retire it normally.
+                    if incoming.is_some() {
+                        SecretFileStore::new(store, &key).mark_tip_materialized(
+                            &workspace,
+                            &version,
+                            &path,
+                            now_ms,
+                            &dohc_engine_storage::NoFaults,
+                        )?;
+                    }
+                    Ok(true)
+                }
+                Err(dohc_engine_files::MaterializeError::StaleTarget) => Ok(false),
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await
+    }
+}
+
 /// Group previous placements once for this batch. Only a name the disk
 /// resolves to this exact entry can establish which bytes were here last.
 fn previous_placements(

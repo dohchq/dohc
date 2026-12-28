@@ -95,6 +95,8 @@ pub use versioned::{
     BinaryWriteExecutionResult, MergeExecutionResult, PathClearSince, RollbackExecutionResult,
     TextWriteExecutionResult, WriteConditions,
 };
+#[cfg(windows)]
+pub use versions::ProtectedPull;
 pub use versions::{ActiveVersionSwitch, ApprovedHead, FileHead, HistoryPageRead, PullTarget};
 pub use ydoc::{
     ArtifactAssetDescriptor, YdocAppend, YdocCloseMaterialization, YdocCloseSessionOutcome,

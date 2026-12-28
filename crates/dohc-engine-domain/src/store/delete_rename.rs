@@ -242,22 +242,6 @@ where
     // cancel a job that belongs to `main`'s path of the same name.
     if version_is_active(tx, ws, &input.version_id)? {
         cancel_pending_jobs_for_path(tx, ws, &input.from_path, input.now_ms)?;
-        // The desktop reads the file and captures any edits before a
-        // coordinated local rename. The rename has no placement job of
-        // its own. Carry that exact observation to the destination.
-        if input.metadata_origin == "local-file"
-            && let Some(sha) = head_sha256(&before)
-        {
-            super::record_disk_observation(
-                tx,
-                ws,
-                &input.to_path,
-                sha,
-                &input.moment_id,
-                moment_order,
-                input.now_ms,
-            )?;
-        }
     }
 
     let result = RenameResult {
