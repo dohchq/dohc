@@ -6,6 +6,7 @@ import { REAL_DAEMON_DEADLINE_MS } from "../testing/realDaemonWorkspaceSessions"
 import { outsideWriteCopies } from "./outsideWriteCopies";
 import { readLocalStateFrom } from "./workspaceLocalState";
 import { waitForPathMoments } from "./waitForPathMoments";
+import { MAX_PRIVATE_PULL_BYTES } from "./workspaceEngineCaptureLimits";
 import {
   engine,
   openRealCapture,
@@ -26,7 +27,7 @@ it
       await writeFile(file, "latest");
       await waitForPathMoments(home.capture, original, 1);
       const copies = outsideWriteCopies({ ...home, rootPath: home.root });
-      await expect(
+      const beforeDelete = (limit: number) =>
         copies.beforeWrite(
           path,
           null,
@@ -50,9 +51,28 @@ it
                 .then((skipped) => (skipped?.includes(path) ? ("superseded" as const) : undefined)),
             );
           },
-          0,
-        ),
-      ).resolves.toMatchObject({ kept: false, unchanged: true });
+          limit,
+        );
+      if (process.platform === "win32") {
+        // Windows pauses over the limit instead of moving the file to a synced sibling.
+        await expect(beforeDelete(0)).rejects.toThrow(
+          "Sync paused to protect film.mov (6 bytes). The private save limit is 0 bytes.",
+        );
+        expect(await readFile(file, "utf8")).toBe("latest");
+        const checked = await beforeDelete(MAX_PRIVATE_PULL_BYTES);
+        expect(checked).toMatchObject({ kept: false, useHead: true, keepPrivately: true });
+        await home.withEngine((client) =>
+          client.materializeHeads([
+            {
+              path,
+              diskSha256: checked.diskSha256,
+              pull: { versionId: "main", target: "delete", keepOriginal: true },
+            },
+          ]),
+        );
+      } else {
+        await expect(beforeDelete(0)).resolves.toMatchObject({ kept: false, unchanged: true });
+      }
       expect(await copies.list()).toEqual([]);
       expect(await readFile(file, "utf8")).toEqual("latest");
       expect(await readdir(home.root)).not.toContain("film (kept copy).mov");
