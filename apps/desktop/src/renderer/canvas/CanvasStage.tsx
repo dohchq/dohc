@@ -344,7 +344,9 @@ function CanvasStageInner(props: Props) {
   // Where the camera is going, and where it is on screen. They differ only during a motion.
   const live = useRef(camera);
   const shown = useRef(camera);
-  const given = useRef(camera);
+  // Every camera this stage sent or took. Renders pass them back, not always
+  // the latest: the drawing editor moves the camera while a render commits.
+  const [known] = useState(() => new WeakSet<Camera>([camera]));
   // `saved` marks the way back from a peek, which ends at the saved view however it is interrupted.
   const motion = useRef<{ course: CameraMotion; start?: number; saved?: boolean } | null>(null);
   // Whether each of the last two presses stopped a flick, so catching one never makes a note.
@@ -467,13 +469,12 @@ function CanvasStageInner(props: Props) {
     };
   }, [land, cancelFrame, stopPeek]);
   useLayoutEffect(() => {
-    // Any render passes back the camera this stage last sent. That mustn't cut a motion short.
-    if (camera === given.current) return;
-    given.current = camera;
-    if (camera === live.current) return;
+    // A camera passed back mustn't cut a motion short or undo a newer move.
+    if (known.has(camera)) return;
+    known.add(camera);
     live.current = camera;
     land();
-  }, [camera, land]);
+  }, [camera, known, land]);
   useLayoutEffect(() => {
     if (props.visible !== false) return;
     land();
@@ -598,6 +599,11 @@ function CanvasStageInner(props: Props) {
     [markMoving, paint],
   );
   const chosen = (c: Camera): CanvasPosition => ({ center: world(c, center()), zoom: c.zoom });
+  function save(next: Camera, position: CanvasPosition | null) {
+    known.add(next);
+    live.current = next;
+    props.onCamera(next, position);
+  }
   // Without a course, the camera is there at the next frame.
   function change(
     next: Camera,
@@ -607,10 +613,9 @@ function CanvasStageInner(props: Props) {
     if (gesture.current) return;
     peek.stop();
     // Save every input at once. Only the last one before a frame needs a paint.
-    live.current = next;
+    save(next, position);
     if (!course) shown.current = next;
     motion.current = course && { course };
-    props.onCamera(next, position);
     markMoving();
     frame.current ??= requestAnimationFrame(step);
   }
@@ -668,8 +673,7 @@ function CanvasStageInner(props: Props) {
         : fitCamera(area, allBounds(), 1, props.tabs);
       if (how === "glide") return glideTo(next, position);
       peek.stop();
-      live.current = next;
-      props.onCamera(next, position);
+      save(next, position);
       cancelFrame();
       motion.current = null;
       shown.current = next;

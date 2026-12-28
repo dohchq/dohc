@@ -1092,6 +1092,34 @@ it("keeps gliding when a render passes the saved camera back, and jumps to any o
   expect(plane.style.transform).toBe("translate(5px, 6px) scale(2)");
 });
 
+it("stays put when a render passes back an older camera it sent", () => {
+  function Host({ camera }: { camera: typeof initial }) {
+    return (
+      <CanvasStage
+        {...stageDefaults}
+        ref={ref}
+        placements={placements}
+        camera={camera}
+        onCamera={onCamera}
+      />
+    );
+  }
+  const ref = createRef<CanvasStageHandle>();
+  const onCamera = vi.fn();
+  const { rerender } = render(<Host camera={initial} />);
+  const stage = screen.getByRole("region", { name: "Canvas" });
+  stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
+  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
+  act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 1 }));
+  const older = onCamera.mock.lastCall![0];
+  act(() => ref.current!.restore({ center: { x: 30, y: 20 }, zoom: 1 }));
+  const now = plane.style.transform;
+  // The drawing editor moves the camera while a render commits, so that
+  // render passes back the camera from before the move.
+  rerender(<Host camera={older} />);
+  expect(plane.style.transform).toBe(now);
+});
+
 it("lets a wheel, a drag and an arrow key take over from what is on screen", () => {
   const { ref, frame, camera, saved, stage, fire } = moving();
   const partway = () => {
