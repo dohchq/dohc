@@ -6306,7 +6306,6 @@ export function createWorkspaceEngineCapture(
       });
       let reachedWatermark = false;
       for (const row of page.moments) {
-        if (row.versionId !== activeVersionId) continue;
         if (row.momentOrder <= afterMomentOrder) {
           reachedWatermark = true;
           break;
@@ -6467,7 +6466,6 @@ export function createWorkspaceEngineCapture(
         ...(beforeMomentOrder !== undefined ? { beforeMomentOrder } : {}),
       });
       for (const moment of page.moments) {
-        if (moment.versionId !== activeVersionId) continue;
         if (moment.momentOrder > scanTopMomentOrder) {
           scanTopMomentOrder = moment.momentOrder;
         }
@@ -8594,7 +8592,6 @@ export function createWorkspaceEngineCapture(
         const restored: UndoAgentRunRestoredItem[] = [];
         const failed: UndoAgentRunFailedItem[] = [];
         const ownRestoredMomentIds = new Set<string>();
-        let dynamicSkipAdded = false;
         // Restoring a drawing also restores the images deleted with it, so an image left for
         // later would look like someone else's file. Images already back are left alone.
         const drawingsLast = targetsToRestore.toSorted(
@@ -8602,6 +8599,7 @@ export function createWorkspaceEngineCapture(
             Number(liveDocumentKindForPath(a.path) === "scene") -
             Number(liveDocumentKindForPath(b.path) === "scene"),
         );
+        const skippedBeforeRestore = skipped.length;
         for (const item of drawingsLast) {
           if (undoOptions.hasOtherWindow?.()) {
             skipped.push({
@@ -8609,7 +8607,6 @@ export function createWorkspaceEngineCapture(
               reason: "other-window",
               detail: RESTORE_REFUSAL_WORDS["other-window"],
             });
-            dynamicSkipAdded = true;
             continue;
           }
           const pathCollisionGuard = {
@@ -8673,7 +8670,6 @@ export function createWorkspaceEngineCapture(
                       ? "Changed again after this undo."
                       : "Changed again after this agent run.",
             });
-            dynamicSkipAdded = true;
           } else {
             failed.push({
               path: item.path,
@@ -8684,7 +8680,7 @@ export function createWorkspaceEngineCapture(
             });
           }
         }
-        if (dynamicSkipAdded) {
+        if (skipped.length > skippedBeforeRestore) {
           skipped.sort((a, b) => compareEnginePaths(a.path, b.path));
         }
         return {
