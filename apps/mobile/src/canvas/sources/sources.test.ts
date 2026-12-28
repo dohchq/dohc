@@ -468,6 +468,68 @@ it.each([
   close();
 });
 
+it("keeps records read in the last 30 s when a file is added, and reads one refused or cut short, then all when due", async () => {
+  const s = setup([1, 2].map((n) => ({ id: String(n), reference: ref(n) })));
+  const lookup = reply({
+    [ref(1)]: { ...decision, recordId: 1 },
+    [ref(2)]: { ...decision, recordId: 2 },
+  });
+  s.server.on("POST", path, lookup);
+  s.server.on("POST", describePath, decisions());
+  let refused: unknown = 2;
+  let status = "Proposed";
+  s.server.on("POST", rowsPath, ({ body }) => {
+    const { recordId } = body as { recordId: number };
+    if (recordId === refused) return { status: 429, body: { ok: false, code: "rate_limited" } };
+    return records(row(recordId, status));
+  });
+  const asked = () =>
+    s.server.calls
+      .splice(0)
+      .flatMap((c) => (c.path === rowsPath ? [(c.body as { recordId: number }).recordId] : []));
+  const shows = (id: string) => {
+    const source = s.source(id);
+    return source.kind === "record" ? source.details?.[0]?.value : source.kind;
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const close = s.actionsStart();
+    await s.refresh(true);
+    expect(asked()).toEqual([1, 2]);
+    expect([shows("1"), shows("2")]).toEqual(["Proposed", "unavailable"]);
+    refused = null;
+    await vi.advanceTimersByTimeAsync(20_000);
+    await s.refresh(true);
+    expect(asked()).toEqual([2]);
+    status = "Approved";
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(asked()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect([shows("1"), shows("2")]).toEqual(["Approved", "Approved"]));
+    expect(asked()).toEqual([1, 2]);
+    // A feed that can't say what changed reads rows again, even when the file list it brings cuts that short.
+    status = "Proposed";
+    s.follow(null, "0.2.0");
+    await s.refresh(true);
+    expect([shows("1"), shows("2")]).toEqual(["Proposed", "Proposed"]);
+    asked();
+    // Hidden while the server can't be asked, a record is read again once it can.
+    s.server.on("POST", path, "offline", lookup);
+    await s.refresh(true);
+    expect([shows("1"), shows("2")]).toEqual(["unavailable", "unavailable"]);
+    await s.refresh(true);
+    expect(asked()).toEqual([1, 2]);
+    // A record no longer found goes at once, however lately it was read.
+    s.server.on("POST", path, reply({ [ref(1)]: null, [ref(2)]: { ...decision, recordId: 1 } }));
+    await s.refresh(true);
+    expect([shows("1"), shows("2")]).toEqual(["unavailable", "unavailable"]);
+    expect(asked()).toEqual([]);
+    close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("reads no record when the owner Collection store is missing or belongs to another workspace", async () => {
   const s = setup();
   s.server.on("POST", path, reply({ [ref(1)]: decision }));

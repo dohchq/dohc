@@ -174,6 +174,8 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   // An opaque reference may stop resolving, but it can't turn into another row or the whole table.
   const pins = new Map<string, RecordTarget>();
   let checkRecords: ReturnType<typeof setTimeout> | undefined;
+  /** When each record was last read, since the last refresh that had to read them all began. */
+  const readAt = new Map<string, number>();
   const read = (refs: string[], signal: AbortSignal) =>
     readWorkReferences(signIn.client, workspaceId, refs, signal, "canvas").catch(() => null);
 
@@ -226,9 +228,18 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     host.changes.take(latestChanges);
   }
 
-  async function refresh() {
+  /**
+   * Asks where every widget's work is now, and reads its records. `keepRecent`, for a change that says nothing of
+   * rows, keeps a record read in the last `views.collections.readsAgainMs`: reads share the sign-in's allowance, which
+   * a burst of added files would spend, and a refused one leaves its cards unavailable until the next check.
+   */
+  async function refresh(keepRecent = false) {
     if (!live()) return;
     clearTimeout(checkRecords);
+    const { readsAgainMs } = views.collections;
+    const since = performance.now() - readsAgainMs;
+    // Forgotten before reading, so a refresh that cuts this one short reads what it left. Once one is due, all are.
+    if (!keepRecent || [...readAt.values()].some((at) => at <= since)) readAt.clear();
     const { id, signal } = reads.nextAbortable();
     const records: [string, RecordTarget][] = [];
     for (let i = 0; i < references.length; i += PHONE_WORK_REFERENCE_BATCH) {
@@ -248,24 +259,35 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       changed();
     }
     void catchUp();
-    if (records.length)
+    const kept = new Set(
+      records
+        .map(([ref]) => ref)
+        .filter((ref) => readAt.has(ref) && shown.get(ref)?.kind === "record"),
+    );
+    const oldest = Math.min(...[...kept].map((ref) => readAt.get(ref)!));
+    if (records.length > kept.size)
       await readRecordPreviews(
         collectionOperations(signIn.client, workspaceId, signal),
-        records,
+        records.filter(([ref]) => !kept.has(ref)),
         (ref, to) => live() && reads.isLatest(id) && targets.get(ref) === to,
         (ref, source) => {
           shown.set(ref, source ?? { kind: "unavailable" });
+          if (source) readAt.set(ref, performance.now());
           changed();
         },
       );
-    // The file feed doesn't name changes to rows. Recheck only while a record is on this canvas.
+    // The file feed doesn't name changes to rows. Recheck only while a record is on this canvas, once the oldest kept
+    // is due. That reads them all and keeps none, so the next waits in full.
     if (
       live() &&
       reads.isLatest(id) &&
       collections &&
       references.some((ref) => targets.get(ref)?.kind === "record")
     )
-      checkRecords = setTimeout(refresh, views.collections.readsAgainMs);
+      checkRecords = setTimeout(
+        refresh,
+        Math.min(readsAgainMs, Math.max(0, oldest + readsAgainMs - performance.now())),
+      );
   }
 
   /** Placed files whose last answer may predate what the feed said of them. */
@@ -308,7 +330,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
    */
   function follow(changes: FeedChanges | null, cursor: string) {
     if (!live()) return;
-    // Nothing in particular, or some files the server doesn't name.
+    // Nothing in particular, or some files the server doesn't name. Nothing read before is sure to hold, rows included.
     if (changes === null || changes.files?.length === 0) {
       pending.clear();
       void refresh();
@@ -539,6 +561,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
         shown.clear();
         targets.clear();
         pins.clear();
+        readAt.clear();
       };
     },
   };
@@ -550,7 +573,7 @@ const inactive = {
   source: (_id: string): Source => ({ kind: "unavailable" }),
   open: (_id: string) => {},
   openChange: (_id: string) => {},
-  refresh: () => {},
+  refresh: (_keepRecent?: boolean) => {},
   change: (_id: string): WidgetChange | null => null,
   saw: (_ids: readonly string[]) => {},
 };
