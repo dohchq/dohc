@@ -639,10 +639,38 @@ fn forged_audit_snapshot_or_missing_relay_receipt_cannot_confirm_a_person() {
     import_confirmed_projection(false, Confirmation::ForgedMarker);
 }
 
+fn apply_event(
+    f: &mut Fixture,
+    event: dohc_engine_collab::live_update_application::AdmittedLiveUpdate,
+) {
+    use dohc_engine_collab::live_update_application::{ApplicationResult, apply_committed};
+    assert!(matches!(
+        apply_committed(
+            &mut f.store,
+            &mut WriterDocCache::new(),
+            &f.handle,
+            event,
+            &NoFaults,
+            100_000_000,
+            |tx, namespace, binding, count| {
+                journal_live_event_in_tx(tx, namespace, binding, count, 200)
+                    .map(|_| ())
+                    .map_err(|error| {
+                        dohc_engine_collab::live_update_application::ApplicationError::Storage(
+                            dohc_engine_storage::StorageError::persist_public(error),
+                        )
+                    })
+            },
+        )
+        .unwrap(),
+        ApplicationResult::Applied(..)
+    ));
+}
+
 fn import_confirmed_projection(deferred: bool, confirmation: Confirmation) {
     use dohc_engine_collab::live_update_application::{
         AdmittedLiveUpdate, AdmittedLiveUpdateMetadata, LiveUpdateReceipt, RelayAcceptedLiveUpdate,
-        ServerDerivedLiveUpdateAuthority, apply_committed,
+        ServerDerivedLiveUpdateAuthority,
     };
     let mut f = fixture(true);
     bootstrap(&mut f, false).unwrap();
@@ -675,24 +703,7 @@ fn import_confirmed_projection(deferred: bool, confirmation: Confirmation) {
         },
         update_bytes: update,
     };
-    apply_committed(
-        &mut f.store,
-        &mut WriterDocCache::new(),
-        &f.handle,
-        event,
-        &NoFaults,
-        100_000_000,
-        |tx, namespace, binding, count| {
-            journal_live_event_in_tx(tx, namespace, binding, count, 200)
-                .map(|_| ())
-                .map_err(|error| {
-                    dohc_engine_collab::live_update_application::ApplicationError::Storage(
-                        dohc_engine_storage::StorageError::persist_public(error),
-                    )
-                })
-        },
-    )
-    .unwrap();
+    apply_event(&mut f, event);
     let (_scratch, path, mut receiver) = open_store();
     let blobs: Vec<Vec<u8>> = f
         .store
@@ -969,8 +980,8 @@ fn audit_record_refused(
     coverage: Option<&str>,
 ) -> bool {
     use dohc_engine_collab::live_update_application::{
-        AdmittedLiveUpdate, AdmittedLiveUpdateMetadata, ApplicationResult,
-        LiveCheckpointAuthorCoverage, LiveUpdateReceipt, RelayAcceptedLiveUpdate, apply_committed,
+        AdmittedLiveUpdate, AdmittedLiveUpdateMetadata, LiveCheckpointAuthorCoverage,
+        LiveUpdateReceipt, RelayAcceptedLiveUpdate,
     };
     use std::io::{Read, Write};
     fn evidence(previous: &str, metadata: &AdmittedLiveUpdateMetadata) -> String {
@@ -1002,27 +1013,7 @@ fn audit_record_refused(
         },
         update_bytes: f.bytes.clone(),
     };
-    assert!(matches!(
-        apply_committed(
-            &mut f.store,
-            &mut WriterDocCache::new(),
-            &f.handle,
-            event,
-            &NoFaults,
-            100_000_000,
-            |tx, namespace, binding, count| journal_live_event_in_tx(
-                tx, namespace, binding, count, 200
-            )
-            .map(|_| ())
-            .map_err(|error| {
-                dohc_engine_collab::live_update_application::ApplicationError::Storage(
-                    dohc_engine_storage::StorageError::persist_public(error),
-                )
-            })
-        )
-        .unwrap(),
-        ApplicationResult::Applied(..)
-    ));
+    apply_event(&mut f, event);
     let mut ops = operations(&f.store);
     let at = ops
         .iter()
@@ -1120,8 +1111,8 @@ fn audit_record_refused(
 #[test]
 fn admitted_link_history_roundtrips_without_creating_native_authority() {
     use dohc_engine_collab::live_update_application::{
-        AdmittedLiveUpdate, AdmittedLiveUpdateMetadata, ApplicationResult, LiveUpdateReceipt,
-        RelayAcceptedLiveUpdate, ServerDerivedLiveUpdateAuthority, apply_committed,
+        AdmittedLiveUpdate, AdmittedLiveUpdateMetadata, LiveUpdateReceipt, RelayAcceptedLiveUpdate,
+        ServerDerivedLiveUpdateAuthority, apply_committed,
     };
     let mut f = fixture(true);
     bootstrap(&mut f, false).unwrap();
@@ -1174,27 +1165,7 @@ fn admitted_link_history_roundtrips_without_creating_native_authority() {
     assert_eq!(count(&f.store, "live_device_update_applications"), 0);
     assert_eq!(count(&f.store, "live_accepted_updates"), 0);
     assert_eq!(count(&f.store, "live_audit_events"), 0);
-    assert!(matches!(
-        apply_committed(
-            &mut f.store,
-            &mut WriterDocCache::new(),
-            &f.handle,
-            event,
-            &NoFaults,
-            100_000_000,
-            |tx, namespace, binding, count| journal_live_event_in_tx(
-                tx, namespace, binding, count, 200
-            )
-            .map(|_| ())
-            .map_err(|error| {
-                dohc_engine_collab::live_update_application::ApplicationError::Storage(
-                    dohc_engine_storage::StorageError::persist_public(error),
-                )
-            })
-        )
-        .unwrap(),
-        ApplicationResult::Applied(..)
-    ));
+    apply_event(&mut f, event);
     let seq = f
         .store
         .write_with(&NoFaults, |tx| {
@@ -1388,8 +1359,8 @@ fn accept_authored(
     snapshot: Option<Vec<dohc_engine_collab::live_update_application::LiveAuthorEntry>>,
 ) -> dohc_engine_collab::live_update_application::LiveUpdateReceipt {
     use dohc_engine_collab::live_update_application::{
-        AdmittedLiveUpdate, AdmittedLiveUpdateMetadata, ApplicationError, ApplicationResult,
-        LiveUpdateReceipt, RelayAcceptedLiveUpdate, apply_committed, first_seen_for_test,
+        AdmittedLiveUpdate, AdmittedLiveUpdateMetadata, LiveUpdateReceipt, RelayAcceptedLiveUpdate,
+        first_seen_for_test,
     };
     // Each delivery comes from its own client, so none repeats another's
     // content and the baseline is all the relay has seen of them.
@@ -1422,25 +1393,7 @@ fn accept_authored(
         },
         update_bytes: update,
     };
-    assert!(matches!(
-        apply_committed(
-            &mut f.store,
-            &mut WriterDocCache::new(),
-            &f.handle,
-            event,
-            &NoFaults,
-            100_000_000,
-            |tx, namespace, binding, count| journal_live_event_in_tx(
-                tx, namespace, binding, count, 200
-            )
-            .map(|_| ())
-            .map_err(|error| ApplicationError::Storage(
-                dohc_engine_storage::StorageError::persist_public(error)
-            ))
-        )
-        .unwrap(),
-        ApplicationResult::Applied(..)
-    ));
+    apply_event(f, event);
     receipt
 }
 
@@ -1452,17 +1405,27 @@ fn settle_interval(
     terminal: dohc_engine_collab::live_update_application::LiveUpdateReceipt,
     moment_id: &str,
 ) -> serde_json::Value {
-    try_settle_through(f, terminal, moment_id).unwrap();
+    try_settle_through(f, terminal, moment_id, SettlementKind::Interval).unwrap();
     moment_authors(&f.store, moment_id).expect("the host credits its interval")
+}
+
+enum SettlementKind {
+    Interval,
+    Bootstrap,
 }
 
 fn try_settle_through(
     f: &mut Fixture,
     receipt: dohc_engine_collab::live_update_application::LiveUpdateReceipt,
     moment_id: &str,
+    kind: SettlementKind,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use dohc_engine_collab::live_update_application::with_settlement;
     use dohc_engine_storage::TxnOutcome;
+    let (now_ms, credit_interval) = match kind {
+        SettlementKind::Interval => (300, true),
+        SettlementKind::Bootstrap => (300 + receipt.journal_cursor, false),
+    };
     with_settlement::<Box<dyn std::error::Error>, _>(
         &mut f.store,
         &f.handle,
@@ -1485,8 +1448,9 @@ fn try_settle_through(
                 .unwrap_or(projected);
             let vector = hex_sha256(&doc.encode_state_vector());
             let result = store.write_with(&NoFaults, |tx| -> Result<(), Box<dyn std::error::Error>> {
-                let authors = dohc_engine_collab::author_coverage::interval_in(tx, &key, i64::MAX)?
-                    .moment_json();
+                let authors = if credit_interval {
+                    dohc_engine_collab::author_coverage::interval_in(tx, &key, i64::MAX)?.moment_json()
+                } else { None };
                 let written = dohc_engine_domain::write_projected_text_in_tx(tx,
                     dohc_engine_domain::ProjectedWriteText {
                         workspace_id: &b.workspace_id,
@@ -1499,20 +1463,22 @@ fn try_settle_through(
                         metadata_summary: None,
                         metadata_correlation_id: None,
                         author_json: authors.as_deref(),
-                        now_ms: 300,
+                        now_ms,
                         request_id: None,
                     })?;
                 tx.execute(
                     "UPDATE ydoc_docs SET last_settled_sha=?4 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
                     params![b.workspace_id,b.main_version_id,b.object_id,written.snapshot.blob_sha256],
                 )?;
-                let id = audit.record_in_tx(tx, moment_id, &written.snapshot.blob_sha256, &vector, 300)?;
+                let id = audit.record_in_tx(tx, moment_id, &written.snapshot.blob_sha256, &vector, now_ms)?;
                 audit.record_publication_state_in_tx(tx, &id, &doc.encode_full_state())?;
-                // Before the relay's first contact, enrollment exports it later.
-                assert_eq!(
-                    journal_live_settlement_in_tx(tx, "ws", &id, 300)?.is_some(),
-                    crate::workspace_replicates_with_relay_in_tx(tx, "ws")?
-                );
+                let published = journal_live_settlement_in_tx(tx, "ws", &id, now_ms)?.is_some();
+                if credit_interval {
+                    // Before the relay's first contact, enrollment exports it later.
+                    assert_eq!(published, crate::workspace_replicates_with_relay_in_tx(tx, "ws")?);
+                } else {
+                    assert!(published);
+                }
                 Ok(())
             })?;
             match result {
@@ -1971,9 +1937,7 @@ fn settle_bootstrap_publication(
     cursor: i64,
     moment: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use dohc_engine_collab::live_update_application::{
-        LiveUpdateReceipt, NativeHistoryReconstruction, with_settlement,
-    };
+    use dohc_engine_collab::live_update_application::LiveUpdateReceipt;
     let delivery: String = f.store.read_with(|conn| {
         conn.query_row("SELECT delivery_id FROM live_device_update_applications WHERE workspace_id='ws' AND journal_cursor=?1", [cursor], |r| r.get(0)).map_err(SyncError::corrupt)
     })?;
@@ -1983,59 +1947,7 @@ fn settle_bootstrap_publication(
         journal_cursor: cursor,
         accepting_host_epoch: 1,
     };
-    with_settlement::<Box<dyn std::error::Error>, _>(
-        &mut f.store,
-        &f.handle,
-        Some(receipt),
-        8,
-        NativeHistoryReconstruction {
-            working_reserve_bytes: 8 * 1024 * 1024,
-        },
-        |store, audit| {
-            let b = audit.binding();
-            let key = DocKey::new(&b.workspace_id, &b.main_version_id, &b.object_id)?;
-            let doc =
-                store.read_with(|conn| dohc_engine_collab::durable::load_doc_in(conn, &key))?;
-            let projected = doc.project(ContentKind::Richdoc)?.content;
-            let content = doc
-                .preserved_markdown_source(&projected)
-                .unwrap_or(projected);
-            store.write_with(&NoFaults, |tx| -> Result<(), Box<dyn std::error::Error>> {
-                let written = dohc_engine_domain::write_projected_text_in_tx(
-                    tx,
-                    dohc_engine_domain::ProjectedWriteText {
-                        workspace_id: &b.workspace_id,
-                        version_id: &b.main_version_id,
-                        object_id: &b.object_id,
-                        path: std::borrow::Cow::Borrowed(&b.current_path),
-                        text: std::borrow::Cow::Borrowed(&content),
-                        moment_id: moment,
-                        metadata_origin: "ydoc",
-                        metadata_summary: None,
-                        metadata_correlation_id: None,
-                        author_json: None,
-                        now_ms: 300 + cursor,
-                        request_id: None,
-                    },
-                )?;
-                tx.execute(
-                    "UPDATE ydoc_docs SET last_settled_sha=?4 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                    params![b.workspace_id,b.main_version_id,b.object_id,written.snapshot.blob_sha256],
-                )?;
-                let id = audit.record_in_tx(
-                    tx,
-                    moment,
-                    &written.snapshot.blob_sha256,
-                    &hex_sha256(&doc.encode_state_vector()),
-                    300 + cursor,
-                )?;
-                audit.record_publication_state_in_tx(tx, &id, &doc.encode_full_state())?;
-                assert!(journal_live_settlement_in_tx(tx, "ws", &id, 300 + cursor)?.is_some());
-                Ok(())
-            })?;
-            Ok(())
-        },
-    )
+    try_settle_through(f, receipt, moment, SettlementKind::Bootstrap)
 }
 
 /// An owner lineage adopted on a store that replicates as `service-origin`,
