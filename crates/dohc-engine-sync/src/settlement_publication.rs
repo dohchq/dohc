@@ -193,6 +193,7 @@ pub(crate) fn refresh_in_tx(
             settlement_id,
             reason,
         } => {
+            // Only the first refusal at this coordinate can journal a fallback.
             if prior.is_some() {
                 return Ok(Some(publication_refusal(envelope)));
             }
@@ -289,28 +290,24 @@ fn refuse_in_tx(
     )
     .is_ok();
     if local == Some(true) && native && structurally_valid {
-        let prior: Option<i64> = tx.query_row("SELECT fallback_origin_seq FROM live_settlement_publication_admissions WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3",params![envelope.workspace_id,envelope.origin_id,envelope.origin_seq],|r|r.get(0)).optional().map_err(SyncError::corrupt)?.flatten();
-        if prior.is_none() {
-            let mut fallback = envelope.payload.clone();
-            let object = fallback
-                .as_object_mut()
-                .ok_or_else(|| invalid("invalid settlement moment"))?;
-            object.remove("authors");
-            object.remove("settlementReference");
-            object.insert(
-                "attributionUnavailable".into(),
-                serde_json::json!({"settlementId":settlement_id,"reason":reason}),
-            );
-            fallback["metadata"]["summary"] = Value::String("Attribution unavailable".into());
-            let sequence = crate::journal_local_op_in_tx(
-                tx,
-                &envelope.workspace_id,
-                "moment.append",
-                &fallback,
-                envelope.recorded_at_ms,
-            )?;
-            tx.execute("UPDATE live_settlement_publication_admissions SET fallback_origin_seq=?4 WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3",params![envelope.workspace_id,envelope.origin_id,envelope.origin_seq,sequence]).map_err(SyncError::persist)?;
-        }
+        let mut fallback = envelope.payload.clone();
+        let object = fallback
+            .as_object_mut()
+            .ok_or_else(|| invalid("invalid settlement moment"))?;
+        object.remove("authors");
+        object.remove("settlementReference");
+        object.insert(
+            "attributionUnavailable".into(),
+            serde_json::json!({"settlementId":settlement_id,"reason":reason}),
+        );
+        fallback["metadata"]["summary"] = Value::String("Attribution unavailable".into());
+        crate::journal_local_op_in_tx(
+            tx,
+            &envelope.workspace_id,
+            "moment.append",
+            &fallback,
+            envelope.recorded_at_ms,
+        )?;
         tx.execute("UPDATE moments SET author_json=NULL,metadata_summary='Attribution unavailable' WHERE workspace_id=?1 AND moment_id=?2",params![envelope.workspace_id,moment]).map_err(SyncError::persist)?;
         tx.execute("INSERT INTO live_settlement_attribution_unavailable(workspace_id,moment_id,settlement_id,reason) VALUES (?1,?2,?3,?4) ON CONFLICT(workspace_id,moment_id) DO NOTHING",params![envelope.workspace_id,moment,settlement_id,reason]).map_err(SyncError::persist)?;
         tx.execute("UPDATE replication_log SET apply_disposition='refused' WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3",params![envelope.workspace_id,envelope.origin_id,envelope.origin_seq]).map_err(SyncError::persist)?;
