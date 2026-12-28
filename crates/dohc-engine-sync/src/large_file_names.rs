@@ -477,10 +477,10 @@ fn free_name_beside(path: &str, taken: &[String], on_disk: impl Fn(&str) -> bool
         let longest = name_start + MAX_NAME_BYTES.saturating_sub(suffix.len());
         let stem = &stem[..stem.floor_char_boundary(longest)];
         let candidate = format!("{stem}{suffix}");
-        if !taken.iter().any(|path| {
-            dohc_engine_files::path_is_held(path, &candidate)
-                || dohc_engine_files::path_is_held(&candidate, path)
-        }) && !on_disk(&candidate)
+        if !taken
+            .iter()
+            .any(|path| crate::paths_collide(path, &candidate))
+            && !on_disk(&candidate)
         {
             return candidate;
         }

@@ -192,6 +192,11 @@ pub use ydoc_recovery::{
 pub use dohc_engine_collab::WriterDocCache;
 pub use dohc_engine_storage::{FaultInjector, FaultPoint, NoFaults};
 
+pub(crate) fn paths_collide(left: &str, right: &str) -> bool {
+    use dohc_engine_files::path_is_held;
+    path_is_held(left, right) || path_is_held(right, left)
+}
+
 pub(crate) fn snapshot_path(
     conn: &rusqlite::Connection,
     workspace_id: &str,

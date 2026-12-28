@@ -164,7 +164,7 @@ pub fn list_held_documents(
         });
     }
     store.read_with(|conn| {
-        if !replica_exists(conn, workspace_id)? {
+        if !is_hosted(conn, workspace_id)? {
             return Ok(None);
         }
         let mut statement = conn
@@ -532,15 +532,6 @@ fn read_only<T>(
     let answer = read(&tx)?;
     tx.rollback().map_err(SyncError::corrupt)?;
     Ok(answer)
-}
-
-fn replica_exists(conn: &Connection, workspace_id: &str) -> Result<bool, SyncError> {
-    conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM hosted_replicas WHERE workspace_id=?1)",
-        [workspace_id],
-        |row| row.get(0),
-    )
-    .map_err(SyncError::corrupt)
 }
 
 /// The document's stored hold, while the replica's current scope holds it

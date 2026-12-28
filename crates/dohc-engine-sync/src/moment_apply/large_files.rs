@@ -350,9 +350,7 @@ pub(crate) fn holder_of(
                 Ok((row.get::<_, String>(0)?, row.get(1)?))
             })?
             .find_map(|row| match row {
-                Ok((held, object_id)) => (dohc_engine_files::path_is_held(&held, path)
-                    || dohc_engine_files::path_is_held(path, &held))
-                .then_some(Ok(object_id)),
+                Ok((held, object_id)) => crate::paths_collide(&held, path).then_some(Ok(object_id)),
                 Err(error) => Some(Err(error)),
             })
             .transpose()
