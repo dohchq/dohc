@@ -69,6 +69,7 @@ import {
   supportsSearch,
 } from "./collectionFields";
 import { CollectionSearchBar } from "./CollectionSearchBar";
+import { attachmentRoute } from "./collectionRoute";
 import {
   canUndo,
   changeBlocks,
@@ -105,7 +106,7 @@ function useCollectionProblemText(): (problem: CollectionProblem) => string {
 }
 
 export function CollectionScreen() {
-  const { id, table, ticket } = useLocalSearchParams();
+  const { id, table, ticket, workspace } = useLocalSearchParams();
   const { collections, data } = useAccountStores();
   const { list, clearList } = useCanvasSession();
   const [opened] = useState(() => (list && list.ticket === ticket ? list : null));
@@ -122,6 +123,7 @@ export function CollectionScreen() {
     !collections ||
     !data?.isOpen() ||
     collections.workspaceId !== data.workspaceId ||
+    (workspace !== undefined && workspace !== data.workspaceId) ||
     typeof datasetId !== "string" ||
     !datasetId ||
     (table !== undefined && !direct) ||
@@ -888,6 +890,7 @@ export function RecordScreen() {
             <View style={styles.valueLine}>
               <View style={styles.valueText}>
                 <FieldValue
+                  workspaceId={collections.workspaceId}
                   datasetId={view.datasetId}
                   tableId={table.tableId}
                   field={field}
@@ -989,6 +992,7 @@ function ChangeLine(props: ChangeLineProps) {
 }
 
 function FieldValue(props: {
+  workspaceId: string;
   datasetId: string;
   tableId: string;
   field: CollectionField;
@@ -1033,18 +1037,16 @@ function FieldValue(props: {
         android_ripple={ripple(theme)}
         style={({ pressed }) => [styles.attachmentLink, pressOpacity(pressed, 0.7)]}
         onPress={() =>
-          router.push({
-            pathname: "/file",
-            params: {
+          router.push(
+            attachmentRoute(props.workspaceId, {
               datasetId: props.datasetId,
               tableId: props.tableId,
-              recordId: String(props.record.id),
-              ...(typeof props.record.id === "number" ? { recordIdNum: "1" } : {}),
+              recordId: props.record.id,
               fieldId: props.field.fieldId,
               fileId: shown.fileId,
               name: shown.name,
-            },
-          })
+            }),
+          )
         }
         accessibilityRole="button"
         accessibilityLabel={`${collectionWords.openAttachment}, ${shown.name}`}

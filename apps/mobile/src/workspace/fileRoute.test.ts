@@ -6,10 +6,11 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { fieldEditorRoute } from "../collections/collectionFields";
+import { attachmentRoute, collectionRoute } from "../collections/collectionRoute";
 import { fileRoute } from "./fileRoute";
 
 /** What the screen a route opens reads from it. */
-function received(route: ReturnType<typeof fileRoute | typeof fieldEditorRoute>) {
+function received(route: { pathname: string; params: Record<string, string> }) {
   const seen: unknown[] = [];
   function Destination() {
     seen.push(useLocalSearchParams());
@@ -41,6 +42,31 @@ it("keeps the object, heading and store instance a link names", () => {
     ...to,
     instance: "4",
   });
+});
+
+it("keeps the home and exact IDs of a list and its attachments", () => {
+  const workspace = "home%2D1";
+  const file = {
+    datasetId: "list",
+    tableId: "people",
+    fieldId: "photo",
+    fileId: "a",
+    name: "50%25.jpg",
+  };
+  expect(received(collectionRoute(workspace, file.datasetId))).toEqual({ workspace, id: "list" });
+  expect(received(collectionRoute(workspace, file.datasetId, file.tableId))).toEqual({
+    workspace,
+    id: "list",
+    table: "people",
+  });
+  for (const recordId of ["0", 0, "a%20b"]) {
+    expect(received(attachmentRoute(workspace, { ...file, recordId }))).toEqual({
+      workspace,
+      ...file,
+      recordId: String(recordId),
+      ...(recordId === 0 ? { recordIdNum: "1" } : {}),
+    });
+  }
 });
 
 it.each(["Save 50%25 now", "100%", "%22", "%7B", ["a%20b"]])(

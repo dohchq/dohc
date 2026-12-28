@@ -67,6 +67,7 @@ import { useExpectSketch } from "../sketches/useExpectSketch";
 import { useTheme } from "../theme";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { fileRoute } from "../workspace/fileRoute";
+import { collectionRoute } from "../collections/collectionRoute";
 import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStates";
 import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { useFailureNotice, useView } from "../workspace/useView";
@@ -724,7 +725,7 @@ function Files({
             <RowPressable
               onPressIn={datasetId ? () => void collections?.prefetch(datasetId) : undefined}
               onPress={() => {
-                if (datasetId) router.push({ pathname: "/collection", params: { id: datasetId } });
+                if (datasetId) router.push(collectionRoute(workspaceId, datasetId));
                 else if (path) router.push(fileRoute("document-collection", workspaceId, path));
               }}
               android_ripple={ripple(theme)}

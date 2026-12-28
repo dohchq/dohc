@@ -13,6 +13,7 @@ import {
 import { Text } from "react-native";
 import { useAccountStores } from "../account/AccountProvider";
 import { documentCollectionName } from "../collections/documentCollectionName";
+import { collectionRoute } from "../collections/collectionRoute";
 import { views } from "../server/workspaceData";
 import type { WorkDestination } from "../server/workspaceReads";
 import type { Theme } from "../theme";
@@ -120,12 +121,10 @@ function Destination({
   const open = () => {
     if (destination.kind === "documentCollection") {
       if (data) router.push(fileRoute("document-collection", data.workspaceId, destination.path));
-    } else if (destination.kind === "collection")
-      router.push({
-        pathname: "/collection",
-        params: { id: destination.datasetId, table: destination.tableId },
-      });
-    else
+    } else if (destination.kind === "collection") {
+      if (data)
+        router.push(collectionRoute(data.workspaceId, destination.datasetId, destination.tableId));
+    } else
       router.push(
         threadRoute(
           data?.workspaceId ?? null,
