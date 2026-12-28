@@ -1,5 +1,6 @@
 import {
   CanvasFolder,
+  DecisionPlacement,
   WidgetBounds,
   WidgetRevision,
   WidgetView,
@@ -1010,6 +1011,20 @@ const automationPressArgsSchema = z
 // any folder. The password travels only in this request, never in argv.
 const accountDeleteArgsSchema = ServerAccountDeleteRequest.extend(argsBase).strict();
 
+export const canvasPlaceInput = z
+  .strictObject({
+    reference: WorkReference.optional(),
+    decision: DecisionPlacement.optional(),
+    canvas: CanvasFolder.optional(),
+    view: WidgetView.optional(),
+    bounds: WidgetBounds.optional(),
+  })
+  .refine(
+    ({ reference, decision, view }) => (decision ? !reference && !view : !!reference),
+    "Give either a work reference or a decision. Only lists take a view.",
+  );
+export type CanvasPlaceInput = z.infer<typeof canvasPlaceInput>;
+
 // The args of every request that is not declared, by its verb.
 const writtenRequestArgs = {
   stopSync: z.object({ ...argsBase, agent: documentAgentNameSchema.optional() }).strict(),
@@ -1035,13 +1050,7 @@ const writtenRequestArgs = {
   appPublication: z.object({ ...argsBase, request: OwnerAppPublicationRequest }).strict(),
   ownerAppResponses: z.object({ ...argsBase, request: OwnerAppResponsesRequest }).strict(),
   groups: noInputArgsSchema,
-  canvasPlace: z.strictObject({
-    ...argsBase,
-    reference: WorkReference,
-    canvas: CanvasFolder.optional(),
-    view: WidgetView.optional(),
-    bounds: WidgetBounds.optional(),
-  }),
+  canvasPlace: canvasPlaceInput.safeExtend(argsBase),
   browser: z.strictObject({ ...argsBase, request: BrowserRequest }),
   link: linkArgsSchema,
   groupCreate: groupCreateArgsSchema,
@@ -2819,7 +2828,10 @@ const writtenResultSchemas = {
     status: z.enum(["placed", "already-present"]),
     bounds: WidgetBounds,
     revision: WidgetRevision,
-    link: z.string().regex(/^@\[work:[A-Za-z0-9_-]{43}\]$/),
+    link: z
+      .string()
+      .regex(/^@\[work:[A-Za-z0-9_-]{43}\]$/)
+      .optional(),
   }),
   // `link` goes in a message body as it is, and shows as a chip that opens
   // what it names for anyone who can see it.

@@ -28,7 +28,8 @@ import {
   type ChatReactionControls,
 } from "./chatMessages";
 import { useSeenWidget } from "../canvas/seen";
-import { QuestionAttachments } from "../canvas/needsYou/QuestionAttachments";
+import { decisionOn, decisionImages, type DecisionCard } from "@dohc/workspace-contracts/canvas";
+import { CompareOnCanvas, QuestionAttachments } from "../canvas/needsYou/QuestionAttachments";
 import { RetryRow } from "../ui/controls";
 import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./ChatThreadPanel";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
@@ -75,6 +76,9 @@ const NO_RUNS: Readonly<Record<string, ChatRunRecord>> = {};
 export function ChatLane(props: {
   /** Only the private home can read question pictures from the local workspace. */
   previewQuestionFiles?: boolean;
+  canCompare?: (message: ChatMessageRecord) => boolean;
+  comparisons?: readonly DecisionCard[];
+  compare?: (decision: DecisionCard["decision"], inRoom?: boolean) => void;
   workspaceId: string;
   channel: ChatChannelRecord;
   // The host's last reads, so an unchanged Room opened again reads nothing more.
@@ -607,10 +611,31 @@ export function ChatLane(props: {
     () => new Map(decisions.map((decision) => [decision.messageId, decision])),
     [decisions],
   );
+  // Keep a linked question out of the batch editor. Both places answer
+  // through the same draft, including notes and partially saved replies.
+  const comparisonFor = useCallback(
+    (message: ChatMessageRecord) => {
+      const poll = decisionsByMessage.get(message.id);
+      if (
+        !props.compare ||
+        !props.comparisons?.length ||
+        !poll ||
+        (poll.state === "open" && !props.canCompare?.(message)) ||
+        changeFileOf(message) !== undefined ||
+        postThreadIds.includes(message.threadId)
+      )
+        return;
+      const card = decisionOn(props.comparisons, poll);
+      if (card && decisionImages(card.decision, message, poll)) return card;
+    },
+    [props.compare, props.canCompare, props.comparisons, decisionsByMessage, postThreadIds],
+  );
   const isExcludedFromBatch = useCallback(
     (message: ChatMessageRecord) =>
-      changeFileOf(message) !== undefined || postThreadIds.includes(message.threadId),
-    [postThreadIds],
+      changeFileOf(message) !== undefined ||
+      postThreadIds.includes(message.threadId) ||
+      !!comparisonFor(message),
+    [postThreadIds, comparisonFor],
   );
   const shownMessages = messageDelete.shown(messages);
   const batch = useBatchPolls({
@@ -761,9 +786,15 @@ export function ChatLane(props: {
               onDecline: () => declinePoll(decision),
             }
           : {};
+      const comparison = comparisonFor(message);
+      // Deselecting an option hides its note. Until the comparison has
+      // adopted it, keep the Room controls that can reveal it again.
+      const linked =
+        comparison && !Object.hasOwn(batch.stored, message.id) && decision?.state === "open";
       return (
         <>
           {props.previewQuestionFiles &&
+          !linked &&
           decision?.state === "open" &&
           changeFile === undefined &&
           message.attachments?.length ? (
@@ -773,6 +804,19 @@ export function ChatLane(props: {
               onOpenPath={props.onOpenPath}
             />
           ) : null}
+          {props.compare &&
+            (comparison || props.canCompare?.(message)) &&
+            !postThreadIds.includes(message.threadId) &&
+            decision?.options?.length === 2 &&
+            changeFile === undefined && (
+              <CompareOnCanvas
+                key={message.id}
+                message={message}
+                poll={decision}
+                placed={comparison?.decision}
+                compare={props.compare}
+              />
+            )}
           {changeFile !== undefined ? (
             <CollectionChangeCard
               key={`${workspaceId}:${message.id}:${asked}`}
@@ -789,6 +833,14 @@ export function ChatLane(props: {
               chatName={room.title}
               testIdPrefix="chats-lane"
             />
+          ) : linked ? (
+            <button
+              type="button"
+              className="min-h-6 text-xs text-muted hover:text-ink"
+              onClick={() => props.compare?.(comparison.decision, true)}
+            >
+              Answer here
+            </button>
           ) : decision ? (
             <DecisionStatus
               decision={decision}
@@ -848,6 +900,10 @@ export function ChatLane(props: {
     [
       readOnly,
       props.previewQuestionFiles,
+      props.compare,
+      props.canCompare,
+      comparisonFor,
+      postThreadIds,
       props.messageFooter,
       decisionsByMessage,
       messages,
@@ -863,6 +919,7 @@ export function ChatLane(props: {
       sending,
       batch.pollIds,
       batch.drafts,
+      batch.stored,
       batch.pickOption,
       batch.changeText,
       selectSingleOption,

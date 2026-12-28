@@ -11,8 +11,7 @@ import { isEntryModule } from "@dohc/cli/entry";
 import { Readable } from "node:stream";
 import { z } from "zod";
 import { en } from "zod/locales";
-import { CanvasFolder, WidgetBounds, WidgetView } from "@dohc/workspace-contracts/canvas";
-import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
+import { WorkRecordId } from "@dohc/workspace-contracts/links";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
 import { ShareCopyInput } from "@dohc/workspace-contracts/share-copy";
 import {
@@ -32,6 +31,7 @@ import { MAX_UPLOAD_LINE, messageLines } from "./stdioLines";
 import { DatasetCallRequest, DatasetRequest, ReceivedListRequest } from "@dohc/cli/dataset";
 import { BROWSER_READS, BrowserRequest } from "@dohc/cli/browser";
 import {
+  canvasPlaceInput,
   chatWorkReportSchema,
   chatWatchInputSchema,
   cliAgentIdSchema,
@@ -1365,13 +1365,8 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_place_widget",
     {
       description:
-        "Place a Markdown page, app, list or one live Data Collection record on a canvas in this home. A private Room run targets its own canvas. Other agents can pass `canvas` from dohc_list_canvases or omit it when the home has one canvas. Pass the reference from dohc_link for the Markdown file or the app or list folder. For one record, give dohc_link the typed recordId and tableId, then place its reference without view. Only lists take a view. Choose table, board or calendar. Pass field for board grouping or a calendar date. A list can have one widget per kind and field. Pass bounds in canvas coordinates to set position and size. Repeating a placement returns the existing widget unchanged with its bounds and revision. Placement grants no access. Put the returned link in your reply.",
-      inputSchema: {
-        reference: WorkReference,
-        canvas: CanvasFolder.optional(),
-        view: WidgetView.optional(),
-        bounds: WidgetBounds.optional(),
-      },
+        "Place a Markdown page, app, list or one live Data Collection record on a canvas in this home. A private Room run targets its own canvas. Other agents can pass `canvas` from dohc_list_canvases or omit it when the home has one canvas. Pass the reference from dohc_link for the Markdown file or the app or list folder. For one record, give dohc_link the typed recordId and tableId, then place its reference without view. Only lists take a view. Choose table, board or calendar. Pass field for board grouping or a calendar date. A list can have one widget per kind and field. Pass bounds in canvas coordinates to set position and size. Repeating a placement returns the existing widget unchanged with its bounds and revision. Placement grants no access. Put the returned work link in your reply. For a comparison, post a two-option poll as an agent in a private Room with both pictures attached. Pass decision instead of reference and view. Give the poll's threadId and messageId and two images, each with the exact option label and attached workspace path. Room links to the comparison automatically. There is no separate work link. Retry placement without posting again. People can move or remove the comparison on the canvas.",
+      inputSchema: canvasPlaceInput.shape,
       annotations: { ...ADD, idempotentHint: true },
     },
     async (args) => text(await placeWidget(ctx, args)),

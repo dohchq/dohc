@@ -1633,7 +1633,13 @@ function CanvasStageInner(props: Props) {
               }}
               className="cv-card"
               data-cv-id={p.id}
-              data-cv-kind={p.privateThread ? "thread" : (p.source?.kind ?? "unavailable")}
+              data-cv-kind={
+                p.privateThread
+                  ? "thread"
+                  : p.decision
+                    ? "decision"
+                    : (p.source?.kind ?? "unavailable")
+              }
               aria-labelledby={`cv-title-${p.id}`}
               tabIndex={-1}
               inert={!!expandedId && !expanded}
@@ -1662,7 +1668,9 @@ function CanvasStageInner(props: Props) {
                 actions={actions}
                 title={
                   <>
-                    {(p.privateThread || p.source?.kind === "room") && <QuestionPin id={p.id} />}
+                    {(p.privateThread || p.decision || p.source?.kind === "room") && (
+                      <QuestionPin id={p.id} />
+                    )}
                     <div
                       className="cv-grip"
                       tabIndex={0}

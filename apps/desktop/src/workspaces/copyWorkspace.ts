@@ -1,6 +1,13 @@
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { isWorkCard, Layout, marker, print, type Card } from "@dohc/workspace-contracts/canvas";
+import {
+  isWorkCard,
+  isDecisionCard,
+  Layout,
+  marker,
+  print,
+  type Card,
+} from "@dohc/workspace-contracts/canvas";
 import type {
   WorkReferenceResolution,
   WorkTargetInput,
@@ -287,6 +294,11 @@ export async function copyWorkspace(
         signal?.throwIfAborted();
         const cards: Card[] = [];
         for (const card of layout.cards) {
+          if (isDecisionCard(card)) {
+            // The copy starts a new Room without the original poll.
+            report.widgetsLeft += 1;
+            continue;
+          }
           if (card.reference === "room" || !isWorkCard(card)) {
             cards.push(card);
             continue;

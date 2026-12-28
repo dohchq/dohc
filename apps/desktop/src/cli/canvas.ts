@@ -2,9 +2,19 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { datasetColumnFields } from "@dohc/security-contract/dataset";
-import { WidgetBounds, WorkCard } from "@dohc/workspace-contracts/canvas";
+import {
+  WidgetBounds,
+  WorkCard,
+  bindDecision,
+  boundsBesideRoom,
+  placeDecision,
+  decisionOn,
+  isDecisionCard,
+  type DecisionPlacement,
+} from "@dohc/workspace-contracts/canvas";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
-import type { CliResultByVerb } from "@dohc/cli/protocol";
+import type { CanvasPlaceInput, CliResultByVerb } from "@dohc/cli/protocol";
+import { swapEnginePrefix } from "@dohc/cli/thread-markdown";
 import { documentWords } from "@dohc/interface-words/documents";
 import {
   type Bounds,
@@ -41,7 +51,7 @@ import {
   readCanvasLayout,
   readRoomLayout,
 } from "../workspaces/roomLayout";
-import { roomChannel, roomOf } from "../workspaces/room";
+import { agentRoomStanding, ownRoomMessage, roomChannel, roomOf } from "../workspaces/room";
 import { HIDDEN_IN_NAMES } from "@dohc/workspace-contracts/names";
 import { isAppFolder } from "@dohc/workspace-core/sites";
 import type { CliServerOptions, CliWorkspaceContext } from "./cliServer";
@@ -418,7 +428,7 @@ export async function listCanvases(
     const drawing = inkPath(folder);
     const drawn = (await lstat(join(context.rootPath, drawing)).catch(() => null))?.isFile();
     const widgetCount = layout.cards.filter(
-      (card) => isWorkCard(card) && card.reference !== "room",
+      (card) => (isWorkCard(card) && card.reference !== "room") || isDecisionCard(card),
     ).length;
     return { folder, title: layout.title, widgetCount, ...(drawn ? { drawing } : {}) };
   }
@@ -677,12 +687,15 @@ export async function readCanvas(
             ]
           : [],
       );
-      const occupied = cards.flatMap((c): { kind: "room" | "browser"; bounds: Bounds }[] =>
-        c.reference === "room"
-          ? [{ kind: "room", bounds: c.bounds }]
-          : isBrowserCard(c)
-            ? [{ kind: "browser", bounds: c.bounds }]
-            : [],
+      const occupied = cards.flatMap(
+        (c): { kind: "room" | "browser" | "decision"; bounds: Bounds }[] =>
+          c.reference === "room"
+            ? [{ kind: "room", bounds: c.bounds }]
+            : isBrowserCard(c)
+              ? [{ kind: "browser", bounds: c.bounds }]
+              : isDecisionCard(c)
+                ? [{ kind: "decision", bounds: c.bounds }]
+                : [],
       );
       // lstat leaves a symlinked Sketch out and reads nothing from it.
       const drawing = inkPath(folder);
@@ -702,17 +715,92 @@ export async function readCanvas(
   );
 }
 
+// The Room question and its files already exist. Only their identities and
+// the option bindings go on the canvas. No message is sent by this command.
+async function comparePictures(
+  context: CliWorkspaceContext,
+  options: CliServerOptions,
+  layout: Layout,
+  folder: string,
+  input: DecisionPlacement,
+  bounds?: Bounds,
+): Promise<Visited<CliResultByVerb["canvasPlace"]>> {
+  const { workspaceId, store } = context;
+  const threadId = swapEnginePrefix(input.threadId, "th_", "thread-");
+  const messageId = swapEnginePrefix(input.messageId, "msg_", "message-");
+  const channel = roomChannel(await store.getThread({ workspaceId, threadId }));
+  const room =
+    channel &&
+    roomOf(channel, await store.getChannelWireId({ workspaceId, channelId: channel.channelId }));
+  if (!room || room.folder !== folder || room.wireId !== layout.roomId)
+    throw new CliCommandError("Choose a question from this canvas’s Room.");
+  const check = () => {
+    if (agentRoomStanding(options.roomHome?.(workspaceId) ?? null, room) !== "open")
+      throw new CliCommandError(
+        "Only a private Room can place a comparison. Check sharing and try again.",
+      );
+  };
+  check();
+  const poll = (await store.listThreadDecisions(workspaceId, threadId)).find(
+    (d) => d.messageId === messageId,
+  );
+  if (!poll) throw new CliCommandError("Choose an open poll in this Room.");
+  const message = await store.getMessage({ workspaceId, messageId });
+  if (
+    message.author.kind !== "agent" ||
+    !ownRoomMessage(options.roomHome?.(workspaceId) ?? null)(message)
+  )
+    throw new CliCommandError("Choose an open question from your agent in this Room.");
+  const decision = bindDecision({ ...input, threadId, messageId }, message, poll);
+  if (!decision)
+    throw new CliCommandError(
+      "Match both choices of an open poll to two different attached image paths.",
+    );
+  for (const { attachmentId } of decision.images) {
+    const file = message.attachments.find((a) => a.attachmentId === attachmentId);
+    if (
+      !file?.objectId ||
+      !file.pathHint ||
+      (await context.fileObjectIdForPath(file.pathHint)) !== file.objectId
+    )
+      throw new CliCommandError(
+        "An attached image moved or is unavailable. Check the original files.",
+      );
+  }
+  check();
+  const existing = decisionOn(layout.cards, decision);
+  if (existing && JSON.stringify(existing.decision.images) !== JSON.stringify(decision.images))
+    throw new CliCommandError(
+      "This question already has a different pairing. Check the comparison on the canvas.",
+    );
+  const { layout: next, card, status } = placeDecision(layout, decision, bounds);
+  return {
+    check,
+    ...(status === "placed" ? { layout: next } : {}),
+    result: {
+      title: layout.title,
+      widgetId: card.id,
+      bounds: card.bounds,
+      revision: createHash("sha256").update(JSON.stringify(card)).digest("hex"),
+      status,
+    },
+  };
+}
+
 export async function placeWidget(
   context: CliWorkspaceContext,
   options: CliServerOptions,
-  target: { canvas?: string; reference: string; view?: CanvasView; bounds?: Bounds },
+  target: CanvasPlaceInput,
 ): Promise<CliResultByVerb["canvasPlace"]> {
   const { reference } = target;
   return withOwnedCanvasLayout<CliResultByVerb["canvasPlace"]>(
     context,
     options,
     target.canvas,
-    async (layout, _folder, check) => {
+    async (layout, folder, check) => {
+      if (target.decision)
+        return comparePictures(context, options, layout, folder, target.decision, target.bounds);
+      if (!reference) throw new CliCommandError("Give a work reference or a decision.");
       const { title, cards } = layout;
       const found = await canvasSource(context, reference);
       const source =
@@ -747,18 +835,8 @@ export async function placeWidget(
           );
       }
       check();
-      const anchor = cards.find((card) => card.reference === "room")?.bounds;
-      const at = { x: anchor ? anchor.x + anchor.width + 24 : 0, y: anchor?.y ?? 0 };
       const size = widgetSize(source);
-      for (const { bounds: b } of cards.toSorted((a, b) => a.bounds.y - b.bounds.y)) {
-        if (
-          at.x < b.x + b.width + 16 &&
-          at.x + size.width + 16 > b.x &&
-          at.y < b.y + b.height + 16 &&
-          at.y + size.height + 16 > b.y
-        )
-          at.y = b.y + b.height + 24;
-      }
+      const at = boundsBesideRoom(cards, size);
       const placed = placeCards(
         layout,
         [{ source, reference }],
