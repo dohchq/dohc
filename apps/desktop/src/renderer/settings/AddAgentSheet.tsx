@@ -543,7 +543,7 @@ export function AddAgentSheet(props: {
           </div>
           <div className="flex flex-col gap-3.5">
             <span className="text-[13px] font-medium text-ink">Color</span>
-            <HueControl label="Agent color" shape="agent" value={hue} onChange={setHue} />
+            <HueControl label="Agent color" value={hue} onChange={setHue} />
           </div>
         </div>
       )}
