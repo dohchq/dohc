@@ -156,7 +156,7 @@ test("the engine build is optimized unless asked, and then only this repository'
       .map((name) => `profile.release.package.${name}.opt-level=0`)
       .sort(),
   );
-  assert.match(readFileSync(summary, "utf8"), /NOT optimized, for a pull request check only\.\n$/u);
+  assert.match(readFileSync(summary, "utf8"), /NOT optimized, for a check only\.\n$/u);
 });
 
 // A checkout whose committed files are the ones on disk, listed as Git lists them.
