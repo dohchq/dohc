@@ -2453,10 +2453,12 @@ test("policy: an already open editor cannot send excluded typing", async () => {
   const draft = async () =>
     receiver.page.evaluate(
       async ({ workspaceId, path, marker }) => {
-        const records = await (window as unknown as Api).dohcDesktop.listLiveDraftRecovery({
-          workspaceId,
+        // This is the retired editor's draft store, which backs RecoveryList in Notices.
+        const records = await (window as unknown as Api).dohcDesktop.listSetAsideDrafts({});
+        return records.some(({ raw }) => {
+          const r = JSON.parse(raw);
+          return r.workspaceId === workspaceId && r.path === path && r.text.split(marker).length === 2;
         });
-        return records.some((r) => r.path === path && r.text.split(marker).length === 2);
       },
       { workspaceId, path, marker },
     );
@@ -2488,6 +2490,26 @@ test("policy: an already open editor cannot send excluded typing", async () => {
     .configure({ soft: true })
     .poll(draft, { timeout: 30000, intervals: [2000] })
     .toBe(true);
+  await receiver.page.bringToFront();
+  await receiver.page.getByTestId("notice-center-toggle").click();
+  const center = receiver.page.getByTestId("notice-center");
+  await expect(center).toBeVisible();
+  await shoot(receiver.page, "editor-recovery-after-restart");
+  const row = center.getByTestId("recovery-list-row").filter({ hasText: path });
+  await expect(row).toHaveCount(1);
+  const copy = row.getByTestId("recovery-list-copy");
+  await expect(copy).toBeVisible();
+  const label = await copy.innerText();
+  say("Recovery action after restart: " + label);
+  await copy.click();
+  await within("Notices copied the original and excluded typing once", 20, () => {
+    const copied = execFileSync("powershell", ["-NoProfile", "-Command",
+      "[Console]::Write((Get-Clipboard -Raw))"], { encoding: "utf8", timeout: 5000 });
+    return count(copied, marker) === 1 && count(copied, original.trim()) === 1;
+  });
+  expect(await draft()).toBe(true);
+  await barrier("after-copy");
+  assertUnsent("after-copy");
   await openHomeFile(sender.page, path);
   const peer = sender.page.getByTestId("canvas-file-modal").getByTestId("markdown-editor");
   await expect(peer).toContainText(original.trim());
