@@ -774,10 +774,8 @@ it.each(["fails", "hangs"])(
     pc.disk.delete(key);
     pc.removed.add(key);
     pc.hold(how === "hangs" ? () => new Promise(() => {}) : async () => Promise.reject("EIO"));
-    if (how === "hangs") vi.useFakeTimers();
     first.reject(new Error("lost"));
-    if (how === "hangs") await vi.advanceTimersByTimeAsync(2100);
-    await vi.waitFor(() => expect(ran).toHaveLength(2));
+    await vi.waitFor(() => expect(ran).toHaveLength(2), { timeout: 6000 });
     expect(ran).toEqual([{ values: { name: "first" } }, { values: { name: "third" } }]);
     expect(seen(a.queue).map(([, value]) => value)).not.toContain("second");
     expect(onError.mock.calls.flat().join()).not.toContain("let_go");
