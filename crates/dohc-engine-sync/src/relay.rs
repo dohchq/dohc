@@ -8319,6 +8319,8 @@ fn hosted_scope_documents(scope: &HostedScope) -> Result<BTreeMap<String, String
 }
 
 fn merge_by_origin(ops: Vec<ReplicationEnvelope>) -> Vec<ReplicationEnvelope> {
+    use std::{cmp::Reverse, collections::BinaryHeap};
+
     let total = ops.len();
     let mut by_origin = std::collections::HashMap::<String, usize>::new();
     let mut queues = Vec::<Vec<ReplicationEnvelope>>::new();
@@ -8336,53 +8338,22 @@ fn merge_by_origin(ops: Vec<ReplicationEnvelope>) -> Vec<ReplicationEnvelope> {
         queue.reverse();
     }
 
-    struct OriginHead {
-        op: ReplicationEnvelope,
-        queue_idx: usize,
-    }
-    impl PartialEq for OriginHead {
-        fn eq(&self, other: &Self) -> bool {
-            self.cmp(other) == std::cmp::Ordering::Equal
-        }
-    }
-    impl Eq for OriginHead {}
-    impl PartialOrd for OriginHead {
-        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-            Some(self.cmp(other))
-        }
-    }
-    impl Ord for OriginHead {
-        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-            // BinaryHeap is a max-heap; reverse so the smallest tuple pops first.
-            (
-                other.op.recorded_at_ms,
-                other.op.origin_id.as_str(),
-                other.op.origin_seq,
-                other.queue_idx,
-            )
-                .cmp(&(
-                    self.op.recorded_at_ms,
-                    self.op.origin_id.as_str(),
-                    self.op.origin_seq,
-                    self.queue_idx,
-                ))
-        }
-    }
-
-    let mut heap = std::collections::BinaryHeap::with_capacity(queues.len());
-    for (queue_idx, queue) in queues.iter_mut().enumerate() {
-        if let Some(op) = queue.pop() {
-            heap.push(OriginHead { op, queue_idx });
+    // Only one head per origin competes, so the origin id breaks timestamp ties.
+    // The queue already orders that origin's operations by sequence.
+    let mut heads = BinaryHeap::with_capacity(queues.len());
+    for (origin, index) in by_origin {
+        if let Some(op) = queues[index].last() {
+            heads.push(Reverse((op.recorded_at_ms, origin, index)));
         }
     }
     let mut merged = Vec::with_capacity(total);
-    while let Some(OriginHead { op, queue_idx }) = heap.pop() {
-        merged.push(op);
-        if let Some(next_op) = queues[queue_idx].pop() {
-            heap.push(OriginHead {
-                op: next_op,
-                queue_idx,
-            });
+    while let Some(Reverse((_, origin, index))) = heads.pop() {
+        let queue = &mut queues[index];
+        if let Some(op) = queue.pop() {
+            merged.push(op);
+        }
+        if let Some(next) = queue.last() {
+            heads.push(Reverse((next.recorded_at_ms, origin, index)));
         }
     }
     merged
