@@ -1035,7 +1035,19 @@ impl StoreCaptureSink {
         {
             return Err(READ_FAILED);
         }
-        self.ingest_secret_content(path, changed, content, provenance)
+        let outcome = self.ingest_secret_content(path, changed, content, provenance);
+        // A new file can appear after a locked pull has already spent a
+        // removal. There is no tip to protect at this name. Leave it off the
+        // manifest until unlock forces a rescan, so unrelated work can land.
+        // Fail as before for existing heads, key errors or uncertain state.
+        if outcome == Err(SECRET_KEY_UNAVAILABLE)
+            && self.secret_key_failure == Some(SecretKeyFailure::Missing)
+            && !changed
+            && self.file_head(path, true)?.is_none()
+        {
+            return Ok(IngestOutcome::Deferred);
+        }
+        outcome
     }
 
     fn ingest_secret_content(

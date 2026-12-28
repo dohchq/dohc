@@ -142,6 +142,11 @@ it.skipIf(engine.missing)(
         await rmdir(changing);
         await writeFile(changing, "SAMPLE=changing\n");
         await writeFile(join(rootB, ".env.empty"), "SAMPLE=spare\n");
+        // Retry the interrupted page while still locked. Both removals
+        // are already spent, so neither restored file should hold up sync.
+        await writeAndCapture(owner, rootA, "notes.md", "after retry\n");
+        await pushUntilDrained(owner.relay);
+        await pullAndExpect(other, rootB, "notes.md", "after retry\n");
       }
       await writeFile(join(rootB, ".env.restored"), "SAMPLE=before\n");
       await rm(join(rootA, ".env.restored"));
@@ -149,7 +154,7 @@ it.skipIf(engine.missing)(
       await owner.capture.flush();
       await pushUntilDrained(owner.relay);
       await expect(pullCaptured(other.relay, other.capture)).rejects.toThrow(
-        /Unlock protected files/,
+        /Unlock protected files.*\.env\.restored/u,
       );
       expect((await readFile(join(rootB, ".env.restored"), "utf8")) === "SAMPLE=before\n").toBe(
         true,
@@ -174,6 +179,10 @@ it.skipIf(engine.missing)(
       if (process.platform === "win32") {
         expect(await readFile(join(rootB, ".env.empty"), "utf8")).toBe("SAMPLE=spare\n");
         expect(await readFile(join(rootB, ".env.changing"), "utf8")).toBe("SAMPLE=changing\n");
+        // Unlock rescans both deferred files without needing another edit.
+        await pushUntilDrained(other.relay);
+        await pullAndExpect(owner, rootA, ".env.empty", "SAMPLE=spare\n");
+        expect(await readFile(join(rootA, ".env.changing"), "utf8")).toBe("SAMPLE=changing\n");
       }
       await expect(readFile(join(rootB, ".env.restored"))).rejects.toMatchObject({
         code: "ENOENT",

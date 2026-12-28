@@ -188,6 +188,27 @@ fn placement_reason(
     Ok(reason)
 }
 
+/// Match the exact removal, even when two spellings have the same disk key.
+pub(super) fn protected_removal_pending(
+    store: &EngineStore,
+    workspace: &str,
+    version: &str,
+    path: &str,
+) -> Result<bool, StorageError> {
+    Ok(store
+        .read_with(|conn| {
+            dohc_engine_storage::pulled_removals::waiting_in(
+                conn,
+                workspace,
+                version,
+                path,
+                &path_collision_key(path),
+            )
+        })?
+        .iter()
+        .any(|(_, p)| p == path))
+}
+
 /// Only a missing file or a real directory can spend a protected removal
 /// without opening the file. A link or an unreadable name is still occupied.
 pub(super) fn protected_file_gone(root: &Path, path: &str) -> bool {
@@ -266,7 +287,11 @@ pub(super) fn place_page_on_store(
         let placement = if change.version_id != active {
             None
         } else if let Some(reason) = reason(&change)? {
-            if protected_delete && !gone && reason == SetAsideReason::Rules {
+            if protected_delete
+                && !gone
+                && reason == SetAsideReason::Rules
+                && protected_removal_pending(store, workspace_id, &active, &change.path)?
+            {
                 Some(Placement::StorageBlocked)
             } else {
                 aside.push((change.path.clone(), reason));

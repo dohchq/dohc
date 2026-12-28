@@ -1011,12 +1011,7 @@ impl ActorHandle {
             {
                 return Err(DomainError::ConflictStaleTarget.into());
             }
-            // A locked computer may only acknowledge an absent name. Check
-            // it here on the writer, and never enter file I/O without a key.
             let absent_delete = delete && observed.is_none();
-            if absent_delete && !super::set_aside::protected_file_gone(&root, &path) {
-                return Ok(ProtectedPlacement::Changed);
-            }
             let owned = store.read_with(|conn| {
                 dohc_engine_domain::secret_tip_capture_owned(conn, &workspace, &version, &path)
             })?;
@@ -1024,24 +1019,20 @@ impl ActorHandle {
                 // A previous run can retire the removal just before a crash
                 // leaves its cursor behind. Never delete a new occupant then.
                 if owned.is_some()
-                    || !store
-                        .read_with(|conn| {
-                            dohc_engine_storage::pulled_removals::waiting_in(
-                                conn,
-                                &workspace,
-                                &version,
-                                &path,
-                                &path_collision_key(&path),
-                            )
-                        })?
-                        .iter()
-                        .any(|(_, p)| p == &path)
+                    || !super::set_aside::protected_removal_pending(
+                        store, &workspace, &version, &path,
+                    )?
                     || (reaches_other_spelling(&root, &path)
                         && !AliasHeads::load(store, &workspace, &version)?
                             .owners(&root, &path)
                             .is_empty())
                 {
                     return Ok(ProtectedPlacement::Done);
+                }
+                // Check occupancy only for an outstanding removal. A file
+                // created after a completed one must not block locked replay.
+                if absent_delete && !super::set_aside::protected_file_gone(&root, &path) {
+                    return Ok(ProtectedPlacement::Changed);
                 }
                 None
             } else {
