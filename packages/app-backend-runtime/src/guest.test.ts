@@ -47,6 +47,66 @@ it("reports the exception that escaped after a handled limit", async () => {
   });
 });
 
+describe("ctx.localDate", () => {
+  it("uses each request's clock across local midnight, leap day and a time zone transition", async () => {
+    await withDatabase(async (db) => {
+      const operation = request(
+        'return [ctx.localDate(input), ctx.localDate("UTC"), ctx.localDate(input)];',
+      );
+      for (const [zone, instant, local, utc] of [
+        ["America/New_York", "2024-03-01T04:59:59.999Z", "2024-02-29", "2024-03-01"],
+        ["America/New_York", "2024-03-01T05:00:00.000Z", "2024-03-01", "2024-03-01"],
+        ["America/New_York", "2024-03-11T04:00:00.000Z", "2024-03-11", "2024-03-11"],
+        // Samoa skipped December 30 when it moved across the date line.
+        ["Pacific/Apia", "2011-12-30T09:59:59.999Z", "2011-12-29", "2011-12-30"],
+        ["Pacific/Apia", "2011-12-30T10:00:00.000Z", "2011-12-31", "2011-12-30"],
+      ]) {
+        restoreIdleQuickJS();
+        const result = await evaluate(
+          db,
+          { ...operation, nowMs: Date.parse(instant), inputJson: JSON.stringify(zone) },
+          { persistentConnection: true },
+        );
+        expect(JSON.parse(result.resultJson)).toEqual([local, utc, local]);
+        expect(result.metrics).toEqual({ statementCount: 0, rowsRead: 0 });
+      }
+    });
+  });
+
+  it("reuses the first 32 zones and still formats later zones", async () => {
+    await withDatabase(async (db) => {
+      const zones = Intl.supportedValuesOf("timeZone").slice(0, 33);
+      const format = vi.spyOn(Intl.DateTimeFormat.prototype, "formatToParts");
+      try {
+        const operation = request("return input.map(ctx.localDate);", {
+          inputJson: JSON.stringify([...zones, ...zones]),
+        });
+        const dates = JSON.parse((await evaluate(db, operation)).resultJson);
+        expect(dates.slice(33)).toEqual(dates.slice(0, 33));
+        expect(format).toHaveBeenCalledTimes(34);
+      } finally {
+        format.mockRestore();
+      }
+    });
+  });
+
+  it("preserves invalid input refusals after a valid read and a cache hit", async () => {
+    await withDatabase(async (db) => {
+      const body = 'ctx.localDate("UTC"); ctx.localDate("UTC"); return ctx.localDate(input);';
+      for (const zone of ["+08:00", "Unknown/Zone", "x".repeat(65), null]) {
+        await expect(
+          evaluate(db, request(body, { inputJson: JSON.stringify(zone) })),
+        ).rejects.toMatchObject({
+          refusal: {
+            code: "invalid_input",
+            message: `${JSON.stringify(zone?.slice(0, 64) ?? "")} isn't a time zone name, such as "Asia/Singapore".`,
+          },
+        });
+      }
+    });
+  });
+});
+
 describe("ctx.sha256", () => {
   const hex = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
   const bytes = (...parts: (string | number[])[]) =>

@@ -980,15 +980,24 @@ function run(
       attachedFileIds.add(id);
       return reply(JSON.stringify(file));
     };
+    // nowMs is fixed for this evaluation. Keep only successful dates, never guest handles.
+    let localDates: Map<string, string> | undefined;
     const localDate: CallDispatch["localDate"] = (zone) => {
       const name = vm.typeof(zone) === "string" ? vm.getString(zone) : "";
-      const date = name.length <= 64 ? calendarDate(request.nowMs, name) : undefined;
-      return date
-        ? reply(date)
-        : refuseUnlessCaught({
-            code: "invalid_input",
-            message: `${JSON.stringify(name.slice(0, 64))} isn't a time zone name, such as "Asia/Singapore".`,
-          });
+      if (name.length <= 64) {
+        const cached = localDates?.get(name);
+        if (cached) return reply(cached);
+        const date = calendarDate(request.nowMs, name);
+        if (date) {
+          localDates ??= new Map();
+          if (localDates.size < 32) localDates.set(name, date);
+          return reply(date);
+        }
+      }
+      return refuseUnlessCaught({
+        code: "invalid_input",
+        message: `${JSON.stringify(name.slice(0, 64))} isn't a time zone name, such as "Asia/Singapore".`,
+      });
     };
     const sha256: CallDispatch["sha256"] = (textJson) => {
       try {
