@@ -43,18 +43,14 @@ fn receiver(source: &Fixture) -> (ScratchDir, std::path::PathBuf, EngineStore) {
     echo(source, &mut store);
     (scratch, path, store)
 }
+
+fn event_evidence(previous: &str, count: i64, metadata: &AdmittedLiveUpdateMetadata) -> String {
+    hex_sha256(&serde_json::to_vec(&("accepted-event-v1", previous, count, metadata)).unwrap())
+}
+
 fn row(
     source: &mut Fixture,
     cursor: i64,
-    previous: &str,
-    doc: &dohc_engine_collab::Ydoc,
-) -> ReplicaJournalRow {
-    counted_row(source, cursor, cursor, previous, doc)
-}
-fn counted_row(
-    source: &mut Fixture,
-    cursor: i64,
-    count: i64,
     previous: &str,
     doc: &dohc_engine_collab::Ydoc,
 ) -> ReplicaJournalRow {
@@ -82,9 +78,7 @@ fn counted_row(
         },
         update_bytes: bytes,
     };
-    let evidence_digest = hex_sha256(
-        &serde_json::to_vec(&("accepted-event-v1", previous, count, &admitted.metadata)).unwrap(),
-    );
+    let evidence_digest = event_evidence(previous, cursor, &admitted.metadata);
     apply_committed(
         &mut source.store,
         &mut WriterDocCache::new(),
@@ -157,15 +151,7 @@ fn passive_journal_echo_both_orders_have_one_history_and_equal_owner_evidence_an
             echo(&source, &mut replica);
             let mut collision = first.clone();
             collision.admitted.metadata.accepted.receipt.delivery_id = "cursor-collision".into();
-            collision.evidence_digest = hex_sha256(
-                &serde_json::to_vec(&(
-                    "accepted-event-v1",
-                    &previous,
-                    1,
-                    &collision.admitted.metadata,
-                ))
-                .unwrap(),
-            );
+            collision.evidence_digest = event_evidence(&previous, 1, &collision.admitted.metadata);
             assert!(matches!(
                 apply_page(&mut replica, "ws", 0, &[collision], &NoFaults),
                 Err(ApplicationError::Conflict)
@@ -260,15 +246,6 @@ fn passive_journal_echo_both_orders_have_one_history_and_equal_owner_evidence_an
     }
 }
 
-fn row_with_bytes(
-    template: &ReplicaJournalRow,
-    cursor: i64,
-    previous: &str,
-    bytes: Vec<u8>,
-) -> ReplicaJournalRow {
-    row_with_count(template, cursor, cursor, previous, bytes)
-}
-
 fn row_with_count(
     template: &ReplicaJournalRow,
     cursor: i64,
@@ -284,15 +261,7 @@ fn row_with_count(
     accepted.receipt.update_digest = hex_sha256(&next.admitted.update_bytes);
     accepted.received_at_ms = cursor;
     next.journal_cursor = cursor;
-    next.evidence_digest = hex_sha256(
-        &serde_json::to_vec(&(
-            "accepted-event-v1",
-            previous,
-            event_count,
-            &next.admitted.metadata,
-        ))
-        .unwrap(),
-    );
+    next.evidence_digest = event_evidence(previous, event_count, &next.admitted.metadata);
     next
 }
 
@@ -393,7 +362,7 @@ fn passive_new_append_with_missing_predecessor_refuses_and_rolls_back_the_page()
     let first = row(&mut source, 1, &previous, &doc);
     doc.richdoc_append_paragraph("Predecessor the replica never received.");
     let pending = doc.richdoc_append_paragraph("Successor waiting for that predecessor.");
-    let second = row_with_bytes(&first, 2, &first.evidence_digest, pending);
+    let second = row_with_count(&first, 2, 2, &first.evidence_digest, pending);
     let probe = dohc_engine_collab::Ydoc::wire();
     probe.apply(&source.bytes).unwrap();
     probe.apply(&first.admitted.update_bytes).unwrap();
@@ -470,15 +439,7 @@ fn passive_refuses_a_row_at_another_generation() {
     later.admitted.update_bytes = doc.richdoc_append_paragraph("Later paragraph.");
     later.admitted.metadata.accepted.receipt.update_digest =
         hex_sha256(&later.admitted.update_bytes);
-    later.evidence_digest = hex_sha256(
-        &serde_json::to_vec(&(
-            "accepted-event-v1",
-            &first.evidence_digest,
-            2,
-            &later.admitted.metadata,
-        ))
-        .unwrap(),
-    );
+    later.evidence_digest = event_evidence(&first.evidence_digest, 2, &later.admitted.metadata);
     assert!(matches!(
         apply_page(&mut replica, "ws", 1, &[later], &NoFaults),
         Err(ApplicationError::Conflict)
