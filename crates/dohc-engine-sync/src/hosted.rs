@@ -580,8 +580,7 @@ fn held_by_departed(
         .map_err(SyncError::corrupt)?;
     for held in held {
         let held = held.map_err(SyncError::corrupt)?;
-        use dohc_engine_files::path_is_held;
-        if path_is_held(&held, path) || path_is_held(path, &held) {
+        if crate::paths_collide(&held, path) {
             return Ok(true);
         }
     }
@@ -782,8 +781,7 @@ fn spelling_occupants(
     let mut colliding = Vec::new();
     for occupant in occupants {
         let (held_by, held) = occupant.map_err(SyncError::corrupt)?;
-        use dohc_engine_files::path_is_held;
-        if held != path && (path_is_held(&held, path) || path_is_held(path, &held)) {
+        if held != path && crate::paths_collide(&held, path) {
             colliding.push(held_by);
         }
     }
@@ -839,7 +837,6 @@ fn waits_on(
     occupant: &str,
     object_id: &str,
 ) -> Result<bool, SyncError> {
-    use dohc_engine_files::path_is_held;
     let mut seen = BTreeSet::new();
     let mut waiting = occupant.to_owned();
     while seen.insert(waiting.clone()) {
@@ -869,7 +866,7 @@ fn waits_on(
             .map_err(SyncError::corrupt)?
         {
             let path = path.map_err(SyncError::corrupt)?;
-            stands |= path_is_held(&path, &held_path) || path_is_held(&held_path, &path);
+            stands |= crate::paths_collide(&path, &held_path);
         }
         if !stands {
             return Ok(false);
@@ -1033,7 +1030,7 @@ impl HostedHold {
         match self {
             Self::PathHeld { .. } => BACKFILL_PATH_HELD,
             Self::ConflictParentWithheld { .. } => CONFLICT_PARENT_WITHHELD,
-            Self::WorkWaiting => "hosted-backfill-work-waiting",
+            Self::WorkWaiting => BACKFILL_WORK_WAITING,
             Self::ScopePathMismatch { .. } => SCOPE_PATH_MISMATCH,
             Self::LiveEditUnadmitted => LIVE_EDIT_UNADMITTED,
             Self::ReleasedLineageUnsettled { .. } => RELEASED_LINEAGE_UNSETTLED,
@@ -1124,6 +1121,7 @@ fn stored_binding(binding: &ReleasedLineageBinding) -> Result<String, SyncError>
     Ok(json)
 }
 
+const BACKFILL_WORK_WAITING: &str = "hosted-backfill-work-waiting";
 const SCOPE_PATH_MISMATCH: &str = "hosted-scope-path-mismatch";
 const LIVE_EDIT_UNADMITTED: &str = "hosted-live-edit-unadmitted";
 
@@ -1189,21 +1187,16 @@ fn decode_status(
         ) {
             ("backfilling", None, None, None, None, None) => HostedDocumentStatus::Backfilling,
             ("ready", None, None, None, None, None) => HostedDocumentStatus::Ready,
-            ("held", Some("hosted-backfill-path-held"), Some(path), Some(held_by), None, None) => {
+            ("held", Some(BACKFILL_PATH_HELD), Some(path), Some(held_by), None, None) => {
                 HostedDocumentStatus::Held(HostedHold::PathHeld { path, held_by })
             }
-            (
-                "held",
-                Some("hosted-conflict-parent-withheld"),
-                None,
-                None,
-                Some(conflict_id),
-                None,
-            ) => HostedDocumentStatus::Held(HostedHold::ConflictParentWithheld { conflict_id }),
-            ("held", Some("hosted-backfill-work-waiting"), None, None, None, None) => {
+            ("held", Some(CONFLICT_PARENT_WITHHELD), None, None, Some(conflict_id), None) => {
+                HostedDocumentStatus::Held(HostedHold::ConflictParentWithheld { conflict_id })
+            }
+            ("held", Some(BACKFILL_WORK_WAITING), None, None, None, None) => {
                 HostedDocumentStatus::Held(HostedHold::WorkWaiting)
             }
-            ("held", Some("hosted-scope-path-mismatch"), head_path, None, None, None) => {
+            ("held", Some(SCOPE_PATH_MISMATCH), head_path, None, None, None) => {
                 HostedDocumentStatus::Held(HostedHold::ScopePathMismatch {
                     scope_path: scope_path.to_owned(),
                     head_path,
@@ -1756,15 +1749,13 @@ pub(crate) fn redelivered_unready(
     object_id: &str,
     stored: impl IntoIterator<Item = crate::MomentMaterializationChange>,
 ) -> Result<Vec<crate::MomentMaterializationChange>, SyncError> {
-    use dohc_engine_files::path_is_held;
     let (conn, workspace_id) = (occupancy.conn, occupancy.workspace_id);
     let parked = park::parked_paths(conn, workspace_id, object_id)?;
     let heads = head_writes(conn, workspace_id, object_id)?;
     let mut standing = Vec::new();
     for change in stored {
         let parked_at = parked.iter().any(|(version_id, path)| {
-            *version_id == change.version_id
-                && (path_is_held(path, &change.path) || path_is_held(&change.path, path))
+            *version_id == change.version_id && crate::paths_collide(path, &change.path)
         });
         let head_at = heads
             .iter()
@@ -1936,9 +1927,7 @@ pub(crate) fn queued_released_hold_besides(
     object_id: &str,
     consumed: &[(String, i64)],
 ) -> Result<Option<HostedHold>, SyncError> {
-    let Some(hold @ HostedHold::ReleasedLineageUnsettled { .. }) =
-        recorded_hold(conn, workspace_id, object_id)?
-    else {
+    let Some(hold) = recorded_hold(conn, workspace_id, object_id)? else {
         return Ok(None);
     };
     let HostedHold::ReleasedLineageUnsettled { binding, .. } = &hold else {
