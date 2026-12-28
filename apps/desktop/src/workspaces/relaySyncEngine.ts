@@ -17,6 +17,7 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import { DaemonRefusalError, VersionFilesError } from "@dohc/workspace-engine-client";
 import { EngineWorkspaceShuttingDownError } from "@dohc/workspace-engine-client/daemon";
+import { ProtectedRemovalBlocked } from "./protectedRemovalBlocked";
 import { syncBlockedWords } from "../cli/versionFilesWords";
 import { RelayBusyError, RelayLimitReachedError, type LargeFilesSent } from "./engineRelayClient";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
@@ -28,6 +29,7 @@ import type { RelayLogChange } from "./relayLogWait";
 // Files a person or server operator can unblock.
 function blockedFilesWords(error: unknown): string | null {
   for (let at = error; at instanceof Error; at = at.cause) {
+    if (at instanceof ProtectedRemovalBlocked) return at.message;
     if (at instanceof VersionFilesError) return syncBlockedWords(at.outcome);
     if (
       at instanceof DaemonRefusalError &&

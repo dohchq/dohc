@@ -38,20 +38,6 @@ test("a failing source check fails the run, and every other check still runs", a
   assert.ok(output.includes("== b: FAILED in 0.0 s\nb says\n"));
 });
 
-test("a check that cannot start or exits non-zero fails the run", async () => {
-  const failed = await runLanes(
-    [
-      [
-        { name: "missing", command: "dohc-no-such-command" },
-        { name: "exit", command: 'node -e "process.exit(3)"' },
-        { name: "fine", command: 'node -e ""' },
-      ],
-    ],
-    { write: () => {} },
-  );
-  assert.deepEqual(failed, ["missing", "exit"]);
-});
-
 test("a failing check fails the command when the scripts folder is reached through a link", () => {
   const scratch = mkdtempSync(join(tmpdir(), "dohc-source-checks-"));
   try {

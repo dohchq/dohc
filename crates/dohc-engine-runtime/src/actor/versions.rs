@@ -308,7 +308,25 @@ impl ActorHandle {
     }
 }
 
+pub struct ApprovedHead {
+    pub disk: Preimage,
+    pub pull: Option<PullTarget>,
+}
+
+pub struct PullTarget {
+    pub version_id: String,
+    /// None requires the path to have no head.
+    pub head: Option<String>,
+    pub keep_original: bool,
+    pub draft_stamp: Option<String>,
+    /// The disk identity and reserved kept name in a desktop move receipt.
+    pub move_original: Option<(String, String)>,
+}
+
 pub(super) struct SwitchProjection {
+    /// Only the current actor turn may move this exact original. A pending
+    /// job on its own can only place into an empty name.
+    keep_original: Option<dohc_engine_files::materialize::PullOriginal>,
     pub(super) spec: MaterializationJobSpec,
     pub(super) operation: MaterializationOperation,
 }
@@ -720,7 +738,11 @@ fn run_relay_batch(
         return Err(RuntimeError::OperationCrashed);
     }
     let mut selected = HashSet::new();
+    let mut originals = HashMap::new();
     for projection in batch {
+        if let Some(original) = projection.keep_original {
+            originals.insert(projection.spec.job_id.clone(), original);
+        }
         if projection.operation == MaterializationOperation::Delete {
             deleted.push(projection.spec.target_path);
         }
@@ -739,6 +761,7 @@ fn run_relay_batch(
             holds: Some(holds),
             self_writes: Some(self_writes),
             planned_against_active_heads: true,
+            pull_originals: Some(&originals),
             ..MaterializationReplayScope::new(workspace_id)
         },
         now_ms,
@@ -775,6 +798,7 @@ fn planned_projection(
     secret: bool,
 ) -> SwitchProjection {
     SwitchProjection {
+        keep_original: None,
         spec: MaterializationJobSpec {
             job_id: switch_projection_job_id(
                 workspace_id,
@@ -854,6 +878,21 @@ pub(super) fn projection_target_alias<'a>(
 struct AliasHeads(HashMap<String, Vec<(String, &'static str)>>);
 
 impl AliasHeads {
+    fn cached_owners(
+        cache: &mut Option<Self>,
+        store: &EngineStore,
+        workspace_id: &str,
+        version_id: &str,
+        root: &std::path::Path,
+        path: &str,
+    ) -> Result<Vec<(String, &'static str)>, RuntimeError> {
+        let heads = match cache {
+            Some(heads) => heads,
+            None => cache.insert(Self::load(store, workspace_id, version_id)?),
+        };
+        Ok(heads.owners(root, path))
+    }
+
     fn load(
         store: &EngineStore,
         workspace_id: &str,
@@ -909,6 +948,292 @@ impl AliasHeads {
         owners.sort();
         owners
     }
+}
+
+#[cfg(windows)]
+pub enum ProtectedPlacement {
+    Done,
+    Changed,
+    Keep,
+}
+
+#[cfg(windows)]
+pub struct ProtectedPull {
+    pub now_ms: i64,
+    pub version: String,
+    pub path: String,
+    pub delete: bool,
+    pub observed: Option<dohc_engine_crypto::SecretPlaintext>,
+    pub copy_id: Option<String>,
+}
+
+#[cfg(windows)]
+impl ActorHandle {
+    pub async fn clear_protected_staging(&self, root: PathBuf) -> Result<(), RuntimeError> {
+        self.run(move |_store, _cache| {
+            dohc_engine_files::materialize::clear_protected_staging(&root)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// A protected pull must neither leave ordinary recovery artifacts nor
+    /// retire a file captured while its relay page was being redelivered.
+    pub async fn place_protected_pull(
+        &self,
+        workspace: String,
+        root: PathBuf,
+        pull: ProtectedPull,
+        key: Option<SecretDataKey>,
+    ) -> Result<ProtectedPlacement, RuntimeError> {
+        let ProtectedPull {
+            now_ms,
+            version,
+            path,
+            delete,
+            observed,
+            copy_id,
+        } = pull;
+        use dohc_engine_crypto::SecretPlaintext;
+        use dohc_engine_files::materialize::{place_protected_pull, pull_target_held};
+        self.run(move |store, _cache| {
+            let holds = PlacementHolds::load(store, &workspace)?;
+            if store.is_passive()
+                || VersionedTextStore::new(store)
+                    .get_active_version(&workspace)?
+                    .version_id
+                    != version
+                || dohc_engine_domain::validate_secret_path(&path)? != path
+                || !name_fits(&root, &path)
+                || observed
+                    .as_ref()
+                    .is_some_and(|s| s.len() > dohc_engine_domain::MAX_SECRET_FILE_BYTES)
+                || pull_target_held(store, &root, &workspace, &path, &holds)?
+            {
+                return Err(DomainError::ConflictStaleTarget.into());
+            }
+            let absent_delete = delete && observed.is_none();
+            let owned = store.read_with(|conn| {
+                dohc_engine_domain::secret_tip_capture_owned(conn, &workspace, &version, &path)
+            })?;
+            let incoming = if delete {
+                // A previous run can retire the removal just before a crash
+                // leaves its cursor behind. Never delete a new occupant then.
+                if owned.is_some()
+                    || !super::set_aside::protected_removal_pending(
+                        store, &workspace, &version, &path,
+                    )?
+                    || (reaches_other_spelling(&root, &path)
+                        && !AliasHeads::load(store, &workspace, &version)?
+                            .owners(&root, &path)
+                            .is_empty())
+                {
+                    return Ok(ProtectedPlacement::Done);
+                }
+                // Check occupancy only for an outstanding removal. A file
+                // created after a completed one must not block locked replay.
+                if absent_delete && !super::set_aside::protected_file_gone(&root, &path) {
+                    return Ok(ProtectedPlacement::Changed);
+                }
+                None
+            } else {
+                // A local capture already owns this tip. Vacating it, even
+                // briefly, could turn an interrupted replacement into a delete.
+                if owned == Some(true) {
+                    return Ok(ProtectedPlacement::Done);
+                }
+                if owned != Some(false)
+                    || has_head(store, &workspace, &version, &path, false)?
+                    || super::set_aside::protected_name_taken(
+                        store, &workspace, &version, &root, &path,
+                    )?
+                {
+                    return Err(DomainError::ConflictStaleTarget.into());
+                }
+                // Unlock can reach this path without a planned relay page.
+                // Respect the same storage decision before touching the file.
+                if let Some(reason) = dohc_engine_files::set_aside_reason(
+                    &root,
+                    &path,
+                    true,
+                    &read_engine_search_policy(&root),
+                ) {
+                    super::set_aside::set_aside(
+                        store,
+                        &workspace,
+                        &version,
+                        &[(path, reason)],
+                        now_ms,
+                    )?;
+                    return Ok(ProtectedPlacement::Done);
+                }
+                Some(
+                    SecretFileStore::new(
+                        store,
+                        key.as_ref().ok_or(DomainError::ConflictStaleTarget)?,
+                    )
+                    .materialize_secret_file(&workspace, &version, &path)?
+                    .ok_or(DomainError::ConflictStaleTarget)?,
+                )
+            };
+            // Decide whether the pull still applies before asking desktop
+            // to keep anything. Revalidate when it returns with the copy.
+            let mut copy = None;
+            if let Some(disk) = &observed
+                && Some(disk) != incoming.as_ref()
+            {
+                let secrets = SecretFileStore::new(
+                    store,
+                    key.as_ref().ok_or(DomainError::ConflictStaleTarget)?,
+                );
+                let mut recorded =
+                    secrets.secret_text_recorded(&workspace, &path, disk.as_bytes())?;
+                if !recorded
+                    && let Ok(Some(stored)) =
+                        dohc_engine_files::reconcile::disk_spelling(&root, &path)
+                    && stored != path
+                    && path_collision_key(&stored) == path_collision_key(&path)
+                    && dohc_engine_domain::validate_secret_path(&stored).is_ok()
+                {
+                    recorded =
+                        secrets.secret_text_recorded(&workspace, &stored, disk.as_bytes())?;
+                }
+                if !recorded {
+                    let Some(id) = copy_id.as_deref() else {
+                        return Ok(ProtectedPlacement::Keep);
+                    };
+                    copy = Some((version.as_str(), id));
+                }
+            }
+            if !delete
+                && observed.is_none()
+                && is_folder(&root, &path)
+                && super::materialization::empty_tree_stays(store, &root, &holds, &path)
+            {
+                return Err(DomainError::ConflictStaleTarget.into());
+            }
+            let placement = if absent_delete {
+                // The old file is gone. Spend the removal just as we would
+                // for an absent name, before a new file can take its place.
+                Ok(())
+            } else {
+                place_protected_pull(
+                    &root,
+                    &path,
+                    observed.as_ref().map(SecretPlaintext::as_bytes),
+                    incoming.as_ref().map(SecretPlaintext::as_bytes),
+                    copy,
+                )
+            };
+            match placement {
+                Ok(()) => {
+                    // First sight during reconciliation does not claim a
+                    // foreign tip. Record the verified placement here, so
+                    // an immediate user deletion can retire it normally.
+                    if incoming.is_some() {
+                        SecretFileStore::new(
+                            store,
+                            key.as_ref().ok_or(DomainError::ConflictStaleTarget)?,
+                        )
+                        .mark_tip_materialized(
+                            &workspace,
+                            &version,
+                            &path,
+                            now_ms,
+                            &dohc_engine_storage::NoFaults,
+                        )?;
+                    } else {
+                        // A later file may block the page before cursor
+                        // commit. This deletion has already been spent.
+                        let outcome = store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+                            dohc_engine_storage::pulled_removals::clear_in(
+                                tx,
+                                &workspace,
+                                &version,
+                                &path,
+                                &path_collision_key(&path),
+                            )?;
+                            Ok::<_, DomainError>(())
+                        })?;
+                        if matches!(outcome, TxnOutcome::Crashed { .. }) {
+                            return Err(RuntimeError::OperationCrashed);
+                        }
+                    }
+                    Ok(ProtectedPlacement::Done)
+                }
+                Err(dohc_engine_files::MaterializeError::StaleTarget) => {
+                    Ok(ProtectedPlacement::Changed)
+                }
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await
+    }
+}
+
+/// Group previous placements once for this batch. Only a name the disk
+/// resolves to this exact entry can establish which bytes were here last.
+fn previous_placements(
+    store: &EngineStore,
+    workspace: &str,
+    approved: &HashMap<String, ApprovedHead>,
+) -> Result<HashMap<String, Vec<String>>, StorageError> {
+    let mut names: HashMap<String, Vec<String>> = approved
+        .iter()
+        .filter(|(_, file)| file.pull.as_ref().is_some_and(|pull| pull.keep_original))
+        .map(|(path, _)| (path_collision_key(path), Vec::new()))
+        .collect();
+    store.read_with(|conn| {
+        let mut query = conn.prepare_cached(
+            "SELECT DISTINCT target_path FROM materialization_jobs WHERE workspace_id IN (?1, '') AND status='complete'"
+        ).map_err(StorageError::corrupt_public)?;
+        let paths = query.query_map([workspace], |row| row.get::<_, String>(0)).map_err(StorageError::corrupt_public)?;
+        for path in paths {
+            let path = path.map_err(StorageError::corrupt_public)?;
+            if let Some(group) = names.get_mut(&path_collision_key(&path)) {
+                group.push(path);
+            }
+        }
+        Ok(names)
+    })
+}
+
+/// History may have several earlier names even when the current disk
+/// spelling matches the incoming one. A matching collision key alone is
+/// insufficient on case-sensitive volumes or for distinct hard links.
+fn placement_spellings<'a>(
+    root: &std::path::Path,
+    path: &'a str,
+    candidates: &'a [String],
+) -> Vec<&'a str> {
+    let mut paths = vec![path];
+    if candidates.iter().all(|candidate| candidate == path) {
+        return paths;
+    }
+    let Ok(Some(stored)) = dohc_engine_files::reconcile::disk_spelling(root, path) else {
+        return Vec::new();
+    };
+    let folder = stored.rsplit_once('/').map_or("", |(dir, _)| dir);
+    for candidate in candidates {
+        if candidate == path {
+            continue;
+        }
+        let parent = candidate.rsplit_once('/').map_or("", |(dir, _)| dir);
+        if dohc_engine_files::folder_names::only_respells(root, parent, folder)
+            && root
+                .join(candidate)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+            && dohc_engine_files::reconcile::disk_spelling(root, candidate)
+                .ok()
+                .flatten()
+                .as_ref()
+                == Some(&stored)
+        {
+            paths.push(candidate.as_str());
+        }
+    }
+    paths
 }
 
 /// Whether the disk might reach `path`'s file through another spelling. A
@@ -1970,13 +2295,35 @@ impl ActorHandle {
         self_writes: Arc<dyn SelfWriteRecorder>,
         now_ms: i64,
     ) -> Result<(), RuntimeError> {
+        let approved = approved
+            .into_iter()
+            .map(|(path, disk)| (path, ApprovedHead { disk, pull: None }))
+            .collect();
+        self.materialize_pull_heads(workspace_id, root_dir, approved, self_writes, now_ms)
+            .await
+            .map(|_| ())
+    }
+
+    /// Return the paths where a newer head prevented a requested original-file move.
+    pub async fn materialize_pull_heads(
+        &self,
+        workspace_id: String,
+        root_dir: PathBuf,
+        approved: HashMap<String, ApprovedHead>,
+        self_writes: Arc<dyn SelfWriteRecorder>,
+        now_ms: i64,
+    ) -> Result<Vec<String>, RuntimeError> {
         self.run(move |store, _cache| {
             let active = VersionedTextStore::new(store)
                 .get_active_version(&workspace_id)?
                 .version_id;
             let changes = approved
-                .keys()
-                .map(|path| {
+                .iter()
+                .map(|(path, approval)| {
+                    let pull = approval.pull.as_ref();
+                    if pull.is_some_and(|p| p.version_id != active) {
+                        return Err(RuntimeError::from(DomainError::ConflictStaleTarget));
+                    }
                     let binary = store.read_with(|conn| {
                         conn.prepare_cached(
                             "SELECT EXISTS(SELECT 1 FROM path_aliases a JOIN snapshots s \
@@ -1992,7 +2339,11 @@ impl ActorHandle {
                     Ok(dohc_engine_sync::MomentMaterializationChange {
                         version_id: active.clone(),
                         path: path.clone(),
-                        operation: "write",
+                        operation: if pull.is_some_and(|p| p.head.is_none()) {
+                            "delete"
+                        } else {
+                            "write"
+                        },
                         content_kind: if binary { "binary" } else { "text" },
                     })
                 })
@@ -2078,6 +2429,7 @@ pub(super) fn materialize_relay_page_on_store(
     let mut arriving = Vec::new();
     for change in placed {
         match change.placement {
+            Some(Placement::StorageBlocked) => return Err(DomainError::ConflictStaleTarget.into()),
             Some(Placement::SetAside) => {}
             Some(Placement::Arriving) => arriving.push(change.change),
             Some(Placement::Stored) | None => page.push(change.change),
@@ -2100,7 +2452,13 @@ pub(super) fn materialize_relay_page_on_store(
         let approved = (change.content_kind == "secret").then(|| {
             let stands = recorded_secret_on_disk(store, workspace_id, root_dir, &path);
             let stands = stands.ok().flatten().unwrap_or(Preimage::Absent);
-            HashMap::from([(path.clone(), stands)])
+            HashMap::from([(
+                path.clone(),
+                ApprovedHead {
+                    disk: stands,
+                    pull: None,
+                },
+            )])
         });
         let arrived = materialize_page_on_store(
             store,
@@ -2113,7 +2471,7 @@ pub(super) fn materialize_relay_page_on_store(
             token,
         );
         match arrived {
-            Ok(()) => {}
+            Ok(_) => {}
             Err(RuntimeError::Cancelled) => break,
             Err(error) => {
                 cancel_failed_arrivals(store, workspace_id, &version, &[&path], now_ms)?;
@@ -2265,19 +2623,20 @@ fn materialize_page_on_store(
     workspace_id: &str,
     root_dir: &std::path::Path,
     changes: Vec<dohc_engine_sync::MomentMaterializationChange>,
-    approved: Option<&HashMap<String, Preimage>>,
+    approved: Option<&HashMap<String, ApprovedHead>>,
     self_writes: &dyn SelfWriteRecorder,
     now_ms: i64,
     token: &CancellationToken,
-) -> Result<(), RuntimeError> {
+) -> Result<Vec<String>, RuntimeError> {
+    let mut skipped_moves = Vec::new();
     if store.is_passive() {
-        return Ok(());
+        return Ok(skipped_moves);
     }
     if token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
     }
     if changes.is_empty() {
-        return Ok(());
+        return Ok(skipped_moves);
     }
     let active = VersionedTextStore::new(store)
         .get_active_version(workspace_id)?
@@ -2305,6 +2664,9 @@ fn materialize_page_on_store(
     // keeps no folders of its own, so there every folder they leave empty
     // goes.
     let hosted = dohc_engine_sync::is_hosted_replica(store, workspace_id)?;
+    // Load at most once, including moves that run before the projection batches.
+    let mut alias_heads: Option<AliasHeads> = None;
+    let mut placement_names = None;
     let mut page = Vec::new();
     for change in changes {
         // An older build's change at a path the floor now ignores (an old
@@ -2318,6 +2680,39 @@ fn materialize_page_on_store(
                 reason: "ordinary materialization operation is invalid",
             }
             .into());
+        }
+        let pull = approved
+            .and_then(|files| files.get(&change.path))
+            .and_then(|file| file.pull.as_ref());
+        if let Some(pull) = pull {
+            // Search visibility does not decide which files are tracked.
+            // A held file parks through the usual projection path. A move
+            // cannot park, so reject it before touching the original.
+            if policy.diagnostics.iter().any(|d| d.file == "files.toml")
+                || has_head(store, workspace_id, &active, &change.path, true)?
+                || ((pull.move_original.is_some() || holds.get(&change.path).is_none())
+                    && dohc_engine_files::materialize::pull_target_held(
+                        store,
+                        root_dir,
+                        workspace_id,
+                        &change.path,
+                        &holds,
+                    )?)
+            {
+                return Err(DomainError::ConflictStaleTarget.into());
+            }
+            let current = relay_ordinary_head_sha(store, workspace_id, &active, &change.path)?;
+            if pull.head != current {
+                // A captured save can supersede a redelivered deletion. Its
+                // new head owns the path, so this removal has nothing to do.
+                if pull.head.is_none() {
+                    if pull.move_original.is_some() {
+                        skipped_moves.push(change.path);
+                    }
+                    continue;
+                }
+                return Err(DomainError::ConflictStaleTarget.into());
+            }
         }
         let tracked = admitted
             || change.content_kind == "secret"
@@ -2333,6 +2728,64 @@ fn materialize_page_on_store(
                 reason: "ordinary materialization path is not tracked",
             }
             .into());
+        }
+        if let Some((identity, name)) = pull.and_then(|p| p.move_original.as_ref()) {
+            // The desktop has flushed a move receipt. Verify the same head,
+            // version and holds as for private placements before moving the
+            // exact file, without loading the oversized original into memory.
+            let Some(Preimage::Present(sha256)) = approved
+                .and_then(|files| files.get(&change.path))
+                .map(|approval| &approval.disk)
+            else {
+                return Err(DomainError::ConflictStaleTarget.into());
+            };
+            if store.path_is_displaced(workspace_id, &change.path)? {
+                return Err(DomainError::ConflictStaleTarget.into());
+            }
+            if change.operation == "delete"
+                && reaches_other_spelling(root_dir, &change.path)
+                && !AliasHeads::cached_owners(
+                    &mut alias_heads,
+                    store,
+                    workspace_id,
+                    &active,
+                    root_dir,
+                    &change.path,
+                )?
+                .is_empty()
+            {
+                // An existing head at another spelling owns this entry.
+                // Retire only the pending move request, never the file.
+                skipped_moves.push(change.path);
+                continue;
+            }
+            let placement = dohc_engine_files::materialize::WholeFileTarget::Keep {
+                sha256: sha256.clone(),
+                identity: identity.clone(),
+                name: name.clone(),
+                receipt_id: None,
+            };
+            if let Some(sha) = pull.and_then(|p| p.head.as_ref()) {
+                if !matches!(change.content_kind, "binary" | "text")
+                    || store.read_with(|conn| dohc_engine_storage::is_large_content(conn, sha))?
+                {
+                    return Err(DomainError::ConflictStaleTarget.into());
+                }
+                let bytes = store
+                    .get_materialization_blob(sha)?
+                    .ok_or(DomainError::ConflictStaleTarget)?;
+                let temporary = format!(".dohc-write-{}.tmp", hex_sha256(change.path.as_bytes()));
+                dohc_engine_files::materialize::replace_file_whole(
+                    root_dir,
+                    &change.path,
+                    &temporary,
+                    &bytes,
+                    placement,
+                )?;
+            } else {
+                dohc_engine_files::materialize::keep_file_whole(root_dir, &change.path, placement)?;
+            }
+            continue;
         }
         // Each head's body loads only when its change runs.
         let has_head = relay_has_head(store, workspace_id, &active, &change)?;
@@ -2381,8 +2834,6 @@ fn materialize_page_on_store(
     let mut projections: Vec<SwitchProjection> = Vec::new();
     let mut batch_aliases = HashSet::new();
     let mut deleted: Vec<String> = Vec::new();
-    // Loaded only for a page that deletes a file the disk still has.
-    let mut alias_heads: Option<AliasHeads> = None;
     // Cancellation stops the page only until its first change lands; after
     // that the page runs to its end.
     let mut changed = false;
@@ -2418,6 +2869,18 @@ fn materialize_page_on_store(
         }
         let secret = change.content_kind == "secret";
         let held = holds.get(&change.path);
+        let approval = approved.and_then(|files| files.get(&change.path));
+        let pull = approval.and_then(|file| file.pull.as_ref());
+        // A folder can give way only to a checked write. Probe again after
+        // clearing it so a save in the vacancy gets its own recovery copy.
+        if held.is_none()
+            && pull.is_some_and(|p| p.head.is_some())
+            && approval.is_some_and(|a| a.disk == Preimage::Absent)
+            && is_folder(root_dir, &change.path)
+            && super::materialization::empty_tree_stays(store, root_dir, &holds, &change.path)
+        {
+            return Err(DomainError::ConflictStaleTarget.into());
+        }
         let state = if held.is_some() {
             ProjectionTargetState::UntrackedContent
         } else if secret {
@@ -2426,6 +2889,27 @@ fn materialize_page_on_store(
             probe_page_target(store, probe.as_ref(), &change.path)?
         };
         let state = match state {
+            // A Windows pull keeps the original independently of History.
+            // A text file may have grown past its capture limit since the
+            // previous sync. Check the bounded raw bytes, as for binary files.
+            #[cfg(windows)]
+            ProjectionTargetState::UntrackedContent
+                if !secret && held.is_none() && pull.is_some_and(|p| p.keep_original) =>
+            {
+                dohc_engine_files::materialize::write_precondition_sha256(root_dir, &change.path)
+                    .ok()
+                    .flatten()
+                    .map_or(ProjectionTargetState::UntrackedContent, |sha256| {
+                        ProjectionTargetState::Binary { sha256 }
+                    })
+            }
+            ProjectionTargetState::UntrackedContent if pull.is_some() && held.is_none() => {
+                probe_target(
+                    probe.as_ref(),
+                    &change.path,
+                    ProjectionTargetKind::LargeFile,
+                )
+            }
             ProjectionTargetState::UntrackedContent
                 if approved.is_some() && held.is_none() && change.content_kind == "text" =>
             {
@@ -2434,16 +2918,57 @@ fn materialize_page_on_store(
             state => state,
         };
         let head = relay_head(store, workspace_id, &active, &change, &mut secret_key)?;
-        if let Some(approved) = approved {
-            let Some(head) = head.as_ref() else {
-                return Err(DomainError::ConflictStaleTarget.into());
-            };
-            if held.is_none() && approved.get(&change.path) != projection_preimage(&state).as_ref()
-            {
-                if head.current(&state, secret) {
-                    continue;
+        let mut keep_original = None;
+        if let Some(approval) = approval.filter(|_| held.is_none()) {
+            let observed = projection_preimage(&state);
+            if let Some(pull) = pull {
+                if head.as_ref().map(|head| &head.sha) != pull.head.as_ref() {
+                    return Err(DomainError::ConflictStaleTarget.into());
                 }
-                return Err(DomainError::ConflictStaleTarget.into());
+                if let Some(Preimage::Present(sha)) = &observed {
+                    let mut paths = vec![change.path.as_str()];
+                    if pull.keep_original && reaches_other_spelling(root_dir, &change.path) {
+                        if placement_names.is_none() {
+                            placement_names = Some(previous_placements(
+                                store,
+                                workspace_id,
+                                approved.ok_or(DomainError::ConflictStaleTarget)?,
+                            )?);
+                        }
+                        if let Some(candidates) = placement_names
+                            .as_ref()
+                            .and_then(|names| names.get(&path_collision_key(&change.path)))
+                        {
+                            paths = placement_spellings(root_dir, &change.path, candidates);
+                        }
+                    }
+                    if observed.as_ref() != Some(&approval.disk)
+                        || (pull.keep_original
+                            && !dohc_engine_domain::last_placed_by_version(
+                                store,
+                                workspace_id,
+                                &active,
+                                &paths,
+                                sha,
+                            )?)
+                    {
+                        keep_original = Some(sha.clone());
+                    }
+                } else if (head.is_some() || observed.is_none())
+                    && observed.as_ref() != Some(&approval.disk)
+                {
+                    return Err(DomainError::ConflictStaleTarget.into());
+                }
+            } else {
+                let Some(head) = head.as_ref() else {
+                    return Err(DomainError::ConflictStaleTarget.into());
+                };
+                if Some(&approval.disk) != observed.as_ref() {
+                    if head.current(&state, secret) {
+                        continue;
+                    }
+                    return Err(DomainError::ConflictStaleTarget.into());
+                }
             }
         }
         // A path with no head needs no file there, and a folder is none.
@@ -2464,13 +2989,18 @@ fn materialize_page_on_store(
                 .any(|write| write.starts_with(&key) || key.starts_with(write))
             && reaches_other_spelling(root_dir, &change.path)
         {
-            if alias_heads.is_none() {
-                alias_heads = Some(AliasHeads::load(store, workspace_id, &active)?);
+            let owners = AliasHeads::cached_owners(
+                &mut alias_heads,
+                store,
+                workspace_id,
+                &active,
+                root_dir,
+                &change.path,
+            )?;
+            if !owners.is_empty() && pull.is_some() {
+                // Never retarget an approved removal to another spelling.
+                continue;
             }
-            let owners = alias_heads
-                .as_ref()
-                .map(|heads| heads.owners(root_dir, &change.path))
-                .unwrap_or_default();
             if !owners.is_empty() {
                 // An owner the file already holds, spelled as it is, keeps it.
                 // Otherwise the file takes the first owner it holds the bytes
@@ -2561,7 +3091,11 @@ fn materialize_page_on_store(
         let (operation, sha) = match head {
             Some(head)
                 if head.current(&state, secret)
-                    && !spelling_differs(probe.as_ref(), &spelling_aliases, &change.path) =>
+                    && !spelling_differs(probe.as_ref(), &spelling_aliases, &change.path)
+                    && !(approved.is_some()
+                        && probe
+                            .as_ref()
+                            .is_some_and(|p| p.stored_under_other_spelling(&change.path))) =>
             {
                 continue;
             }
@@ -2573,17 +3107,46 @@ fn materialize_page_on_store(
             None => (MaterializationOperation::Delete, hex_sha256(&[])),
         };
         batch_aliases.insert(key);
-        projections.push(planned_projection(
+        let mut projection = planned_projection(
             workspace_id,
             &active,
             change.path,
             operation,
             sha,
-            preimage,
+            if keep_original.is_some() {
+                Preimage::Absent
+            } else {
+                preimage
+            },
             now_ms,
             now_ms,
             secret,
-        ));
+        );
+        if pull.is_some() {
+            projection
+                .spec
+                .job_id
+                .push_str(dohc_engine_storage::materialize::PULL_SUFFIX);
+        }
+        // Windows moves every checked preimage through one pinned handle.
+        // A queued job without that handle may only place into an empty name.
+        let rescue = keep_original.is_some();
+        if cfg!(windows)
+            && pull.is_some()
+            && !secret
+            && held.is_none()
+            && let Preimage::Present(original) = &projection.spec.preimage
+        {
+            keep_original = Some(original.clone());
+            projection.spec.preimage = Preimage::Absent;
+        }
+        projection.keep_original =
+            keep_original.map(|sha256| dohc_engine_files::materialize::PullOriginal {
+                sha256,
+                rescue,
+                stamp: pull.and_then(|target| target.draft_stamp.clone()),
+            });
+        projections.push(projection);
     }
     if !changed && token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
@@ -2612,7 +3175,7 @@ fn materialize_page_on_store(
         &projected_paths,
         now_ms,
     )?;
-    Ok(())
+    Ok(skipped_moves)
 }
 
 /// End the file writes this page's Y.Doc projections queued. A server's
@@ -2928,7 +3491,16 @@ pub(super) mod tests {
     /// refuses the page. It never deletes a file.
     #[test]
     fn approved_heads_write_only_over_the_file_the_caller_approved() {
-        let (scratch, _, mut store) = dohc_engine_testkit::open_store();
+        // The shared test image is already initialized. Only a genuinely
+        // new store can bind the root before the first checked pull.
+        let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let path = dohc_engine_testkit::engine_db_path(&scratch).unwrap();
+        let mut store = dohc_engine_storage::EngineStore::open(&path, 1).unwrap();
+        assert!(
+            store
+                .bind_root_token("test-original-root", &NoFaults)
+                .unwrap()
+        );
         ensure_mutation_version_on_store(&mut store, "ws", "main", 1, &NoFaults).unwrap();
         let sha = |text: &str| Preimage::Present(dohc_engine_storage::hex_sha256(text.as_bytes()));
         let paths = [
@@ -2939,6 +3511,7 @@ pub(super) mod tests {
             "appeared.md",
             "gone.md",
             "held.md",
+            "checked.md",
         ];
         for (index, path) in paths.into_iter().enumerate() {
             write_head(&mut store, &format!("doc-{index}"), path, "old\n", 2);
@@ -2954,6 +3527,7 @@ pub(super) mod tests {
             ("appeared.md", "outside\n"),
             ("gone.md", "head\n"),
             ("held.md", "held\n"),
+            ("checked.md", "old\n"),
         ] {
             std::fs::write(scratch.join(path), disk).unwrap();
         }
@@ -2977,9 +3551,25 @@ pub(super) mod tests {
             })
             .unwrap();
         let mut run = |approved: &[(&str, Preimage)]| {
-            let approved: std::collections::HashMap<String, Preimage> = approved
+            let approved: std::collections::HashMap<String, super::ApprovedHead> = approved
                 .iter()
-                .map(|(path, preimage)| ((*path).to_owned(), preimage.clone()))
+                .map(|(path, preimage)| {
+                    (
+                        (*path).to_owned(),
+                        super::ApprovedHead {
+                            disk: preimage.clone(),
+                            pull: matches!(*path, "checked.md" | "held.md").then(|| {
+                                super::PullTarget {
+                                    version_id: "main".into(),
+                                    head: Some(dohc_engine_storage::hex_sha256(b"head\n")),
+                                    keep_original: *path == "held.md",
+                                    draft_stamp: Some("a".repeat(32)),
+                                    move_original: None,
+                                }
+                            }),
+                        },
+                    )
+                })
                 .collect();
             let changes = approved.keys().map(|path| change(path, "write")).collect();
             materialize_page_on_store(
@@ -2998,6 +3588,7 @@ pub(super) mod tests {
             ("current.md", sha("old\n")),
             ("absent.md", Preimage::Absent),
             ("held.md", sha("held\n")),
+            ("checked.md", sha("old\n")),
         ])
         .unwrap();
         for (path, approved) in [
@@ -3023,7 +3614,8 @@ pub(super) mod tests {
                 "edited\n",
                 "outside\n",
                 "head\n",
-                "held\n"
+                "held\n",
+                "head\n"
             ]
         );
     }

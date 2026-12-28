@@ -15,6 +15,7 @@ import {
 } from "./helpers/selfHostOnboarding";
 import {
   cleanupDesktopWorkspace,
+  closeCanvasSyncSettings,
   createTempWorkspace,
   openCanvasSyncSettings,
   openWorkspaceFromFirstRun,
@@ -100,9 +101,14 @@ test("@self-host-onboarding a copied sign-in stops working after Disconnect, and
     stack.pause();
     await page.getByTestId("cloud-disconnect").click();
     await expect(connect).toBeVisible();
-    await expect(page.getByText(/may still be active there/u).first()).toBeVisible({
-      timeout: 40_000,
-    });
+    // Another message can replace its toast, so read it where it stays.
+    await closeCanvasSyncSettings(page);
+    await page.getByRole("button", { name: /^Notices/u }).click();
+    await expect(
+      page
+        .getByRole("dialog", { name: "Notices", exact: true })
+        .getByText(/may still be active there/u),
+    ).toBeVisible({ timeout: 40_000 });
     stack.resume();
     expect(await answerTo(second)).toBe(200);
   } finally {

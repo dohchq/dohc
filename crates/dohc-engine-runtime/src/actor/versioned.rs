@@ -427,6 +427,26 @@ impl ActorHandle {
         .await
     }
 
+    /// Desktop prepares a coordinated rename before it moves the file.
+    /// Only a successful move, verified at its destination, counts on disk.
+    pub async fn observe_rename(
+        &self,
+        root: PathBuf,
+        workspace: String,
+        version: String,
+        path: String,
+        now_ms: i64,
+    ) -> Result<(), RuntimeError> {
+        self.run(move |store, _| {
+            super::store_root::check_root()?;
+            let outcome = store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+                record_moved_text_on_disk(tx, &root, &workspace, &version, &path, now_ms)
+            })?;
+            super::committed(outcome)
+        })
+        .await
+    }
+
     pub async fn versioned_text_rename(
         &self,
         input: RenameTextFile,
@@ -1781,7 +1801,14 @@ fn versioned_text_rename_on_store(
             }
             enqueue_binary_rename(tx, result)?;
             if !result.deduped && result.moment.after_content_kind == "text" {
-                record_moved_text_on_disk(tx, root_dir, input, &result.after.path)?;
+                record_moved_text_on_disk(
+                    tx,
+                    root_dir,
+                    &input.workspace_id,
+                    &input.version_id,
+                    &result.after.path,
+                    input.now_ms,
+                )?;
             }
             journal_moment_outbound_in_tx(
                 tx,
@@ -1824,8 +1851,10 @@ fn versioned_text_rename_on_store(
 fn record_moved_text_on_disk(
     tx: &rusqlite::Transaction<'_>,
     root_dir: &std::path::Path,
-    input: &RenameTextFile,
+    workspace: &str,
+    version: &str,
     path: &str,
+    now_ms: i64,
 ) -> Result<(), DomainError> {
     if !dohc_engine_files::folder_names::stored_at(root_dir, path) {
         return Ok(());
@@ -1834,8 +1863,7 @@ fn record_moved_text_on_disk(
     else {
         return Ok(());
     };
-    let (workspace, version) = (&input.workspace_id, &input.version_id);
-    dohc_engine_domain::record_head_observed_in_tx(tx, workspace, version, path, &sha, input.now_ms)
+    dohc_engine_domain::record_head_observed_in_tx(tx, workspace, version, path, &sha, now_ms)
         .map(|_| ())
 }
 

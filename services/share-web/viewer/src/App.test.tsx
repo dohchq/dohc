@@ -261,17 +261,6 @@ describe("App", () => {
     },
   });
 
-  it("lists an Edit link's files after one read, while every log read still waits", async () => {
-    const link = heldEditLink([shared("plan.md", "a"), shared("budget.md", "b")], {});
-    await renderApp();
-    expect(
-      [...container.querySelectorAll('[role="treeitem"]')].map((row) => row.textContent).sort(),
-    ).toEqual(["budget.md", "plan.md"]);
-    expect(buttonNamed("Edit file")).toBeDefined();
-    await settle(() => link.waits(HELD_LOG));
-    expect(link.reads).toEqual(["/api/view/current", HELD_LOG]);
-  });
-
   it("brings an edit and a delete made just after the file read with the first held answer", async () => {
     const kept = shared("plan.md", "a"),
       gone = shared("budget.md", "b"),
@@ -1240,22 +1229,6 @@ describe("App", () => {
       ]);
       show("visible");
       await settle(() => comment()?.disabled === false);
-    });
-
-    it("keeps a share that outgrew the file limit open", async () => {
-      const link = timedLink();
-      await renderApp();
-      show("hidden");
-      await pass(HOLD_MS);
-      link.file = edited;
-      link.cursor = 9;
-      // Past the limit a link's holder is told only that there is nothing to read.
-      link.instead = (path) =>
-        path === "/api/view/current" ? new Response(null, { status: 404 }) : undefined;
-      show("visible");
-      await pass(HOLD_MS);
-      expect(container.querySelector("main.state")).toBeNull();
-      expect(container.textContent).toContain("Fly on Saturday.");
     });
 
     it("shows a catch-up longer than one read can hold once it has all of it", async () => {

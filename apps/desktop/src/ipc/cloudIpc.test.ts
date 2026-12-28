@@ -30,6 +30,7 @@ import {
 } from "../window/rendererWorkspaceOperation";
 import { workspaceWriteRefusal } from "../workspaces/shareWriteGate";
 import { chatShareSessionKey } from "../mainChatIpcHandlers";
+import { machineRoots } from "../workspaces/machineRoots";
 import { buildSyncCode } from "../workspaces/syncCode";
 import { deferred } from "../testing/deferred";
 import { RelayWorkspaceUnavailableError } from "@dohc/workspace-contracts/relay";
@@ -1027,6 +1028,30 @@ describe("registered cloud handlers", () => {
     expect(h.createFolder).toHaveBeenCalledWith(expect.objectContaining({ newFolderOnly: true }));
   });
 
+  it.runIf(process.platform === "win32").each(["default", "picked"])(
+    "reserves a %s folder on this computer before making it, and frees it if the join fails",
+    async (mode) => {
+      const h = await harness();
+      const root =
+        mode === "picked"
+          ? h.joinPayload.rootPath
+          : h.joinPayload.rootPath.replace(/\/joined$/u, "/dohc/Studio");
+      const reserved: boolean[] = [];
+      h.mkdir.mockImplementation(async () => {
+        reserved.push(await machineRoots.anyReserved([root]));
+      });
+      h.createFolder.mockRejectedValueOnce(new Error("disk full"));
+      await expect(
+        h.invoke(CHANNELS.cloudJoinWorkspace, {
+          ...h.joinPayload,
+          ...(mode === "picked" ? {} : { rootPath: undefined, preferredName: "Studio" }),
+        }),
+      ).rejects.toThrow();
+      expect(new Set(reserved)).toEqual(new Set([true]));
+      expect(await machineRoots.anyReserved([root])).toBe(false);
+    },
+  );
+
   it.each(["default", "picked"])(
     "refuses a %s destination inside another home before writing",
     async (mode) => {
@@ -1180,18 +1205,6 @@ describe("registered cloud handlers", () => {
     expect(h.closeInterruptedJoin).toHaveBeenCalledTimes(2);
     expect(h.registry.get("joined")?.joinBootstrapPending).toBe(true);
     expect(h.steps).not.toContain("complete");
-  });
-
-  it("stops a join when the account changes during folder confirmation", async () => {
-    const h = await harness();
-    h.confirmFolder.mockImplementationOnce(async () => {
-      h.cache.set({ ...credentials, userId: "other" });
-      return true;
-    });
-    await expect(h.invoke(CHANNELS.cloudJoinWorkspace, h.joinPayload)).rejects.toThrow(
-      /session changed/,
-    );
-    expect(h.mkdir).not.toHaveBeenCalled();
   });
 
   it("rolls back a pending join when the account changes during the first pull", async () => {

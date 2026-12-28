@@ -15,8 +15,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   completePendingEngineStoreMove,
+  EngineStorePrivateDraftsError,
   EngineStoreRecoveryFailedError,
   moveEngineStoreAside,
+  type PrivateDraftsSurviveRebuild,
   rebuildEngineStoreRequest,
 } from "./engineStoreRebuild";
 import { createTestScratch } from "./testTemp";
@@ -76,6 +78,110 @@ async function expectCompleteStore(): Promise<void> {
   expect(await readFile(join(backupDir, "engine.db-wal"), "utf8")).toBe("wal");
   expect(await readFile(join(backupDir, "engine.db-shm"), "utf8")).toBe("shm");
 }
+
+describe("a rebuild with private drafts", () => {
+  const kept = {
+    ROOT_BINDING: "token",
+    "private-pull/pull-original_1": "mine",
+    "private-witness/1.json": "proof",
+  };
+  const gate = () => ({ begin: vi.fn(), end: vi.fn() });
+  const resume = (
+    rebuildGate: ReturnType<typeof gate>,
+    privateDraftsSurvive?: PrivateDraftsSurviveRebuild,
+  ) => completePendingEngineStoreMove(root, { rebuildGate, privateDraftsSurvive });
+
+  beforeEach(async () => {
+    await mkdir(join(engineDir, "private-pull"));
+    await mkdir(join(engineDir, "private-witness"));
+    await seedStore({ "engine.db": "refused-store", "engine.db-wal": "wal", ...kept });
+  });
+
+  async function expectKept(): Promise<void> {
+    for (const [name, content] of Object.entries(kept))
+      expect(await readFile(join(engineDir, name), "utf8")).toBe(content);
+  }
+
+  it("refuses a different private inventory across an interrupted rebuild", async () => {
+    const original = "a".repeat(64);
+    const changed = "b".repeat(64);
+    await expect(
+      moveEngineStoreAside(root, {
+        privateDraftsSurvive: async (_root, step) => (step === "before-move" ? original : changed),
+      }),
+    ).rejects.toBeInstanceOf(EngineStorePrivateDraftsError);
+    expect(await readdir(backupDir)).toContain("engine.db");
+    await expect(resume(gate(), async () => changed)).rejects.toBeInstanceOf(
+      EngineStoreRecoveryFailedError,
+    );
+    await resume(gate(), async () => original);
+    expect(await readdir(backupDir)).toContain("MOVE_COMPLETE");
+    await expectKept();
+  });
+  it("moves only the database, and asks before the first move and before it completes", async () => {
+    const seen: Array<[string, boolean]> = [];
+    const privateDraftsSurvive: PrivateDraftsSurviveRebuild = async (rootPath, step) => {
+      expect(rootPath).toBe(root);
+      seen.push([step, (await readdir(engineDir)).includes("engine.db")]);
+      return true;
+    };
+    await expect(moveEngineStoreAside(root, { privateDraftsSurvive })).resolves.toBe("moved");
+    expect(seen).toEqual([
+      ["before-move", true],
+      ["before-complete", false],
+    ]);
+    expect((await readdir(backupDir)).sort()).toEqual([
+      "MOVE_COMPLETE",
+      "engine.db",
+      "engine.db-wal",
+    ]);
+    await expectKept();
+  });
+
+  it.each<[string, PrivateDraftsSurviveRebuild]>([
+    ["says no", async () => false],
+    ["fails", async () => Promise.reject(new Error("unreadable proof"))],
+  ])("moves nothing and leaves no reservation when the check %s", async (_name, check) => {
+    await expect(
+      moveEngineStoreAside(root, { privateDraftsSurvive: check }),
+    ).rejects.toBeInstanceOf(EngineStorePrivateDraftsError);
+    expect(await readFile(join(engineDir, "engine.db"), "utf8")).toBe("refused-store");
+    await expect(stat(backupDir)).rejects.toMatchObject({ code: "ENOENT" });
+    await expectKept();
+  });
+
+  it("stays unfinished with the gate up until a resumed move is confirmed too", async () => {
+    await expect(
+      moveEngineStoreAside(root, {
+        privateDraftsSurvive: async (_root, step) => step === "before-move",
+      }),
+    ).rejects.toBeInstanceOf(EngineStorePrivateDraftsError);
+    expect(await readdir(backupDir)).toContain("MOVE_IN_PROGRESS");
+
+    const blocked = gate();
+    const failure = await resume(blocked, async () => false).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(EngineStoreRecoveryFailedError);
+    expect((failure as Error).message).toContain("private drafts");
+    expect(blocked.begin).toHaveBeenCalledOnce();
+    expect(blocked.end).not.toHaveBeenCalled();
+    expect(await readdir(backupDir)).toContain("MOVE_IN_PROGRESS");
+
+    const confirmed = gate();
+    await resume(confirmed, async () => true);
+    expect(confirmed.end).toHaveBeenCalledOnce();
+    expect(await readdir(backupDir)).toContain("MOVE_COMPLETE");
+    await expectKept();
+  });
+
+  it.runIf(process.platform === "win32")("moves nothing while no check is connected", async () => {
+    await expect(moveEngineStoreAside(root)).rejects.toBeInstanceOf(EngineStorePrivateDraftsError);
+    await mkdir(backupDir);
+    await writeMoveManifest(["engine.db", "engine.db-wal"]);
+    await expect(resume(gate())).rejects.toBeInstanceOf(EngineStoreRecoveryFailedError);
+    expect(await readFile(join(engineDir, "engine.db"), "utf8")).toBe("refused-store");
+    await expectKept();
+  });
+});
 
 describe("moveEngineStoreAside", () => {
   it("moves only the database and its sidecars into a completed backup", async () => {

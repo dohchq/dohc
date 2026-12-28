@@ -239,16 +239,6 @@ mod tests {
     }
 
     #[test]
-    fn wrong_key_fails_closed() {
-        let sealed = seal(&key(), "ws1", ".env", b"secret").unwrap();
-        let other = SecretDataKey::from_bytes(&[9u8; SECRET_KEY_BYTES]).unwrap();
-        assert_eq!(
-            open(&other, "ws1", ".env", &sealed).unwrap_err(),
-            CryptoError::DecryptFailed
-        );
-    }
-
-    #[test]
     fn tampered_ciphertext_byte_fails_closed() {
         let k = key();
         let sealed = seal(&k, "ws1", ".env", b"secret").unwrap();

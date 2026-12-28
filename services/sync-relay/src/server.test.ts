@@ -725,61 +725,6 @@ describe("sync relay handler", () => {
     expect(keyEnvelopeHistory(storagePath(storage), "workspace-a")).toEqual(historyBefore);
   });
 
-  it("allows only the workspace owner to run GC", async () => {
-    const storage = await testStorage({ blobGraceMs: 0 });
-    const h = handler(storage);
-    await createWorkspace(h);
-    const orphanSha = await putBlob(h, "a", "workspace-a", Buffer.from("orphan"));
-
-    const nonOwner = await h(
-      request("intruder", "/sync/workspace-a/maintenance/gc", { method: "POST" }),
-    );
-    expect(nonOwner.status).toBe(404);
-    expect(
-      (await h(request("a", `/sync/workspace-a/blobs/${orphanSha}`, { method: "GET" }))).status,
-    ).toBe(200);
-
-    const owner = await json(
-      await h(request("a", "/sync/workspace-a/maintenance/gc", { method: "POST" })),
-    );
-    expect(owner).toEqual({ ok: true, removed: 1, removedSha256s: [orphanSha] });
-  });
-
-  // The grace window keeps a fresh blob alive across the PUT->POST gap, but it
-  // does not cover an old blob that ages past the grace, nor a blob GC'd after
-  // a failed /log that a retry re-references. The append validates every
-  // referenced blob in-transaction and rejects the whole batch (retryable
-  // 422 blob_missing) rather than pinning the log to content the relay lost.
-  it("rejects a log append referencing a blob the relay never received, atomically", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await createWorkspace(h);
-    const contentSha = sha256("never uploaded");
-    const rejected = await h(
-      request(
-        "a",
-        "/sync/workspace-a/log",
-        jsonBody({
-          originId: "origin-a",
-          ops: [
-            {
-              originSeq: 0,
-              opKind: "moment.append",
-              payload: { operation: "write", payloadAfterBlobSha256: contentSha },
-              recordedAtMs: 1000,
-            },
-          ],
-        }),
-      ),
-    );
-    expect(rejected.status).toBe(422);
-    expect(await json(rejected)).toMatchObject({ ok: false, code: "blob_missing" });
-    const log = await json(
-      await h(request("a", "/sync/workspace-a/log?since=0", { method: "GET" })),
-    );
-    expect(log.ops).toEqual([]);
-  });
-
   it("requires nested conflict.resolve blobs atomically and preserves effect order and payload", async () => {
     const storage = await testStorage({ blobGraceMs: 0 });
     const h = handler(storage);

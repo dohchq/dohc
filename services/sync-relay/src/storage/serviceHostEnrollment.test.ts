@@ -17,7 +17,11 @@ import {
   deriveServiceHostBearer,
   serviceHostReplicationRoute,
 } from "../serviceHostCredential";
-import { serviceHostDocumentEnabled, SERVICE_HOST_ENROLLMENTS } from "./serviceHostEnrollment";
+import {
+  serviceHostDocumentEnabled,
+  SERVICE_HOST_ENROLLMENTS,
+  SERVICE_HOST_MAX_DOCUMENTS,
+} from "./serviceHostEnrollment";
 import type { StorageContext } from "./context";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -212,6 +216,61 @@ it("fences a paused document's admission at once, keeps its credential until its
   expect(() => f.enroll()).toThrow("obsolete");
   expect(() => f.resume()).toThrow("obsolete");
   expect(f.setEnabled(false)?.ownerStop).toBe("pause");
+});
+
+it("lists every note to stop at capacity even while retired notes await release", async () => {
+  const f = await fixture();
+  const { workspaceId } = scope;
+  const notes = Array.from({ length: SERVICE_HOST_MAX_DOCUMENTS + 2 }, (_, i) => ({
+    path: `docs/${String(i).padStart(2, "0")}.md`,
+    objectId: `note-${i}`,
+    shareId: `note-share-${i}`,
+  }));
+  f.raw.exec("BEGIN");
+  for (const note of notes) f.seed(workspaceId, note.objectId, note.path, note.shareId);
+  f.raw.exec("COMMIT");
+  seedCurrentFiles(f.path);
+
+  for (const note of notes.slice(0, -2)) f.enroll(note);
+  for (const { path } of notes.slice(0, 2))
+    f.storage.setServiceHostEnrollmentEnabled({
+      ...f.input,
+      path,
+      enabled: false,
+      retire: true,
+      nowMs: 20,
+    });
+  for (const note of notes.slice(-2)) f.enroll({ ...note, nowMs: 21 });
+
+  const paths = () =>
+    f.storage.listWorkspaceLiveEnrollmentsForDrain(workspaceId).map((row) => row.path);
+  const current = notes.slice(2).map((note) => note.path);
+  expect(paths()).toEqual(current);
+  const paused = notes[2]!;
+  f.storage.setServiceHostEnrollmentEnabled({
+    ...f.input,
+    path: paused.path,
+    enabled: false,
+    nowMs: 22,
+  });
+  expect(paths()).toEqual(current);
+  f.release(paused.objectId);
+  expect(paths()).toEqual(current.slice(1));
+});
+
+it("waits for a retired note's release without asking the host to stop it again", async () => {
+  const f = await fixture();
+  f.enroll();
+  f.storage.setServiceHostEnrollmentEnabled({
+    ...f.input,
+    enabled: false,
+    retire: true,
+    nowMs: 20,
+  });
+  expect(f.storage.listWorkspaceLiveEnrollmentsForDrain(scope.workspaceId)).toEqual([]);
+  expect(f.storage.workspaceHasLiveNote(scope.workspaceId)).toBe(true);
+  f.release();
+  expect(f.storage.workspaceHasLiveNote(scope.workspaceId)).toBe(false);
 });
 
 it("service tokens are workspace, deployment and key bound and never authorize administration", async () => {

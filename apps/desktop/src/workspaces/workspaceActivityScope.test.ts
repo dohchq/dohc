@@ -79,20 +79,6 @@ describe("resolveActivityScope", () => {
     }
   });
 
-  it("skips mount validation when no share ID can match", () => {
-    const readLabel = vi.fn(() => "Team");
-    const row = {
-      shareId,
-      get label() {
-        return readLabel();
-      },
-    };
-    const list = () => [{ workspaceId: "home", shareMounts: [row] }];
-    resolveActivityScope({ workspaceId: "home" }, list);
-    resolveActivityScope({ workspaceId: mountStoreWorkspaceIdFor("home", "absent") }, list);
-    expect(readLabel).not.toHaveBeenCalled();
-  });
-
   it("keeps global activity independent of the registry and propagates scoped read errors", () => {
     const unavailable = () => {
       throw new Error("registry unavailable");

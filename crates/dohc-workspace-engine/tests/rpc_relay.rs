@@ -992,24 +992,12 @@ async fn ended_session_recovers_typing_after_settlement_crash() {
         remote_text,
         "crash"
     );
-    let marks = {
-        let exists: bool = db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='ydoc_pending_artifacts')",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        if exists {
-            db.query_row("SELECT COUNT(*) FROM ydoc_pending_artifacts", [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap()
-        } else {
-            0
-        }
-    };
-    assert_eq!(marks, 0);
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM ydoc_pending_artifacts", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |r| r
             .get::<_, i64>(0))

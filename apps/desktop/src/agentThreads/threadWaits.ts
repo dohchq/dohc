@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { marker } from "@dohc/workspace-contracts/canvas";
 import { cutText } from "@dohc/workspace-contracts/names";
 import { isNoticeLine, NOTICE_TITLE_MAX_CHARS } from "@dohc/workspace-contracts/relay";
-import type { WaitingAgentQuestion, WaitingAgentQuestions } from "../ipc/bridgeContract";
+import type { WaitingAgentQuestion, WaitingAgentQuestions } from "../ipc/contracts/agentThreads";
 import type { NoticeStore } from "../notices/noticeStore";
 import { THREAD_WIDGET_NOTICE_PREFIX } from "../notices/noticeTarget";
 import { T3CodeError, type T3CodeAnswered, type T3CodeThreadActivity } from "./t3Code";

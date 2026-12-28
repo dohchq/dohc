@@ -1,6 +1,7 @@
 .cv-head > button.cv-question-pin {
   border-radius:50%;
   margin-inline-end:3px;
+  & + .cv-grip::before {display:none}
   & b {
     display:grid;place-items:center;min-width:20px;height:20px;padding:0 4px;
     border-radius:12px;background:var(--cv-accent);color:var(--cv-card);

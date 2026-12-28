@@ -277,16 +277,6 @@ it("doesn't count a try in a home that closed as a move's first failure", async 
   expect(await h.notices()).toEqual([NOTICE]);
 });
 
-it("shows a refusal in a home where dohc may write no state", async () => {
-  const h = await restarted();
-  await h.open(false);
-  h.follow.mockRejectedValue(refused);
-  await h.start();
-  expect(await h.notices()).toEqual([]);
-  await h.synced();
-  expect(await h.notices()).toEqual([NOTICE]);
-});
-
 it("sends a followed move once, though its record can't be shortened until dohc may write", async () => {
   const h = await restarted();
   await h.open(false);

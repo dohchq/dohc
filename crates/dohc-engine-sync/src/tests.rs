@@ -503,7 +503,6 @@ impl RelayTransport for FakeRelay {
 }
 
 pub(super) struct PagedRelay {
-    origin_max_probe_elapsed: Mutex<Vec<std::time::Duration>>,
     pub(super) pages: BTreeMap<i64, PullResponse>,
     blobs: BTreeMap<String, Vec<u8>>,
     /// Served in parts, and what each part's download answers instead, once.
@@ -513,7 +512,6 @@ pub(super) struct PagedRelay {
     outside: Mutex<Option<(usize, std::path::PathBuf, String)>>,
     coordinates: Mutex<BTreeMap<(String, i64), LogCoordinateResponse>>,
     pulls: Mutex<Vec<(i64, usize)>>,
-    pub(super) coordinate_lookups: Mutex<Vec<(String, i64)>>,
     pushes: Mutex<Vec<PushRequest>>,
     download_batches: Mutex<Vec<BlobDownloadBatchRequest>>,
 }
@@ -529,14 +527,12 @@ impl PagedRelay {
             .collect();
         Self {
             pages,
-            origin_max_probe_elapsed: Mutex::new(Vec::new()),
             blobs: BTreeMap::new(),
             large_files: BTreeMap::new(),
             part_faults: Mutex::new(BTreeMap::new()),
             outside: Mutex::default(),
             coordinates: Mutex::new(BTreeMap::new()),
             pulls: Mutex::new(Vec::new()),
-            coordinate_lookups: Mutex::new(Vec::new()),
             pushes: Mutex::new(Vec::new()),
             download_batches: Mutex::new(Vec::new()),
         }
@@ -601,7 +597,6 @@ fn assign_fixture_relay_sequences(page: &mut PullResponse) {
 
 impl RelayTransport for PagedRelay {
     fn push(&self, req: PushRequest) -> Result<PushResponse, RelayError> {
-        let started = std::time::Instant::now();
         let accepted = req.ops.len();
         self.pushes.lock().unwrap().push(req.clone());
         let mut coordinates = self.coordinates.lock().expect("coordinate responses");
@@ -648,12 +643,6 @@ impl RelayTransport for PagedRelay {
             })
             .max()
             .unwrap_or(-1);
-        if accepted == 0 {
-            self.origin_max_probe_elapsed
-                .lock()
-                .unwrap()
-                .push(started.elapsed());
-        }
         Ok(PushResponse {
             registered_references: Vec::new(),
             settlement_refusals: Vec::new(),
@@ -687,10 +676,6 @@ impl RelayTransport for PagedRelay {
         &self,
         req: LogCoordinateRequest,
     ) -> Result<LogCoordinateResponse, RelayError> {
-        self.coordinate_lookups
-            .lock()
-            .expect("coordinate lookups")
-            .push((req.origin_id.clone(), req.origin_seq));
         self.coordinates
             .lock()
             .expect("coordinate responses")
@@ -1294,7 +1279,6 @@ mod recover;
 mod recovery_converges;
 mod recovery_names;
 pub(crate) mod relay_pull;
-mod relay_pull_bench;
 mod remote_changes;
 mod secret;
 mod sent_large_files;

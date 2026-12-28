@@ -1,6 +1,6 @@
 # The verification queue
 
-The shared Windows host and the shared Mac verify PRs through a queue service. For the gates themselves, read [Verify desktop work](verify-agent-work.md#verify-a-pull-request).
+The shared Windows host and the shared Mac verify PRs through a queue service. For the gates themselves, read [Verify a change](verify-agent-work.md#verify-a-pull-request).
 
 ## How it works
 
@@ -67,7 +67,7 @@ To check the build slots without joining them, run `node tools/rust-engine-progr
 
 On a shared host, at most three heavy JavaScript checks run at once, so agents don't run the computer out of memory. These take a check slot and wait for one when all are held:
 
-- `pnpm test`, `typecheck`, `test:repo`, `test:repo:tree`, `test:repo:source`, `qa:smoke`, `qa:e2e`, `test:together`, and `test:apps:e2e`
+- `pnpm test` (bare or with `--package`), `typecheck`, `test:repo`, `test:repo:tree`, `test:repo:source`, `qa:smoke`, `qa:e2e`, `test:together`, and `test:apps:e2e`
 - a whole vitest suite in `desktop`, `sync-relay`, `workspace-api`, `share-web`, or `ydoc-projection`
 
 In those packages, a vitest run whose file filters match at most five test files takes no slot and starts at once, with two workers. So does watch mode. Any other vitest run there counts as a whole suite, however it is started: `vitest run`, `vitest --run`, or plain `vitest` without a terminal. So does a filter that matches no test file. Other packages' suites, one package's typecheck, and `node --test` on a file are not limited.

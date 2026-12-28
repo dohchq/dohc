@@ -2,13 +2,17 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { protectedWriteCopies } from "./protectedWriteCopies";
+import { createTestScratch } from "./testTemp";
 import {
   deletedPaths,
   engine,
+  expectPullOriginal,
   openEditor,
   pullCaptured,
   pushUntilDrained,
+  testDraftProof,
   twoDevices,
   typeAtEnd,
   writeAndCapture,
@@ -224,12 +228,36 @@ describe.skipIf(engine.missing)("a file from another computer that this one can'
         await pull(there);
         expect(await readFile(join(there.root, "renders/picture.png"))).toEqual(picture);
         expect(await text(there, "renders/note.md")).toBe("note\n");
-        expect(await text(there, "renders/note (kept copy).md")).toBe("mine\n");
+        expect(has(there, "renders/note (kept copy).md")).toBe(false);
 
         await restartLookAndSend(there, here);
         expect(await deletedPaths(here)).toEqual([]);
         expect(await text(here, "renders/note.md")).toBe("note\n");
-        expect(await text(here, "renders/note (kept copy).md")).toBe("mine\n");
+        expect(has(here, "renders/note (kept copy).md")).toBe(false);
+        readLocalStateFrom(there.daemon.sessions);
+        await expectPullOriginal(there, "renders/note.md", Buffer.from("mine\n"));
+        if (process.platform === "win32") {
+          const { sessions, workspace } = there.daemon;
+          const destination = join(await createTestScratch("recovered-note-"), "note.md");
+          await sessions.run(workspace, async (binding) => {
+            const adapter = new VersionedLiveAdapter(binding.client, binding.workspace, {
+              workspaceId: workspace.workspaceId,
+            });
+            const proof = testDraftProof;
+            const { drafts, blocked } = await adapter.privateDrafts({ proof });
+            expect(blocked).toBe(false);
+            expect(drafts.map((draft) => draft.path)).toEqual(["renders/note.md"]);
+            const copy = await adapter.preparePrivateDraft({
+              proof,
+              id: drafts[0]!.id,
+              destination,
+            });
+            await adapter.finishPrivateDraft({ ...copy, proof, commit: true });
+          });
+          expect(await readFile(destination, "utf8")).toBe("mine\n");
+          expect(await text(there, "renders/note.md")).toBe("note\n");
+          expect(has(there, "renders/note (kept copy).md")).toBe(false);
+        }
       },
     });
   }, 120_000);

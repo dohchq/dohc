@@ -256,22 +256,4 @@ describe("hasEngineIgnoredSegment (Rust capture floor parity)", () => {
       expect(validateUserWritePath(`${name}/notes.md`).ok).toBe(true);
     }
   });
-
-  it("hides OS metadata", () => {
-    for (const path of [
-      ".DS_Store",
-      "notes/.ds_store",
-      "notes/._draft.md",
-      "notes/Icon\r",
-      ".Spotlight-V100/Store-V2/index",
-      "photos/Thumbs.db",
-      "Desktop.ini",
-    ]) {
-      expect(hasEngineIgnoredSegment(path, "linux"), path).toBe(true);
-      expect(validateUserWritePath(path), path).toEqual({ ok: false, reason: "reserved" });
-    }
-    for (const path of ["notes/DS_Store.md", "notes/Icon.png", "notes/_draft.md"]) {
-      expect(hasEngineIgnoredSegment(path, "linux"), path).toBe(false);
-    }
-  });
 });

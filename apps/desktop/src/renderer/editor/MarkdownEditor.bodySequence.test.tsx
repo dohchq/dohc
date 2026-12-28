@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/core";
 import { createRef } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
+import { BODY_SEQUENCE_FIELD, declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
+import { AskInRoom } from "./askInRoom";
+import { stubEditorLayout } from "./editorLayout.testSupport";
 
 type EditorElement = HTMLElement & { editor: Editor };
 
@@ -28,6 +30,7 @@ function note(markdown: string): Y.Doc {
 function LiveEditor(props: {
   ydoc: Y.Doc;
   pane?: string;
+  readOnly?: boolean;
   handle?: React.Ref<MarkdownEditorHandle>;
 }) {
   return (
@@ -35,6 +38,7 @@ function LiveEditor(props: {
       <MarkdownEditor
         ref={props.handle}
         value=""
+        readOnly={props.readOnly}
         onDirty={vi.fn()}
         workspaceId="workspace-1"
         path="plan.md"
@@ -79,12 +83,202 @@ function typeAtEnd(editor: Editor, text: string) {
   });
 }
 
+function tryRewrite(editor: Editor, from: number, to: number) {
+  act(() => {
+    editor.commands.setTextSelection({ from, to });
+  });
+  key(editor, { key: "r", code: "KeyR", altKey: true });
+}
+
+function incomingText(editor: Editor) {
+  return Array.from(
+    editor.view.dom.querySelectorAll(".dohc-incoming-text"),
+    (el) => el.textContent,
+  );
+}
+
+beforeEach(stubEditorLayout);
+
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
   for (const doc of docs.splice(0)) doc.destroy();
 });
 
 describe("MarkdownEditor on a format-2 note", () => {
+  it("keeps hard breaks when quoting a passage into Room", async () => {
+    const ask = vi.fn();
+    render(
+      <AskInRoom value={ask}>
+        <LiveEditor ydoc={note("one  \ntwo")} />
+      </AskInRoom>,
+    );
+    const editor = await editorIn();
+    act(() => {
+      editor.commands.setTextSelection({ from: 1, to: editor.state.doc.content.size - 1 });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Ask in Room" }));
+    expect(ask).toHaveBeenCalledWith("one\ntwo");
+  });
+
+  it("previews privately, applies plain text once, and undoes just the rewrite", async () => {
+    const ydoc = note("Pack bags");
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    typeAtEnd(editor, " today");
+    act(() => {
+      editor.commands.setTextSelection({ from: 6, to: 10 });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Try rewrite" }));
+    const after = screen.getByRole("textbox", { name: "After" });
+    expect(document.activeElement).toBe(after);
+    expect(screen.getByText("bags")).toBeTruthy();
+    fireEvent.change(after, { target: { value: "*lunch*" } });
+    expect(yDocToMarkdown(ydoc)).toBe("Pack bags today\n");
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(yDocToMarkdown(ydoc)).toBe("Pack &#42;lunch&#42; today\n");
+    expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(yDocToMarkdown(ydoc)).toBe("Pack bags today\n");
+    key(editor, { key: "z", keyCode: 90 });
+    expect(yDocToMarkdown(ydoc)).toBe("Pack bags\n");
+  });
+
+  it("keeps a draft available to copy when another pane changes the page", async () => {
+    const ydoc = note("Pack bags");
+    render(
+      <>
+        <LiveEditor ydoc={ydoc} />
+        <LiveEditor ydoc={ydoc} pane="two" />
+      </>,
+    );
+    const editor = await editorIn();
+    const other = await editorIn("two");
+    tryRewrite(editor, 1, 5);
+    const after = screen.getByRole("textbox", { name: "After" });
+    fireEvent.change(after, { target: { value: "Bring" } });
+    typeAtEnd(other, " tomorrow");
+    expect(screen.getByDisplayValue("Bring")).toBe(after);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Apply" }).disabled).toBe(true);
+    fireEvent.keyDown(after, { key: "Enter", ctrlKey: true });
+    expect(yDocToMarkdown(ydoc)).toBe("Pack bags tomorrow\n");
+    fireEvent.keyDown(after, { key: "Escape" });
+    expect(screen.queryByDisplayValue("Bring")).toBeNull();
+  });
+
+  it("never transfers a draft to another selection or through a read-only switch", async () => {
+    const ydoc = note("Pack Pack");
+    const pane = render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    tryRewrite(editor, 1, 5);
+    const after = screen.getByRole("textbox", { name: "After" });
+    fireEvent.change(after, { target: { value: "Bring" } });
+    tryRewrite(editor, 6, 10);
+    fireEvent.keyDown(after, { key: "Enter", ctrlKey: true });
+    expect(yDocToMarkdown(ydoc)).toBe("Pack Pack\n");
+    pane.rerender(<LiveEditor ydoc={ydoc} readOnly />);
+    tryRewrite(editor, 1, 5);
+    expect(screen.queryByRole("textbox", { name: "After" })).toBeNull();
+    pane.rerender(<LiveEditor ydoc={ydoc} />);
+    expect(screen.queryByDisplayValue("Bring")).toBeNull();
+  });
+
+  it("applies by keyboard and retires its Undo button before a later edit", async () => {
+    const ydoc = note("Pack");
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    tryRewrite(editor, 1, 5);
+    const after = screen.getByRole("textbox", { name: "After" });
+    fireEvent.change(after, { target: { value: "Bring" } });
+    fireEvent.keyDown(after, { key: "Enter", ctrlKey: true, isComposing: true });
+    expect(yDocToMarkdown(ydoc)).toBe("Pack\n");
+    fireEvent.keyDown(after, { key: "Enter", ctrlKey: true });
+    expect(yDocToMarkdown(ydoc)).toBe("Bring\n");
+    typeAtEnd(editor, " bags");
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    key(editor, { key: "z", keyCode: 90 });
+    expect(yDocToMarkdown(ydoc)).toBe("Bring\n");
+  });
+
+  it("leaves rich selections, multiple paragraphs, and multiline drafts alone", async () => {
+    const ydoc = note("**Pack** bags\n\nLunch");
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    tryRewrite(editor, 1, 6);
+    tryRewrite(editor, 6, 15);
+    expect(screen.queryByRole("textbox", { name: "After" })).toBeNull();
+    tryRewrite(editor, 6, 10);
+    const after = screen.getByRole("textbox", { name: "After" });
+    fireEvent.change(after, { target: { value: "two\nlines" } });
+    fireEvent.keyDown(after, { key: "Enter", ctrlKey: true });
+    expect(yDocToMarkdown(ydoc)).toBe("**Pack** bags\n\nLunch\n");
+  });
+
+  it("briefly marks just the incoming words without moving the selection or writing back", async () => {
+    const ydoc = note("Pack light and leave late");
+    const peer = sequenceDoc(Y.encodeStateAsUpdate(ydoc));
+    render(
+      <>
+        <LiveEditor ydoc={ydoc} />
+        <LiveEditor ydoc={peer} pane="two" />
+      </>,
+    );
+    const reader = await editorIn();
+    const writer = await editorIn("two");
+    expect(incomingText(reader)).toEqual([]);
+    // The selection toolbar asks for layout when its timer fires in jsdom.
+    vi.spyOn(reader.view, "coordsAtPos").mockReturnValue(new DOMRect());
+    vi.useFakeTimers();
+    act(() => {
+      reader.commands.setTextSelection({ from: 1, to: 5 });
+      writer.view.dispatch(writer.state.tr.insertText("now", 22, 26).insertText("food", 6, 11));
+    });
+    expect(incomingText(writer)).toEqual([]);
+    const writes = vi.fn();
+    ydoc.on("update", (_update, _origin, _doc, transaction) => {
+      if (transaction.local) writes();
+    });
+    act(() => Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer)));
+    expect(reader.getText()).toBe("Pack food and leave now");
+    expect(incomingText(reader)).toEqual(["food", "now"]);
+    expect(reader.state.selection).toMatchObject({ from: 1, to: 5 });
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(incomingText(reader)).toEqual([]);
+    expect(reader.state.selection).toMatchObject({ from: 1, to: 5 });
+    expect(reader.view.hasFocus()).toBe(false);
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it("follows the inserted letter among repeats and clears it on a deletion", async () => {
+    const ydoc = note("book");
+    const peer = sequenceDoc(Y.encodeStateAsUpdate(ydoc));
+    const sequence = peer.getText(BODY_SEQUENCE_FIELD);
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    const deliver = () => act(() => Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(peer)));
+
+    // The block boundary and the b precede the new o. A text diff alone
+    // would put the decoration at the last of the three identical letters.
+    sequence.insert(2, "o");
+    deliver();
+    expect(incomingText(editor)).toEqual(["o"]);
+    const marked = editor.view.dom.querySelector(".dohc-incoming-text")!;
+    expect(editor.view.posAtDOM(marked, 0)).toBe(2);
+    sequence.delete(2, 1);
+    deliver();
+    expect(editor.getText()).toBe("book");
+    expect(incomingText(editor)).toEqual([]);
+    sequence.insert(5, "s");
+    deliver();
+    expect(incomingText(editor)).toEqual(["s"]);
+    typeAtEnd(editor, "helf");
+    expect(editor.getText()).toBe("bookshelf");
+    expect(incomingText(editor)).toEqual([]);
+  });
+
   it("writes edits to the sequence, and undoes them by key and from the Edit menu", async () => {
     const ydoc = note("# Plan\n\nPack");
     render(<LiveEditor ydoc={ydoc} />);
@@ -92,6 +286,7 @@ describe("MarkdownEditor on a format-2 note", () => {
     expect(editor.view.dom.getAttribute("data-note-format")).toBe("2");
 
     typeAtEnd(editor, " bags");
+    expect(incomingText(editor)).toEqual([]);
     expect(yDocToMarkdown(ydoc)).toBe("# Plan\n\nPack bags\n");
     expect(ydoc.getXmlFragment("body").length).toBe(0);
 
@@ -107,6 +302,7 @@ describe("MarkdownEditor on a format-2 note", () => {
     expect(editor.state.doc.textContent).toBe("PlanPack");
     input(editor, "historyRedo");
     expect(editor.state.doc.textContent).toBe("PlanPack bags");
+    expect(incomingText(editor)).toEqual([]);
   });
 
   it("refuses typed text it cannot write, puts the note back, and files one notice", async () => {

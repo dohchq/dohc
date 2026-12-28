@@ -1,5 +1,5 @@
 import type { ShareHandoffRedemptionCoordinator } from "../shareHandoffRedemption";
-import type { ShareHandoffStatus } from "./bridgeContract";
+import type { ShareHandoffStatus } from "./contracts/shareHandoff";
 import type { shareHandoffOperations } from "./shareOperations";
 import type { OperationHandlers } from "./operationTable";
 

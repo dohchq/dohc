@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { History as HistoryIcon, X } from "lucide-react";
 import { z } from "zod";
@@ -49,6 +50,7 @@ import { WorkReferences, useWorkReferenceLinks } from "../workbench/workReferenc
 import { ChatLane } from "../workbench/ChatLane";
 import type { ChatThreadReads } from "../workbench/chatThreadView";
 import type { NeedsYouStore } from "./needsYou/NeedsYou";
+import type { DecisionCard } from "@dohc/workspace-contracts/canvas";
 import { trackRoomAnswer } from "./needsYou/trackRoomAnswer";
 import { createChatFileAdder } from "../workbench/chatAttachments";
 import {
@@ -56,7 +58,7 @@ import {
   MAX_POLL_CHOICE_LENGTH,
   type ComposerPollDraft,
 } from "../workbench/chatPoll";
-import type { TextDraft } from "../workbench/textDraft";
+import { withWorkLinks, type TextDraft } from "../workbench/textDraft";
 import type { CanvasContext, Report } from "./types";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 
@@ -107,18 +109,16 @@ function save(key: string, value: string, report: Report) {
 }
 
 // An import can finish while its room is closed, or after a new view of the room opened.
-const activeDrafts = new Map<string, Set<(value?: string) => void>>();
+// An append from outside the Room needs its live text, even when storage is full.
+const activeDrafts = new Map<string, { value: string; listeners: Set<() => void> }>();
 const draftImports = new Map<string, number>();
 export function roomDraft(key: string, report: Report, unsaved?: Map<string, string>): TextDraft {
-  const latest = () => unsaved?.get(key) ?? read(key);
-  let current = latest();
-  const subscribers = new Set<() => void>();
-  const update = (value?: string) => {
-    if (value !== undefined) current = value;
-    for (const listener of subscribers) listener();
-  };
+  const latest = () => activeDrafts.get(key)?.value ?? unsaved?.get(key) ?? read(key);
   const changed = (value?: string) => {
-    for (const receive of activeDrafts.get(key) ?? []) receive(value);
+    const active = activeDrafts.get(key);
+    if (!active) return;
+    if (value !== undefined) active.value = value;
+    for (const listener of active.listeners) listener();
   };
   const count = () => draftImports.get(key) ?? 0;
   return {
@@ -136,27 +136,19 @@ export function roomDraft(key: string, report: Report, unsaved?: Map<string, str
         };
       },
     },
-    get: () => (subscribers.size ? current : latest()),
+    get: latest,
     set(value) {
       if (save(key, value, report)) unsaved?.delete(key);
       else unsaved?.set(key, value);
       changed(value);
     },
     subscribe(listener) {
-      if (!subscribers.size) {
-        current = latest();
-        const listeners = activeDrafts.get(key) ?? new Set();
-        listeners.add(update);
-        activeDrafts.set(key, listeners);
-      }
-      subscribers.add(listener);
+      const active = activeDrafts.get(key) ?? { value: latest(), listeners: new Set<() => void>() };
+      activeDrafts.set(key, active);
+      active.listeners.add(listener);
       return () => {
-        subscribers.delete(listener);
-        if (!subscribers.size) {
-          const listeners = activeDrafts.get(key);
-          listeners?.delete(update);
-          if (!listeners?.size) activeDrafts.delete(key);
-        }
+        active.listeners.delete(listener);
+        if (!active.listeners.size) activeDrafts.delete(key);
       };
     },
   };
@@ -192,6 +184,13 @@ function AgentSymbol({ agent }: { agent?: Agent }) {
 const roomScope = (workspaceId: string, channel: CanvasContext["channel"]) =>
   "dohc:room:" + JSON.stringify([workspaceId, channel.wireId ?? channel.id]);
 
+export const roomAnswers = ({
+  workspaceId,
+  channel,
+  report,
+}: Pick<CanvasContext, "workspaceId" | "channel" | "report">) =>
+  roomDraft(roomScope(workspaceId, channel) + ":answers", report);
+const noQuestions = () => () => {};
 export function appendDrawingDraft(
   ctx: Pick<CanvasContext, "workspaceId" | "channel" | "report" | "open">,
   paths: string[],
@@ -218,12 +217,16 @@ export function appendDrawingDraft(
 const inert = (text: string) => text.replace(/@/g, "@\u2060");
 
 function appendPrivateAnswer(draft: TextDraft, answer: string) {
-  const { text, files } = splitComposerDraft(draft.get());
+  draft.set(withQuote(draft.get(), answer));
+}
+
+function withQuote(value: string, answer: string, suffix = "") {
+  const { text, files } = splitComposerDraft(value);
   const block = inert(answer)
     .split(/\r\n?|\n|\u2028|\u2029/u)
     .map((line) => "> " + line)
     .join("\n");
-  draft.set(joinComposerDraft(text ? text + "\n\n" + block : block, files));
+  return joinComposerDraft((text ? text + "\n\n" + block : block) + suffix, files);
 }
 
 export function addAnswerToRoom(ctx: CanvasContext, answer: string) {
@@ -268,6 +271,23 @@ function resolveChoiceAgentId(
 // Anyone else reading the Room, or not knowing, turns the owner's agent off there.
 export const agentOff = (channel: CanvasContext["channel"]) =>
   channel.fileLinks?.kind === "shared" || channel.roomShared === true;
+
+export const canLinkInRoom = (channel: CanvasContext["channel"]) =>
+  channel.fileLinks?.kind === "any" && !agentOff(channel);
+
+export function appendWorkToRoom(
+  ctx: Pick<CanvasContext, "workspaceId" | "channel" | "report" | "open">,
+  references: readonly string[],
+  passage?: string,
+) {
+  if (!references.length || !canLinkInRoom(ctx.channel)) return;
+  const draft = roomDraft(roomScope(ctx.workspaceId, ctx.channel), ctx.report);
+  const value = draft.get();
+  const linked = withWorkLinks(value, references);
+  const next = passage ? withQuote(linked, passage, "\n\n") : linked;
+  if (next !== value) draft.set(next);
+  ctx.open({ kind: "room" });
+}
 
 /** Selected local agent id for this canvas's private Room, or undefined when none is chosen or shared. */
 export function useRoomAgentId(
@@ -317,8 +337,15 @@ export function useRoomQuestion({
     [draft, scope],
   );
   const close = useCallback(() => setAsk(undefined), []);
+  // A new canvas selection belongs to the Room draft. Keep the private
+  // question mounted so a running answer and unsent text both survive.
+  const [paused, setPaused] = useState<typeof ask>();
+  if (ask && focusComposer && paused !== ask) setPaused(ask);
+  if (paused && !ask) setPaused(undefined);
+  const parked = !!ask && paused === ask;
   const panel = ask && ask.scope === scope && (
     <PrivateAsk
+      hidden={parked}
       source={{
         workspaceId,
         canvasFolder: folder,
@@ -345,10 +372,12 @@ export function useRoomQuestion({
       }
     />
   );
-  return { onAskAgent, panel };
+  return { onAskAgent, panel, parked, resume: () => setPaused(undefined) };
 }
 
 type RoomProps = {
+  comparisons?: readonly DecisionCard[];
+  compare?: (decision: DecisionCard["decision"], inRoom?: boolean) => void;
   ctx: CanvasContext;
   reads: ChatThreadReads;
   questionStore?: NeedsYouStore;
@@ -377,6 +406,8 @@ export function CanvasRoom(props: RoomProps) {
       ctx={held.current}
       reads={props.reads}
       questionStore={props.questionStore}
+      comparisons={props.comparisons}
+      compare={props.compare}
       focusComposer={props.focusComposer}
       focusMessageId={props.focusMessageId}
       focusThreadId={props.focusThreadId}
@@ -394,6 +425,8 @@ const Room = memo(function Room({
   ctx,
   reads,
   questionStore,
+  comparisons,
+  compare,
   scope,
   focusComposer,
   focusMessageId,
@@ -423,7 +456,24 @@ const Room = memo(function Room({
     ctx.versionEpoch,
   );
   const [text] = useState(() => roomDraft(scope, report));
-  const [answers] = useState(() => roomDraft(scope + ":answers", report));
+  const [answers] = useState(() => roomAnswers(ctx));
+  const stack = questionStore?.stack;
+  const pending = useSyncExternalStore(
+    stack?.subscribe ?? noQuestions,
+    () => stack?.view().pending,
+  );
+  const canCompare = useCallback(
+    (message: ChatMessageRecord) =>
+      !!pending?.some(
+        (q) =>
+          q.kind === "chat" &&
+          !q.post &&
+          q.channelId === channel.id &&
+          q.threadId === message.threadId &&
+          q.messageId === message.id,
+      ),
+    [pending, channel.id],
+  );
   const replyDraft = useRoomReplyDraft(scope, report);
   const { undoAgentRun } = ctx;
   const undoRun = useMemo(
@@ -492,9 +542,9 @@ const Room = memo(function Room({
   // One identity, so the messages don't render again each time the Room does.
   const openWidget = ctx.open;
   const openPath = useCallback(
-    (path: string, anchor?: string) =>
+    (path: string, anchor?: string, expectedObjectId?: string) =>
       openWidget(
-        { kind: "file", path },
+        { kind: "file", path, ...(expectedObjectId && { expectedObjectId }) },
         undefined,
         undefined,
         undefined,
@@ -523,11 +573,18 @@ const Room = memo(function Room({
       <WorkReferences.Provider value={links}>
         <ChatLane
           previewQuestionFiles={!shared}
-          asking={!!question.panel}
-          onAskAgent={(message, reveal) => {
-            setChoice("");
-            question.onAskAgent(message, reveal);
-          }}
+          comparisons={comparisons}
+          compare={shared ? undefined : compare}
+          canCompare={canCompare}
+          asking={!!question.panel && !question.parked}
+          onAskAgent={
+            question.parked
+              ? undefined
+              : (message, reveal) => {
+                  setChoice("");
+                  question.onAskAgent(message, reveal);
+                }
+          }
           room={{
             focusComposer,
             onLocalPost: () => setChoice(""),
@@ -577,6 +634,11 @@ const Room = memo(function Room({
           onFocusLanded={onFocusLanded}
         />
       </WorkReferences.Provider>
+      {question.parked && (
+        <button type="button" className="cv-btn self-start mx-3 mb-2" onClick={question.resume}>
+          Resume private question
+        </button>
+      )}
       {question.panel}
     </div>
   );

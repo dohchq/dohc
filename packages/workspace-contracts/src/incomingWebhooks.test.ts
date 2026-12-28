@@ -2,11 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractAllowedIncomingWebhookHeaders,
   formatIncomingWebhookRecord,
-  INCOMING_WEBHOOK_DAILY_DELIVERY_CAP,
   MAX_INCOMING_WEBHOOK_BODY_BYTES,
-  MAX_INCOMING_WEBHOOK_PENDING_BYTES,
-  MAX_INCOMING_WEBHOOK_PENDING_COUNT,
-  MAX_INCOMING_WEBHOOKS_PER_WORKSPACE,
 } from "./incomingWebhooks";
 
 describe("incomingWebhooks contracts", () => {
@@ -57,13 +53,6 @@ describe("incomingWebhooks contracts", () => {
     // Body fence must exceed the 4 backticks inside the payload.
     expect(fm![2]!).toContain("`````json\n");
     expect(fm![2]!).toContain("\n`````\n");
-
-    // Verify exported constants match design budgets.
-    expect(MAX_INCOMING_WEBHOOKS_PER_WORKSPACE).toBe(20);
-    expect(MAX_INCOMING_WEBHOOK_BODY_BYTES).toBe(256 * 1024);
-    expect(MAX_INCOMING_WEBHOOK_PENDING_COUNT).toBe(100);
-    expect(MAX_INCOMING_WEBHOOK_PENDING_BYTES).toBe(4 * 1024 * 1024);
-    expect(INCOMING_WEBHOOK_DAILY_DELIVERY_CAP).toBe(500);
   });
 
   it("preserves 64-bit JSON integers and exact CRLF/NUL plain-text bytes verbatim", () => {

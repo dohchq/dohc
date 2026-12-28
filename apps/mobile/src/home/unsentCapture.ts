@@ -1,9 +1,11 @@
 import type { SignIn } from "../server/account";
+import type { CaptureCanvas } from "../canvas/connected/capture";
 import type { CaptureQueue } from "../server/captureQueue";
 
 export interface CaptureHome {
   readonly id: string;
   readonly name: string;
+  readonly canvas?: CaptureCanvas;
 }
 
 /** A form as the session ended: what was typed, the home it is for, and the request ID of a try the queue withholds. */

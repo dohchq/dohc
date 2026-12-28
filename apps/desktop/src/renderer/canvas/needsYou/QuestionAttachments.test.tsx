@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { ChatAttachmentRecord, ChatMessageRecord } from "../../../ipc/bridgeContract";
 import { ChatMarkdown } from "../../workbench/ChatMarkdown";
 import { WorkspaceSessionProvider } from "../../workspace/workspaceSession";
-import { QuestionAttachments } from "./QuestionAttachments";
+import { CompareOnCanvas, QuestionAttachments } from "./QuestionAttachments";
 
 afterEach(cleanup);
 
@@ -232,4 +232,43 @@ it("keeps the name on load failure and retires the preview on a workspace switch
   expect(screen.queryAllByRole("img")).toHaveLength(2);
   view.rerender(card({ ...question, deletedAtMs: 2, body: "" }));
   expect(screen.queryByRole("img")).toBeNull();
+});
+
+it("lets the reader pair two pictures once and revisit the saved comparison", () => {
+  const compare = vi.fn();
+  const poll = {
+    threadId: question.threadId,
+    messageId: question.id,
+    atMs: 1,
+    state: "open" as const,
+    options: ["Tiles", "Poster"],
+  };
+  const tracked = {
+    ...question,
+    attachments: question.attachments!.map((file) => ({ ...file, objectId: file.attachmentId })),
+  };
+  const view = render(<CompareOnCanvas message={tracked} poll={poll} compare={compare} />);
+  const button = () => screen.getByRole("button", { name: "Compare on canvas" });
+  fireEvent.click(screen.getByRole("button", { name: "Pair pictures on canvas" }));
+  expect(compare).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Grid.jpg" }));
+  const binding = {
+    threadId: "thread",
+    messageId: "question",
+    images: [
+      { option: "Tiles", attachmentId: "two" },
+      { option: "Poster", attachmentId: "one" },
+    ],
+  };
+  expect(compare).toHaveBeenCalledWith(binding);
+  view.rerender(
+    <CompareOnCanvas
+      message={question}
+      poll={{ ...poll, state: "resolved" }}
+      compare={compare}
+      placed={binding}
+    />,
+  );
+  fireEvent.click(button());
+  expect(compare).toHaveBeenCalledTimes(2);
 });

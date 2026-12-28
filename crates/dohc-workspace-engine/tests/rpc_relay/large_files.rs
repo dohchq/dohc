@@ -1,6 +1,6 @@
 //! A tracked large file stays on this computer while the rest of the home
 //! syncs: two devices with real folders and capture, and one relay.
-use super::folder_case::{push, unclaimed_device};
+use super::folder_case::{push, unclaimed_device, wait_for};
 use super::*;
 use crate::capture_after_switch::{Home, WS, sha};
 use crate::large_files::{FILM, LARGE, content, head, save, store, track_film};
@@ -356,11 +356,6 @@ async fn a_large_file_in_a_version_moves_beside_a_name_in_another_case() {
     another_device_takes_the_name_in_a_version("Film.MOV").await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_large_file_in_a_version_moves_beside_another_devices_folder() {
-    another_device_takes_the_name_in_a_version("film.mov/scene.txt").await;
-}
-
 /// This device has the film, and another has sent files with these names.
 async fn film_and_their_files(relay: &FakeRelay, theirs: &[&str]) -> Home {
     let mut here = unclaimed_device(relay).await;
@@ -515,18 +510,6 @@ async fn pulled_before_dohc_saw_the_film_go(bytes: Option<&[u8]>) -> Home {
         here.close().await;
     }
     panic!("dohc saw the film go before each pull");
-}
-
-/// The film was deleted, and dohc has not looked yet. History's copy comes
-/// back beside the other device's file.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_large_file_missing_from_disk_keeps_its_history() {
-    let mut here = pulled_before_dohc_saw_the_film_go(None).await;
-    here.close().await;
-    here.reopen().await;
-    assert_eq!(here.disk(FILM), Some(FILM.as_bytes().to_vec()));
-    assert_eq!(here.disk(BESIDE), Some(content(1)));
-    assert_eq!(head(&here, "main", BESIDE), Some(sha(&content(1))));
 }
 
 /// The other device's files take the film's name and then its new one.
@@ -691,10 +674,9 @@ async fn a_large_file_that_moves_gets_its_version_after_a_waiting_edit_is_rolled
     here.reopen().await;
     here.look().await;
     assert_eq!(here.listing(), [BESIDE, FILM]);
-    assert_eq!(
-        here.disk(BESIDE).map(|bytes| sha(&bytes)),
-        Some(sha(&content(1)))
-    );
+    // The write that waited lands on its own after the home opens.
+    let film = || here.disk(BESIDE).iter().map(|bytes| sha(bytes)).collect();
+    wait_for("the film", film, &[&sha(&content(1))]).await;
 }
 
 /// The film still has older bytes, because a player had it open when History

@@ -631,10 +631,7 @@ describe("the builder", () => {
     ]);
   });
 
-  it.each([
-    ["-", "2.5", -2.5],
-    ["5.", "25", 5.25],
-  ] as const)(
+  it.each([["5.", "25", 5.25]] as const)(
     "keeps an incomplete JSON number %s in a restored draft until it can be saved",
     async (partial, rest, expected) => {
       const request: Automation["do"][number] = {

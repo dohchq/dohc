@@ -10,6 +10,29 @@ export type CredentialSessionRead<Credentials> =
 export class CredentialSessionCache<Credentials> {
   private credentials: Credentials | null = null;
   private generation = 0;
+  private publishing: Promise<void> | null = null;
+
+  // Serialize only the final engine operation. A dialog, a file copy or
+  // the cleanup that follows a sign-out must never hold this account.
+  async withAccountHeld(work: () => Promise<void>): Promise<void> {
+    while (this.publishing) await this.publishing;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.publishing = promise;
+    try {
+      await work();
+    } finally {
+      this.publishing = null;
+      resolve();
+    }
+  }
+
+  // Start synchronously in the common case. The caller invalidates the
+  // outgoing session before its first await, so no later commit can start.
+  async afterPublication<T>(change: () => Promise<T>): Promise<T> {
+    while (this.publishing) await this.publishing;
+    return change();
+  }
+
   // The current load, resolving to why it failed, or null.
   private ready: Promise<{ error: unknown } | null> | null = null;
 
@@ -63,6 +86,7 @@ export class CredentialSessionCache<Credentials> {
   ): Promise<CredentialSessionRead<Credentials>> {
     const generation = this.generation;
     const credentials = await load();
+    while (this.publishing) await this.publishing;
     if (this.generation !== generation) return { current: false };
     if (credentials === null) {
       this.clear();

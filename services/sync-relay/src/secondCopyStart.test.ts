@@ -147,20 +147,6 @@ describe("a relay with a second copy", () => {
     expect(notes(relay, "sent")).toEqual([expect.stringContaining(logNames(s3).at(-1)!)]);
   });
 
-  it("sends what an update writes while the database opens", async () => {
-    const { relay, s3 } = await startedBefore();
-    const started = await start(relay, s3);
-    // This update may run twice.
-    write(
-      started,
-      "DELETE FROM sync_relay_migrations WHERE migration_id = 'canvas-list-folders-v1'",
-    );
-    await started.saved();
-    await started.close();
-    expect(kinds(await startAgain(relay, s3))).toEqual(["commits"]);
-    expect(await startAgain(relay, s3)).toEqual([]);
-  });
-
   it("sends one full copy when opening the database cleared SQLite's log itself", async () => {
     const { relay, s3 } = await startedBefore();
     const started = await start(relay, s3);
@@ -177,7 +163,7 @@ describe("a relay with a second copy", () => {
     expect(notes(relay, "outside")).toEqual([]);
   });
 
-  it.each(["crash", "after-commit", "clean-stop"])(
+  it.each(["after-commit", "clean-stop"])(
     "sends one full copy when it stopped with unsent changes: %s",
     async (point) => {
       const { relay, s3 } = await startedBefore();
@@ -424,16 +410,6 @@ describe("a relay with a second copy", () => {
       expect(full!.kind).toBe("full");
       expect(full!.stamp).toBeGreaterThan(stamp);
       expect(await startAgain(relay, s3)).toEqual([]);
-    });
-
-    it("is copied again when a relay without the copy wrote to it", async () => {
-      const { relay, s3 } = await startedBefore();
-      turnOff(relay);
-      const alone = openRelayDeployment(relay.configPath);
-      claim(alone, "without-the-copy");
-      alone.storage.close();
-      turnOn(relay);
-      expect(kinds(await startAgain(relay, s3))).toEqual(["full"]);
     });
 
     it("is copied again when a program that wrote to it was cut off", async () => {

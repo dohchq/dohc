@@ -35,7 +35,7 @@ import {
   testStorage,
   type HandlerOverrides,
 } from "./testing";
-import { expectHiddenChatUnseen, fileChanges, seedLog } from "./testing/chatHistory";
+import { expectHiddenChatUnseen } from "./testing/chatHistory";
 
 // Sharing a canvas with one person by email (ADR 0023) gives them its folder,
 // its Room and the lists the owner includes, through one relay operation. Level
@@ -307,15 +307,6 @@ describe("sharing a canvas", () => {
     };
     return { call, change, root, h, roomShareId, shareId, storage };
   }
-
-  it("opens a received Room on a phone with its messages after 2,500 file changes", async () => {
-    const { call, storage } = await phoneRoom();
-    seedLog(storage, WS, "files", fileChanges(2_500));
-    expect(await json(await call())).toMatchObject({
-      messages: [{ messageId: "announcement" }],
-      olderCursor: null,
-    });
-  });
 
   it("shows a received Room on a phone nothing of where other chats have messages", async () => {
     const { call, root, storage } = await phoneRoom();

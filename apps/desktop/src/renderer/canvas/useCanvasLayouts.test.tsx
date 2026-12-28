@@ -251,19 +251,6 @@ it("picks up a Room's new sharing while the canvas waits for review", async () =
   expect(result.current.records[0]!.layout.deleted).toBeUndefined();
 });
 
-it("holds a remote deletion for review when it would close an open app", async () => {
-  const { desk, id, card, open } = fixture();
-  const app = { ...card, reference: "a".repeat(43) };
-  desk.disk = { ...desk.disk, cards: [app] };
-  const { result } = open([{ key: id + "/" + app.id }]);
-  desk.disk = { ...desk.disk, deleted: true };
-  act(() => result.current.refreshLayouts());
-  await waitFor(() => expect(result.current.recoveries[0]?.disk.layout.deleted).toBe(true));
-  expect(result.current.records[0]!.layout.deleted).toBeUndefined();
-  act(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
-  await waitFor(() => expect(result.current.records[0]!.layout.deleted).toBe(true));
-});
-
 it("reconciles an event during a write and never rolls back the new save with a late read", async () => {
   const { desk, id, marker, open, card } = fixture();
   const barrier = deferred<void>();

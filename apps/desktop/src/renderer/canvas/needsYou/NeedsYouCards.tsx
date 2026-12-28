@@ -9,6 +9,7 @@ import {
   extractChatWorkReferenceTokens,
 } from "@dohc/workspace-contracts/chat-mentions";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
+import { decisionImages, type DecisionCard } from "@dohc/workspace-contracts/canvas";
 import { ChevronDown, ExternalLink, Link2 } from "lucide-react";
 import {
   createContext,
@@ -39,16 +40,25 @@ import { ChatMarkdown } from "../../workbench/ChatMarkdown";
 import { chatAuthorLabel } from "../../workbench/chatMessages";
 import { showMessage } from "../../workbench/chatsOnScreen";
 import { changeFileOf, DecisionStatus } from "../../workbench/ChatPosts";
+import { roomPollAnswer, takeAnswers } from "../../workbench/MultiPollDock";
+import type { TextDraft } from "../../workbench/textDraft";
 import { PeekLoading } from "../../workbench/peekSummary";
 import { WorkStatus } from "../../workbench/WorkCard";
 import { WorkRefDisclosure, WorkRefPeekBody } from "../../workbench/workReferences";
 import { useWorkspaceQuery } from "../../workspace/useWorkspaceQuery";
+import { useRevisionChange } from "../../workspace/useRevisionChange";
 import { useShownWorkspaceId, useWorkspaceSession } from "../../workspace/workspaceSession";
 import { createActivityCoalescer } from "../../workspaceActivityCoalescer";
 import type { NeedsYouHome, NeedsYouStore } from "./NeedsYou";
 import { unsentChatAnswers, type ChatDraft } from "./needsYouDrafts";
-import type { ChatQuestion, ThreadQuestion } from "./needsYouStack";
+import {
+  chatQuestionId,
+  type ChatQuestion,
+  type ThreadQuestion,
+  type WaitingQuestion,
+} from "./needsYouStack";
 import { QuestionAttachments } from "./QuestionAttachments";
+import { Comparison } from "./Comparison";
 
 /** Whether another list hides this one for now, so what a card shows can't be seen. */
 export const CardBehind = createContext(false);
@@ -66,24 +76,32 @@ type CardProps<Question> = {
 const NOBODY = [] as const;
 type Answer = { chosenOption?: string; files?: ReturnType<typeof extractChatFileReferences> };
 
-/** A message that asked for a decision, answered where the Room would answer it. */
-export function ChatQuestionCard({
-  question,
-  inRoom,
-  scopeId,
-  chatRevision,
-  ended,
-  home,
-  store,
-  holdsFocus,
-}: CardProps<ChatQuestion> & { chatRevision: number | null }) {
+/** A comparison and the review list use the same send lock, drafts and partial-send recovery. */
+function useChatAnswer(
+  question: Pick<ChatQuestion, "id" | "threadId" | "messageId" | "post">,
+  store: NeedsYouStore,
+  home: NeedsYouHome,
+  ended: boolean,
+  room?: string,
+) {
   const { workspaceId } = home;
   const { id, threadId, messageId } = question;
   const { drafts, sends, stack } = store;
   const session = useWorkspaceSession();
   const read = useWorkspaceQuery(session, {
-    key: JSON.stringify(["needs-you-chat", threadId, messageId]),
-    load: async () => {
+    key: JSON.stringify(["needs-you-chat", threadId, messageId, room]),
+    load: async (signal) => {
+      // A layout can be edited outside dohc. Check where the question lives before
+      // reading its contents, including when it has left the list of open questions.
+      if (room !== undefined) {
+        const { threads } = await bridge().listChannelThreads({
+          workspaceId,
+          channelId: room,
+          lane: "chat",
+        });
+        signal.throwIfAborted();
+        if (!threads.some((t) => t.channelId === room && t.id === threadId)) return null;
+      }
       const [{ messages }, { decisions }] = await Promise.all([
         bridge().listChatMessages({ workspaceId, threadId }),
         bridge().listChatThreadDecisions({ workspaceId, threadId }),
@@ -92,10 +110,20 @@ export function ChatQuestionCard({
       const decision = decisions.find(
         (each) => each.messageId === messageId && each.threadId === threadId,
       );
-      if (!message || message.deletedAtMs !== undefined || !decision)
+      if (!message || message.deletedAtMs !== undefined || !decision) {
+        if (room !== undefined) return null;
         throw new Error("The question is no longer in its chat.");
+      }
       const parents = new Map(messages.map((each) => [each.id, each.parentMessageId ?? null]));
-      return { message, decision, parents };
+      const reply =
+        decision.resolvedByMessageId &&
+        messages.find(
+          (m) =>
+            m.threadId === threadId &&
+            m.id === decision.resolvedByMessageId &&
+            m.deletedAtMs === undefined,
+        )?.body;
+      return { message, decision, parents, reply };
     },
   });
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.chat(id));
@@ -113,7 +141,7 @@ export function ChatQuestionCard({
     });
   }
   const { sending, failure } = useSyncExternalStore(sends.subscribe, () => sends.of(id));
-  const asked = read.value;
+  const asked = read.value ?? undefined;
   // The person's own answer, still on its way, also ends the question.
   const resolved = !sending && asked !== undefined && asked.decision.state !== "open";
   const answered = resolved || (ended && !sending);
@@ -197,6 +225,200 @@ export function ChatQuestionCard({
       return null;
     }, "dohc could not send your answer.");
   }
+  const answerOption = (option: string, note?: string) =>
+    answer(choiceReplyBody(option, note), {
+      chosenOption: option,
+      files: extractChatFileReferences(note?.trim() ?? ""),
+    });
+  const markAgain = () => {
+    const { posted } = draft;
+    if (posted && asked)
+      void hold(() => resolve(posted, chatAuthorLabel(asked.message)), NOT_MARKED);
+  };
+  return {
+    read,
+    draft,
+    selected,
+    setText,
+    setNote,
+    sending,
+    failure,
+    asked,
+    answered,
+    markAgain,
+    answer,
+    answerOption,
+    error: failure ?? (draft.posted ? NOT_MARKED : null),
+  };
+}
+
+/** Only the Room's own question can be answered here. A saved placement
+ * remains useful after resolution, when there is no longer a waiting card. */
+export function DecisionWidget({
+  answers,
+  decision,
+  channelId,
+  store,
+  home,
+  revision,
+  focus,
+}: {
+  answers: TextDraft;
+  decision: DecisionCard["decision"];
+  channelId: string;
+  store: NeedsYouStore;
+  home: NeedsYouHome;
+  revision: number;
+  focus?: WaitingQuestion;
+}) {
+  const shown = useShownWorkspaceId();
+  const { threadId, messageId } = decision;
+  const id = chatQuestionId(threadId, messageId);
+  const { stack, drafts } = store;
+  const waiting = useSyncExternalStore(stack.subscribe, () =>
+    stack
+      .view()
+      .pending.some(
+        (q) => q.kind === "chat" && q.id === id && q.channelId === channelId && !q.post,
+      ),
+  );
+  const { read, asked, draft, setNote, sending, error, failure, markAgain, answerOption } =
+    useChatAnswer({ id, threadId, messageId, post: false }, store, home, !waiting, channelId);
+  useRevisionChange(revision, read.retry);
+  const frames = asked && decisionImages(decision, asked.message, asked.decision);
+  const movable =
+    waiting &&
+    !sending &&
+    shown === home.workspaceId &&
+    frames &&
+    asked?.decision.state === "open" &&
+    changeFileOf(asked.message) === undefined;
+  const saved = useSyncExternalStore(answers.subscribe, answers.get);
+  const roomDraft = useMemo(
+    () =>
+      movable && asked?.decision.options
+        ? roomPollAnswer(saved, messageId, asked.decision.options)
+        : undefined,
+    [movable, asked, messageId, saved],
+  );
+  useLayoutEffect(() => {
+    if (!roomDraft || answers.get() !== saved || drafts.hasChatDraft(id)) return;
+    const release = takeAnswers(answers, [messageId]);
+    if (drafts.adoptChat(id, roomDraft)) release();
+  }, [answers, saved, drafts, id, messageId, roomDraft]);
+  if (shown !== home.workspaceId) return null;
+  if (read.error !== null || read.value === null)
+    return (
+      <RetryRow testId="comparison-unread" onRetry={() => void read.retry()}>
+        {noticesWords.questionReadFailed}
+      </RetryRow>
+    );
+  if (!asked) return <Loading />;
+  const open = () => home.openChat({ channelId, threadId, messageId });
+  if (!frames || changeFileOf(asked.message) !== undefined)
+    return (
+      <div className="cv-empty">
+        <p>These images are no longer available together.</p>
+        <SecondaryButton onClick={open}>Open in Room</SecondaryButton>
+      </div>
+    );
+  const resolved = asked.decision.state === "resolved";
+  const selected = resolved
+    ? asked.decision.chosenOption
+    : (draft.posted?.chosenOption ?? draft.option);
+  const note = draft.notes?.find(([option]) => option === selected)?.[1] ?? "";
+  const recovery = resolved && !sending ? unsentChatAnswers(draft) : [];
+  return (
+    <Comparison
+      key={JSON.stringify([home.workspaceId, channelId, id, frames])}
+      workspaceId={home.workspaceId}
+      frames={frames}
+      details={asked.decision.optionDetails}
+      question={
+        <ChatMarkdown
+          body={asked.message.body}
+          candidates={NOBODY}
+          attachments={asked.message.attachments}
+          onOpenPath={home.openPath}
+        />
+      }
+      focus={focus?.id === id ? focus : undefined}
+      selected={selected}
+      note={note}
+      setNote={setNote}
+      select={(option) => drafts.setChat(id, (current) => ({ ...current, option }))}
+      open={open}
+      sending={sending}
+      send={
+        waiting && !resolved && !draft.posted && !roomDraft
+          ? (option) => void answerOption(option, note)
+          : undefined
+      }
+    >
+      {resolved ? (
+        <>
+          <p role="status" className="cv-compare-reply" data-testid="comparison-reply">
+            {asked.reply ?? endedWords(asked.decision)}
+          </p>
+          {recovery.length > 0 && (
+            <Ended
+              label="Close"
+              written={recovery}
+              unsure={failure !== null}
+              next={() => (stack.holds(id) ? stack.leave(id) : drafts.clear(id))}
+            >
+              This question was answered elsewhere.
+            </Ended>
+          )}
+        </>
+      ) : (
+        <>
+          {!waiting && !sending && <p>Answer this question in Room.</p>}
+          {roomDraft && <p>Finish your draft in Room.</p>}
+          {error && (
+            <p role="alert" className="cv-needs-failure">
+              {error}
+            </p>
+          )}
+          {draft.posted && waiting && (
+            <SecondaryButton disabled={sending} onClick={markAgain}>
+              {noticesWords.tryAgain}
+            </SecondaryButton>
+          )}
+        </>
+      )}
+    </Comparison>
+  );
+}
+
+/** A message that asked for a decision, answered where the Room would answer it. */
+export function ChatQuestionCard({
+  question,
+  inRoom,
+  scopeId,
+  chatRevision,
+  ended,
+  home,
+  store,
+  holdsFocus,
+}: CardProps<ChatQuestion> & { chatRevision: number | null }) {
+  const { id, threadId, messageId } = question;
+  const { drafts, stack } = store;
+  const {
+    read,
+    draft,
+    selected,
+    setText,
+    setNote,
+    sending,
+    failure,
+    asked,
+    answered,
+    markAgain,
+    answer,
+    answerOption,
+    error,
+  } = useChatAnswer(question, store, home, ended);
   const answerWritten = (body: string) => answer(body, { files: extractChatFileReferences(body) });
 
   const canvas = home.canvasOf({ channelId: question.channelId });
@@ -257,9 +479,7 @@ export function ChatQuestionCard({
               disabled={sending}
               data-first-focus
               data-testid="needs-you-mark-again"
-              onClick={() =>
-                void hold(() => resolve(draft.posted!, chatAuthorLabel(asked.message)), NOT_MARKED)
-              }
+              onClick={markAgain}
             >
               {noticesWords.tryAgain}
             </SecondaryButton>
@@ -285,12 +505,7 @@ export function ChatQuestionCard({
                 text: draft.notes?.find(([option]) => option === selected)?.[1] ?? "",
                 onChange: setNote,
               }}
-              onAnswerOption={(option, note) =>
-                answer(choiceReplyBody(option, note), {
-                  chosenOption: option,
-                  files: extractChatFileReferences(note?.trim() ?? ""),
-                })
-              }
+              onAnswerOption={answerOption}
               onFreeForm={answerWritten}
               onDecline={() => answer(chatWords.declineBody)}
             />
@@ -302,9 +517,9 @@ export function ChatQuestionCard({
               onSend={(body) => void answerWritten(body)}
             />
           )}
-          {!answered && (failure ?? draft.posted) && (
+          {!answered && error && (
             <p role="alert" data-testid="needs-you-failure" className="cv-needs-failure">
-              {failure ?? NOT_MARKED}
+              {error}
             </p>
           )}
         </>
@@ -318,7 +533,7 @@ export function ChatQuestionCard({
             This question no longer needs an answer.
           </Ended>
         ) : (
-          <RetryRow testId="needs-you-unread" onRetry={() => void retry()}>
+          <RetryRow testId="needs-you-unread" onRetry={() => void read.retry()}>
             {noticesWords.questionReadFailed}
           </RetryRow>
         )

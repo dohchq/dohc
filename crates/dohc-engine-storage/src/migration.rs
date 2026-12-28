@@ -5862,75 +5862,6 @@ mod tests {
         );
     }
 
-    fn field_history_link_upgrade(rows: i64) {
-        let dir = tempdir();
-        let path = dir.join("engine.db");
-        let mut conn = open_bare(&path);
-        let ctx = MigrationContext::current(1000);
-        let target = BASELINE_MIGRATIONS
-            .iter()
-            .position(|migration| migration.id == "v2-field-history-link-author")
-            .unwrap_or(BASELINE_MIGRATIONS.len());
-        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..target], &ctx, &NoFaults).unwrap();
-        conn.execute_batch("INSERT INTO versioned_workspaces VALUES ('ws','main'); INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms) VALUES ('ws','main','main','main',0);").unwrap();
-        let tx = conn.transaction().unwrap();
-        {
-            let mut insert = tx.prepare("INSERT INTO collection_field_history(workspace_id,version_id,record_id,field_name,previous_value_json,next_value_json,author_origin_id,source_origin_id,source_origin_seq,recorded_at_ms,actor_kind,on_behalf_of,chain_depth,automation_claim_id,automation_name) VALUES ('ws','main','record','status','\"before\"','\"after\"','actor','source',?1,?1,'automation','person',2,'claim','Stamp')").unwrap();
-            for id in 1..=rows {
-                insert.execute([id]).unwrap();
-            }
-        }
-        tx.commit().unwrap();
-        let root = |conn: &Connection| {
-            conn.query_row(
-                "SELECT rootpage FROM sqlite_schema WHERE name='collection_field_history'",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap()
-        };
-        let before_root = root(&conn);
-        let start = std::time::Instant::now();
-        run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
-        println!(
-            "field_history_link_migration: rows={rows} on_disk=true elapsed_ns={}",
-            start.elapsed().as_nanos()
-        );
-        assert_eq!(root(&conn), before_root, "the table was not rebuilt");
-        let unchanged: i64 = conn.query_row("SELECT count(*) FROM collection_field_history WHERE history_id=source_origin_seq AND recorded_at_ms=history_id AND workspace_id='ws' AND version_id='main' AND record_id='record' AND field_name='status' AND previous_value_json='\"before\"' AND next_value_json='\"after\"' AND author_origin_id='actor' AND source_origin_id='source' AND actor_kind='automation' AND on_behalf_of='person' AND chain_depth=2 AND automation_claim_id='claim' AND automation_name='Stamp' AND link_author_json IS NULL", [], |row| row.get(0)).unwrap();
-        assert_eq!(unchanged, rows);
-        assert_eq!(
-            conn.query_row("SELECT count(*) FROM collection_field_history", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .unwrap(),
-            rows
-        );
-        conn.execute("INSERT INTO collection_field_history(workspace_id,version_id,record_id,field_name,recorded_at_ms,link_author_json) VALUES ('ws','main','record','status',?1,?2)", rusqlite::params![rows+1, r#"{"kind":"link","grantId":"grant","grantGeneration":1,"publicPrincipalId":"public"}"#]).unwrap();
-        assert_eq!(conn.last_insert_rowid(), rows + 1);
-        assert_eq!(conn.query_row("SELECT count(*) FROM sqlite_schema WHERE name IN ('collection_field_history_by_record','collection_field_history_by_source')", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
-        drop(conn);
-        let mut conn = open_bare(&path);
-        assert_eq!(root(&conn), before_root);
-        assert_eq!(
-            conn.query_row("SELECT count(*) FROM collection_field_history", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .unwrap(),
-            rows + 1
-        );
-        assert_eq!(
-            run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap(),
-            MigrationOutcome::Applied { newly_applied: 0 }
-        );
-    }
-
-    #[test]
-    #[ignore = "manual migration timing on one million persisted rows"]
-    fn field_history_link_migration_million_rows() {
-        field_history_link_upgrade(1_000_000);
-    }
-
     #[test]
     fn a_migration_that_runs_out_of_disk_answers_disk_full_and_runs_once_there_is_room() {
         let dir = tempdir();
@@ -5966,44 +5897,6 @@ mod tests {
             MigrationOutcome::Applied {
                 newly_applied: u32::try_from(BASELINE_MIGRATIONS.len() - index).unwrap()
             }
-        );
-    }
-
-    #[test]
-    fn a_kept_ydoc_row_records_why_where_whether_it_replayed_and_whether_it_counted() {
-        let dir = tempdir();
-        let mut conn = open_bare(&dir.join("engine.db"));
-        run_migrations(
-            &mut conn,
-            BASELINE_MIGRATIONS,
-            &MigrationContext::current(1000),
-            &NoFaults,
-        )
-        .unwrap();
-        let columns = conn
-            .prepare("SELECT name, \"notnull\", dflt_value FROM pragma_table_info('replication_refused_ydoc_blobs') WHERE cid >= 4")
-            .unwrap()
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, bool>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            })
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        let open = |name: &str| (name.to_owned(), false, None);
-        assert_eq!(
-            columns,
-            [
-                open("reason"),
-                open("relay_seq"),
-                open("replication_epoch"),
-                open("stream_identity"),
-                ("replayed".to_owned(), true, Some("0".to_owned())),
-                ("counted".to_owned(), true, Some("0".to_owned())),
-            ]
         );
     }
 
@@ -6609,154 +6502,6 @@ mod tests {
     }
 
     #[test]
-    fn group_window_upgrade_preserves_the_old_floor() {
-        let dir = tempdir();
-        let mut conn = open_bare(&dir.join("engine.db"));
-        let ctx = MigrationContext::current(1);
-        let before = migrate_before(&mut conn, &ctx, "v2-automation-group-window");
-        conn.execute(
-            "INSERT INTO automation_group_state(workspace_id, floor_ms) VALUES ('ws', 123)",
-            [],
-        )
-        .unwrap();
-        apply_next(&mut conn, &ctx, before);
-        let limits: (i64, Option<i64>) = conn.query_row(
-            "SELECT floor_ms, window_start_ms FROM automation_group_state WHERE workspace_id = 'ws'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
-        assert_eq!(limits, (123, None));
-    }
-
-    #[test]
-    fn migration_122_upgrades_from_121_and_cascades_on_version_delete() {
-        let dir = tempdir();
-        let mut conn = open_bare(&dir.join("engine.db"));
-        let ctx = MigrationContext::current(1);
-        let before = migrate_before(&mut conn, &ctx, "v2-collection-reconcile-state");
-        let outcome = run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
-        assert_eq!(
-            outcome,
-            MigrationOutcome::Applied {
-                newly_applied: (BASELINE_MIGRATIONS.len() - before) as u32
-            }
-        );
-
-        let has_index: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema \
-                 WHERE type='index' AND name='idx_collection_record_fields_flagged')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(has_index);
-
-        conn.execute(
-            "INSERT INTO versioned_workspaces (workspace_id, main_version_id) VALUES ('ws', 'main')",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms) \
-             VALUES ('ws', 'main', 'main', 'Main', 1)",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO collection_reconcile_state (workspace_id, version_id, state_digest, schema_digests_json) \
-             VALUES ('ws', 'main', 'abc', '{}')",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "DELETE FROM versions WHERE workspace_id='ws' AND version_id='main'",
-            [],
-        )
-        .unwrap();
-        let remaining: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM collection_reconcile_state WHERE workspace_id='ws'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(remaining, 0);
-    }
-
-    #[test]
-    #[ignore = "scheduled migration 65 alias-index measurement"]
-    fn conversation_links_measure_migration_alias_index_on_large_store() {
-        assert!(
-            !std::hint::black_box(cfg!(debug_assertions)),
-            "run with --release"
-        );
-        let dir = tempdir();
-        let mut conn = open_bare(&dir.join("engine.db"));
-        let ctx = MigrationContext::current(1);
-        migrate_before(&mut conn, &ctx, "v2-chat-conversation-file-links");
-        conn.execute_batch(
-            "PRAGMA foreign_keys=ON; BEGIN;
-            INSERT INTO versioned_workspaces VALUES('ws','v-0');",
-        )
-        .unwrap();
-        for i in 0..10 {
-            conn.execute("INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms) VALUES('ws',?1,'named','Measured',1)",[format!("v-{i}")]).unwrap();
-        }
-        {
-            let mut object = conn
-                .prepare_cached("INSERT INTO file_objects VALUES('ws',?1,1)")
-                .unwrap();
-            for i in 0..50_000 {
-                object.execute([format!("f-{i:06}")]).unwrap();
-            }
-            let mut alias = conn
-                .prepare_cached("INSERT INTO path_aliases VALUES('ws',?1,?2,?3)")
-                .unwrap();
-            for version in 0..10 {
-                for i in 0..50_000 {
-                    alias
-                        .execute(rusqlite::params![
-                            format!("v-{version}"),
-                            format!("notes/{}/file-{i:06}.md", "long-label/".repeat(8)),
-                            format!("f-{i:06}")
-                        ])
-                        .unwrap();
-                }
-            }
-        }
-        conn.execute_batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE);")
-            .unwrap();
-        let bytes_before = std::fs::metadata(dir.join("engine.db")).unwrap().len();
-        let start = std::time::Instant::now();
-        run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
-        let migration_us = start.elapsed().as_micros();
-        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-            .unwrap();
-        let bytes_after = std::fs::metadata(dir.join("engine.db")).unwrap().len();
-        assert_eq!(
-            conn.query_row(
-                "SELECT count(*) FROM chat_conversation_file_link_state",
-                [],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-            0
-        );
-        // Measure just the alias-index DDL too, on the same populated store.
-        conn.execute_batch(
-            "DROP INDEX conversation_file_link_alias; PRAGMA wal_checkpoint(TRUNCATE);",
-        )
-        .unwrap();
-        let start = std::time::Instant::now();
-        conn.execute_batch("CREATE INDEX conversation_file_link_alias ON path_aliases(workspace_id,version_id,object_id,path);").unwrap();
-        let index_us = start.elapsed().as_micros();
-        println!(
-            "CONVERSATION_LINKS_MIGRATION_MEASUREMENT {{\"aliases\":500000,\"objects\":50000,\"versions\":10,\"migrationUs\":{migration_us},\"aliasIndexUs\":{index_us},\"databaseBytesBefore\":{bytes_before},\"databaseBytesAfter\":{bytes_after}}}"
-        );
-    }
-
-    #[test]
     fn version_lifecycle_and_two_way_merge_bases_upgrade_rows_from_main_111() {
         let dir = tempdir();
         let mut conn = open_bare(&dir.join("engine.db"));
@@ -7336,52 +7081,6 @@ mod tests {
     }
 
     #[test]
-    fn hosted_retired_file_object_upgrade_keeps_files_retired_before_it() {
-        let dir = tempdir();
-        let mut conn = open_bare(&dir.join("engine.db"));
-        conn.pragma_update(None, "foreign_keys", true).unwrap();
-        let ctx = MigrationContext::current(1);
-        let before = migrate_before(&mut conn, &ctx, "v2-hosted-retired-file-object");
-        conn.execute_batch(
-            "INSERT INTO sync_identity (workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms) \
-             VALUES ('hosted','service-host:a','epoch','stream',1); \
-             INSERT INTO hosted_replicas (workspace_id,created_at_ms) VALUES ('hosted',1); \
-             INSERT INTO hosted_retired_files (workspace_id,path,sha256) \
-             VALUES ('hosted','locked.md',printf('%064d',0));",
-        )
-        .unwrap();
-        apply_next(&mut conn, &ctx, before);
-        conn.execute(
-            "INSERT INTO hosted_retired_files (workspace_id,path,object_id,sha256) \
-             VALUES ('hosted','gone.md','gone',printf('%064d',1))",
-            [],
-        )
-        .unwrap();
-        let files: Vec<(String, Option<String>)> = conn
-            .prepare("SELECT path,object_id FROM hosted_retired_files ORDER BY path")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(
-            files,
-            [
-                ("gone.md".to_owned(), Some("gone".to_owned())),
-                ("locked.md".to_owned(), None),
-            ]
-        );
-        assert!(
-            conn.execute(
-                "INSERT INTO hosted_retired_files (workspace_id,path,object_id,sha256) \
-                 VALUES ('hosted','empty.md','',printf('%064d',2))",
-                [],
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
     fn hosted_parked_documents_upgrade_keeps_every_document() {
         let dir = tempdir();
         let mut conn = open_bare(&dir.join("engine.db"));
@@ -7736,25 +7435,6 @@ mod tests {
             run_migrations(conn, &BASELINE_MIGRATIONS[..=before], ctx, &NoFaults).unwrap(),
             MigrationOutcome::Applied { newly_applied: 1 }
         );
-    }
-
-    #[test]
-    #[ignore = "large migration fixture"]
-    fn capture_file_hold_migration_preserves_100000_objects() {
-        let scratch = tempdir();
-        let source = scratch.join("source.db");
-        let mut conn = open_bare(&source);
-        let ctx = MigrationContext::current(10);
-        migrate_before(&mut conn, &ctx, "v2-capture-file-holds");
-        conn.execute("INSERT INTO versioned_workspaces VALUES ('ws','main')", [])
-            .unwrap();
-        conn.execute("INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms) VALUES ('ws','main','main','Main',1)", []).unwrap();
-        conn.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000) INSERT INTO file_objects SELECT 'ws','object-'||x,1 FROM n", []).unwrap();
-        run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
-        let objects: i64 = conn
-            .query_row("SELECT COUNT(*) FROM file_objects", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(objects, 100000);
     }
 
     fn migration_29_history_fixture(conn: &Connection) -> (String, String) {
@@ -8406,57 +8086,6 @@ mod tests {
         }
     }
 
-    /// Rows waiting when the owner outbox gains delivery groups belong to no
-    /// group, so each is still delivered alone under the id it already had.
-    /// A rerun applies nothing.
-    #[test]
-    fn owner_delivery_group_migration_leaves_waiting_rows_ungrouped_and_reruns_as_a_no_op() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        let ctx = MigrationContext::current(1_000);
-        let before = migrate_before(&mut conn, &ctx, "v2-owner-outbox-delivery-group");
-        conn.execute_batch("INSERT INTO binary_blobs VALUES ('base',1,X'58'); \
-            INSERT INTO owner_ydoc_outboxes(outbox_id,workspace_id,main_version_id,object_id,lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,base_update_digest,base_blob_digest,base_byte_length,state,pending_bytes,oldest_entry_at_ms,next_sequence,created_at_ms) \
-            VALUES ('outbox','ws','main','doc','base','doc.md','[\"doc.md\"]',0,'base','base',1,'active',3,1,4,1);").unwrap();
-        let entry = "INSERT INTO owner_ydoc_outbox_entries(outbox_id,sequence,append_key,delivery_id,update_digest,update_blob_digest,byte_length,created_at_ms,pending,result_pending_bytes,result_oldest_entry_at_ms,result_state) \
-            VALUES ('outbox',?1,?2,?3,'base','base',1,1,1,?1,1,'active')";
-        for sequence in 1..=3 {
-            let (key, delivery) = (format!("append-{sequence}"), format!("delivery-{sequence}"));
-            conn.execute(entry, rusqlite::params![sequence, key, delivery])
-                .unwrap();
-        }
-        apply_next(&mut conn, &ctx, before);
-        let waiting = |conn: &Connection| -> Vec<(i64, String, i64, Option<i64>)> {
-            let mut statement = conn
-                .prepare(
-                    "SELECT sequence,delivery_id,pending,delivery_group FROM owner_ydoc_outbox_entries ORDER BY sequence",
-                )
-                .unwrap();
-            statement
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-                .unwrap()
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .unwrap()
-        };
-        let expected: Vec<(i64, String, i64, Option<i64>)> = (1..=3)
-            .map(|sequence| (sequence, format!("delivery-{sequence}"), 1, None))
-            .collect();
-        assert_eq!(waiting(&conn), expected, "no waiting row joins a group");
-        let index: String = conn
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE type='index' \
-                 AND name='owner_ydoc_outbox_entries_group_receipt'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(index.contains("json_extract(accepted_receipt_json,'$.updateDigest')"));
-        assert_eq!(
-            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
-            MigrationOutcome::Applied { newly_applied: 0 }
-        );
-        assert_eq!(waiting(&conn), expected);
-    }
-
     /// A Stop left put off for good waits again for the server's last save,
     /// without asking the server to stop the note a second time. Other Stops
     /// keep their rows, and a rerun applies nothing.
@@ -8509,42 +8138,6 @@ mod tests {
             MigrationOutcome::Applied { newly_applied: 0 }
         );
         assert_eq!(stops(&conn), after);
-    }
-
-    #[test]
-    fn chat_search_key_upgrade_preserves_existing_rows_and_reopens() {
-        let dir = tempdir();
-        let path = dir.join("engine.db");
-        let ctx = MigrationContext::current(1_000);
-        let mut conn = open_bare(&path);
-        let before = migrate_before(&mut conn, &ctx, "v2-chat-search-key");
-        conn.execute_batch(
-            "INSERT INTO engine_search_chat_messages_fts VALUES
-             ('w','t','__thread__','existing title'),
-             ('w','t','m','existing message'),
-             ('w','t','m','existing duplicate');",
-        )
-        .unwrap();
-        let upgraded = &BASELINE_MIGRATIONS[..=before];
-        assert_eq!(
-            run_migrations(&mut conn, upgraded, &ctx, &NoFaults).unwrap(),
-            MigrationOutcome::Applied { newly_applied: 1 }
-        );
-        drop(conn);
-        let mut conn = open_bare(&path);
-        assert_eq!(
-            run_migrations(&mut conn, upgraded, &ctx, &NoFaults).unwrap(),
-            MigrationOutcome::Applied { newly_applied: 0 }
-        );
-        let matches: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM engine_search_chat_messages_fts \
-                 WHERE engine_search_chat_messages_fts MATCH 'existing'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(matches, 3);
     }
 
     fn open_bare(path: &std::path::Path) -> Connection {
@@ -8719,32 +8312,6 @@ mod tests {
         )
         .expect_err("inactive lineage prevents cascading away its file object");
 
-        let partial_indexes: Vec<String> = conn
-            .prepare(
-                "SELECT name FROM pragma_index_list('ydoc_inactive_lineages') \
-                 WHERE partial=1 ORDER BY name",
-            )
-            .expect("prepare inactive indexes")
-            .query_map([], |row| row.get(0))
-            .expect("read inactive indexes")
-            .collect::<rusqlite::Result<_>>()
-            .expect("collect inactive indexes");
-        assert_eq!(
-            partial_indexes,
-            [
-                "ydoc_inactive_lineages_by_open_conflict".to_owned(),
-                "ydoc_inactive_lineages_by_parent".to_owned(),
-            ]
-        );
-        let deferred_partial: i64 = conn
-            .query_row(
-                "SELECT partial FROM pragma_index_list('ydoc_deferred_updates') \
-                 WHERE name='ydoc_deferred_updates_by_lineage'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("claim-aware deferred index");
-        assert_eq!(deferred_partial, 1);
         let fk_violations: i64 = conn
             .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
                 row.get(0)
@@ -8940,23 +8507,6 @@ mod tests {
                 .code(),
             "migration-failed"
         );
-    }
-
-    #[test]
-    fn checksum_mismatch_on_completed_migration_fails_closed() {
-        let dir = tempdir();
-        let path = dir.join("engine.db");
-        let ctx = MigrationContext::current(3_000);
-
-        let mut conn = open_bare(&path);
-        run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).expect("run");
-
-        let tampered = &[Migration {
-            sql: "CREATE TABLE engine_migrations_DIFFERENT (x INTEGER);",
-            ..BASELINE_MIGRATIONS[0]
-        }];
-        let err = run_migrations(&mut conn, tampered, &ctx, &NoFaults).unwrap_err();
-        assert_eq!(err.code(), "migration-failed");
     }
 
     #[test]

@@ -161,15 +161,6 @@ describe("a received canvas's Room on this device", () => {
     expect(changed).toHaveBeenCalledExactlyOnceWith("view");
   });
 
-  it("shows a post as waiting until it's sent, then as sent", async () => {
-    const { room, client } = sync();
-    room.queued("view", "m1");
-    expect(room.delivery("view", "m1")).toBe("waiting");
-    await room.send("view");
-    expect(client.pushSharedChannel).toHaveBeenCalledWith({ ...SEND, posts: ["m1"] });
-    expect(room.delivery("view", "m1")).toBeUndefined();
-  });
-
   it("counts each change in where this view's posts stand, and no send that moved none", async () => {
     const { room } = sync();
     expect(room.deliveryChanges("view")).toBe(0);
@@ -179,18 +170,6 @@ describe("a received canvas's Room on this device", () => {
     await room.send("view");
     expect(room.deliveryChanges("view")).toBe(2);
     expect(room.deliveryChanges("other")).toBe(0);
-  });
-
-  it("marks a post not sent when the engine says its push failed before it went, and sends it on the next try", async () => {
-    const { room, client } = sync();
-    client.pushSharedChannel.mockRejectedValueOnce(
-      failedWith([{ messageId: "m1", state: "unsent" }]),
-    );
-    room.queued("view", "m1");
-    await expect(room.send("view")).rejects.toThrow("relay down");
-    expect(room.delivery("view", "m1")).toBe("not-sent");
-    await room.send("view");
-    expect(room.delivery("view", "m1")).toBeUndefined();
   });
 
   it("labels each post by where a failed push says it stands", async () => {

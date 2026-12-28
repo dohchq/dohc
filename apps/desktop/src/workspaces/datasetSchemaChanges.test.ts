@@ -738,7 +738,21 @@ it("includes deleted canvases, implicit calendar fields, staged work and saved v
 });
 
 it("edits select and multi-select options natively and refuses removing in-use options", async () => {
-  const f = await fixture();
+  // A multi-select column literally named "n" must not be shadowed by positions(n) in the recursive CTE.
+  const nDef = structuredClone(definition);
+  nDef.tables[0]!.fields.push({
+    fieldId: id(40),
+    name: "N",
+    sqlColumn: "n",
+    type: "multi-select",
+    required: false,
+    unique: false,
+    options: ["A", "B"],
+  });
+  for (const op of nDef.operations) {
+    if (op.access === "owner" && op.tableId === id(2)) op.fieldIds.push(id(40));
+  }
+  const f = await fixture(nDef);
   const addSelect = await f.prepare({
     kind: "addField",
     tableId: id(2),
@@ -773,7 +787,14 @@ it("edits select and multi-select options natively and refuses removing in-use o
     call(
       rev3,
       id(6),
-      { values: { [id(4)]: "Item 1", [stageFieldId]: "Open", [tagsFieldId]: ["Alpha"] } },
+      {
+        values: {
+          [id(4)]: "Item 1",
+          [stageFieldId]: "Open",
+          [tagsFieldId]: ["Alpha"],
+          [id(40)]: ["A"],
+        },
+      },
       "row-opt-1",
     ),
   );
@@ -839,6 +860,19 @@ it("edits select and multi-select options natively and refuses removing in-use o
       rev5,
     ),
   ).rejects.toThrow(/Cannot remove options from Tags: 1 record uses a removed option/);
+  await expect(
+    f.prepare(
+      {
+        kind: "changeField",
+        tableId: id(2),
+        fieldId: id(40),
+        type: "multi-select",
+        required: false,
+        options: ["B"],
+      },
+      rev5,
+    ),
+  ).rejects.toThrow(/Cannot remove options from N: 1 record uses a removed option/);
 
   // Removing an unused multi-select option ("Beta") succeeds with both non-empty and empty [] rows.
   await f.host.action(
@@ -856,33 +890,4 @@ it("edits select and multi-select options natively and refuses removing in-use o
     rev5,
   );
   await approve(f, removeUnusedMulti);
-
-  // A multi-select column literally named "n" must not be shadowed by positions(n) in the recursive CTE.
-  const nDef = structuredClone(definition);
-  nDef.tables[0]!.fields.push({
-    fieldId: id(40),
-    name: "N",
-    sqlColumn: "n",
-    type: "multi-select",
-    required: false,
-    unique: false,
-    options: ["A", "B"],
-  });
-  for (const op of nDef.operations) {
-    if (op.access === "owner" && op.tableId === id(2)) op.fieldIds.push(id(40));
-  }
-  const fn = await fixture(nDef);
-  await fn.host.action(
-    call(fn.revision, id(6), { values: { [id(4)]: "Shadow", [id(40)]: ["A"] } }, "row-n"),
-  );
-  await expect(
-    fn.prepare({
-      kind: "changeField",
-      tableId: id(2),
-      fieldId: id(40),
-      type: "multi-select",
-      required: false,
-      options: ["B"],
-    }),
-  ).rejects.toThrow(/Cannot remove options from N: 1 record uses a removed option/);
 });

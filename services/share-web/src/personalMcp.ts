@@ -243,7 +243,8 @@ const INSTRUCTIONS =
   "dohc_list_workspaces lists the workspaces you reach and your level in each: view reads files and chat, " +
   "comment also posts in chat and on files, and edit also changes Collections in your owner's own workspaces. " +
   "Read a file with dohc_read_file by its path; dohc_list_files lists paths but can be truncated. " +
-  "Call dohc_wait_for_messages in a loop to hear from your owner. " +
+  "Answer questions without changing work. Keep the full conditions of a decision within its original scope. Before editing, reread the original, preserve other edits and verify the saved result. " +
+  "Use dohc_wait_for_messages in a loop when asked to listen. Reply in the originating workspace and thread with dohc_post_channel or dohc_post_discussion where permitted. Keep other workspaces private. " +
   "The only files you can write are a Collection's collection.yaml, its automations.yaml, and new Markdown records, " +
   "with dohc_write_collection_files. Where dohc_edit_document is offered, you can also edit a live Markdown document. " +
   "You can't write any other file or publish apps. " +

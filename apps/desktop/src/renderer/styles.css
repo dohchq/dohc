@@ -244,8 +244,8 @@ body {
   }
 }
 
-/* Landing on what a person asked to see — a heading from the outline, a
- * message from Notices — washes it once. With reduced motion the wash holds
+/* Incoming text shares the landing cue, with its own class so navigation
+ * never scrolls to a peer's edit. With reduced motion the wash holds
  * without fading, and clears when its owner removes the class at 900ms. */
 @keyframes dohc-target-flash {
   from {
@@ -256,19 +256,20 @@ body {
   }
 }
 
-.dohc-target-flash {
+.dohc-target-flash,
+.dohc-incoming-text {
   border-radius: 4px;
   animation: dohc-target-flash 900ms ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :where(:root:not([data-system-reduced-motion='false']) .dohc-target-flash) {
+  :where(:root:not([data-system-reduced-motion='false']) :is(.dohc-target-flash, .dohc-incoming-text)) {
     animation: none !important;
     background-color: var(--dohc-selected);
   }
 }
 
-:where(:root[data-system-reduced-motion='true'] .dohc-target-flash) {
+:where(:root[data-system-reduced-motion='true'] :is(.dohc-target-flash, .dohc-incoming-text)) {
   animation: none !important;
   background-color: var(--dohc-selected);
 }

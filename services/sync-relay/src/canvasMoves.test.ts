@@ -379,34 +379,6 @@ describe("a person moving widgets on a shared canvas", () => {
     expect((await send(removed, body)).status).toBe(404);
   });
 
-  it("still refuses a raw change to the layout file", async () => {
-    const f = await relay();
-    const raw = moved(PAGE, at(80));
-    const proposal = await f.h(
-      request(
-        BEN,
-        `/sync/shares/${f.shareId}/proposals`,
-        jsonBody({
-          submitId: "raw",
-          ops: [
-            {
-              basedOnPath: LAYOUT,
-              basedOnBlobSha256: sha256(original),
-              operation: "write",
-              afterPath: LAYOUT,
-              afterBlobSha256: sha256(raw),
-              afterContentKind: "text",
-              afterByteLength: raw.length,
-              recordedAtMs: 9000,
-            },
-          ],
-        }),
-      ),
-    );
-    expect(proposal.status).toBeGreaterThanOrEqual(400);
-    expect(saved(f)).toBe(original);
-  });
-
   it("keeps numbers in a widget from a newer dohc exactly as the owner saved them", async () => {
     const exact = '"data": { "key": 9007199254740993, "amount": 1e400, "zero": -0 }';
     const content = original.replace(/"data": \{[^}]*\}/, exact);

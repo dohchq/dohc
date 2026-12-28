@@ -196,6 +196,8 @@ describe("chat runner process", () => {
         expect(args).toContain(
           `mcp_servers.dohc-run.args=[${serverArgs.map((arg) => `'${arg}'`).join(",")}]`,
         );
+        expect(calls[0]!.options.env.DOHC_RUN_ID).toBe("run-1");
+        expect(args).toContain("mcp_servers.dohc-run.env_vars=['DOHC_RUN_SECRET','DOHC_RUN_ID']");
         expect(args).toContain("mcp_servers.dohc-run.default_tools_approval_mode='approve'");
         expect(args.some((arg) => arg.startsWith("mcp_servers.dohc-run.tools."))).toBe(false);
         const permissions = args.filter(

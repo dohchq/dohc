@@ -320,6 +320,11 @@ function Collections(props: { coming: CopiedCollection[]; left: CollectionLeft[]
           {collection.unsent > 0
             ? ` ${counted(collection.unsent, "unsent change")} ${collection.unsent === 1 ? "stays" : "stay"} here.`
             : null}
+          {collection.unsentIncomplete
+            ? collection.unsent > 0
+              ? " There may be more."
+              : " Some offline changes may stay here."
+            : null}
         </p>
       ))}
       {coming.length > 0 ? (

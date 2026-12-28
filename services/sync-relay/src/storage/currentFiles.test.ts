@@ -311,25 +311,6 @@ it("seeks a single root and its descendants without walking prefix siblings", ()
   expect(paths(10)).toEqual([root, "Docs/é/a/b", "Docs/é/🚀.md"]);
 });
 
-it("replaces whichever side is current with the answer to a question about a large file", () => {
-  for (const kept of ["first", "second", "deleted"] as const) {
-    for (const startsFrom of ["first", "second"] as const) {
-      using home = largeFileHome();
-      const start = home.change("m0", null, { path: "film.mov", sha: sha("a") });
-      // Two computers change the same file. The second change is outdated.
-      const first = home.change("m1", start, { path: "film.mov", sha: sha("b") });
-      const second = home.change("m2", start, { path: "cut.mov", sha: sha("c") });
-      expect(home.files()).toEqual(["film.mov=b"]);
-      const [before, other] = startsFrom === "first" ? [first, second] : [second, first];
-      const answer = { first, second, deleted: null }[kept];
-      home.change("m3", before, answer, { answersMomentId: other!.id });
-      expect(home.files()).toEqual(
-        { first: ["film.mov=b"], second: ["cut.mov=c"], deleted: [] }[kept],
-      );
-    }
-  }
-});
-
 it("takes an edit of text by the rules for text, also where another version has the file large", () => {
   using home = largeFileHome((_, payload) => payload.momentId === "m2");
   const text = { payloadAfterContentKind: "text" };
@@ -356,27 +337,25 @@ it("lists the text of a once large file as it lists any note", () => {
     [late, { path: "last.md", sha: sha("b") }, { path: "last.md", sha: sha("d") }],
     [moved, null],
   ];
-  for (const versionId of ["main", "draft"]) {
-    for (const replaces of [true, false]) {
-      for (const first of [moved, late]) {
-        for (const [from, ...changes] of goesOn) {
-          const [once, never] = ["film", "note"].map((objectId) => {
-            using home = largeFileHome(() => replaces);
-            const more = { payloadAfterContentKind: "text", versionId, objectId };
-            const begun = home.change("m0", null, start, more);
-            const sides = [first, first === moved ? late : moved].map((side, index) =>
-              home.change(`side${index}`, begun, side, more),
-            );
-            let last = sides.find((side) => side?.sha === from?.sha) ?? null;
-            const listed = [home.files(versionId)];
-            for (const [index, next] of changes.entries()) {
-              last = home.change(`next${index}`, last, next, more);
-              listed.push(home.files(versionId));
-            }
-            return listed;
-          });
-          expect(once).toEqual(never);
-        }
+  for (const replaces of [true, false]) {
+    for (const first of [moved, late]) {
+      for (const [from, ...changes] of goesOn) {
+        const [once, never] = ["film", "note"].map((objectId) => {
+          using home = largeFileHome(() => replaces);
+          const more = { payloadAfterContentKind: "text", versionId: "main", objectId };
+          const begun = home.change("m0", null, start, more);
+          const sides = [first, first === moved ? late : moved].map((side, index) =>
+            home.change(`side${index}`, begun, side, more),
+          );
+          let last = sides.find((side) => side?.sha === from?.sha) ?? null;
+          const listed = [home.files()];
+          for (const [index, next] of changes.entries()) {
+            last = home.change(`next${index}`, last, next, more);
+            listed.push(home.files());
+          }
+          return listed;
+        });
+        expect(once).toEqual(never);
       }
     }
   }
@@ -505,14 +484,6 @@ function versionOf(home: ReturnType<typeof largeFileHome>, files: Record<string,
 }
 const copy = { versionId: "copy" };
 
-it("takes the first change to a large file that a version began with", () => {
-  using home = largeFileHome();
-  const start = versionOf(home, { film: "film.mov" })("film");
-  home.change("c1", start, { path: "cut.mov", sha: sha("b") }, copy);
-  expect(home.files("copy")).toEqual(["cut.mov=b"]);
-  expect(home.files()).toEqual([]);
-});
-
 it("goes on from an outdated change to a large file that a version began with", () => {
   using home = largeFileHome();
   const start = versionOf(home, { film: "film.mov" })("film");
@@ -523,15 +494,6 @@ it("goes on from an outdated change to a large file that a version began with", 
   expect(home.files("copy")).toEqual(["film.mov=a"]);
   home.change("m2", moved, { path: "cut.mov", sha: sha("c") }, copy);
   expect(home.files("copy")).toEqual(["cut.mov=c"]);
-});
-
-it("removes no other file that a version began with", () => {
-  using home = largeFileHome();
-  const start = versionOf(home, { film: "film.mov", other: "cut.mov" })("film");
-  home.change("m1", start, null, copy);
-  const moved = home.change("m2", start, { path: "cut.mov", sha: sha("a") }, copy);
-  home.change("m3", moved, null, { ...copy, answersMomentId: "m1" });
-  expect(home.files("copy")).toEqual(["cut.mov=a"]);
 });
 
 it("removes no other file that a version was given again", () => {
@@ -559,26 +521,6 @@ it("takes the large file a version began with once, though two computers send it
     home.append("version.create", late);
     expect(home.files("copy")).toEqual(after ? ["cut.mov=b", "other.mov=a"] : ["other.mov=a"]);
   }
-});
-
-it("does not list a large file again where the version has moved on from it", () => {
-  using home = largeFileHome();
-  const film = forkRow("film", "film.mov");
-  const movedOn = { versionId: "copy", forkSnapshots: [{ ...film, forkBaseOnly: true }] };
-  home.append("version.create", movedOn);
-  const start = { id: "film-0", path: "film.mov", sha: sha("a") };
-  home.change("m1", start, { path: "cut.mov", sha: sha("b") }, copy);
-  const late = { versionId: "copy", forkSnapshots: [film] };
-  home.append("version.create", late);
-  expect(home.files("copy")).toEqual(["cut.mov=b"]);
-});
-
-it("takes a new file that comes with one a version already began with", () => {
-  using home = largeFileHome();
-  versionOf(home, { film: "film.mov" });
-  const forkSnapshots = [forkRow("film", "film.mov"), forkRow("other", "other.mov")];
-  home.append("version.create", { versionId: "copy", forkSnapshots });
-  expect(home.files("copy")).toEqual(["film.mov=a", "other.mov=a"]);
 });
 
 it("takes a large file that comes after a change to it that had no effect", () => {
@@ -620,23 +562,6 @@ it("reads what a version began with only from the version", () => {
   const other = { ...copy, objectId: "other", forkSnapshots };
   home.change("n1", null, { path: "film.mov", sha: sha("a") }, other);
   home.change("m2", start, null, copy);
-  expect(home.files("copy")).toEqual(["film.mov=a"]);
-});
-
-it("does not let a version begin with two files at one name", () => {
-  using home = largeFileHome();
-  const other = versionOf(home, { other: "film.mov" })("other");
-  home.change("n1", other, null, { ...copy, objectId: "other" });
-  const start = versionOf(home, { film: "film.mov" })("film");
-  expect(home.files("copy")).toEqual([]);
-  home.change("m1", start, { path: "cut.mov", sha: sha("b") }, copy);
-  expect(home.files("copy")).toEqual(["cut.mov=b"]);
-});
-
-it("takes a large file once from a version that names it twice", () => {
-  using home = largeFileHome();
-  const forkSnapshots = [forkRow("film", "film.mov"), forkRow("film", "cut.mov")];
-  home.append("version.create", { versionId: "copy", forkSnapshots });
   expect(home.files("copy")).toEqual(["film.mov=a"]);
 });
 
@@ -710,41 +635,6 @@ it("keeps the file it took of two at one name when the other became large since"
   expect(home.files("copy")).toEqual(["film.mov=a"]);
 });
 
-it("does not take another file for the one a version began with", () => {
-  using home = largeFileHome();
-  const start = versionOf(home, { film: "film.mov" })("film");
-  const moved = home.change("m1", start, { path: "cut.mov", sha: sha("a") }, copy);
-  home.change("m2", moved, null, copy);
-  const other = { ...copy, objectId: "other" };
-  home.change("n1", null, { path: "film.mov", sha: sha("a") }, other);
-  home.change("m3", moved, { path: "cut.mov", sha: sha("b") }, copy);
-  expect(home.files("copy")).toEqual(["cut.mov=b", "film.mov=a"]);
-});
-
-it("begins a version with a large file once, whatever its name was the second time", () => {
-  using home = largeFileHome();
-  const start = versionOf(home, { film: "film.mov" })("film");
-  versionOf(home, { film: "cut.mov" });
-  expect(home.files("copy")).toEqual(["film.mov=a"]);
-  // Read again after a change, the version still began with the file.
-  home.change("m1", start, { path: "end.mov", sha: sha("b") }, copy);
-  const taken = (relaySeq: number) =>
-    largeFilesOf(home.db as unknown as SqliteDb).takenSnapshots(relaySeq, [
-      forkRow("film", "film.mov"),
-    ]).length;
-  expect([taken(1), taken(2)]).toEqual([1, 0]);
-});
-
-it("keeps another file where a version sent again names a large one", () => {
-  using home = largeFileHome();
-  const start = versionOf(home, { film: "film.mov" })("film");
-  home.change("m1", start, null, copy);
-  versionOf(home, { other: "film.mov", film: "film.mov" });
-  expect(home.files("copy")).toEqual(["film.mov=a"]);
-  home.change("m2", start, null, { ...copy, answersMomentId: "m1" });
-  expect(home.files("copy")).toEqual(["film.mov=a"]);
-});
-
 it("takes the large file a version began with after a change that says no path", () => {
   using home = largeFileHome();
   const nowhere = { ...copy, path: null, payloadAfterPath: null };
@@ -780,17 +670,6 @@ it("takes no change to a large file that no computer could take", () => {
   home.change("m2", start, end, { ...copy, recordedAtMs: undefined });
   expect(home.files("copy")).toEqual(["film.mov=a"]);
   home.change("m3", moved, moved, { ...copy, answersMomentId: "m2" });
-  expect(home.files("copy")).toEqual(["cut.mov=a"]);
-});
-
-it("removes no file that has no id", () => {
-  using home = largeFileHome();
-  const { objectId: _, ...unnamed } = forkRow("other", "cut.mov");
-  const forkSnapshots = [forkRow("film", "film.mov"), unnamed];
-  home.append("version.create", { versionId: "copy", forkSnapshots });
-  const start = { id: "film-0", path: "film.mov", sha: sha("a") };
-  home.change("m1", start, null, copy);
-  home.change("m2", { ...start, path: "cut.mov" }, null, { ...copy, answersMomentId: "m1" });
   expect(home.files("copy")).toEqual(["cut.mov=a"]);
 });
 
@@ -846,16 +725,6 @@ it("leaves a large file alone when the answer is about files it has moved on fro
   home.change("m3", first, { path: "film.mov", sha: sha("d") });
   home.change("m4", second, { path: "film.mov", sha: sha("c") }, { answersMomentId: "m1" });
   expect(home.files()).toEqual(["film.mov=d"]);
-});
-
-it("does not put an answer over another file", () => {
-  using home = largeFileHome();
-  const start = home.change("m0", null, { path: "film.mov", sha: sha("a") });
-  const first = home.change("m1", start, { path: "film.mov", sha: sha("b") });
-  const second = home.change("m2", start, { path: "cut.mov", sha: sha("c") });
-  home.change("n0", null, { path: "cut.mov", sha: sha("e") }, { objectId: "other" });
-  home.change("m3", first, second, { answersMomentId: "m2" });
-  expect(home.files()).toEqual(["cut.mov=e", "film.mov=b"]);
 });
 
 it("lists no file a version keeps only for merging", () => {

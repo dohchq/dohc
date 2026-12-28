@@ -1502,7 +1502,12 @@ export class YdocAdapterSession {
         await this.adapter.request(this.workspace, YDOC_METHOD.evict, params),
       );
     } catch (error) {
-      if (!isYdocSessionNotFoundRefusal(error)) throw error;
+      // The daemon checks the handle before the session id. Closing the
+      // handle ends its sessions even when the transport stays connected.
+      const bindingEnded =
+        error instanceof DaemonRefusalError &&
+        (error.wireCode === "WORKSPACE_UNAVAILABLE" || error.wireCode === "SESSION_EXPIRED");
+      if (!bindingEnded && !isYdocSessionNotFoundRefusal(error)) throw error;
     }
     this.closed = true;
     this.durableLocalChangeListeners.clear();

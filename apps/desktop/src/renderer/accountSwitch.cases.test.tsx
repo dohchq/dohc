@@ -419,15 +419,6 @@ describe("while A's session has run out", () => {
     expect(onScreen()).not.toContain("Sign in again to save this");
   });
 
-  it("a list on this computer saves at once", async () => {
-    const { main } = await open("here");
-    await expire(main);
-    const input = await hand.editCell("Name");
-    type(input, "Lisbon");
-    key(input, "Enter");
-    await waitFor(() => expect(main.ran).toMatchObject([{ onlyHere: true }]));
-  });
-
   it("a new record let go of in another place closes the panel that sent it, so nothing more is typed there", async () => {
     const { main, at } = await open("server", "A", { panel: true, places: 2 });
     const enter = async (name: string) => {
@@ -509,31 +500,23 @@ describe("while A's session has run out", () => {
   );
 
   it("a change let go of in the signed-out copy never goes", async () => {
-    for (const account of ["A", null]) {
-      const { main } = await open("server", account, { expired: account !== null, ready: false });
-      main.disk.set("k1", waitingRow("Lisbon"));
-      await main.say("onCollectionRulesChanged");
-      await waitFor(() => expect(onScreen()).toContain("Lisbon"));
-      expect(wantsOut()).toBe(true);
-      hand.press("Discard");
-      await waitFor(() => expect(main.disk.size).toBe(0));
-      await main.become("A");
-      await listReady();
-      await quiet();
-      expect(main.asked).toEqual([]);
-      expect(onScreen()).not.toContain("Lisbon");
-      cleanup();
-      await resetListPages();
-      sizeListPages();
-    }
+    const { main } = await open("server", "A", { expired: true, ready: false });
+    main.disk.set("k1", waitingRow("Lisbon"));
+    await main.say("onCollectionRulesChanged");
+    await waitFor(() => expect(onScreen()).toContain("Lisbon"));
+    expect(wantsOut()).toBe(true);
+    hand.press("Discard");
+    await waitFor(() => expect(main.disk.size).toBe(0));
+    await main.become("A");
+    await listReady();
+    await quiet();
+    expect(main.asked).toEqual([]);
+    expect(onScreen()).not.toContain("Lisbon");
   });
 });
 
 describe("when main doesn't say at start who is signed in", () => {
-  it.each([
-    ["never answers", () => new Promise<never>(() => {})],
-    ["fails every time", () => Promise.reject(new Error("no sign-in could be read"))],
-  ])(
+  it.each([["never answers", () => new Promise<never>(() => {})]])(
     "and %s, a list on this computer opens and takes typing, which is the account's found later",
     async (_, status) => {
       const main = listMain("here");

@@ -7,24 +7,25 @@ import {
 } from "./ipc/ownerAppPublicationContract";
 import { OwnerAppResponsesRequest, OwnerAppResponsesResult } from "@dohc/cli/app-responses";
 import { isAlphaBuildFromArgv } from "./updates/updateMachine";
-import type {
-  CreateLocalWorkspacePayload,
-  DohcDesktopBridge,
-  ListSitesPayload,
-  SitePackagePayload,
-} from "./ipc/bridgeContract";
+import type { DohcDesktopBridge } from "./ipc/bridgeContract";
+import { parseWorkspaceActivityEventForIpc } from "./ipc/contracts/activity";
+import { AppViewEvent, BrowserViewEvent } from "./ipc/contracts/appViews";
+import { AutomationRunSettledEvent, AutomationRunWaitingEvent } from "./ipc/contracts/automations";
+import { OldWindowStateChangedEvent } from "./ipc/contracts/diagnostics";
+import { SetAsideDraftChange } from "./ipc/contracts/drafts";
+import { windowEvents } from "./ipc/contracts/events";
+import { WorkspaceIdPayload } from "./ipc/contracts/fields";
+import { AgentColorChangedEvent } from "./ipc/contracts/history";
 import {
-  AppViewEvent,
-  AutomationRunSettledEvent,
-  AutomationRunWaitingEvent,
-  BrowserViewEvent,
-  DesktopUserSettingsResult,
-  AgentColorChangedEvent,
-  ShareDirectWritesPushedEvent,
   EngineYDocLineageReplacementEvent,
   EngineYDocRemoteUpdateEvent,
   EngineYDocOwnerHandoff,
   EngineYDocSaveStateEvent,
+} from "./ipc/contracts/liveEditing";
+import { WorkspacePathOpenFailedEvent } from "./ipc/contracts/notices";
+import { SearchResultsEvent } from "./ipc/contracts/search";
+import {
+  DesktopUserSettingsResult,
   ExitRoundAnswerPayload,
   ExitRoundMessage,
   JoinVersionRoundsPayload,
@@ -32,19 +33,14 @@ import {
   VersionRoundMessage,
   EditHistoryCommand,
   MenuCommand,
-  SetAsideDraftChange,
-  SearchResultsEvent,
-  ShareHandoffStatus,
-  UpdateStateEvent,
-  WorkspaceIdPayload,
-  WorkspaceActivated,
-  WorkspacePathOpenFailedEvent,
   WindowFocusedEvent,
   WindowFullScreenEvent,
-  OldWindowStateChangedEvent,
-  parseWorkspaceActivityEventForIpc,
-  windowEvents,
-} from "./ipc/bridgeContract";
+} from "./ipc/contracts/settings";
+import { ShareDirectWritesPushedEvent } from "./ipc/contracts/shareChanges";
+import { ShareHandoffStatus } from "./ipc/contracts/shareHandoff";
+import type { ListSitesPayload, SitePackagePayload } from "./ipc/contracts/sites";
+import { type CreateLocalWorkspacePayload, WorkspaceActivated } from "./ipc/contracts/workspaces";
+import { UpdateStateEvent } from "@dohc/workspace-contracts/desktop-update";
 import { CHANNELS } from "./ipc/channels";
 import { dispatchEditHistory } from "./editHistoryDispatch";
 import { operationTablesBridge } from "./ipc/operationTableChannels";

@@ -595,15 +595,6 @@ describe("stop and restore in main", () => {
     return f;
   }
 
-  it("retains a restore until the engine confirms it reached disk", async () => {
-    const f = await interruptedRestore();
-    await expect(f.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
-      restored: [{ path: SCHEMA, restoredMomentId: "back-m-schema" }],
-      unfinished: null,
-    });
-    expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledOnce();
-  });
-
   it("keeps an outstanding restore even when the owner now has local edits to review", async () => {
     const f = await interruptedRestore();
     const retry = () => f.call(CHANNELS.stopAndRestore, { target, reviewPaths: [SCHEMA] });

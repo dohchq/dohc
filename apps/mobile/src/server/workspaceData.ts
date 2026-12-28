@@ -264,7 +264,7 @@ function streamThreadsOf(stream: GroupStream): ReadonlySet<string> {
 const MAX_TRACKED_FILE_CHANGES = 1024;
 
 const sameAttachment = (a: ChatAttachment, b: ChatAttachment) =>
-  a.objectId === b.objectId && a.pathHint === b.pathHint;
+  a.attachmentId === b.attachmentId && a.objectId === b.objectId && a.pathHint === b.pathHint;
 
 const sameReaction = (a: ChatReaction, b: ChatReaction) =>
   a.emoji === b.emoji &&

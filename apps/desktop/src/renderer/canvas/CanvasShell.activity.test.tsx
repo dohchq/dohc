@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { stubDesktopBridge } from "../desktopBridge.fixture";
+import { advanceReopenKey } from "../documentVersionKey";
 import type { Card, Layout } from "@dohc/workspace-contracts/canvas";
 import {
   act,
@@ -177,6 +178,7 @@ async function openHome(
       return {
         channels: layouts.map((layout, index) => ({
           id: layout.roomId,
+          fileLinks: { kind: "any" },
           name: layout.channelName,
           folderPath: canvasFolder(layout.id),
           kind: "channel",
@@ -1109,6 +1111,20 @@ function allowCreation(home: Awaited<ReturnType<typeof openHome>>) {
   return folder;
 }
 
+it("brings selected work into a connected home's private Room even when Room is off the canvas", async () => {
+  const home = await openHome([card]);
+  home.known.set(reference, "Decision.md");
+  await home.after(() => home.sync({ files: false }));
+  const stage = screen.getByRole("region", { name: "Canvas" });
+  fireEvent.keyDown(stage.querySelector(".cv-grip")!, { key: "Enter", shiftKey: true });
+  fireEvent.click(screen.getByRole("button", { name: "Ask in Room" }));
+  await home.settle();
+  const composer = screen.getByTestId("chats-lane-composer");
+  expect(document.activeElement).toBe(composer);
+  expect(screen.getByRole("button", { name: "Open Decision.md" })).toBeTruthy();
+  expect(stage.querySelector("[data-cv-selected]")).toBeNull();
+});
+
 it("starts a private canvas with only the selected originals and saved address, without launching", async () => {
   const note = { ...card, sticky: true as const, z: 12 };
   const app = {
@@ -1257,6 +1273,82 @@ it.each(["before creating the folder", "after saving the Room"])(
   },
 );
 
+it.each(["before", "during"])(
+  "keeps a pending canvas after switching to Main %s retry",
+  async (when) => {
+    const plan = newCanvas("Copy of Fair");
+    const key = "dohc:canvas:home:pending:v1";
+    localStorage.setItem(key, JSON.stringify(plan));
+    const home = await openHome([], undefined, "Cheaper trip");
+    const folder = canvasFolder(plan.id);
+    const path = folder + "/canvas.dohc.json";
+    home.texts.set(path, JSON.stringify(plan));
+    allowCreation(home).mockRejectedValue(Error("occupied"));
+    // The old desk can still handle the reply while the replacement loads.
+    const reload = Promise.withResolvers<void>();
+    home.named.openWorkspace = async () => {
+      await reload.promise;
+      return { workspace: HOME };
+    };
+    const walk = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    const list = vi.fn(async () => {
+      await walk.promise;
+      const files = home.open.version === "main" ? [] : [{ path, kind: "file" }];
+      await reply.promise;
+      return { files, folders: [folder], visibility: { status: "ready", rules: [] } };
+    });
+    home.named.listWorkspaceFiles = list;
+    const resume = () =>
+      screen.getAllByRole("button", { name: "Resume creating Copy of Fair" })[0]!;
+    if (when === "before") await home.changeVersion("main");
+    fireEvent.click(resume());
+    await home.settle();
+    expect(list).toHaveBeenCalledWith({ workspaceId: "home" });
+    if (when === "during") await home.changeVersion("main");
+    walk.resolve();
+    await home.settle();
+    // The engine can already report v1 before the window gets the second round's end.
+    if (when === "before") home.open.version = "v1";
+    else await home.changeVersion("v1");
+    reply.resolve();
+    await home.settle();
+    expect(localStorage.getItem(key)).toBe(JSON.stringify(plan));
+    expect(home.writes).toHaveLength(0);
+
+    if (when === "before") await home.changeVersion("v1");
+    reload.resolve();
+    await home.settle();
+    fireEvent.click(resume());
+    await home.settle();
+    expect(home.writes).toContainEqual(
+      expect.objectContaining({ relativePath: path, expectedVersionId: "v1" }),
+    );
+    expect(localStorage.getItem(key)).toBeNull();
+  },
+);
+
+it("still refuses an occupied canvas folder when another workspace changes", async () => {
+  const plan = newCanvas("Copy of Fair");
+  const key = "dohc:canvas:home:pending:v1";
+  localStorage.setItem(key, JSON.stringify(plan));
+  const home = await openHome([], undefined, "Cheaper trip");
+  allowCreation(home).mockRejectedValue(Error("occupied"));
+  home.named.listWorkspaceFiles = async () => {
+    advanceReopenKey("other");
+    return {
+      files: [],
+      folders: [canvasFolder(plan.id)],
+      visibility: { status: "ready", rules: [] },
+    };
+  };
+  fireEvent.click(screen.getAllByRole("button", { name: "Resume creating Copy of Fair" })[0]!);
+  await home.settle();
+  expect(localStorage.getItem(key)).toBeNull();
+  expect(home.writes).toHaveLength(0);
+  expect(home.texts.has(canvasFolder(plan.id) + "/canvas.dohc.json")).toBe(false);
+});
+
 it("offers a canvas whose creation was interrupted only in the version it was started in", async () => {
   const plan = JSON.stringify(newCanvas("Copy of Fair"));
   localStorage.setItem("dohc:canvas:home:pending:v1", plan);
@@ -1330,18 +1422,6 @@ it("leaves a canvas settled when a Notice about its Room opens it", async () => 
   expect(shownCanvas()).toBe("Fair");
   expect(settledSign()).not.toBeNull();
   expect(tabs()).not.toContain("Fair");
-});
-
-it("brings a canvas back with Undo right after settling it", async () => {
-  await openHome();
-  fireEvent.click(screen.getByRole("button", { name: "Fair" }));
-  await waitFor(() => expect(shownCanvas()).toBe("Fair"));
-  await settleCanvas("Fair");
-  expect(shownCanvas()).not.toBe("Fair");
-  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
-  expect(shownCanvas()).toBe("Fair");
-  expect(settledSign()).toBeNull();
-  expect(tabs()).toContain("Fair");
 });
 
 it("keeps a settled canvas settled when its deletion is undone", async () => {

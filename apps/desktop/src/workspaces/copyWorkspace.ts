@@ -1,10 +1,18 @@
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { isWorkCard, Layout, marker, print, type Card } from "@dohc/workspace-contracts/canvas";
+import {
+  isWorkCard,
+  isDecisionCard,
+  Layout,
+  marker,
+  print,
+  type Card,
+} from "@dohc/workspace-contracts/canvas";
 import type {
   WorkReferenceResolution,
   WorkTargetInput,
 } from "@dohc/workspace-engine-client/daemon";
+import type { CopiedCollection } from "../ipc/workspaceCopyOperations";
 import { errorMessage } from "./workspaceError";
 import {
   assertSeparateDestination,
@@ -16,6 +24,7 @@ import {
   type CopySource,
 } from "./copyWorkspaceFiles";
 import {
+  copiedCollection,
   namesCollection,
   planCollections,
   type CollectionComing,
@@ -68,7 +77,7 @@ export interface WorkspaceCopyReport {
   workspace: CreatedWorkspace;
   files: number;
   canvases: number;
-  collections: Omit<CollectionComing, "start" | "files" | "datasetId">[];
+  collections: CopiedCollection[];
   collectionsLeft: CollectionLeft[];
   /** Automation files that came along, all switched off. */
   automationsOff: string[];
@@ -274,10 +283,9 @@ export async function copyWorkspace(
           await removeCopied(to, path, text);
         }
       }
-      report.collections = started.map(({ collection: { name, unsent }, savedAtMs }) => ({
-        name,
+      report.collections = started.map(({ collection, savedAtMs }) => ({
+        ...copiedCollection(collection),
         savedAtMs,
-        unsent,
       }));
       report.files = came.size;
       const collections = new Set(started.map(({ collection }) => collection.datasetId));
@@ -286,6 +294,11 @@ export async function copyWorkspace(
         signal?.throwIfAborted();
         const cards: Card[] = [];
         for (const card of layout.cards) {
+          if (isDecisionCard(card)) {
+            // The copy starts a new Room without the original poll.
+            report.widgetsLeft += 1;
+            continue;
+          }
           if (card.reference === "room" || !isWorkCard(card)) {
             cards.push(card);
             continue;

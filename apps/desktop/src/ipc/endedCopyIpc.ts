@@ -1,5 +1,5 @@
 import type { EndedCopies } from "../workspaces/endedCopy";
-import { endedCopyOperations } from "./bridgeContract";
+import { endedCopyOperations } from "./contracts/device";
 import { registerOperations, type OperationBoundary } from "./operationTable";
 
 export function registerEndedCopyIpc<Event, Operation>(

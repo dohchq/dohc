@@ -30,7 +30,7 @@ import {
   PickImageFilesResult,
   OpenFileExternallyPayload,
   ReadExternalOpenResult,
-} from "./bridgeContract";
+} from "./contracts/files";
 import type { OperationTable } from "./operationTable";
 import { DocumentPreviewResult } from "./documentPreview";
 

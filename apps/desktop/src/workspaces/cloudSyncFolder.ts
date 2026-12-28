@@ -1,5 +1,5 @@
-import { readCloudRegistry, type CloudRegistry } from "./cloudRegistry";
-import { mkdir, readFile, realpath } from "node:fs/promises";
+import { readCloudRegistry, type CloudRegistry, type ReportUnread } from "./cloudRegistry";
+import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { dirname, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { atomicWriteFile } from "../atomicReplaceFile";
@@ -20,8 +20,16 @@ export interface CloudSyncFolderProbe {
   env: Readonly<Record<string, string | undefined>>;
   realpath: (path: string) => Promise<string>;
   readFile: (path: string) => Promise<string>;
-  readRegistry: () => Promise<CloudRegistry>;
-  readGoogleDriveSqlite: (dbPath: string) => Promise<GoogleDriveSqliteRoots>;
+  readRegistry: (reportUnread?: ReportUnread) => Promise<CloudRegistry>;
+  readGoogleDriveSqlite: (
+    dbPath: string,
+    reportUnread?: ReportUnread,
+  ) => Promise<GoogleDriveSqliteRoots>;
+}
+
+function isMissing(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ENOTDIR";
 }
 
 export function cloudSyncFolderCancelledError(): Error {
@@ -32,8 +40,17 @@ export function cloudSyncFolderCancelledError(): Error {
 
 export async function readGoogleDriveRootsFromSqlite(
   dbPath: string,
+  reportUnread?: ReportUnread,
 ): Promise<GoogleDriveSqliteRoots> {
   const empty: GoogleDriveSqliteRoots = { mirroredRoots: [], mountPoints: [] };
+  if (reportUnread) {
+    try {
+      await lstat(dbPath);
+    } catch (error) {
+      if (!isMissing(error)) reportUnread("googleDriveSqlite");
+      return empty;
+    }
+  }
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 500 });
@@ -55,6 +72,7 @@ export async function readGoogleDriveRootsFromSqlite(
       }
     } catch {
       // Older or partial DriveFS databases may omit the roots table.
+      reportUnread?.("googleDriveSqlite");
     }
     try {
       // DriveFS records every local and removable volume in `media`; `fs_type = 10`
@@ -71,9 +89,11 @@ export async function readGoogleDriveRootsFromSqlite(
       }
     } catch {
       // Older or partial DriveFS databases may omit the media table.
+      reportUnread?.("googleDriveSqlite");
     }
     return { mirroredRoots, mountPoints };
   } catch {
+    reportUnread?.("googleDriveSqlite");
     return empty;
   } finally {
     try {
@@ -190,7 +210,11 @@ interface CandidateRoot {
 
 const REG_VALUE_LINE = /^\s+(.+?)\s+(REG_SZ|REG_EXPAND_SZ)\s+(.+)$/u;
 
-function* registryValues(output: string | undefined, env: CloudSyncFolderProbe["env"]) {
+function* registryValues(
+  output: string | undefined,
+  env: CloudSyncFolderProbe["env"],
+  reportUnread?: () => void,
+) {
   if (!output) return;
   let key = "";
   for (const rawLine of output.split(/\r?\n/u)) {
@@ -200,19 +224,24 @@ function* registryValues(output: string | undefined, env: CloudSyncFolderProbe["
       continue;
     }
     const match = REG_VALUE_LINE.exec(line);
-    if (!match) continue;
+    if (!match) {
+      if (line) reportUnread?.();
+      continue;
+    }
     // DriveFS stores paths with %USERNAME% even in ordinary REG_SZ values.
     const value = expandEnvVars(match[3]!.trim(), env);
     if (value) yield { key, name: match[1]!.trim().toLowerCase(), value };
+    else reportUnread?.();
   }
 }
 
 function parseSyncRootManager(
   output: string | undefined,
   env: CloudSyncFolderProbe["env"],
+  reportUnread?: () => void,
 ): CandidateRoot[] {
   const roots: CandidateRoot[] = [];
-  for (const { key, value } of registryValues(output, env)) {
+  for (const { key, value } of registryValues(output, env, reportUnread)) {
     const match = /\\SyncRootManager\\([^\\]+)\\UserSyncRoots$/iu.exec(key);
     if (match) roots.push({ service: serviceFromSyncRootId(match[1]!), rawPath: value });
   }
@@ -222,9 +251,10 @@ function parseSyncRootManager(
 function parseOneDriveAccounts(
   output: string | undefined,
   env: CloudSyncFolderProbe["env"],
+  reportUnread?: () => void,
 ): CandidateRoot[] {
   const roots: CandidateRoot[] = [];
-  for (const { key, name, value } of registryValues(output, env)) {
+  for (const { key, name, value } of registryValues(output, env, reportUnread)) {
     if (name === "userfolder" || /\\ScopeIdToMountPointPathCache$/iu.test(key)) {
       roots.push({ service: "OneDrive", rawPath: value });
     }
@@ -253,9 +283,10 @@ interface ParsedGoogleDriveFs {
 function parseGoogleDriveFs(
   output: string | undefined,
   env: Readonly<Record<string, string | undefined>>,
+  reportUnread?: () => void,
 ): ParsedGoogleDriveFs {
   const result: ParsedGoogleDriveFs = { activeMounts: [], mirrorFolders: [], defaultMounts: [] };
-  for (const { name, value } of registryValues(output, env)) {
+  for (const { name, value } of registryValues(output, env, reportUnread)) {
     if (name === "mountpointpath" || name === "defaultmountpoint") {
       const path = driveFsPath(value, env);
       if (path) {
@@ -291,6 +322,14 @@ function parseGoogleDriveFs(
               });
             }
           }
+          for (const path of [
+            prefs.mount_point_path,
+            prefs.mirror_root_path,
+            prefs.local_sync_root_path,
+          ]) {
+            const unusable = typeof path === "string" ? !driveFsPath(path, env) : path != null;
+            if (unusable && path !== "") reportUnread?.();
+          }
           for (const folder of [prefs.mirror_root_path, prefs.local_sync_root_path]) {
             if (typeof folder === "string" && folder.trim()) {
               const expanded = expandEnvVars(folder.trim(), env);
@@ -301,6 +340,7 @@ function parseGoogleDriveFs(
         }
       } catch {
         // Ignore malformed DriveFS preferences JSON.
+        reportUnread?.();
       }
     }
   }
@@ -313,10 +353,11 @@ function resolveGoogleDriveRoots(
   hkcuOutput: string | undefined,
   sqlite: GoogleDriveSqliteRoots,
   env: Readonly<Record<string, string | undefined>>,
+  reportUnread?: () => void,
 ): CandidateRoot[] {
-  const policy = parseGoogleDriveFs(policyOutput, env);
-  const hklm = parseGoogleDriveFs(hklmOutput, env);
-  const hkcu = parseGoogleDriveFs(hkcuOutput, env);
+  const policy = parseGoogleDriveFs(policyOutput, env, reportUnread);
+  const hklm = parseGoogleDriveFs(hklmOutput, env, reportUnread);
+  const hkcu = parseGoogleDriveFs(hkcuOutput, env, reportUnread);
 
   const mirrorFolders: CandidateRoot[] = [
     ...policy.mirrorFolders,
@@ -353,9 +394,10 @@ function resolveGoogleDriveRoots(
 function parseBoxPreferences(
   output: string | undefined,
   env: Readonly<Record<string, string | undefined>>,
+  reportUnread?: () => void,
 ): CandidateRoot[] {
   const roots: CandidateRoot[] = [];
-  for (const { name, value } of registryValues(output, env)) {
+  for (const { name, value } of registryValues(output, env, reportUnread)) {
     if (name === "sync_directory_path") {
       roots.push({ service: "Box", rawPath: value });
     } else if (name === "customboxlocation") {
@@ -375,53 +417,76 @@ function envValue(env: CloudSyncFolderProbe["env"], name: string) {
   return undefined;
 }
 
-async function readBoxSyncRootFile(probe: CloudSyncFolderProbe): Promise<CandidateRoot[]> {
+async function readBoxSyncRootFile(
+  probe: CloudSyncFolderProbe,
+  reportUnread?: () => void,
+): Promise<CandidateRoot[]> {
   const localAppData = envValue(probe.env, "LOCALAPPDATA");
-  if (!localAppData) return [];
+  if (!localAppData) {
+    reportUnread?.();
+    return [];
+  }
   try {
     const raw = await probe.readFile(
       win32.join(localAppData, "Box", "Box", "data", "shell", "sync_root_folder.txt"),
     );
     const trimmed = raw.trim();
+    if (!trimmed) reportUnread?.();
     return trimmed ? [{ service: "Box", rawPath: trimmed }] : [];
-  } catch {
+  } catch (error) {
+    if (!isMissing(error)) reportUnread?.();
     return [];
   }
 }
 
-async function readDropboxInfoRoots(probe: CloudSyncFolderProbe): Promise<CandidateRoot[]> {
+async function readDropboxInfoRoots(
+  probe: CloudSyncFolderProbe,
+  reportUnread?: () => void,
+): Promise<CandidateRoot[]> {
   const dirs = new Set<string>();
   for (const name of ["LOCALAPPDATA", "APPDATA"]) {
     const dir = envValue(probe.env, name);
     if (dir) dirs.add(dir);
+    else reportUnread?.();
   }
   const roots: CandidateRoot[] = [];
   await Promise.all(
     [...dirs].map(async (baseDir) => {
       try {
         const raw = await probe.readFile(win32.join(baseDir, "Dropbox", "info.json"));
-        const parsed = JSON.parse(raw) as Record<string, { path?: unknown } | undefined>;
+        const parsed = JSON.parse(raw) as Record<
+          string,
+          { path?: unknown; root_path?: unknown } | undefined
+        >;
         for (const account of [parsed.personal, parsed.business]) {
           if (typeof account?.path === "string" && account.path.trim()) {
             roots.push({ service: "Dropbox", rawPath: account.path.trim() });
-          }
+          } else if (account) reportUnread?.();
+          // A team's shared folders sit beside the person's own, under this one.
+          if (typeof account?.root_path === "string" && account.root_path.trim())
+            roots.push({ service: "Dropbox", rawPath: account.root_path.trim() });
         }
-      } catch {
+      } catch (error) {
         // Absent or unreadable Dropbox info.json means no classic Dropbox root there.
+        if (!isMissing(error)) reportUnread?.();
       }
     }),
   );
   return roots;
 }
 
-async function readGoogleDriveSqlite(probe: CloudSyncFolderProbe): Promise<GoogleDriveSqliteRoots> {
+async function readGoogleDriveSqlite(
+  probe: CloudSyncFolderProbe,
+  reportUnread?: ReportUnread,
+): Promise<GoogleDriveSqliteRoots> {
   const empty: GoogleDriveSqliteRoots = { mirroredRoots: [], mountPoints: [] };
   const localAppData = envValue(probe.env, "LOCALAPPDATA");
   if (!localAppData) return empty;
   const dbPath = win32.join(localAppData, "Google", "DriveFS", "root_preference_sqlite.db");
   try {
-    return await probe.readGoogleDriveSqlite(dbPath);
+    return await probe.readGoogleDriveSqlite(dbPath, reportUnread);
   } catch {
+    reportUnread?.("googleDriveSqlite");
     return empty;
   }
 }
@@ -437,51 +502,55 @@ function envOneDriveRoots(env: Readonly<Record<string, string | undefined>>): Ca
 
 async function discoverWindowsCloudSyncRoots(
   probe: CloudSyncFolderProbe,
+  reportUnread?: ReportUnread,
 ): Promise<CandidateRoot[]> {
+  const unread = (source: string) => reportUnread && (() => reportUnread(source));
   const [registry, boxSyncRootFile, dropboxRoots, googleDriveSqlite] = await Promise.all([
-    probe.readRegistry().catch((): CloudRegistry => ({})),
-    readBoxSyncRootFile(probe),
-    readDropboxInfoRoots(probe),
-    readGoogleDriveSqlite(probe),
+    probe.readRegistry(reportUnread).catch((): CloudRegistry => {
+      reportUnread?.("registry");
+      return {};
+    }),
+    readBoxSyncRootFile(probe, unread("boxSyncRootFile")),
+    readDropboxInfoRoots(probe, unread("dropboxInfo")),
+    readGoogleDriveSqlite(probe, reportUnread),
   ]);
 
   return [
     ...envOneDriveRoots(probe.env),
-    ...parseSyncRootManager(registry.hklmSyncRoots, probe.env),
-    ...parseSyncRootManager(registry.hkcuSyncRoots, probe.env),
-    ...parseOneDriveAccounts(registry.oneDriveAccounts, probe.env),
+    ...parseSyncRootManager(registry.hklmSyncRoots, probe.env, unread("hklmSyncRoots")),
+    ...parseSyncRootManager(registry.hkcuSyncRoots, probe.env, unread("hkcuSyncRoots")),
+    ...parseOneDriveAccounts(registry.oneDriveAccounts, probe.env, unread("oneDriveAccounts")),
     ...resolveGoogleDriveRoots(
       registry.googleDrivePolicy,
       registry.googleDriveHklm,
       registry.googleDriveHkcu,
       googleDriveSqlite,
       probe.env,
+      unread("googleDrive"),
     ),
-    ...parseBoxPreferences(registry.boxPrefs, probe.env),
-    ...parseBoxPreferences(registry.boxCustomLocation, probe.env),
+    ...parseBoxPreferences(registry.boxPrefs, probe.env, unread("boxPrefs")),
+    ...parseBoxPreferences(registry.boxCustomLocation, probe.env, unread("boxCustomLocation")),
     ...boxSyncRootFile,
     ...dropboxRoots,
   ];
 }
 
-/**
- * Returns the cloud sync service syncing `rootPath` on Windows, or null when
- * the folder is outside known cloud-synced roots or on non-Windows platforms.
- * Never reads user files inside the folder.
- */
-export async function detectCloudSyncFolder(
+async function findCloudSyncFolder(
   rootPath: string,
-  probe: CloudSyncFolderProbe = systemProbe,
+  probe: CloudSyncFolderProbe,
+  reportUnread?: ReportUnread,
 ): Promise<CloudSyncFolderMatch | null> {
-  if (probe.platform !== "win32") return null;
-
   const rawTarget = normalizeWindowsPath(rootPath);
-  const resolvedTargetPath = await resolveExistingPath(rootPath, probe.realpath);
+  // The strict check is for a folder that exists, so its own real path must answer.
+  const resolvedTargetPath = reportUnread
+    ? await probe.realpath(rootPath).catch(() => null)
+    : await resolveExistingPath(rootPath, probe.realpath);
   const resolvedTarget = resolvedTargetPath ? normalizeWindowsPath(resolvedTargetPath) : null;
+  if (!rawTarget || !resolvedTarget) reportUnread?.("folder");
   const targets = [rawTarget, resolvedTarget].filter((value): value is string => value !== null);
   if (targets.length === 0) return null;
 
-  const candidates = await discoverWindowsCloudSyncRoots(probe);
+  const candidates = await discoverWindowsCloudSyncRoots(probe, reportUnread);
   if (candidates.length === 0) return null;
 
   const sysDrive = systemDriveRoot(probe.env);
@@ -492,18 +561,27 @@ export async function detectCloudSyncFolder(
       const forms = new Set<string>();
       const rawNorm = normalizeWindowsPath(candidate.rawPath);
       if (rawNorm) forms.add(rawNorm);
-      const real = await probe.realpath(candidate.rawPath).catch(() => null);
+      const real = await probe.realpath(candidate.rawPath).catch((error: unknown) => {
+        // Google Drive's own virtual drive can't always name itself.
+        const virtualDrive = candidate.allowDriveRoot && rawNorm && isDriveRoot(rawNorm);
+        if (!isMissing(error) && !virtualDrive) reportUnread?.("syncedFolder");
+        return null;
+      });
       if (real) {
         const realNorm = normalizeWindowsPath(real);
         if (realNorm) forms.add(realNorm);
       }
+      if (forms.size === 0) reportUnread?.("syncedFolder");
       return { candidate, forms: [...forms] };
     }),
   );
 
   for (const { candidate, forms } of expandedCandidates) {
     for (const root of forms) {
-      if (isDriveRoot(root) && (!candidate.allowDriveRoot || root === sysDrive)) continue;
+      // A whole drive is more likely a bad record than a synced folder, so only
+      // the strict check believes one.
+      if (!reportUnread && isDriveRoot(root) && (!candidate.allowDriveRoot || root === sysDrive))
+        continue;
       if (!targets.some((target) => withinWindowsFolder(target, root))) continue;
       const betterLength = best === null || root.length > best.normalizedLength;
       const betterName =
@@ -522,6 +600,39 @@ export async function detectCloudSyncFolder(
   }
 
   return best ? { service: best.service, syncRoot: best.syncRoot } : null;
+}
+
+/**
+ * Returns the cloud sync service syncing `rootPath` on Windows, or null when
+ * the folder is outside known cloud-synced roots or on non-Windows platforms.
+ * Never reads user files inside the folder.
+ */
+export async function detectCloudSyncFolder(
+  rootPath: string,
+  probe: CloudSyncFolderProbe = systemProbe,
+): Promise<CloudSyncFolderMatch | null> {
+  return probe.platform === "win32" ? findCloudSyncFolder(rootPath, probe) : null;
+}
+
+export type StrictCloudSyncCheck =
+  | { kind: "clear" }
+  | { kind: "synced"; match: CloudSyncFolderMatch }
+  /** `sources` names what could not be read, for a log. It holds no path. */
+  | { kind: "uncertain"; sources: string[] };
+
+/**
+ * detectCloudSyncFolder for a file that must stay on this computer. A provider
+ * that isn't installed is clear; one dohc couldn't read is uncertain.
+ */
+export async function checkCloudSyncFolder(
+  folder: string,
+  probe: CloudSyncFolderProbe = systemProbe,
+): Promise<StrictCloudSyncCheck> {
+  if (probe.platform !== "win32") return { kind: "uncertain", sources: ["platform"] };
+  const sources = new Set<string>();
+  const match = await findCloudSyncFolder(folder, probe, (source) => sources.add(source));
+  if (match) return { kind: "synced", match };
+  return sources.size > 0 ? { kind: "uncertain", sources: [...sources] } : { kind: "clear" };
 }
 
 const USE_CLOUD_FOLDER = 0;

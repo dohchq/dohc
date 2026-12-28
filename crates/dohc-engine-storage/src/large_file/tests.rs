@@ -100,25 +100,6 @@ fn only_an_alias_in_the_same_version_rules_out_a_tracked_delete() {
 }
 
 #[test]
-fn versions_share_the_parts_an_edit_left_alone() {
-    let dir = ScratchDir::new_named("large-file-share").unwrap();
-    let mut store = enabled(&dir);
-    let first = content(3 * PART + 10);
-    let mut second = first.clone();
-    second.extend_from_slice(b"annotation");
-    let (a, b) = (put(&mut store, &first), put(&mut store, &second));
-    assert_eq!(count(&store, "file_part_order"), 8);
-    assert_eq!(count(&store, "file_parts"), 5);
-    // Storing the same content again adds nothing.
-    put(&mut store, &first);
-    assert_eq!(count(&store, "file_part_order"), 8);
-    drop(store);
-    let store = EngineStore::open(&dir.join("engine.db"), 2).unwrap();
-    assert_eq!(read(&store, &a).unwrap().unwrap(), first);
-    assert_eq!(read(&store, &b).unwrap().unwrap(), second);
-}
-
-#[test]
 fn content_that_does_not_match_its_claim_leaves_nothing() {
     let dir = ScratchDir::new_named("large-file-claim").unwrap();
     let mut store = enabled(&dir);

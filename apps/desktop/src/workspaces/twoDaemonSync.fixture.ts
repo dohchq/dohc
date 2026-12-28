@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect } from "vitest";
@@ -95,6 +95,10 @@ export async function pushUntilDrained(relay: EngineRelayWorkspaceClient) {
   return { ...result, pushed };
 }
 
+export const testDraftProof = "a".repeat(64);
+const draftStamp = async () =>
+  createHash("sha256").update(testDraftProof).digest("hex").slice(0, 32);
+
 export async function openLiveDaemonCapture(input: {
   workspaceId: string;
   rootPath: string;
@@ -105,6 +109,7 @@ export async function openLiveDaemonCapture(input: {
     allowInsecureLoopbackForTests: new URL(input.relay.baseUrl).protocol === "http:",
   });
   const capture = createWorkspaceEngineCapture({
+    draftStamp,
     ...workspace.workspace,
     rustEngineSessions: workspace.sessions,
   });
@@ -147,6 +152,7 @@ export async function openJoinedDaemonCapture(input: {
     throw error;
   }
   const capture = createWorkspaceEngineCapture({
+    draftStamp,
     ...workspace.workspace,
     rustEngineSessions: workspace.sessions,
     ...(input.onProtectedFilesLocked
@@ -338,6 +344,35 @@ export interface Device {
   reopen(): Promise<void>;
 }
 
+/** Windows keeps private saves out of the ordinary list. Other desktops
+ * still let the owner save the kept copy beside the original. */
+export async function expectPullOriginal(device: Device, path: string, bytes: Buffer) {
+  const { keptCopies } = await device.daemon.capture.listKeptCopies();
+  if (process.platform === "win32") {
+    expect(keptCopies).toEqual([]);
+    expect(await privateOriginals(device)).toEqual([bytes]);
+  } else {
+    expect(keptCopies.map((row) => row.path)).toEqual([path]);
+    const result = await device.daemon.capture.saveKeptCopy(keptCopies[0]!.id);
+    if (result.status !== "saved") throw new Error(result.status);
+    expect(await readFile(join(device.root, result.path))).toEqual(bytes);
+  }
+}
+
+/** Test-only view of files inaccessible to the ordinary kept-copy APIs. */
+export async function privateOriginals(device: Device) {
+  const dir = join(device.root, ".dohc", "engine", "private-pull");
+  const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  return Promise.all(
+    names
+      .filter((name) => /^[a-f0-9]+[.][0-9]+$/.test(name))
+      .map((name) => readFile(join(dir, name))),
+  );
+}
+
 /**
  * Two computers that sync one workspace. `here` makes it and runs `seed`.
  * `there` joins after that, in a folder `prepare` filled, and has pulled
@@ -347,6 +382,7 @@ export async function twoDevices(options: {
   seed: (here: Device) => Promise<void>;
   prepare?: (thereRoot: string) => Promise<void>;
   work: (here: Device, there: Device) => Promise<void>;
+  largeFiles?: boolean;
   /** Set to sync protected files too. */
   passphrase?: string;
 }) {
@@ -355,6 +391,7 @@ export async function twoDevices(options: {
   const relayRoot = await createTestScratch("dohc-two-devices-relay-");
   const server = await spawnSyncRelay({
     dbPath: join(relayRoot, "relay", "relay.sqlite"),
+    ...(options.largeFiles ? { env: { DOHC_RELAY_LARGE_FILES: "1" } } : {}),
     compiledMain: compiledRelayMain,
   });
   const relay = { baseUrl: server.baseUrl, token: `test:${workspaceId}` };

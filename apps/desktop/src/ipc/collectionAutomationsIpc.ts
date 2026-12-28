@@ -18,7 +18,6 @@ import {
   ListAutomationPeoplePayload,
   ListAutomationTargetsPayload,
   ListAutomationHoldsPayload,
-  WorkspaceIdPayload,
   ListServerAutomationRunsPayload,
   GetCollectionAutomationRunPayload,
   ListCollectionAutomationRunsPayload,
@@ -37,12 +36,10 @@ import {
   type ListAutomationGroupsResult,
   type ListAutomationPeopleResult,
   type ListAutomationTargetsResult,
-  type DeleteWorkspacePathPayload,
   type ListAutomationHoldsResult,
   type ListServerAutomationHoldsResult,
   type ListServerAutomationRunsResult,
   type ResetAutomationHoldsResult,
-  type CreateWorkspaceFilePayload,
   type GetCollectionAutomationRunResult,
   type ListCollectionAutomationRunsResult,
   type ListCollectionAutomationsResult,
@@ -50,8 +47,13 @@ import {
   type RetryCollectionAutomationResult,
   type UndoCollectionAutomationRunResult,
   type WriteCollectionAutomationsResult,
-  type WriteWorkspaceTextPayload,
-} from "./bridgeContract";
+} from "./contracts/automations";
+import { WorkspaceIdPayload } from "./contracts/fields";
+import type {
+  DeleteWorkspacePathPayload,
+  CreateWorkspaceFilePayload,
+  WriteWorkspaceTextPayload,
+} from "./contracts/files";
 import { CHANNELS } from "./channels";
 import { formulaProblems } from "@dohc/automation-executor/automation-plan";
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";

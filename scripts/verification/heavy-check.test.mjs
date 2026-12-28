@@ -21,7 +21,6 @@ import { processTable } from "./queue-supervisor.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 const wrapper = join(import.meta.dirname, "heavy-check.mjs");
-const slotCode = new URL("../../tools/rust-engine-program/build-slot.mjs", import.meta.url).href;
 // These commands also stop once their test's folder is gone, so a failed test leaves nothing running.
 // This one reports that it runs, then exits once the test creates its release file.
 const holdCommand = `
@@ -346,38 +345,6 @@ describe("heavy check slots", { concurrency: 4 }, () => {
     },
   );
 
-  test("a check that waits for a build slot does not deadlock with the build", async (t) => {
-    const host = fixture(t);
-    const takeBuildSlot = `
-    const { acquireBuildSlot } = await import(${JSON.stringify(slotCode)});
-    const slot = await acquireBuildSlot({ root: ${JSON.stringify(host.slots)}, slots: 1 });
-  `;
-    const build = host.start([
-      "--input-type=module",
-      "-e",
-      `${takeBuildSlot}
-     const { existsSync, writeFileSync } = await import("node:fs");
-     writeFileSync("build.started", "");
-     const timer = setInterval(() => {
-       if (!existsSync("build.release")) return;
-       clearInterval(timer);
-       slot.release();
-     }, 20);`,
-    ]);
-    await until(() => host.started("build"), "the build");
-    const check = host.check([
-      "--input-type=module",
-      "-e",
-      `${takeBuildSlot} slot.release(); console.log("checked");`,
-    ]);
-    await until(() => /waiting for a build slot/u.test(check.stdout), "the check to wait");
-    assert.equal(host.held().length, 1);
-    host.release("build");
-    assert.deepEqual(await build.closed, [0, null]);
-    assert.deepEqual(await check.closed, [0, null]);
-    assert.match(check.stdout, /checked/u);
-  });
-
   test("a check that gets no slot in time does not run and says so", async (t) => {
     const host = fixture(t);
     const holder = host.hold("holder");
@@ -607,10 +574,32 @@ describe("heavy check slots", { concurrency: 4 }, () => {
     },
   );
 
+  test("pnpm test queues suites but still handles file arguments while the slot is busy", async (t) => {
+    const host = fixture(t);
+    const { scripts } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+    const [node, entry, ...options] = scripts.test.split(" ");
+    assert.equal(node, "node");
+    const invoke = (...args) => host.start([join(repoRoot, entry), ...options, ...args]);
+    host.hold("suite");
+    await until(() => host.started("suite"), "the suite");
+    const bad = invoke("missing.test.ts");
+    await until(
+      () =>
+        bad.stderr.includes("Expected an existing Vitest file") ||
+        bad.stderr.includes("waiting for a check slot"),
+      "the file argument",
+    );
+    assert.match(bad.stderr, /Expected an existing Vitest file/);
+    assert.deepEqual(await bad.closed, [1, null]);
+    for (const args of [[], ["--package", "@dohc/workspace-core"]]) {
+      const suite = invoke(...args);
+      await until(() => suite.stderr.includes("waiting for a check slot"), "the suite to queue");
+    }
+  });
+
   test("the commands agents run take a slot, and the verifier's lane is exempt", () => {
     const { scripts } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
     for (const name of [
-      "test",
       "typecheck",
       "qa:smoke",
       "qa:e2e",

@@ -62,6 +62,7 @@ fn method_requires_initial_capture_ready(method: &str) -> bool {
             method,
             "files.resolve"
                 | "files.materializeHeads"
+                | "files.observeRename"
                 | "files.large"
                 | "files.largeSync"
                 | "files.trackLarge"
@@ -571,6 +572,10 @@ impl EngineService {
             "files.trackLarge" => {
                 Box::pin(self.files_track_large(&ctx, request.workspace, request.params)).await?
             }
+            "files.observeRename" => {
+                self.files_observe_rename(&ctx, request.workspace, request.params)
+                    .await?
+            }
             "files.materializeHeads" => {
                 self.files_materialize_heads(&ctx, request.workspace, request.params)
                     .await?
@@ -878,6 +883,15 @@ impl EngineService {
                 self.capture_clear_recovery(request.workspace, request.params)
                     .await?
             }
+            #[cfg(windows)]
+            method @ ("privateDrafts.list"
+            | "privateDrafts.prepare"
+            | "privateDrafts.finish"
+            | "privateDrafts.discard") => {
+                self.private_draft_request(method, request.workspace, request.params)
+                    .await?
+            }
+            "privateDrafts.binding" => self.private_draft_binding(request.workspace).await?,
             "keptCopies.list" => self.kept_copies_list(&ctx, request.workspace).await?,
             "keptCopies.save" => {
                 self.kept_copies_save(request.workspace, request.params)
@@ -1019,6 +1033,11 @@ impl EngineService {
             }
             "secrets.materialize" => {
                 self.secrets_materialize(&ctx, request.workspace, request.params)
+                    .await?
+            }
+            #[cfg(windows)]
+            "secrets.placePull" => {
+                self.secrets_place_pull(&ctx, request.workspace, request.params)
                     .await?
             }
             "secrets.recorded" => {

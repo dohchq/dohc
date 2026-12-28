@@ -1,7 +1,7 @@
 import { WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
 import { CHANNELS } from "./channels";
 import { peekVersionMismatchError } from "./errorWords";
-import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./bridgeContract";
+import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./contracts/files";
 import { extractWorkspaceHeadings, workspaceHeadingRecords } from "../workspaces/workspaceHeadings";
 import { createFileTokens } from "../workspaces/fileTokens";
 import { documentPreviews } from "../workspaces/documentPreviews";
@@ -18,7 +18,7 @@ import {
   MAX_PICKED_IMAGES,
   type PickImageFilesResult,
   type ReadWorkspaceTextResult,
-} from "./bridgeContract";
+} from "./contracts/files";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { createExactRendererWorkspaceReferenceOwner } from "../window/exactRendererWorkspaceReference";
 import type { WorkspaceFileListingCache } from "../workspaces/workspaceFileListingCache";

@@ -1882,6 +1882,95 @@ describe("CLI socket server", () => {
       };
     });
 
+    it("places an existing private Room comparison once and refuses mixed-up links", async () => {
+      chatRow = {};
+      const { thread, wireId } = await startCanvasRoom(folder, "Frames", "Which opener?");
+      await writeFile(target, JSON.stringify({ ...layout, roomId: wireId }));
+      const images = [
+        { option: "Daylight", path: "z.png" },
+        { option: "Night", path: "a.png" },
+      ];
+      const attachments = images.map(({ path }, i) => ({
+        objectId: "object_" + i,
+        pathHint: path,
+      }));
+      context.fileObjectIdForPath = async (path) =>
+        attachments.find((a) => a.pathHint === path)?.objectId ?? null;
+      const message = await context.store.sendMessage({
+        workspaceId: WORKSPACE_ID,
+        threadId: thread.id,
+        authorActorKey: null,
+        author: { kind: "agent", displayName: "Studio" },
+        body: "Which frame?",
+        needsDecision: true,
+        options: images.map((i) => i.option),
+        attachments,
+      });
+      const decision = {
+        threadId: cliThreadId(thread.id),
+        messageId: cliMessageId(message.id),
+        images,
+      };
+      const place = () => invokeAny("canvasPlace", { ...owner(), decision });
+      const personal = await context.store.sendMessage({
+        workspaceId: WORKSPACE_ID,
+        threadId: thread.id,
+        authorActorKey: null,
+        author: { kind: "human", displayName: "Sam" },
+        body: "Which frame?",
+        needsDecision: true,
+        options: images.map((i) => i.option),
+        attachments,
+      });
+      await expect(
+        invokeAny("canvasPlace", {
+          ...owner(),
+          decision: { ...decision, messageId: cliMessageId(personal.id) },
+        }),
+      ).rejects.toThrow(/agent/);
+      await expect(
+        invokeAny("canvasPlace", {
+          ...owner(),
+          decision: { ...decision, images: [images[0], images[0]] },
+        }),
+      ).rejects.toThrow(/both choices/);
+      const other = await startCanvasRoom("canvas-" + cardId(8), "Other", "Another question");
+      await expect(
+        invokeAny("canvasPlace", {
+          ...owner(),
+          decision: { ...decision, threadId: other.thread.id },
+        }),
+      ).rejects.toThrow(/this canvas/);
+      const home = serverOptions.roomHome;
+      serverOptions.roomHome = () => null;
+      await expect(place()).rejects.toThrow(/private Room/);
+      serverOptions.roomHome = home;
+      expect(writes).toBe(0);
+      const first = await place();
+      expect(first).toMatchObject({ status: "placed" });
+      expect(first).not.toHaveProperty("link");
+      await expect(placeWidget(toolContext(), { decision })).resolves.toEqual({
+        ...first,
+        status: "already-present",
+      });
+      expect(writes).toBe(1);
+      expect((await saved()).cards.at(-1)).toMatchObject({
+        reference: "decision",
+        decision: {
+          threadId: thread.id,
+          messageId: message.id,
+          images: images.map((i) => ({
+            option: i.option,
+            attachmentId: message.attachments.find((a) => a.pathHint === i.path)!.attachmentId,
+          })),
+        },
+      });
+      expect((await invokeAny("canvasRead", owner())).occupied).toContainEqual({
+        kind: "decision",
+        bounds: first.bounds,
+      });
+    });
+
     describe("a design decision beside its screenshot", () => {
       const reference = "R".repeat(43);
       const datasetPath = "Decisions/dataset.json";

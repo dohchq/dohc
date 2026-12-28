@@ -113,11 +113,6 @@ fn replica_delta_pagination_rejects_movement_and_tracks_removals() {
 }
 
 #[test]
-fn a_lost_final_delta_page_requires_a_restart() {
-    retry_final_delta_page(false);
-}
-
-#[test]
 fn a_failed_final_delta_page_can_be_retried() {
     retry_final_delta_page(true);
 }

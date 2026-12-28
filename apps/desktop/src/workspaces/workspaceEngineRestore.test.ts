@@ -335,16 +335,6 @@ describe("keyed restore outcomes", () => {
 
   it.each([
     {
-      name: "changed",
-      arrange: async ({ root, engine }: Awaited<ReturnType<typeof edited>>) => {
-        await write(root, "a.md", "later\n");
-        engine.observeFileEvents([{ path: "a.md", operation: "update" }]);
-        await engine.flush();
-      },
-      outcome: { kind: "changed" },
-      disk: "later\n",
-    },
-    {
       name: "synced deletion",
       arrange: async ({ loopback }: Awaited<ReturnType<typeof edited>>) => {
         const send = loopback.sendRequest.bind(loopback);

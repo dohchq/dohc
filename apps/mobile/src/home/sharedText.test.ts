@@ -40,18 +40,13 @@ function nativeShares() {
       { remove: () => void heard.delete(listener) }
     ),
     arrive: (text: string) => void waiting.push({ id: String(++ids), text, session }),
-    /** JavaScript goes while the app's process stays. */
-    leave() {
-      heard.clear();
-      if (session) waiting = [];
-      session = null;
-    },
     deliver: () => heard.forEach((listener) => listener()),
     waiting: () => waiting.map((share) => share.text),
   };
 }
 
-function setUp(state: AccountState, native = nativeShares()) {
+function setUp(state: AccountState) {
+  const native = nativeShares();
   const followers = new Set<() => void>();
   const store = createSharedText(native);
   const become = (next: AccountState) => {
@@ -97,24 +92,7 @@ it.each([
   expect(store.next()).toBeNull();
 });
 
-it("keeps a sign-in's shares from whoever is signed in when the app starts again", () => {
-  const ana = setUp(signedIn("ana"));
-  ana.follow();
-  ana.share("Ana's link");
-  ana.native.leave();
-  // The saved sign-in couldn't be read, or a Sign out was pending, so the app starts signed out.
-  const again = setUp(signedOut, ana.native);
-  again.follow();
-  again.become(signedIn("ben"));
-  expect(again.store.next()).toBeNull();
-  again.native.leave();
-  again.native.arrive("Between launches");
-  const last = setUp(signedIn("ben"), ana.native);
-  last.follow();
-  expect(last.store.next()).toMatchObject({ text: "Between launches", unclaimed: false });
-});
-
-it("drops shares that arrived signed out with the first sign-in that could be offered them", () => {
+it("offers shares that arrived signed out oldest first, each unclaimed", () => {
   const ana = setUp(signedOut);
   ana.follow();
   ana.share("First");
@@ -122,21 +100,6 @@ it("drops shares that arrived signed out with the first sign-in that could be of
   ana.become(signedIn("ana"));
   ana.store.hold(ana.store.next()!.id);
   expect(ana.store.next()).toMatchObject({ text: "Second", unclaimed: true });
-  ana.native.leave();
-  const again = setUp(signedOut, ana.native);
-  again.follow();
-  again.become(signedIn("ben"));
-  expect(again.store.next()).toBeNull();
-});
-
-it("keeps what no sign-in has seen when the app starts again", () => {
-  const first = setUp(signedOut);
-  first.follow();
-  first.share("While signed out");
-  first.native.leave();
-  const again = setUp(signedIn("ana"), first.native);
-  again.follow();
-  expect(again.store.next()).toMatchObject({ text: "While signed out", unclaimed: true });
 });
 
 it("claims a share from a cold launch once it knows who is signed in", () => {

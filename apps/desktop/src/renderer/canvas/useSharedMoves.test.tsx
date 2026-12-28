@@ -129,7 +129,7 @@ it("looks again after a lost answer before it says the move failed", async () =>
   h.refresh.mockRejectedValueOnce(offline);
   h.move("list", at(540));
   await waitFor(() => expect(h.onFailed).toHaveBeenCalledExactlyOnceWith(offline, ["list"]));
-  expect(h.held("list")).toBeUndefined();
+  await waitFor(() => expect(h.held("list")).toBeUndefined());
   expect(h.send).toHaveBeenCalledTimes(2);
 });
 

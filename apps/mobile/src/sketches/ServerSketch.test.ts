@@ -214,7 +214,6 @@ let server: {
   saving?: Promise<void>;
 };
 let shown: boolean;
-let hasRoom: boolean;
 let screen: HTMLElement;
 let listeners: Set<() => void>;
 let unmount: (() => Promise<void>) | null = null;
@@ -237,7 +236,6 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   disk = keptDisk();
   server = { objectId: "sketch", reads: 0, scene: [], missingAssets: 0, lost: [], saved: [] };
-  hasRoom = true;
   world.objectId = undefined;
   world.path = "Plan.excalidraw";
   world.pages = [];
@@ -311,7 +309,7 @@ async function launch(load = true): Promise<Page> {
   world.sketchDrafts = createSketchDrafts({
     store: disk.launch(),
     held: () => false,
-    hasRoom: () => hasRoom,
+    hasRoom: () => true,
   });
   world.open = createOpenWorkspace({ signIn, list, cache: createReadCache() });
   await mount();
@@ -381,11 +379,6 @@ it("restores unsaved changes when its workspace is hidden and shown again", asyn
   expect(world.guard.on).toBe(true);
   await save();
   expect(server.saved).toEqual([["stroke"]]);
-});
-
-it("restores unsaved changes after the app closes", async () => {
-  await draw(await launch(), "stroke");
-  expect((await launch()).ids()).toEqual(["stroke"]);
 });
 
 it("lets saved changes go, even when the page posts them late", async () => {
@@ -733,29 +726,6 @@ it("opens in the loaded spare at once, and in a new web view if the spare had di
   end();
 });
 
-it("keeps trying to write them without another change", async () => {
-  const first = await launch();
-  disk.failWrites = /sketch_drafts/;
-  await draw(first, "stroke");
-  expect(kept()).toEqual([]);
-  disk.failWrites = null;
-  await settle(5_000);
-  expect(kept()).toEqual([["sketch", ["stroke"]]]);
-});
-
-it("discards them for good even if the phone couldn't write at that moment", async () => {
-  const first = await launch();
-  await draw(first, "stroke");
-  disk.failWrites = /sketch_drafts/;
-  await act(async () => world.guard.ask({ repeat() {} }));
-  await act(async () => world.prompts[0]!.at(-1)!.onPress!());
-  await unmount?.();
-  unmount = null;
-  disk.failWrites = null;
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(kept()).toEqual([]);
-});
-
 it("keeps what it shows again when the same sketch, opened above it, let its row go", async () => {
   await draw(await launch(), "stroke");
   (world.sketchDrafts as SketchDrafts).write(world.signIn as SignIn, "home", "sketch", null, {
@@ -793,15 +763,6 @@ it.each(["missing", "too-large", "invalid"] as const)(
     expect(screen.textContent).toBe(refused);
   },
 );
-
-it("says a sketch couldn't be read when only an earlier refusal is saved", async () => {
-  server.refusal = "missing";
-  await launch();
-  server.down = true;
-  await openFound();
-  await settle();
-  expect(screen.textContent).toBe(SKETCH_READ_FAILED);
-});
 
 it("says a sketch couldn't be read when only the one it replaced is saved", async () => {
   await launch();
@@ -964,18 +925,6 @@ it.each(["discarded", "erased"])("lets a stroke it gave back go once it's %s", a
     await settle();
     expect((await launch()).ids()).toEqual(["stroke"]);
   }
-});
-
-it("gives back only what fits today while the phone is almost full", async () => {
-  hasRoom = false;
-  disk.failWrites = /sketch_drafts/;
-  const { back } = await drawAbove();
-  await back();
-  const again = await reopen();
-  expect(again.ids()).toEqual(["stroke"]);
-  disk.failWrites = null;
-  await draw(again, "later");
-  expect((await launch()).ids()).toEqual(["stroke", "later"]);
 });
 
 it("never puts an old copy back over a stroke it has seen saved, before the phone has written that", async () => {

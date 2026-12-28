@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   deletedPaths,
+  privateOriginals,
   engine,
   pullCaptured,
   pushUntilDrained,
@@ -41,6 +42,16 @@ const twoInSync = (
 
 afterEach(() => readLocalStateFrom(null));
 
+async function expectGrown(there: Device, copy: string, bytes: Buffer) {
+  if (process.platform === "win32") {
+    expect(await read(there, copy)).toBeUndefined();
+    expect(
+      (await privateOriginals(there)).some((file) => file.equals(bytes)),
+      copy,
+    ).toBe(true);
+  } else expect((await read(there, copy))?.equals(bytes), copy).toBe(true);
+}
+
 const LARGE = 11 * 1024 * 1024;
 const small = { "film.bin": Buffer.alloc(64, 0xff), "log.txt": Buffer.from("short\n") };
 const grown = { "film.bin": Buffer.alloc(LARGE, 0xfe), "log.txt": Buffer.alloc(LARGE, "a") };
@@ -73,6 +84,22 @@ describe.skipIf(engine.missing)("a synced file that grows too large to sync", ()
     });
   }, 180_000);
 
+  it("keeps grown files when the other computer removes them", async () => {
+    await twoInSync(small, async (here, there) => {
+      readLocalStateFrom(there.daemon.sessions);
+      for (const path of paths) {
+        await writeFile(join(there.root, path), grown[path]);
+        await rm(join(here.root, path));
+      }
+      await send(here, there);
+      for (const path of paths) {
+        expect(await read(there, path)).toBeUndefined();
+        const saved = path.replace(".", " (kept copy).");
+        await expectGrown(there, saved, grown[path]);
+      }
+    });
+  }, 180000);
+
   it("is kept as a copy when the other computer edits the older version", async () => {
     await twoInSync(small, async (here, there) => {
       // The computer that received the files is where they grow.
@@ -92,7 +119,7 @@ describe.skipIf(engine.missing)("a synced file that grows too large to sync", ()
         expect(await read(here, path), path).toEqual(edited);
         expect(await read(there, path), path).toEqual(edited);
         // Compared as a boolean: printing 11 MB on failure takes minutes.
-        expect((await read(there, copy))?.equals(grown[path]), copy).toBe(true);
+        await expectGrown(there, copy, grown[path]);
       }
       expect(await deletedPaths(there)).toEqual([]);
     });

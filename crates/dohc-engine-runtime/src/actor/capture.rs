@@ -2638,7 +2638,7 @@ fn ensure_no_pending_head_placement(
         let sha: String = row.get(2).map_err(StorageError::corrupt_public)?;
         // A switch job names its version only in its id.
         if !job.starts_with("version-switch-mat_")
-            || job
+            || dohc_engine_storage::materialize::projection_identity(&job)
                 == super::versions::switch_projection_job_id(
                     workspace,
                     &version,
@@ -2715,7 +2715,7 @@ fn switch_placement_waits(
         };
         // A switch job names its version only in its id.
         let secret = job.starts_with("version-switch-secret-mat_");
-        if job
+        if dohc_engine_storage::materialize::projection_identity(&job)
             == super::versions::switch_projection_job_id(
                 workspace, &version, path, operation, &sha, secret,
             )

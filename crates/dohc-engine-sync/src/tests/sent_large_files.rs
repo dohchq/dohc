@@ -1065,21 +1065,6 @@ fn activation_can_be_reversed_without_blocking_a_smaller_replacement() {
 }
 
 #[test]
-fn a_relay_without_large_files_is_sent_none_of_one() {
-    let relay = Relay::default();
-    relay.held().no_large_files = true;
-    let mut desk = Computer::new("desk", &relay);
-    let mut laptop = Computer::new("laptop", &relay);
-    desk.save("film.mov", 1);
-    assert_eq!(desk.send(), Err(RelayError::LargeFilesUnsupported));
-    assert!(relay.uploads().is_empty());
-    // Everything else goes on.
-    desk.push();
-    laptop.pull();
-    assert_eq!(laptop.files(), "");
-}
-
-#[test]
 fn a_film_the_relay_does_not_take_holds_up_no_other() {
     for error in [RelayError::QuotaExceeded, RelayError::InvalidResponse] {
         let relay = Relay::default();

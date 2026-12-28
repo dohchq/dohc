@@ -58,6 +58,8 @@ pub(super) struct CaptureHold {
 pub(super) type CaptureHolds = Arc<Mutex<HashMap<String, CaptureHold>>>;
 
 pub(crate) struct OpenWorkspace {
+    #[cfg(windows)]
+    pub(super) draft_export: Mutex<Option<super::private_drafts::Pending>>,
     pub(super) root: PathBuf,
     pub(crate) workspace_id: String,
     pub(super) actor: ActorHandle,
@@ -155,6 +157,13 @@ impl OpenWorkspace {
     pub(super) fn projects_collections(&self) -> bool {
         self.projects_collections
     }
+    #[cfg(windows)]
+    pub(super) fn has_private_local_state(&self) -> bool {
+        lock(&self.local_state)
+            .as_ref()
+            .is_some_and(|local| local.ready)
+    }
+
     pub(super) fn is_local_owner(&self) -> bool {
         self.handle_kind.owns_binding() && self.mode == WorkspaceOpenMode::Full
     }
@@ -174,6 +183,8 @@ impl OpenWorkspace {
             durability: self.durability.clone(),
             mode: WorkspaceOpenMode::ReadOnly,
             handle_kind: WorkspaceHandleKind::ReadOnlyAttach { owner },
+            #[cfg(windows)]
+            draft_export: Mutex::default(),
             relay: self.relay.clone(),
             capture_enabled: self.capture_enabled,
             observation: Arc::clone(&self.observation),
@@ -1128,6 +1139,17 @@ impl EngineService {
         {
             return Err(bound_to_another_workspace());
         }
+        // Only a freshly bound full owner can know a staged protected
+        // update belongs to an earlier run. A temporary sharing violation
+        // must not lock people out of their workspace. Placement retries
+        // the cleanup before it can reuse the reserved name.
+        #[cfg(windows)]
+        if requested_mode == WorkspaceOpenMode::Full
+            && local_state_ready == Some(true)
+            && actor.clear_protected_staging(root.clone()).await.is_err()
+        {
+            eprintln!("engine: protected staging cleanup deferred");
+        }
         // Before startup maintenance, capture or a Collections worker can
         // reconcile against what the pull left. Capture reconciles once it
         // starts; a workspace that keeps its Collections itself owes it.
@@ -1360,6 +1382,8 @@ impl EngineService {
             durability: super::automations::DurabilityQueue::default(),
             mode: requested_mode,
             handle_kind: WorkspaceHandleKind::Owner,
+            #[cfg(windows)]
+            draft_export: Mutex::default(),
             relay: params
                 .relay
                 .map(|configuration| configuration.configuration()),
@@ -1730,6 +1754,7 @@ mod tests {
             "secrets.write",
             "secrets.materialize",
             "secrets.recorded",
+            "secrets.placePull",
             "secrets.setAside",
             "secrets.list",
             "secrets.moments.get",

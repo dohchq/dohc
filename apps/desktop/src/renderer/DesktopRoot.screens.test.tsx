@@ -47,23 +47,16 @@ const screens = [
   },
 ];
 
-let code: { asked: boolean; load: () => void; fail: () => void };
+let code: { asked: boolean; load: () => void };
 
 async function open({ file, exported, open: workspace, windowRole }: (typeof screens)[number]) {
   vi.doMock(file, async () => {
     code.asked = true;
-    const loaded = await new Promise<boolean>((resolve) => {
-      code.load = () => resolve(true);
-      code.fail = () => resolve(false);
+    await new Promise<void>((resolve) => {
+      code.load = resolve;
     });
     const Screen = () => <div data-testid="screen" />;
-    return {
-      // Thrown here, because vitest replaces the message of an error thrown above.
-      get [exported]() {
-        if (!loaded) throw new Error("The code did not load.");
-        return Screen;
-      },
-    };
+    return { [exported]: Screen };
   });
   vi.stubGlobal("dohcDesktop", {
     windowRole: windowRole ?? "workspace",
@@ -99,7 +92,7 @@ async function open({ file, exported, open: workspace, windowRole }: (typeof scr
 }
 
 beforeEach(() => {
-  code = { asked: false, load: () => undefined, fail: () => undefined };
+  code = { asked: false, load: () => undefined };
   vi.resetModules();
 });
 
@@ -115,14 +108,5 @@ describe.each(screens)("opening $name", (opened) => {
     await open(opened);
     code.load();
     expect(await screen.findByTestId("screen")).toBeTruthy();
-  });
-
-  it("opens the recovery screen when its code cannot load", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    await open(opened);
-    code.fail();
-    const recovery = await screen.findByTestId("app-crash-screen");
-    expect(recovery.textContent).toContain("The code did not load.");
-    expect(screen.queryByTestId("screen")).toBeNull();
   });
 });

@@ -227,7 +227,7 @@ test("every JavaScript worker but the last, which only lints, installs the Rust 
   assert.doesNotMatch(lint.run, /rustup/u);
 });
 
-test("only a pull request builds the Windows engine without optimization, and no check saves a cache", () => {
+test("only pull requests and pushes to main build the Windows engine without optimization, and no check saves a cache", () => {
   const { on, jobs } = load(workflow);
   const build = jobs.windows.steps.find(
     (step) => step.name === "Build the desktop and Windows engine",
@@ -244,7 +244,7 @@ test("only a pull request builds the Windows engine without optimization, and no
   for (const event of Object.keys(on))
     assert.equal(
       command(event),
-      event === "pull_request" ? `${shipped} --unoptimized` : shipped,
+      ["pull_request", "push"].includes(event) ? `${shipped} --unoptimized` : shipped,
       event,
     );
   // The unoptimized engine sits at the path the optimized one is cached from.

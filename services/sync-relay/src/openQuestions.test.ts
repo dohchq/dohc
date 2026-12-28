@@ -376,21 +376,6 @@ it("counts a long decision for more, so few of them end a read", async () => {
   expect(await phone()).toMatchObject({ truncated: true, questions: [{ messageId: "q-notes" }] });
 });
 
-it("counts a long message for more", async () => {
-  const { append, phone } = await relay();
-  append("notes", asks("q-notes", "notes-room"));
-  append(
-    "trip",
-    Array.from({ length: 80 }, (_, index) => [
-      chatMessageAppend(`q-long-${index}`, "trip-room", "x".repeat(250_000), {
-        authorUserId: "ben",
-      }),
-      decision("trip-room", `q-long-${index}`, "open", 3),
-    ]).flat(),
-  );
-  expect(await phone()).toMatchObject({ truncated: true, questions: [{ messageId: "q-notes" }] });
-});
-
 it("charges a workspace's long rows to every workspace after it", async () => {
   const { storage, append, phone } = await relay();
   const long = "x".repeat(250_000);

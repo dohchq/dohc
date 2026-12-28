@@ -19,8 +19,6 @@ mod file_observation;
 #[doc(hidden)]
 pub mod live_application_ingress;
 mod read_methods;
-#[cfg(test)]
-mod reader_runtime_tests;
 pub mod rebuild_manifest;
 pub mod root_binding;
 mod rpc;

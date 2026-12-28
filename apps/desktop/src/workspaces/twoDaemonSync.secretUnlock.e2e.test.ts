@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { NO_PASSPHRASE_YET } from "@dohc/security-contract/secret-passphrase";
@@ -7,6 +7,7 @@ import {
   engine,
   openJoinedDaemonCapture,
   openLiveDaemonCapture,
+  pullCaptured,
   pullAndExpect,
   pushUntilDrained,
   writeAndCapture,
@@ -77,6 +78,10 @@ it.skipIf(engine.missing)(
       await pullAndExpect(other, rootB, "notes.md", "before secrets\n");
 
       await writeAndCapture(owner, rootA, ".env", "TOKEN=after-join\n");
+      await writeAndCapture(owner, rootA, ".env.changing", "SAMPLE=changing\n");
+      await writeAndCapture(owner, rootA, ".env.empty", "SAMPLE=spare\n");
+      await writeAndCapture(owner, rootA, ".env.restored", "SAMPLE=before\n");
+      await writeAndCapture(owner, rootA, ".env.removed", "SAMPLE=temporary\n");
       await writeAndCapture(owner, rootA, ".env.local", "TOKEN=owner-local\n");
       await writeAndCapture(owner, rootA, "notes.md", "after secrets\n");
       expect(await readWorkspaceSecretState(owner.workspace, owner.sessions)).toBe(
@@ -94,6 +99,66 @@ it.skipIf(engine.missing)(
         "protected-key-missing",
       );
       expect(await protectedFilesNeed(other)).toBe("locked");
+      if (process.platform === "win32") {
+        await mkdir(join(rootB, ".env.removed"));
+        await writeFile(join(rootB, ".env.removed", "local.txt"), "keep me");
+      }
+      await rm(join(rootA, ".env.removed"));
+      await owner.reconcileCapture();
+      await owner.capture.flush();
+      await writeAndCapture(owner, rootA, "notes.md", "after removal\n");
+      expect((await pushUntilDrained(owner.relay)).pushed).toBeGreaterThan(0);
+      await pullAndExpect(other, rootB, "notes.md", "after removal\n");
+      if (process.platform === "win32")
+        expect(await readFile(join(rootB, ".env.removed", "local.txt"), "utf8")).toBe("keep me");
+      else
+        await expect(readFile(join(rootB, ".env.removed"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      if (process.platform === "win32") {
+        // The device has no key and no disk file. A crash before the cursor
+        // advances must not give that deletion a second chance after unlock.
+        await rm(join(rootA, ".env.empty"));
+        await rm(join(rootA, ".env.changing"));
+        await owner.reconcileCapture();
+        await owner.capture.flush();
+        await pushUntilDrained(owner.relay);
+        const lockedDevice = other;
+        const changing = join(rootB, ".env.changing");
+        await writeFile(changing, "SAMPLE=changing\n");
+        await expect(
+          other.relay.pull((apply) =>
+            lockedDevice.capture.runRelaySync((materialize) =>
+              apply(async (changes) => {
+                // This file was present when the engine planned the page.
+                await rm(changing);
+                await mkdir(changing);
+                await materialize(changes);
+                throw new Error("interrupted while locked");
+              }),
+            ),
+          ),
+        ).rejects.toThrow("interrupted while locked");
+        await rmdir(changing);
+        await writeFile(changing, "SAMPLE=changing\n");
+        await writeFile(join(rootB, ".env.empty"), "SAMPLE=spare\n");
+        // Retry the interrupted page while still locked. Both removals
+        // are already spent, so neither restored file should hold up sync.
+        await writeAndCapture(owner, rootA, "notes.md", "after retry\n");
+        await pushUntilDrained(owner.relay);
+        await pullAndExpect(other, rootB, "notes.md", "after retry\n");
+      }
+      await writeFile(join(rootB, ".env.restored"), "SAMPLE=before\n");
+      await rm(join(rootA, ".env.restored"));
+      await owner.reconcileCapture();
+      await owner.capture.flush();
+      await pushUntilDrained(owner.relay);
+      await expect(pullCaptured(other.relay, other.capture)).rejects.toThrow(
+        /Unlock protected files.*\.env\.restored/u,
+      );
+      expect((await readFile(join(rootB, ".env.restored"), "utf8")) === "SAMPLE=before\n").toBe(
+        true,
+      );
       await writeFile(join(rootB, ".env.local"), "TOKEN=made-while-locked\n");
 
       await expect(enrollLikeSettings(other, PASSPHRASE)).rejects.toThrow(NO_PASSPHRASE_YET);
@@ -110,6 +175,18 @@ it.skipIf(engine.missing)(
 
       expect(await protectedFilesNeed(other)).toBeNull();
       await other.capture.restoreLockedProtectedFiles();
+      await pullCaptured(other.relay, other.capture);
+      if (process.platform === "win32") {
+        expect(await readFile(join(rootB, ".env.empty"), "utf8")).toBe("SAMPLE=spare\n");
+        expect(await readFile(join(rootB, ".env.changing"), "utf8")).toBe("SAMPLE=changing\n");
+        // Unlock rescans both deferred files without needing another edit.
+        await pushUntilDrained(other.relay);
+        await pullAndExpect(owner, rootA, ".env.empty", "SAMPLE=spare\n");
+        expect(await readFile(join(rootA, ".env.changing"), "utf8")).toBe("SAMPLE=changing\n");
+      }
+      await expect(readFile(join(rootB, ".env.restored"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
       expect(await readFile(join(rootB, ".env"), "utf8")).toBe("TOKEN=after-join\n");
       expect(await readFile(join(rootB, ".env.local"), "utf8")).toBe("TOKEN=made-while-locked\n");
       expect(lockedReports.at(-1)).toBe(false);

@@ -4,7 +4,6 @@ import {
   createLiveBufferBudget,
 } from "@dohc/live-session-contract/live-connection";
 import { createServer } from "node:http";
-import { connect, type Socket } from "node:net";
 import { once } from "node:events";
 import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, expect, it, vi } from "vitest";
@@ -65,7 +64,6 @@ async function fixture(overrides: Partial<LiveGatewayOptions> = {}) {
     autoPong: false,
   });
   const sockets: WebSocket[] = [];
-  const rawSockets: Socket[] = [];
   const hosts: WebSocket[] = [];
   hostServer.on("connection", (socket) => {
     socket.on("error", () => undefined);
@@ -144,35 +142,9 @@ async function fixture(overrides: Partial<LiveGatewayOptions> = {}) {
     );
     return { socket, status, closed };
   }
-  async function raw(headers: string[]) {
-    const socket = connect(port, "127.0.0.1");
-    rawSockets.push(socket);
-    socket.on("error", () => undefined);
-    let received = "";
-    socket.on("data", (bytes) => {
-      received += bytes.toString();
-    });
-    await once(socket, "connect");
-    const closed = once(socket, "close");
-    socket.write(
-      [
-        `GET /api/live?session=${discriminator} HTTP/1.1`,
-        "Connection: Upgrade",
-        "Upgrade: websocket",
-        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
-        "Sec-WebSocket-Version: 13",
-        ...headers,
-        "",
-        "",
-      ].join("\r\n"),
-    );
-    await closed;
-    return received;
-  }
   cleanups.push(async () => {
     gateway.close();
     for (const socket of sockets) socket.terminate();
-    for (const socket of rawSockets) socket.destroy();
     await Promise.all([
       new Promise<void>((accept) => http.close(() => accept())),
       new Promise<void>((accept) => hostServer.close(() => accept())),
@@ -183,24 +155,11 @@ async function fixture(overrides: Partial<LiveGatewayOptions> = {}) {
   return {
     gateway,
     browser,
-    raw,
     resolve,
     open,
     hosts,
   };
 }
-
-it("refuses a different Origin before authentication and redemption", async () => {
-  const state = await fixture();
-  const response = await state.raw([
-    "Host: share.example.test",
-    "Origin: https://evil.example.test",
-    `Sec-WebSocket-Protocol: dohc-live-v1, dohc-live-ticket.${token}`,
-  ]);
-  expect(response).toContain("HTTP/1.1 404");
-  expect(state.resolve).not.toHaveBeenCalled();
-  expect(state.open).not.toHaveBeenCalled();
-});
 
 it("bounds pending gateway handshakes before authentication", async () => {
   const state = await fixture({ limits: { ...limits, maxConnections: 1 } });

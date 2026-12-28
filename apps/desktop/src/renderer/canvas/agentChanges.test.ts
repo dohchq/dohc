@@ -67,7 +67,19 @@ it("reports a file an agent changed, once, and not one a person changed", async 
   changes.changed({ workspaceId: "w" });
   await vi.advanceTimersByTimeAsync(SOON);
   expect(listEngineMoments).toHaveBeenCalledTimes(2);
-  expect(onFile.mock.calls).toEqual([["a.md"]]);
+  expect(onFile.mock.calls).toEqual([["a.md", false]]);
+});
+
+it("says when an agent's change deleted the file", async () => {
+  listEngineMoments.mockResolvedValue(
+    files([{ ...moment("1", "a.md"), operation: "delete" }, moment("2", "b.md")]),
+  );
+  changes.changed({});
+  await vi.advanceTimersByTimeAsync(SOON);
+  expect(onFile.mock.calls).toEqual([
+    ["a.md", true],
+    ["b.md", false],
+  ]);
 });
 
 it("does not report changes from before it began, or ones that arrive late", async () => {
@@ -88,7 +100,7 @@ it("reads on through a burst longer than one page", async () => {
   changes.changed({});
   await vi.advanceTimersByTimeAsync(SOON);
   expect(listEngineMoments.mock.calls[1]![0]).toMatchObject({ cursor: "next" });
-  expect(onFile.mock.calls).toEqual([["a.md"]]);
+  expect(onFile.mock.calls).toEqual([["a.md", false]]);
 });
 
 it("reads again after a failed read, and stops once nothing it could find is fresh", async () => {
@@ -97,7 +109,7 @@ it("reads again after a failed read, and stops once nothing it could find is fre
   listEngineMoments.mockResolvedValueOnce(files([moment("1", "a.md")]));
   changes.changed({});
   await vi.advanceTimersByTimeAsync(SOON + 3_000);
-  expect(onFile.mock.calls).toEqual([["a.md"]]);
+  expect(onFile.mock.calls).toEqual([["a.md", false]]);
   listEngineMoments.mockReset().mockRejectedValue(new Error("no"));
   changes.changed({});
   await vi.advanceTimersByTimeAsync(FRESH_MS * 10);
@@ -115,7 +127,7 @@ it("reads when a chat change was joined with a change that names no files", asyn
   listEngineMoments.mockResolvedValue(files([moment("1", "a.md")]));
   changes.changed({ workspaceId: "w", chatChanged: true });
   await vi.advanceTimersByTimeAsync(SOON);
-  expect(onFile.mock.calls).toEqual([["a.md"]]);
+  expect(onFile.mock.calls).toEqual([["a.md", false]]);
 });
 
 it("finds a list change made while it read an earlier one's pages", async () => {

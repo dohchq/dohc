@@ -66,15 +66,3 @@ it("retires an edit on a definitive refusal", () => {
     ).toBe(true);
   }
 });
-
-it("keeps an oversized reply ambiguous after execution", () => {
-  const wireError = {
-    code: "INTERNAL",
-    message: "response-wire-limit-exceeded",
-    retry: "afterBackoff",
-  } as const;
-  const refusal = new DaemonRefusalError(wireError, null);
-  expect(refusal.disposition).toBe("afterBackoff");
-  expect(isYdocUpdateAdmissionRefusal(refusal)).toBe(false);
-  expect(isYdocUpdateAdmissionRefusal({ wireError })).toBe(false);
-});

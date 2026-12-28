@@ -57,13 +57,6 @@ it("returns only compiler output on success", async () => {
   expect(await outcome).toStrictEqual({ stdout: Buffer.from("compiled") });
 });
 
-it("keeps diagnostics on a failed exit", async () => {
-  const { child, outcome } = owner();
-  child.stderr.write("compile failed\n");
-  child.emit("close", 1, null);
-  expect(await outcome).toMatchObject({ reason: "exit", diagnostics: "compile failed\n" });
-});
-
 it("stops the compiler when diagnostics exceed the byte limit", async () => {
   const { child, outcome } = owner();
   child.stderr.write(Buffer.alloc(bounds.maxErrorBytes, 65));

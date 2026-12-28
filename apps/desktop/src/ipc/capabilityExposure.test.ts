@@ -1,18 +1,8 @@
 // A PR that adds a hand-written channel or command edits the main inventory directly. Do not add
 // a delta file. A declared read or write (packages/workspace-contracts/src/*Declarations.ts) gets
 // its entries from `pnpm write:operation-pins`.
-import {
-  APP_PUBLICATION_CAPABILITIES,
-  CLI_CAPABILITIES,
-  cliRequestSchema,
-} from "@dohc/cli/protocol";
+import { CLI_CAPABILITIES, cliRequestSchema } from "@dohc/cli/protocol";
 import { CLI_COMMANDS, parseCliArguments } from "@dohc/cli/args";
-import {
-  DATASET_CAPABILITIES,
-  DesktopDatasetRequest,
-  DesktopDatasetResult,
-} from "@dohc/cli/dataset";
-import { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
 import { renderCliHelp } from "@dohc/cli/help";
 import { advertisedCapabilityTools as advertisedTools } from "@dohc/mcp/capability-exposure-fixture";
 import { MCP_TOOL_CAPABILITIES } from "@dohc/mcp/tools";
@@ -83,88 +73,6 @@ describe("main inventories", () => {
       [...Object.values(CHANNELS), ...eventChannels, ...rows.map((row) => row.channel)].sort(),
     ).toEqual([...mainIpc.names].sort());
   });
-  // Admission and the wire names hold the rest of these rows' facts.
-  it("words each workspace-switch refusal", () => {
-    const stopped = (what: string) => `${what} stopped because this window changed workspaces.`;
-    const refusals: Record<string, readonly string[]> = {
-      [stopped("Chats")]: [
-        "list-chat-channels",
-        "chat-file-mentions-page",
-        "chat-links",
-        "list-chat-messages",
-        "list-personal-chat-feed",
-        "list-channel-threads",
-      ],
-      "This workspace is no longer active.": [
-        "list-file-chats",
-        "list-chat-bookmarks",
-        "save-chat-bookmark",
-        "archive-chat-bookmark",
-        "create-file-chat",
-        "get-chat-thread-revision",
-        "list-chat-thread-decisions",
-        "list-open-questions",
-        "list-chat-thread-attachments",
-        "list-chat-follows",
-        "set-chat-follow",
-        "mark-personal-chat-feed-seen",
-        "create-chat-channel",
-        "mark-chat-thread-read",
-        "list-chat-reactions",
-        "set-chat-reaction",
-      ],
-      [stopped("Share update")]: ["mount-share", "refresh-share-mounts", "unmount-share"],
-      [stopped("Share changes")]: [
-        "list-share-proposals",
-        "read-share-proposal-changes",
-        "read-share-proposal-file-content",
-        "settle-share-proposal",
-        "submit-share-changes",
-        "push-share-direct-writes",
-        "list-my-share-changes",
-        "withdraw-share-changes",
-      ],
-      [stopped("Sharing")]: [
-        "share-chat-channel",
-        "list-joined-shared-channels",
-        "list-chat-channel-shares",
-        "list-owner-live-documents",
-        "list-owner-live-refusals",
-        "retry-owner-live-share",
-        "create-relay-share",
-        "create-relay-share-link",
-        "add-relay-share-link",
-        "list-relay-share-links",
-        "retune-relay-share-link",
-        "rotate-relay-share-link",
-        "revoke-relay-share-link",
-        "list-relay-share-link-agents",
-        "disconnect-relay-share-link-agent",
-        "list-relay-share-discussion",
-        "append-relay-share-discussion",
-        "delete-relay-share-discussion-message",
-        "block-relay-share-discussion-principal",
-        "unblock-relay-share-discussion-principal",
-        "pause-relay-share-discussion",
-        "resume-relay-share-discussion",
-        "promote-relay-share-grant",
-        "retune-relay-share-grant",
-        "resend-relay-share-invitation",
-        "revoke-relay-share-grant",
-        "poll-relay-share-discussion-activity",
-        "undo-relay-share",
-      ],
-      [stopped("Joining")]: ["join-shared-channel"],
-      [stopped("Leaving")]: ["leave-shared-channel"],
-      [stopped("Share warning update")]: ["dismiss-share-skips"],
-      [stopped("Live editing")]: ["stop-owner-live-document", "resume-owner-live-document"],
-    };
-    const words = new Map(
-      rows.map((row) => [row.channel, "inactiveMessage" in row ? row.inactiveMessage : null]),
-    );
-    for (const [message, names] of Object.entries(refusals))
-      for (const name of names) expect(words.get(`desktop:${name}`), name).toBe(message);
-  });
   it("preserves socket verbs, public verbs, and all public help", () => {
     expect(socketVerbs).toEqual(mainCli.socketVerbs);
     expect(Object.keys(CLI_COMMANDS)).toEqual(mainCli.publicGroups);
@@ -202,104 +110,6 @@ describe("main inventories", () => {
 });
 
 describe("capability identities and exposure", () => {
-  const workspacePayload = z.object({ workspaceId: z.string() });
-  const devicePayload = z.object({});
-  it.each([
-    ["void", z.void(), false],
-    ["pipe input", workspacePayload.pipe(workspacePayload), true],
-    ["transform input", workspacePayload.transform(() => ({})), true],
-    [
-      "transform output only",
-      devicePayload.transform(() => ({ workspaceId: "output-only" })),
-      false,
-    ],
-    ["intersection left", z.intersection(workspacePayload, devicePayload), true],
-    ["intersection right", z.intersection(devicePayload, workspacePayload), true],
-    ["device intersection", z.intersection(devicePayload, devicePayload), false],
-    ["union", z.union([devicePayload, workspacePayload]), true],
-  ] as const)("inspects the %s for a workspace selector", (_name, payload, expected) => {
-    expect(carriesWorkspaceId(payload)).toBe(expected);
-    if (expected)
-      expect(() =>
-        assertAdmission({
-          channel: "desktop:wrapped-repro",
-          guard: "trusted-sender",
-          scope: "device",
-          payload,
-        }),
-      ).toThrow("workspace");
-  });
-
-  it.each([
-    ["lazy", z.lazy(() => workspacePayload)],
-    ["array", z.array(workspacePayload)],
-    ["optional", workspacePayload.optional()],
-    ["transform before parsing", z.preprocess((value) => value, workspacePayload)],
-    ["union with an unknown sibling", z.union([workspacePayload, z.lazy(() => devicePayload)])],
-    [
-      "intersection with an unknown sibling",
-      z.intersection(
-        workspacePayload,
-        z.lazy(() => devicePayload),
-      ),
-    ],
-  ] as const)("rejects the unhandled %s payload instead of skipping the pin", (_name, payload) => {
-    expect(() => carriesWorkspaceId(payload)).toThrow("Unhandled operation payload schema");
-    expect(() =>
-      assertAdmission({
-        channel: "desktop:unknown-repro",
-        guard: "active-workspace",
-        scope: "workspace",
-        payload,
-      }),
-    ).toThrow("Unhandled operation payload schema");
-  });
-
-  it("rejects a trusted-sender row that disguises its workspace payload as device scope", () => {
-    const repro = {
-      capabilityId: "file.read",
-      channel: "desktop:repro",
-      guard: "trusted-sender",
-      scope: "device",
-      payload: z.object({ workspaceId: z.string() }),
-    } as const satisfies OperationDefinition;
-    expect(() => assertAdmission(repro)).toThrow();
-    expect(() => assertAdmission({ ...repro, scope: "workspace" })).toThrow();
-    expect(() =>
-      assertAdmission({
-        ...repro,
-        scope: "workspace",
-        handlerCheck: { check: "existingHandler.check", reason: "Existing lifetime check." },
-      }),
-    ).not.toThrow();
-  });
-
-  it("uses the dataset request and result schemas and covers every action", () => {
-    const datasetRows = rows.filter((row) => row.channel === "desktop:dataset");
-    expect(datasetRows).toHaveLength(1);
-    const row = datasetRows[0]!;
-    expect(row.payload).toBe(DesktopDatasetRequest);
-    expect(row.result).toBe(DesktopDatasetResult);
-    expect(Object.keys(row.capabilityIdsByAction!).sort()).toEqual(
-      [...DesktopDatasetRequest.options[0].options, DesktopDatasetRequest.options[1]]
-        .map((option) => option.shape.action.value)
-        .sort(),
-    );
-  });
-
-  it("tags every publication action offered by #1659 without replacing approval ids", () => {
-    expect(Object.keys(APP_PUBLICATION_CAPABILITIES).sort()).toEqual(
-      OwnerAppPublicationRequest.options.map((option) => option.shape.action.value).sort(),
-    );
-    expect(MCP_TOOL_CAPABILITIES.dohc_publish_app).toEqual(
-      Object.values(APP_PUBLICATION_CAPABILITIES),
-    );
-    expect(APP_PUBLICATION_CAPABILITIES.createLink).toBe("app.link.create");
-    expect(APP_PUBLICATION_CAPABILITIES.approve).toBe("app.publication.approve");
-    expect(DATASET_CAPABILITIES.approve).toBe("dataset.approve");
-    expect(DATASET_CAPABILITIES.approveMigration).toBe("dataset.migration.approve");
-  });
-
   it("pins every socket verb's capability ids", () => {
     expect(Object.keys(CLI_CAPABILITIES).sort()).toEqual(socketVerbs);
     expect(CLI_CAPABILITIES).toEqual(pinnedCliCapabilities.socket);

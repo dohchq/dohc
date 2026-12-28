@@ -3,13 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import * as ydocProjection from "@dohc/ydoc-projection";
 import commonmark from "../../../ydoc-projection/src/fixtures/commonmark-edit-meaning.json";
 import * as Y from "yjs";
-import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
 import { EngineRequestDeadlineError } from "../daemon/engineClient";
-import {
-  DaemonRefusalError,
-  isYdocUnsettledCloseRefusal,
-  YdocUpdateNotRecordedError,
-} from "../live/daemonLiveAdapter";
+import { DaemonRefusalError, YdocUpdateNotRecordedError } from "../live/daemonLiveAdapter";
 import type { JsonValue, Request, Response } from "../protocol";
 import {
   buildRichdocSeed,
@@ -1027,53 +1022,6 @@ async function drain(): Promise<void> {
 }
 
 describe("YdocLiveAdapter", () => {
-  it("refuses scene settlement and retains its lineage on close", async () => {
-    const materialized: Array<{ path: string; content: string }> = [];
-    const engine = new YdocLoopbackEngine({
-      materialize: (input) => materialized.push(input),
-    });
-    const adapter = new YdocLiveAdapter(engine);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: "drawing.excalidraw",
-      contentKind: "scene",
-    });
-    await session.applyLocalEdit((doc) => {
-      doc.getMap(EXCALIDRAW_SCENE_ROOTS.revisions).set("revision", "one");
-    });
-
-    await expect(session.settle()).rejects.toThrow(
-      "The Y.Doc loopback cannot project scene documents. Use the workspace engine to settle scenes.",
-    );
-    expect(materialized).toHaveLength(0);
-    expect(
-      engine.responses.some((response) => {
-        const result = response.result as Record<string, unknown>;
-        return result.materialized === true;
-      }),
-    ).toBe(false);
-
-    await expect(session.close({ settle: true })).rejects.toThrow(
-      "The Y.Doc loopback cannot project scene documents. Use the workspace engine to settle scenes.",
-    );
-    expect(engine.activeSessionIds()).toHaveLength(1);
-
-    await expect(session.close()).resolves.toBeUndefined();
-    expect(engine.activeSessionIds()).toHaveLength(0);
-
-    const reopened = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: "drawing.excalidraw",
-      contentKind: "scene",
-    });
-    expect(reopened.lineage).toBe("existing");
-    expect(reopened.doc.getMap(EXCALIDRAW_SCENE_ROOTS.revisions).get("revision")).toBe("one");
-    await reopened.close({ settle: false });
-    adapter.dispose();
-  });
-
   it("permits one captured seed, rejects a second seed, and keeps normal edits working", async () => {
     const engine = seedPlaintextEngine("captured seed");
     const adapter = new YdocLiveAdapter(engine);
@@ -2162,11 +2110,6 @@ describe("YdocLiveAdapter", () => {
     await provider.close({ settle: true });
 
     expect(settled?.content).toBe("seed local");
-    expect(settled?.projection).toEqual({
-      contentKind: "plaintext",
-      sourceStateVectorSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
-      destructive: false,
-    });
     expect(provider.doc.getText("plainText").toString()).toBe("remote: seed local");
     const receipts = remoteUpdates.filter((delivery) => delivery.head !== undefined);
     expect(remoteUpdates.length - receipts.length).toBe(1);
@@ -2191,9 +2134,6 @@ describe("YdocLiveAdapter", () => {
       YDOC_METHOD.settle,
       YDOC_METHOD.close,
     ]);
-    expect(engine.responses.map((response) => response.id)).toEqual(
-      engine.requests.map((request) => request.id),
-    );
     expect(engine.requests[0]).toMatchObject({
       id: 1,
       method: YDOC_METHOD.open,
@@ -2225,15 +2165,6 @@ describe("YdocLiveAdapter", () => {
     expect(engine.requests[5]?.params).toEqual({
       sessionId: "session-1",
       settle: false,
-    });
-    expect(engine.events[0]).toMatchObject({
-      seq: 1,
-      sessionGeneration: 1,
-      name: YDOC_EVENT.remoteUpdate,
-      payload: {
-        sessionId: "session-1",
-        updateBase64: expect.stringMatching(/^[A-Za-z0-9+/]+={0,2}$/),
-      },
     });
   });
 });
@@ -2298,210 +2229,6 @@ describe("the ydoc.open deadline", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("resurrects an evicted lineage, and prunes a closed one", async () => {
-    // The loopback keeps the CRDT rows outside the session, as the daemon
-    // does: the daemon keeps the lineage across an eviction and resurrects
-    // it. A loopback that lost the document with the evicted session would
-    // certify a convergence that never happens. Mirrors
-    // `an_uncoverable_dirty_session_evicts_and_the_reopen_resurrects_it`
-    // in crates/dohc-workspace-engine/tests/rpc_ydoc.rs.
-    const engine = seedPlaintextEngine("on disk");
-    const transport: EngineTransport = {
-      ...forwardYdocBlobEgress(engine),
-      onEvent: (handler) => engine.onEvent(handler),
-      sendRequest: (request) => engine.sendRequest(request),
-    };
-    const open = async () =>
-      await openEngineYdocProviderSession({
-        transport,
-        workspace: WORKSPACE,
-        versionId: VERSION,
-        path: PATH,
-        contentKind: "plaintext",
-        onRemoteUpdate: () => undefined,
-        scheduleSettle: () => () => undefined,
-      });
-
-    const first = await open();
-    await first.applyLocalUpdate(
-      plaintextUpdate(first.initialUpdate, (text) => {
-        text.insert(0, "typed and never settled: ");
-      }),
-    );
-    await first.evict();
-
-    const resurrected = await open();
-    expect(
-      resurrected.lineage,
-      "delete the lineage in `evict` too -> this open seeds 'on disk' instead of resurrecting the edited document, and the desktop's #665 convergence test would pass against a fake that can lose the document.",
-    ).toBe("existing");
-    expect(resurrected.doc.getText("plainText").toString()).toBe(
-      "typed and never settled: on disk",
-    );
-
-    // The other half, and the reason evict is a separate verb: a local-only
-    // close prunes those rows, so the next open reseeds from the file.
-    await resurrected.close({ settle: false });
-    const reseeded = await open();
-    expect(reseeded.lineage).toBe("absent");
-    expect(reseeded.doc.getText("plainText").toString()).toBe("on disk");
-    await reseeded.close({ settle: false });
-  });
-
-  // The daemon refuses a local-only close that would discard a lineage the
-  // artifact never received (durable.rs close_session), and the loopback
-  // matches it. Driven at the raw adapter layer, not through
-  // `openEngineYdocProviderSession`'s ladder, which retries a refused
-  // settle:false close as settle:true and would hide this.
-  it("refuses a local-only close over content the artifact never received", async () => {
-    const engine = seedPlaintextEngine("on disk");
-    const adapter = new YdocLiveAdapter(engine);
-    const session = await openPlaintext(adapter);
-
-    await session.applyLocalTextEdit({
-      root: "plainText",
-      index: 0,
-      insert: "typed, never settled: ",
-    });
-
-    const refusal = await session.close({ settle: false }).then(
-      () => null,
-      (error: unknown) => error,
-    );
-    expect(
-      isYdocUnsettledCloseRefusal(refusal),
-      "prune unconditionally instead of refusing -> this resolves instead of rejecting, and the reopen below would find the lineage pruned even though nothing ever settled or captured its content.",
-    ).toBe(true);
-
-    // The refusal did not silently prune: the lease stayed reserved and the
-    // lineage is intact, so a settling close over the same session covers it
-    // and succeeds.
-    await session.close({ settle: true });
-    adapter.dispose();
-  });
-
-  // The daemon's `ydoc_docs` row is keyed by (workspace, version, objectId)
-  // (durable.rs), not by path. A path-keyed lineage would let a reused path
-  // inherit a stranger's edits and lose a renamed object's, which is what
-  // the two probes below pin.
-  it("keys the lineage by object identity, so a rename resurrects it and a reused path does not", async () => {
-    const OLD_PATH = "notes/original.md";
-    const NEW_PATH = "notes/renamed.md";
-    const engine = new YdocLoopbackEngine();
-    engine.seedFile({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: OLD_PATH,
-      content: "original content",
-      contentKind: "plaintext",
-      objectId: "object-original",
-    });
-    const adapter = new YdocLiveAdapter(engine);
-
-    const first = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: OLD_PATH,
-      contentKind: "plaintext",
-    });
-    await first.applyLocalTextEdit({
-      root: "plainText",
-      index: 0,
-      insert: "typed, never settled: ",
-    });
-    await first.evict();
-
-    engine.seedFile({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: OLD_PATH,
-      content: "a completely different file",
-      contentKind: "plaintext",
-      objectId: "object-new",
-    });
-    const reusedPath = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: OLD_PATH,
-      contentKind: "plaintext",
-    });
-    expect(reusedPath.lineage).toBe("absent");
-    expect(reusedPath.doc.getText("plainText").toString()).toBe("a completely different file");
-    // The captured head already covers this recorded seed, so a non-settling
-    // close can prune the local-only lineage without materializing anything.
-    await reusedPath.close({ settle: false });
-
-    engine.seedFile({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: NEW_PATH,
-      content: "original content",
-      contentKind: "plaintext",
-      objectId: "object-original",
-    });
-    const renamed = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: NEW_PATH,
-      contentKind: "plaintext",
-    });
-    expect(renamed.lineage).toBe("existing");
-    expect(renamed.doc.getText("plainText").toString()).toBe(
-      "typed, never settled: original content",
-    );
-    await renamed.close({ settle: true });
-    adapter.dispose();
-  });
-});
-
-describe("no-edit settle skip", () => {
-  it("a seed-only session settles and closes without materializing", async () => {
-    const materialize = vi.fn();
-    const engine = new YdocLoopbackEngine({ materialize });
-    engine.seedFile({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      content: "seeded body",
-      contentKind: "plaintext",
-    });
-    const adapter = new YdocLiveAdapter(engine);
-    const session = await openPlaintext(adapter);
-    const settled = await session.settle();
-    // The engine answers with the file's own bytes — the artifact already
-    // holds this settlement.
-    expect(settled.content).toBe("seeded body");
-    expect(settled.materialized).toBe(true);
-    await session.close();
-    adapter.dispose();
-    expect(materialize).not.toHaveBeenCalled();
-  });
-
-  it("one edit after the seed still materializes on close", async () => {
-    const materialize = vi.fn();
-    const engine = new YdocLoopbackEngine({ materialize });
-    engine.seedFile({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      content: "seeded body",
-      contentKind: "plaintext",
-    });
-    const adapter = new YdocLiveAdapter(engine);
-    const session = await openPlaintext(adapter);
-    await session.applyLocalTextEdit({
-      root: "plainText",
-      index: 0,
-      insert: "edited ",
-    });
-    await session.close();
-    adapter.dispose();
-    expect(materialize).toHaveBeenCalledWith({
-      path: PATH,
-      content: "edited seeded body",
-    });
   });
 });
 

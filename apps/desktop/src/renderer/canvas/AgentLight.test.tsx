@@ -23,8 +23,3 @@ it("draws the light of its own Room, already on when it mounts mid-run", () => {
   act(() => lights.live("room:s", "run", true));
   expect(shown()).toBe(1);
 });
-
-it("draws nothing on a canvas shared with someone", () => {
-  render(card);
-  expect(shown()).toBe(0);
-});

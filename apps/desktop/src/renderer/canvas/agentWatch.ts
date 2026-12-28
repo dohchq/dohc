@@ -40,6 +40,14 @@ export function lightOf(
   }
 }
 
+/** Whether a widget shows what an agent saved under `key`. A file that was deleted is not there to show. */
+export function showsSave(source: Placement["source"], key: string, deleted: boolean): boolean {
+  if (source?.kind === "table") return key === listKey(source.datasetId, source.tableId);
+  if ((source?.kind !== "file" && source?.kind !== "app") || !key.startsWith(FILE)) return false;
+  const path = key.slice(FILE.length);
+  return showsFile(source.kind, source.path, path) && !(deleted && path === source.path);
+}
+
 type Run = { id: string; finished: boolean; endedAtMs: number };
 type Doing = { working: boolean; waiting: boolean };
 
@@ -65,8 +73,8 @@ export function createAgentWatch(deps: {
       for (const source of deps.sources())
         if (source.kind === "table" && source.datasetId === datasetId) return source.path;
     },
-    onFile: (path) => lights.hold(FILE + path),
-    onList: (datasetId, tableId) => lights.hold(listKey(datasetId, tableId)),
+    onFile: (path, deleted) => lights.saved(FILE + path, deleted),
+    onList: (datasetId, tableId) => lights.saved(listKey(datasetId, tableId)),
   });
   let started = false;
   const openedAtMs = Date.now();

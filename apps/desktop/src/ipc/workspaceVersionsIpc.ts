@@ -1,8 +1,12 @@
-import {
-  EngineMomentAuthor,
-  type WorkspaceVersionRecord,
-  type workspaceVersionOperations,
-} from "./bridgeContract";
+import type { BrowserWindow } from "electron";
+import { EngineMomentAuthor } from "./contracts/history";
+import type {
+  ActOnPrivateDraftResult,
+  ListPrivateDraftsResult,
+  PrivateDraftAction,
+  WorkspaceVersionRecord,
+  workspaceVersionOperations,
+} from "./contracts/versions";
 import type { protectedCopyOperations } from "./writeOperations";
 import {
   heldChangeAuthorsForIpc,
@@ -26,6 +30,23 @@ type VersionOperations = Pick<
   | "listRetainedCopies"
   | "deleteRetainedCopies"
 >;
+
+/**
+ * Main's private drafts for one window. Both methods derive the owner, the
+ * account and the workspace's authority themselves: the workspace id and the
+ * draft id come from the renderer. `list` answers with no drafts, rather than
+ * failing, when the window may not see any. A `list` made during an `act` must
+ * not end that act.
+ */
+export interface PrivateDrafts<Window = BrowserWindow> {
+  list(window: Window, workspaceId: string): Promise<ListPrivateDraftsResult>;
+  act(
+    window: Window,
+    workspaceId: string,
+    id: string,
+    action: PrivateDraftAction,
+  ): Promise<ActOnPrivateDraftResult>;
+}
 
 // A version as the versions menu and the CLI show it.
 export function workspaceVersionForIpc(version: {
@@ -60,7 +81,7 @@ function writtenBy(personId: string, value: unknown): boolean {
   );
 }
 
-export function workspaceVersionHandlers<Event = unknown>(dependencies: {
+export function workspaceVersionHandlers<Event = unknown, Window = BrowserWindow>(dependencies: {
   localPerson(): Promise<Extract<WriteAuthor, { kind: "human" }>>;
   neverShared(workspaceId: string): Promise<boolean>;
   authorNames(workspaceId: string, event: Event): EngineMomentAuthorNames;
@@ -75,6 +96,10 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
   windowOf(event: Event): number;
   /** The version changes, shared with agents. */
   versions: WorkspaceVersionActions;
+  /** The live window an event came from, which owns the private draft dialogs. */
+  draftWindowOf?: ((event: Event) => Window | null) | undefined;
+  /** Without it no private draft is listed and every action is unavailable. */
+  privateDrafts?: PrivateDrafts<Window> | undefined;
 }): OperationHandlers<typeof workspaceVersionOperations, Event, VersionOperation> {
   const { requireEngineCapture, notifyRenderer, activity, versions } = dependencies;
 
@@ -137,6 +162,23 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
     async discardProtectedCopy(input) {
       const capture = await requireVersionOperations(input.workspaceId);
       return await capture.discardProtectedCopy(input.id);
+    },
+
+    async listPrivateDrafts(input, { event }) {
+      const window = dependencies.draftWindowOf?.(event);
+      if (!window || !dependencies.privateDrafts) return { drafts: [] };
+      return await dependencies.privateDrafts.list(window, input.workspaceId);
+    },
+
+    async actOnPrivateDraft(input, { event }) {
+      const window = dependencies.draftWindowOf?.(event);
+      if (!window || !dependencies.privateDrafts) return { status: "unavailable" };
+      return await dependencies.privateDrafts.act(
+        window,
+        input.workspaceId,
+        input.id,
+        input.action,
+      );
     },
 
     async listRetainedCopies(input) {

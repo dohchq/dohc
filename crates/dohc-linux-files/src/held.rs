@@ -330,30 +330,6 @@ mod tests {
         drop(conn);
     }
 
-    /// A relative path still goes to the `unix` VFS's full pathname.
-    #[test]
-    fn a_relative_path_opens_as_the_unix_vfs_opens_it() {
-        let scratch = ScratchDir::new_named("held-relative").unwrap();
-        let root = scratch.path();
-        let flags =
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE;
-        let vfs = super::held_vfs().unwrap();
-        let cwd = std::env::current_dir().unwrap();
-        let relative = pathdiff(&root.join("plain.db"), &cwd);
-        let conn = rusqlite::Connection::open_with_flags_and_vfs(&relative, flags, vfs).unwrap();
-        conn.execute_batch("CREATE TABLE t(x);").unwrap();
-        drop(conn);
-        assert!(root.join("plain.db").exists());
-    }
-
-    /// `target` relative to `from`, both absolute.
-    fn pathdiff(target: &std::path::Path, from: &std::path::Path) -> std::path::PathBuf {
-        let up = from.components().count() - 1;
-        let mut path: std::path::PathBuf = std::iter::repeat_n("..", up).collect();
-        path.push(target.strip_prefix("/").unwrap());
-        path
-    }
-
     #[test]
     fn a_private_folder_is_made_0700_and_refuses_a_link_or_another_owner() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};

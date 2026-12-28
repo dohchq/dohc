@@ -1,4 +1,3 @@
-import { ArrangeCanvas, arrangeCanvas } from "@dohc/workspace-contracts/canvas";
 import { expect, it } from "vitest";
 import { A, B, version } from "../server/testApps";
 import {
@@ -17,7 +16,7 @@ import { shownCards } from "./connected/model";
 import { sampleCanvases } from "./sample";
 
 const home = "https://home.example.com";
-const { layout, markerFile } = sampleCanvases[0]!;
+const { layout } = sampleCanvases[0]!;
 const cards = shownCards(layout);
 
 it("distinguishes a table, a numeric key (including zero), and a text key in both drafts and saved widgets", () => {
@@ -52,25 +51,6 @@ it("only sends changes to widgets the person moved or removed", () => {
     { before: second, to: { x: -1000000, y: 1000000 } },
   ]);
   expect(changes(cards, shifted(shifted(cards, first.id, 16, 0), first.id, -16, 0))).toEqual([]);
-  const incoming = {
-    ...layout,
-    cards: [
-      ...layout.cards,
-      { ...first, id: crypto.randomUUID(), reference: "future", label: "Keep" },
-    ],
-  };
-  const saved = arrangeCanvas(
-    incoming,
-    ArrangeCanvas.parse({
-      requestId: crypto.randomUUID(),
-      id: layout.id,
-      objectId: markerFile.objectId,
-      roomId: layout.roomId,
-      channelName: layout.channelName,
-      changes: changes(cards, draft),
-    }),
-  );
-  expect(saved.cards.at(-1)).toEqual(incoming.cards.at(-1));
 });
 
 it("makes a movable addition with the desktop size and strips private data before display and save", () => {

@@ -1,6 +1,6 @@
 import type { sharedChannelOperations } from "./shareOperations";
 import type { OperationHandlers } from "./operationTable";
-import { ListChatChannelSharesResult } from "./bridgeContract";
+import { ListChatChannelSharesResult } from "./contracts/sharedViews";
 import {
   chatShareSessionKey,
   readRelayChatShareLanes,

@@ -932,10 +932,6 @@ fn run_operation(
 }
 
 #[cfg(test)]
-#[path = "relay_bench.rs"]
-mod relay_bench;
-
-#[cfg(test)]
 #[path = "relay_push_tests.rs"]
 mod relay_push_tests;
 

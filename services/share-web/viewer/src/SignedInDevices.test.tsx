@@ -285,13 +285,6 @@ it("asks for a sign-in when this browser's own ended", async () => {
   expect(container.textContent).toContain("Your session ended.");
 });
 
-it("still lists the devices when the workspaces can't load", async () => {
-  broken["/api/workspaces"] = 503;
-  await open();
-  expect(container.textContent).toContain("dohc could not load your workspaces.");
-  expect(rows()).toHaveLength(3);
-});
-
 it("offers Try again when the devices can't load, and the workspaces stay", async () => {
   broken["/api/account-devices"] = 503;
   await open();

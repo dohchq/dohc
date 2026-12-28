@@ -13,6 +13,19 @@ function memory() {
 const open = (storage: ReturnType<typeof memory>, onUnsaved = vi.fn()) =>
   createNeedsYouDrafts({ storageKey: "drafts", storage: () => storage, onUnsaved });
 
+it("leaves the Room draft in place if another window answered or storage is full", () => {
+  const storage = memory();
+  const first = open(storage);
+  open(storage).setChat("a", { text: "Another answer" });
+  expect(first.adoptChat("a", { text: "From Room" })).toBe(false);
+  expect(first.chat("a").text).toBe("Another answer");
+  storage.setItem = () => {
+    throw new Error("Full");
+  };
+  expect(first.adoptChat("b", { text: "From Room" })).toBe(false);
+  expect(first.hasChatDraft("b")).toBe(false);
+});
+
 it("keeps an answer begun through a restart, until it's cleared", () => {
   const storage = memory();
   const drafts = open(storage);

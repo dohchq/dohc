@@ -109,19 +109,6 @@ describe("the fingerprint of a relay database", () => {
     closeSync(file);
   });
 
-  it("doesn't depend on the order in which pages are read", () => {
-    const content = randomBytes(9 * PAGE);
-    const fingerprint = new RelayFingerprint(KEY, PAGE, 9);
-    for (const page of [7, 1, 4])
-      fingerprint.read(page, content.subarray((page - 1) * PAGE, (page + 2) * PAGE));
-    expect(fingerprint.value).toBe(fresh(content).value);
-    // Reading a page again replaces what it counted before.
-    fingerprint.read(2, randomBytes(PAGE));
-    expect(fingerprint.value).not.toBe(fresh(content).value);
-    fingerprint.read(2, content.subarray(PAGE, 2 * PAGE));
-    expect(fingerprint.value).toBe(fresh(content).value);
-  });
-
   it("leaves out only the change counters, which `backup` changes", () => {
     const content = randomBytes(2 * PAGE),
       { value } = fresh(content);

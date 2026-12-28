@@ -1,5 +1,5 @@
 import type { OperationBoundary } from "./operationTable";
-import { WorkspaceIdPayload } from "./bridgeContract";
+import { WorkspaceIdPayload } from "./contracts/fields";
 
 type RendererBoundary<Sender, Event, Operation> = {
   assertTrustedSender(event: Event): void;

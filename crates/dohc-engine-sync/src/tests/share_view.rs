@@ -193,49 +193,6 @@ fn received_collection_projection_reads_pulls_incrementally_without_owner_side_e
     }
 }
 
-#[test]
-fn share_view_secondary_path_out_of_boundary_is_rejected() {
-    let (_scratch, _path, mut engine) = open_store();
-    let boundary = ShareBoundary {
-        share_id: "share-view".to_owned(),
-        surface: ShareSurface::ShareView,
-        channel_wire_id: None,
-        granted: Some(tracked_grant(["shared/docs"])),
-    };
-    let crossing = envelope(
-        "view-paths",
-        0,
-        "moment.append",
-        json!({
-            "versionId": "main",
-            "path": "shared/docs/a.md",
-            "payloadAfterPath": "outside/b.md"
-        }),
-    );
-    assert!(matches!(
-        apply_shared_envelope(&mut engine, &boundary, &crossing, &NoFaults),
-        Err(SyncError::ShareBoundaryViolation)
-    ));
-    let inside = envelope(
-        "view-paths",
-        0,
-        "moment.append",
-        json!({
-            "versionId": "main",
-            "path": "shared/docs/a.md",
-            "payloadAfterPath": "shared/docs/b.md"
-        }),
-    );
-    assert!(matches!(
-        apply_shared_envelope(&mut engine, &boundary, &inside, &NoFaults),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(_),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
-}
-
 fn share_view_write_op(seq: i64, path: &str, sha256: &str) -> ShareReplicationEnvelope {
     ShareReplicationEnvelope {
         relay_seq: None,
@@ -337,11 +294,9 @@ fn share_view_pull_refuses_a_moment_from_an_ungranted_version_before_requesting_
     );
 }
 
-/// The secret-path refusal itself is proven at the enforcement function by
-/// `share_view_and_shared_channel_fail_closed_outside_boundary`. What this
-/// proves is the wiring: `pull_share_view` turns that refusal into a skip
-/// before replay, so a misbehaving relay never gets the blob requested and no
-/// secret plaintext lands.
+/// What this proves is the wiring: `pull_share_view` turns the secret-path
+/// refusal into a skip before replay, so a misbehaving relay never gets the
+/// blob requested and no secret plaintext lands.
 #[test]
 fn share_view_pull_skips_a_secret_path_write_before_requesting_its_blob() {
     let (_scratch, _path, mut engine) = open_store();

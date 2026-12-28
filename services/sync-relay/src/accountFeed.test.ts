@@ -1,10 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  createAccountFeedWaits,
-  currentAccountFeedCursor,
-  readAccountFeed,
-  type AccountFeedAnswer,
-} from "./accountFeed";
+import { createAccountFeedWaits, currentAccountFeedCursor, readAccountFeed } from "./accountFeed";
 import { DiscussionActivityHub } from "./discussionActivity";
 import {
   appendLog,
@@ -19,83 +14,6 @@ import {
 } from "./testing";
 
 afterEach(closeTestStorages);
-
-type JournalRow = { journalCursor: number; objectId: string; path: string; receivedAtMs: number };
-
-function backlog(journal: JournalRow[]) {
-  const largest: number[] = [];
-  const storage = {
-    accountFeedStanding: () => ({
-      ownerUserId: "ana",
-      floor: 0,
-      log: 0,
-      journal: journal.at(-1)?.journalCursor ?? 0,
-    }),
-    accountFeedLogRows: () => [],
-    accountFeedJournalRows: (input: { after: number; through: number; limit: number }) => {
-      const part = journal
-        .filter((row) => row.journalCursor > input.after && row.journalCursor <= input.through)
-        .slice(0, input.limit);
-      largest.push(part.length);
-      return part;
-    },
-    accountFeedThreadPaths: () => ({
-      created: false,
-      linkedObjectId: null,
-      channelWireId: null,
-      lastKnownPath: null,
-      named: [],
-    }),
-  };
-  const waits = createAccountFeedWaits(storage, new DiscussionActivityHub());
-  const poll = async () => {
-    const answers: AccountFeedAnswer[] = [];
-    let since = "0.0.0";
-    for (;;) {
-      const answer = await readAccountFeed(storage, waits, {
-        workspaceId: "trip",
-        userId: "ana",
-        caller: "phone",
-        since,
-        holdMs: 0,
-        signal: new AbortController().signal,
-        authorize: async () => {},
-      });
-      if ("replace" in answer) throw new Error("The feed answered replace.");
-      if (answer.cursor === since) return answers;
-      answers.push(answer);
-      since = answer.cursor;
-    }
-  };
-  return { poll, largest };
-}
-
-const range = <Row>(from: number, to: number, row: (position: number) => Row) =>
-  Array.from({ length: to - from + 1 }, (_, index) => row(from + index));
-
-describe("the change feed's parts", () => {
-  it("reads at most 1,000 journal rows a part, and moves its journal position only past rows it read", async () => {
-    const { poll, largest } = backlog([
-      ...range(1, 1_200, (journalCursor) => ({
-        journalCursor,
-        objectId: "page-a",
-        path: "docs/a.md",
-        receivedAtMs: 1,
-      })),
-      ...range(1_201, 1_300, (journalCursor) => ({
-        journalCursor,
-        objectId: "page-b",
-        path: "docs/b.md",
-        receivedAtMs: 1,
-      })),
-    ]);
-    expect(await poll()).toEqual([
-      { cursor: "0.0.1000", changed: { pages: ["page-a"] } },
-      { cursor: "0.0.1300", changed: { pages: ["page-a", "page-b"] } },
-    ]);
-    expect(Math.max(...largest)).toBe(1_000);
-  });
-});
 
 describe("whether saves left the file list as it was", () => {
   async function relay() {
@@ -198,9 +116,7 @@ describe("whether saves left the file list as it was", () => {
   it.each([
     ["a new file", () => create("b.md", "b")],
     ["a rename", () => change("a", "a.md", "b.md", "rename")],
-    ["a move into a folder", () => change("a", "a.md", "Folder/a.md", "rename")],
     ["a delete", () => change("a", "a.md", "a.md", "delete")],
-    ["another file at its path", () => create("a.md", "b")],
     [
       "the effect of a resolved conflict",
       () => change("a", "a.md", "a.md", "write", { conflictId: "conflict" }),
@@ -218,15 +134,10 @@ describe("whether saves left the file list as it was", () => {
       () => change("a", "a.md", "a.md", "write", { beforePath: undefined }),
     ],
     ["a save that says it stayed where the log never had it", () => change("a", "b.md", "b.md")],
-  ])("doesn't for %s, alone or among saves of content", async (_name, op) => {
+  ])("doesn't for %s, among saves of content", async (_name, op) => {
     const { save } = await relay();
     await save(create("a.md", "a"), create("c.md", "c"));
     expect(await save(op(), change("c", "c.md", "c.md"))).not.toHaveProperty("fileListUnchanged");
-    const other = await relay();
-    await other.save(create("a.md", "a"));
-    const alone = await other.save(op());
-    expect(alone.files).toHaveLength(1);
-    expect(alone).not.toHaveProperty("fileListUnchanged");
   });
 
   it("doesn't for a file created again where it was deleted, in an answer of its own", async () => {

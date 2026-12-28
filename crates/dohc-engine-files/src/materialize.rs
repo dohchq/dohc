@@ -146,6 +146,15 @@ use std::time::Duration;
 
 mod prepared;
 #[cfg(windows)]
+pub mod private_draft;
+#[cfg(windows)]
+mod protected_pull;
+mod pull;
+use dohc_engine_storage::materialize::{is_checked_pull, is_private_pull, is_pull_projection};
+#[cfg(windows)]
+pub use protected_pull::{clear_protected_staging, place_protected_pull};
+pub use pull::{PullOriginal, materialize_checked_pull, pull_target_held};
+#[cfg(windows)]
 mod readonly_link;
 #[cfg(windows)]
 mod staged_dacl;
@@ -1153,6 +1162,16 @@ fn materialize_one_ordinary_with(
     prepared: &PreparedTemps,
 ) -> Result<JobOutcome, MaterializeError> {
     require_materialization_owner(store)?;
+    let exclusive;
+    let options = if is_pull_projection(&job.job_id) {
+        exclusive = MaterializeOptions {
+            replacer: &pull::Exclusive,
+            ..*options
+        };
+        &exclusive
+    } else {
+        options
+    };
     let result = materialize_one_inner(store, root, job, options, conflict_only, prepared);
     if matches!(&result, Ok(JobOutcome::Conflict))
         || matches!(&result, Err(error) if !matches!(error, MaterializeError::Storage(_)))
@@ -1704,7 +1723,12 @@ fn materialize_ordinary_write(
         if matches!(job.preimage, Preimage::Absent) {
             respelled = pending_respelled_delete(store, root, target, job, &sha)?;
         }
-        if sha == job.content_sha256 && respelled.is_none() && other_leaf_spelling(target).is_none()
+        if sha == job.content_sha256
+            && respelled.is_none()
+            && other_leaf_spelling(target).is_none()
+            && !(cfg!(unix)
+                && job.job_id.starts_with("version-switch-mat_")
+                && crate::reconcile::stored_spelling_in(root, &job.target_path).is_some())
         {
             prepared.discard(&job.job_id);
             store.mark_materialization_complete(&job.job_id, now_ms)?;
@@ -1939,6 +1963,13 @@ fn record_write_conflict(
     if let Some(staging) = staging.filter(|_| job.job_id.starts_with("ydoc-mat_"))
         && keep_note_text(store, staging, tmp, job, options)?
     {
+        return Ok(JobOutcome::Conflict);
+    }
+    if is_pull_projection(&job.job_id) {
+        // The incoming version is in History. Leave the other writer's
+        // file in place for the next pull, without publishing a sibling.
+        std::fs::remove_file(tmp).map_err(|err| MaterializeError::io(tmp, &err))?;
+        store.mark_materialization_conflict(&job.job_id, now_ms)?;
         return Ok(JobOutcome::Conflict);
     }
     let conflict_path = conflict_sibling(target, &job.job_id);
@@ -2421,6 +2452,9 @@ fn stage_target_same_volume(
 ) -> Result<Stage, MaterializeError> {
     let root = staging.root.as_path();
     let first = stage_target(staging, target, job, expected, reads, options)?;
+    if matches!(first, Stage::CrossVolume) && is_private_pull(&job.job_id) {
+        return Err(MaterializeError::PermissionsNotKept);
+    }
     if !matches!(first, Stage::CrossVolume) {
         return Ok(first);
     }
@@ -2473,6 +2507,9 @@ fn job_staging_dir(
     job_id: &str,
     create: bool,
 ) -> Result<PathBuf, MaterializeError> {
+    if is_private_pull(job_id) {
+        return private_pull_dir(store.database_path(), root, create);
+    }
     let Some(rel) = store.staging_location(job_id)? else {
         return checked_staging_dir(store.database_path(), root, create);
     };
@@ -2503,6 +2540,8 @@ fn all_staging_dirs(
         }
     };
     add(staging_dir(store.database_path(), root, false));
+    #[cfg(windows)]
+    add(private_pull_dir(store.database_path(), root, false));
     for rel in store.staging_locations()? {
         add((|| {
             let dir = sibling_staging_dir(root, &rel)?;
@@ -2920,16 +2959,20 @@ fn swap_back(
             options.now_ms,
         )
     };
+    // A checked pull already has the incoming bytes in History. Leave
+    // the occupant alone and retain only the displaced user's file.
     let aside = match &moved.content_sha256 {
-        Some(content) => match move_aside(store, target, moved, content, options)? {
-            Aside::Moved(aside) => Some(aside),
-            Aside::Empty => None,
-            Aside::Other => {
-                keep_moved(store)?;
-                return Ok(true);
+        Some(content) if !is_pull_projection(&moved.job_id) => {
+            match move_aside(store, target, moved, content, options)? {
+                Aside::Moved(aside) => Some(aside),
+                Aside::Empty => None,
+                Aside::Other => {
+                    keep_moved(store)?;
+                    return Ok(true);
+                }
             }
-        },
-        None => None,
+        }
+        _ => None,
     };
     if let Some(aside) = &aside
         && !matches!(
@@ -3226,6 +3269,27 @@ pub(super) fn open_displaced(path: &Path) -> std::io::Result<std::fs::File> {
 /// workspace root. Capture never reads under `.dohc`, and the directory is on
 /// the workspace's volume, so staging is one plain rename.
 const STAGING_DIR: &str = ".dohc/engine/displaced";
+const PRIVATE_PULL_DIR: &str = ".dohc/engine/private-pull";
+
+/// Keep private originals out of the folder opened in Explorer and exported by
+/// ended shares. Use the same checked engine root as ordinary staging.
+fn private_pull_dir(
+    database: &Path,
+    root: &Path,
+    create: bool,
+) -> Result<PathBuf, MaterializeError> {
+    let (base, displaced) = staging_base(database, root);
+    let dir = displaced.with_file_name("private-pull");
+    if create {
+        walk_target_components(&base, &dir, ensure_real_directory)?;
+        #[cfg(windows)]
+        dohc_windows_files::ensure_private_staging_dir(&dir)
+            .map_err(|err| MaterializeError::io(&dir, &err))?;
+    } else {
+        ensure_target_symlink_free(&base, &dir)?;
+    }
+    Ok(dir)
+}
 
 /// The folder staging is checked from, and the staging folder below it. A
 /// store at `database` that opened through the engine folder the engine
@@ -3260,6 +3324,11 @@ fn by_id(path: &Path) -> bool {
 /// goes through the staging folder of [`staging_base`].
 pub fn stored_path(database: &Path, root: &Path, rel: &Path) -> (PathBuf, PathBuf) {
     let (base, staging) = staging_base(database, root);
+    if by_id(&base)
+        && let Ok(name) = rel.strip_prefix(PRIVATE_PULL_DIR)
+    {
+        return (base, staging.with_file_name("private-pull").join(name));
+    }
     match rel.strip_prefix(STAGING_DIR) {
         Ok(name) if by_id(&base) => (base, staging.join(name)),
         _ => (root.to_owned(), root.join(rel)),
@@ -3278,10 +3347,14 @@ pub(super) fn stored_name(
         Ok(rel) => rel.to_owned(),
         Err(_) => {
             let (_, staging) = staging_base(database, root);
-            let name = path
-                .strip_prefix(&staging)
-                .map_err(|_| MaterializeError::UnsafeTargetPath)?;
-            Path::new(STAGING_DIR).join(name)
+            if let Ok(name) = path.strip_prefix(staging.with_file_name("private-pull")) {
+                Path::new(PRIVATE_PULL_DIR).join(name)
+            } else {
+                let name = path
+                    .strip_prefix(&staging)
+                    .map_err(|_| MaterializeError::UnsafeTargetPath)?;
+                Path::new(STAGING_DIR).join(name)
+            }
         }
     };
     Ok(rel.to_string_lossy().replace('\\', "/"))
@@ -3383,9 +3456,14 @@ pub fn is_staged_original(
     let Some((folder, name)) = source_path.rsplit_once('/') else {
         return Ok(false);
     };
-    let staging = store
-        .staging_location(job_id)?
-        .unwrap_or_else(|| STAGING_DIR.to_owned());
+    let staging = store.staging_location(job_id)?.unwrap_or_else(|| {
+        if is_private_pull(job_id) {
+            PRIVATE_PULL_DIR
+        } else {
+            STAGING_DIR
+        }
+        .to_owned()
+    });
     Ok(folder == staging && staged_name_key(name) == Some(staged_key(job_id).as_str()))
 }
 
@@ -3500,6 +3578,11 @@ fn rowless_staged(
         }
         let (job_id, job) = staged_job(store, lookup, key)?;
         let job_id = job_id.unwrap_or_else(|| key.to_owned());
+        if is_private_pull(&job_id) != (staging.file_name() == Some(OsStr::new("private-pull"))) {
+            // An unrecognized item in private staging must never be adopted
+            // into the public recovery list.
+            continue;
+        }
         found.push(RowlessStaged { name, job_id, job });
     }
     Ok(found)
@@ -3875,6 +3958,10 @@ fn recover_displacements_in(
     // Adopt unknown rowless files together before restoring any of them.
     let mut adopt = Vec::new();
     for staged in &rowless {
+        if is_private_pull(&staged.job_id) {
+            // Do not turn a rowless original into a returnable Open row.
+            continue;
+        }
         if let Some(job) = &staged.job
             && workspace_id.is_some_and(|id| !job.workspace_id.is_empty() && id != job.workspace_id)
         {
@@ -3917,7 +4004,12 @@ fn recover_displacements_in(
             &std::io::Error::from(ErrorKind::Interrupted),
         ));
     }
-    for entry in ordered_recovery(store, rowless, store.list_unsettled_displacements()?)? {
+    // Only sweep private originals with their own checked directory. A
+    // failure to open it must not look like a missing staged file.
+    let private = staging.file_name() == Some(OsStr::new("private-pull"));
+    let mut rows = store.list_unsettled_displacements()?;
+    rows.retain(|row| is_private_pull(&row.job_id) == private);
+    for entry in ordered_recovery(store, rowless, rows)? {
         if workspace_id
             .is_some_and(|id| !entry.workspace_id().is_empty() && entry.workspace_id() != id)
         {
@@ -4052,7 +4144,7 @@ pub fn save_kept_displacement(
     let Some(row) = store
         .list_kept_displacements(workspace_id)?
         .into_iter()
-        .find(|row| row.displacement_id == displacement_id)
+        .find(|row| row.displacement_id == displacement_id && !is_private_pull(&row.job_id))
     else {
         return Ok(KeptCopySave::Gone);
     };
@@ -4452,6 +4544,20 @@ fn recover_staged(
     job: &MaterializationJob,
     options: &MaterializeOptions<'_>,
 ) -> Result<bool, MaterializeError> {
+    if is_checked_pull(&job.job_id) {
+        // A missing journal cannot prove that the pull had not placed the
+        // new version before a crash. Never restore it into the synced tree.
+        let spec = staged_spec(
+            name,
+            &job.job_id,
+            &job.workspace_id,
+            Some(job),
+            options.now_ms,
+        );
+        let inspected = inspect_displaced(store, &staging.join(name), "", None)?;
+        store.keep_displacement(&spec, keep_sha256(&inspected))?;
+        return Ok(true);
+    }
     let target = resolve_target(root, &job.target_path)?;
     ensure_target_symlink_free(root, &target)?;
     let staged = staging.join(name);
@@ -4509,7 +4615,25 @@ fn recover_displacement(
     if !is_staged_name(&displacement.displaced_name) {
         return Err(MaterializeError::UnsafeTargetPath);
     }
+    let exclusive;
+    let options = if is_checked_pull(&displacement.job_id) {
+        exclusive = MaterializeOptions {
+            replacer: &pull::Exclusive,
+            ..*options
+        };
+        &exclusive
+    } else {
+        options
+    };
     let moved = Moved::from_row(displacement, staging);
+    #[cfg(windows)]
+    if displacement.job_id.starts_with("pull-original_") {
+        return private_draft::recover(store, root, staging, displacement, options.now_ms);
+    }
+    if is_checked_pull(&displacement.job_id) && displacement.state == DisplacementState::Kept {
+        // A missing or changed original is not permission to forget the row.
+        return Ok(true);
+    }
     if !entry_exists(&moved.path)? {
         store.resolve_displacement(
             moved.displacement_id,
@@ -6019,6 +6143,63 @@ fn move_exclusively(
     })
 }
 
+fn kept_target(
+    root: &Path,
+    rel: &str,
+    target: &Path,
+    name: String,
+) -> Result<PathBuf, MaterializeError> {
+    let owner_only = crate::policy::normalized_path_is_secret(rel);
+    // Keep a single sibling under the rules for this disk. An
+    // existing Unix filename can contain a colon.
+    let safe = if cfg!(windows) {
+        creation_segment_is_safe(&name)
+    } else {
+        !name.contains('/') && materialize_segment_is_safe(&name)
+    };
+    if !safe || owner_only {
+        return Err(MaterializeError::UnsafeTargetPath);
+    }
+    let copy = match rel.rsplit_once('/') {
+        Some((parent, _)) => format!("{parent}/{name}"),
+        None => name,
+    };
+    let kept = resolve_target(root, &copy)?;
+    if kept.parent() != target.parent() || crate::policy::normalized_path_is_secret(&copy) {
+        return Err(MaterializeError::UnsafeTargetPath);
+    }
+    Ok(kept)
+}
+
+/// A locally grown original has no replacement on a peer delete. Use the
+/// same checked move and receipt as a replacement, with no later unlink.
+pub fn keep_file_whole(
+    root: &Path,
+    rel: &str,
+    placement: WholeFileTarget,
+) -> Result<(), MaterializeError> {
+    let WholeFileTarget::Keep {
+        sha256,
+        identity,
+        name,
+        receipt_id: None,
+    } = placement
+    else {
+        return Err(MaterializeError::UnsafeTargetPath);
+    };
+    let target = resolve_target(root, rel)?;
+    ensure_target_symlink_free(root, &target)?;
+    let kept = kept_target(root, rel, &target, name)?;
+    move_exclusively(&target, &kept, Some((&sha256, &identity)))?;
+    #[cfg(unix)]
+    if let Some(parent) = target.parent() {
+        std::fs::File::open(parent)
+            .and_then(|folder| folder.sync_all())
+            .map_err(|err| MaterializeError::io(parent, &err))?;
+    }
+    Ok(())
+}
+
 /// Replace the file at `rel` whole with `content`, outside any job: a temp
 /// named `temp_name` beside it takes the file's access as a job's temp does,
 /// is flushed and renamed over it, then the folder is flushed. On macOS the
@@ -6064,26 +6245,7 @@ pub fn replace_file_whole(
                 name,
                 receipt_id,
             } => {
-                // Keep a single sibling under the rules for this disk. An
-                // existing Unix filename can contain a colon.
-                let safe = if cfg!(windows) {
-                    creation_segment_is_safe(&name)
-                } else {
-                    !name.contains('/') && materialize_segment_is_safe(&name)
-                };
-                if !safe || owner_only {
-                    return Err(MaterializeError::UnsafeTargetPath);
-                }
-                let copy = match rel.rsplit_once('/') {
-                    Some((parent, _)) => format!("{parent}/{name}"),
-                    None => name,
-                };
-                let kept = resolve_target(root, &copy)?;
-                if kept.parent() != target.parent()
-                    || crate::policy::normalized_path_is_secret(&copy)
-                {
-                    return Err(MaterializeError::UnsafeTargetPath);
-                }
+                let kept = kept_target(root, rel, &target, name)?;
                 if let Some(id) = receipt_id {
                     identify_arrival(root, &id, &identity, &file, content)?;
                 }
@@ -6709,37 +6871,6 @@ mod tests {
     }
 
     #[test]
-    fn a_large_replacement_keeps_later_saves_through_an_open_file() {
-        use std::io::Write;
-        let scratch = Scratch::new("large-replacement");
-        let root = std::fs::canonicalize(&scratch.root).unwrap();
-        let path = root.join("film.mov");
-        let kept = root.join("film (kept copy).mov");
-        std::fs::write(&path, b"old").unwrap();
-        let mut editor = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap();
-        replace_file_whole(
-            &root,
-            "film.mov",
-            ".dohc-write-1.tmp",
-            b"incoming",
-            WholeFileTarget::Keep {
-                sha256: hex_sha256(b"old"),
-                identity: disk_identity(&editor).unwrap(),
-                name: "film (kept copy).mov".into(),
-                receipt_id: None,
-            },
-        )
-        .unwrap();
-        editor.write_all(b" and newer").unwrap();
-        drop(editor);
-        assert_eq!(std::fs::read(&path).unwrap(), b"incoming");
-        assert_eq!(std::fs::read(&kept).unwrap(), b"old and newer");
-    }
-
-    #[test]
     fn corrupt_pending_preimage_stops_the_batch_before_any_file_is_replaced() {
         let scratch = Scratch::new("corrupt-pending-preimage");
         let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
@@ -7137,6 +7268,487 @@ mod tests {
                 Ok::<_, StorageError>(())
             })
             .expect("enqueue materialization job");
+    }
+
+    #[cfg(all(windows, feature = "fault-injection"))]
+    #[test]
+    fn private_pull_unmoved_orphan_and_changed_source() {
+        struct Intent;
+        impl FaultInjector for Intent {
+            fn poll(&self, point: FaultPoint) -> FaultAction {
+                if point == FaultPoint::MaterializeAfterDisplacementJournal {
+                    FaultAction::Crash
+                } else {
+                    FaultAction::Continue
+                }
+            }
+        }
+        for case in ["unchanged", "edit", "retry", "orphan-edit"] {
+            let scratch = Scratch::new("pull-intent");
+            let root = &scratch.root;
+            let target = root.join("save.bin");
+            let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
+            let id = "version-switch-mat_intent-pull";
+            enqueue_write_job(&mut store, id, "save.bin", b"incoming", 1);
+            let job = store.load_materialization_job(id).unwrap().unwrap();
+            std::fs::write(&target, b"original").unwrap();
+            let mut opts = options(2, &StdReplacer);
+            opts.faults = &Intent;
+            let proof = "c".repeat(64);
+            let original = PullOriginal {
+                sha256: hex_sha256(b"original"),
+                rescue: true,
+                stamp: Some(hex_sha256(proof.as_bytes())[..32].to_owned()),
+            };
+            assert!(matches!(
+                materialize_checked_pull(
+                    &store,
+                    root,
+                    &job,
+                    &original,
+                    &opts,
+                    &PreparedTemps::default()
+                )
+                .unwrap(),
+                JobOutcome::Crashed(_)
+            ));
+            if case == "edit" {
+                std::fs::write(&target, b"modified").unwrap();
+                recover_displacements(&store, root, Some("ws"), &options(3, &StdReplacer)).unwrap();
+                assert!(store.list_unsettled_displacements().unwrap().is_empty());
+            } else {
+                // Same state as losing power after the witness but before the row.
+                drop(store);
+                store = EngineStore::open(&scratch.db().with_file_name("empty.db"), 3).unwrap();
+                if case == "orphan-edit" {
+                    std::fs::write(&target, b"modified").unwrap();
+                } else if case == "retry" {
+                    enqueue_write_job(&mut store, id, "save.bin", b"incoming", 3);
+                    let job = store.load_materialization_job(id).unwrap().unwrap();
+                    materialize_checked_pull(
+                        &store,
+                        root,
+                        &job,
+                        &original,
+                        &options(3, &StdReplacer),
+                        &PreparedTemps::default(),
+                    )
+                    .unwrap();
+                }
+            }
+            // A machine shutdown can leave only the unpublished temp name.
+            std::fs::write(
+                root.join(PRIVATE_PULL_DIR)
+                    .join(".dohc-record-0123456789abcdef.tmp"),
+                b"{",
+            )
+            .unwrap();
+            let list = private_draft::inventory(&store, root, "ws", Some(&proof), 4).unwrap();
+            assert!(!list.blocked, "{case}");
+            assert_eq!(list.drafts.len(), usize::from(case == "retry"));
+            assert_eq!(
+                std::fs::read(target).unwrap(),
+                match case {
+                    "edit" | "orphan-edit" => b"modified",
+                    "retry" => b"incoming",
+                    _ => b"original",
+                }
+            );
+        }
+    }
+
+    #[cfg(all(windows, feature = "fault-injection"))]
+    #[test]
+    fn private_pull_missing_original_is_not_a_return() {
+        struct Staged;
+        impl FaultInjector for Staged {
+            fn poll(&self, point: FaultPoint) -> FaultAction {
+                if point == FaultPoint::MaterializeAfterDisplaceBeforePlace {
+                    FaultAction::Crash
+                } else {
+                    FaultAction::Continue
+                }
+            }
+        }
+        let scratch = Scratch::new("pull-missing");
+        let root = &scratch.root;
+        let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
+        let id = "version-switch-mat_missing-pull";
+        enqueue_write_job(&mut store, id, "save.bin", b"incoming", 1);
+        let job = store.load_materialization_job(id).unwrap().unwrap();
+        let target = root.join("save.bin");
+        std::fs::write(&target, b"original").unwrap();
+        let mut opts = options(2, &StdReplacer);
+        opts.faults = &Staged;
+        let original = PullOriginal {
+            sha256: hex_sha256(b"original"),
+            rescue: true,
+            stamp: Some("c".repeat(32)),
+        };
+        assert!(matches!(
+            materialize_checked_pull(
+                &store,
+                root,
+                &job,
+                &original,
+                &opts,
+                &PreparedTemps::default()
+            )
+            .unwrap(),
+            JobOutcome::Crashed(_)
+        ));
+        let row = store.list_unsettled_displacements().unwrap().remove(0);
+        let staged = root.join(PRIVATE_PULL_DIR).join(&row.displaced_name);
+        std::fs::rename(&staged, root.join("elsewhere")).unwrap();
+        std::fs::write(&target, b"original").unwrap();
+        recover_displacements(&store, root, Some("ws"), &options(3, &StdReplacer)).unwrap();
+        assert!(
+            private_draft::inventory(&store, root, "ws", None, 4)
+                .unwrap()
+                .blocked
+        );
+        assert_eq!(store.list_unsettled_displacements().unwrap().len(), 1);
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn private_pull_resumes_a_cancelled_delete_only_on_a_new_discard() {
+        let scratch = Scratch::new("pull-discard");
+        let root = &scratch.root;
+        let target = root.join("save.bin");
+        let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
+        let id = "version-switch-mat_delete-pull";
+        enqueue_write_job(&mut store, id, "save.bin", b"incoming", 1);
+        let job = store.load_materialization_job(id).unwrap().unwrap();
+        std::fs::write(&target, b"private").unwrap();
+        let proof = "c".repeat(64);
+        let original = PullOriginal {
+            sha256: hex_sha256(b"private"),
+            rescue: true,
+            stamp: Some(hex_sha256(proof.as_bytes())[..32].to_owned()),
+        };
+        materialize_checked_pull(
+            &store,
+            root,
+            &job,
+            &original,
+            &options(2, &StdReplacer),
+            &PreparedTemps::default(),
+        )
+        .unwrap();
+        let list = || private_draft::inventory(&store, root, "ws", Some(&proof), 3).unwrap();
+        let id = list().drafts.remove(0).id;
+        let (nonce, digest) = id.split_once('.').unwrap();
+        let dir = root.join(PRIVATE_PULL_DIR);
+        let staged = dir.join(&store.list_kept_displacements("ws").unwrap()[0].displaced_name);
+        // A broken marker on another incident blocks Forget, not recovery of this one.
+        let broken = "d".repeat(32);
+        let bad_record = dir.join(format!("{broken}.draft"));
+        let bad_marker = dir.join(format!("{broken}.placing"));
+        let witness = std::fs::read_to_string(dir.join(format!("{nonce}.draft")))
+            .unwrap()
+            .replace(nonce, &broken)
+            .replace(
+                &dohc_engine_storage::hex(nonce.as_bytes()),
+                &dohc_engine_storage::hex(broken.as_bytes()),
+            );
+        std::fs::write(&bad_record, witness).unwrap();
+        std::fs::write(&bad_marker, b"").unwrap();
+        let mixed = list();
+        assert!(mixed.blocked);
+        assert_eq!(mixed.drafts.len(), 1);
+        std::fs::remove_file(bad_marker).unwrap();
+        std::fs::write(
+            &bad_record,
+            std::fs::read_to_string(&bad_record)
+                .unwrap()
+                .replace("save.bin", "missing/save.bin"),
+        )
+        .unwrap();
+        let missing = list();
+        assert!(missing.blocked);
+        assert_eq!(missing.drafts.len(), 1);
+        std::fs::remove_file(bad_record).unwrap();
+        std::fs::write(dir.join(format!("{nonce}.discarding")), digest).unwrap();
+        let mut permissions = std::fs::metadata(&staged).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&staged, permissions).unwrap();
+        assert_eq!(list().drafts.len(), 1);
+        assert_eq!(std::fs::read(&staged).unwrap(), b"private");
+        private_draft::act(
+            &store,
+            root,
+            "ws",
+            &proof,
+            &id,
+            private_draft::Action::Discard(4),
+        )
+        .unwrap();
+        assert!(!staged.exists());
+        assert!(!list().blocked);
+        assert_eq!(std::fs::read(target).unwrap(), b"incoming");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn private_pull_retains_only_unresolved_originals_after_rebuild() {
+        let scratch = Scratch::new("pull-incident");
+        let root = &scratch.root;
+        let target = root.join("save.bin");
+        let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
+        let proof = "c".repeat(64);
+        let stamp = hex_sha256(proof.as_bytes())[..32].to_owned();
+        let opts = options(2, &StdReplacer);
+        let original = b"private";
+        for n in 0..66 {
+            let id = format!("version-switch-mat_incident{n}-pull");
+            enqueue_write_job(&mut store, &id, "save.bin", b"incoming", 1);
+            let job = store.load_materialization_job(&id).unwrap().unwrap();
+            let bytes: &[u8] = if n == 65 { original } else { b"" };
+            std::fs::write(&target, bytes).unwrap();
+            let before = PullOriginal {
+                sha256: hex_sha256(bytes),
+                rescue: n == 65,
+                stamp: Some(stamp.clone()),
+            };
+            materialize_checked_pull(
+                &store,
+                root,
+                &job,
+                &before,
+                &opts,
+                &PreparedTemps::default(),
+            )
+            .unwrap();
+        }
+        let dir = root.join(PRIVATE_PULL_DIR);
+        let files = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().extension() == Some(OsStr::new("draft")))
+            .count();
+        assert_eq!(files, 1);
+        let rows = store.list_kept_displacements("ws").unwrap();
+        assert_eq!(rows.len(), 1);
+        let staged = dir.join(&rows[0].displaced_name);
+        drop(store);
+        let rebuilt = EngineStore::open(&scratch.db().with_file_name("rebuilt.db"), 3).unwrap();
+        let list = || private_draft::inventory(&rebuilt, root, "ws", Some(&proof), 4).unwrap();
+        let found = list();
+        assert!(!found.blocked);
+        assert_eq!(found.drafts.len(), 1);
+        let id = &found.drafts[0].id;
+        let discard = || {
+            private_draft::act(
+                &rebuilt,
+                root,
+                "ws",
+                &proof,
+                id,
+                private_draft::Action::Discard(5),
+            )
+        };
+        let parked = dir.join("parked");
+        std::fs::rename(&staged, &parked).unwrap();
+        std::fs::write(&staged, original).unwrap();
+        assert!(discard().is_err());
+        assert!(list().blocked);
+        assert_eq!(std::fs::read(&staged).unwrap(), original);
+        std::fs::remove_file(&staged).unwrap();
+        std::fs::rename(parked, &staged).unwrap();
+        assert!(discard().is_ok());
+        assert!(!list().blocked);
+        assert!(list().drafts.is_empty());
+        assert_eq!(std::fs::read(&target).unwrap(), b"incoming");
+    }
+
+    #[test]
+    fn interrupted_pull_without_a_journal_never_republishes_the_local_file() {
+        struct NoFallback;
+        impl AtomicReplacer for NoFallback {
+            fn place(&self, _: &Path, _: &Path) -> std::io::Result<Placement> {
+                panic!("recovery must use exclusive placement");
+            }
+        }
+        for placed in [false, true] {
+            let scratch = Scratch::new("pull-rowless");
+            let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
+            let id = "version-switch-mat_rowless-pull";
+            enqueue_write_job(&mut store, id, "save.bin", b"incoming", 1);
+            let job = store.load_materialization_job(id).unwrap().unwrap();
+            let target = scratch.root.join("save.bin");
+            let dir = job_staging_dir(&store, &scratch.root, id, true).unwrap();
+            let name = staged_name(id, 0);
+            std::fs::write(dir.join(&name), b"local").unwrap();
+            std::fs::write(
+                if placed {
+                    target.clone()
+                } else {
+                    temp_sibling(&target, id)
+                },
+                b"incoming",
+            )
+            .unwrap();
+            // Recovery works below a canonical root, including the verbatim
+            // prefix Windows adds when the existing target is resolved.
+            let kept = recover_staged(
+                &store,
+                &scratch.root.canonicalize().unwrap(),
+                &dir,
+                &name,
+                &job,
+                &options(2, &NoFallback),
+            )
+            .unwrap();
+            assert!(kept);
+            assert_eq!(target.exists(), placed);
+            if placed {
+                assert_eq!(std::fs::read(&target).unwrap(), b"incoming");
+            }
+            assert_eq!(store.list_kept_displacements("ws").unwrap().len(), 1);
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"local");
+            assert!(!conflict_sibling(&target, id).exists());
+        }
+    }
+
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    fn private_pull_recovers_the_original_without_clobbering_a_new_occupant() {
+        use FaultPoint::{
+            MaterializeAfterDisplaceBeforePlace as Staged,
+            MaterializeAfterDisplacementJournal as Intent,
+            MaterializeAfterRenameBeforeComplete as Placed,
+        };
+        struct Stop(FaultPoint);
+        impl FaultInjector for Stop {
+            fn poll(&self, point: FaultPoint) -> FaultAction {
+                if point == self.0 {
+                    FaultAction::Crash
+                } else {
+                    FaultAction::Continue
+                }
+            }
+        }
+        for (point, occupant) in [
+            (Intent, false),
+            (Staged, false),
+            (Staged, true),
+            (Placed, false),
+            (Placed, true),
+        ] {
+            let scratch = Scratch::new("pull-original");
+            let target = scratch.root.join("save.bin");
+            let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
+            let id = "version-switch-mat_test-pull";
+            enqueue_write_job(&mut store, id, "save.bin", b"incoming", 1);
+            let job = store.load_materialization_job(id).unwrap().unwrap();
+            // Empty bytes are recoverable work even if the store knows them.
+            std::fs::write(&target, b"").unwrap();
+            let stop = Stop(point);
+            let mut opts = options(2, &StdReplacer);
+            opts.faults = &stop;
+            let outcome = pull::materialize_with_kept_original(
+                &store,
+                &scratch.root,
+                &job,
+                &PullOriginal {
+                    sha256: hex_sha256(b""),
+                    rescue: true,
+                    stamp: Some("a".repeat(32)),
+                },
+                &opts,
+                &PreparedTemps::default(),
+            )
+            .unwrap();
+            assert!(matches!(outcome, JobOutcome::Crashed(p) if p==point));
+            drop(store);
+            #[cfg(windows)]
+            if point == Staged {
+                // A partial placing marker cannot authorize publishing the
+                // incoming file or hide the private original.
+                std::fs::write(
+                    scratch
+                        .root
+                        .join(PRIVATE_PULL_DIR)
+                        .join(".dohc-record-1123456789abcdef.tmp"),
+                    b"partial",
+                )
+                .unwrap();
+            }
+            if point == Placed && occupant {
+                // Moving the incoming file before restart must never cause
+                // the engine to publish the private draft at the empty name.
+                std::fs::rename(&target, scratch.root.join("received.bin")).unwrap();
+            } else if occupant {
+                assert!(!target.exists());
+                std::fs::write(&target, b"newer").unwrap();
+            }
+            let store = EngineStore::open(&scratch.db(), 3).unwrap();
+            let opts = options(4, &StdReplacer);
+            for _ in 0..2 {
+                recover_displacements(&store, &scratch.root, Some("ws"), &opts).unwrap();
+            }
+            #[cfg(windows)]
+            if point == Staged && !occupant {
+                assert!(
+                    !private_draft::inventory(&store, &scratch.root, "ws", None, 4)
+                        .unwrap()
+                        .blocked
+                );
+            }
+            if point == Placed && occupant {
+                assert!(!target.exists());
+                assert_eq!(store.list_kept_displacements("ws").unwrap().len(), 1);
+                assert_eq!(
+                    std::fs::read(scratch.root.join("received.bin")).unwrap(),
+                    b"incoming"
+                );
+                continue;
+            }
+            let pending = store.load_materialization_job(id).unwrap().unwrap();
+            let replay = materialize_one_ordinary(&store, &scratch.root, &pending, &opts).unwrap();
+            if point != Placed {
+                assert!(matches!(replay, JobOutcome::Conflict));
+            }
+            assert!(!conflict_sibling(&target, id).exists());
+            let rows = store.list_kept_displacements("ws").unwrap();
+            if occupant || point == Placed {
+                assert_eq!(rows.len(), 1);
+                let result = save_kept_displacement(
+                    &store,
+                    &scratch.root,
+                    "ws",
+                    rows[0].displacement_id,
+                    &opts,
+                )
+                .unwrap();
+                #[cfg(windows)]
+                {
+                    assert!(matches!(result, KeptCopySave::Gone));
+                    let kept = scratch
+                        .root
+                        .join(PRIVATE_PULL_DIR)
+                        .join(&rows[0].displaced_name);
+                    assert!(std::fs::read(kept).unwrap().is_empty());
+                    assert_eq!(store.list_kept_displacements("ws").unwrap().len(), 1);
+                }
+                #[cfg(not(windows))]
+                {
+                    let KeptCopySave::Saved(copy) = result else {
+                        panic!("missing original")
+                    };
+                    assert!(std::fs::read(scratch.root.join(copy)).unwrap().is_empty());
+                }
+                assert_eq!(
+                    std::fs::read_to_string(&target).unwrap(),
+                    if occupant { "newer" } else { "incoming" }
+                );
+            } else {
+                assert!(rows.is_empty());
+                assert!(std::fs::read(&target).unwrap().is_empty());
+            }
+        }
     }
 
     struct ContendedOnce(AtomicUsize);

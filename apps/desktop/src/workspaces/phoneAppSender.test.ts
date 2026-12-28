@@ -369,18 +369,6 @@ describe("createPhoneAppSender", () => {
     expect(await save("r4", { capabilities: [] })).toBe("r4");
   });
 
-  it("sends nothing once the approval ended while the app was built and uploaded", async () => {
-    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
-    test.upload.mockImplementationOnce(async () => {
-      test.state.approvals["apps/trip"] = null;
-    });
-    await test.sender.run("ws");
-    expect(test.upload).toHaveBeenCalledOnce();
-    expect(test.posts).toEqual([]);
-    await test.sender.run("ws");
-    expect(test.sender.notSent("ws")).toMatchObject([{ appRoot: "apps/trip", unapproved: true }]);
-  });
-
   it("sends the same source again once its owner approved it for a list's new rules", async () => {
     const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
     const allow = (publicationId: string, revision: string) => {

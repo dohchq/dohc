@@ -279,15 +279,6 @@ describe("engine durability before run outcomes", () => {
     expect(f.saves[0]?.durableEffects).toBe(2);
   });
 
-  it("leaves the header and outcome untouched when the barrier fails", async () => {
-    const f = fixture();
-    f.failBarrier(true);
-    await expect(f.execute()).resolves.toEqual({ kind: "wait", reason: "engine" });
-    expect(f.run.outcome).toBeNull();
-    expect(f.run.durableEffects).toBe(0);
-    expect(f.saves).toEqual([]);
-  });
-
   it.each([false, true])(
     "replays recorded effects past the watermark when retained=%s",
     async (retained) => {

@@ -8,7 +8,6 @@ import { waitForPathMoments } from "../src/workspaces/waitForPathMoments";
 import { probeRelayWorkspace } from "../src/workspaces/relayWorkspaceProbe";
 import { installWorkspaceDataKey } from "../src/workspaces/workspaceDataKey";
 import { bootstrapJoinedWorkspace } from "../src/workspaces/workspaceJoinEnrollment";
-import { waitForVisibleAnimations } from "./helpers/animations";
 import { openLiveDaemonWorkspace } from "./helpers/daemonSeed";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { ydocLineageClaimStatus } from "./helpers/engineDb";
@@ -533,28 +532,10 @@ test("@two-computer-conflict an agent's file save on one device opens a conflict
     await expect(page.getByTestId("version-conflict-waiting")).toHaveText(
       "A newer version from another computer is waiting. It comes in after you resolve this conflict.",
     );
-    for (const theme of ["light", "dark"] as const) {
-      await page.evaluate(async (value) => {
-        document.documentElement.setAttribute("data-theme", value);
-        void getComputedStyle(document.body).backgroundColor;
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      }, theme);
-      await waitForVisibleAnimations(page);
-      await test.info().attach(`waiting-version-card-${theme}.png`, {
-        body: await reviewCard.screenshot(),
-        contentType: "image/png",
-      });
-    }
-    await page.evaluate(() => document.documentElement.removeAttribute("data-theme"));
-
     await waitForCliEndpoint(temp.homeDir);
     const listedForAgents = JSON.parse(
       (await runDohcCli(temp, ["--json", "version", "conflicts"])).stdout,
     ) as { conflicts: Array<{ conflictId: string; waiting?: unknown }> };
-    await test.info().attach("dohc_list_version_conflicts.json", {
-      body: JSON.stringify(listedForAgents, null, 2),
-      contentType: "application/json",
-    });
     expect(listedForAgents.conflicts).toHaveLength(1);
     expect(listedForAgents.conflicts[0]).toMatchObject({
       conflictId: conflict.conflictId,

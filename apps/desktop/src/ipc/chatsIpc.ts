@@ -12,7 +12,8 @@ import {
   createActorPresentationRequest,
   ownActorPresentation,
 } from "../workspaces/actorPresentation";
-import type { ActorPresentation, ChatDecisionRecord, ChatThreadWorkRecord } from "./bridgeContract";
+import type { ChatDecisionRecord, ChatThreadWorkRecord } from "./contracts/chat";
+import type { ActorPresentation } from "./contracts/fields";
 import type { RoomPostDelivery } from "../workspaces/linkedRoomPosts";
 import { type EngineFileResolver } from "../workspaces/resolveEngineFiles";
 import { createGroup } from "../workspaces/groupCreate";
@@ -30,7 +31,7 @@ import {
   ListFileCommentsResponse,
   ChatThreadRecord,
   ChatMessageRecord,
-} from "./bridgeContract";
+} from "./contracts/chat";
 import { chatFileLinkScope } from "../workspaces/chatFileLinkScope";
 import { roomChannel, roomOf, roomSharing, type RoomWorkspace } from "../workspaces/room";
 import { registerOperations, type OperationHandlers } from "./operationTable";

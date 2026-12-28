@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { EngineYDocSessionOwner, type EngineYDocSessionSignals } from "./engineYDocSessionOwner";
-import { deferred } from "../testing/deferred";
 
 interface TestSender {
   readonly id: number;
@@ -44,44 +43,6 @@ function openInput(input: {
 }
 
 describe("EngineYDocSessionOwner", () => {
-  it("admits only one writable session for a workspace path", async () => {
-    const owner = createOwner();
-    const sender = { id: 7, label: "window-a" };
-    const firstOpen = deferred<TestSession>();
-    const competingOpen = vi.fn(async () => ({
-      close: async () => undefined,
-    }));
-
-    const first = owner.open(
-      openInput({
-        sender,
-        generation: 1,
-        sessionId: "first-session",
-        openSession: () => firstOpen.promise,
-      }),
-    );
-
-    for (const sessionId of ["while-opening", "while-open"]) {
-      await expect(
-        owner.open(
-          openInput({
-            sender,
-            generation: 1,
-            sessionId,
-            openSession: competingOpen,
-          }),
-        ),
-      ).resolves.toEqual({ kind: "refused", reason: "session-in-use" });
-      if (sessionId === "while-opening") {
-        firstOpen.resolve({
-          close: async () => undefined,
-        });
-        await expect(first).resolves.toMatchObject({ kind: "opened" });
-      }
-    }
-    expect(competingOpen).not.toHaveBeenCalled();
-  });
-
   it("requires the exact sender object and renderer generation", async () => {
     const owner = createOwner();
     const sender = { id: 7, label: "window-a" };

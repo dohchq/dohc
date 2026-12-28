@@ -1,4 +1,4 @@
-import type { WorkspaceSummary } from "./bridgeContract";
+import type { WorkspaceSummary } from "./contracts/workspaces";
 import type { shareMountOperations } from "./shareOperations";
 import type { OperationHandlers } from "./operationTable";
 import type {

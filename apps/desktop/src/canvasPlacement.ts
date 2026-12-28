@@ -1,4 +1,7 @@
 import {
+  type DecisionCard,
+  isDecisionCard,
+  decisionOn,
   sameWidget,
   nextZ,
   widgetSize,
@@ -21,8 +24,10 @@ export { nextZ, widgetSize };
 
 /** A Widget on the stage. `source` is null while its reference can't be opened. */
 export type Placement = Pick<Card, "id" | "bounds" | "z"> & {
+  reference?: Card["reference"];
   source: Source | null;
   privateThread?: boolean;
+  decision?: DecisionCard["decision"];
   // What its change light is kept under, where that isn't its id.
   seenAs?: string;
 };
@@ -132,6 +137,7 @@ export const settings = (view: CanvasView | undefined) => JSON.stringify(tableVi
  * Each browser is its own Widget, even at the same address.
  */
 export function restoreCard(layout: Layout, card: Card, existing = layout.cards): Layout {
+  if (isDecisionCard(card) && decisionOn(existing, card.decision)) return layout;
   const work = isWorkCard(card);
   const back = existing.some(
     (c) =>

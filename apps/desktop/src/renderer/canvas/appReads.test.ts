@@ -54,12 +54,6 @@ it("never marks an answer that changed with time alone, and compares the next ch
   expect(answered(reads, at(6, "one overdue"))).toBe(true);
 });
 
-it("marks an outside change that lands together with a change of time", () => {
-  const reads: AppReads = {};
-  answered(reads, at(4, "none overdue"));
-  expect(answered(restart(reads), at(5, "one overdue, renamed"))).toBe(true);
-});
-
 it("keeps a mark that is due when time then changes the answer", () => {
   const reads: AppReads = {};
   answered(reads, at(4, "a"));

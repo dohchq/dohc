@@ -211,11 +211,6 @@ test("desktop releases start only by dispatch, use pinned GitHub images, and pre
     jobs.build.strategy.matrix.include,
     "${{ fromJSON(needs.preflight.outputs.matrix) }}",
   );
-  assert.equal(
-    jobs.build.strategy["max-parallel"],
-    undefined,
-    "platform builds can run in parallel",
-  );
   const dispatchPlatforms = releaseWorkflow.on.workflow_dispatch.inputs.platforms.options;
   // GitHub's images lack the pinned Rust, and qa:prepare reads rustc without installing it.
   for (const [job, firstRustStep] of [

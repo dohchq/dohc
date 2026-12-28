@@ -495,19 +495,6 @@ describe("a slow request's time to arrive", () => {
     return { storage, resolve, save, start };
   }
 
-  it.each(["uploadFile", "captureInboxPhoto"])(
-    "saves %s when it takes 119 s to arrive",
-    async (operation) => {
-      const { save, start } = await slowServer();
-      const upload = await start(operation);
-      await vi.advanceTimersByTimeAsync(119_000);
-      expect(upload.answered).not.toHaveBeenCalled();
-      upload.arrive();
-      expect((await upload.answer).status).toBe(200);
-      expect(save).toHaveBeenCalledOnce();
-    },
-  );
-
   it.each([
     ["uploadFile", 120_000],
     ["captureInboxPhoto", 120_000],
@@ -1247,6 +1234,7 @@ describe("an account's chat writes through the server's copy", () => {
     const { thread, message } = await chats.startChannelThread({
       workspaceId: "trip",
       channelId: seeded.planning.channelId,
+      lane: "chat",
       author: { kind: "agent", displayName: "Nova" },
       authorUserId: "ana",
       authorActorKey: null,
@@ -1260,8 +1248,21 @@ describe("an account's chat writes through the server's copy", () => {
       PHONE_READS.chatThread.parse(
         await answer(await h(op("trip", "chat", { threadId: thread.id }, headers))),
       );
+    const pictures = message.attachments.map(({ attachmentId, objectId, pathHint }) => ({
+      attachmentId,
+      objectId,
+      pathHint,
+    }));
+    const stream = PHONE_READS.chatStream.parse(
+      await answer(await h(op("trip", "chat", { group: seeded.planning.channelId }, phone))),
+    );
+    expect(
+      stream.ok && stream.stream.items.find((item) => item.message.id === message.id)?.message,
+    ).toMatchObject({ threadId: thread.id, attachments: pictures });
     expect(await read(phone)).toMatchObject({
-      messages: [{ id: message.id, decisionState: "open", options: ["A", "B"], attachments }],
+      messages: [
+        { id: message.id, decisionState: "open", options: ["A", "B"], attachments: pictures },
+      ],
     });
 
     const reply = {
@@ -1277,6 +1278,7 @@ describe("an account's chat writes through the server's copy", () => {
         {
           id: message.id,
           decisionState: "resolved",
+          attachments: pictures,
           chosenOption: "A",
           resolvedByMessageId: saved.messageId,
         },

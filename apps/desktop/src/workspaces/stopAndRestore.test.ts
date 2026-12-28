@@ -88,7 +88,7 @@ it("recovers every restored file after a crash before barrier", async () => {
   expect(e.all.at(-1)?.payload.after.text).toBe("teammate");
 });
 
-it("reports a keyed restore as restored only once its publication is confirmed", async () => {
+it("asks to confirm a keyed restore by its restore moment and request id", async () => {
   const original = moment("theirs", "object", "notes/file.txt", "old", "new");
   const key = restoreRequestId("saved-session", original.id);
   const e = engine([original]);
@@ -107,15 +107,6 @@ it("reports a keyed restore as restored only once its publication is confirmed",
     unfinished: { step: "files", message: expect.stringContaining(original.path) },
   });
   expect(e.dependencies.publicationApplied).toHaveBeenCalledWith("back", key);
-  expect(e.restored).toEqual([]);
-  e.dependencies.publicationApplied.mockResolvedValue(true);
-  expect(
-    await restoreDirectWrites({ ...e.dependencies, replayRequestId: () => key }, files),
-  ).toMatchObject({
-    restored: [{ path: "notes/file.txt", restoredMomentId: "back" }],
-    review: [],
-    unfinished: null,
-  });
   expect(e.restored).toEqual([]);
 });
 

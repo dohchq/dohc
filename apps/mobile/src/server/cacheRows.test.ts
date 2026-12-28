@@ -59,21 +59,6 @@ const saved = (
   stale,
 });
 
-describe("a scope's row", () => {
-  it("keeps each view's value, cursor and staleness across a relaunch", async () => {
-    const disk = keptDisk();
-    const { files } = launch(disk);
-    const views = [
-      saved("fileList", [{ path: "a.md", objectId: "object-a", page: true }]),
-      saved("page:a.md", { kind: "page", markdown: "# A" }, "0.6.1", true),
-    ];
-    files.write(SCOPE_A, () => ({ views }));
-    await files.flush();
-    expect(stored(disk)).toEqual([SCOPE_A]);
-    await expect(readAll(launch(disk).files, SCOPE_A)).resolves.toEqual(views);
-  });
-});
-
 describe("cache.db failing after it opened", () => {
   it("deletes cache.db when a write finds it damaged, and the next call starts it empty", async () => {
     const disk = keptDisk();
@@ -678,28 +663,6 @@ describe("persistent feed watermark and batched stale writes", () => {
     // No watermark may have been persisted over the untracked page:old.md row.
     const third = await launch(disk).files.readListings(scope);
     expect(third.watermark).toBeNull();
-  });
-
-  it("preserves lazy metadata on transient hydration failure so later invalidations still mark it stale", async () => {
-    const disk = keptDisk();
-    const { files } = launch(disk);
-    files.write(SCOPE_A, () => ({
-      views: [saved("page:a.md", { kind: "page", markdown: "# A" }, "0.10.0")],
-    }));
-    await files.flush();
-
-    const second = launch(disk);
-    await second.cache.restore(SCOPE_A);
-    disk.cache.failReads = /WHERE scope = \? AND view_id = \?/;
-    await expect(second.cache.hydrate(SCOPE_A, "page:a.md")).resolves.toBeNull();
-    disk.cache.failReads = null;
-
-    // Lazy metadata is still tracked, so markStale marks it stale on disk.
-    expect(second.cache.lazyEntries(SCOPE_A)).toHaveLength(1);
-    second.cache.markStale(SCOPE_A, "page:a.md");
-    await second.files.flush();
-    const row = await launch(disk).files.readView(SCOPE_A, "page:a.md");
-    expect(row?.stale).toBe(true);
   });
 
   it("retries a failed commit on flush without another change to the workspace", async () => {

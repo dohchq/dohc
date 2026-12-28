@@ -1,5 +1,4 @@
 use super::*;
-use crate::links::PARSER_GENERATION;
 use crate::search::ensure_search_index_for_version;
 use dohc_engine_domain::{
     ChatActorKind, ChatChannelKind, ChatThreadLane, LinkedChatStore, StartChannelThread,
@@ -9,7 +8,6 @@ use dohc_engine_storage::{EngineStore, NoFaults, StorageError};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use serde_json::json;
 use std::fs;
-use std::time::Instant;
 
 const WS: &str = "ws-retrieval";
 const VER: &str = "main";
@@ -869,162 +867,5 @@ fn records_only_search_skips_files_only_when_no_file_record_can_match() {
         .expect("drop file text");
     for query in queries {
         assert_eq!(search(&store, query, Some("Tasks")), (Vec::new(), true));
-    }
-}
-
-#[test]
-#[ignore = "20,000-file retrieval latency and recall benchmark; run explicitly with --ignored --nocapture"]
-fn benchmark_twenty_thousand_files_retrieval() {
-    const TOTAL_FILES: usize = 20_000;
-    let (scratch, mut store) = setup_store();
-    let root = scratch.path();
-
-    let setup_start = Instant::now();
-    store
-        .write_with(&NoFaults, |tx| -> Result<(), StorageError> {
-            let mut insert_obj = tx
-                .prepare("INSERT INTO file_objects(workspace_id, object_id, created_at_ms) VALUES (?1, ?2, 1)")
-                .map_err(StorageError::corrupt_public)?;
-            let mut insert_blob = tx
-                .prepare("INSERT OR IGNORE INTO blobs(sha256, byte_length, text) VALUES (?1, ?2, ?3)")
-                .map_err(StorageError::corrupt_public)?;
-            let mut insert_snap = tx
-                .prepare(
-                    "INSERT INTO snapshots(workspace_id, version_id, object_id, path, blob_sha256, binary_sha256, content_kind, updated_at_ms, latest_moment_id, metadata_origin) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'text', 1, 'm-init', 'test')",
-                )
-                .map_err(StorageError::corrupt_public)?;
-            let mut insert_alias = tx
-                .prepare("INSERT INTO path_aliases(workspace_id, version_id, path, object_id) VALUES (?1, ?2, ?3, ?4)")
-                .map_err(StorageError::corrupt_public)?;
-            let mut insert_fts = tx
-                .prepare("INSERT INTO engine_search_files_fts(workspace_id, version_id, object_id, path, text) VALUES (?1, ?2, ?3, ?4, ?5)")
-                .map_err(StorageError::corrupt_public)?;
-
-            for i in 0..TOTAL_FILES {
-                let object_id = format!("obj-{i:05}");
-                let folder = match i % 5 {
-                    0 => "Projects",
-                    1 => "Notes",
-                    2 => "Journal",
-                    3 => "Reference",
-                    _ => "Archive",
-                };
-                let path = format!("{folder}/doc-{i:05}.md");
-                let body = if i == 12_345 {
-                    "# Tokyo Autumn Trip\n\nBooked hotel near Shinjuku Station with Alice. Budget target is 240000 JPY. See [[Projects/doc-12346]].\n".to_owned()
-                } else if i == 12_346 {
-                    "# Shinjuku Budget Breakdown\n\nFlights, JR Pass, ryokan deposit, and ramen stops.\n".to_owned()
-                } else if i == 4_200 {
-                    "# Q3 AI Architecture Review\n\nLatency targets and storage notes for local-first retrieval.\n".to_owned()
-                } else if i % 40 == 0 {
-                    format!("# Project Status {i}\n\nWeekly project plan and budget status update for quarter {}.\n", i % 4 + 1)
-                } else {
-                    format!("# Entry {i}\n\nRoutine workspace note number {i} covering design, operations, and planning.\n")
-                };
-                let sha = format!("sha-{i:05}");
-                insert_obj.execute(params![WS, object_id]).map_err(StorageError::corrupt_public)?;
-                insert_blob.execute(params![sha, body.len() as i64, body]).map_err(StorageError::corrupt_public)?;
-                insert_snap.execute(params![WS, VER, object_id, path, sha]).map_err(StorageError::corrupt_public)?;
-                insert_alias.execute(params![WS, VER, path, object_id]).map_err(StorageError::corrupt_public)?;
-                insert_fts.execute(params![WS, VER, object_id, path, body]).map_err(StorageError::corrupt_public)?;
-            }
-            tx.execute(
-                "INSERT INTO engine_search_index_state(workspace_id, version_id, indexed_at_ms, file_policy_degraded) \
-                 VALUES (?1, ?2, -2, 0) \
-                 ON CONFLICT(workspace_id, version_id) DO UPDATE SET indexed_at_ms=-2, file_policy_degraded=0",
-                params![WS, VER],
-            )
-            .map_err(StorageError::corrupt_public)?;
-            tx.execute(
-                "UPDATE link_index_state SET parser_generation=?3, seed_phase='ready' WHERE workspace_id=?1 AND version_id=?2",
-                params![WS, VER, PARSER_GENERATION],
-            )
-            .map_err(StorageError::corrupt_public)?;
-            tx.execute("DELETE FROM link_pending WHERE workspace_id=?1 AND version_id=?2", params![WS, VER])
-                .map_err(StorageError::corrupt_public)?;
-            tx.execute(
-                "INSERT INTO link_sources(workspace_id,version_id,object_id,source_hash,path,title,parser_generation,status,reason,index_key) \
-                 VALUES (?1,?2,'obj-12345','sha-12345','Projects/doc-12345.md','Tokyo Autumn Trip',?3,'indexed',NULL,'k1')",
-                params![WS, VER, PARSER_GENERATION],
-            )
-            .map_err(StorageError::corrupt_public)?;
-            tx.execute(
-                "INSERT INTO links(workspace_id,version_id,object_id,index_key,ordinal,literal,kind,fragment,start_utf16,end_utf16,line,snippet) \
-                 VALUES (?1,?2,'obj-12345','k1',0,'Projects/doc-12346','wikilink',NULL,0,20,3,'See [[Projects/doc-12346]]')",
-                params![WS, VER],
-            )
-            .map_err(StorageError::corrupt_public)?;
-            Ok(())
-        })
-        .expect("seed 20k files");
-
-    let seed_ms = setup_start.elapsed().as_secs_f64() * 1000.0;
-    let resolver = store
-        .read_with(|c| Resolver::paths_for_version(c, WS, VER))
-        .expect("paths");
-    let resolver = Resolver::new(resolver);
-    let token = CancellationToken::new();
-
-    for (label, query_text, expected_top_path) in [
-        (
-            "multi-term-rare",
-            "tokyo shinjuku hotel",
-            Some("Projects/doc-12345.md"),
-        ),
-        (
-            "short-plus-word",
-            "Q3 AI architecture",
-            Some("Projects/doc-04200.md"),
-        ),
-        ("broad-multi-term", "project plan budget", None),
-        ("single-broad", "planning", None),
-        ("short-only", "Q3", None),
-    ] {
-        let mut samples = Vec::new();
-        let mut last_res = None;
-        for _ in 0..7 {
-            let started = Instant::now();
-            let res = store
-                .read_with(|conn| {
-                    retrieve_workspace_on_conn(
-                        conn,
-                        &read_engine_search_policy(root),
-                        WS,
-                        VER,
-                        &default_req(query_text),
-                        Some(&resolver),
-                        false,
-                        &token,
-                    )
-                })
-                .expect("benchmark query");
-            samples.push(started.elapsed().as_secs_f64() * 1000.0);
-            last_res = Some(res);
-        }
-        samples.sort_by(f64::total_cmp);
-        let res = last_res.expect("result");
-        if let Some(expected) = expected_top_path {
-            assert_eq!(
-                res.results.first().and_then(|h| h.path.as_deref()),
-                Some(expected),
-                "query {label} expected top hit {expected}, got {:?}",
-                res.results.first()
-            );
-        }
-        println!(
-            "RETRIEVAL_20K_BENCH {}",
-            json!({
-                "query": label,
-                "text": query_text,
-                "seedMs": seed_ms,
-                "medianMs": samples[samples.len() / 2],
-                "minMs": samples[0],
-                "maxMs": samples[samples.len() - 1],
-                "results": res.results.len(),
-                "neighbors": res.neighbors.len(),
-                "topPath": res.results.first().and_then(|h| h.path.as_deref()),
-            })
-        );
     }
 }

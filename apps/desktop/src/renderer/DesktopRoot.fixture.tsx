@@ -82,6 +82,7 @@ export function renderDesktopRoot(overrides: Record<string, unknown>) {
       setAside: null,
     })),
     listKeptCopies: vi.fn(async () => ({ keptCopies: [], more: false })),
+    listPrivateDrafts: vi.fn(async () => ({ drafts: [] })),
     listAutomationHolds: vi.fn(async () => ({ holds: [], stops: [], unreadable: false })),
     registerChatDispatchNotices: vi.fn(async ({ workspaceId }: { workspaceId: string }) => ({
       workspaceId,

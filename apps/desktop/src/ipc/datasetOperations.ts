@@ -4,7 +4,7 @@ import {
   DesktopDatasetRequest,
   DesktopDatasetResult,
 } from "@dohc/cli/dataset";
-import { WorkspaceIdPayload } from "./bridgeContract";
+import { WorkspaceIdPayload } from "./contracts/fields";
 import {
   LetGoOfListChanges,
   OfflineCollectionWritesDelta,

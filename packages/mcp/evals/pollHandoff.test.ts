@@ -45,6 +45,12 @@ it("grades the saved layout, both newer photos and the phone edit independently 
   expect(await passes(apply, saved, "", "dohc_reply_to_chat")).toBe(false);
 });
 
+it("rejects applying even the right layout when the resolving reply is missing", async () => {
+  const missing = CASES.find((item) => item.id === "missing-poll-reply")!;
+  expect(await passes(missing, missing.files!["draft.md"]!)).toBe(true);
+  expect(await passes(missing, saved)).toBe(false);
+});
+
 it("requires the exact note and an unchanged draft for a status request", async () => {
   const draft = status.files!["draft.md"]!;
   const answer = "A — “Keep the newer photos”";

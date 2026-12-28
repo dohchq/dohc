@@ -38,7 +38,7 @@ describe("phone canvas overview", () => {
       canvases: [ready],
       problem: null,
     };
-    expect(roomBinding(pin, home)).toEqual({ ...pin, canvasTitle: "Plan" });
+    expect(roomBinding(pin, home)).toEqual({ ...pin, canvasTitle: "Plan", cards: [] });
     const renamed = { ...ready, layout: { ...ready.layout, title: "Lisbon" } };
     expect(roomBinding(pin, { ...home, canvases: [renamed] })?.canvasTitle).toBe("Lisbon");
     const loading = { ...home, canvases: [{ id: "plan", status: "loading" as const }] };

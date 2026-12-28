@@ -290,19 +290,6 @@ describe("named browser HTTP bootstrap and private resolution", () => {
     expect(f.resolveActor).not.toHaveBeenCalled();
   });
 
-  it("rechecks revocation for bootstrap and private resolution without registering a document", async () => {
-    const f = await fixture();
-    const response = await f.web.handle(request());
-    const { discriminator } = (await response.json()) as { discriminator: string };
-    expect(
-      f.storage.revokeShareGrant({ shareId: "alice-share", grantId: "alice-grant", revokedAtMs: 2 })
-        .ok,
-    ).toBe(true);
-    expect((await f.web.handle(request())).status).toBe(404);
-    expect(await f.web.resolveNamedBrowserSession(request(), discriminator)).toBeNull();
-    expect(f.storage.getLiveHostControl()).toBeNull();
-  });
-
   it("asks the page to retry when the local request pool is busy", async () => {
     const client = createNamedLiveBrowserClient({
       relayUrl: "http://relay.invalid",

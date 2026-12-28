@@ -151,21 +151,24 @@ it("asks again before running a page that changed since the person started it", 
 it("stops a page once its file can no longer be read or run, keeps the picture and says why", async () => {
   const { container, update } = show();
   await screen.findByTitle("Canvas background");
-  truncated = true;
-  update({ pageRevision: "1" });
-  await waitFor(() => expect(frame()).toBeNull());
-  expect(closed()).toHaveLength(1);
-  expect(container.querySelector("img")).toBeTruthy();
-  await waitFor(
-    () =>
-      expect(report).toHaveBeenCalledWith(
-        "dohc could not read this canvas’s background.",
-        expect.objectContaining({ message: expect.stringContaining("up to 2 MB") }),
-        expect.any(Function),
-        "canvas-background",
-      ),
-    { timeout: 3000 },
-  );
+  vi.useFakeTimers();
+  try {
+    truncated = true;
+    update({ pageRevision: "1" });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(frame()).toBeNull();
+    expect(closed()).toHaveLength(1);
+    expect(container.querySelector("img")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(1500));
+    expect(report).toHaveBeenCalledWith(
+      "dohc could not read this canvas’s background.",
+      expect.objectContaining({ message: expect.stringContaining("up to 2 MB") }),
+      expect.any(Function),
+      "canvas-background",
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 
   // The same page back again runs again.
   truncated = false;
@@ -245,9 +248,16 @@ it("says why a page fails even while its file keeps changing", async () => {
 it("says a started page can't be read, then goes back to waiting for a start", async () => {
   truncated = true;
   const onReplaced = vi.fn();
-  show({ onReplaced });
-  await waitFor(() => expect(onReplaced).toHaveBeenCalled(), { timeout: 3000 });
-  expect(report).toHaveBeenCalledTimes(1);
+  vi.useFakeTimers();
+  try {
+    show({ onReplaced });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await act(() => vi.advanceTimersByTimeAsync(1500));
+    expect(onReplaced).toHaveBeenCalled();
+    expect(report).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("says nothing when a file fails to load because it was just deleted", async () => {

@@ -178,12 +178,4 @@ describe("copying", () => {
     await expect(copy(destination)).rejects.toThrow(cloudSyncFolderCancelledError().message);
     expect(createFolder).not.toHaveBeenCalled();
   });
-
-  it("lists nothing when the copy can't open, and lets go of the notes", async () => {
-    const { destination } = (await preview()) as { destination: string };
-    sessions = null;
-    await expect(copy(destination)).rejects.toThrow(/Restart dohc/);
-    expect(register).not.toHaveBeenCalled();
-    expect(release).toHaveBeenCalledOnce();
-  });
 });

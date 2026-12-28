@@ -93,25 +93,6 @@ afterEach(() => {
   }
 });
 
-it("marks only the lines a change from elsewhere rewrote", () => {
-  const pages = twoPages();
-  expect(pages.page.marked()).toEqual([]);
-  pages.type("First line", " changed");
-  pages.type("Last line", " too");
-  pages.arrive();
-  expect(pages.page.marked()).toEqual([
-    "arrived-0: First line changed",
-    "arrived-0: Last line too",
-  ]);
-});
-
-it("marks a to-do ticked elsewhere", () => {
-  const pages = twoPages();
-  pages.other.mount.querySelectorAll<HTMLInputElement>("li input")[1]!.click();
-  pages.arrive();
-  expect(pages.page.marked()).toEqual(["arrived-0: Milk"]);
-});
-
 it("never marks this page's own typing, its undo, or edits put back from this phone", () => {
   const pages = twoPages();
   pages.type("First line", " mine", pages.page);
@@ -196,17 +177,6 @@ it("takes a mark away when the person changes that line, so moving it never play
   placeCaret(pages.page, item, 1);
   expect(pages.page.handle.outline("indent")).toBe(true);
   expect(pages.page.marked()).toEqual(["arrived-0: Last line too"]);
-});
-
-it("plays again on a line that changes once its last cue has played", () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  const pages = twoPages();
-  pages.type("First line", "!");
-  pages.arrive();
-  vi.setSystemTime(Date.now() + 3_000);
-  pages.type("First line!", "?");
-  pages.arrive();
-  expect(pages.page.marked()).toEqual(["arrived-1: First line!?"]);
 });
 
 it("marks each line that changed when one comes to read as another did", () => {

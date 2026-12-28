@@ -10,9 +10,9 @@ import {
   RefreshSharedViewResult,
   sharedViewAccessOperations,
   SHARE_EDITING_NOT_READY_MESSAGE,
-  type CheckSharedViewAccessResult,
   UPDATING_ACCESS_MESSAGE,
-} from "./bridgeContract";
+  type CheckSharedViewAccessResult,
+} from "./contracts/sharedViews";
 import { registerOperations } from "./operationTable";
 import type { LinkedRoom } from "../workspaces/linkedRoom";
 import type { MoveWidgets } from "@dohc/workspace-contracts/canvas";
@@ -67,6 +67,7 @@ import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
 import type { RegistryEntry, ShareViewIdentity } from "../workspaces/registryStore";
 import type { CreatedWorkspace } from "../workspaces/createWorkspaceFolder";
 import { cloudSyncFolderCancelledError } from "../workspaces/cloudSyncFolder";
+import { machineRoots } from "../workspaces/machineRoots";
 import type { createJoinedWorkspaceRunner } from "../workspaces/createJoinedWorkspace";
 import type { WorkspaceAuthorityBinding } from "../workspaces/workspaceAuthorityOwner";
 import type { ShareViewFiles } from "../workspaces/shareViewFiles";
@@ -555,14 +556,12 @@ export function registerSharedViewsIpcHandlers<
         throw running.reopen ? error : new Error(COULD_NOT_OPEN);
       });
     }
+    const session = { ...credentials, relayUrl: credentials.relayUrl };
     const open = {
       key,
       reopen: input.reopen === true,
-      done: openShareAsView(
-        input,
-        parsed.shareId,
-        { ...credentials, relayUrl: credentials.relayUrl },
-        context,
+      done: machineRoots.withReservations((reserveRoot) =>
+        openShareAsView(input, parsed.shareId, session, reserveRoot, context),
       ),
     };
     opens.add(open);
@@ -577,6 +576,7 @@ export function registerSharedViewsIpcHandlers<
     input: OpenSharedViewPayload,
     shareId: string,
     credentials: { relayUrl: string; token: string; userId: string },
+    reserveRoot: (rootPath: string) => Promise<void>,
     context?: { event: Event },
   ) {
     const openGeneration = dependencies.currentCredentialGeneration();
@@ -710,6 +710,7 @@ export function registerSharedViewsIpcHandlers<
     // Identity/metadata only (the join bootstrap): the shared content
     // arrives with the first pull below, and a shared view must never seed
     // starter files of its own.
+    await reserveRoot(rootPath);
     await mkdir(rootPath, { recursive: true });
     let pullFailure = null as { error: unknown } | null;
     const created = await createJoinedWorkspace({

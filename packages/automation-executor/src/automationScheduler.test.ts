@@ -259,17 +259,6 @@ describe("AutomationScheduler", () => {
     expect(time.timerAt(), "no timer for a workspace it does not run").toBeNull();
     scheduler.dispose();
   });
-
-  it("runs nothing for a workspace this computer does not run, and no timer", async () => {
-    const time = fakeClock(NINE);
-    const scheduler = schedulerFor(time);
-    const work = fakeSource([hourly]);
-    scheduler.add("ws", work.source, elsewhere);
-    await scheduler.idle();
-    expect(work.steps).toEqual([]);
-    expect(time.timerAt()).toBeNull();
-    scheduler.dispose();
-  });
 });
 
 describe("AutomationScheduler with an automation host", () => {

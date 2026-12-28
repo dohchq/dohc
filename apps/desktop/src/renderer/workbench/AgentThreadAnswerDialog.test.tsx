@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import type {
-  AgentThreadAnswers,
-  AgentThreadLine,
-  AgentThreadLinesEvent,
-  AgentThreadQuestion,
-  AgentThreadQuestionBox,
-} from "../../ipc/bridgeContract";
+import {
+  agentThreadOperations,
+  type AgentThreadAnswers,
+  type AgentThreadLine,
+  type AgentThreadLinesEvent,
+  type AgentThreadQuestion,
+  type AgentThreadQuestionBox,
+} from "../../ipc/contracts/agentThreads";
 import {
   DEFAULT_USER_SETTINGS,
   type AgentSettings,
@@ -150,6 +151,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("can send a full text field and every option plus a full custom entry through IPC", async () => {
+  const options = Array.from({ length: 50 }, (_, i) => ({
+    label: String(i),
+    description: "",
+    value: String(i).padStart(2_000, "x"),
+  }));
+  const { sends } = await answering(
+    question({ id: "why", options: [] }),
+    question({ id: "checks", options, multiSelect: true, allowCustomAnswer: true }),
+  );
+  const [text, entry] = screen.getAllByRole<HTMLInputElement>("textbox");
+  expect(text!.maxLength).toBe(20_000);
+  expect(entry!.maxLength).toBe(2_000);
+  const answer = "a".repeat(text!.maxLength);
+  const custom = "b".repeat(entry!.maxLength);
+  fireEvent.change(text!, { target: { value: answer } });
+  for (const box of screen.getAllByRole("checkbox", { name: /^\d+$/ })) fireEvent.click(box);
+  fireEvent.change(entry!, { target: { value: custom } });
+  send();
+  const { payload } = agentThreadOperations.answerAgentThreadQuestion;
+  expect(payload.parse(sends[0]!.input).answers).toEqual({
+    why: answer,
+    checks: [...options.map((option) => option.value), custom],
+  });
+});
+
 it("sends the values of every option ticked, in the question's order, with the person's own text last", async () => {
   const { sends } = await answering(
     question({
@@ -202,11 +229,6 @@ it("keeps the form and what was typed when the send is refused, and can send aga
   const again = screen.getByRole<HTMLButtonElement>("button", { name: "Answer" });
   expect(again.disabled).toBe(false);
   expect(document.activeElement).toBe(again);
-  // The words sit over the buttons.
-  expect(
-    within(dialog()).getByRole("alert").compareDocumentPosition(again) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
 
   fireEvent.click(again);
   expect(within(dialog()).queryByRole("alert")).toBeNull();

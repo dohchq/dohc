@@ -87,6 +87,7 @@ import {
   MAX_REPORTED_AGENT_CHARS,
   parseCliResult,
   reportedAgentPartSchema,
+  type CanvasPlaceInput,
   type CliReportedAgent,
   type CliWorkReport,
   type CliRequestWithoutToken,
@@ -101,7 +102,7 @@ import {
   SECRET_READ_DENIED_REASON,
   classifyEngineFilePathForRead,
 } from "@dohc/security-contract/engine-path-floor";
-import { type CanvasUpdateInput, isCanvasFolder } from "@dohc/workspace-contracts/canvas";
+import { isCanvasFolder } from "@dohc/workspace-contracts/canvas";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 // The resolved-path rule lives in one place for every surface that decides
@@ -2574,13 +2575,7 @@ export async function readChat(
   };
 }
 
-export function placeWidget(
-  ctx: ToolContext,
-  args: { reference: string } & Pick<
-    z.output<typeof CanvasUpdateInput>,
-    "canvas" | "view" | "bounds"
-  >,
-) {
+export function placeWidget(ctx: ToolContext, args: CanvasPlaceInput) {
   return requestCli(ctx, "canvasPlace", args);
 }
 

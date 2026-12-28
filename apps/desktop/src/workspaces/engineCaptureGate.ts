@@ -18,6 +18,7 @@ export function captureForWorkspace(
   rustEngineSessions: EngineWorkspaceSessions,
   captureOptions: Pick<
     WorkspaceEngineCaptureOptions,
+    | "draftStamp"
     | "settleDebounceMs"
     | "preserveUnsentState"
     | "discardUnsentState"

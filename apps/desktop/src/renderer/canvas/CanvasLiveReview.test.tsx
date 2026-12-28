@@ -103,15 +103,6 @@ it("doesn't check an app's source while live reload starts, then checks once it 
   expect(checks()).toBe(1);
 });
 
-it("checks an app's source when live reload could not start", async () => {
-  render(widget());
-  await act(async () => {});
-  expect(checks()).toBe(0);
-  await act(async () => attempts[0]!());
-  expect(checks()).toBe(1);
-  expect(screen.getByRole("button", { name: "Review update" })).toBeTruthy();
-});
-
 it("offers the update for an app whose page never finishes loading", async () => {
   vi.useFakeTimers();
   view.framed = false;

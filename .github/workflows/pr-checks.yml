@@ -47,9 +47,10 @@ permissions:
 
 env:
   # Git waits forever on a stalled fetch, and one stalled job can put a gate over its
-  # time budget. Stop after 30 s below 1 KiB/s, so checkout uses its own retries.
-  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
-  GIT_HTTP_LOW_SPEED_TIME: '30'
+  # time budget. Most of those crawl rather than stop: 34 MB normally takes 6 s, and once took
+  # 494 s. Stop after 15 s below 256 KiB/s, so checkout uses its own retries.
+  GIT_HTTP_LOW_SPEED_LIMIT: '262144'
+  GIT_HTTP_LOW_SPEED_TIME: '15'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_DENY_VERSION: "0.20.2"
   CARGO_AUDIT_VERSION: "0.22.2"
@@ -66,6 +67,10 @@ jobs:
       (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ fromJSON((vars.BLACKSMITH_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner_provider == 'blacksmith')) && '["blacksmith-2vcpu-ubuntu-2404"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 10
+    env: &small-checkout
+      # Checkout does not retry the few files it reads last, so only a stopped transfer ends early.
+      GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+      GIT_HTTP_LOW_SPEED_TIME: '30'
     outputs:
       js: ${{ github.event_name == 'push' || steps.filter.outputs.js }}
       rust: ${{ github.event_name == 'push' || steps.filter.outputs.rust }}
@@ -79,6 +84,9 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
           persist-credentials: false
+          # Naming the changed files reads trees, not file contents.
+          filter: blob:none
+          sparse-checkout: .github
 
       - name: Resolve the tested merge base
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -752,22 +760,26 @@ jobs:
           tool: cargo-nextest@0.9.143
       - id: rust-archive-download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        timeout-minutes: 2
+        # Normally 3 s. The first two tries stop early, so a stall leaves time for another.
+        timeout-minutes: 1
         continue-on-error: true
-        with:
+        with: &rust-archive-download
           name: ${{ needs.rust-archive.outputs.artifact }}
           path: .agent-artifacts/verification
           run-id: ${{ needs.rust-archive.outputs.run }}
           github-token: ${{ github.token }}
       - name: Download the shared Rust archive again after a stalled transfer
+        id: rust-archive-second
         if: steps.rust-archive-download.outcome == 'failure'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        timeout-minutes: 1
+        continue-on-error: true
+        with: *rust-archive-download
+      - name: Download the shared Rust archive a third time
+        if: steps.rust-archive-second.outcome == 'failure'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         timeout-minutes: 3
-        with:
-          name: ${{ needs.rust-archive.outputs.artifact }}
-          path: .agent-artifacts/verification
-          run-id: ${{ needs.rust-archive.outputs.run }}
-          github-token: ${{ github.token }}
+        with: *rust-archive-download
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: rust-empty-store
@@ -1107,8 +1119,10 @@ jobs:
             echo "Workspace engine: restored from main's cache, optimized." | tee -a "$GITHUB_STEP_SUMMARY"
             DOHC_DESKTOP_PARALLEL_BUILD=1 pnpm build:desktop
           else
-            # Only PRs use the faster unoptimized engine. No check saves a cache.
-            pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc ${{ github.event_name == 'pull_request' && '--unoptimized' || '' }} &
+            # PRs and pushes to main use the faster unoptimized engine. On main, Warm CI
+            # caches builds the one that ships at the same time, and later runs restore
+            # that. No check saves a cache.
+            pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && '--unoptimized' || '' }} &
             engine=$!
             desktop_status=0
             pnpm build:desktop || desktop_status=$?
@@ -1139,12 +1153,20 @@ jobs:
     if: ${{ always() && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON((vars.BLACKSMITH_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner_provider == 'blacksmith')) && '["blacksmith-2vcpu-ubuntu-2404"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 10
+    env: *small-checkout
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
+          # Only the scripts that read the results, and what they import. Every run waits for this job.
+          filter: blob:none
+          sparse-checkout: |
+            .github
+            apps/desktop/scripts
+            scripts
+            tools
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"

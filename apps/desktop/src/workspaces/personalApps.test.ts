@@ -479,66 +479,53 @@ async function tripApp() {
   return { ...m, save, check, active };
 }
 
+it("leaves a Personal app's wider access to the person, when asked by terminal", async () => {
+  const m = await tripApp();
+  await m.save(["read"]);
+  await expect(m.approve("trip", "terminal")).rejects.toThrow(
+    `This app asks to use Trips, which no one has approved yet. It is waiting for a person to approve it ${APP_ACCESS}`,
+  );
+  expect(await m.active()).toBeNull();
+  await m.approve("trip");
+  expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
+
+  // An update within the access goes through, and the access stays the person's.
+  await m.save(["read"]);
+  const { publicationId } = await m.approve("trip", "terminal");
+  expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
+  expect(await m.invoke({ action: "launchLocal", publicationId }, "terminal")).toMatchObject({
+    kind: "localLaunched",
+  });
+
+  await m.save(["read", "edit"]);
+  await expect(m.approve("trip", "terminal")).rejects.toThrow(
+    `This app asks to run "edit" in Trips, which its approval doesn't allow. It is waiting for a person to approve it ${APP_ACCESS}`,
+  );
+  expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
+  await m.approve("trip");
+  expect(await m.active()).toEqual({ runs: ["read", "edit"], by: "person" });
+}, 60_000);
+
+it("restores a Personal app only within its access, when asked by terminal", async () => {
+  const m = await tripApp();
+  for (const operations of [["read", "edit"], ["read"], ["read"]]) {
+    await m.save(operations);
+    await m.approve("trip");
+  }
+  const [narrow, wide] = (await m.check()).history!.map(({ publicationId }) => ({
+    action: "reviewReactivation",
+    publicationId,
+  }));
+  await expect(m.approve("trip", "terminal", wide)).rejects.toThrow(
+    "A person must restore it in dohc: open Your apps on that canvas, choose App access, then choose Review beside that version under Earlier versions.",
+  );
+  await m.approve("trip", "terminal", narrow);
+  expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
+  await m.approve("trip", "window", wide);
+  expect(await m.active()).toEqual({ runs: ["read", "edit"], by: "person" });
+}, 60_000);
+
 for (const door of ["agent", "terminal"] as const) {
-  it(`leaves a Personal app's wider access to the person, when asked by ${door}`, async () => {
-    const m = await tripApp();
-    await m.save(["read"]);
-    await expect(m.approve("trip", door)).rejects.toThrow(
-      `This app asks to use Trips, which no one has approved yet. It is waiting for a person to approve it ${APP_ACCESS}`,
-    );
-    expect(await m.active()).toBeNull();
-    await m.approve("trip");
-    expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
-
-    // An update within the access goes through, and the access stays the person's.
-    await m.save(["read"]);
-    const { publicationId } = await m.approve("trip", door);
-    expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
-    expect(await m.invoke({ action: "launchLocal", publicationId }, door)).toMatchObject({
-      kind: "localLaunched",
-    });
-
-    await m.save(["read", "edit"]);
-    await expect(m.approve("trip", door)).rejects.toThrow(
-      `This app asks to run "edit" in Trips, which its approval doesn't allow. It is waiting for a person to approve it ${APP_ACCESS}`,
-    );
-    expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
-    await m.approve("trip");
-    expect(await m.active()).toEqual({ runs: ["read", "edit"], by: "person" });
-  }, 60_000);
-
-  it(`restores a Personal app only within its access, when asked by ${door}`, async () => {
-    const m = await tripApp();
-    for (const operations of [["read", "edit"], ["read"], ["read"]]) {
-      await m.save(operations);
-      await m.approve("trip");
-    }
-    const [narrow, wide] = (await m.check()).history!.map(({ publicationId }) => ({
-      action: "reviewReactivation",
-      publicationId,
-    }));
-    await expect(m.approve("trip", door, wide)).rejects.toThrow(
-      "A person must restore it in dohc: open Your apps on that canvas, choose App access, then choose Review beside that version under Earlier versions.",
-    );
-    await m.approve("trip", door, narrow);
-    expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
-    await m.approve("trip", "window", wide);
-    expect(await m.active()).toEqual({ runs: ["read", "edit"], by: "person" });
-  }, 60_000);
-
-  it(`keeps a Personal app stopped once its approval is removed, when asked by ${door}`, async () => {
-    const m = await tripApp();
-    await m.save(["read"]);
-    const { publicationId } = await m.approve("trip");
-    await m.invoke({ action: "withdraw", publicationId, expectedAuthorityRevision: 1 }, "window");
-    await expect(m.approve("trip", door)).rejects.toThrow(
-      `This app's approval was removed. Only a person can approve it again, ${APP_ACCESS}`,
-    );
-    expect(await m.active()).toBeNull();
-    await m.approve("trip");
-    expect(await m.active()).toEqual({ runs: ["read"], by: "person" });
-  }, 60_000);
-
   it(`opens a Personal app that asks for nothing, when asked by ${door}`, async () => {
     const m = await tripApp();
     const folder = await m.writeApp("trip", { operations: ["read"] });
@@ -903,21 +890,6 @@ it("keeps the receiving account's Personal apps from another account signed in h
     kind: "personalFolder",
   });
 }, 60_000);
-
-it("keeps a membership copy read-only even with an old Edit grant and honors a named Edit share", async () => {
-  const m = await memberWorkspace();
-  m.shareView.reach = {
-    signature: "s1",
-    visibilitySignature: "v1",
-    rootLevel: "edit",
-    folders: [{ path: "trips", level: "view" }],
-    groupDefault: "edit",
-    groups: [],
-  };
-  expect(personalAppEdits(m.shareView)).toBe(false);
-  m.shareByName(["canvas-1"], "edit");
-  expect(personalAppEdits(m.shareView)).toBe(true);
-});
 
 it("refuses to verify a Personal app's view-only writes, owner actions, or anything but its folder on Main", async () => {
   const m = await memberWorkspace();

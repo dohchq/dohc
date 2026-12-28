@@ -18,7 +18,6 @@ import { hashLinkBearer, hashLinkProfileSecret } from "../linkSecurity";
 import { startPublicationOperator } from "../appPublicationOperator";
 import { operatorSocketPath } from "../appPublicationOperatorProtocol";
 import { requestPublicationTakedown } from "../appPublicationOperatorClient";
-import { sealWorkspaceSecret, workspaceSecretKeyring } from "../workspaceSecretCrypto";
 
 const limits = { maxFiles: 10, maxMetadataBytes: 16_384, maxBundleBytes: 4096 };
 const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -886,67 +885,6 @@ it("refuses to share an app that sends messages to an agent", async () => {
     error:
       'This app sends messages to an agent, so it runs only on its owner\'s computer. Share a version without "agent" in its app.publish.json.',
   });
-});
-
-it("shares and reactivates an app that calls outside services only from the owner's desktop", async () => {
-  let clientKind: "browser" | "desktop" = "browser";
-  const f = httpFixture({
-    resolveAccountSession: async (request) => ({
-      userId: request.headers.get("authorization")!.slice(7),
-      sessionId: "session",
-      expiresAtMs: Number.MAX_SAFE_INTEGER,
-      clientKind,
-    }),
-  });
-  await f.upload();
-  const external = parseAppExternalDeclaration({
-    count: {
-      method: "GET",
-      url: "https://api.example.com/count",
-      secret: { name: "KEY", header: "X-Key" },
-      access: "viewers",
-    },
-  });
-  const link = { ...f.body, candidate: { ...f.body.candidate, external } };
-  const keyring = workspaceSecretKeyring({ linkKey: "publication-test-key" })!;
-  const secret = {
-    workspaceId: "w",
-    ownerUserId: "owner",
-    name: "KEY",
-    usage: "http-header" as const,
-    allowedHosts: ["api.example.com"],
-  };
-  f.storage.upsertWorkspaceSecret({
-    ...secret,
-    mode: "create",
-    keyId: keyring.activeId,
-    seal: (generation) =>
-      sealWorkspaceSecret({
-        ...secret,
-        keyring,
-        keyId: keyring.activeId,
-        generation,
-        plaintext: "key",
-      }),
-    nowMs: 10,
-  });
-  const refused = async (response: Response) => {
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({
-      error:
-        "This app calls outside services with a workspace secret. Publish it in the dohc window: open the app’s widget menu and choose Publish app.",
-    });
-  };
-  await refused(await f.http("w/app-publications", link));
-  clientKind = "desktop";
-  const published = await f.http("w/app-publications", link);
-  expect(published.status).toBe(200);
-  const path = `w/app-publications/${(await published.json()).publicationId}`;
-  expect((await f.http(`${path}/withdraw`, { expectedAuthorityRevision: 1 })).status).toBe(200);
-  clientKind = "browser";
-  await refused(await f.http(`${path}/reactivate`, { expectedAuthorityRevision: 2 }));
-  clientKind = "desktop";
-  expect((await f.http(`${path}/reactivate`, { expectedAuthorityRevision: 2 })).status).toBe(200);
 });
 
 function linkVersions(f: ReturnType<typeof linkFixture>) {

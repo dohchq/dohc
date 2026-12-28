@@ -13,19 +13,19 @@ import type {
   WorkspaceEngineMomentDetail,
   WorkspaceEngineMomentSummary,
 } from "../workspaces/workspaceEngineCapture";
+import type { ActorPresentation } from "./contracts/fields";
 import type {
-  ActorPresentation,
   EngineMomentDetailRecord,
   EngineMomentRecord,
   ListEngineMomentsResponse,
-  WorkspaceVersionConflict,
-} from "./bridgeContract";
+} from "./contracts/history";
+import type { WorkspaceVersionConflict } from "./contracts/versions";
 import { posix } from "node:path";
 import {
   AUTOMATION_AUTHOR_TEXT_MAX,
   EngineMomentAuthor,
   ListEngineMomentsResponse as ListEngineMomentsResponseSchema,
-} from "./bridgeContract";
+} from "./contracts/history";
 import { isWorkspaceUpdatingRefusal } from "@dohc/workspace-engine-client";
 import { parseCollectionAutomationId } from "@dohc/automation-executor/automation-plan";
 import type { CollectionAutomations } from "@dohc/automation-executor/collection-automations";
@@ -223,6 +223,7 @@ export function engineMomentForIpc(
 ): EngineMomentRecord {
   return {
     ...engineMomentBaseForIpc(moment, names),
+    ...(!moment.protected && moment.objectId ? { objectId: moment.objectId } : {}),
     momentOrder: moment.momentOrder,
     // Only stamped for protected (secret-backed) moments, so ordinary rows
     // carry no `protected` field.

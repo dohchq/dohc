@@ -20,6 +20,7 @@ import { flushSync } from "react-dom";
 import {
   Archive,
   ArchiveRestore,
+  Images,
   ArrowUpRight,
   Check,
   ChevronDown,
@@ -151,7 +152,7 @@ import {
 } from "./needsYou/NeedsYou";
 import { QuestionGuide, type Visit } from "./needsYou/QuestionGuide";
 import { nextQuestion } from "./needsYou/questionDirections";
-import { RoomAnswer } from "./needsYou/NeedsYouCards";
+import { RoomAnswer, DecisionWidget } from "./needsYou/NeedsYouCards";
 import type { WaitingQuestion } from "./needsYou/needsYouStack";
 import { AgentLightsContext } from "./AgentLight";
 import { useSparks } from "./widgetSpark";
@@ -173,11 +174,14 @@ import { CanvasBrowser } from "./CanvasBrowser";
 import { cleanStartPageUrl } from "./browserUrl";
 import {
   addAnswerToRoom,
+  appendWorkToRoom,
+  canLinkInRoom,
   agentOff,
   CanvasRoom,
   EarlierChats,
   EarlierChatsButton,
   RoomAgents,
+  roomAnswers,
 } from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
@@ -191,6 +195,8 @@ import {
   type CanvasStageHandle,
 } from "./CanvasStage";
 import { CanvasZoom } from "./CanvasZoom";
+import { CanvasUpdates } from "./CanvasUpdates";
+import { AskInRoom } from "../editor/askInRoom";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
 import { IntakeDeliveryMonitor } from "./intakeDeliveryMonitor";
@@ -226,7 +232,14 @@ import {
   workReferences,
   type CanvasRecord,
 } from "./canvasStore";
-import { canvasBackground, starterTitle } from "@dohc/workspace-contracts/canvas";
+import {
+  canvasBackground,
+  starterTitle,
+  decisionOn,
+  isDecisionCard,
+  placeDecision,
+  type DecisionCard,
+} from "@dohc/workspace-contracts/canvas";
 import { browserCardSource, isMain, type Card } from "../../canvasLayout";
 import type {
   Bounds,
@@ -380,6 +393,7 @@ function settledWords({ working, waiting }: { working: boolean; waiting: boolean
   if (waiting) return "Canvas settled. An agent there is waiting for you.";
   return "Canvas settled.";
 }
+const desktopCard = (card: Card) => isKnownCard(card) || isDecisionCard(card);
 const blankCamera = { x: 0, y: 0, zoom: 1 };
 function starterLayout(records: CanvasRecord[], source?: Layout): Layout {
   const title = starterTitle(
@@ -390,7 +404,10 @@ function starterLayout(records: CanvasRecord[], source?: Layout): Layout {
     return {
       ...newCanvas("Canvas"),
       title,
-      cards: source.cards.map((card) => ({ ...card, id: crypto.randomUUID() })),
+      // Comparisons belong to the original Room. A duplicate starts its own.
+      cards: source.cards
+        .filter((c) => !isDecisionCard(c))
+        .map((card) => ({ ...card, id: crypto.randomUUID() })),
     };
   return { ...newCanvas(title), autoTitle: "available" };
 }
@@ -1294,6 +1311,7 @@ function Desk({
     new Map<string, { latest: CanvasActions | null; stable: CanvasActions }>(),
   );
   const stage = useRef<CanvasStageHandle | null>(null);
+  const [updateSlot, setUpdateSlot] = useState<HTMLSpanElement | null>(null);
   // A canvas belongs to the version it was started in, so only that one resumes it.
   const versionId = initial.version.id;
   const pendingKey = localKey + ":pending" + (isMain(versionId) ? "" : ":" + versionId);
@@ -2376,7 +2394,7 @@ function Desk({
       change(
         canvas,
         (layout) => {
-          if (layout.cards.some((c) => !isKnownCard(c))) return layout;
+          if (layout.cards.some((c) => !desktopCard(c))) return layout;
           const all = [
             ...layout.cards,
             ...(localThreads ?? []).map(({ id, bounds }) => ({ id: "thread:" + id, bounds })),
@@ -2441,7 +2459,7 @@ function Desk({
       ...(canvas === id &&
       !expanded &&
       record.layout.cards.length + (localThreads?.length ?? 0) > 1 &&
-      record.layout.cards.every(isKnownCard)
+      record.layout.cards.every(desktopCard)
         ? [
             {
               id: "tidy",
@@ -2880,6 +2898,13 @@ function Desk({
     [recordsById, recordsByRoom],
   );
   const dismissReview = useRef<(() => void) | null>(null);
+  function showComparison(canvas: string, card: string, question?: WaitingQuestion) {
+    select(canvas, canvas === id && expanded === card ? card : null);
+    setActive(card);
+    setDrawing(undefined);
+    setRoomReveal({ canvas, card });
+    if (question) setQuestionFocus({ canvas, card, question: { ...question } });
+  }
   function guide(questions: readonly WaitingQuestion[]) {
     const question = nextQuestion(questions, questionFocus?.question.id);
     if (!question) return false;
@@ -2906,6 +2931,13 @@ function Desk({
             ? source.channelId
             : null;
       const room = channelId ? recordsByRoom.get(channelId) : undefined;
+      if (room && question.kind === "chat" && !question.post && !agentOff(room.channel)) {
+        const target = decisionOn(room.layout.cards, question);
+        if (target) {
+          showComparison(room.layout.id, target.id, question);
+          return true;
+        }
+      }
       if (!room?.layout.cards.some((c) => c.reference === "room")) return false;
       const inline =
         question.kind === "thread" ||
@@ -3272,6 +3304,47 @@ function Desk({
     visit: (questions) => {
       if (guide(questions)) dismissReview.current?.();
     },
+    compare: (canvas, decision, inRoom) => {
+      const record = recordsById.get(canvas);
+      if (!record || selected.current !== canvas || agentOff(record.channel)) return;
+      const existing = decisionOn(record.layout.cards, decision);
+      const question = needsYouStore.stack
+        .view()
+        .pending.find(
+          (q) =>
+            q.kind === "chat" &&
+            !q.post &&
+            q.threadId === decision.threadId &&
+            q.messageId === decision.messageId &&
+            q.channelId === record.channel.id,
+        );
+      if (inRoom) {
+        const card = record.layout.cards.find((c) => c.reference === "room");
+        if (card && question)
+          setQuestionFocus({ canvas, card: card.id, question: { ...question }, inline: true });
+        else notice("This question is no longer waiting here. Check the latest reply in Room.");
+        return;
+      }
+      if (existing) return showComparison(canvas, existing.id, question);
+      if (!question) {
+        notice("This question is no longer waiting here. Check the latest reply in Room.");
+        return;
+      }
+      let card: string | undefined;
+      const { changed, step } = change(canvas, (layout) => {
+        const arrived = decisionOn(layout.cards, decision);
+        if (arrived) {
+          card = arrived.id;
+          return layout;
+        }
+        const placed = placeDecision(layout, decision);
+        card = placed.card.id;
+        placedHere.current.add(card);
+        return placed.layout;
+      });
+      if (changed) announce("Added comparison to canvas.", canvas, step);
+      if (card) showComparison(canvas, card, question);
+    },
     closeQuestion: () => setQuestionFocus(null),
     recordsById,
     createFromSelection,
@@ -3499,6 +3572,7 @@ function Desk({
             homeContext={homeContext}
             openingAppHere={openingAppHere}
             stageRef={visible ? stage : null}
+            updateSlot={visible ? updateSlot : null}
             zoomLabel={visible ? zoomLabel : undefined}
             actions={stableActionsFor(record.layout.id)}
             deskRef={layerDeskRef}
@@ -3627,6 +3701,7 @@ function Desk({
           )}
         </span>
         <div className="cv-tools">
+          <span className="cv-update-slot" ref={setUpdateSlot} />
           {runtime.statusBar}
           {!(ctx && id) && <NeedsYou {...needsYou} />}
           {!id && (
@@ -4268,6 +4343,7 @@ interface LayerDeskBridge {
   questionStore: NeedsYouStore;
   questionHome: NeedsYouHome;
   visit: Visit;
+  compare: (canvas: string, decision: DecisionCard["decision"], inRoom?: boolean) => void;
   closeQuestion: () => void;
   recordsById: Map<string, CanvasRecord>;
   createFromSelection: (canvas: string, ids: readonly string[]) => void;
@@ -4377,6 +4453,7 @@ type CanvasLayerProps = {
   homeContext: HomeContext;
   openingAppHere: OpenAppRequest | undefined;
   stageRef: RefObject<CanvasStageHandle | null> | null;
+  updateSlot: HTMLSpanElement | null;
   zoomLabel: RefObject<HTMLButtonElement | null> | undefined;
   actions: CanvasActions;
   deskRef: RefObject<LayerDeskBridge>;
@@ -4434,6 +4511,7 @@ const CanvasLayer = memo(function CanvasLayer({
   homeContext,
   openingAppHere,
   stageRef,
+  updateSlot,
   zoomLabel,
   actions,
   deskRef,
@@ -4456,7 +4534,14 @@ const CanvasLayer = memo(function CanvasLayer({
     (card: Card) => cardSource(card, resolved ?? sourcesRef.current),
     [resolved, sourcesRef],
   );
-  const cards = useMemo(() => record.layout.cards.filter(isKnownCard), [record.layout.cards]);
+  const cards = useMemo(() => record.layout.cards.filter(desktopCard), [record.layout.cards]);
+  const comparisons = useMemo(() => cards.filter(isDecisionCard), [cards]);
+  const compare = useCallback(
+    (decision: DecisionCard["decision"], inRoom?: boolean) =>
+      deskRef.current.compare(canvas, decision, inRoom),
+    [canvas, deskRef],
+  );
+  const privateRoom = !agentOff(record.channel);
   const seen = useSeenCanvas(standIn, seenIn, canvas, local);
   useEffect(() => {
     // Threads load on their own, and only for the canvas on screen.
@@ -4472,7 +4557,14 @@ const CanvasLayer = memo(function CanvasLayer({
   const placements = useMemo<Placement[]>(() => {
     const front = nextZ(record.layout.cards);
     const next: Placement[] = cards.map((c) => ({
-      ...placement(c, sourceFor(c)),
+      ...(isDecisionCard(c)
+        ? {
+            id: c.id,
+            bounds: c.bounds,
+            source: null,
+            decision: privateRoom ? c.decision : undefined,
+          }
+        : placement(c, sourceFor(c))),
       z: visible && c.id === activeId ? front : c.z,
       seenAs: seenAs(c.id, sourceFor(c), versionId),
     }));
@@ -4487,11 +4579,24 @@ const CanvasLayer = memo(function CanvasLayer({
       });
     }
     return next;
-  }, [record.layout.cards, cards, sourceFor, visible, activeId, localThreads, versionId]);
+  }, [
+    record.layout.cards,
+    cards,
+    sourceFor,
+    visible,
+    activeId,
+    localThreads,
+    versionId,
+    privateRoom,
+  ]);
   const root = useRef<HTMLDivElement>(null);
   useSparks(root, seen, workspaceId, placements, visible);
   const visit = useCallback<Visit>((questions) => deskRef.current.visit(questions), [deskRef]);
   const roomId = record.channel.id;
+  const answers = useMemo(
+    () => roomAnswers({ workspaceId, channel: record.channel, report }),
+    [workspaceId, record.channel, report],
+  );
   const lightsHere = useMemo(
     () => ({ lights: agentLights, canvasId: canvas, roomId }),
     [agentLights, canvas, roomId],
@@ -4584,6 +4689,14 @@ const CanvasLayer = memo(function CanvasLayer({
   const onNewCanvas = useCallback(
     (ids: readonly string[]) => deskRef.current.createFromSelection(canvas, ids),
     [canvas, deskRef],
+  );
+  const canLink = visible && drawHere && !pendingPlanMatches && canLinkInRoom(record.channel);
+  const onAskInRoom = useCallback(
+    (references: readonly string[], passage?: string) => {
+      deskRef.current.closeQuestion();
+      appendWorkToRoom(contextForCard, references, passage);
+    },
+    [contextForCard, deskRef],
   );
   const onReuse = useCallback(
     async (key: string, target: string) => {
@@ -4687,6 +4800,13 @@ const CanvasLayer = memo(function CanvasLayer({
             <small>T3 Code</small>
           </span>
         );
+      if (p.decision || cards.some((c) => c.id === p.id && isDecisionCard(c)))
+        return (
+          <span className="cv-heading">
+            <Images size={15} />
+            <span>Comparison</span>
+          </span>
+        );
       const { source } = p;
       if (!source) {
         const card = cards.find((c) => c.id === p.id);
@@ -4759,9 +4879,24 @@ const CanvasLayer = memo(function CanvasLayer({
             questionStore={d.questionStore}
           />
         );
+      if (p.decision)
+        return visible && (!expandedId || expandedId === p.id) ? (
+          <DecisionWidget
+            key={JSON.stringify(p.decision)}
+            decision={p.decision}
+            answers={answers}
+            channelId={roomId}
+            store={d.questionStore}
+            home={d.questionHome}
+            revision={contextForCard.revision}
+            focus={questionHere?.card === p.id ? questionHere.question : undefined}
+          />
+        ) : null;
       const { source } = p;
       if (!source) {
         const card = cards.find((c) => c.id === p.id);
+        if (card && isDecisionCard(card))
+          return <div className="cv-empty">This comparison belongs to a private Room.</div>;
         const unread = lookupError || (card && lookupUnread?.has(card.reference));
         const arriving = card && missingFiles.get(card.reference);
         return (
@@ -4841,6 +4976,8 @@ const CanvasLayer = memo(function CanvasLayer({
           <CanvasRoom
             ctx={contextForCard}
             reads={d.roomReads}
+            comparisons={comparisons}
+            compare={compare}
             questionStore={d.questionStore}
             focusComposer={focusRoomHere ? d.focused : undefined}
             focusMessageId={roomFocusHere?.messageId}
@@ -4856,29 +4993,36 @@ const CanvasLayer = memo(function CanvasLayer({
         // A hidden canvas keeps no HTML running: its scripts and timers stop.
         if (!warmHere || (!visible && isHtmlPath(source.path))) return null;
         const filePath = source.path;
+        const ref = p.reference;
         return (
-          <div
-            className="cv-file"
-            data-cv-markdown={fileKindForPath(filePath).displayKind === "markdown" ? "" : undefined}
+          <AskInRoom
+            value={canLink && ref && !openVersion ? (text) => onAskInRoom([ref], text) : null}
           >
-            <FileWidget
-              ctx={contextForCard}
-              path={filePath}
-              sync={largeFiles.get(filePath)}
-              revision={canvasChangedFiles[filePath] ?? 0}
-              {...(landingHere?.card === p.id && landingHere.heading
-                ? { headingTarget: landingHere.heading }
-                : {})}
-              {...(landingHere?.card === p.id && landingHere.match
-                ? { scrollTarget: landingHere.match, onScrollConsumed: d.matchLanded }
-                : {})}
-              onEditorReady={
-                visible && focusFileHere === p.id && activeId === p.id && !sheetOpenHere
-                  ? d.focusCreatedFile
-                  : undefined
+            <div
+              className="cv-file"
+              data-cv-markdown={
+                fileKindForPath(filePath).displayKind === "markdown" ? "" : undefined
               }
-            />
-          </div>
+            >
+              <FileWidget
+                ctx={contextForCard}
+                path={filePath}
+                sync={largeFiles.get(filePath)}
+                revision={canvasChangedFiles[filePath] ?? 0}
+                {...(landingHere?.card === p.id && landingHere.heading
+                  ? { headingTarget: landingHere.heading }
+                  : {})}
+                {...(landingHere?.card === p.id && landingHere.match
+                  ? { scrollTarget: landingHere.match, onScrollConsumed: d.matchLanded }
+                  : {})}
+                onEditorReady={
+                  visible && focusFileHere === p.id && activeId === p.id && !sheetOpenHere
+                    ? d.focusCreatedFile
+                    : undefined
+                }
+              />
+            </div>
+          </AskInRoom>
         );
       }
       if (!d.namesFor.current.has(key))
@@ -4964,10 +5108,16 @@ const CanvasLayer = memo(function CanvasLayer({
       missingFiles,
       visible,
       pendingPlanMatches,
+      canLink,
+      onAskInRoom,
       offerHistory,
       expandedId,
       contextForCard,
       focusRoomHere,
+      comparisons,
+      compare,
+      answers,
+      roomId,
       roomFocusHere,
       questionHere,
       warmHere,
@@ -5014,6 +5164,25 @@ const CanvasLayer = memo(function CanvasLayer({
       aria-label={record.layout.title}
       data-current-canvas={visible ? canvas : undefined}
     >
+      {updateSlot && stageRef && seenIn && (
+        <CanvasUpdates
+          key={JSON.stringify([seenIn, versionId])}
+          slot={updateSlot}
+          hidden={!!expandedId || drawingHere}
+          seen={seen}
+          placements={placements}
+          stage={stageRef}
+          position={deskRef.current.position}
+          active={activeId}
+          focus={(id) => (id === null ? deskRef.current.setActive(null) : onFocus(id))}
+          title={(p) => {
+            const key = appKey(canvas, p.id);
+            return p.source
+              ? cardHeading(p.source, runningKeys.has(key), canvasNames[key])
+              : (threadsByKey?.get(p.id)?.title ?? "Widget");
+          }}
+        />
+      )}
       <AgentLightsContext value={lightsHere}>
         <QuestionGuide
           visible={visible}
@@ -5043,6 +5212,7 @@ const CanvasLayer = memo(function CanvasLayer({
             onMove={onMove}
             onReuse={onReuse}
             onNewCanvas={canCreate ? onNewCanvas : undefined}
+            onAskInRoom={canLink ? onAskInRoom : undefined}
             onExpand={onExpand}
             onRemove={onRemove}
             onAppAccess={onAppAccess}

@@ -94,6 +94,11 @@ export const SHORTCUTS = {
   "editor-code": { owner: "editor", accelerators: ["CommandOrControl+E"] },
   "editor-highlight": { owner: "editor", accelerators: ["CommandOrControl+Shift+H"] },
   "editor-link": { owner: "editor", accelerators: ["CommandOrControl+K"] },
+  "editor-rewrite": {
+    owner: "editor",
+    accelerators: ["CommandOrControl+Alt+R"],
+    macOptionCode: "KeyR",
+  },
   "editor-move-up": {
     owner: "editor",
     accelerators: ["Alt+ArrowUp"],

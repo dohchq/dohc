@@ -114,14 +114,6 @@ export async function offlineWritesInFolder(
   return { writes: [...writes.values()], unreadable };
 }
 
-/** The keys of the saved list changes inside one copy's folder. */
-export async function pendingOfflineWriteKeysInFolder(
-  directory: string,
-  binding?: string,
-): Promise<string[]> {
-  return (await offlineWritesInFolder(directory, binding)).writes.map((write) => write.key);
-}
-
 /**
  * The list changes a window asked main to keep and main hasn't put on disk,
  * so switching to another account warns before the session broadcast clears

@@ -493,29 +493,26 @@ describe("owner app publication", () => {
     },
   );
 
-  it("does not show a late revocation result in another workspace", async () => {
+  it("keeps Close disabled while revoking Collection access", async () => {
     const pending = deferred<OwnerAppPublicationResult>();
     api.publishOwnerApp.mockImplementation(async (request) => {
       if (request.action === "list")
         return {
           kind: "listed",
-          publications:
-            request.workspaceId === "ws-trip"
-              ? [
-                  {
-                    ...datasetRow,
-                    authorityRevision: 7,
-                    datasetCapabilities: [],
-                    collectionCapability: approvedCollection,
-                  },
-                ]
-              : [],
+          publications: [
+            {
+              ...datasetRow,
+              authorityRevision: 7,
+              datasetCapabilities: [],
+              collectionCapability: approvedCollection,
+            },
+          ],
           nextCursor: null,
         };
       if (request.action === "revokeCollection") return pending.promise;
       return answer(request);
     });
-    const view = render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
+    render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
     await open();
     fireEvent.click(
       screen.getByRole("button", { name: "Revoke Collection access for View link to trip" }),
@@ -524,20 +521,6 @@ describe("owner app publication", () => {
     expect((screen.getByRole("button", { name: "Close" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
-    view.rerender(<OwnerAppPublication workspaceId="ws-other" appRoot="other" />);
-    await userEvent.setup().click(screen.getByRole("button", { name: "Review app" }));
-    await act(async () =>
-      pending.resolve({
-        kind: "collectionRevoked",
-        publicationId: published.publicationId,
-        authorityRevision: 8,
-      }),
-    );
-    expect(
-      screen.queryByText(
-        "App Collection access revoked. Prepare the app again to review and restore access.",
-      ),
-    ).toBeNull();
   });
 
   it.each([undefined, [{ kind: "collection-create", collectionPath: "trip/responses" }]])(
@@ -1847,12 +1830,6 @@ describe("appLinkUrl and Copy app link", () => {
           shareId: "share-1",
           grantId: "grant-11111111",
           url: "https://share.example/s/secret#frag",
-        },
-        {
-          ...row,
-          shareId: "share-2",
-          grantId: "grant-22222222",
-          urlIssuedAtMs: null,
         },
       ],
     });

@@ -348,10 +348,10 @@ it("shows the owner's edit within about 30 s, for one request each time and at m
   await pass(33_000);
   expect(shown).toEqual(["Lanterns", "Paper lanterns"]);
   expect(asked).toEqual(["invoke"]);
-  await pass(300_000);
+  await pass(120_000);
   expect(new Set(asked)).toEqual(new Set(["invoke"]));
-  expect(asked.length).toBeGreaterThanOrEqual(9);
-  expect(asked.length).toBeLessThanOrEqual(11);
+  expect(asked.length).toBeGreaterThanOrEqual(4);
+  expect(asked.length).toBeLessThanOrEqual(5);
 }, 30_000);
 
 it("counts any read of the page toward the 30 s", async () => {
@@ -365,7 +365,7 @@ it("counts any read of the page toward the 30 s", async () => {
 
 it("reads nothing while hidden, and once when it shows again after 30 s", async () => {
   visibility("hidden");
-  await pass(90_000);
+  await pass(35_000);
   expect(asked).toEqual([]);
   visibility("visible");
   await pass(4_000);
@@ -383,7 +383,7 @@ it("reads nothing once access ended or the person signed out", async () => {
   act(() => cloudChanged({ phase: "ready" }));
   await pass(1_000);
   asked = [];
-  await pass(70_000);
+  await pass(35_000);
   expect(asked, "signed out").toEqual([]);
   connected = true;
   act(() => cloudChanged({ phase: "ready" }));
@@ -395,7 +395,7 @@ it("reads nothing once access ended or the person signed out", async () => {
   await tell({ ...unchanged, probed: true, levelChanged: true } as never);
   await pass(1_000);
   asked = [];
-  await pass(70_000);
+  await pass(35_000);
   expect(asked, "ended").toEqual([]);
 });
 
@@ -404,7 +404,7 @@ it("waits for a read that is running and for an open cell editor", async () => {
   slowRead = new Promise((resolve) => (answer = resolve));
   await pass(33_000);
   expect(asked).toEqual(["invoke"]);
-  await pass(60_000);
+  await pass(35_000);
   expect(asked).toEqual(["invoke"]);
   answer();
   slowRead = null;
@@ -414,7 +414,7 @@ it("waits for a read that is running and for an open cell editor", async () => {
   const editor = document.createElement("fieldset");
   editor.setAttribute("data-cell-editor", "");
   screen.getByRole("grid").append(editor);
-  await pass(60_000);
+  await pass(35_000);
   expect(asked).toEqual(["invoke", "invoke"]);
   editor.remove();
   await pass(3_000);

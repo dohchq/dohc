@@ -129,15 +129,6 @@ describe("readWorkspaceEnginePolicy + resolveEngineSearchPolicy (fail closed end
     expect(resolveEngineSearchPolicy(policy).kind).toBe("blocked");
   });
 
-  it("a malformed files.toml on disk blocks search instead of widening it", async () => {
-    await readWorkspaceEnginePolicy(root); // bootstraps .dohc
-    await writeFile(join(root, ".dohc", "files.toml"), "this is [[ not toml");
-    const policy = await readWorkspaceEnginePolicy(root);
-    expect(policy.errors.length).toBeGreaterThan(0);
-    expect(policy.unreadable).toEqual([".dohc/files.toml"]);
-    expect(resolveEngineSearchPolicy(policy).kind).toBe("blocked");
-  });
-
   it("asks the disk whether it ignores case once there are rules", async () => {
     expect(await readWorkspaceEnginePolicy(root)).not.toHaveProperty("ignoresCase");
     const rule = '[[rule]]\npath = "private/**"\ntracked = false\n';

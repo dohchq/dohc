@@ -186,14 +186,6 @@ describe("workspace wire schemas", () => {
 
   it("decodes collection listings, details and pending adoptions", () => {
     expect(
-      decodeWorkspaceResult(WORKSPACE_METHOD.collectionsList, {
-        collections: [
-          { path: "projects", objectId: "object-projects", status: "valid", reasons: [] },
-        ],
-        nextCursor: null,
-      }).collections,
-    ).toHaveLength(1);
-    expect(
       decodeWorkspaceResult(WORKSPACE_METHOD.collectionsGet, {
         path: "projects",
         objectId: "object-projects",

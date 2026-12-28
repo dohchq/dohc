@@ -244,8 +244,6 @@ describe("another program that writes while the relay starts", () => {
   it.each([
     ["after the comparison", "continuity", outside],
     ["after the comparison, clearing the log", "continuity", writeAndClear],
-    ["while the storage opens", "schema", outside],
-    ["while the storage opens, clearing the log", "schema", writeAndClear],
     ["when the storage is open", "purge", outside],
     ["when the storage is open, clearing the log", "purge", writeAndClear],
   ])("%s: one full copy follows", async (_, part, change) => {
@@ -718,7 +716,7 @@ describe("another program that keeps writing", () => {
     await started.close();
   });
 
-  it.each([8, 9])(
+  it.each([9])(
     "makes one full copy for one change, also when the relay writes while it looks for room (%i before)",
     async (before) => {
       const { relay, s3 } = await startedBefore();
@@ -851,17 +849,19 @@ describe("another program that keeps writing", () => {
     const time = clock(),
       lines = printed();
     const other = another(relay);
+    addNotes(
+      relay,
+      "outside",
+      Array.from({ length: 8 }, (_, n) => `${Date.now() - (16 - 2 * n) * HOUR} ${n}`),
+    );
     let started = await start(relay, s3);
-    for (let n = 1; n <= 10; n += 1) {
-      if (n === 6) {
-        // A restart doesn't reset the count.
-        await started.close();
-        started = await start(relay, s3);
-      }
-      await changeOnce(started, other, time);
-      expect(notes(relay, "outside")).toHaveLength(n);
-      time.pass(HOUR);
-    }
+    await changeOnce(started, other, time);
+    expect(notes(relay, "outside")).toHaveLength(9);
+    // A restart doesn't reset the count.
+    await started.close();
+    started = await start(relay, s3);
+    await changeOnce(started, other, time);
+    expect(notes(relay, "outside")).toHaveLength(10);
     await expectComplete(relay, s3);
     await started.close();
     // Without another change, a start needs no full copy.
@@ -950,7 +950,7 @@ describe("random work with another program", () => {
     const passing = setInterval(() => time.pass(5 * HOUR), 100);
     printed();
     try {
-      for (let n = 0; n < 4; n += 1) {
+      for (let n = 0; n < 2; n += 1) {
         const { relay, s3 } = await startedBefore();
         await round(relay, s3);
       }

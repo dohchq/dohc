@@ -1035,7 +1035,19 @@ impl StoreCaptureSink {
         {
             return Err(READ_FAILED);
         }
-        self.ingest_secret_content(path, changed, content, provenance)
+        let outcome = self.ingest_secret_content(path, changed, content, provenance);
+        // A new file can appear after a locked pull has already spent a
+        // removal. There is no tip to protect at this name. Leave it off the
+        // manifest until unlock forces a rescan, so unrelated work can land.
+        // Fail as before for existing heads, key errors or uncertain state.
+        if outcome == Err(SECRET_KEY_UNAVAILABLE)
+            && self.secret_key_failure == Some(SecretKeyFailure::Missing)
+            && !changed
+            && self.file_head(path, true)?.is_none()
+        {
+            return Ok(IngestOutcome::Deferred);
+        }
+        outcome
     }
 
     fn ingest_secret_content(
@@ -1334,7 +1346,17 @@ impl StoreCaptureSink {
                     Containment::Escaped => return Err(ESCAPES_ROOT),
                 }
                 match std::fs::symlink_metadata(&absolute) {
-                    Ok(metadata) if metadata.file_type().is_file() => Err(RETIRE_RACED),
+                    Ok(metadata) if metadata.file_type().is_file() => {
+                        // A pull can already have replaced the old spelling.
+                        // Drop only the stale scan entry, never a live head.
+                        if let Some(stored) = stored_spelling(&self.shadow_root, path)
+                            && self.file_head(path, true)?.is_none()
+                            && self.file_head(&stored, true)?.is_some()
+                        {
+                            return Ok(RetireOutcome::Retired);
+                        }
+                        Err(RETIRE_RACED)
+                    }
                     Ok(_) => self.retire_secret(path),
                     Err(err) if absent_error(&err) => self.retire_secret(path),
                     Err(_) => Err(SECRET_RETIRE_FAILED),

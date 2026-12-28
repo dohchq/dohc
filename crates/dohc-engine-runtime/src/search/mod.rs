@@ -41,6 +41,7 @@ pub use query::{
 use dohc_engine_domain::{MAX_MESSAGE_BODY_BYTES, is_js_trim_ws, linked_chat_projection_path};
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::Path;
 
 /// The sentinel message id for a thread's header row, shared with domain writes.
@@ -257,21 +258,31 @@ impl SearchOptions {
             .is_none_or(|files| files.num_whitelists() == 0)
     }
 
-    /// The first match in `line` as a char index and length, or `None` when
-    /// plain search matches by lowercased substring instead.
-    fn find_in_line(&self, line: &str) -> Option<Option<(usize, usize)>> {
-        let found = grep_matcher::Matcher::find(self.matcher.as_ref()?, line.as_bytes());
-        Some(found.ok().flatten().map(|found| {
+    /// The first match as a UTF-8 byte range in the original line.
+    fn find_in_line(&self, line: &str, normalized: &str) -> Option<Range<usize>> {
+        if let Some(matcher) = &self.matcher {
+            let found = grep_matcher::Matcher::find(matcher, line.as_bytes()).ok()??;
             // A byte-mode regex such as `(?-u:\xA9)` can match inside a character.
-            let (start, end) = (
-                line.floor_char_boundary(found.start()),
-                line.ceil_char_boundary(found.end()),
+            return Some(
+                line.floor_char_boundary(found.start())..line.ceil_char_boundary(found.end()),
             );
-            (
-                line[..start].chars().count(),
-                line[start..end].chars().count(),
-            )
-        }))
+        }
+
+        // Lowercase the whole line for contextual mappings such as Greek final sigma.
+        let lowered = line.to_lowercase();
+        let start = lowered.find(normalized)?;
+        if line.is_ascii() {
+            return Some(start..start + normalized.len());
+        }
+
+        // Each lowercase scalar maps back to its source bytes, even when İ expands to i + dot.
+        let mut origins = line
+            .char_indices()
+            .flat_map(|(i, ch)| ch.to_lowercase().map(move |_| i..i + ch.len_utf8()))
+            .skip(lowered[..start].chars().count())
+            .take(normalized.chars().count());
+        let first = origins.next()?;
+        Some(first.start..origins.last().unwrap_or(first).end)
     }
 
     /// Like ripgrep, an option search reads no line in an empty file and no
@@ -294,7 +305,7 @@ impl SearchOptions {
         match self.matcher {
             Some(_) => self
                 .lines(text)
-                .any(|line| matches!(self.find_in_line(line), Some(Some(_)))),
+                .any(|line| self.find_in_line(line, normalized).is_some()),
             None => text.to_lowercase().contains(normalized),
         }
     }
@@ -332,62 +343,36 @@ fn split_lines(text: &str) -> impl Iterator<Item = &str> {
 /// UTF-16 code units, so even an all-astral preview stays within the renderer's
 /// string-length contract. Boundaries remain Unicode scalar boundaries; the
 /// returned offsets are UTF-8 bytes into the resulting Rust string.
-fn preview_for_line(line: &str, match_index: usize, query_len: usize) -> (String, usize, usize) {
-    let chars: Vec<char> = line.chars().collect();
-    let utf16_width = |range: std::ops::Range<usize>| -> usize {
-        chars[range].iter().map(|ch| ch.len_utf16()).sum()
-    };
-    let line_units = utf16_width(0..chars.len());
-    let mut window_start = 0usize;
-    if line_units > WORKSPACE_ENGINE_SEARCH_MAX_PREVIEW_CHARS {
-        let target_left = WORKSPACE_ENGINE_SEARCH_MAX_PREVIEW_CHARS / 3;
-        window_start = match_index.min(chars.len());
-        let mut left_units = 0usize;
-        while window_start > 0 {
-            let width = chars[window_start - 1].len_utf16();
-            if left_units.saturating_add(width) > target_left {
-                break;
+fn preview_for_line(line: &str, matched: Range<usize>) -> (String, usize, usize) {
+    fn left_context_start(prefix: &str, mut units: usize) -> usize {
+        for (i, ch) in prefix.char_indices().rev() {
+            if ch.len_utf16() > units {
+                return i + ch.len_utf8();
             }
-            left_units = left_units.saturating_add(width);
-            window_start -= 1;
+            units -= ch.len_utf16();
         }
+        0
     }
-    let mut window_end = window_start;
-    let mut window_units = 0usize;
-    while window_end < chars.len() {
-        let width = chars[window_end].len_utf16();
-        if window_units.saturating_add(width) > WORKSPACE_ENGINE_SEARCH_MAX_PREVIEW_CHARS {
+
+    let mut remaining = WORKSPACE_ENGINE_SEARCH_MAX_PREVIEW_CHARS;
+    let mut start = left_context_start(&line[..matched.start], remaining / 3);
+    let mut end = line.len();
+    for (i, ch) in line[start..].char_indices() {
+        if ch.len_utf16() > remaining {
+            end = start + i;
             break;
         }
-        window_units = window_units.saturating_add(width);
-        window_end += 1;
+        remaining -= ch.len_utf16();
     }
-    while window_end == chars.len() && window_start > 0 {
-        let width = chars[window_start - 1].len_utf16();
-        if window_units.saturating_add(width) > WORKSPACE_ENGINE_SEARCH_MAX_PREVIEW_CHARS {
-            break;
-        }
-        window_units = window_units.saturating_add(width);
-        window_start -= 1;
+    // At the end of the line, spend any unused space on more leading context.
+    if end == line.len() {
+        start = left_context_start(&line[..start], remaining);
     }
-    let preview: String = chars[window_start..window_end].iter().collect();
-    let match_start_char = match_index
-        .saturating_sub(window_start)
-        .min(window_end - window_start);
-    let match_end_char = match_index
-        .saturating_add(query_len)
-        .saturating_sub(window_start)
-        .min(window_end - window_start)
-        .max(match_start_char);
-    let match_start = chars[window_start..window_start + match_start_char]
-        .iter()
-        .map(|ch| ch.len_utf8())
-        .sum();
-    let match_end = chars[window_start..window_start + match_end_char]
-        .iter()
-        .map(|ch| ch.len_utf8())
-        .sum();
-    (preview, match_start, match_end)
+    (
+        line[start..end].to_owned(),
+        matched.start - start,
+        matched.end.min(end) - start,
+    )
 }
 
 /// A raw preview hit before it is wrapped in a [`SearchResult`]. `match_start`
@@ -421,37 +406,11 @@ fn preview_line_matches_after(
     if query.is_empty() || remaining == 0 {
         return out;
     }
-    let query_len = query.chars().count();
     for (index, line) in options.lines(text).enumerate().skip(after_line) {
-        let (match_index, match_len) = match options.find_in_line(line) {
-            Some(Some(found)) => found,
-            Some(None) => continue,
-            None => {
-                let lowered = line.to_lowercase();
-                let Some(byte_idx) = lowered.find(query) else {
-                    continue;
-                };
-                if line.is_ascii() {
-                    (byte_idx, query_len)
-                } else {
-                    // Every scalar emitted by lowercasing belongs to its original
-                    // character, including expansions such as İ into i plus a dot.
-                    let lowered_start = lowered[..byte_idx].chars().count();
-                    let mut matched_origins = line
-                        .chars()
-                        .enumerate()
-                        .flat_map(|(index, ch)| ch.to_lowercase().map(move |_| index))
-                        .skip(lowered_start)
-                        .take(query_len);
-                    let match_index = matched_origins
-                        .next()
-                        .expect("a matched lowercase scalar has an original character");
-                    let match_end_index = matched_origins.last().unwrap_or(match_index) + 1;
-                    (match_index, match_end_index - match_index)
-                }
-            }
+        let Some(matched) = options.find_in_line(line, query) else {
+            continue;
         };
-        let (preview, match_start, match_end) = preview_for_line(line, match_index, match_len);
+        let (preview, match_start, match_end) = preview_for_line(line, matched);
         out.push(PreviewMatch {
             line: index.saturating_add(1),
             preview,
@@ -957,6 +916,15 @@ fn hydrate_chat_search_fragment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_backfills_before_a_match_inside_an_expanded_lowercase_character() {
+        let line = format!("{}İ", "🚀".repeat(100));
+        let hits = preview_line_matches(&line, "\u{307}", 1);
+        let hit = &hits[0];
+        assert_eq!(hit.preview, format!("{}İ", "🚀".repeat(89)));
+        assert_eq!(&hit.preview[hit.match_start..hit.match_end], "İ");
+    }
 
     #[test]
     fn preview_is_bounded_in_utf16_units_on_astral_text() {

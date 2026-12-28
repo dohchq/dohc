@@ -28,11 +28,13 @@ import {
   type ChatReactionControls,
 } from "./chatMessages";
 import { useSeenWidget } from "../canvas/seen";
-import { QuestionAttachments } from "../canvas/needsYou/QuestionAttachments";
+import { decisionOn, decisionImages, type DecisionCard } from "@dohc/workspace-contracts/canvas";
+import { CompareOnCanvas, QuestionAttachments } from "../canvas/needsYou/QuestionAttachments";
 import { RetryRow } from "../ui/controls";
 import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./ChatThreadPanel";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { ThreadedChat } from "./ThreadedChat";
+import { RunFiles, useRunFiles } from "./RunFiles";
 import { useMessageDelete } from "./messageDelete";
 import {
   MentionComposer,
@@ -75,6 +77,9 @@ const NO_RUNS: Readonly<Record<string, ChatRunRecord>> = {};
 export function ChatLane(props: {
   /** Only the private home can read question pictures from the local workspace. */
   previewQuestionFiles?: boolean;
+  canCompare?: (message: ChatMessageRecord) => boolean;
+  comparisons?: readonly DecisionCard[];
+  compare?: (decision: DecisionCard["decision"], inRoom?: boolean) => void;
   workspaceId: string;
   channel: ChatChannelRecord;
   // The host's last reads, so an unchanged Room opened again reads nothing more.
@@ -82,7 +87,7 @@ export function ChatLane(props: {
   mentionCandidates: readonly MentionCandidate[];
   fileCandidates?: readonly FileMentionCandidate[];
   onAddFiles?: AddMessageFiles;
-  onOpenPath?: (path: string, headingAnchor?: string) => void;
+  onOpenPath?: (path: string, headingAnchor?: string, expectedObjectId?: string) => void;
   onError: (message: string, cause?: unknown, retry?: () => void) => void;
   // What a change card's Apply or Undo did, when it finishes after the chat closed.
   onNotice?: (message: string) => void;
@@ -179,7 +184,7 @@ export function ChatLane(props: {
   const focusComposer = room.focusComposer;
   useLayoutEffect(() => {
     if (!focusComposer) return;
-    if (!hasBlockingModal()) composerHandle.current?.focus({ preventScroll: true });
+    if (!hasBlockingModal()) composerHandle.current?.focusEnd({ preventScroll: true });
     focusComposer();
   }, [focusComposer]);
   // The model control shows beside the agent picker, for an agent dohc starts.
@@ -607,10 +612,31 @@ export function ChatLane(props: {
     () => new Map(decisions.map((decision) => [decision.messageId, decision])),
     [decisions],
   );
+  // Keep a linked question out of the batch editor. Both places answer
+  // through the same draft, including notes and partially saved replies.
+  const comparisonFor = useCallback(
+    (message: ChatMessageRecord) => {
+      const poll = decisionsByMessage.get(message.id);
+      if (
+        !props.compare ||
+        !props.comparisons?.length ||
+        !poll ||
+        (poll.state === "open" && !props.canCompare?.(message)) ||
+        changeFileOf(message) !== undefined ||
+        postThreadIds.includes(message.threadId)
+      )
+        return;
+      const card = decisionOn(props.comparisons, poll);
+      if (card && decisionImages(card.decision, message, poll)) return card;
+    },
+    [props.compare, props.canCompare, props.comparisons, decisionsByMessage, postThreadIds],
+  );
   const isExcludedFromBatch = useCallback(
     (message: ChatMessageRecord) =>
-      changeFileOf(message) !== undefined || postThreadIds.includes(message.threadId),
-    [postThreadIds],
+      changeFileOf(message) !== undefined ||
+      postThreadIds.includes(message.threadId) ||
+      !!comparisonFor(message),
+    [postThreadIds, comparisonFor],
   );
   const shownMessages = messageDelete.shown(messages);
   const batch = useBatchPolls({
@@ -678,6 +704,18 @@ export function ChatLane(props: {
     () => (failedRun ? failedRunEnd(failedRun, runs, messages) : null),
     [failedRun, messages, runs],
   );
+  const runFiles = useRunFiles(
+    workspaceId,
+    channelId,
+    shownMessages,
+    runs,
+    props.onOpenPath &&
+      !readOnly &&
+      !props.channel.roomShared &&
+      props.channel.fileLinks?.kind === "any"
+      ? props.fileCandidates
+      : undefined,
+  );
   // A failed run's ask-again readies this composer; it never sends.
   const askAgain = useCallback((agentId: string, mention: boolean) => {
     if (mention) composerHandle.current?.mention(agentMentionId(agentId));
@@ -691,6 +729,7 @@ export function ChatLane(props: {
       revealStream?: () => void,
     ) => {
       const decision = decisionsByMessage.get(message.id);
+      const saved = runFiles?.get(message.id);
       const asked = decision ? changeFileOf(message) : undefined;
       const appliedBy =
         decision?.state === "resolved"
@@ -761,9 +800,15 @@ export function ChatLane(props: {
               onDecline: () => declinePoll(decision),
             }
           : {};
+      const comparison = comparisonFor(message);
+      // Deselecting an option hides its note. Until the comparison has
+      // adopted it, keep the Room controls that can reveal it again.
+      const linked =
+        comparison && !Object.hasOwn(batch.stored, message.id) && decision?.state === "open";
       return (
         <>
           {props.previewQuestionFiles &&
+          !linked &&
           decision?.state === "open" &&
           changeFile === undefined &&
           message.attachments?.length ? (
@@ -773,6 +818,19 @@ export function ChatLane(props: {
               onOpenPath={props.onOpenPath}
             />
           ) : null}
+          {props.compare &&
+            (comparison || props.canCompare?.(message)) &&
+            !postThreadIds.includes(message.threadId) &&
+            decision?.options?.length === 2 &&
+            changeFile === undefined && (
+              <CompareOnCanvas
+                key={message.id}
+                message={message}
+                poll={decision}
+                placed={comparison?.decision}
+                compare={props.compare}
+              />
+            )}
           {changeFile !== undefined ? (
             <CollectionChangeCard
               key={`${workspaceId}:${message.id}:${asked}`}
@@ -789,6 +847,14 @@ export function ChatLane(props: {
               chatName={room.title}
               testIdPrefix="chats-lane"
             />
+          ) : linked ? (
+            <button
+              type="button"
+              className="min-h-6 text-xs text-muted hover:text-ink"
+              onClick={() => props.compare?.(comparison.decision, true)}
+            >
+              Answer here
+            </button>
           ) : decision ? (
             <DecisionStatus
               decision={decision}
@@ -810,6 +876,9 @@ export function ChatLane(props: {
             </button>
           ) : null}
           {message.work ? <WorkStatus testIdPrefix="chats-lane" work={message.work} /> : null}
+          {saved && props.onOpenPath && (
+            <RunFiles workspaceId={workspaceId} paths={saved} open={props.onOpenPath} />
+          )}
           {failedRun && message.id === failedEnd ? (
             <FailedRunLine
               testIdPrefix="chats-lane"
@@ -848,7 +917,12 @@ export function ChatLane(props: {
     [
       readOnly,
       props.previewQuestionFiles,
+      props.compare,
+      props.canCompare,
+      comparisonFor,
+      postThreadIds,
       props.messageFooter,
+      runFiles,
       decisionsByMessage,
       messages,
       shownMessages,
@@ -863,6 +937,7 @@ export function ChatLane(props: {
       sending,
       batch.pollIds,
       batch.drafts,
+      batch.stored,
       batch.pickOption,
       batch.changeText,
       selectSingleOption,
@@ -905,6 +980,7 @@ export function ChatLane(props: {
         key={`${workspaceId}:${channelId}`}
         deleteAction={messageDelete.action}
         asking={props.asking}
+        revealComposer={!!focusComposer && !props.asking}
         onAskAgent={props.asking ? undefined : props.onAskAgent}
         canAskAgent={props.canAskAgent}
         replyNotice={

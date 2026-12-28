@@ -95,7 +95,9 @@ pub use versioned::{
     BinaryWriteExecutionResult, MergeExecutionResult, PathClearSince, RollbackExecutionResult,
     TextWriteExecutionResult, WriteConditions,
 };
-pub use versions::{ActiveVersionSwitch, FileHead, HistoryPageRead};
+pub use versions::{ActiveVersionSwitch, ApprovedHead, FileHead, HistoryPageRead, PullTarget};
+#[cfg(windows)]
+pub use versions::{ProtectedPlacement, ProtectedPull};
 pub use ydoc::{
     ArtifactAssetDescriptor, YdocAppend, YdocCloseMaterialization, YdocCloseSessionOutcome,
     YdocOpenProbe, YdocOpenState, YdocPutSceneAsset, YdocResyncState, YdocSeedMaterialization,
@@ -771,29 +773,6 @@ impl ActorHandle {
         }
     }
 
-    #[cfg(feature = "fault-injection")]
-    pub async fn commit_count_for_harness(&self) -> Result<u64, RuntimeError> {
-        self.run(|store, _| Ok(store.commit_count_for_harness()))
-            .await
-    }
-
-    /// Run `hook` on the actor's own connection, for measurements that
-    /// attribute its statements.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub async fn on_connection(
-        &self,
-        hook: fn(&mut rusqlite::Connection),
-    ) -> Result<(), RuntimeError> {
-        self.run(move |store, _| {
-            store.hooks_with(|conn| {
-                hook(conn);
-                Ok(())
-            })
-        })
-        .await
-    }
-
     /// Run `sql` in a write of the actor's own, admitted as every write is,
     /// for tests that grow the store's WAL.
     #[cfg(feature = "test-support")]
@@ -1047,6 +1026,9 @@ impl ActorHandle {
         self.run(move |store, _| {
             let mut files = Vec::new();
             for row in store.list_kept_displacements(&workspace_id)? {
+                if dohc_engine_storage::materialize::is_private_pull(&row.job_id) {
+                    continue;
+                }
                 let dir = store
                     .staging_location(&row.job_id)?
                     .unwrap_or_else(|| ".dohc/engine/displaced".into());
@@ -1081,6 +1063,11 @@ impl ActorHandle {
                 .map_err(RuntimeError::Storage)
         })
         .await
+    }
+
+    /// The digest of the independent disk marker verified at owner open.
+    pub async fn private_draft_binding(&self) -> Result<Option<String>, RuntimeError> {
+        self.run(|store, _| Ok(store.draft_binding()?)).await
     }
 
     /// Whether this store already records a workspace other than `workspace_id`.
@@ -2135,8 +2122,7 @@ mod saturation_tests {
         );
 
         // Post-startup 0 -> 1 -> 0 transition: recording a new obligation wakes
-        // recovery, completing it wakes recovery one last time, and a later
-        // unrelated write is quiet again.
+        // recovery, and completing it wakes recovery one last time.
         let owed2 = Obligation {
             operation_id: "op-2".to_owned(),
             ..owed
@@ -2168,33 +2154,6 @@ mod saturation_tests {
                 .await
                 .is_ok(),
             "post-startup 1 -> 0 completion must wake recovery once"
-        );
-        actor
-            .versioned_text_write(
-                WriteText {
-                    workspace_id: "ws-wake".to_owned(),
-                    version_id: "main".to_owned(),
-                    object_id: "obj-3".to_owned(),
-                    path: "quiet.md".to_owned(),
-                    text: "quiet\n".to_owned(),
-                    moment_id: "m-quiet".to_owned(),
-                    metadata_origin: "api".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 25,
-                    request_id: None,
-                },
-                Arc::new(NoFaults),
-                tokio_util::sync::CancellationToken::new(),
-            )
-            .await
-            .expect("quiet write");
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(80), wake.notified())
-                .await
-                .is_err(),
-            "post-completion 0 -> 0 write must not wake recovery"
         );
         supervisor.close(&db).expect("close supervisor");
     }

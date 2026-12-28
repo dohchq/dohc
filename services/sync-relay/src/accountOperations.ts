@@ -249,7 +249,7 @@ export async function runAccountOperation(
         await authorize();
         const read = await timed(
           "read",
-          untilAborted(answer(server.storage, replica, input.workspaceId, request), signal),
+          untilAborted(answer(server.storage, replica, input, request), signal),
         );
         const result =
           request.operation === "groupsFull" && input.visitor.phone
@@ -320,7 +320,7 @@ function parseOperation(operation: string, args: unknown): ParsedOperation {
 async function answer(
   storage: SyncRelayStorage,
   replica: AutomationReplica,
-  workspaceId: string,
+  { workspaceId, visitor }: AccountOperationInput,
   request: ParsedOperation,
 ): Promise<AccountOperationResult> {
   const chats = serverChats(storage, replica, workspaceId);
@@ -345,7 +345,7 @@ async function answer(
       case "fileChats":
         return phoneWire("fileChats", await listFileChats(chats, request.args.path, PLATFORM));
       case "chat": {
-        const read = await readChat(chats, request.args);
+        const read = await readChat(chats, request.args, visitor.phone ? "phone" : "cli");
         if ("stream" in read) return phoneWire("chatStream", read);
         return phoneWire(
           "chatThread",

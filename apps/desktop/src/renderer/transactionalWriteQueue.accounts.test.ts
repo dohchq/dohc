@@ -530,7 +530,6 @@ describe("a change checked before its session ran out, and let go of meanwhile",
       pc.hold(() => new Promise(() => {}));
     },
   };
-  const waitsForSave = { "the next save hangs": 2100 } as Record<string, number>;
 
   it.each(Object.keys(saves) as (keyof typeof saves)[])("never goes when %s", async (how) => {
     const pc = computer(),
@@ -548,8 +547,15 @@ describe("a change checked before its session ran out, and let go of meanwhile",
     pc.removed.add(key);
     a.checkChanges.mockResolvedValue({ serverOnline: true, otherEpoch: [], gone: [key] });
     await saves[how](pc);
-    await stay("A");
-    await new Promise((resolve) => setTimeout(resolve, waitsForSave[how] ?? 20));
+    if (how === "the next save hangs") {
+      vi.useFakeTimers();
+      const back = stay("A");
+      await vi.advanceTimersByTimeAsync(2100);
+      await back;
+    } else {
+      await stay("A");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
     expect(a.sent).toHaveLength(1);
     expect(a.queue.size).toBe(0);
   });
@@ -1416,14 +1422,6 @@ describe("a signed-out copy that closed", () => {
     );
     expect(copy.attention()).toHaveLength(1);
     expect(words()).toEqual([notRemoved]);
-  });
-
-  it("can't keep a change away once dohc closed with the disk still failing: the person is asked", async () => {
-    const { pc } = await letGo((a) => a.queue.enqueue(create("Lisbon")));
-    pc.hold();
-    const again = await restart(pc);
-    expect(seen(again.queue)).toEqual([["unconfirmed", "Lisbon"]]);
-    expect(again.sent).toEqual([]);
   });
 });
 

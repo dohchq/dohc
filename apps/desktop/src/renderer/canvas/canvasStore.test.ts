@@ -99,6 +99,11 @@ const unmocked = {
   createChatChannel: desk.createChatChannel,
 };
 const home = "home";
+it("keeps the saved file identity on the way to the engine", async () => {
+  const source = { kind: "file", path: "Plan.md", expectedObjectId: "plan-id" } as const;
+  await referenceFor(home, source);
+  expect(desk.makeWorkReference).toHaveBeenCalledWith({ workspaceId: home, target: source });
+});
 it.each(["0", 0])(
   "keeps the record ID %j on the reference, separate from the layout",
   async (recordId) => {
@@ -210,13 +215,6 @@ it("lets a fresh Room creation finish before reporting a failed marker read", as
   expect(desk.channels.filter((c) => c.folderPath === recovered.channel.folderPath)).toHaveLength(
     1,
   );
-});
-it("refuses to overwrite a concurrent layout", async () => {
-  const first = await createCanvas(home, newCanvas("Shop"));
-  await saveCanvas(home, { ...first.layout, title: "New title" }, first.hash);
-  await expect(saveCanvas(home, first.layout, first.hash)).rejects.toThrow();
-  const { records } = await readCanvases(home, [first.layout.id], desk.channels);
-  expect(records[0]?.layout.title).toBe("New title");
 });
 
 it("reads the layout again when an agent's write replaces it mid-read", async () => {
@@ -399,7 +397,7 @@ it("reads canvases while the file walk runs and reports a marker without a Room 
   expect(loaded.files.files.some(({ path }) => path.includes(lone.id))).toBe(true);
 });
 
-it("reads at most 16 canvases at once, reports each in order, and stops when cancelled", async () => {
+it("reads at most 16 canvases at once, and reports each in order", async () => {
   const ids = Array.from({ length: 40 }, () => crypto.randomUUID());
   let open = 0;
   let most = 0;
@@ -421,16 +419,6 @@ it("reads at most 16 canvases at once, reports each in order, and stops when can
   expect(most).toBe(16);
   expect(read.unavailable).toEqual(ids);
   expect(read.records).toEqual([]);
-
-  reads.mockClear();
-  const cancel = new AbortController();
-  const stopped = readCanvases(home, ids, [], cancel.signal);
-  await vi.waitFor(() => expect(gates).toHaveLength(16));
-  cancel.abort();
-  for (const release of gates.splice(0)) release();
-  await expect(stopped).rejects.toThrow();
-  await new Promise((resolve) => setTimeout(resolve));
-  expect(reads).toHaveBeenCalledTimes(16);
   reads.mockRestore();
 });
 

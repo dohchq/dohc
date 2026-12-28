@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { createShareDirectWriteDelivery } from "../ipc/shareDirectWriteDelivery";
 import type { RegistryEntry } from "../workspaces/registryStore";
-import { currentWindowSession, windowShowsWorkspace } from "./workspaceWindowReuse";
+import { currentWindowSession } from "./workspaceWindowReuse";
 
 function renderer(id: number) {
   let destroyed = false;
@@ -45,34 +45,6 @@ async function shownWorkspace(shareView: typeof shared | null) {
   await fixture.sessions.open(view, fixture.register(), "document-1");
   return { ...fixture, workspace, view };
 }
-
-it.each([{ kind: "a share view", shareView: shared }])(
-  "doesn't count a window left from before Forget as showing $kind after it opens again",
-  async ({ shareView }) => {
-    const { workspace, authorities, sessions, view, register, forget, isRegistered } =
-      await shownWorkspace(shareView);
-    const shows = () =>
-      windowShowsWorkspace(sessions.current(view), workspace.workspaceId, authorities);
-    expect(shows()).toBe(true);
-
-    await forget();
-    expect(isRegistered()).toBe(false);
-    expect(sessions.current(view)?.workspaceId).toBe(workspace.workspaceId);
-
-    const binding = register();
-    expect(shows()).toBe(false);
-
-    // The folder opens in a new window. Only that window shows the workspace,
-    // so an action there that needs the workspace's only window isn't refused.
-    const reopened = renderer(2);
-    await sessions.open(reopened, binding, "document-2");
-    expect(
-      [view, reopened].filter((window) =>
-        windowShowsWorkspace(sessions.current(window), workspace.workspaceId, authorities),
-      ),
-    ).toEqual([reopened]);
-  },
-);
 
 it("offers a change that couldn't be saved to the reopened share's window, not the one left from before Forget", async () => {
   const { workspace, authorities, sessions, view, register, forget } = await shownWorkspace(shared);

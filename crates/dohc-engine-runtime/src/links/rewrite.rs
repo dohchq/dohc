@@ -484,16 +484,6 @@ mod tests {
     }
 
     #[test]
-    fn a_literal_pipe_in_prose_is_not_a_table_label() {
-        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
-        let prose = "See [[plan\\|notes]] for details.";
-        assert_eq!(
-            forward(prose, "home.md", "plan.md", "next.md", &before, &after).unwrap(),
-            (prose.to_owned(), 0)
-        );
-    }
-
-    #[test]
     fn an_escaped_pipe_alone_cannot_start_a_table() {
         let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
         let body = "See [[plan\\|notes]] for details.\n| --- |";

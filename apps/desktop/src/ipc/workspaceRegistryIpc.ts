@@ -12,6 +12,8 @@ import type { ForgottenShareViews } from "../workspaces/forgottenShareViews";
 import type { Computer } from "../workspaces/syncHistory";
 import { cloudSyncFolderCancelledError } from "../workspaces/cloudSyncFolder";
 import { workspaceSummaryFor } from "../workspaces/workspaceSummaryProjection";
+import { SyncStatusResult } from "./contracts/capture";
+import { WorkspaceIdPayload } from "./contracts/fields";
 import {
   AttachWorkspaceFolderPayload,
   CreateLocalWorkspacePayload,
@@ -20,12 +22,10 @@ import {
   DefaultWorkspaceRootResult,
   OpenWorkspaceRequestPayload,
   PickWorkspaceRootResult,
-  SyncStatusResult,
-  WorkspaceIdPayload,
   WorkspaceRegistryResult,
   WorkspaceSummary,
   RevealWorkspaceFolderPayload,
-} from "./bridgeContract";
+} from "./contracts/workspaces";
 import { readdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { CHANNELS } from "./channels";

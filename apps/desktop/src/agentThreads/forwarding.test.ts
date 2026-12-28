@@ -115,6 +115,27 @@ afterEach(() => {
 });
 
 describe("forwarding", () => {
+  it("distinguishes identical poll answers by their chat handles in the original thread", async () => {
+    const body = "B\n\nKeep the typography from A.";
+    const { forwarding, sent, marks } = setup([
+      request("message-first", 10, { body }),
+      request("message-second", 20, { body }),
+    ]);
+
+    await forwarding.wake(WORKSPACE);
+    await forwarding.wake(WORKSPACE);
+
+    expect(marks).toEqual(["message-first", "message-second"]);
+    expect(sent).toHaveLength(2);
+    for (const [index, id] of ["first", "second"].entries()) {
+      const { threadId, message } = sent[index]!;
+      expect(threadId).toBe(agent.threadId);
+      expect(message).toContain(`\n\n${body}\n\n`);
+      expect(message).toContain(`answer in msg_${id}`);
+      expect(message).toContain("chat show th_a --workspace ws-1 --agent-id chief --peek");
+    }
+  });
+
   it("gives each unread message to the agent's thread once, oldest first", async () => {
     const { forwarding, sent, marks } = setup([request("m2", 20), request("m1", 10)]);
 

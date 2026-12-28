@@ -1757,8 +1757,20 @@ it("answers a long page of a generated read only when the host asks, with the sa
     generated.operations[1]!.label = "Read (limit > 100)";
   });
   f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });
-  for (let row = 0; row < 130; row++)
-    await f.invoke("owner", id(6), { values: { [id(4)]: `Row ${row}` } }, false);
+  let left = Array.from({ length: 130 }, (_, n) => n);
+  while (left.length) {
+    const { rows } = await f.host.invokeMany("owner", {
+      ...scope,
+      revision: 1,
+      revisionSha256: f.revision.revisionSha256,
+      operationId: id(6),
+      rows: left.map((n) => ({
+        idempotencyKey: `row-${n}`,
+        input: { values: { [id(4)]: `Row ${n}` } },
+      })),
+    });
+    left = left.filter((_, index) => rows[index]!.kind === "not_run");
+  }
   type Page = { rows: Array<{ values: Record<string, unknown> }>; nextCursor: JsonValue };
   const read = async (input: JsonValue, pageRows?: number) =>
     (await f.invoke("friend", id(7), input, true, pageRows)).result as unknown as Page;

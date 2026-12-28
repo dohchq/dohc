@@ -81,6 +81,7 @@ export function ThreadedChat(props: {
   notice?: ReactNode;
   centerNoticeWhenEmpty?: boolean;
   composer: (inset: "stream" | "narrow") => ReactNode;
+  revealComposer?: boolean;
   // Shown instead of the composer, when the reader can't post.
   composerNotice?: ReactNode;
   // Shown in a thread instead of its composer, when the reader can't reply.
@@ -243,6 +244,8 @@ export function ThreadedChat(props: {
     pendingJump.current = null;
     showThread(null);
   }, [showThread]);
+  // Mount the Room composer before its host focuses it. The reply keeps its own draft.
+  if (props.revealComposer && !streamShown) closeThread();
   // Answer puts the cursor in its thread's reply box, once. A reply still
   // sending locks the box, so the cursor goes there when the send ends,
   // unless the person has put it somewhere else since pressing Answer.

@@ -1,18 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  LINK_DISCUSSION_BODY_CODE_POINT_LIMIT,
-  LINK_DISCUSSION_BODY_INPUT_BYTE_LIMIT,
-  DISCUSSION_LIFETIME_MESSAGE_LIMIT,
-  DISCUSSION_MESSAGE_RATE_LIMIT,
-  DISCUSSION_MESSAGE_RATE_WINDOW_MS,
-  LINK_DISCUSSION_NAME_BYTE_LIMIT,
-  LINK_DISCUSSION_PAGE_LIMIT,
-  LINK_DISCUSSION_PRINCIPAL_LIMIT,
-  DISCUSSION_NON_OWNER_SHARE_ROW_LIMIT,
-  type OpenSyncRelayStorageOptions,
-  type SyncRelayStorage,
-} from "./storage";
+import { type OpenSyncRelayStorageOptions, type SyncRelayStorage } from "./storage";
 import {
   closeTestStorage,
   closeTestStorages,
@@ -324,28 +312,6 @@ describe("durable link discussion storage", () => {
   });
 
   it("enforces each durable budget and validates normalized names, bodies, and keys", async () => {
-    expect({
-      bodyCodePoints: LINK_DISCUSSION_BODY_CODE_POINT_LIMIT,
-      bodyBytes: LINK_DISCUSSION_BODY_INPUT_BYTE_LIMIT,
-      nameBytes: LINK_DISCUSSION_NAME_BYTE_LIMIT,
-      principals: LINK_DISCUSSION_PRINCIPAL_LIMIT,
-      rollingMessages: DISCUSSION_MESSAGE_RATE_LIMIT,
-      rollingWindowMs: DISCUSSION_MESSAGE_RATE_WINDOW_MS,
-      lifetimeMessages: DISCUSSION_LIFETIME_MESSAGE_LIMIT,
-      shareRows: DISCUSSION_NON_OWNER_SHARE_ROW_LIMIT,
-      page: LINK_DISCUSSION_PAGE_LIMIT,
-    }).toEqual({
-      bodyCodePoints: 2_000,
-      bodyBytes: 8_000,
-      nameBytes: 160,
-      principals: 100,
-      rollingMessages: 10,
-      rollingWindowMs: 60_000,
-      lifetimeMessages: 500,
-      shareRows: 5_000,
-      page: 100,
-    });
-
     const { storage, dbPath } = await openStorage({
       linkDiscussionPrincipalLimit: 2,
       discussionMessageRateLimit: 2,

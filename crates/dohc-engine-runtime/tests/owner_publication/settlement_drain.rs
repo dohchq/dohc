@@ -455,3 +455,142 @@ async fn a_cancelled_drain_leaves_its_prefix_to_the_next_pull_after_reopen() {
     assert!(settlement_queue(&d.store).is_empty());
     d.close().await;
 }
+
+/// The hosted save arrives on ordinary sync between opening the note and
+/// installing its first owner checkpoint. Only the ordinary editor's resync
+/// can drain the pulled update while that editor holds the note.
+#[tokio::test]
+async fn owner_enrollment_yields_to_a_pulled_edit_until_the_open_editor_resyncs() {
+    use dohc_engine_collab::owner_outbox::enrollment::{
+        OwnerEnrollmentInput, OwnerEnrollmentPreparation,
+    };
+    let base = owner_source_base();
+    let claim = hex_sha256(&base);
+    let mut desktop = desktop_of(&base, &claim, &[]).await;
+    let leases = dohc_engine_collab::LeaseRegistry::new();
+    let lease = leases.acquire(&window_key()).unwrap();
+    lease.bind_claim(Some(&claim)).unwrap();
+    let binding = window_binding(&claim);
+    let host = Ydoc::wire();
+    host.apply(&base).unwrap();
+    let edit = host.richdoc_append_paragraph("From the browser");
+    let text = host.project(ContentKind::Richdoc).unwrap().content;
+    desktop.store.put_binary_blob(&edit).unwrap();
+    let mut cache = witness_cache(&desktop.root).await;
+    dohc_engine_sync::apply_ydoc_envelope(
+        &mut desktop.store,
+        &mut cache,
+        &dohc_engine_sync::ReplicationEnvelope {
+            relay_seq: Some(2),
+            ..ydoc_row("host", &edit, &claim, WINDOW_PATH, false)
+        },
+        &NoFaults,
+        &leases,
+    )
+    .unwrap();
+    let sha = hex_sha256(text.as_bytes());
+    desktop
+        .store
+        .read_with(|conn| {
+            dohc_engine_storage::text::insert(conn, &sha, text.len() as i64, &text, false)
+        })
+        .unwrap();
+    let mut save = host_write(
+        &desktop.store,
+        &binding,
+        "host",
+        &format!("moment-ydoc-{}", "a".repeat(64)),
+        &sha,
+    );
+    save.origin_seq = 1;
+    save.relay_seq = Some(3);
+    dohc_engine_sync::apply_replication_envelope(
+        &mut desktop.store,
+        &mut cache,
+        &save,
+        &NoFaults,
+        &leases,
+    )
+    .unwrap();
+    assert_eq!(
+        desktop
+            .store
+            .table_row_count("ydoc_pending_artifacts")
+            .unwrap(),
+        1
+    );
+    let enroll = || async {
+        let OwnerEnrollmentPreparation::Capture { captured } = desktop
+            .actor
+            .owner_ydoc_prepare_enrollment(
+                binding.clone(),
+                "relay".into(),
+                false,
+                CancellationToken::new(),
+                Arc::new(()),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("not yet enrolled")
+        };
+        desktop
+            .actor
+            .owner_ydoc_enroll(
+                "workspace".into(),
+                OwnerEnrollmentInput {
+                    binding: binding.clone(),
+                    relay_database_namespace: "relay".into(),
+                    captured,
+                    journal_cursor: 1,
+                    checkpoint: host.encode_full_state(),
+                    host_vector: host.encode_state_vector(),
+                    recovery: false,
+                },
+                leases.clone(),
+                dohc_engine_collab::OwnerOutboxLimits {
+                    max_pending_bytes: 1_000_000,
+                    max_pending_age_ms: 60_000,
+                },
+                100,
+                CancellationToken::new(),
+                Arc::new(()),
+            )
+            .await
+            .unwrap()
+    };
+    assert!(matches!(
+        enroll().await,
+        Err(dohc_engine_collab::OwnerOutboxError::ParentMismatch)
+    ));
+    assert_ne!(desktop.file(), text);
+    desktop
+        .actor
+        .ydoc_resync(
+            window_key(),
+            Some(claim.clone()),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    desktop
+        .actor
+        .ydoc_write_owed(
+            window_key(),
+            dohc_engine_runtime::actor::YdocCloseMaterialization {
+                root_dir: desktop.root.path().to_owned(),
+                self_writes: Arc::new(()),
+            },
+            101,
+        )
+        .await
+        .unwrap();
+    assert_eq!(desktop.file(), text);
+    for table in ["ydoc_deferred_updates", "ydoc_pending_artifacts"] {
+        assert_eq!(desktop.store.table_row_count(table).unwrap(), 0, "{table}");
+    }
+    assert_eq!(enroll().await.unwrap().accepted_cursor, 1);
+    desktop.close().await;
+}

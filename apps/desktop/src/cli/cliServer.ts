@@ -2894,12 +2894,7 @@ async function dispatchWorkspace(
   const chats = chatsHost(context, options);
   switch (request.verb) {
     case "canvasPlace":
-      return placeWidget(context, options, {
-        reference: request.args.reference,
-        ...(request.args.canvas !== undefined ? { canvas: request.args.canvas } : {}),
-        ...(request.args.view !== undefined ? { view: request.args.view } : {}),
-        ...(request.args.bounds !== undefined ? { bounds: request.args.bounds } : {}),
-      });
+      return placeWidget(context, options, request.args);
     case "link":
       return await makeLink(request.args.target, context, chats);
     case "notices": {

@@ -5,6 +5,7 @@ import type { OperationTablesBridge } from "./operationTables";
 export const OPERATION_TABLE_CHANNELS = {
   acceptShareHandoff: "desktop:accept-share-handoff",
   acknowledgeReportsNotice: "desktop:acknowledge-reports-notice",
+  actOnPrivateDraft: "desktop:act-on-private-draft",
   addEngineYDocImage: "desktop:engine-ydoc-add-image",
   addRelayShareLink: "desktop:add-relay-share-link",
   allowDohcInT3Code: "desktop:allow-dohc-in-t3-code",
@@ -133,6 +134,7 @@ export const OPERATION_TABLE_CHANNELS = {
   listOwnerLiveRefusals: "desktop:list-owner-live-refusals",
   listPersonalChatFeed: "desktop:list-personal-chat-feed",
   listPrivateCopyReviews: "desktop:list-private-copy-reviews",
+  listPrivateDrafts: "desktop:list-private-drafts",
   listRelayShareDiscussion: "desktop:list-relay-share-discussion",
   listRelayShareLinkAgents: "desktop:list-relay-share-link-agents",
   listRelayShareLinks: "desktop:list-relay-share-links",

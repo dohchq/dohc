@@ -21,6 +21,17 @@ test("the packaged bridge validates IPC and maps a refusal back to the original 
   assert.deepEqual(preload.imports, ["electron"]);
   assert.deepEqual(preload.dynamicImports, []);
   assert.doesNotMatch(preload.code, /sourceMappingURL/);
+  // No IPC module should ship just to construct unused schemas. This catches
+  // derived schemas that Rollup mistakes for calls with side effects.
+  const unusedContracts = Object.entries(preload.modules)
+    .filter(
+      ([id, module]) =>
+        id.includes("/ipc/contracts/") &&
+        module.renderedLength > 0 &&
+        !module.renderedExports.length,
+    )
+    .map(([id]) => id);
+  assert.deepEqual(unusedContracts, []);
 
   const ipcRenderer = new EventEmitter();
   const calls = [];
@@ -75,4 +86,14 @@ test("the packaged bridge validates IPC and maps a refusal back to the original 
   off();
   send({ status: "idle", message: "Later" });
   assert.deepEqual(events, [{ status: "idle", message: "Ok" }]);
+
+  // Exercise a window event whose schema imports the shared workspace ID.
+  const copies = [];
+  const stop = api.onCollectionCopyChanged((value) => copies.push({ ...value }));
+  const changed = (workspaceId) =>
+    ipcRenderer.emit("desktop:collection-copy-changed", {}, { workspaceId });
+  changed("Bad ID");
+  changed("home");
+  stop();
+  assert.deepEqual(copies, [{ workspaceId: "home" }]);
 });

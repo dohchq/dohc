@@ -133,16 +133,6 @@ describe("ChatLane", () => {
   const withFile = (workspace = "workspace-a", path = "plan.md") =>
     lane("channel-1", workspace, undefined, [{ path, label: "Plan" }]);
 
-  it("still inserts a whole file directly from the Room @ menu", async () => {
-    render(withFile());
-    const input = screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement;
-    await userEvent.type(input, "@plan");
-    await screen.findByTestId("chats-lane-file-mention-option");
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(input.value).toContain("@[plan.md]");
-    expect(bridgeMock.listWorkspaceHeadings).not.toHaveBeenCalled();
-  });
-
   it.each(["plan.md", "plan.markdown"])(
     "links a heading from %s in the current Room's workspace",
     async (path) => {
@@ -607,6 +597,89 @@ describe("ChatLane", () => {
     expect(screen.queryByTestId("chats-lane-change-edited")).toBeNull();
     expect(screen.queryByText("Undone")).toBeNull();
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  function picturePoll(authorKind: "human" | "agent") {
+    const poll = message({ id: "poll", body: "Which frame?", authorKind });
+    poll.attachments = ["one", "two"].map((attachmentId) => ({
+      attachmentId,
+      objectId: attachmentId,
+      threadId: poll.threadId,
+      messageId: poll.id,
+      pathHint: attachmentId + ".png",
+      targetKind: "file",
+      createdAtMs: 1,
+    }));
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [poll] });
+    bridgeMock.listChatThreadDecisions.mockResolvedValue({
+      decisions: [
+        {
+          threadId: poll.threadId,
+          messageId: poll.id,
+          atMs: 1,
+          state: "open",
+          options: ["First", "Second"],
+        },
+      ],
+    });
+    const card = {
+      id: crypto.randomUUID(),
+      reference: "decision" as const,
+      bounds: { x: 0, y: 0, width: 720, height: 470 },
+      z: 1,
+      decision: {
+        threadId: poll.threadId,
+        messageId: poll.id,
+        images: [
+          { option: "First", attachmentId: "one" },
+          { option: "Second", attachmentId: "two" },
+        ],
+      },
+    };
+    return (paired: boolean) => (
+      <WorkspaceSessionProvider workspaceId="workspace-a">
+        <ReactionStoreProvider workspaceId="workspace-a">
+          <PendingSendsProvider workspaceId="workspace-a">
+            <RoomLane
+              workspaceId="workspace-a"
+              channel={channel({ id: "channel-1", type: "chat" })}
+              mentionCandidates={[]}
+              onError={onError}
+              revision={0}
+              compare={vi.fn()}
+              comparisons={paired ? [card] : []}
+              canCompare={() => authorKind === "agent"}
+            />
+          </PendingSendsProvider>
+        </ReactionStoreProvider>
+      </WorkspaceSessionProvider>
+    );
+  }
+  it("keeps a personal poll answerable when it is outside Needs You", async () => {
+    const view = picturePoll("human");
+    const { rerender } = render(view(false));
+    await screen.findByText("First");
+    expect(screen.queryByText("Pair pictures on canvas")).toBeNull();
+    rerender(view(true));
+    expect(screen.getAllByTestId("chats-lane-poll-option")).toHaveLength(2);
+    expect(screen.queryByText("Answer here")).toBeNull();
+  });
+  it("keeps a deselected Room note reachable when the comparison cannot adopt it", async () => {
+    const view = picturePoll("agent");
+    const { rerender } = render(view(false));
+    await screen.findByText("Second");
+    const second = () => screen.getAllByTestId("chats-lane-poll-option")[1]!;
+    fireEvent.click(second());
+    fireEvent.click(screen.getByTestId("chats-lane-poll-add-note"));
+    fireEvent.change(screen.getByTestId("chats-lane-poll-note"), {
+      target: { value: "Keep the cover" },
+    });
+    fireEvent.click(second());
+    expect(screen.queryByTestId("chats-lane-poll-note")).toBeNull();
+    rerender(view(true));
+    expect(screen.queryByText("Answer here")).toBeNull();
+    fireEvent.click(second());
+    expect(screen.getByDisplayValue("Keep the cover")).toBeTruthy();
   });
 
   describe("returning to a resolved poll's answer", () => {

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Source } from "../../canvasLayout";
 import { HOLD_MS } from "./agentLights";
-import { createAgentWatch, lightOf } from "./agentWatch";
+import { createAgentWatch, lightOf, showsSave } from "./agentWatch";
 
 const at = { canvasId: "c", roomId: "r" };
 const heard = new Map<string, (event: object) => void>();
@@ -23,6 +23,7 @@ let sources: Source[];
 let watch: ReturnType<typeof createAgentWatch>;
 let stop: () => void;
 let hidden = false;
+let saves: [key: string, deleted: boolean][];
 
 const lit = (source: Source | null, id = "p") => lightOf(watch.lights, at, { id, source });
 const room = () => lit({ kind: "room" });
@@ -55,7 +56,11 @@ const show = (visible: boolean) => {
 function open() {
   watch = createAgentWatch({ api, workspaceId: "w", sources: () => sources, readRooms });
   stop = watch.start();
+  saves = [];
+  watch.lights.onSaved((...save) => void saves.push(save));
 }
+/** Whether a widget on `source` was told of a save. */
+const savedIn = (source: Source) => saves.some((save) => showsSave(source, ...save));
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -188,7 +193,7 @@ it("puts a thread's light out once T3 Code can't be read twice, and keeps trying
   expect(thread().lit).toBe(true);
 });
 
-it("lights every widget an agent's file change shows in", async () => {
+it("tells every widget an agent's saved file shows in, and does not say it is at work", async () => {
   listEngineMoments.mockResolvedValue({
     moments: [
       {
@@ -202,24 +207,46 @@ it("lights every widget an agent's file change shows in", async () => {
   });
   heard.get("onWorkspaceActivity")!({ workspaceId: "w" });
   await wait(250);
-  expect(lit({ kind: "file", path: "Shop/index.html" }).lit).toBe(true);
-  expect(lit({ kind: "app", path: "Shop" }).lit).toBe(true);
-  expect(lit({ kind: "file", path: "Shop/collection.yaml" }).lit).toBe(true);
-  expect(lit({ kind: "app", path: "Sho" }).lit).toBe(false);
-  expect(lit(null).lit).toBe(false);
-  await wait(HOLD_MS);
+  expect(savedIn({ kind: "file", path: "Shop/index.html" })).toBe(true);
+  expect(savedIn({ kind: "app", path: "Shop" })).toBe(true);
+  expect(savedIn({ kind: "file", path: "Shop/collection.yaml" })).toBe(true);
+  expect(savedIn({ kind: "app", path: "Sho" })).toBe(false);
+  expect(savedIn({ kind: "room" })).toBe(false);
   expect(lit({ kind: "app", path: "Shop" }).lit).toBe(false);
 });
 
-it("lights an open note or drawing as the agent's edit appears", () => {
+it("tells a widget of a file deleted beside it, and not the one that showed it", () => {
+  const save = ["file:Shop/a.md", true] as const;
+  expect(showsSave({ kind: "file", path: "Shop/a.md" }, ...save)).toBe(false);
+  expect(showsSave({ kind: "app", path: "Shop" }, ...save)).toBe(true);
+});
+
+it("never takes a run that finished or a post for a save", () => {
+  watch.rooms(row(true));
+  watch.rooms(row(false, { lastRun: run("1"), lastPost: { id: "m", atMs: Date.now() } }));
+  expect(saves).toEqual([]);
+});
+
+it("lights an open note or drawing as the agent's edit appears, until it is saved", async () => {
   heard.get("onAgentEditShown")!({ workspaceId: "other", path: "a.excalidraw" });
   expect(lit({ kind: "file", path: "a.excalidraw" }).lit).toBe(false);
   heard.get("onAgentEditShown")!({ workspaceId: "w", path: "a.excalidraw" });
   expect(lit({ kind: "file", path: "a.excalidraw" }).lit).toBe(true);
+  expect(saves).toEqual([]);
+  listEngineMoments.mockResolvedValue({
+    moments: [
+      { id: "1", path: "a.excalidraw", authors: [{ kind: "agent" }], recordedAtMs: Date.now() },
+    ],
+    nextCursor: null,
+  });
+  heard.get("onWorkspaceActivity")!({ workspaceId: "w" });
+  await wait(250);
+  expect(savedIn({ kind: "file", path: "a.excalidraw" })).toBe(true);
+  expect(lit({ kind: "file", path: "a.excalidraw" }).lit).toBe(false);
 });
 
 it.each(["onCollectionRecordsChanged", "onCollectionRulesChanged", "onCollectionCopyChanged"])(
-  "lights the list an agent changed after %s, and no other table",
+  "tells the list an agent changed after %s, and no other table",
   async (event) => {
     const table = (tableId: string): Source => ({
       kind: "table",
@@ -242,8 +269,9 @@ it.each(["onCollectionRecordsChanged", "onCollectionRulesChanged", "onCollection
     );
     heard.get(event)!({ workspaceId: "w", datasetId: "l" });
     await wait(250);
-    expect(lit(table("t")).lit).toBe(true);
-    expect(lit(table("u")).lit).toBe(false);
+    expect(savedIn(table("t"))).toBe(true);
+    expect(savedIn(table("u"))).toBe(false);
+    expect(lit(table("t")).lit).toBe(false);
   },
 );
 

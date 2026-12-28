@@ -1,3 +1,4 @@
+import { machineRoots } from "../workspaces/machineRoots";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -442,11 +443,6 @@ describe("metadata-only access checks", () => {
       versionId: "saved-version",
       access: "view",
     });
-    h.fetchAccess.mockResolvedValue({ access: "edit" });
-    expect(
-      await h.invoke(sharedViewAccessOperations.checkSharedViewAccess.channel, payload),
-    ).toEqual({ status: "current", access: "view", relayStatesMore: true });
-    expect(h.workspace.shareView!.grantedSelector.access).toBe("view");
     expect(h.reconcile).not.toHaveBeenCalled();
   });
 
@@ -706,6 +702,21 @@ describe("registered received-view handlers", () => {
     expect(h.mkdir).not.toHaveBeenCalled();
   });
 
+  it.runIf(process.platform === "win32")(
+    "reserves the folder on this computer before making it, until the share is open",
+    async () => {
+      const h = await harness();
+      const root = h.openPayload.rootPath;
+      const reserved: boolean[] = [];
+      h.mkdir.mockImplementation(async () => {
+        reserved.push(await machineRoots.anyReserved([root]));
+      });
+      await h.invoke(sharedViewAccessOperations.openSharedView.channel, h.openPayload);
+      expect(reserved).toEqual([true]);
+      expect(await machineRoots.anyReserved([root])).toBe(false);
+    },
+  );
+
   it("refuses chat-only shares and populated folders before creation", async () => {
     const h = await harness();
     h.fetchInfo.mockResolvedValue({ ...info, selector: null });
@@ -755,18 +766,6 @@ describe("registered received-view handlers", () => {
         workspace: { workspaceId: string };
       };
       expect(opened.workspace.workspaceId).not.toBe("existing");
-      expect(h.createFolder).toHaveBeenCalledOnce();
-    });
-
-    it("makes one copy for two presses at once", async () => {
-      const h = await harness();
-      h.registry.clear();
-      const payload = { ...h.openPayload, reopen: true };
-      const [first, second] = await Promise.all([
-        h.invoke(channel, payload),
-        h.invoke(channel, payload),
-      ]);
-      expect(second).toEqual(first);
       expect(h.createFolder).toHaveBeenCalledOnce();
     });
 

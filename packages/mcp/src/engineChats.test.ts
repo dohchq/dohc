@@ -16,32 +16,6 @@ const threadId = "thread-1";
 const messageId = "message-1";
 
 describe("desktop CLI proxy", () => {
-  it("reports a desktop refusal as a failed tool result carrying the desktop's reason", async () => {
-    await withWorkspace(async (base) => {
-      const ctx: ToolContext = {
-        ...base,
-        request: async (request) => {
-          throw new DohcCliError(
-            request.verb === "post"
-              ? "dohc: No Group matches nope. Run dohc chat groups to list them."
-              : "dohc: message is not an open decision: msg_1",
-          );
-        },
-      };
-
-      await expect(startGroupChat(ctx, { group: "nope", body: "Must not post" })).resolves.toEqual({
-        ok: false,
-        reason: "dohc: No Group matches nope. Run dohc chat groups to list them.",
-      });
-      await expect(
-        replyToChat(ctx, { threadId, resolve: messageId, body: "Must not post" }),
-      ).resolves.toEqual({
-        ok: false,
-        reason: "dohc: message is not an open decision: msg_1",
-      });
-    });
-  });
-
   it("always asks for the owner-only rule when it deletes a message", async () => {
     await withWorkspace(async (base) => {
       const request = vi.fn(

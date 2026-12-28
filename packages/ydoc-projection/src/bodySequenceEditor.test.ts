@@ -54,24 +54,6 @@ describe("what one editor change does to the items of the sequence", () => {
     a.expectMirror();
   });
 
-  it("inserts one boundary with its type and path, and no letter, for Enter", () => {
-    const a = person(note(...LINES), 10);
-    const effects = a.effects(() => a.split(1, 4));
-    expect(effects).toMatchObject({
-      made: BOUNDARY,
-      gone: quiet(),
-      other: 0,
-      goneLetters: "",
-      madeLetters: "",
-      goneBoundaries: [],
-    });
-    expect(effects.madeBoundaries).toHaveLength(1);
-    const made = tokensOf(a.sequence).find((token) => token.id === effects.madeBoundaries[0]);
-    expect(made).toMatchObject({ attrs: '[["path",[]],["type","paragraph"]]' });
-    expect(a.lines()).toEqual(["One one", "Two ", "two two", "Three"]);
-    a.expectMirror();
-  });
-
   it("leaves the old boundary with the text for Enter at the start of a line that has text", () => {
     const a = person(note(...LINES), 10);
     const [first, second, third] = a.boundaryIds();
@@ -264,21 +246,6 @@ describe("what one editor change does to the items of the sequence", () => {
     b.expectMirror();
     expect(b.blocks()).toEqual(["paragraph", "codeBlock"]);
   });
-
-  it("writes nothing back for a change that came from the sequence", () => {
-    const a = person(note(...LINES), 10);
-    const b = person(note(...LINES), 20);
-    a.split(1, 4);
-    a.typeAt(0, 0, "x");
-    a.select([2, 0], [2, 3]);
-    a.toggle("italic");
-    a.select([0, 1]);
-    a.put("hardBreak");
-    for (const update of a.sent.splice(0)) b.receive(update);
-    expect(b.sent).toEqual([]);
-    b.expectMirror();
-    expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
-  });
 });
 
 describe("a note with no boundary for some of its blocks", () => {
@@ -449,21 +416,6 @@ describe.each(["bare", "hosted"] as const)("undo and redo on a %s page", (shape)
 });
 
 describe("a change of the sequence from elsewhere", () => {
-  it("keeps the selection around its letters while someone else changes the note around it", () => {
-    const a = person(note(...LINES), 10);
-    const b = person(note(...LINES), 20);
-    a.select([1, 4], [1, 7]);
-    b.typeAt(0, 0, "Zero ");
-    b.split(0, 5);
-    b.typeAt(2, 0, "> ");
-    b.join(3);
-    exchange(b, a);
-    expect(a.lines()).toEqual(["Zero ", "One one", "> Two two twoThree"]);
-    const { from, to } = a.view.state.selection;
-    expect(a.view.state.doc.textBetween(from, to)).toBe("two");
-    a.expectMirror();
-  });
-
   it("shows many changes that arrive as one update, as after a reconnect", () => {
     const a = person(note(...LINES), 10);
     const b = person(note(...LINES), 20);

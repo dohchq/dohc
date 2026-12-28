@@ -1,6 +1,8 @@
 import { prepareCollectionRecord } from "@dohc/automation-executor/collection-record-edits";
 import { parseCollectionRecordIdentity, parseCollectionSchema } from "@dohc/workspace-contracts";
+import { nameByteLength, truncateName } from "@dohc/workspace-contracts/names";
 import { ShareUnavailableError, SharedFileReadOnlyError } from "@dohc/workspace-contracts/relay";
+import { MAX_WORKSPACE_PATH_BYTES } from "@dohc/workspace-contracts/workspace-paths";
 import type { CreateCollectionRecordPayload } from "../ipc/bridgeContract";
 import type {
   ShareViewFiles,
@@ -89,10 +91,16 @@ export async function createReceivedShareRecord(
     host.assertCurrent();
     if (existing === null || input.recordId !== undefined) break;
     const ending = " " + (suffix + 1);
-    // The bridge accepts 200 UTF-16 units. Keep whole code points when reserving the suffix.
+    // The retry name crosses the bridge (200 UTF-16 units) and, with .md,
+    // must still fit one 255-byte component and the remaining workspace path.
+    const available = Math.min(
+      255,
+      MAX_WORKSPACE_PATH_BYTES - nameByteLength(host.collectionPath + "/"),
+    );
+    const bytes = available - nameByteLength(ending + ".md");
     const stem = Array.from(input.name);
     while (stem.join("").length + ending.length > 200) stem.pop();
-    name = stem.join("") + ending;
+    name = (truncateName(stem.join(""), bytes) || truncateName("Untitled", bytes)) + ending;
     prepared = prepareCollectionRecord({
       ...input,
       collectionPath: host.collectionPath,

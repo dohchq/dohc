@@ -101,7 +101,14 @@ const ChatMessage = z
     body: z.string().max(1_048_576),
     createdAtMs: count,
     parentMessageId: z.optional(id),
-    attachments: z.array(z.object({ objectId: z.optional(id), pathHint: z.optional(text()) })),
+    attachments: z.array(
+      z.object({
+        objectId: z.optional(id),
+        pathHint: z.optional(text()),
+        /** Matches this poll's picture to a saved comparison. It grants no access to the file. */
+        attachmentId: z.optional(id).catch(undefined),
+      }),
+    ),
     needsDecision: z.boolean(),
     decisionState: z.optional(z.enum(["open", "resolved"])),
     options: z.optional(z.array(text())),

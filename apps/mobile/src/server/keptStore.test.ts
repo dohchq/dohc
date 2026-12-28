@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { statSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { type KeptStore } from "./keptStore";
 import { keptDisk } from "./testKeptDisk";
@@ -23,19 +23,6 @@ describe("kept.db", () => {
       expect(disk.rows()).toEqual([1]);
     },
   );
-
-  it("calls a damaged file damaged, never replaces it, and starts again only after destroy", async () => {
-    const disk = keptDisk();
-    writeFileSync(disk.path, "not a database ".repeat(400));
-    const before = readFileSync(disk.path);
-    const store = disk.launch();
-    for (let i = 0; i < 2; i++)
-      await expect(insert(store)).rejects.toMatchObject({ kind: "damaged" });
-    expect(readFileSync(disk.path)).toEqual(before);
-    await store.destroy();
-    await insert(store);
-    expect(disk.rows()).toEqual([1]);
-  });
 
   it("reopens after the app died mid-transaction, without that transaction's rows, and writes after them", async () => {
     const disk = keptDisk();

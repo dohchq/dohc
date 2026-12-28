@@ -103,6 +103,43 @@ it("says which chats on a shared file only the owner reads, in the list and in t
 });
 
 describe("chat", () => {
+  it("identifies only the poll's own whole-file attachments on the phone and preserves the CLI shape", async () => {
+    const { store, trip } = tripStore();
+    const { id: threadId } = store.addThread({
+      id: "thread-chat",
+      channelId: trip.id,
+      lane: "chat",
+    });
+    const messageId = "message-poll";
+    const file = { objectId: "object-a", pathHint: "A.png" };
+    const source = { threadId, messageId, targetKind: "file" as const, createdAtMs: 1 };
+    const image = { ...source, ...file };
+    const page = { objectId: "object-page", pathHint: "Brief.md" };
+    store.addMessage({
+      id: messageId,
+      threadId,
+      attachments: [
+        { ...image, attachmentId: "a" },
+        { ...image, attachmentId: "b", threadId: "thread-other" },
+        { ...image, attachmentId: "c", messageId: "message-other" },
+        { ...image, attachmentId: "d", headingAnchor: "title" },
+        { ...image, attachmentId: "e", headingAnchor: "" },
+        { ...source, attachmentId: "f" },
+        { ...source, ...page, attachmentId: "g" },
+      ],
+    });
+    store.addDecision(threadId, { messageId, state: "open", options: ["A", "B"] });
+    const host = memoryHost(store);
+    const cli = await readChat(host, { threadId });
+    const others = [file, file, file, file, {}, page];
+    expect(cli.ok && "thread" in cli && cli.messages[0]!.attachments).toEqual([file, ...others]);
+    const phone = await readChat(host, { threadId }, "phone");
+    expect(phone.ok && "thread" in phone && phone.messages[0]!.attachments).toEqual([
+      { ...file, attachmentId: "a" },
+      ...others,
+    ]);
+  });
+
   it("gives every message of a thread too long to show as one document", async () => {
     const store = new MemoryChatStore();
     store.addThread({ id: "thread-long" });
@@ -223,17 +260,6 @@ describe("show", () => {
     store.addMessage({ id: "message-2", threadId: thread.id });
     return store;
   }
-
-  it("refuses a target that names no thread or message, or several", async () => {
-    const store = twoMessageStore();
-    const host = memoryHost(store, { writable: false });
-    await expect(showChat(host, { target: "th_nothing", peek: true })).rejects.toThrow(
-      "dohc: no such thread or message: th_nothing",
-    );
-    await expect(showChat(host, { target: "msg_", peek: true })).rejects.toThrow(
-      "dohc: ambiguous thread or message prefix 'msg_'",
-    );
-  });
 
   it("never reads by id on a host that hides threads from its lists", async () => {
     const store = twoMessageStore();

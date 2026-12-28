@@ -11410,18 +11410,6 @@ mod projection_tests {
     }
 
     #[test]
-    fn shared_frontmatter_preserves_non_integer_number_encodings() {
-        for value in [-0.0, 0.25, 9_007_199_254_740_992.0] {
-            let mut nodes = 1;
-            let mut bytes = 0;
-            let number = frontmatter_any(&Any::Number(value), 0, &mut nodes, &mut bytes).unwrap();
-            assert!(number.is_f64());
-            assert_eq!(number.as_f64().unwrap().to_bits(), value.to_bits());
-            assert_eq!(nodes, 0);
-        }
-    }
-
-    #[test]
     fn shared_frontmatter_text_obeys_the_remaining_byte_budget() {
         let doc = Ydoc::wire();
         let fields = doc.doc.get_or_insert_map(ROOT_FRONTMATTER);

@@ -22,9 +22,6 @@ use crate::ydoc_apply::ImportedTextHead;
 use crate::{ApplyOutcome, LeaseProbe, ReplicationEnvelope, SyncError, apply_envelope_with};
 
 #[cfg(test)]
-mod openhold_measurement;
-
-#[cfg(test)]
 mod held_claim_tests;
 pub(crate) mod large_files;
 pub(crate) mod open_artifacts;
@@ -1164,6 +1161,31 @@ fn apply_moment_append(
 
     if head_fast_forward || content_fast_forward {
         let active = is_active_version(tx, &envelope.workspace_id, &payload.version_id)?;
+        // A captured head was seen on this computer. Once a replicated
+        // snapshot replaces it (possibly several times on this page), the
+        // wire origin cannot tell us which bytes were last on disk.
+        if active
+            && mode.ordinary()
+            && let Some(previous) = &local
+            && previous.metadata.origin == dohc_engine_domain::store::CAPTURE_ORIGIN
+        {
+            let order: i64 = tx
+                .query_row(
+                    "SELECT moment_order FROM moments WHERE workspace_id=?1 AND moment_id=?2",
+                    params![envelope.workspace_id, previous.latest_moment_id],
+                    |row| row.get(0),
+                )
+                .map_err(SyncError::corrupt)?;
+            dohc_engine_domain::store::record_disk_observation(
+                tx,
+                &envelope.workspace_id,
+                &previous.path,
+                &previous.digest,
+                &previous.latest_moment_id,
+                order,
+                crate::relay::now_ms(),
+            )?;
+        }
         let adopted_before = if answers_question && local.is_none() {
             MomentBefore::Absent
         } else if recorded_preimage

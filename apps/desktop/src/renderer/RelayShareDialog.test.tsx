@@ -1389,7 +1389,7 @@ describe("people and links on one surface", () => {
     expect(bridgeMock.retuneRelayShareGrant).not.toHaveBeenCalled();
   });
 
-  it("keeps only the current person's app review open", async () => {
+  it("keeps only the current person's app review open", async ({ onTestFinished }) => {
     const id = "11111111-2222-4333-8444-555555555555";
     const paths: [string] = [`canvas-${id}`];
     const selector = { paths, versionId: null };
@@ -1418,8 +1418,14 @@ describe("people and links on one surface", () => {
     cleanup();
     // A Notice opens one person's apps at once, and in view. Chromium answers with a promise.
     const scroll = vi.fn(async () => undefined);
-    Object.assign(HTMLElement.prototype, { scrollIntoView: scroll });
+    const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
     const crashed = vi.fn();
+    onTestFinished(() => {
+      window.removeEventListener("error", crashed);
+      if (previous) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previous);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    });
+    Object.assign(HTMLElement.prototype, { scrollIntoView: scroll });
     window.addEventListener("error", crashed);
     const opened = (appsFor: string) => (
       <RelayShareDialog
@@ -1433,15 +1439,13 @@ describe("people and links on one surface", () => {
     const apps = within(asked).getByRole("region", { name: /^Apps for / });
     await within(apps).findByText(/^Place an app/);
     expect(scroll.mock.contexts).toContain(apps);
-    expect(document.activeElement).toBe(apps);
+    await waitFor(() => expect(document.activeElement).toBe(apps));
     // Another person's Notice, while the dialog is still open.
     rerender(opened("ana"));
     const next = await screen.findByRole("region", { name: /^Apps for / });
     expect(screen.getByTestId("share-invited-ana").contains(next)).toBe(true);
     await waitFor(() => expect(document.activeElement).toBe(next));
     cleanup();
-    Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
-    window.removeEventListener("error", crashed);
     expect(crashed).not.toHaveBeenCalled();
   });
 

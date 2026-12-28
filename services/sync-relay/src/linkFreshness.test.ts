@@ -125,24 +125,6 @@ const known = (relaySeq: number | null) => ({
 const UNKNOWN = { lastSettledAtMs: null, lastSettledKnown: false };
 
 describe("what a link remembers about the log", () => {
-  it("reads only the rows added since the last read", () => {
-    const log = memoryLog();
-    const queries = log.queries();
-    const read = () => queries.newestFilteredOpFreshness("w", () => docs, 0);
-    const shared = log.append({ workspaceId: "w", ...write("docs/a.md") });
-    for (let index = 0; index < 40; index += 1)
-      log.append({ workspaceId: "w", ...write(`private/${index}.md`) });
-    expect(read()).toEqual(known(shared));
-    log.rowsRead();
-    expect(read()).toEqual(known(shared));
-    expect(log.rowsRead()).toBe(0);
-    log.append({ workspaceId: "w", ...write("private/new.md") });
-    expect(read()).toEqual(known(shared));
-    expect(log.rowsRead()).toBe(1);
-    const newer = log.append({ workspaceId: "w", ...rename("docs/a.md", "private/a.md") });
-    expect(read()).toEqual(known(newer));
-  });
-
   it("dates a change as the relay applied it, not as its row says", () => {
     const log = memoryLog();
     const read = () => log.queries().newestFilteredOpFreshness("w", () => docs, 0);

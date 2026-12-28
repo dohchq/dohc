@@ -662,6 +662,30 @@ it("keeps a failed lookup from turning Enter into a write", async () => {
   expect(screen.queryByText("New table")).toBeNull();
 });
 
+it.each([
+  ["byte-limited", "😀".repeat(120), "😀".repeat(63), ""],
+  [
+    "accent-folded",
+    "界".repeat(82) + "résumé",
+    "界".repeat(82) + "resume",
+    "界".repeat(82) + "resum",
+  ],
+  ["previously cleaned", "界".repeat(90) + "?", "界".repeat(90), "界".repeat(84)],
+])("finds the %s note by the original long title", async (_, title, stem, shorter) => {
+  const ctx = context();
+  const path = folder + "/" + stem + ".md";
+  ctx.files = [shorter, stem]
+    .filter(Boolean)
+    .map((name) => ({ kind: "file", path: folder + "/" + name + ".md" }));
+  picker(ctx, {});
+  await screen.findByText("Items");
+  const input = screen.getByLabelText("Search library");
+  fireEvent.change(input, { target: { value: "note " + title } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(ctx.open).toHaveBeenCalledWith({ kind: "file", path });
+  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+});
+
 it("doesn't turn a named note into a match from a deleted canvas or a fallback file name", async () => {
   const ctx = context();
   ctx.files = [
@@ -1366,20 +1390,25 @@ it("says a search waits when only its widgets' places are still unread", async (
     </WorkspaceSessionProvider>
   );
   const view = render(sheet(1));
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "zebra" } });
-  const waits = "dohc is still reading this home’s files. This search finishes by itself.";
-  expect(await screen.findByText(waits)).toBeTruthy();
-  await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 400))));
-  expect(screen.queryByText("No matches")).toBeNull();
-  expect(screen.queryByText(/Some canvas locations couldn’t load/)).toBeNull();
-  const places = deferred<{ links: [] }>();
-  api.describeWorkReferences.mockReturnValueOnce(places.promise);
-  view.rerender(sheet(2));
-  await waitFor(() => expect(screen.queryByText(waits)).toBeNull());
-  expect(screen.queryByText("No matches")).toBeNull();
-  places.resolve({ links: [] });
-  expect(await screen.findByText("No matches")).toBeTruthy();
-  expect(screen.queryByText(waits)).toBeNull();
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "zebra" } });
+    const waits = "dohc is still reading this home’s files. This search finishes by itself.";
+    expect(await screen.findByText(waits)).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(screen.queryByText("No matches")).toBeNull();
+    expect(screen.queryByText(/Some canvas locations couldn’t load/)).toBeNull();
+    const places = deferred<{ links: [] }>();
+    api.describeWorkReferences.mockReturnValueOnce(places.promise);
+    view.rerender(sheet(2));
+    await waitFor(() => expect(screen.queryByText(waits)).toBeNull());
+    expect(screen.queryByText("No matches")).toBeNull();
+    places.resolve({ links: [] });
+    expect(await screen.findByText("No matches")).toBeTruthy();
+    expect(screen.queryByText(waits)).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("opens a path match with Enter while a kept text match is above it", async () => {
@@ -2612,35 +2641,47 @@ it("never says a table it couldn't search holds no matches", async () => {
 });
 
 it("shows a table's records while a slow one still searches, then says that one couldn't be searched", async () => {
-  const many = async (input: { after?: string; action?: string }) => {
-    const page = (await listed(input)) as { datasets: Record<string, unknown>[] };
-    const [stock] = page.datasets.filter(({ datasetId }) => datasetId === "stock");
-    // Six tables that never answer come before the one that does.
-    const stuck = Array.from({ length: 6 }, (_, i) => ({
-      ...stock,
-      datasetId: `stuck-${i}`,
-      datasetPath: `stuck-${i}/dataset.json`,
-    }));
-    return stock ? { ...page, datasets: [...stuck, stock] } : page;
-  };
-  const cancelled = vi.fn();
-  api.dataset.mockImplementation(async (input) => {
-    const asked = input as unknown as Read & { datasetPath: string };
-    if (asked.action === "cancelInvoke") return cancelled();
-    if (asked.action !== "invoke") return many(input);
-    return asked.datasetPath.startsWith("stuck")
-      ? new Promise(() => {})
-      : page([{ id: "r1", status: "Open" }]);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(Error("Timed out.")), ms);
+    return stop.signal;
   });
-  picker(context(), { search: true });
-  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Ope" } });
-  await screen.findByRole("button", { name: /^Preview Open/ }, { timeout: 2_000 });
-  expect(screen.queryByText("Some tables couldn’t be searched.")).toBeNull();
-  expect(cancelled).not.toHaveBeenCalled();
-  await screen.findByText("Some tables couldn’t be searched.", {}, { timeout: 6_000 });
-  expect(cancelled).toHaveBeenCalledTimes(6);
-  expect(screen.getByRole("button", { name: /^Preview Open/ })).toBeTruthy();
-}, 10_000);
+  try {
+    const many = async (input: { after?: string; action?: string }) => {
+      const page = (await listed(input)) as { datasets: Record<string, unknown>[] };
+      const [stock] = page.datasets.filter(({ datasetId }) => datasetId === "stock");
+      // Six tables that never answer come before the one that does.
+      const stuck = Array.from({ length: 6 }, (_, i) => ({
+        ...stock,
+        datasetId: `stuck-${i}`,
+        datasetPath: `stuck-${i}/dataset.json`,
+      }));
+      return stock ? { ...page, datasets: [...stuck, stock] } : page;
+    };
+    const cancelled = vi.fn();
+    api.dataset.mockImplementation(async (input) => {
+      const asked = input as unknown as Read & { datasetPath: string };
+      if (asked.action === "cancelInvoke") return cancelled();
+      if (asked.action !== "invoke") return many(input);
+      return asked.datasetPath.startsWith("stuck")
+        ? new Promise(() => {})
+        : page([{ id: "r1", status: "Open" }]);
+    });
+    picker(context(), { search: true });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Ope" } });
+    await screen.findByRole("button", { name: /^Preview Open/ }, { timeout: 2_000 });
+    expect(screen.queryByText("Some tables couldn’t be searched.")).toBeNull();
+    expect(cancelled).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    await screen.findByText("Some tables couldn’t be searched.");
+    expect(cancelled).toHaveBeenCalledTimes(6);
+    expect(screen.getByRole("button", { name: /^Preview Open/ })).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+    timeout.mockRestore();
+  }
+});
 
 it("shows a recovered table's records on Try again while another still can't be reached", async () => {
   const second = async (input: { after?: string; action?: string }) => {
@@ -2666,27 +2707,6 @@ it("shows a recovered table's records on Try again while another still can't be 
   fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
   // Well before the other table's three seconds are up.
   await screen.findByRole("button", { name: /^Preview Open/ }, { timeout: 1_500 });
-});
-
-it("stops waiting for a slow table and cancels its search", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    const stop = new AbortController();
-    setTimeout(() => stop.abort(Error("Timed out.")), ms);
-    return stop.signal;
-  });
-  try {
-    await searchTables("Ope", () => new Promise(() => {}));
-    await waitFor(() =>
-      expect(api.dataset).toHaveBeenCalledWith(expect.objectContaining({ action: "invoke" })),
-    );
-    await act(() => vi.advanceTimersByTimeAsync(3_000));
-    await screen.findByText("Some tables couldn’t be searched.");
-    expect(api.dataset).toHaveBeenCalledWith(expect.objectContaining({ action: "cancelInvoke" }));
-  } finally {
-    vi.useRealTimers();
-    timeout.mockRestore();
-  }
 });
 
 // Ctrl+K while the places of a home's widgets are still being read.

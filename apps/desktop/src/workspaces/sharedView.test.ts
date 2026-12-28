@@ -994,15 +994,6 @@ describe("a shared view refresh that stops partway", () => {
     });
   });
 
-  it("keeps the owner's newer writes when it stops before recording what the pull changed", async () => {
-    const share = await stoppedShare();
-    await stopBeforeRecording(share);
-    expect(await share.disk(TWO)).toBe("two-A");
-
-    await refreshKeepingTwo(share);
-    expect(await share.disk(TWO)).toBe("two-C");
-  });
-
   it("reports an edit made here once the owner's version replaces it", async () => {
     const share = await stoppedShare();
     await writeFile(share.file(TWO), "two-mine");

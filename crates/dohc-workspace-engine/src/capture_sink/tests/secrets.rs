@@ -123,6 +123,15 @@ fn missing_key_over_existing_secret_state_fails_closed_instead_of_reminting() {
         SecretKeyHealth::Unavailable(SecretKeyFailure::Missing)
     );
     assert_eq!(SecretKeyFailure::Missing.code(), Some("key-missing"));
+    write_file(scratch.path(), ".env.new", b"SAMPLE=new");
+    let mut added =
+        |path| fresh.ingest(path, 10, "advisory-sha", "text/plain", IngestReason::Added);
+    assert_eq!(added(".env"), Err(SECRET_KEY_UNAVAILABLE));
+    assert_eq!(added(".env.new"), Ok(IngestOutcome::Deferred));
+    assert_eq!(
+        fresh.secret_key_health(),
+        SecretKeyHealth::Unavailable(SecretKeyFailure::Missing)
+    );
     assert!(
         !scratch.path().join(".dohc/engine/secret.key").exists(),
         "no fresh key was minted over the orphaned history"

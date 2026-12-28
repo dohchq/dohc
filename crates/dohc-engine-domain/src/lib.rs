@@ -200,7 +200,7 @@ pub use store::{
     decode_binary_rollback_job_identity, delete_text_in_tx, delete_text_in_tx_checked,
     derive_capture_moment_id, derive_capture_object_id, derive_capture_retire_moment_id,
     ensure_capture_object_in_tx, ensure_main_version_in_tx, finish_checked_delete_in_tx,
-    head_on_disk_at, is_capture_recovery_origin, merge_removals_in,
+    head_on_disk_at, is_capture_recovery_origin, last_placed_by_version, merge_removals_in,
     moment_has_replication_dependents_in, normalize_tracked_workspace_path, object_has_live_alias,
     prepare_checked_delete_in_tx, record_capture_recovery_in_tx, record_head_observed_in_tx,
     record_merge_removal_in, rename_text_in_tx, rollback_compensating_moment_id,

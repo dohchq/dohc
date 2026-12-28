@@ -991,7 +991,10 @@ it(
       { scope: { workspaceId: "another", datasetId: "theirs" }, readOnly: true },
     );
     // Past the first request's turn.
-    await new Promise((resolve) => setTimeout(resolve, 2_100));
+    await new Promise(setImmediate);
+    const now = performance.now.bind(performance);
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + 2_100);
+    cleanups.push(async () => clock.mockRestore());
     hold.release();
     expect((await first).revision).toBe(1);
     expect((await other).result).toEqual([]);

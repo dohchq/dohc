@@ -287,7 +287,7 @@ export async function stopTree(child, signal, { graceMs = stopGraceMs, before = 
   }
 }
 
-async function runHeld([command, ...args]) {
+export async function runHeld([command, ...args]) {
   if (!["node", "pnpm"].includes(command))
     throw new Error("Usage: heavy-check.mjs <node|pnpm> <args>, or --status.");
   const purpose = process.env.npm_lifecycle_event ?? [command, ...args].join(" ");

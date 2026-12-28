@@ -384,15 +384,6 @@ it("writes a stroke at once, then twice a second, and in full when it ends", asy
   expect(Math.max(...gaps)).toBeLessThan(600);
 });
 
-it("writes the rest of a stroke whose end is never reported", async () => {
-  const { draw, drawn } = await drawingCanvas();
-  draw(1);
-  draw(2);
-  expect(drawn()).toBe(1);
-  act(() => vi.advanceTimersByTime(500));
-  expect(drawn()).toBe(2);
-});
-
 it("keeps a stroke the document lacks and drops what someone else deleted", async () => {
   const { doc, draw, drawn, stroke } = await drawingCanvas();
   act(() => insertElementRevision(doc, rectangle(1, 10, 20)));

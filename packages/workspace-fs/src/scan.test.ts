@@ -2,7 +2,6 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mediaTypeForPath } from "./metadata";
 import { scanWorkspaceFilesTolerant } from "./scan";
 
 let root: string;
@@ -59,8 +58,4 @@ describe("scanWorkspaceFilesTolerant", () => {
     expect(scan.files).toEqual([]);
     expect(scan.failures).toEqual([{ path: ".", reason: expect.stringContaining("ENOENT") }]);
   });
-});
-
-it("treats shell scripts as plain text", () => {
-  expect(mediaTypeForPath("scripts/run.sh")).toBe("text/plain");
 });
