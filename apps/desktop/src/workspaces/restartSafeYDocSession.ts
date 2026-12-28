@@ -889,6 +889,8 @@ export async function openRestartSafeRustYDocSession(
     }
   };
   const settleOwed = (): boolean => !settleForgiven && updatesSettled < updatesCounted;
+  let initialized = false;
+  let reconnectAfterOpen: (() => void) | undefined;
   const openGeneration = async (
     seedAbsentLineage: boolean,
     openOptions?: { retryTransportErrors?: boolean },
@@ -910,6 +912,12 @@ export async function openRestartSafeRustYDocSession(
         };
         const requestReconnect = (error: unknown): void => {
           if (opened === null || closed || !isEngineSessionReconnectError(error)) {
+            return;
+          }
+          // A rebind can settle a replacement. Wait for the disk read and
+          // initial delivery to succeed before this session can do either.
+          if (!initialized) {
+            reconnectAfterOpen = () => requestReconnect(error);
             return;
           }
           checkpointUnresolved();
@@ -1501,7 +1509,6 @@ export async function openRestartSafeRustYDocSession(
           if (error.code === "ENOENT") return null;
           throw error;
         });
-    if (!current) throw closedError();
     const initialOpening = openingRemoteUpdates.get(current);
     if (initialOpening) {
       initialOpening.installed = true;
@@ -1516,16 +1523,12 @@ export async function openRestartSafeRustYDocSession(
     // renderer cannot initialize from the stale pre-update snapshot.
     initialUpdate = Y.encodeStateAsUpdate(canonicalDoc);
   } catch (error) {
-    // A reconnect may have run during the disk read. Take this attempt's
-    // remaining lease on its own chain and prevent any later rebind.
-    await append(async () => {
-      const held = current ?? releaseObligation;
-      current = null;
-      canonicalDoc = null;
-      recordedDoc.destroy();
-      if (dead) deps.healthNotice.sessionCleared(deadSessionToken);
-      if (held) await deps.evictFailedOpen(input.path, error, () => evictGeneration(held));
-    });
+    closed = true;
+    const held = current;
+    current = null;
+    canonicalDoc = null;
+    recordedDoc.destroy();
+    await deps.evictFailedOpen(input.path, error, () => evictGeneration(held));
     throw error;
   }
   const objectId = current.objectId;
@@ -2117,6 +2120,9 @@ export async function openRestartSafeRustYDocSession(
     unregisterTypingCheckpoint();
     stopRevivingOnRelaunch();
   };
+  initialized = true;
+  reconnectAfterOpen?.();
+  reconnectAfterOpen = undefined;
   return {
     session: restartSafeSession,
     head: openedHead,

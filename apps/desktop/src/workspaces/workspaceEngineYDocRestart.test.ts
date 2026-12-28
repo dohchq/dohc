@@ -1396,51 +1396,81 @@ it("a refused open leaves no quit listener behind for the next attempt", async (
 
 it("evicts a provider when its opening disk read fails and retries only its lease", async () => {
   const fixture = await daemonDeathCapture("open-disk-error-", "open-disk-error");
-  const refusal = new Error("eviction refused");
-  const evict = vi
-    .fn(async () => {})
-    .mockRejectedValueOnce(refusal)
-    .mockRejectedValueOnce(refusal);
-  const close = vi.fn(async () => {});
-  const secondEvict = vi.fn(async () => {});
+  const refusal = transportDeath();
+  const engine = new YdocLoopbackEngine();
+  engine.seedFile({
+    workspace: fixture.workspaceId,
+    versionId: "main",
+    path: "note.md",
+    content: "saved",
+    contentKind: "plaintext",
+  });
+  const unsubscribe = vi.fn();
+  let evictions = 0;
+  const transport: EngineTransport = {
+    helloAck: engine.helloAck,
+    onBlob: (handler) => engine.onBlob(handler),
+    onEvent: () => unsubscribe,
+    async sendRequest(request) {
+      if (request.method !== "ydoc.evict") return engine.sendRequest(request);
+      if (++evictions <= 2) throw refusal;
+      // The workspace handle was retired on the same running daemon.
+      throw new DaemonRefusalError(
+        {
+          code: "WORKSPACE_UNAVAILABLE",
+          message: "workspace handle is unavailable",
+          retry: "afterReconnect",
+        },
+        undefined,
+      );
+    },
+  };
   const capture = captureOn(fixture, {
     writeTypingCheckpoint: async () => {},
     openRustYDocProviderSession: async (options) => {
-      const provider = await fixture.openProvider(options);
-      return fixture.state.generation === 1
-        ? { ...provider, close, evict }
-        : { ...provider, evict: secondEvict };
+      if (!evictions) return openEngineYdocProviderSession({ ...options, transport });
+      return fixture.openProvider(options);
     },
   });
   const path = join(fixture.rootPath, "note.md");
-  const open = () => capture.openYDocSession({ path: "note.md", onRemoteUpdate: () => {} });
+  const open = () =>
+    capture.openYDocSession({
+      path: "note.md",
+      contentKind: "plaintext",
+      onRemoteUpdate: () => {},
+    });
   try {
     await mkdir(path);
     await expect(open()).rejects.toMatchObject({
       code: "session-unreleased",
       cause: { code: "EISDIR" },
     });
-    expect(evict).toHaveBeenCalledOnce();
+    expect(evictions).toBe(1);
     await rmdir(path);
     await expect(open()).rejects.toMatchObject({ code: "session-unreleased", cause: refusal });
-    expect(fixture.state.generation).toBe(1);
+    expect(fixture.state.generation).toBe(0);
+    expect(unsubscribe).not.toHaveBeenCalled();
     const reopened = await open();
-    expect(evict).toHaveBeenCalledTimes(3);
-    expect(close).not.toHaveBeenCalled();
-    expect(fixture.state.generation).toBe(2);
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(fixture.state.generation).toBe(1);
+    expect(
+      engine.requests.some(({ method }) => method === "ydoc.close" || method === "ydoc.settle"),
+    ).toBe(false);
     await reopened.close({ settle: false });
   } finally {
     await capture.stop();
   }
-  expect(secondEvict).not.toHaveBeenCalled();
+  expect(evictions).toBe(3);
 });
 
 it("preserves an opening delivery error and retries a refused eviction at stop", async () => {
   const fixture = await daemonDeathCapture("open-delivery-error-", "open-delivery-error");
   const evict = vi.fn(async () => {});
+  let reconnect: EngineYdocProviderSessionOptions["onSessionError"];
   const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => {
       const provider = await fixture.openProvider(options);
+      reconnect = options.onSessionError;
       options.onRemoteUpdate(provider.initialUpdate);
       return { ...provider, evict };
     },
@@ -1450,11 +1480,13 @@ it("preserves an opening delivery error and retries a refused eviction at stop",
     capture.openYDocSession({
       path: "note.md",
       onRemoteUpdate: () => {
+        reconnect?.(transportDeath());
         throw failure;
       },
     });
   try {
     await expect(open()).rejects.toBe(failure);
+    expect(fixture.state.generation).toBe(1);
     expect(evict).toHaveBeenCalledOnce();
     evict.mockRejectedValueOnce(new Error("eviction refused"));
     await expect(open()).rejects.toMatchObject({ code: "session-unreleased", cause: failure });
@@ -1463,6 +1495,62 @@ it("preserves an opening delivery error and retries a refused eviction at stop",
     await capture.stop();
   }
   expect(evict).toHaveBeenCalledTimes(3);
+});
+
+it("honors a reconnect requested during a successful opening delivery", async () => {
+  const fixture = await daemonDeathCapture("open-reconnect-", "open-reconnect");
+  let reconnect: EngineYdocProviderSessionOptions["onSessionError"];
+  const { session } = await openSessionAlone(
+    fixture,
+    {
+      onRemoteUpdate: () => {
+        reconnect?.(transportDeath());
+        reconnect = undefined;
+      },
+    },
+    {
+      openProvider: async (options) => {
+        const provider = await fixture.openProvider(options);
+        if (fixture.state.generation === 1) {
+          reconnect = options.onSessionError;
+          options.onRemoteUpdate(provider.initialUpdate);
+        }
+        return provider;
+      },
+    },
+  );
+  await session.settleNow();
+  expect(fixture.state.generation).toBe(2);
+});
+
+it("releases an unadmitted document before changing its path or workspace", async () => {
+  const fixture = await daemonDeathCapture("open-held-", "open-held");
+  const refusal = new Error("eviction refused");
+  const evict = vi.fn(async () => {
+    throw refusal;
+  });
+  const capture = captureOn(fixture, {
+    writeTypingCheckpoint: async () => {},
+    openRustYDocProviderSession: async (options) => ({
+      ...(await fixture.openProvider(options)),
+      evict,
+    }),
+  });
+  const held = { code: "session-unreleased", cause: refusal };
+  try {
+    await mkdir(join(fixture.rootPath, "note.md"));
+    await expect(
+      capture.openYDocSession({ path: "note.md", onRemoteUpdate: () => {} }),
+    ).rejects.toMatchObject({ code: "session-unreleased" });
+    await expect(capture.createVersion("Ideas")).rejects.toMatchObject(held);
+    await expect(capture.beginFileRename("note.md", "after.md")).rejects.toMatchObject(held);
+    await expect(capture.settleAndCloseLiveSessionsForSyncPause()).rejects.toMatchObject(held);
+    await expect(capture.holdLiveSessionsForCopy()).rejects.toMatchObject({ cause: held });
+    await expect(capture.settleAndCloseAllLiveSessions()).rejects.toMatchObject(held);
+  } finally {
+    await capture.stop();
+  }
+  expect(evict).toHaveBeenCalledTimes(7);
 });
 
 it("keeps every keystroke typed while the daemon is dead and replays them into the replacement", async () => {

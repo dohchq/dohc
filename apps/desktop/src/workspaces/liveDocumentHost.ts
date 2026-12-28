@@ -54,6 +54,9 @@ export interface Vacancy {
 
 export interface LiveDocumentHost<Session extends HostedSession> {
   readonly sessions: Map<string, Session>;
+  // An open that failed before handing out a session can only release its
+  // lease. It must never settle, even when vacating a whole folder.
+  readonly failedOpenEvictions: Map<string, () => Promise<void>>;
   readonly pendingWrites: Map<string, PendingWrite>;
   // Runs on the capture chain. Settles and closes the sessions at or under
   // the paths (a duplicate only settles them), lands the pending writes of a
@@ -88,6 +91,7 @@ export function createLiveDocumentHost<Session extends HostedSession>(deps: {
 }): LiveDocumentHost<Session> {
   const { onError } = deps;
   const sessions = new Map<string, Session>();
+  const failedOpenEvictions = new Map<string, () => Promise<void>>();
   const pendingWrites = new Map<string, PendingWrite>();
   const holds = new Set<Hold>();
 
@@ -138,6 +142,15 @@ export function createLiveDocumentHost<Session extends HostedSession>(deps: {
     }: { tryEvery?: boolean; failure?: (path: string, error: unknown) => unknown } = {},
   ): Promise<void> => {
     const failures: unknown[] = [];
+    for (const [path, evict] of failedOpenEvictions) {
+      if (!match(path)) continue;
+      try {
+        await evict();
+      } catch (error) {
+        if (!tryEvery) throw failure(path, error);
+        failures.push(failure(path, error));
+      }
+    }
     for (const entry of [...sessions.values()]) {
       if (!match(entry.path)) continue;
       try {
@@ -190,6 +203,7 @@ export function createLiveDocumentHost<Session extends HostedSession>(deps: {
 
   return {
     sessions,
+    failedOpenEvictions,
     pendingWrites,
     removalOver,
 
@@ -198,6 +212,7 @@ export function createLiveDocumentHost<Session extends HostedSession>(deps: {
       const source = paths[0];
       const match = (path: string) => paths.some((changed) => pathIsAtOrUnder(path, changed));
       if (kind === "duplicate") {
+        for (const [path, evict] of failedOpenEvictions) if (match(path)) await evict();
         for (const entry of [...sessions.values()]) {
           if (match(entry.path) && entry.status === "live")
             await entry.session.settleNow({ summary, ifNeeded: true });
