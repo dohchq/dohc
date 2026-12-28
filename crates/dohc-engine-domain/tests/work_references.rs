@@ -1,7 +1,8 @@
 use dohc_engine_domain::work_references::{
     MadeWorkReference, TransactionalRecordId, WorkReferenceMapping, WorkReferenceRegistration,
-    WorkReferenceResolution, WorkTarget, WorkTargetInput, WorkTargetState, learn_work_references,
-    make_work_reference, resolve_work_reference,
+    WorkReferenceResolution, WorkTarget, WorkTargetInput, WorkTargetState,
+    acknowledge_work_references, defer_work_reference_registrations, learn_work_references,
+    make_work_reference, pending_work_references, resolve_work_reference,
 };
 use dohc_engine_domain::{DomainError, NoFaults, VersionedTextStore, WriteText};
 use dohc_engine_storage::EngineStore;
@@ -92,6 +93,53 @@ fn a_reference_survives_reopen_and_asking_again_returns_it() {
             .expect("count"),
         1
     );
+}
+
+#[test]
+fn outbox_changes_keep_retries_in_order_and_leave_other_workspaces_alone() {
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
+    let mut enqueue = |workspace, id| {
+        make_work_reference(
+            &mut store,
+            workspace,
+            &WorkTargetInput::TransactionalRecord {
+                dataset_id: "a978b451-6435-4ae0-995f-34bae39f98e3".into(),
+                table_id: "72a541da-153d-4207-8b86-a8bf6442ea93".into(),
+                record_id: TransactionalRecordId::Number(id),
+            },
+            id,
+            &NoFaults,
+        )
+        .expect("enqueue")
+        .reference
+    };
+    let foreign = enqueue("other", 2);
+    let next_foreign = enqueue("other", 3);
+    let [a, b, c, d] = [4, 5, 6, 7].map(|id| enqueue(WS, id));
+    let missing = "M".repeat(43);
+
+    acknowledge_work_references(
+        &mut store,
+        WS,
+        &[foreign.clone(), b.clone(), missing.clone(), b],
+    )
+    .expect("acknowledge");
+    defer_work_reference_registrations(
+        &mut store,
+        WS,
+        &[foreign.clone(), a.clone(), missing, c.clone(), a.clone()],
+    )
+    .expect("defer");
+
+    let pending = |workspace| {
+        pending_work_references(&store, workspace)
+            .expect("pending")
+            .into_iter()
+            .map(|mapping| mapping.reference)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pending(WS), [d, c, a]);
+    assert_eq!(pending("other"), [foreign, next_foreign]);
 }
 
 #[test]
