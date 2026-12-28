@@ -274,7 +274,7 @@ export function SecretEditorDialog(props: {
                   name: validateNameField(name),
                 }));
               }}
-              className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-[13px] text-ink placeholder:text-subtle focus:border-ink disabled:opacity-50"
+              className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-[13px] text-ink placeholder:text-subtle aria-invalid:border-danger disabled:opacity-50"
             />
             {fieldErrors.name ? (
               <FieldError id={`${id}-name-error`} testId="workspace-secret-name-error">
@@ -337,7 +337,7 @@ export function SecretEditorDialog(props: {
                     hosts: parseHostList(hostsText).error,
                   }));
                 }}
-                className="w-full rounded-md border border-line bg-bg px-3 py-2 text-[13px] text-ink placeholder:text-subtle focus:border-ink disabled:opacity-50"
+                className="w-full rounded-md border border-line bg-bg px-3 py-2 text-[13px] text-ink placeholder:text-subtle aria-invalid:border-danger disabled:opacity-50"
               />
               {fieldErrors.hosts ? (
                 <FieldError id={`${id}-hosts-error`} testId="workspace-secret-hosts-error">
@@ -381,7 +381,7 @@ export function SecretEditorDialog(props: {
                     value: validateValueField(value, usage),
                   }));
                 }}
-                className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-[13px] text-ink placeholder:text-subtle focus:border-ink disabled:opacity-50"
+                className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-[13px] text-ink placeholder:text-subtle aria-invalid:border-danger disabled:opacity-50"
               />
               {fieldErrors.value ? (
                 <FieldError id={`${id}-value-error`} testId="workspace-secret-value-error">

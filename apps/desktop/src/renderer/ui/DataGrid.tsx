@@ -87,9 +87,12 @@ export function DataGridGutterHeader({
   );
 }
 
-// A column's header. Its actions show on hover or focus (DataGridColumnAction).
-// A header that holds focus itself, or whose name is being edited, draws the
-// focused cell's outline; its buttons keep their own focus ring.
+// Keep the navigation mark inside the cell. In forced colors the fill
+// disappears, so the outline also marks an edit started with the pointer.
+const CELL_MARK = "-outline-offset-2 outline-accent forced-colors:outline-[Highlight]";
+
+// A header marks itself or its name input. Its buttons keep their own ring.
+// The sticky header needs an opaque fill even while editing.
 export function DataGridHeaderCell({
   column,
   className,
@@ -100,7 +103,7 @@ export function DataGridHeaderCell({
       {...props}
       data-grid-cell=""
       style={headerStyle(column)}
-      className={`group/column ${STICKY_HEADER} h-7 border-l border-line/60 bg-panel-2 px-2.5 text-[12px] font-medium text-muted focus:outline-2 focus:-outline-offset-2 focus:outline-accent has-[input:focus]:outline-2 has-[input:focus]:-outline-offset-2 has-[input:focus]:outline-accent ${className ?? ""}`}
+      className={`group/column ${STICKY_HEADER} h-7 border-l border-line/60 bg-panel-2 px-2.5 text-[12px] font-medium text-muted has-[input:focus]:bg-bg has-[input:focus]:text-ink ${CELL_MARK} keyboard:focus:outline-2 keyboard:has-[input:focus]:outline-2 forced-colors:focus:outline-2 forced-colors:has-[input:focus]:outline-2 ${className ?? ""}`}
     />
   );
 }
@@ -158,10 +161,8 @@ export function DataGridGutter({
   );
 }
 
-// A cell. The cell holding focus draws the accent outline inside its edges,
-// and that is its one focus mark: `data-grid-cell` exempts its input from the
-// text fields' focus underline (styles.css), and the input drops its own
-// ring. An input in it takes the cell's alignment with `[text-align:inherit]`.
+// The active cell keeps its fill while typing. `data-grid-cell` exempts its
+// input from the global field treatment so only the cell gets a ring.
 export function DataGridCell({
   column,
   className,
@@ -172,7 +173,7 @@ export function DataGridCell({
       {...props}
       data-grid-cell=""
       style={cellStyle(column)}
-      className={`h-7 border-l border-t border-l-line/60 border-t-line px-2.5 py-0 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-accent ${className ?? ""}`}
+      className={`h-7 border-l border-t border-l-line/60 border-t-line px-2.5 py-0 focus-within:bg-selected ${CELL_MARK} keyboard:focus-within:outline-2 forced-colors:focus-within:outline-2 ${className ?? ""}`}
     />
   );
 }

@@ -2,6 +2,7 @@ import { ChevronDown, Link2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { ShareAccess } from "../ipc/bridgeContract";
 import { Menu, MENU_SEPARATOR, type MenuEntry } from "./ui/Menu";
+import { ROW_PRESS } from "./ui/controls";
 import { neutralPresentation } from "./workbench/actorPresentation";
 import { ChatAvatar } from "./workbench/ChatAvatar";
 
@@ -20,8 +21,7 @@ export const SHARE_ACCESS_DESCRIPTIONS: Record<ShareAccess, string> = {
 
 const ACCESS_LEVEL =
   "flex h-7 shrink-0 items-center rounded-md px-2 text-[12px] font-medium text-muted";
-const ACCESS_TRIGGER =
-  "inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-ink transition-colors enabled:hover:bg-hover disabled:text-subtle";
+const ACCESS_TRIGGER = `inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[12px] font-medium text-ink transition-colors enabled:not-aria-expanded:hover:bg-hover aria-expanded:bg-selected disabled:text-subtle ${ROW_PRESS}`;
 
 // A share's access, changed the way Docs and Notion change it: from the
 // access itself.

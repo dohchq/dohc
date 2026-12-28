@@ -578,11 +578,7 @@ export function CloudLogin(
                     setAddressProblem("problem" in address ? address.problem : null);
                   }}
                   placeholder="https://dohc.example.com"
-                  className={`w-full rounded-md border bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle read-only:text-muted ${
-                    addressProblem !== null
-                      ? "border-danger focus:border-danger!"
-                      : "border-line focus:border-ink"
-                  }`}
+                  className="w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle read-only:text-muted aria-invalid:border-danger!"
                 />
                 {/* The one error that stays inline: the field in front of the user
                     is the thing to fix. */}

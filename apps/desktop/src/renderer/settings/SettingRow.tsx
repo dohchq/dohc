@@ -1,6 +1,7 @@
 import { useRef, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Check, LoaderCircle, RotateCcw } from "lucide-react";
 import { AGENT_HUES, type AgentHue } from "@dohc/workspace-contracts/agent-hues";
+import { PRESS, ROW_PRESS } from "../ui/controls";
 
 export function SettingRow(props: {
   title: string;
@@ -53,7 +54,7 @@ export function SettingRow(props: {
         <button
           type="button"
           onClick={props.onReset}
-          className="text-muted transition-colors hover:bg-hover hover:text-ink flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12px]"
+          className={`text-muted transition-colors hover:bg-hover hover:text-ink flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[12px] ${ROW_PRESS}`}
         >
           <RotateCcw size={12} strokeWidth={2} aria-hidden />
           Reset
@@ -131,8 +132,10 @@ export function SwitchControl(props: {
         aria-busy={props.busy || undefined}
         disabled={props.disabled}
         onClick={() => props.onChange(!props.checked)}
-        className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 aria-busy:cursor-progress ${
-          props.checked ? "border-accent bg-accent" : "border-subtle enabled:hover:bg-hover"
+        className={`relative h-5 w-9 shrink-0 rounded-full border transition-[opacity,background-color,border-color] ${PRESS} before:absolute before:-inset-y-1 before:inset-x-0 disabled:not-aria-busy:cursor-not-allowed disabled:opacity-50 aria-busy:cursor-progress ${
+          props.checked
+            ? "border-accent bg-accent enabled:hover:opacity-90 enabled:active:bg-accent-press enabled:active:opacity-100"
+            : "border-subtle enabled:hover:bg-hover enabled:active:bg-selected"
         }`}
       >
         {/* Anchored at the track's left edge: without left-0.5 the thumb
@@ -147,6 +150,9 @@ export function SwitchControl(props: {
     </>
   );
 }
+
+// Keep the 20px color sample inside a 24px target.
+const SWATCH = `grid size-6 place-items-center border-2 border-transparent bg-clip-padding text-bg transition-opacity hover:opacity-80 active:opacity-100 ${PRESS}`;
 
 // Spelled out so Tailwind sees every class.
 const HUE_FILLS: Record<AgentHue, string> = {
@@ -194,7 +200,7 @@ export function HueControl(props: {
       role="radiogroup"
       aria-label={props.label}
       onKeyDown={handleKeyDown}
-      className="flex items-center gap-1.5"
+      className="flex items-center gap-0.5"
     >
       {AGENT_HUES.map((hue, index) => {
         const name = hue[0]!.toUpperCase() + hue.slice(1);
@@ -211,7 +217,7 @@ export function HueControl(props: {
             aria-checked={props.value === hue}
             tabIndex={index === currentIndex ? 0 : -1}
             onClick={() => props.onChange(hue)}
-            className={`grid size-5 place-items-center text-bg transition-opacity hover:opacity-80 rounded-md ${HUE_FILLS[hue]}`}
+            className={`${SWATCH} rounded-lg ${HUE_FILLS[hue]}`}
           >
             {props.value === hue ? <Check size={12} strokeWidth={2.5} aria-hidden /> : null}
           </button>

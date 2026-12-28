@@ -97,7 +97,7 @@ export function Ref(props: {
         title={props.hideTitle ? undefined : target}
         onClick={() => props.onOpen?.()}
         {...middleClick(() => props.onOpen?.("tab"))}
-        className={`${className} ${HOVER} cursor-pointer`}
+        className={`${className} ${HOVER}`}
       >
         {content}
       </button>

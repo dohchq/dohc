@@ -358,7 +358,7 @@ export function OpenSharedView(
   return (
     <div
       data-testid="open-shared-view"
-      className="dohc-elevated flex w-105 flex-col gap-4 rounded-xl border border-line bg-panel p-5"
+      className="dohc-elevated flex w-105 max-w-full flex-col gap-4 rounded-xl border border-line bg-panel p-5"
     >
       <div className="flex items-center gap-2">
         <IconButton aria-label="Back" title="Back" onClick={props.onBack} className="shrink-0">
@@ -377,10 +377,9 @@ export function OpenSharedView(
             <Check size={13} strokeWidth={2.2} aria-hidden className="shrink-0 text-success" />
           </div>
         ) : (
-          <div className="flex h-9 w-full items-center gap-2.5 rounded-md border border-line bg-bg px-3 transition-colors focus-within:border-ink">
+          <div className="relative">
             <input
               data-testid="open-share-code"
-              data-framed-input=""
               aria-label="Share code"
               value={code}
               onChange={(event) => {
@@ -395,14 +394,14 @@ export function OpenSharedView(
               autoCapitalize="off"
               autoCorrect="off"
               autoFocus
-              className="min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-[13px] text-ink outline-none placeholder:text-subtle"
+              className="h-9 w-full rounded-md border border-line bg-bg pl-3 pr-9 font-mono text-[13px] text-ink placeholder:text-subtle"
             />
             {shareId !== null ? (
               <Check
                 size={13}
                 strokeWidth={2.2}
                 aria-label="Valid share code"
-                className="shrink-0 text-success"
+                className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-success"
               />
             ) : null}
           </div>

@@ -47,7 +47,7 @@ import { SECRET_ON_COPY } from "./AgentMcpConfig";
 import { ipcErrorMessage } from "../ipcError";
 import { relativeTime } from "@dohc/interface-words/notices";
 import type { ErrorDetailField } from "../shell/copyDetails";
-import { EmptyState, IconButton, RetryRow, SecondaryButton } from "../ui/controls";
+import { EmptyState, IconButton, RetryRow, ROW_PRESS, SecondaryButton } from "../ui/controls";
 import { AgentGlyph } from "../ui/KindGlyph";
 import { isComposingKey } from "../ui/keys";
 import { PendingState } from "../ui/PendingState";
@@ -173,6 +173,7 @@ function configSnippet(
 
 const ROW = "border-b border-line last:border-b-0";
 const ROW_LINE = "flex items-center gap-3 px-4 py-3";
+const AGENT_ROW = `${ROW} ${ROW_LINE} dohc-focus-row w-full text-left transition-colors first:rounded-t-lg last:rounded-b-lg hover:bg-hover ${ROW_PRESS}`;
 const STATE = "m-0 mt-0.5 flex items-center text-[12px]";
 
 function AgentNameField(props: {
@@ -235,7 +236,7 @@ function AgentNameField(props: {
             props.onDone();
           }
         }}
-        className={`h-8 w-56 max-w-full rounded-md border bg-bg px-2.5 text-[14px] font-semibold text-ink ${error ? "border-danger" : "border-line focus:border-ink"}`}
+        className="h-8 w-56 max-w-full rounded-md border border-line bg-bg px-2.5 text-[14px] font-semibold text-ink aria-invalid:border-danger disabled:opacity-50"
       />
       {error ? (
         <p
@@ -344,7 +345,7 @@ function AgentRow(props: {
       data-agent-id={agent.id}
       aria-label={agent.name}
       onClick={props.onOpen}
-      className={`${ROW} ${ROW_LINE} w-full text-left transition-colors first:rounded-t-lg last:rounded-b-lg hover:bg-hover`}
+      className={AGENT_ROW}
     >
       <ChatAvatar
         name={agent.name}
@@ -393,7 +394,7 @@ function PersonalAgentRow(props: { entry: PersonalEntry; onOpen: () => void }) {
       data-personal=""
       aria-label={agent.name}
       onClick={props.onOpen}
-      className={`${ROW} ${ROW_LINE} w-full text-left transition-colors first:rounded-t-lg last:rounded-b-lg hover:bg-hover`}
+      className={AGENT_ROW}
     >
       <ChatAvatar
         name={agent.name}
