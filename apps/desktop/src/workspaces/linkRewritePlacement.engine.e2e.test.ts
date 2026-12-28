@@ -1,4 +1,3 @@
-import { DatabaseSync } from "node:sqlite";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -39,28 +38,6 @@ it.skipIf(engine.missing)(
       assertCurrent: vi.fn(),
     };
     const disk = () => Promise.all(names.map((name) => readFile(join(rootPath, name), "utf8")));
-    const jobs = () => {
-      const db = new DatabaseSync(join(rootPath, ".dohc/engine/engine.db"), { readOnly: true });
-      try {
-        return db
-          .prepare(
-            "SELECT status,count(*) AS n FROM materialization_jobs WHERE job_id LIKE 'authored-mat_link-rewrite-%' GROUP BY status",
-          )
-          .all();
-      } finally {
-        db.close();
-      }
-    };
-    const waitForDisk = async (timeout: number) => {
-      try {
-        await expect
-          .poll(disk, { timeout, interval: 100 })
-          .toEqual(names.map(() => "[[new#part|label]]\n"));
-        return true;
-      } catch {
-        return false;
-      }
-    };
     await lifecycle.start();
     try {
       capture.start();
@@ -111,7 +88,6 @@ it.skipIf(engine.missing)(
         shareViewEdited: () => undefined,
         logError: () => undefined,
       });
-      const started = performance.now();
       const moved = await owner.movePath(
         {},
         { workspaceId: workspace.workspaceId, fromPath: "old.md", toPath: "new.md" },
@@ -123,22 +99,13 @@ it.skipIf(engine.missing)(
           requestId: "placement-rewrite",
         }),
       ).resolves.toMatchObject({ documents: 3, uncheckedCount: 0 });
-      const receiptMs = performance.now() - started;
-      const before = performance.now();
-      const automatic = await waitForDisk(REAL_DAEMON_DEADLINE_MS);
-      console.info(
-        "link-placement ordinary",
-        JSON.stringify({
-          receiptMs,
-          observedMs: performance.now() - before,
-          automatic,
-          jobs: jobs(),
-          disk: await disk(),
-        }),
-      );
-      expect(automatic, "Forward rewrites must reach disk without a workspace reopen or Undo").toBe(
-        true,
-      );
+      await expect
+        .poll(disk, {
+          timeout: REAL_DAEMON_DEADLINE_MS,
+          interval: 100,
+          message: "Forward rewrites must reach disk without a workspace reopen or Undo",
+        })
+        .toEqual(names.map(() => "[[new#part|label]]\n"));
     } finally {
       await capture.stop();
       await sessions.closeAll();
