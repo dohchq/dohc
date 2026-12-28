@@ -802,10 +802,8 @@ pub struct ShareViewPullOutcome {
     pub has_more: bool,
     pub applied: usize,
     pub skipped: usize,
-    /// Why the skipped ops were skipped, in page order. Bounded by the page
-    /// itself: a page carries at most `MAX_PULL_OPS` ops. A page entry too
-    /// malformed to parse into an envelope has no origin identity to report,
-    /// so it is counted in `skipped` without a refusal.
+    /// Refusals in page order, including those from replay. An op without
+    /// a usable origin coordinate is identified by its page position.
     pub refusals: Vec<ShareViewRefusal>,
     pub changed_paths: Vec<ShareViewChangedPath>,
     /// How far the share has been read, not how much of it applied. It
@@ -6516,11 +6514,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let mut page_blob_refusals = self
             .continuation
             .share_page_blob_refusals(share_id, page_cursor);
-        // The coordinate before the envelope is built: a malformed op the
-        // engine will not apply still commits the cursor past itself, and
-        // when its origin coordinate is usable there is an identity to
-        // attach the reason to. Only an op with no usable coordinate is a
-        // bare skip — that one genuinely has nothing to record.
+        // Keep the original coordinate for refusals even if validation fails.
         let ops = ops
             .into_iter()
             .map(|op| (usable_coordinate(&op), share_envelope(workspace_id, op)))
@@ -6535,21 +6529,18 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         for (index, (coordinate, envelope)) in ops.into_iter().enumerate() {
             let envelope = match envelope {
                 Ok(envelope) => envelope,
-                Err(ShareEnvelopeError { op_kind, cause }) => {
+                Err(ShareEnvelopeError {
+                    op_kind,
+                    code,
+                    detail,
+                }) => {
                     skipped += 1;
-                    // An op whose own coordinate is unusable is filed under
-                    // its POSITION in the page instead. Its cursor commits
-                    // past it either way, so "no identity" cannot mean "no
-                    // durable record" — that would lose exactly the ops least
-                    // able to identify themselves.
+                    // The cursor advances past this op, so record a refusal even
+                    // when only its page position can identify it.
                     let (origin_id, origin_seq) =
                         coordinate.unwrap_or_else(|| page_position_origin(page_cursor, index));
                     refusals.push(ShareViewRefusal::new(
-                        origin_id,
-                        origin_seq,
-                        &op_kind,
-                        cause.code(),
-                        cause.detail,
+                        origin_id, origin_seq, &op_kind, code, detail,
                     ));
                     continue;
                 }
@@ -8839,50 +8830,20 @@ fn validate_share_page(
     Ok(())
 }
 
-/// Why a served op could not become an envelope, kept whole so the refusal can
-/// name it. The op kind travels with it because the envelope was never built.
+/// A failed validation still needs the operation kind for its refusal.
 struct ShareEnvelopeError {
     op_kind: String,
-    cause: EnvelopeRefusal,
-}
-
-struct EnvelopeRefusal {
     code: &'static str,
     detail: String,
 }
 
-impl EnvelopeRefusal {
-    const fn code(&self) -> &'static str {
-        self.code
-    }
-}
-
-/// The namespace that keeps a page position out of the relay's identity space.
-///
-/// A unit separator, and the reason is mechanical: a relay origin id becomes a
-/// coordinate only through `usable_coordinate`, which runs
-/// `crate::model::bounded`, which rejects every ASCII control byte. So no id
-/// the relay can serve begins with this, and the two spaces cannot meet. The
-/// readable part after it is for a human reading a registry file and carries
-/// no guarantee at all — without this prefix, a relay origin literally named
-/// `share-page:0` at seq 1 would be the same durable coordinate as the op at
-/// index 1 of the page fetched at cursor 0, and the recipient's merge would
-/// read the second as a retry of the first.
-///
-/// `page_position_origins_cannot_alias_a_relay_origin` holds the two ends
-/// together, so relaxing `bounded` breaks a test rather than a boundary.
+/// Usable relay origins pass `bounded`, which rejects ASCII control bytes.
+/// The unit separator keeps page positions distinct from real origins,
+/// including one literally named `share-page:0`.
 const PAGE_POSITION_NAMESPACE: char = '\u{1f}';
 
-/// The identity for an op whose own coordinate is unusable: where it sat in
-/// the page.
-///
-/// Idempotent across re-pulls, which is what a durable record needs. A page is
-/// fetched at a cursor and the relay's log is append-only, so the same cursor
-/// returns the same ops in the same order and the same op lands on the same
-/// coordinate — the recipient's merge then recognizes it as one it already
-/// counted. A relay that answers the same cursor with different ops can make
-/// two of them share a coordinate; that costs one entry in a bounded list, and
-/// the relay was lying about its log.
+/// The same cursor and index identify the same op on a retry because the
+/// relay log is append-only. Use this only when the op has no usable coordinate.
 pub(crate) fn page_position_origin(page_cursor: i64, index: usize) -> (String, i64) {
     (
         format!("{PAGE_POSITION_NAMESPACE}share-page:{page_cursor}"),
@@ -8906,7 +8867,6 @@ fn share_envelope(
     workspace_id: &str,
     op: ShareReplicationEnvelope,
 ) -> Result<ReplicationEnvelope, ShareEnvelopeError> {
-    let op_kind = op.op_kind.clone();
     let envelope = ReplicationEnvelope {
         settlement_admission: None,
         admitted_author_snapshot: None,
@@ -8920,79 +8880,43 @@ fn share_envelope(
     };
     if let Err(error) = envelope.validate() {
         return Err(ShareEnvelopeError {
-            op_kind,
-            cause: describe_envelope_refusal(&envelope, error),
+            code: error.code(),
+            detail: describe_envelope_refusal(&envelope, error),
+            op_kind: envelope.op_kind,
         });
     }
     Ok(envelope)
 }
 
-/// The refusal message, with the numbers where the check has them.
-///
-/// `ReplicationEnvelope::validate` answers with a static reason, so the
-/// oversized-payload case is measured here for the report — the same
-/// measurement, taken again to say how far over the op was rather than only
-/// that it was over. A caller that cannot see the size cannot tell a payload
-/// one byte past the limit from one ten times it.
-fn describe_envelope_refusal(envelope: &ReplicationEnvelope, error: SyncError) -> EnvelopeRefusal {
-    let code = error.code();
-    // In the order `ReplicationEnvelope::validate` checks them, so the branch
-    // taken here is the one that actually refused.
-    //
-    // The origin id first, and it matters most: an op whose origin id is
-    // unusable is filed under its page position, so the reader never sees the
-    // value at all and cannot tell an empty one from a small overrun or from
-    // a hundred kilobytes.
-    // The clause that fired, from the validator itself. An id can break this
-    // rule three ways, and citing the length bound for one that satisfies it
-    // names a constraint the op met.
+/// Include the rejected value's measured size or range. The refusal can
+/// substitute a page position or a placeholder for the original fields.
+fn describe_envelope_refusal(envelope: &ReplicationEnvelope, error: SyncError) -> String {
     if let Some(clause) = crate::model::unbounded_clause(&envelope.origin_id) {
-        return EnvelopeRefusal {
-            code,
-            detail: format!("{error}: {clause}"),
-        };
+        return format!("{error}: {clause}");
     }
-    // Then the sequence, the coordinate's other half and refused for the same
-    // reason it is unusable AS a coordinate: an op with one is filed under its
-    // page position, so this value never reaches the reader either.
     if envelope.origin_seq < 0 || envelope.origin_seq > crate::model::MAX_WIRE_INTEGER {
-        return EnvelopeRefusal {
-            code,
-            detail: format!(
-                "{error}: 0 to {} inclusive, offered {}",
-                crate::model::MAX_WIRE_INTEGER,
-                envelope.origin_seq
-            ),
-        };
+        return format!(
+            "{error}: 0 to {} inclusive, offered {}",
+            crate::model::MAX_WIRE_INTEGER,
+            envelope.origin_seq
+        );
     }
-    // Then the op kind, for the same reason: the refusal replaces an unusable
-    // kind with a placeholder, so without the numbers a reader cannot tell a
-    // one-byte overrun from a kilobyte of junk.
     let op_kind_bytes = envelope.op_kind.len();
     if envelope.op_kind.is_empty() || op_kind_bytes > crate::model::MAX_OP_KIND_BYTES {
-        return EnvelopeRefusal {
-            code,
-            detail: format!(
-                "{error}: at most {} bytes, offered {op_kind_bytes} bytes",
-                crate::model::MAX_OP_KIND_BYTES
-            ),
-        };
+        return format!(
+            "{error}: at most {} bytes, offered {op_kind_bytes} bytes",
+            crate::model::MAX_OP_KIND_BYTES
+        );
     }
     let observed = serde_json::to_vec(&envelope.payload)
         .map(|encoded| encoded.len())
         .ok();
     match observed {
-        Some(observed) if observed > crate::model::MAX_PAYLOAD_JSON_BYTES => EnvelopeRefusal {
-            code,
-            detail: format!(
-                "{error}: at most {} bytes, offered {observed} bytes",
-                crate::model::MAX_PAYLOAD_JSON_BYTES
-            ),
-        },
-        _ => EnvelopeRefusal {
-            code,
-            detail: error.to_string(),
-        },
+        Some(observed) if observed > crate::model::MAX_PAYLOAD_JSON_BYTES => format!(
+            "{error}: at most {} bytes, offered {observed} bytes",
+            crate::model::MAX_PAYLOAD_JSON_BYTES
+        ),
+        _ => error.to_string(),
     }
 }
 
