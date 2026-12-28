@@ -46,12 +46,19 @@ test("a saved change never opens a replacement at the same path", async () => {
       })
       .toBe(true);
     await expect(link(path, original)).rejects.toThrow(moved);
-    await writeWorkspaceFiles(workspace, [{ path, contents: "Unrelated work" }]);
-    const replacement = async () =>
-      (await history())?.find((m) => m.operation === "write" && m.objectId !== original)?.objectId;
-    await expect.poll(replacement, { timeout: 15000 }).toBeTruthy();
-    const current = await replacement();
-    if (!current) throw new Error("Missing replacement file in History");
+    // A disk write at the same path can revive the original object. Move a
+    // different tracked file here so we know it has its own identity.
+    const current = (await readHistoryMoments(page, workspaceId, "Another.md"))?.[0]?.objectId;
+    if (!current || current === original) throw new Error("Missing second file in History");
+    await page.evaluate(
+      ({ workspaceId, path }) =>
+        window.dohcDesktop!.moveWorkspacePath({
+          workspaceId,
+          fromPath: "Another.md",
+          toPath: path,
+        }),
+      { workspaceId, path },
+    );
     await expect(link(path, original)).rejects.toThrow(moved);
     expect(await link(path, current)).not.toBe(first);
   } finally {
