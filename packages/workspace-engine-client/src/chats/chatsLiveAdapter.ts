@@ -286,19 +286,16 @@ export class ChatsLiveAdapter {
     lane?: ChatThreadLane;
   }): Promise<ChatChannelThreadSummary[]> {
     this.assertWorkspace(input.workspaceId);
-    const rows: ChatChannelThreadSummary[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await this.request(CHATS_METHOD.threadsListForChannel, {
-        channelId: input.channelId,
-        ...(input.lane !== undefined ? { lane: input.lane } : {}),
-        pageLimit: 500,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      rows.push(...page.threads);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
-    return rows;
+    return this.collectCursorPages(
+      (cursor) =>
+        this.request(CHATS_METHOD.threadsListForChannel, {
+          channelId: input.channelId,
+          ...(input.lane !== undefined ? { lane: input.lane } : {}),
+          pageLimit: 500,
+          ...(cursor !== undefined ? { cursor } : {}),
+        }),
+      (page) => page.threads,
+    );
   }
 
   async markThreadRead(input: {
@@ -379,18 +376,15 @@ export class ChatsLiveAdapter {
     objectId: string;
   }): Promise<ChatThread[]> {
     this.assertWorkspace(input.workspaceId);
-    const rows: ChatThread[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await this.request(CHATS_METHOD.threadsListForFile, {
-        objectId: input.objectId,
-        pageLimit: 500,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      rows.push(...page.threads);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
-    return rows;
+    return this.collectCursorPages(
+      (cursor) =>
+        this.request(CHATS_METHOD.threadsListForFile, {
+          objectId: input.objectId,
+          pageLimit: 500,
+          ...(cursor !== undefined ? { cursor } : {}),
+        }),
+      (page) => page.threads,
+    );
   }
 
   async sendMessage(input: SendMessageInput): Promise<ChatMessage> {
@@ -478,18 +472,15 @@ export class ChatsLiveAdapter {
     threadId: string,
   ): Promise<Array<ChatDecision & { workspaceId: string }>> {
     this.assertWorkspace(workspaceId);
-    const rows: Array<ChatDecision & { workspaceId: string }> = [];
-    let cursor: string | undefined;
-    do {
-      const page = await this.request(CHATS_METHOD.decisionsListForThread, {
-        threadId,
-        pageLimit: 500,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      rows.push(...page.decisions.map((decision) => ({ ...decision, workspaceId })));
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
-    return rows;
+    return this.collectCursorPages(
+      (cursor) =>
+        this.request(CHATS_METHOD.decisionsListForThread, {
+          threadId,
+          pageLimit: 500,
+          ...(cursor !== undefined ? { cursor } : {}),
+        }),
+      (page) => page.decisions.map((decision) => ({ ...decision, workspaceId })),
+    );
   }
 
   // The open questions the owner's own agents asked in the owner's home.
@@ -510,18 +501,15 @@ export class ChatsLiveAdapter {
 
   async listThreadAttachments(workspaceId: string, threadId: string): Promise<ChatAttachment[]> {
     this.assertWorkspace(workspaceId);
-    const rows: ChatAttachment[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await this.request(CHATS_METHOD.attachmentsListForThread, {
-        threadId,
-        pageLimit: 500,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      rows.push(...page.attachments);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
-    return rows;
+    return this.collectCursorPages(
+      (cursor) =>
+        this.request(CHATS_METHOD.attachmentsListForThread, {
+          threadId,
+          pageLimit: 500,
+          ...(cursor !== undefined ? { cursor } : {}),
+        }),
+      (page) => page.attachments,
+    );
   }
 
   async linksPage(input: ChatLinksEngineInput): Promise<ChatLinksEnginePage> {
@@ -561,18 +549,15 @@ export class ChatsLiveAdapter {
     reader: ChatAgentReader,
   ): ReturnType<LinkedChatStore["listAgentUnreadThreads"]> {
     this.assertWorkspace(workspaceId);
-    const rows: Awaited<ReturnType<LinkedChatStore["listAgentUnreadThreads"]>> = [];
-    let cursor: string | undefined;
-    do {
-      const page = await this.request(CHATS_METHOD.agentReadListUnreadThreads, {
-        reader,
-        pageLimit: 500,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      rows.push(...page.threads);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
-    return rows;
+    return this.collectCursorPages(
+      (cursor) =>
+        this.request(CHATS_METHOD.agentReadListUnreadThreads, {
+          reader,
+          pageLimit: 500,
+          ...(cursor !== undefined ? { cursor } : {}),
+        }),
+      (page) => page.threads,
+    );
   }
 
   async listAgentUnreadRequests(
@@ -580,18 +565,15 @@ export class ChatsLiveAdapter {
     reader: ChatAgentReader,
   ): Promise<ChatAgentRequest[]> {
     this.assertWorkspace(workspaceId);
-    const rows: ChatAgentRequest[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await this.request(CHATS_METHOD.agentReadListUnreadRequests, {
-        reader,
-        pageLimit: 500,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      rows.push(...page.requests);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
-    return rows;
+    return this.collectCursorPages(
+      (cursor) =>
+        this.request(CHATS_METHOD.agentReadListUnreadRequests, {
+          reader,
+          pageLimit: 500,
+          ...(cursor !== undefined ? { cursor } : {}),
+        }),
+      (page) => page.requests,
+    );
   }
 
   async listAgentRequestsPage(input: {
@@ -614,18 +596,15 @@ export class ChatsLiveAdapter {
 
   async listMentionsForHandle(workspaceId: string, handle: string): Promise<ChatMention[]> {
     this.assertWorkspace(workspaceId);
-    const rows: ChatMention[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await this.request(CHATS_METHOD.mentionsListForHandle, {
-        handle,
-        pageLimit: 500,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      rows.push(...page.mentions);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
-    return rows;
+    return this.collectCursorPages(
+      (cursor) =>
+        this.request(CHATS_METHOD.mentionsListForHandle, {
+          handle,
+          pageLimit: 500,
+          ...(cursor !== undefined ? { cursor } : {}),
+        }),
+      (page) => page.mentions,
+    );
   }
 
   async setReaction(input: {
@@ -661,18 +640,15 @@ export class ChatsLiveAdapter {
 
   async listReactions(input: { workspaceId: string; threadId: string }): Promise<ChatReaction[]> {
     this.assertWorkspace(input.workspaceId);
-    const rows: ChatReaction[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await this.request(CHATS_METHOD.reactionsList, {
-        threadId: input.threadId,
-        pageLimit: 500,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      rows.push(...page.reactions);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
-    return rows;
+    return this.collectCursorPages(
+      (cursor) =>
+        this.request(CHATS_METHOD.reactionsList, {
+          threadId: input.threadId,
+          pageLimit: 500,
+          ...(cursor !== undefined ? { cursor } : {}),
+        }),
+      (page) => page.reactions,
+    );
   }
 
   async setFollow(input: {
@@ -819,19 +795,16 @@ export class ChatsLiveAdapter {
     limit?: number;
   }): Promise<ChatBookmark[]> {
     this.assertWorkspace(input.workspaceId);
-    const rows: ChatBookmark[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await this.request(CHATS_METHOD.bookmarkListPending, {
-        ownerUserId: input.ownerUserId,
-        ...(input.limit !== undefined ? { limit: input.limit } : {}),
-        pageLimit: 200,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      rows.push(...page.bookmarks);
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
-    return rows;
+    return this.collectCursorPages(
+      (cursor) =>
+        this.request(CHATS_METHOD.bookmarkListPending, {
+          ownerUserId: input.ownerUserId,
+          ...(input.limit !== undefined ? { limit: input.limit } : {}),
+          pageLimit: 200,
+          ...(cursor !== undefined ? { cursor } : {}),
+        }),
+      (page) => page.bookmarks,
+    );
   }
 
   async markBookmarkPending(input: {
