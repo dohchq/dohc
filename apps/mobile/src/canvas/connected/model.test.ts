@@ -265,9 +265,14 @@ it("rejects repeated wires and conflicting local IDs until the next unambiguous 
 });
 
 /** A phone with the canvas saved, launched again from the same disk. */
-async function relaunched(prepare?: (f: ReturnType<typeof fixture>) => void) {
+async function relaunched(
+  prepare?: (f: ReturnType<typeof fixture>) => void,
+  /** What the first launch lists. A list the server has not settled is always read again. */
+  listed: Answer = files(),
+) {
   const disk = keptDisk().cache;
   const f = fixture();
+  f.server.on("POST", prefix + "listFiles", listed);
   const launch = () => {
     const rows = createCacheRows(disk.launch());
     const data = createWorkspaceData({
@@ -316,6 +321,91 @@ it("never writes to a saved canvas the server has not confirmed", async () => {
   expect(nextCanvasTitle(phone.snapshot())).toBeNull();
   expect((await changeWidget(phone.data, phone.signIn, add)).status).toBe("refused");
   expect(phone.paths()).not.toContain(arrange);
+  phone.close();
+  phone.data.stop();
+});
+
+/** An answer that puts the server's log at `log`. */
+const at = (log: number, result: unknown): Answer => ({
+  status: 200,
+  body: { ok: true, cursor: `0.${log}.0`, result },
+});
+const settled = (...more: object[]) => ({
+  ok: true,
+  settled: true,
+  files: [{ path, objectId: "a" }, ...more],
+});
+
+it("opens a saved canvas once nothing was logged since, and still takes the server's own reads", async () => {
+  const list = deferred<Answer>();
+  const text = deferred<Answer>();
+  const phone = await relaunched(
+    ({ server }) => {
+      server.on("POST", prefix + "listFiles", () => list.promise);
+      server.on("POST", prefix + "readText", () => text.promise);
+    },
+    at(1, settled()),
+  );
+  await expect.poll(() => phone.snapshot().canvases[0]?.status).toBe("ready");
+  expect(phone.snapshot().status).toBe("ready");
+  expect(phone.paths()).not.toContain(prefix + "readText");
+  // An upgraded server can list more, and a copy can apply a change it held back, with nothing new in its log.
+  list.resolve(at(1, settled({ path: ".env.example", objectId: "env" })));
+  await expect.poll(() => phone.data.state(views.files).value).toHaveLength(2);
+  text.resolve(read({ ...layout, title: "Applied late" }));
+  await expect
+    .poll(() => phone.snapshot().canvases[0])
+    .toMatchObject({ status: "ready", layout: { title: "Applied late" } });
+  phone.close();
+  phone.data.stop();
+});
+
+it("confirms a layout again when it is watched again before the server's own read", async () => {
+  const phone = await relaunched(
+    ({ server }) => {
+      server.on("POST", prefix + "readText", () => deferred<Answer>().promise);
+    },
+    at(1, settled()),
+  );
+  await expect.poll(() => phone.snapshot().canvases[0]?.status).toBe("ready");
+  phone.close();
+  const close = phone.model.subscribe(() => {});
+  expect(phone.snapshot().canvases[0]?.status).toBe("loading");
+  close();
+  phone.data.stop();
+});
+
+it.each([
+  { name: "only a chat changed", log: 3, feed: () => change(3, { chats: ["t"] }), ready: true },
+  { name: "the log was restored to an earlier point", log: 0 },
+  { name: "the feed has not said what changed", log: 3 },
+  { name: "the server had not settled its list", log: 1, listed: files() },
+  { name: "the feed has only answered the first part", log: 3, feed: () => change(2, {}) },
+  { name: "its file changed", log: 3, feed: () => change(3, { files: ["a"] }) },
+  { name: "a file was added", log: 3, feed: () => change(3, { files: ["new"] }) },
+  {
+    name: "the server started a new log",
+    log: 3,
+    feed: (): Answer => ({ status: 200, body: { ok: true, cursor: "9.9.0", replace: true } }),
+  },
+])("keeps a saved canvas waiting for its reads unless they still hold: $name", async (now) => {
+  const never = () => deferred<Answer>().promise;
+  const phone = await relaunched(
+    ({ server }) => {
+      for (const name of ["listFiles", "readText"]) server.on("POST", prefix + name, never);
+      server.on("POST", prefix + "groupsFull", at(now.log, { ok: true, groups: [group] }));
+      for (const log of [2, 3]) server.on("GET", feedPath(log), never);
+      server.on("GET", feedPath(1), now.feed ?? never);
+    },
+    now.listed ?? at(1, settled()),
+  );
+  phone.data.resume();
+  await expect.poll(() => phone.paths()).toContain(feedPath(1));
+  if (now.ready) await expect.poll(() => phone.snapshot().canvases[0]?.status).toBe("ready");
+  else {
+    await new Promise((done) => setTimeout(done, 50));
+    expect(phone.snapshot().canvases.filter((entry) => entry.status === "ready")).toEqual([]);
+  }
   phone.close();
   phone.data.stop();
 });

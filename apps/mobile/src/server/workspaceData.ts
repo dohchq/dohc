@@ -82,6 +82,7 @@ export interface ViewState<T> {
   readonly problem: ReadProblem | null;
   /** How many reads have failed, so each failure is reported once. */
   readonly failures: number;
+  /** Saved by an earlier run: true until the server confirms it, then false until a read replaces it. */
   readonly fromCache?: boolean;
   /** When the server gave the value, in ms since the epoch: none for a value from the cache. */
   readonly readAt?: number;
@@ -121,6 +122,8 @@ export interface View<T> {
    * answers. A saved one always reads again, and a change during a read withholds its answer for the next.
    */
   readonly mustConfirm?: true;
+  /** Whether a saved value counts as current once the feed names no change to it. Its read still follows. */
+  feedCovers?(value: T): boolean;
   /**
    * For a view the change feed can't report every change to: once its last read is this old, it reads again when a
    * screen starts showing it or the app comes back to the front.
@@ -332,6 +335,7 @@ export const views = {
     carry: (previous, next) =>
       previous === null ? next : keep(previous, next, (file) => file.path, sameFile),
     affectedBy: (changes, known) => changes.files !== undefined && !known.fileListKept,
+    feedCovers: () => true,
   } satisfies View<readonly WorkspaceFile[]>,
   chats: {
     id: "chats",
@@ -1265,6 +1269,10 @@ export function createWorkspaceData(options: {
   let cursor: string | null = null;
   // Object IDs changed in the feed since `views.files` was read fresh; null means fall back to conservative invalidation.
   let filesChangedSinceRead: Set<string> | null = null;
+  // Since the app last came to the front: whether the feed has answered from `cursor`, and where the server's log stood
+  // when it last answered a read.
+  let feedAnswered = false;
+  let serverAt: string | null = null;
   let feedState: FeedState = { problem: null, failures: 0, reach: "answering", drops: 0 };
   const feedListeners = new Set<() => void>();
   function setFeed(next: FeedState) {
@@ -1477,6 +1485,7 @@ export function createWorkspaceData(options: {
         applyCached(target, hydrated);
         if (target.listeners.size > 0 && live() && (target.stale || target.view.mustConfirm))
           void read(target);
+        confirmSaved();
         return;
       }
       // Preserve onDisk when lazy metadata survived a transient SQLite read failure so feed guards still apply.
@@ -1601,6 +1610,30 @@ export function createWorkspaceData(options: {
   function set(target: Entry, state: ViewState<unknown>) {
     target.state = state;
     for (const listener of target.listeners) listener();
+  }
+
+  /**
+   * Counts a saved value as the server's once the feed has told this store every change up to a read's answer, and none
+   * touched it. Until the feed answers, only a log that still stands where it was saved says so: one further back was
+   * restored, and one further on may hold a change. A server can also change an answer with nothing in its log, as when
+   * an upgrade shows more files, so a value's own read still follows and replaces it.
+   */
+  function confirmSaved() {
+    if (!live() || cursor === null || serverAt === null) return;
+    if (feedAnswered ? !cursorCovers(cursor, serverAt) : cursor !== serverAt) return;
+    for (const target of entries.values()) {
+      const { state, view } = target;
+      if (
+        target.listeners.size > 0 &&
+        state.fromCache &&
+        state.value !== null &&
+        !target.stale &&
+        target.cursor !== null &&
+        cursorCovers(cursor, target.cursor) &&
+        view.feedCovers?.(state.value)
+      )
+        set(target, { ...state, fromCache: false });
+    }
   }
 
   function shown(target: Entry) {
@@ -1769,6 +1802,10 @@ export function createWorkspaceData(options: {
         if (target.view.threads) options.onThreads?.(target.view.threads(value));
         if (covered && answer.cursor !== null)
           follow(from === null ? answer.cursor : laterCursor(answer.cursor, from));
+        if (answer.cursor !== null) {
+          serverAt = answer.cursor;
+          confirmSaved();
+        }
         return value;
       },
       (error: unknown) => {
@@ -2023,6 +2060,8 @@ export function createWorkspaceData(options: {
       const prevCursor = cursor;
       cursor = answer.cursor;
       apply(answer);
+      feedAnswered = true;
+      confirmSaved();
       if (!answer.replace && cursor !== null && cursor !== prevCursor)
         cache.setWatermark(scope, cursor);
       for (const listener of changeListeners)
@@ -2207,7 +2246,11 @@ export function createWorkspaceData(options: {
       target.listeners.add(listener);
       if (target.listeners.size === 1) {
         // A read from before anything listened, as after a widget is saved, may be of another object at the same path.
-        if (view.mustConfirm && (target.inFlight || target.state.readAt !== undefined)) {
+        // One the feed confirmed is no different.
+        if (
+          view.mustConfirm &&
+          (target.inFlight || target.state.readAt !== undefined || target.state.fromCache === false)
+        ) {
           // Marked first: `forget` tells the listener.
           target.stale = true;
           target.state = { ...target.state, stale: true };
@@ -2362,6 +2405,8 @@ export function createWorkspaceData(options: {
     },
     pause() {
       running = false;
+      feedAnswered = false;
+      serverAt = null;
       setFeed({ ...feedState, drops: feedState.drops + 1 });
       stopFeed();
       // The app may not come back, so a live page's next read doesn't wait its turn.

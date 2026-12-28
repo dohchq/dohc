@@ -260,10 +260,14 @@ it.skipIf(engine.missing)(
       return finished;
     });
     const { owner, storage, openCopy, relayUrl, route } = await relayAndOwner(undefined, rootPath);
+    let fileReads = Promise.resolve();
     const client = createServerClient({
       origin: relayUrl,
       token: "session:owner",
-      fetch,
+      fetch: async (url, init) => {
+        if (/\/ops\/(listFiles|readText)$/u.test(String(url))) await fileReads;
+        return fetch(url, init);
+      },
       signal: new AbortController().signal,
     });
     const signIn = { origin: relayUrl, userId: "owner", client, isCurrent: () => true };
@@ -323,6 +327,9 @@ it.skipIf(engine.missing)(
       { view_id: "chats" },
       { view_id: "fileList" },
     ]);
+    // The relay's log and feed confirm what was saved while its list and layout reads still wait.
+    let answerFileReads = () => {};
+    fileReads = new Promise((resolve) => (answerFileReads = resolve));
     const restarted = phone();
     expect(restarted.snapshot().canvases).toEqual([]);
     await expect
@@ -331,6 +338,7 @@ it.skipIf(engine.missing)(
     await expect
       .poll(() => restarted.snapshot().canvases, { timeout: DEADLINE_MS })
       .toEqual([{ ...ready, layout: edited }]);
+    answerFileReads();
     expect(storage.setShowOnPhone({ workspaceId, userId: "owner", showOnPhone: false })).toBe(true);
     await expect
       .poll(restarted.snapshot, { timeout: DEADLINE_MS })

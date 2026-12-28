@@ -252,17 +252,13 @@ export function connectedCanvases(
     const watching = new Map<string, () => void>();
     function listingChanged() {
       if (!data || !current()) return notify();
-      // A restored listing can match the feed forever. Confirm it once with this sign-in.
-      for (const view of listings) {
-        const state = data.state(view);
-        if (state.fromCache && !state.loading && !state.problem) data.retry(view);
-      }
-      hold(
-        listings.some((view) => {
-          const state = data.state(view);
-          return state.fromCache && !state.problem;
-        }),
-      );
+      // A restored listing can match the feed forever. Read it once with this sign-in, even if the feed confirmed it.
+      const saved = listings.filter((view) => {
+        const { fromCache, problem } = data.state(view);
+        return fromCache !== undefined && !problem;
+      });
+      for (const view of saved) if (!data.state(view).loading) data.retry(view);
+      hold(saved.length > 0);
       const wanted = new Set(listed().map(({ view }) => view.id));
       for (const [key, stop] of watching)
         if (!wanted.has(key)) {

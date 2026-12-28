@@ -84,6 +84,7 @@ export function canvasView(id: string, objectId: string): View<Marker> {
   return {
     id: `canvas:${id}:${objectId}`,
     mustConfirm: true,
+    feedCovers: (value) => value.status === "ready",
     codec: Marker.refine((value) => value.status !== "ready" || value.layout.id === id),
     affectedBy: ({ files }) =>
       files !== undefined && (files.length === 0 || files.includes(objectId)),
