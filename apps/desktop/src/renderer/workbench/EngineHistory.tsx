@@ -1,4 +1,4 @@
-import { formatChatDay, formatChatTime, formatClock, formatDayClock } from "../time";
+import { formatChatDay, formatChatTime, formatClock } from "../time";
 import { basenameOf, dirnameOf } from "../path";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import {
@@ -8,7 +8,6 @@ import {
   FileArchive,
   FilePen,
   FileText,
-  Folder,
   Info,
   Keyboard,
   Layers,
@@ -526,25 +525,6 @@ export function groupTimeline(loaded: readonly TimelineEntry[]): TimelineItem[] 
   return items;
 }
 
-export type MomentStep = { momentId: string; path: string };
-export type MomentSteps = { older: MomentStep | null; newer: MomentStep | null };
-
-// Each loaded change's nearest older and newer change to the same file, so
-// the diff page can step through one file's History. One pass, newest first.
-export function fileMomentSteps(entries: readonly TimelineEntry[]): Map<string, MomentSteps> {
-  const steps = new Map<string, MomentSteps>();
-  const newest = new Map<string, MomentStep>();
-  for (const entry of entries) {
-    if (entry.kind !== "file") continue;
-    const step = { momentId: entry.moment.id, path: entry.moment.path };
-    const newer = newest.get(step.path) ?? null;
-    if (newer) steps.get(newer.momentId)!.older = step;
-    steps.set(step.momentId, { older: null, newer });
-    newest.set(step.path, step);
-  }
-  return steps;
-}
-
 function automationName(automation: NonNullable<CollectionEntry["change"]["automation"]>): string {
   return (
     automation.name ?? automation.automationId.slice(automation.automationId.lastIndexOf("#") + 1)
@@ -667,8 +647,7 @@ const ROW = `${ROW_BASE} h-8`;
 const WHEN = "shrink-0 pl-2 text-[12px] tabular-nums text-subtle @max-[17.5rem]:sr-only";
 const LINE = "flex min-w-0 flex-1 items-center gap-2 text-muted";
 const ONE_LINE = `flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] transition-colors dohc-focus-row`;
-const rowTone = (selected: boolean) =>
-  selected ? "bg-selected text-ink font-medium" : "text-muted hover:bg-hover hover:text-ink";
+const ROW_TONE = "text-muted hover:bg-hover hover:text-ink";
 const countFormat = new Intl.NumberFormat();
 
 // A count of what has loaded: "3,029", or "49+" read as "49 or more" while
@@ -879,29 +858,6 @@ function ContentMark(props: { moment: EngineMomentRecord }) {
   ) : null;
 }
 
-// Origins whose label already says what happened, such as "Changed on disk".
-const ACTION_ORIGINS = new Set<EngineMomentRecord["origin"]>([
-  "local-file",
-  "ydoc",
-  "restore",
-  "capture-recovery",
-  "capture-recovery-cleared",
-  "merge-removal",
-  "merge-removal-cleared",
-]);
-
-// What changed, in one file's History, where the file goes without saying.
-// A bare "Edited" goes unsaid after a name that already says it.
-function FileMomentWhat(props: { moment: EngineMomentRecord }) {
-  const { moment } = props;
-  const saysIt =
-    !moment.summary &&
-    moment.operation === "write" &&
-    ACTION_ORIGINS.has(moment.origin) &&
-    momentAuthorLabel(moment) === engineOriginLabel(moment.origin);
-  return saysIt ? null : <span className="min-w-0 truncate">{fileMomentSummary(moment)}</span>;
-}
-
 // Keep room for the filename and for each part of a Collection change.
 const LEAD_FLOOR: CSSProperties = { minWidth: "calc-size(max-content, min(size, 48px, 50%))" };
 const PART_FLOOR: CSSProperties = { minWidth: "calc-size(max-content, min(size, 48px, 25%))" };
@@ -1002,33 +958,23 @@ function HiddenWords(props: { id: string; children: string }) {
   );
 }
 
-const HOLDS_OPEN = "Includes the open change";
-
-// One change, in the workspace's History or in one file's. Selecting it
-// opens that change. A run's head carries `fold`. Its count opens earlier
-// edits, and `holdsOpen` marks a collapsed run that contains the open change.
-export function HistoryRow(props: {
+// A run's head opens the newest change. Its count toggles earlier edits.
+function HistoryRow(props: {
   moment: EngineMomentRecord;
-  // One file's History leaves the file's name out and dates each row.
-  context: "workspace" | "file";
   // A file in a multi-file pass or a burst, or an earlier edit in a run.
   nested?: "pass" | "burst" | "run";
-  selected?: boolean;
   fold?: {
     count: number;
     more?: boolean;
     expanded: boolean;
-    holdsOpen?: boolean;
     onToggle: () => void;
   };
   onOpen: (momentId: string, filePath: string) => void;
 }) {
   const { moment, nested, fold } = props;
-  const selected = props.selected === true;
   const recordedAt = formatChatTime(moment.recordedAtMs);
   // The row's name says what it opens; the change itself is its description.
   const descriptionId = useId();
-  const holdsOpenId = useId();
   const time = (className: string) => (
     <time
       data-testid="engine-moment-recorded-at"
@@ -1036,16 +982,12 @@ export function HistoryRow(props: {
       title={recordedAt.label}
       className={className}
     >
-      {/* The workspace's History heads each day; one file's dates each row. */}
-      {props.context === "file"
-        ? formatDayClock(moment.recordedAtMs)
-        : formatClock(moment.recordedAtMs)}
+      {formatClock(moment.recordedAtMs)}
     </time>
   );
   const shared = {
     type: "button",
     "aria-describedby": descriptionId,
-    "aria-current": selected ? "true" : undefined,
     "data-testid": "engine-moment-open",
     "data-moment-id": moment.id,
     "data-moment-path": moment.path,
@@ -1058,7 +1000,7 @@ export function HistoryRow(props: {
   if (nested) {
     return (
       <>
-        <button {...shared} className={`${ONE_LINE} ${rowTone(selected)}`}>
+        <button {...shared} className={`${ONE_LINE} ${ROW_TONE}`}>
           {nested !== "run" ? (
             <span className="flex min-w-0 flex-1 items-center gap-2">
               <span className="min-w-0 max-w-[70%] shrink-0 truncate text-ink">
@@ -1089,36 +1031,16 @@ export function HistoryRow(props: {
       </>
     );
   }
-  const workspace = props.context === "workspace";
   const open = (
-    <button
-      {...shared}
-      className={`${workspace ? `${ROW_BASE} h-12` : ROW} ${fold ? "flex-1" : rowTone(selected)}`}
-    >
-      {workspace ? (
-        <>
-          <span className="grid size-7 shrink-0 place-items-center rounded-full bg-bg text-muted ring-1 ring-line @max-[12rem]:size-5">
-            <MomentAuthor moment={moment} fallback={<OriginMark moment={moment} />} />
-          </span>
-          <WorkspaceMomentLine
-            moment={moment}
-            fileOnly={fold !== undefined && fold.count > 1}
-            time={time("ml-auto shrink-0 tabular-nums text-subtle @max-[14rem]:sr-only")}
-          />
-        </>
-      ) : (
-        <>
-          <MomentAuthor moment={moment} fallback={<OriginMark moment={moment} />} />
-          <span className={LINE}>
-            <MomentName moment={moment} style={LEAD_FLOOR} />
-            <span className="flex min-w-0 flex-1 items-center gap-2">
-              <FileMomentWhat moment={moment} />
-              <ContentMark moment={moment} />
-            </span>
-          </span>
-          {time(WHEN)}
-        </>
-      )}
+    <button {...shared} className={`${ROW_BASE} h-12 ${fold ? "flex-1" : ROW_TONE}`}>
+      <span className="grid size-7 shrink-0 place-items-center rounded-full bg-bg text-muted ring-1 ring-line @max-[12rem]:size-5">
+        <MomentAuthor moment={moment} fallback={<OriginMark moment={moment} />} />
+      </span>
+      <WorkspaceMomentLine
+        moment={moment}
+        fileOnly={fold !== undefined && fold.count > 1}
+        time={time("ml-auto shrink-0 tabular-nums text-subtle @max-[14rem]:sr-only")}
+      />
     </button>
   );
   if (!fold)
@@ -1128,23 +1050,17 @@ export function HistoryRow(props: {
         {description}
       </>
     );
-  // A collapsed run holding the open change takes the selected ink; the
-  // change keeps aria-current for itself, and the count says where it is.
-  const holdsOpen = fold.holdsOpen === true;
   const noun = fold.count === 1 && !fold.more ? "change" : "changes";
   const countWords = `${countFormat.format(fold.count)}${fold.more ? " or more" : ""} ${noun}`;
   const Chevron = fold.expanded ? ChevronDown : ChevronRight;
   return (
-    <div
-      className={`flex items-center rounded-md transition-colors ${rowTone(selected || holdsOpen)}`}
-    >
+    <div className={`flex items-center rounded-md transition-colors ${ROW_TONE}`}>
       {open}
       <button
         type="button"
         data-testid="engine-moment-run-toggle"
         aria-expanded={fold.expanded}
         aria-label={countWords}
-        aria-describedby={holdsOpen ? holdsOpenId : undefined}
         title={countWords}
         onClick={fold.onToggle}
         className={`mr-1 flex h-7 shrink-0 items-center gap-1 rounded-md px-1 text-[12px] text-subtle hover:bg-hover hover:text-ink focus-visible:-outline-offset-2`}
@@ -1157,7 +1073,6 @@ export function HistoryRow(props: {
         <Chevron size={12} aria-hidden />
       </button>
       {description}
-      {holdsOpen ? <HiddenWords id={holdsOpenId}>{HOLDS_OPEN}</HiddenWords> : null}
     </div>
   );
 }
@@ -1184,12 +1099,10 @@ function RunRow(props: {
   more: boolean;
   expanded: boolean;
   onToggle: () => void;
-  openMomentId: string | null;
   onOpenMoment: (momentId: string, filePath: string) => void;
   onUndoAgentRun?: (agentRunId: string, agentName: string | null) => void;
 }) {
   const [newest, ...earlier] = props.group.moments;
-  const holdsOpen = !props.expanded && earlier.some((moment) => moment.id === props.openMomentId);
   const agentAuthorName = groupAgentAuthorName(props.group.moments);
   const resolvedAgentName =
     agentAuthorName !== undefined
@@ -1199,13 +1112,10 @@ function RunRow(props: {
     <div data-testid="engine-moment-run">
       <HistoryRow
         moment={newest!}
-        context="workspace"
-        selected={newest!.id === props.openMomentId}
         fold={{
           count: props.group.moments.length,
           more: props.more,
           expanded: props.expanded,
-          holdsOpen,
           onToggle: props.onToggle,
         }}
         onOpen={props.onOpenMoment}
@@ -1218,14 +1128,7 @@ function RunRow(props: {
             />
           ) : null}
           {earlier.map((moment) => (
-            <HistoryRow
-              key={moment.id}
-              moment={moment}
-              context="workspace"
-              nested="run"
-              selected={moment.id === props.openMomentId}
-              onOpen={props.onOpenMoment}
-            />
+            <HistoryRow key={moment.id} moment={moment} nested="run" onOpen={props.onOpenMoment} />
           ))}
         </div>
       ) : null}
@@ -1240,7 +1143,6 @@ function GroupRow(props: {
   more: boolean;
   expanded: boolean;
   onToggle: () => void;
-  openMomentId: string | null;
   onOpenMoment: (momentId: string, filePath: string) => void;
   onUndoAgentRun?: (agentRunId: string, agentName: string | null) => void;
   onUndoRestoreBatch?: (correlationId: string) => void;
@@ -1269,18 +1171,14 @@ function GroupRow(props: {
   const folders = new Set(group.moments.map((moment) => dirnameOf(moment.path)));
   const burstFolder = group.burst && folders.size === 1 ? [...folders][0] : "";
   const Chevron = expanded ? ChevronDown : ChevronRight;
-  // A collapsed pass holding the open change says so, as a run does.
-  const holdsOpen = !expanded && group.moments.some((moment) => moment.id === props.openMomentId);
-  const holdsOpenId = useId();
   return (
     <div data-testid="engine-moment-group">
       <button
         type="button"
         data-testid="engine-moment-group-toggle"
         aria-expanded={expanded}
-        aria-describedby={holdsOpen ? holdsOpenId : undefined}
         onClick={props.onToggle}
-        className={`${ROW} ${rowTone(holdsOpen)}`}
+        className={`${ROW} ${ROW_TONE}`}
       >
         <span className={`${MARK_BOX} text-subtle`}>
           <Chevron size={14} aria-hidden />
@@ -1330,7 +1228,6 @@ function GroupRow(props: {
           {formatClock(group.recordedAtMs)}
         </time>
       </button>
-      {holdsOpen ? <HiddenWords id={holdsOpenId}>{HOLDS_OPEN}</HiddenWords> : null}
       {expanded ? (
         <div data-testid="engine-moment-group-files" className="ml-4 border-l border-line pl-1">
           {group.agentRunId !== undefined && props.onUndoAgentRun ? (
@@ -1345,9 +1242,7 @@ function GroupRow(props: {
             <HistoryRow
               key={moment.id}
               moment={moment}
-              context="workspace"
               nested={group.burst ? "burst" : "pass"}
-              selected={moment.id === props.openMomentId}
               onOpen={props.onOpenMoment}
             />
           ))}
@@ -1560,41 +1455,20 @@ function HistorySourcesNotice(props: {
   );
 }
 
-export type HistoryScope = {
-  pathPrefix: string;
-  label?: string;
-  /** One file, not a folder. */
-  file?: boolean;
-};
-
-function HistoryScopeBar(props: { scope: HistoryScope; onClear?: () => void }) {
-  const title = props.scope.label ?? props.scope.pathPrefix;
-  const Icon = props.scope.file ? FileText : Folder;
+function HistoryScopeBar({ filePath }: { filePath: string }) {
   return (
     <div
       data-testid="history-scope-bar"
       className="flex shrink-0 items-center gap-1.5 px-2 pt-2 pb-1 text-[12px] text-muted"
     >
-      <Icon size={12} aria-hidden className="shrink-0 text-subtle" />
+      <FileText size={12} aria-hidden className="shrink-0 text-subtle" />
       <span
         data-testid="history-scope-label"
-        title={props.scope.pathPrefix}
+        title={filePath}
         className="min-w-0 flex-1 truncate font-medium text-ink"
       >
-        {title}
+        {fileDisplayName(filePath)}
       </span>
-      {props.onClear ? (
-        <button
-          type="button"
-          data-testid="history-scope-clear"
-          aria-label="Show all history"
-          title="Show all history"
-          onClick={props.onClear}
-          className="dohc-focus-row grid size-5 shrink-0 cursor-pointer place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
-        >
-          <X size={12} aria-hidden />
-        </button>
-      ) : null}
     </div>
   );
 }
@@ -1605,8 +1479,6 @@ export function EngineHistoryView(props: {
   loadingMore: boolean;
   onLoadMore: () => void;
   onOpenMoment: (momentId: string, filePath: string) => void;
-  // The change open in the focused editor group, marked as selected.
-  openMomentId?: string | null;
   unavailableSources?: readonly { datasetId: string }[];
   omittedSources?: number;
   collections?: HistoryCollections;
@@ -1615,15 +1487,13 @@ export function EngineHistoryView(props: {
   onUndoRestoreBatch?: (correlationId: string) => void;
   // History stopped recording, so this page may be missing changes.
   paused?: boolean;
-  // Active App/folder scope filter, if narrowed from Explorer or an App tab.
-  scope?: HistoryScope | null;
-  onClearScope?: () => void;
+  filePath?: string | null;
 }) {
   const [query, setQuery] = useState("");
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set());
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const normalizedQuery = query.trim().toLowerCase();
-  const { collections, entries } = props;
+  const { collections, entries, filePath = null } = props;
   const items = useMemo(() => groupTimeline(props.entries), [props.entries]);
   // While earlier changes remain, the oldest dated row may continue on the
   // next page, so its count is only a lower bound. Undated changes list
@@ -1680,7 +1550,6 @@ export function EngineHistoryView(props: {
       ? []
       : rows.slice(Math.max(0, focusedIndex - 2), focusedIndex + 3).map((row) => row.key);
   const listItemCount = rows.length + (props.hasMore ? 1 : 0);
-  const openMomentId = props.openMomentId ?? null;
   // Personal agents' names come from the roster, so a rename repaints the rows.
   const personalNames = usePersonalAgentNames();
   const rowPresentation = useMemo(
@@ -1691,7 +1560,6 @@ export function EngineHistoryView(props: {
       onUndoAgentRun: props.onUndoAgentRun,
       onUndoRestoreBatch: props.onUndoRestoreBatch,
       collections,
-      openMomentId,
       moreKey,
       personalNames,
     }),
@@ -1702,7 +1570,6 @@ export function EngineHistoryView(props: {
       props.onUndoAgentRun,
       props.onUndoRestoreBatch,
       collections,
-      openMomentId,
       moreKey,
       personalNames,
     ],
@@ -1714,6 +1581,7 @@ export function EngineHistoryView(props: {
       else next.add(key);
       return next;
     });
+  const scopeBar = filePath === null ? null : <HistoryScopeBar filePath={filePath} />;
   const partial = words.unavailable !== null || words.omitted !== null;
 
   // A known page with no rows. The caller renders this view only when it
@@ -1758,35 +1626,22 @@ export function EngineHistoryView(props: {
     if (props.paused) {
       return (
         <div className="flex min-h-0 flex-1 flex-col">
-          {props.scope ? (
-            <HistoryScopeBar scope={props.scope} onClear={props.onClearScope} />
-          ) : null}
+          {scopeBar}
           <div className="flex flex-1 items-center justify-center px-4">
             <HistoryPaused testId="history-paused" />
           </div>
         </div>
       );
     }
-    if (props.scope) {
-      const scopeTitle = props.scope.label ?? props.scope.pathPrefix;
+    if (filePath !== null) {
       return (
         <div className="flex min-h-0 flex-1 flex-col">
-          <HistoryScopeBar scope={props.scope} onClear={props.onClearScope} />
+          {scopeBar}
           <EmptyState
             data-testid="engine-history-empty-scope"
             picture={EMPTY_ART.history}
-            title={`No changes in ${scopeTitle} yet.`}
-          >
-            {props.onClearScope ? (
-              <SecondaryButton
-                size="compact"
-                data-testid="history-scope-show-all"
-                onClick={props.onClearScope}
-              >
-                Show all history
-              </SecondaryButton>
-            ) : null}
-          </EmptyState>
+            title={`No changes in ${fileDisplayName(filePath)} yet.`}
+          />
         </div>
       );
     }
@@ -1795,7 +1650,7 @@ export function EngineHistoryView(props: {
 
   return (
     <>
-      {props.scope ? <HistoryScopeBar scope={props.scope} onClear={props.onClearScope} /> : null}
+      {scopeBar}
       <div className="relative shrink-0 px-2.5 pt-3 pb-1">
         <span
           aria-hidden
@@ -1933,7 +1788,6 @@ export function EngineHistoryView(props: {
                       more={item.key === moreKey}
                       expanded={expandedGroups.has(item.key)}
                       onToggle={() => toggleGroup(item.key)}
-                      openMomentId={openMomentId}
                       onOpenMoment={props.onOpenMoment}
                       onUndoAgentRun={props.onUndoAgentRun}
                     />
@@ -1943,19 +1797,13 @@ export function EngineHistoryView(props: {
                       more={item.key === moreKey}
                       expanded={expandedGroups.has(item.key)}
                       onToggle={() => toggleGroup(item.key)}
-                      openMomentId={openMomentId}
                       onOpenMoment={props.onOpenMoment}
                       onUndoAgentRun={props.onUndoAgentRun}
                       onUndoRestoreBatch={props.onUndoRestoreBatch}
                     />
                   )
                 ) : (
-                  <HistoryRow
-                    moment={item.item.group.moments[0]}
-                    context="workspace"
-                    selected={item.item.group.moments[0].id === openMomentId}
-                    onOpen={props.onOpenMoment}
-                  />
+                  <HistoryRow moment={item.item.group.moments[0]} onOpen={props.onOpenMoment} />
                 )}
               </li>
             )

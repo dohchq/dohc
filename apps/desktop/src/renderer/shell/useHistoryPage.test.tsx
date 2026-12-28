@@ -50,10 +50,10 @@ const files = (...moments: EngineMomentRecord[]): TimelineEntry[] =>
   moments.map((entry) => ({ kind: "file", moment: entry }));
 
 // The shell's shared counter, as the hook sees it.
-function mount(receivedShare: boolean) {
+function mount() {
   const issue = { current: 0 };
   const markReady = vi.fn();
-  const view = renderHook(() => useHistoryPage(issue, "ws-1", markReady, receivedShare));
+  const view = renderHook(() => useHistoryPage(issue, "ws-1", markReady));
   const hook = () => view.result.current;
   return {
     hook,
@@ -83,8 +83,8 @@ async function committed(it0: ReturnType<typeof mount>, answer: ListHistoryResul
 }
 
 describe("history page entries and sources", () => {
-  it("keeps only file History for a received share", async () => {
-    const it0 = mount(true);
+  it("keeps file, version and Collection entries and partial source details in Home History", async () => {
+    const history = mount();
     const version: TimelineEntry = {
       kind: "version",
       version: { id: "draft", workspaceId: "ws-1", kind: "named", name: "Draft", createdAtMs: 95 },
@@ -105,15 +105,18 @@ describe("history page entries and sources", () => {
       },
     };
     await committed(
-      it0,
-      timelinePage([...files(moment("shared")), version, collection], {
+      history,
+      timelinePage([...files(moment("edit")), version, collection], {
         workspaceId: "ws-1",
         unavailableSources: [{ datasetId: collection.datasetId, reason: "deadline" }],
         omittedSources: 2,
         completeness: "partial",
       }),
     );
-    expect(it0.ids()).toEqual(["shared"]);
-    expect(it0.hook().page).toMatchObject({ unavailableSources: [], omittedSources: 0 });
+    expect(history.ids()).toEqual(["edit", "version", "collection"]);
+    expect(history.hook().page).toMatchObject({
+      unavailableSources: [{ datasetId: collection.datasetId, reason: "deadline" }],
+      omittedSources: 2,
+    });
   });
 });
