@@ -64,17 +64,10 @@ pub enum ShareSurface {
     ShareView,
 }
 
-/// The file-share access level. The Rust twin of the
-/// TypeScript rule in `packages/security-contract/src/shareSelector.ts` —
-/// the one place the relay and the desktop both read it from — held to it
-/// vector by vector in `crates/dohc-engine-sync/tests/security_contract.rs`.
-///
-/// Every `ShareGrant` carries and pins this.
-///
-/// No `Default`. A level is always read from the grant the relay stated, and
-/// a default would be a level nobody granted. The compiler is what keeps one
-/// from appearing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// File access levels in ascending order, matching `SHARE_ACCESS_VALUES`
+/// in `packages/security-contract/src/shareSelector.ts`. `ShareReach::highest`
+/// relies on this order. Each grant must supply an explicit level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ShareAccess {
     View,
     Comment,
@@ -103,6 +96,11 @@ impl ShareAccess {
             Self::Comment => "comment",
             Self::Edit => "edit",
         }
+    }
+
+    /// Comment and Edit allow chat posts.
+    pub fn takes_comments(self) -> bool {
+        self != Self::View
     }
 }
 
@@ -180,21 +178,6 @@ pub struct ShareReach {
     pub groups: std::collections::BTreeMap<String, ShareAccess>,
 }
 
-impl ShareAccess {
-    fn rank(self) -> u8 {
-        match self {
-            Self::View => 0,
-            Self::Comment => 1,
-            Self::Edit => 2,
-        }
-    }
-
-    /// Whether this level posts in chat: Comment and Edit do.
-    pub fn takes_comments(self) -> bool {
-        self != Self::View
-    }
-}
-
 impl ShareReach {
     /// The level of the nearest listed folder at or above `folder`, the root
     /// included. Folders match exactly, as `listedFolderLevel` does.
@@ -219,13 +202,9 @@ impl ShareReach {
         self.folder_level(folder)
     }
 
-    /// The highest level anywhere in the reach.
+    /// The highest file access level across the root and listed folders.
     pub fn highest(&self) -> Option<ShareAccess> {
-        self.folders
-            .values()
-            .copied()
-            .chain(self.root_level)
-            .max_by_key(|level| level.rank())
+        self.folders.values().copied().chain(self.root_level).max()
     }
 
     /// The level in a Group: its listed level, else `group_default`.
@@ -463,16 +442,10 @@ fn enforce_shared_channel_boundary(
     Ok(())
 }
 
-/// The exactly seven chat kinds a file share carries, mirroring the
-/// relay's own allowlist (`services/sync-relay/src/shareFilter.ts`,
-/// `filterFileChatOpForPathShare`).
-///
-/// `chat.follow.set`, `chat.feed.read.set`, and `chat.thread.read.set` are
-/// absent on purpose: they are the reader's own state, for the same reason written above for the channel
-/// branch's terminal deny. `chat.channel.create` is a channel's bootstrap and
-/// a file share has no channel. Everything not named here reaches
-/// `enforce_share_view_boundary` and is refused as a kind a share does not
-/// carry.
+/// File chat operations accepted by the relay's `filterFileChatOpForPathShare`.
+/// `chat.follow.set`, `chat.feed.read.set` and `chat.thread.read.set` belong
+/// to the reader. Workspace grants handle `chat.channel.create` separately
+/// for Groups.
 pub(crate) const SHARE_VIEW_CHAT_KINDS: [&str; 7] = [
     "chat.thread.create",
     "chat.message.append",
@@ -845,15 +818,8 @@ pub(crate) fn enforce_share_view_boundary(
         .as_ref()
         .ok_or(SyncError::ShareBoundaryViolation)?;
     if !matches!(op.op_kind.as_str(), "moment.append" | "version.create") {
-        // A known kind a share does not carry is a scope decision — a secret
-        // op, or a chat kind outside the seven in `SHARE_VIEW_CHAT_KINDS`
-        // (which never reach here), is outside what any file share covers.
-        // That is where `chat.follow.set`, `chat.feed.read.set`, and
-        // `chat.thread.read.set` land: the
-        // reader's own state, refused by falling through to this deny. A kind
-        // this
-        // engine cannot interpret is not: no grant admits it, widening the
-        // share changes nothing, and only the sender can fix it.
+        // A known kind outside the share is a scope violation. An unknown
+        // kind stays unsupported even if the grant is widened.
         return Err(if crate::router::is_owned_op_kind(&op.op_kind) {
             SyncError::ShareBoundaryViolation
         } else {
