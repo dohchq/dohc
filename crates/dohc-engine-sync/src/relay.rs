@@ -1076,11 +1076,15 @@ impl PageFiles {
     }
 }
 
+fn lock_or_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl WholeFiles {
     fn lock(&self) -> std::sync::MutexGuard<'_, PageFiles> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock_or_recover(&self.0)
     }
 }
 
@@ -1157,9 +1161,7 @@ impl PullContinuation {
     /// Whether a suspended fetch has stored part of a large file. Another
     /// fetch goes on from there, so stopping this one loses nothing.
     pub fn stored_file_parts(&self) -> bool {
-        self.5
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock_or_recover(&self.5)
             .as_ref()
             .is_some_and(|fetch| fetch.stored_parts)
     }
@@ -1527,9 +1529,7 @@ struct HostedFetch {
 
 impl PullContinuation {
     fn take(&self, workspace_id: &str) -> Option<(Fetched, ApplyProgress)> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock_or_recover(&self.0)
             .take()
             .filter(|suspended| suspended.workspace_id == workspace_id)
             .map(|suspended| (suspended.fetched, suspended.progress))
@@ -1537,17 +1537,11 @@ impl PullContinuation {
 
     /// This request's pass stopped and keeps its progress.
     pub fn is_kept(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
+        lock_or_recover(&self.0).is_some()
     }
 
     fn keep(&self, workspace_id: &str, fetched: Fetched, progress: ApplyProgress) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(SuspendedPull {
+        *lock_or_recover(&self.0) = Some(SuspendedPull {
             workspace_id: workspace_id.to_owned(),
             fetched,
             progress,
@@ -1559,11 +1553,7 @@ impl PullContinuation {
         share_id: &str,
         page_cursor: i64,
     ) -> std::sync::MutexGuard<'_, SharePageBlobRefusals> {
-        let mut refusals = self
-            .2
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut refusals = lock_or_recover(&self.2.0);
         let page = (share_id.to_owned(), page_cursor);
         if refusals.page.as_ref() != Some(&page) {
             *refusals = SharePageBlobRefusals {
@@ -1579,10 +1569,7 @@ impl PullContinuation {
     /// page is decided once, while the budget lasts, and a decided page is
     /// read on every later pass of the request whatever the clock says then.
     fn reads_share_log_page(&self, share_id: &str, starting_cursor: i64, page: usize) -> bool {
-        let mut reads = self
-            .3
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut reads = lock_or_recover(&self.3);
         let pull = (share_id.to_owned(), starting_cursor);
         if reads.as_ref().is_none_or(|reads| reads.pull != pull) {
             *reads = Some(ShareLogReads {
@@ -1612,10 +1599,7 @@ impl PullContinuation {
         (scanned_seq, dense_seq, unanswered): (i64, i64, UnansweredBatch),
         singly: bool,
     ) {
-        *self
-            .4
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(AwaitedSharePush {
+        *lock_or_recover(&self.4) = Some(AwaitedSharePush {
             workspace_id: workspace_id.to_owned(),
             share_id: share_id.to_owned(),
             state: SharedPushState {
@@ -1636,10 +1620,7 @@ impl PullContinuation {
         share_id: &str,
         state: SharedPushState,
     ) -> Option<bool> {
-        let mut awaited = self
-            .4
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut awaited = lock_or_recover(&self.4);
         if awaited.as_ref().is_none_or(|awaited| {
             awaited.workspace_id != workspace_id || awaited.share_id != share_id
         }) {
@@ -1653,12 +1634,7 @@ impl PullContinuation {
 
     #[cfg(test)]
     pub(crate) fn age_share_log_reads(&self, by: std::time::Duration) {
-        if let Some(reads) = self
-            .3
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_mut()
-        {
+        if let Some(reads) = lock_or_recover(&self.3).as_mut() {
             reads.began -= by;
         }
     }
@@ -1971,10 +1947,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     pub fn take_pending_preparation(
         &self,
     ) -> Option<dohc_engine_collab::markdown_write_safety::PendingPreparation> {
-        self.pending_preparation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+        lock_or_recover(&self.pending_preparation).take()
     }
 
     fn local(&self, error: SyncError) -> RelayError {
@@ -1993,10 +1966,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             _ => None,
         };
         if let Some(pending) = pending {
-            *self
-                .pending_preparation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pending);
+            *lock_or_recover(&self.pending_preparation) = Some(pending);
         }
         local(error)
     }
@@ -2004,19 +1974,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// The Group automation claims this client's applies committed since the
     /// last call, whether or not the pass that applied them finished.
     pub fn take_automation_claims(&self) -> Vec<dohc_engine_domain::AutomationClaim> {
-        std::mem::take(
-            &mut *self
-                .automation_claims
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
+        std::mem::take(&mut *lock_or_recover(&self.automation_claims))
     }
 
     fn keep_automation_claims(&self, claims: Vec<dohc_engine_domain::AutomationClaim>) {
-        self.automation_claims
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(claims);
+        lock_or_recover(&self.automation_claims).extend(claims);
     }
 
     pub fn transport(&self) -> &T {
@@ -3318,12 +3280,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 return Err(self.local(check));
             }
             Err(error) => {
-                if self
-                    .pending_preparation
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some()
-                {
+                if lock_or_recover(&self.pending_preparation).is_some() {
                     self.continuation
                         .keep(workspace_id, Fetched::Ordinary(fetch), progress);
                 }
@@ -3466,13 +3423,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         leases: &dyn crate::LeaseProbe,
         now_ms: i64,
     ) -> Result<SyncPassOutcome, RelayError> {
-        if self
-            .continuation
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
-        {
+        if self.continuation.is_kept() {
             return self.resume_ordinary_pull(store, cache, workspace_id, faults, leases, now_ms);
         }
         loop {
@@ -3522,10 +3473,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             .fetch_pull_inner(store, workspace_id, faults)
             .and_then(|prepared| {
                 if settle_repairs {
-                    let ops = prepared
-                        .ops
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let ops = lock_or_recover(&prepared.ops);
                     match self.repair_base_orders(
                         store,
                         workspace_id,
@@ -3541,29 +3489,13 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 Ok(prepared)
             });
         if result.is_ok() {
-            self.continuation
-                .1
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
-            self.continuation
-                .5
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
+            lock_or_recover(&self.continuation.1).take();
+            lock_or_recover(&self.continuation.5).take();
         } else if !self.transport.request_pending()
             && !matches!(&result, Err(RelayError::ValidationPending(_)))
-            && self
-                .pending_preparation
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_none()
+            && lock_or_recover(&self.pending_preparation).is_none()
         {
-            self.continuation
-                .5
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
+            lock_or_recover(&self.continuation.5).take();
             self.abandon_fetch_pull(store, workspace_id, faults)?;
         }
         result
@@ -3576,16 +3508,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         workspace_id: &str,
         faults: &dyn FaultInjector,
     ) -> Result<bool, RelayError> {
-        self.continuation
-            .5
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let mut fetching = self
-            .continuation
-            .1
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        lock_or_recover(&self.continuation.5).take();
+        let mut fetching = lock_or_recover(&self.continuation.1);
         let Some(fetch) = fetching.as_ref() else {
             return Ok(false);
         };
@@ -3629,11 +3553,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             return Err(RelayError::InvalidResponse);
         }
         let (pull_token, previous_pull_token) = {
-            let mut fetching = self
-                .continuation
-                .1
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut fetching = lock_or_recover(&self.continuation.1);
             let previous = ordinary_pull_token(store, workspace_id)?;
             match fetching.as_ref() {
                 Some(fetch)
@@ -3661,11 +3581,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         };
         let reference_after =
             work_reference_page_after(store, workspace_id, "owner").map_err(domain)?;
-        let cached = self
-            .continuation
-            .5
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        let cached = lock_or_recover(&self.continuation.5)
             .take()
             .filter(|state| {
                 state.workspace_id == workspace_id
@@ -3796,11 +3712,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             faults,
         ) {
             if self.transport.request_pending() {
-                *self
-                    .continuation
-                    .5
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hydration);
+                *lock_or_recover(&self.continuation.5) = Some(hydration);
             }
             return Err(error);
         }
@@ -3842,10 +3754,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             return Err(RelayError::InvalidResponse);
         }
         let (queued, durable_origins) = crate::deferred::read(store, workspace_id, &identity)?;
-        let mut held_ops = prepared
-            .ops
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut held_ops = lock_or_recover(&prepared.ops);
         crate::deferred::check_redelivery(store, &held_ops)?;
         let fetched = held_ops.len();
         let fetched_coordinates: BTreeSet<_> = held_ops
@@ -3964,13 +3873,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         {
             return Err(RelayError::InvalidResponse);
         }
-        if self
-            .continuation
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_none()
-        {
+        if !self.continuation.is_kept() {
             let (fetch, progress) =
                 match self.begin_prepared_pull(store, workspace_id, prepared, faults) {
                     Err(error) => {
@@ -4112,12 +4015,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 return Err(self.local(check));
             }
             Err(error) => {
-                if self
-                    .pending_preparation
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some()
-                {
+                if lock_or_recover(&self.pending_preparation).is_some() {
                     self.continuation
                         .keep(workspace_id, Fetched::Hosted(fetch), progress);
                 }
