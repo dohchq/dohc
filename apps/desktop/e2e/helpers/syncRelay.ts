@@ -1,5 +1,6 @@
 import type { RelayWorkspaceIdentity } from "@dohc/workspace-contracts/relay";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { randomInt } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
@@ -202,18 +203,27 @@ export async function spawnSyncRelay(input: {
   };
 }
 
+/**
+ * A free port outside the ranges Linux (32768 up), Windows and macOS (49152 up) give outgoing
+ * connections. A relay that is killed and started again on its port must not find a client there.
+ */
 export async function reserveRelayPort(): Promise<number> {
-  const listener = createServer();
-  await new Promise<void>((resolve, reject) => {
-    listener.once("error", reject);
-    listener.listen(0, "127.0.0.1", resolve);
-  });
-  const address = listener.address();
-  await new Promise<void>((resolve, reject) =>
-    listener.close((error) => (error ? reject(error) : resolve())),
-  );
-  if (!address || typeof address === "string") throw new Error("No relay port reserved.");
-  return address.port;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const port = randomInt(20_000, 32_000);
+    const listener = createServer();
+    const free = await new Promise<boolean>((resolve, reject) => {
+      listener.once("error", (error: NodeJS.ErrnoException) =>
+        error.code === "EADDRINUSE" || error.code === "EACCES" ? resolve(false) : reject(error),
+      );
+      listener.listen(port, "127.0.0.1", () => resolve(true));
+    });
+    if (!free) continue;
+    await new Promise<void>((resolve, reject) =>
+      listener.close((error) => (error ? reject(error) : resolve())),
+    );
+    return port;
+  }
+  throw new Error("No relay port reserved.");
 }
 
 async function initializeRelayDeployment(args: string[]): Promise<void> {

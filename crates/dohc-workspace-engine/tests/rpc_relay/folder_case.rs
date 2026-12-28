@@ -230,7 +230,7 @@ async fn rename_in_app_unseen(home: &Home, version: &str, files: &[(&str, &str)]
 }
 
 /// Wait until `now` gives exactly these files.
-async fn wait_for(what: &str, now: impl Fn() -> Vec<String>, expected: &[&str]) {
+pub(super) async fn wait_for(what: &str, now: impl Fn() -> Vec<String>, expected: &[&str]) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while now() != expected {
         assert!(

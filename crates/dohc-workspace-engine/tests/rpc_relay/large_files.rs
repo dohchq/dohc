@@ -1,6 +1,6 @@
 //! A tracked large file stays on this computer while the rest of the home
 //! syncs: two devices with real folders and capture, and one relay.
-use super::folder_case::{push, unclaimed_device};
+use super::folder_case::{push, unclaimed_device, wait_for};
 use super::*;
 use crate::capture_after_switch::{Home, WS, sha};
 use crate::large_files::{FILM, LARGE, content, head, save, store, track_film};
@@ -691,10 +691,9 @@ async fn a_large_file_that_moves_gets_its_version_after_a_waiting_edit_is_rolled
     here.reopen().await;
     here.look().await;
     assert_eq!(here.listing(), [BESIDE, FILM]);
-    assert_eq!(
-        here.disk(BESIDE).map(|bytes| sha(&bytes)),
-        Some(sha(&content(1)))
-    );
+    // The write that waited lands on its own after the home opens.
+    let film = || here.disk(BESIDE).iter().map(|bytes| sha(bytes)).collect();
+    wait_for("the film", film, &[&sha(&content(1))]).await;
 }
 
 /// The film still has older bytes, because a player had it open when History
