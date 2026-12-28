@@ -18,11 +18,7 @@ import {
   EngineWorkspaceSessions,
   type EngineDaemonClient,
 } from "@dohc/workspace-engine-client/daemon";
-import {
-  createWorkspaceEngineCapture,
-  isYDocPathNotInVersionError,
-  YDocPathNotInVersionError,
-} from "./workspaceEngineCapture";
+import { createWorkspaceEngineCapture, YDocPathNotInVersionError } from "./workspaceEngineCapture";
 import { workspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 import { createWorkspaceSyncStop } from "./stopWorkspaceSync";
 import { createRegistryStore } from "./registryStore";
@@ -676,7 +672,6 @@ it("refuses a live session for a path the entered version does not have", async 
     );
 
   expect(refusal).toBeInstanceOf(YDocPathNotInVersionError);
-  expect(isYDocPathNotInVersionError(refusal)).toBe(true);
   expect((refusal as YDocPathNotInVersionError).code).toBe("path-not-in-version");
   expect((refusal as Error).message).toContain(DRAFT_ONLY);
   // The daemon session the probe opened is released, not leaked: a retained

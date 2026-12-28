@@ -445,7 +445,6 @@ async function world(options: {
         for (const listener of settleListeners) listener([path]);
       });
       return {
-        resolvedAbsolutePath: absolutePath,
         materializeOutcome: "applied",
         objectId: "object",
         momentId: "moment",

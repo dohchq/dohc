@@ -37,7 +37,6 @@ async function fixture() {
         await mkdir(dirname(absolute), { recursive: true });
         await writeFile(absolute, content);
         return {
-          resolvedAbsolutePath: absolute,
           materializeOutcome: "applied",
           objectId: "object",
           momentId: "moment",

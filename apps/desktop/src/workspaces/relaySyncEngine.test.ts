@@ -659,7 +659,7 @@ describe("relaySyncEngine", () => {
       writeAuthoredFile: vi.fn(() =>
         enqueue(async () => {
           events.push("authored write");
-          return { resolvedAbsolutePath: "/tmp/workspace/note.md", materializeOutcome: undefined };
+          return { materializeOutcome: undefined };
         }),
       ),
     });

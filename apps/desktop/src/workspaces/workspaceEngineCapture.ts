@@ -571,7 +571,6 @@ export interface WorkspaceEngineCapture {
       typedNotReady?: boolean;
     },
   ): Promise<{
-    resolvedAbsolutePath: string;
     materializeOutcome: string | undefined;
     objectId: string;
     momentId: string;
@@ -1487,10 +1486,6 @@ export class YDocPathNotInVersionError extends Error {
   }
 }
 
-export function isYDocPathNotInVersionError(error: unknown): error is YDocPathNotInVersionError {
-  return error instanceof YDocPathNotInVersionError;
-}
-
 // The other half of the absent-head contract: the artifact IS on disk and
 // holds content, but the entered version has no snapshot for it yet. The
 // daemon seeds an absent-head bind from the head (actor.rs), so the doc would
@@ -1546,10 +1541,6 @@ export class YDocSessionUnreleasedError extends Error {
   }
 }
 
-export function isYDocSessionUnreleasedError(error: unknown): error is YDocSessionUnreleasedError {
-  return error instanceof YDocSessionUnreleasedError;
-}
-
 export class YDocRemovalInProgressError extends Error {
   readonly code = "removal-in-progress" as const;
   constructor(
@@ -1582,16 +1573,6 @@ export class YDocOutsideWriteWaitingError extends Error {
     );
     this.name = "YDocOutsideWriteWaitingError";
   }
-}
-
-export function isYDocOutsideWriteWaitingError(
-  error: unknown,
-): error is YDocOutsideWriteWaitingError {
-  return error instanceof YDocOutsideWriteWaitingError;
-}
-
-export function isYDocRemovalInProgressError(error: unknown): error is YDocRemovalInProgressError {
-  return error instanceof YDocRemovalInProgressError;
 }
 
 // A detached locked-write payment that was cancelled after it started. The
@@ -7375,7 +7356,6 @@ export function createWorkspaceEngineCapture(
               ? await engine.writeTextFile({ ...input, text: decoded, publish: true })
               : await engine.writeBinaryFile({ ...input, bytes: decoded });
           return {
-            resolvedAbsolutePath: resolvedAbsolute,
             materializeOutcome: result.materializeOutcome,
             objectId: result.object.id,
             momentId: result.moment.id,

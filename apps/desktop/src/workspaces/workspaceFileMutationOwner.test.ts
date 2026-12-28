@@ -619,7 +619,6 @@ describe("a person's own file writes", () => {
         await mkdir(dirname(absolutePath), { recursive: true });
         await writeFile(absolutePath, content);
         return {
-          resolvedAbsolutePath: absolutePath,
           materializeOutcome: "applied",
           objectId: "object",
           momentId: "moment",
@@ -719,7 +718,6 @@ describe("a person's own file writes", () => {
         writeAuthoredFile: async (absolutePath) => {
           await writeFile(absolutePath, "theirs\n");
           return {
-            resolvedAbsolutePath: absolutePath,
             materializeOutcome,
             objectId: "object",
             momentId: "moment",
