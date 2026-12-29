@@ -27,9 +27,10 @@ import {
   arrowPath,
   askHtml,
   bodyHtml,
+  composerHtml,
   esc,
   icon,
-  messageHtml,
+  messagesHtml,
   planeHtml,
   tabHtml,
   viewsOf,
@@ -41,7 +42,6 @@ const PAPERS: readonly PaperStyle[] = ["Paper", "Mint", "Dusk", "Lakeside"];
 const viewName = (view: ListView) => view[0]!.toUpperCase() + view.slice(1);
 const SVG = "http://www.w3.org/2000/svg";
 const STEP = 19;
-const now = () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 export function startCanvas(shell: HTMLElement, seed: Seed) {
   loadLists(seed.lists);
@@ -361,18 +361,32 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const home = garden()!;
     const waits = Object.values(home.threads!).some(({ state }) => state === "asks");
     for (const widget of home.widgets) {
-      if (!["thread", "web", "room"].includes(widget.kind)) continue;
+      if (widget.kind !== "thread" && widget.kind !== "web") continue;
       const body = planes.get(home.id)?.querySelector(`[data-widget="${widget.id}"] .cx-body`);
       const html = bodyHtml(widget, home, lists);
-      if (!body || body.innerHTML === html) continue;
-      const unsent = body.querySelector("input")?.value;
-      repaint(body, html);
-      if (widget.kind !== "room") continue;
-      if (unsent) body.querySelector("input")!.value = unsent;
-      latest(planes.get(home.id)!);
+      if (body && body.innerHTML !== html) repaint(body, html);
     }
     if (!waits) tabs.querySelector(".cx-needs")?.remove();
     if (hint) hint.innerHTML = waits ? words.answerAgent : "Try the print fair";
+  }
+  /** Adds a message to a canvas's Room, without touching what someone is typing there. */
+  function post(home: Canvas, who: string, text: string) {
+    const time = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    home.room.push({ who, text, time });
+    const on = planes.get(home.id)!;
+    for (const card of on.querySelectorAll<HTMLElement>('[data-kind="room"]')) {
+      const place = `${home.id}-${card.dataset.widget}`;
+      const focused = card.contains(document.activeElement);
+      const list = card.querySelector("ul")!;
+      list.innerHTML = messagesHtml(home, place);
+      const draft = card.querySelector(".cx-draft");
+      const talk = Object.values(home.threads ?? {}).find(({ by }) => by);
+      if (draft && talk?.state !== "ready") draft.outerHTML = composerHtml(home, place);
+      if (talk) card.querySelector<HTMLElement>(".cx-room")!.dataset.state = talk.state;
+      // The button someone pressed is gone once they answer.
+      if (focused && !card.contains(document.activeElement)) list.focus({ preventScroll: true });
+    }
+    latest(on);
   }
   /** Moves a thread's row in its list: 1 while it works, 2 once it's done. */
   function progress({ task }: Thread, at: 1 | 2) {
@@ -384,7 +398,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
   function finish(id: string, reply: string, keeps?: string) {
     const thread = garden()!.threads![id]!;
     thread.state = "done";
-    if (thread.by) garden()!.room.push({ who: thread.by, text: reply, time: now() });
+    if (thread.by) post(garden()!, thread.by, reply);
     else thread.reply = reply;
     drawGarden();
     progress(thread, 2);
@@ -410,7 +424,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const { label, reply, keeps } = thread.choices![Number(choice)]!;
     thread.state = "working";
     thread.answer = label;
-    if (thread.by) garden()!.room.push({ who: "You", text: label, time: now() });
+    if (thread.by) post(garden()!, "You", label);
     else (thread.said ??= []).push(thread.question!);
     drawGarden();
     progress(thread, 1);
@@ -420,9 +434,21 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
   function needsYou() {
     const home = garden()!;
     if (open !== home.id) show(home.id);
-    const choice = plane().querySelector<HTMLElement>("[data-answer]");
-    if (!choice) return;
+    const find = () => plane().querySelector<HTMLElement>("[data-answer]");
+    if (!find()) {
+      // Someone removed the widget that asks.
+      const asks = ({ kind, thread }: Widget) =>
+        kind === "room" || (thread && home.threads![thread]!.state === "asks");
+      const { widgets } = seed.canvases.find(({ id }) => id === home.id)!;
+      const { kind, title, thread } = widgets.find(asks)!;
+      addWidget(kind, title, { thread });
+    }
+    const choice = find()!;
     const card = cardOf(choice)!;
+    const message = choice.closest("li");
+    if (message)
+      message.parentElement!.scrollTop =
+        message.offsetTop - card.querySelector("ul")!.offsetTop - 14;
     reveal(choice, card);
     choice.focus({ preventScroll: true });
     raise(card);
@@ -891,12 +917,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const input = form.querySelector("input")!;
     const text = input.value.trim();
     if (!text) return;
-    const message = { who: "You", text, time: now() };
-    canvas().room.push(message);
-    for (const list of plane().querySelectorAll('[data-kind="room"] ul')) {
-      list.insertAdjacentHTML("beforeend", messageHtml(message));
-      list.scrollTop = list.scrollHeight;
-    }
+    post(canvas(), "You", text);
     input.value = "";
   });
 

@@ -171,7 +171,7 @@ const sender = (who: string) => {
   return tool ? `<i class="cx-face" data-agent="${tool}">${icon(tool)}</i>` : face(who);
 };
 
-export function messageHtml({ who, text, time }: Message, choices = "") {
+function messageHtml({ who, text, time }: Message, choices = "") {
   return `<li>${sender(who)}<div><p><b>${esc(who)}</b> <time>${esc(time)}</time><br>${esc(text)}</p>${choices}</div></li>`;
 }
 
@@ -183,19 +183,34 @@ export function askHtml(ask: Ask, place: string) {
     : `<small>${esc(ask.scope)}</small><button type="button" data-ask ${key}${ask.working ? ' aria-disabled="true"' : ""}>${esc(ask.working ? words.askWorking : words.askButton)}</button>`;
 }
 
-function room({ room: messages, ask, threads = {} }: Canvas, place: string) {
-  const said = messages.map((message) => {
-    const thread = message.asks && threads[message.asks];
+/** The Room's agent, if one of the canvas's threads talks there. */
+const talkOf = ({ threads = {} }: Canvas) => Object.entries(threads).find(([, { by }]) => by);
+
+export function messagesHtml(canvas: Canvas, place: string) {
+  const said = canvas.room.map((message) => {
+    const thread = message.asks && canvas.threads?.[message.asks];
     return messageHtml(
       message,
       thread && thread.state === "asks" ? choicesHtml(message.asks!, thread, place) : "",
     );
   });
-  const talk = Object.entries(threads).find(([, { by }]) => by);
-  const state = talk?.[1].state;
-  if (talk && state === "working")
-    said.push(`<li class="cx-busy">${sender(talk[1].by!)}<p>${words.askWorking}</p></li>`);
-  return `<div class="cx-room"${state ? ` data-state="${state}"` : ""}><ul tabindex="0" aria-label="Messages">${said.join("")}</ul>${ask ? `<section class="cx-ask" aria-label="${esc(words.ask)}"><h3>${icon("agent", 16)}${esc(words.ask)}</h3><p>${esc(ask.question)}</p><div aria-live="polite" data-place="${place}">${askHtml(ask, place)}</div></section>` : ""}${talk && state === "ready" ? choicesHtml(...talk, place) : `<form data-room><input data-key="${place}-say" autocomplete="off" aria-label="${esc(words.roomPlaceholder)}" placeholder="${esc(words.roomPlaceholder)}"><button aria-label="Send">${icon("send", 15)}</button></form>`}</div>`;
+  const thread = talkOf(canvas)?.[1];
+  if (thread?.state === "working")
+    said.push(`<li class="cx-busy">${sender(thread.by!)}<p>${words.askWorking}</p></li>`);
+  return said.join("");
+}
+
+/** Where someone writes to the Room. It can open with a message that's ready to send. */
+export function composerHtml(canvas: Canvas, place: string) {
+  const talk = talkOf(canvas);
+  return talk?.[1].state === "ready"
+    ? choicesHtml(...talk, place)
+    : `<form data-room><input data-key="${place}-say" autocomplete="off" aria-label="${esc(words.roomPlaceholder)}" placeholder="${esc(words.roomPlaceholder)}"><button aria-label="Send">${icon("send", 15)}</button></form>`;
+}
+
+function room(canvas: Canvas, place: string) {
+  const { ask } = canvas;
+  return `<div class="cx-room" data-state="${talkOf(canvas)?.[1].state ?? ""}"><ul tabindex="0" aria-label="Messages">${messagesHtml(canvas, place)}</ul>${ask ? `<section class="cx-ask" aria-label="${esc(words.ask)}"><h3>${icon("agent", 16)}${esc(words.ask)}</h3><p>${esc(ask.question)}</p><div aria-live="polite" data-place="${place}">${askHtml(ask, place)}</div></section>` : ""}${composerHtml(canvas, place)}</div>`;
 }
 
 function note(widget: Widget) {
