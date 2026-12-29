@@ -230,7 +230,7 @@ it("opens a file once its card is near, keeps it open, and notices changes befor
   vi.stubGlobal("dohcDesktop", { fileTokens: vi.fn(async () => ({ tokens: [token] })) });
   const ctx = context();
   const seen = new SeenCanvas(ctx.workspaceId, "near");
-  const notes = Array.from({ length: 51 }, (_, i) => `${i}.md`);
+  const notes = Array.from({ length: 41 }, (_, i) => `${i}.md`);
   const page = (revision: number, used?: string, showing = true) => (
     <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
       {notes.map((path) => (
@@ -259,12 +259,12 @@ it("opens a file once its card is near, keeps it open, and notices changes befor
   // Changed elsewhere while out of view, so the canvas can point to it.
   token = "second";
   await act(async () => view.rerender(page(2)));
-  expect(seen.beat("50.md")).toBeGreaterThan(0);
+  expect(seen.beat("40.md")).toBeGreaterThan(0);
 
   // In use while out of view, then no longer.
-  await act(async () => view.rerender(page(2, "50.md")));
+  await act(async () => view.rerender(page(2, "40.md")));
   await act(async () => view.rerender(page(2)));
-  expect(open()).toEqual(["50.md"]);
+  expect(open()).toEqual(["40.md"]);
 
   // While the canvas is hidden or covered by an expanded widget, or has no size yet, where a card
   // lies says nothing.
@@ -276,19 +276,19 @@ it("opens a file once its card is near, keeps it open, and notices changes befor
 
   // In view from the start: all open together.
   const near = [...cards.values()];
-  expect(near).toHaveLength(50);
+  expect(near).toHaveLength(40);
   act(() => near.forEach((tell, i) => tell(i < 20)));
   await idle();
-  expect(open()).toEqual([...notes.slice(0, 20), "50.md"]);
+  expect(open()).toEqual([...notes.slice(0, 20), "40.md"]);
 
-  // Thirty more revealed at once, more than open together. One leaves again before its turn.
+  // Twenty more revealed at once, more than open together. One leaves again before its turn.
   act(() => near.slice(20).forEach((tell) => tell(true)));
-  act(() => near[49]!(false));
+  act(() => near[39]!(false));
   await idle();
-  expect(open()).toEqual([...notes.slice(0, 44), "50.md"]);
+  expect(open()).toEqual([...notes.slice(0, 36), "40.md"]);
   await idle();
-  expect(open()).toEqual([...notes.slice(0, 49), "50.md"]);
+  expect(open()).toEqual([...notes.slice(0, 39), "40.md"]);
   act(() => near.forEach((tell) => tell(false)));
   await idle();
-  expect(open()).toEqual([...notes.slice(0, 49), "50.md"]);
+  expect(open()).toEqual([...notes.slice(0, 39), "40.md"]);
 });

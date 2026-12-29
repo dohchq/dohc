@@ -3,7 +3,7 @@ import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "rea
 // How far outside the view a card starts to open, as a share of the view.
 const NEAR = "25%";
 // Cards that open together when a pan or zoom reveals them, so that it does not freeze.
-const TOGETHER = 24;
+const TOGETHER = 16;
 // The longest a card waits for the window to be idle.
 const WAIT_MS = 1_000;
 
