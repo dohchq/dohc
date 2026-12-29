@@ -11,6 +11,18 @@ startGarage(document.querySelector<HTMLElement>(".under")!);
 startDesk(document.querySelector<HTMLElement>(".folder")!);
 startFriend(document.querySelector<HTMLElement>(".afternoon")!);
 
+// A browser works on every frame of an animation, even one far off screen. These wait
+// until their part of the page is near.
+const nearby = new IntersectionObserver(
+  (entries) => {
+    for (const { target, isIntersecting } of entries)
+      target.toggleAttribute("data-away", !isIntersecting);
+  },
+  { rootMargin: "100px" },
+);
+for (const part of document.querySelectorAll(".hero, .demo-section, .overnight, .folder"))
+  nearby.observe(part);
+
 // The wall of examples slides with the page. Once the keyboard reaches a card,
 // its row holds still and scrolls to it.
 document.querySelector(".wall")?.addEventListener("focusin", (event) => {

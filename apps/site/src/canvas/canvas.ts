@@ -79,9 +79,10 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       zoom = 1;
     }
     plane().dataset.camera = [x, y, zoom].join(" ");
-    shell.style.setProperty("--cx", `${x}px`);
-    shell.style.setProperty("--cy", `${y}px`);
-    shell.style.setProperty("--cz", String(zoom));
+    plane().style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+    stage.style.setProperty("--cx", `${x}px`);
+    stage.style.setProperty("--cy", `${y}px`);
+    stage.style.setProperty("--cz", String(zoom));
     zoomOut.textContent = `${Math.round(zoom * 100)}%`;
   }
   function zoomBy(by: number, at = [shell.clientWidth / 2, shell.clientHeight / 2]) {
@@ -701,6 +702,9 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const target = event.target as Element;
     if (event.button !== 0) return;
     if (!pop.hidden && !pop.contains(target) && !popOwner?.contains(target)) closePop();
+    // A mouse press opens a canvas at once. A finger may be about to slide the tabs.
+    const tab = target.closest<HTMLElement>("[data-tab]")?.dataset.tab;
+    if (tab && tab !== open && event.pointerType === "mouse") show(tab);
     if (!stage.contains(target)) return;
     if (drawing()) {
       event.preventDefault();
@@ -783,8 +787,10 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const button = (event.target as Element).closest<HTMLElement>("button");
     if (!button) return;
     const { tab, do: action, view, add, look: paper, cell, by } = button.dataset;
-    if (tab) show(tab);
-    else if (button.dataset.hint === "garden") {
+    if (tab) {
+      // The press already opened it for a mouse.
+      if (tab !== open) show(tab);
+    } else if (button.dataset.hint === "garden") {
       if (garden()!.threads!.reminders!.state === "asks") needsYou();
       else {
         show("fair");

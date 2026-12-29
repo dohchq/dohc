@@ -121,8 +121,10 @@ p { text-wrap: pretty; }
   font: 600 15px/1.3 var(--font-sans);
   letter-spacing: -.015em;
   text-decoration: none;
-  transition: background-color .15s, color .15s;
+  transition: background-color .15s, color .15s, scale .15s;
 }
+/* Answers the press itself, before anything else happens. */
+.btn:active { scale: .97; transition-duration: 0s; }
 .btn-primary { background: var(--ink); color: var(--bg); }
 .btn-primary:hover { background: color-mix(in srgb, var(--ink), var(--bg) 14%); }
 .btn svg { width: 18px; height: 18px; fill: currentColor; flex: none; }

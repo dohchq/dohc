@@ -108,14 +108,16 @@
 .desk .section-lede { margin-inline: auto; }
 .router { --px: 3px; display: flex; align-items: end; gap: 14px; width: fit-content; margin: 14px auto 0; padding: 0 6px 6px; border: 0; border-radius: 12px; color: #fff6e8; background: none; cursor: pointer; font-size: 16px; font-weight: 610; letter-spacing: -.015em; }
 .router:focus-visible { outline: 3px solid #ffc98b; outline-offset: 2px; }
-.router i { width: calc(var(--px) * 38); height: calc(var(--px) * 30); background: url('/router.png') 0 0 / 400% 100%; image-rendering: pixelated; }
+.router i { width: calc(var(--px) * 38); height: calc(var(--px) * 30); overflow: clip; }
+/* Four pictures in a row. Sliding the row shows the next one without a repaint. */
+.router i::before { content: ''; display: block; width: 400%; height: 100%; background: url('/router.png') 0 0 / 100% 100%; image-rendering: pixelated; }
 .router:active i { translate: 0 2px; }
 .router span { display: flex; align-items: center; gap: 10px; min-width: 9.6em; min-height: 42px; margin-bottom: 2px; }
 .router span::before { content: ''; width: 42px; height: 24px; border-radius: 12px; background: radial-gradient(circle at 12px 50%, #fff6e8 8.5px, transparent 9px) #8d6a62; }
-.folder[data-wifi] .router i { background-position: 100% 0; }
+.folder[data-wifi] .router i::before { transform: translateX(-75%); }
 .folder[data-wifi] .router span::before { background: radial-gradient(circle at 30px 50%, #fff6e8 8.5px, transparent 9px) #2f8a5f; }
-.folder[data-wifi][data-waves] .router i { animation: waves 1.6s steps(1) infinite; }
-@keyframes waves { 0% { background-position: 33.333% 0; } 25% { background-position: 66.667% 0; } 50% { background-position: 100% 0; } }
+.folder[data-wifi][data-waves] .router i::before { animation: waves 1.6s steps(1) infinite; }
+@keyframes waves { 0% { transform: translateX(-25%); } 25% { transform: translateX(-50%); } 50%, 100% { transform: translateX(-75%); } }
 
 .offline { position: relative; display: grid; grid-template-columns: 1.7fr 1fr; align-items: start; margin-top: 10px; text-align: left; }
 .work { padding: 14px 58px 26px 24px; border-radius: 20px; color: var(--cx-ink); background: var(--cx-dots) 0 0 / 19px 19px var(--cx-paper); box-shadow: 7px 11px 0 #1b0b1280; letter-spacing: -.012em; --cx-ink: #252722; --cx-muted: #63665e; --cx-paper: #fbfbf9; --cx-card: #fffefa; --cx-line: #38352820; --cx-dots: radial-gradient(#684e233b .85px, transparent 1.1px); }
@@ -219,7 +221,7 @@
 [data-level='view'][data-playing] .pointer { animation: look 3.4s cubic-bezier(.45, 0, .3, 1) both; }
 @keyframes look { 0% { left: 102%; top: 86%; } 34% { left: 36%; top: 60%; } 48% { left: 36%; top: 60%; } 74%, 100% { left: 12%; top: 46%; } }
 [data-level='comment'] .pointer { left: 46%; top: 40%; }
-.afternoon[data-level='comment'] li:first-child > button::before, .afternoon[data-level='edit'] li:not(:last-child) > button::before, .afternoon[data-done] .steps button::before { background-size: 100% 100%; }
+.afternoon[data-level='comment'] li:first-child > button::after, .afternoon[data-level='edit'] li:not(:last-child) > button::after, .afternoon[data-done] .steps button::after { transform: none; }
 .afternoon .steps button { color: #dcebd9; }
 .afternoon .steps button[aria-pressed='true'], .afternoon .steps button:hover { color: #fffaf0; }
 

@@ -75,3 +75,23 @@ it("filters results to the current guide and shows the matching passage as text"
   expect(dialog.querySelector("nav mark")!.textContent).toBe("copy");
   expect(dialog.querySelector("nav script")).toBeNull();
 });
+
+it("draws only the best results when a search matches hundreds", async () => {
+  const rows = Array.from({ length: 300 }, (_, i) => ({
+    url: `/docs#${i}`,
+    title: `Canvas ${i}`,
+    page: "Start here",
+    text: "",
+  }));
+  vi.stubGlobal("fetch", async () => Response.json(rows));
+  const dialog = document.querySelector("dialog")!;
+  dialog.showModal = vi.fn();
+  document.querySelector<HTMLButtonElement>(".find-guide")!.click();
+  const search = dialog.querySelector<HTMLInputElement>('input[type="search"]')!;
+  search.value = "canvas";
+  search.dispatchEvent(new Event("input"));
+  await vi.waitFor(() =>
+    expect(dialog.querySelector('[role="status"]')!.textContent).toBe("Best 40 of 300 results"),
+  );
+  expect(dialog.querySelectorAll("nav a")).toHaveLength(40);
+});

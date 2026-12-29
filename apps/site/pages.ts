@@ -551,6 +551,23 @@ export function siteHeader(section?: PageSection) {
 </header>`;
 }
 
+// Chrome gets a page ready while the pointer rests on its link, so a click shows it at
+// once. `src/navigation.ts` does what it can in the other browsers.
+const LOAD_AHEAD = {
+  prerender: [
+    {
+      where: {
+        and: [
+          { href_matches: "/*" },
+          { not: { href_matches: ["/*.*", "/discord"] } },
+          { not: { selector_matches: "[download], [href^='#']" } },
+        ],
+      },
+      eagerness: "moderate",
+    },
+  ],
+};
+
 export const siteFooter = `<footer class="footer"><div class="footer-inner">
   <div class="footer-brand">${BRAND_MARK}<span class="wordmark">dohc</span></div>
   <p class="footer-tagline">Free and open source.</p>
@@ -559,6 +576,7 @@ export const siteFooter = `<footer class="footer"><div class="footer-inner">
   </nav>
   <p class="footer-line">© 2026 dohc</p>
 </div></footer>
+<script type="speculationrules">${JSON.stringify(LOAD_AHEAD)}</script>
 `;
 
 const searchButton = `<button class="find-guide" type="button" aria-haspopup="dialog" aria-keyshortcuts="/ Control+k Meta+k">
@@ -586,9 +604,12 @@ function tripExercise() {
   </div>`;
 }
 
+/** Where the dev server keeps the search index. The build puts a hash in its name. */
+export const SEARCH_INDEX = "/guide-index.json";
+
 const searchDialog = (
   page: GeneratedPageDef,
-) => `<dialog class="doc-search" aria-label="Search docs and examples">
+) => `<dialog class="doc-search" aria-label="Search docs and examples" data-index="${SEARCH_INDEX}">
     <div><input type="search" aria-label="Search docs and examples" placeholder="Search docs and examples" autocomplete="off" autofocus><button type="button">Close</button></div>
     <header><p role="status"></p><label><input type="checkbox" value="${page.route}"> This page only</label></header><nav aria-label="Search results"></nav>
   </dialog>`;
@@ -650,6 +671,27 @@ function canvasLayout(
 </main>${searchDialog(page)}`;
 }
 
+/**
+ * Wraps each section of a long page, so the browser lays out only the ones near the screen.
+ * The counts let `guides.css` estimate a section's height until it does.
+ */
+function inParts(body: string) {
+  if (body.length < 30_000) return body;
+  const [head, ...parts] = body.split(/(?=<h[23] id=")/);
+  return `${head}${parts
+    .map((part) => {
+      const blocks = part.match(/<(?:p|li|pre|h[2-4])\b/g)!.length;
+      const lines =
+        part
+          .match(/<pre[\s\S]*?<\/pre>/g)
+          ?.join("")
+          .match(/\n/g)?.length ?? 0;
+      const text = part.replace(/<pre[\s\S]*?<\/pre>|<[^>]+>/g, "").length;
+      return `<div class="doc-prose doc-part" style="--blocks:${blocks + lines};--text:${text}">${part}</div>`;
+    })
+    .join("")}`;
+}
+
 function guideLayout(
   page: GeneratedPageDef,
   body: string,
@@ -675,7 +717,7 @@ function guideLayout(
   const meta = docMeta(page, `blob/main/${page.sourcePath}`);
   const article = `<article id="guide-content" tabindex="-1" class="doc-prose">
     ${breadcrumbs(page)}
-    ${body}
+    ${inParts(body)}
     ${docPager(
       page,
       sections.flatMap(([, ...routes]) => routes),

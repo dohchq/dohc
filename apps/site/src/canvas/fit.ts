@@ -30,9 +30,11 @@ export function fitCanvas(shell: HTMLElement): void {
     y = 70 + (height - (bottom - top) * zoom) / 2 - top * zoom;
   }
   plane.dataset.camera = [x, y, zoom].join(" ");
-  shell.style.setProperty("--cx", x + "px");
-  shell.style.setProperty("--cy", y + "px");
-  shell.style.setProperty("--cz", String(zoom));
+  plane.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+  const stage = plane.parentElement!;
+  stage.style.setProperty("--cx", x + "px");
+  stage.style.setProperty("--cy", y + "px");
+  stage.style.setProperty("--cz", String(zoom));
   const output = shell.querySelector(".cx-zoom output");
   if (output) output.textContent = Math.round(zoom * 100) + "%";
 }

@@ -70,6 +70,20 @@ it("keeps what someone did before the canvas first reports its size", () => {
   expect(get(".cx-pop").hidden).toBe(false);
 });
 
+it("opens a canvas as the mouse goes down, and lets a finger slide the tabs", () => {
+  const press = (tab: string, pointerType: string) => {
+    const event = new MouseEvent("pointerdown", { bubbles: true, button: 0 });
+    get(`[data-tab="${tab}"]`).dispatchEvent(Object.assign(event, { pointerType }));
+  };
+  const open = () => get('[data-tab][aria-current="true"]').dataset.tab;
+  press("trip", "mouse");
+  expect(open()).toBe("trip");
+  press("fair", "touch");
+  expect(open()).toBe("trip");
+  click('[data-tab="fair"]');
+  expect(open()).toBe("fair");
+});
+
 it("updates the guest list when the planner marks a deposit as paid", () => {
   click('[data-tab="trip"]');
   const leo = guests.findIndex(([name]) => name === "Leo");

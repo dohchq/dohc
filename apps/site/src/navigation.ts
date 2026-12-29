@@ -21,6 +21,25 @@ const showTheme = () => {
   root.dataset.theme = dark ? "dark" : "light";
 };
 
+// A page can wait out of sight, loaded ahead or behind the Back button, while
+// another one changes the theme.
+function catchUpWithTheme() {
+  let saved: string | null = null;
+  try {
+    saved = localStorage.getItem("dohc-theme");
+  } catch {
+    // Without storage, each page keeps its own theme.
+  }
+  if (!saved || (saved === "dark") === dark) return;
+  dark = !dark;
+  syncTheme();
+  showTheme();
+}
+document.addEventListener("prerenderingchange", catchUpWithTheme);
+addEventListener("pageshow", (event) => {
+  if (event.persisted) catchUpWithTheme();
+});
+
 // When each wave left the button. Undefined while no theme is spreading.
 let waves: number[] | undefined;
 
@@ -162,6 +181,32 @@ if (guides) {
     )
       close();
   });
+}
+
+// Chrome gets pages ready from the rules in the footer. Other browsers fetch the
+// page once the pointer rests on a link or a finger touches it, then open their copy.
+// Safari says it supports the rules, then ignores these, so ask about the result instead.
+if (!("prerendering" in document)) {
+  const fetched = new Set([location.pathname]);
+  let resting = 0;
+  const ahead = (event: Event) => {
+    clearTimeout(resting);
+    const link = event.target instanceof Element && event.target.closest("a");
+    if (!link || link.origin !== location.origin || link.download) return;
+    const path = link.pathname;
+    if (fetched.has(path) || path.includes(".") || path === "/discord") return;
+    resting = window.setTimeout(
+      () => {
+        fetched.add(path);
+        // The server varies pages by this header, so it has to match a real visit's.
+        const accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+        fetch(path, { headers: { accept } }).catch(() => fetched.delete(path));
+      },
+      event.type === "pointerover" ? 60 : 0,
+    );
+  };
+  for (const sign of ["pointerover", "touchstart", "focusin"])
+    document.addEventListener(sign, ahead, { passive: true });
 }
 
 const dialog = document.querySelector<HTMLDialogElement>(".doc-search");

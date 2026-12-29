@@ -2,6 +2,9 @@ import type { RenderedPage } from "../pages";
 
 type Index = RenderedPage["search"];
 
+/** More than anyone reads. Drawing hundreds of results makes typing lag. */
+const MOST_RESULTS = 40;
+
 function queryTerms(query: string) {
   const words = query
     .toLowerCase()
@@ -104,6 +107,18 @@ export function setupGuides(dialog: HTMLDialogElement) {
   }
 
   let index: Index | undefined;
+  let loading: Promise<Index> | undefined;
+  const load = () =>
+    (loading ??= fetch(dialog.dataset.index!)
+      .then((response) => {
+        if (!response.ok) throw new Error();
+        return response.json() as Promise<Index>;
+      })
+      .catch((error: unknown) => {
+        // Opening search again tries again.
+        loading = undefined;
+        throw error;
+      }));
   function update() {
     if (!index) return;
     const query = input.value.trim();
@@ -119,12 +134,15 @@ export function setupGuides(dialog: HTMLDialogElement) {
     results.replaceChildren();
     status.textContent = query
       ? found.length
-        ? `${found.length} ${found.length === 1 ? "result" : "results"}`
+        ? found.length > MOST_RESULTS
+          ? `Best ${MOST_RESULTS} of ${found.length} results`
+          : `${found.length} ${found.length === 1 ? "result" : "results"}`
         : "No matches. Try a different word."
       : scope.checked
         ? "Sections on this page"
         : "Docs and examples";
-    for (const row of found) {
+    const links = document.createDocumentFragment();
+    for (const row of query ? found.slice(0, MOST_RESULTS) : found) {
       const link = document.createElement("a");
       link.href = row.url;
       const where = document.createElement("span");
@@ -135,8 +153,9 @@ export function setupGuides(dialog: HTMLDialogElement) {
           : "Docs";
       link.append(where, row.title);
       if (query && row.text) link.append(excerpt(row.text, terms));
-      results.append(link);
+      links.append(link);
     }
+    results.append(links);
     results.scrollTop = 0;
   }
   async function open() {
@@ -149,15 +168,17 @@ export function setupGuides(dialog: HTMLDialogElement) {
     }
     status.textContent = "Loading docs…";
     try {
-      const response = await fetch("/guide-index.json");
-      if (!response.ok) throw new Error();
-      index = await response.json();
+      index = await load();
       update();
     } catch {
       status.textContent = "Search couldn't load. Close and reopen to try again.";
     }
   }
-  document.querySelector(".find-guide")!.addEventListener("click", open);
+  const button = document.querySelector(".find-guide")!;
+  button.addEventListener("click", open);
+  // Most people point at the button first, which is long enough to load the index.
+  for (const sign of ["pointerenter", "focus"])
+    button.addEventListener(sign, () => void load().catch(() => {}), { once: true });
   dialog.querySelector("button")!.addEventListener("click", () => dialog.close());
   results.addEventListener("click", (e) => {
     if (e.target instanceof Element && e.target.closest("a")) dialog.close();
@@ -206,9 +227,11 @@ export function setupGuides(dialog: HTMLDialogElement) {
     orient();
     narrow.addEventListener("change", orient);
     const links = Array.from(details.querySelectorAll("a"));
-    const headings = links.map((link) =>
-      document.getElementById(decodeURIComponent(link.hash.slice(1)))!,
-    );
+    // Measuring inside a part the browser skipped would make it lay that part out.
+    const headings = links.map((link) => {
+      const heading = document.getElementById(decodeURIComponent(link.hash.slice(1)))!;
+      return heading.closest(".doc-part") ?? heading;
+    });
     let active = -1;
     const updateSection = () => {
       const top = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + 24;

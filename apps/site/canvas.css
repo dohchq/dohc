@@ -59,6 +59,11 @@
 
 /* ---------- the live canvas ---------- */
 
+/* The camera. Only the stage reads it, so moving it leaves the widgets' styles alone. */
+@property --cx { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --cy { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --cz { syntax: '<number>'; inherits: false; initial-value: 1; }
+
 .cx {
   position: relative;
   height: 100%;
@@ -80,7 +85,7 @@
   inset: 0;
   cursor: grab;
   touch-action: pan-y;
-  background: var(--cx-dots) var(--cx, 0) var(--cy, 0) / calc(19px * var(--cz, 1)) calc(19px * var(--cz, 1));
+  background: var(--cx-dots) var(--cx) var(--cy) / calc(19px * var(--cz)) calc(19px * var(--cz));
   user-select: none;
 }
 .cx[data-paper='Lakeside'] .cx-stage { background: var(--sky) center bottom / cover; image-rendering: pixelated; }
@@ -89,7 +94,7 @@
   position: absolute;
   inset: 0 auto auto 0;
   transform-origin: 0 0;
-  transform: translate(var(--cx, 16px), var(--cy, 62px)) scale(var(--cz, 1));
+  transform: translate(16px, 62px);
 }
 .cx-plane[hidden] { display: none; }
 .cx-ink { position: absolute; width: 1px; height: 1px; overflow: visible; fill: none; stroke: var(--sketch); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
@@ -343,8 +348,8 @@
   height: auto;
   container-type: inline-size;
   content-visibility: auto;
-  --cz: .55;
 }
+.cx-still .cx-stage { --cz: .55; }
 .cx-still .cx-plane {
   transform: scale(tan(atan2(100cqw, var(--frame) * 1px)))
     translate(calc((var(--frame) - var(--wide)) * .5px), calc((var(--frame) / var(--ratio, 1.6) - var(--tall)) * .5px));
@@ -433,12 +438,13 @@
 .garden-reminder { display: flex; justify-content: space-between; margin: 13px 16px 14px; padding: 9px 14px; border-radius: 12px; font-size: 14px; background: #fffdf6; box-shadow: 0 0 0 1px #20303a1c; }
 .garden-reminder b { font-weight: 640; }
 @media (prefers-reduced-motion: no-preference) {
-  .cx-body:has([data-state='working']) { animation: at-work 2.2s ease-in-out infinite; }
+  /* Only the opacity changes, so the browser never has to repaint for it. */
+  .cx-card:has([data-state='working'])::after { content: ''; position: absolute; inset: 42px 0 0; border-radius: 19px; box-shadow: 0 0 0 2px color-mix(in srgb, var(--cx-accent) 60%, var(--cx-card)); opacity: 0; pointer-events: none; animation: at-work 2.2s ease-in-out infinite; }
   .garden li button { animation: cx-arrive .4s; }
   .garden [data-turned='up'] { animation: upright .7s cubic-bezier(.3, 1.5, .5, 1); }
 }
 @keyframes upright { from { rotate: 180deg; } }
-@keyframes at-work { 50% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--cx-accent) 60%, var(--cx-card)), 0 12px 26px -15px var(--cx-depth); } }
+@keyframes at-work { 50% { opacity: 1; } }
 .cx .cx-draft { margin-top: 11px; }
 .cx-draft { display: grid; gap: 14px; padding: 13px 14px; border-radius: 14px; background: var(--cx-hover); }
 .cx .cx-draft button { justify-content: center; justify-self: end; gap: 7px; min-height: 38px; padding: 0 15px; border: 0; border-radius: 11px; color: var(--cx-card); background: var(--cx-accent); font-weight: 620; }

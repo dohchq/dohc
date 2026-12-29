@@ -83,3 +83,33 @@ it("opens the site and guide menus independently and returns focus on Escape", a
   expect(root.dataset.theme).toBe("light");
   expect(localStorage.getItem("dohc-theme")).toBe("light");
 });
+
+it("shows the theme chosen on another page when this one was loaded ahead", () => {
+  const root = document.documentElement;
+  const theme = document.querySelector<HTMLButtonElement>(".theme-toggle")!;
+  expect(root.dataset.theme).toBe("light");
+  localStorage.setItem("dohc-theme", "dark");
+  document.dispatchEvent(new Event("prerenderingchange"));
+  expect(root.dataset.theme).toBe("dark");
+  expect(theme.title).toBe("Switch to light theme");
+  localStorage.setItem("dohc-theme", "light");
+  dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  expect(root.dataset.theme).toBe("light");
+});
+
+it("fetches a page once when someone reaches for its link, but never a download", () => {
+  vi.useFakeTimers();
+  const fetchPage = vi.fn(async (_path: string) => new Response());
+  vi.stubGlobal("fetch", fetchPage);
+  const point = (link: Element) => {
+    link.dispatchEvent(new Event("pointerover", { bubbles: true }));
+    vi.advanceTimersByTime(100);
+  };
+  const docs = document.querySelector('#site-links a[href="/docs"]')!;
+  point(docs);
+  point(docs);
+  const download = document.querySelector("a[download]")!;
+  point(download);
+  expect(fetchPage.mock.calls.map(([path]) => path)).toEqual(["/docs"]);
+  vi.useRealTimers();
+});

@@ -160,5 +160,12 @@ function whenIdle() {
   }).observe({ type: "paint", buffered: true });
 }
 
-if (document.readyState === "complete") whenIdle();
-else addEventListener("load", whenIdle, { once: true });
+function whenLoaded() {
+  if (document.readyState === "complete") whenIdle();
+  else addEventListener("load", whenIdle, { once: true });
+}
+
+// A page the browser got ready ahead counts only once someone opens it.
+if ((document as { prerendering?: boolean }).prerendering)
+  document.addEventListener("prerenderingchange", whenLoaded, { once: true });
+else whenLoaded();

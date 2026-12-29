@@ -101,7 +101,8 @@ export function startOvernight(section: HTMLElement) {
     for (let ms = 0; ms < WORKING; ms += 100)
       after(ms, () => {
         const minutes = EVENING + (ms / WORKING) * (MORNING - EVENING);
-        clock.textContent = clockText(Math.floor(minutes / 5) * 5);
+        const time = clockText(Math.floor(minutes / 5) * 5);
+        if (clock.textContent !== time) clock.textContent = time;
       });
     made.forEach((card, i) => {
       const pointer = pointers[i % 2]!;
@@ -150,7 +151,10 @@ export function startOvernight(section: HTMLElement) {
 
   const steps: Record<Phase, () => void> = { evening, night, morning: () => show("morning") };
   for (const step of all("[data-step]"))
-    step.addEventListener("click", () => steps[step.dataset.step as Phase]());
+    step.addEventListener("click", () => {
+      section.dataset.started = "";
+      steps[step.dataset.step as Phase]();
+    });
 
   if (!motion) return;
   show("evening");
@@ -159,7 +163,9 @@ export function startOvernight(section: HTMLElement) {
     ([entry]) => {
       if (!entry!.isIntersecting) return;
       arrival.disconnect();
-      if (!("playing" in section.dataset) && section.dataset.phase === "evening") evening();
+      if ("playing" in section.dataset || section.dataset.phase !== "evening") return;
+      section.dataset.started = "";
+      evening();
     },
     { threshold: 0.45 },
   );

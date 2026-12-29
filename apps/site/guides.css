@@ -70,6 +70,8 @@
 }
 .doc-search[open] { animation: panel-open .16s ease-out; }
 .doc-search::backdrop { background: #09142588; }
+/* A guide can be long. Gliding past all of it only delays the part you asked for. */
+html { scroll-behavior: auto; }
 html:has(.doc-search[open]) { overflow: hidden; }
 .doc-search > div { display: flex; gap: 10px; align-items: center; padding: 6px 8px 14px; border-bottom: 1px solid var(--line); }
 .doc-search header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -87,6 +89,15 @@ html:has(.doc-search[open]) { overflow: hidden; }
 .doc-search span { display: block; font-weight: 400; font-size: 13px; color: var(--muted); }
 
 .doc-prose { min-width: 0; overflow-wrap: anywhere; font-size: 16px; line-height: 1.72; }
+/* A section of a long page. The browser skips it until it's near the screen. */
+.doc-part {
+  --room: 36px;
+  margin-inline: calc(-1 * var(--room));
+  padding-inline: var(--room);
+  content-visibility: auto;
+  contain-intrinsic-size: auto calc(var(--text) / var(--wraps, 84) * 27px + var(--blocks) * 27px);
+}
+.doc-part > :last-child { margin-bottom: 0; }
 .section-link { text-decoration: none; position: relative; }
 .section-link::before { content: '#'; position: absolute; right: 100%; top: .1em; padding-right: .28em; font-size: .8em; font-weight: 500; color: var(--link); opacity: 0; }
 .section-link:is(:hover, :focus-visible)::before, :target > .section-link::before { opacity: 1; }
@@ -308,6 +319,7 @@ article > .doc-meta { display: none; }
   .doc-outline:not(:has(details)) { display: none; }
   .doc-prose h1 + p, .gallery-head + p { font-size: 17px; }
   .doc-prose h2 { font-size: 26px; }
+  .doc-part { --room: 12px; --wraps: 42; }
   .doc-prose :is(li ol,ul) { padding-left: 18px; }
   .find-guide kbd { display: none; }
 }
