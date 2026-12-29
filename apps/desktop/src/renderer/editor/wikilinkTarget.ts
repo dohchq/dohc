@@ -19,6 +19,7 @@ export function wikilinkTargets(
     if (
       name &&
       name === name.trim() &&
+      !/\.md$/i.test(name) &&
       !/^[.!]|[#?%|[\]\\]/.test(name) &&
       resolver.resolve(source, name, "wikilink") === target
     )

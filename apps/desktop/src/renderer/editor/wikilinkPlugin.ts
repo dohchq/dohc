@@ -187,6 +187,7 @@ export function wikilinkFile(target: string, knownFiles: ReadonlyMap<string, Wik
   const path = target.split("#", 1)[0]!;
   return (
     knownFiles.get(path) ??
+    (path.includes("/") && /\.md$/i.test(path) ? knownFiles.get(path.slice(0, -3)) : undefined) ??
     knownFiles.get(path + ".md") ??
     foldedNames.get(knownFiles)?.get(path.toLowerCase()) ??
     undefined

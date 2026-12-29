@@ -370,7 +370,7 @@ export function useBatchPolls(input: {
   resetKey: string;
   // Holds the unsent answers, so they outlast the view.
   answers: TextDraft;
-  replyDraft: (messageId: string) => TextDraft;
+  replyDraft?: (messageId: string) => TextDraft;
   inlineNotes?: boolean;
   locked?: boolean;
   messages: readonly ChatMessageRecord[];
@@ -474,7 +474,7 @@ export function useBatchPolls(input: {
       const sent = posted.get(id);
       // Written answers live in the thread composer. Reconcile it once,
       // without erasing a follow-up typed while the answer was saving.
-      if (sent?.replyRoot && !decision?.options?.length) {
+      if (replyDraft && sent?.replyRoot && !decision?.options?.length) {
         const text = replyDraft(sent.replyRoot);
         if (text.get().trim() === sent.reply.body) text.set("");
         next[id] = { ...draft, attempt: { messageId: sent.messageId } };

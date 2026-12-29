@@ -40,6 +40,10 @@ describe("wikilinkTargets", () => {
   });
 
   it("keeps the path for a name the engine would read as a scheme or trim", () => {
+    // The live editor reads a bare Plan.md as Plan.
+    expect(
+      wikilinkTarget("Note.md", "a/Plan.md.md", ["Note.md", "a/Plan.md.md", "b/Plan.md"]),
+    ).toContain("/");
     const paths = [`${canvas}/Notes.md`, `${canvas}/Re: Packing.md`, `${canvas}/ Packing.md`];
     expect(wikilinkTarget(`${canvas}/Notes.md`, `${canvas}/Re: Packing.md`, paths)).toBe(
       `${canvas}/Re: Packing`,
