@@ -2,8 +2,8 @@ import type { RenderedPage } from "../pages";
 
 type Index = RenderedPage["search"];
 
-/** More than anyone reads. Drawing hundreds of results makes typing lag. */
-const MOST_RESULTS = 40;
+/** Drawing hundreds of results at once makes typing lag. Scrolling draws the next ones. */
+const RESULTS_AT_ONCE = 40;
 
 function queryTerms(query: string) {
   const words = query
@@ -119,10 +119,32 @@ export function setupGuides(dialog: HTMLDialogElement) {
         loading = undefined;
         throw error;
       }));
+  let terms: string[] = [];
+  let rest: Index = [];
+  function drawMore() {
+    const links = document.createDocumentFragment();
+    for (const row of rest.splice(0, RESULTS_AT_ONCE)) {
+      const link = document.createElement("a");
+      link.href = row.url;
+      const where = document.createElement("span");
+      where.textContent = row.url.includes("#")
+        ? row.page
+        : row.url.startsWith("/examples")
+          ? "Examples"
+          : "Docs";
+      link.append(where, row.title);
+      if (terms.length && row.text) link.append(excerpt(row.text, terms));
+      links.append(link);
+    }
+    results.append(links);
+  }
+  results.addEventListener("scroll", () => {
+    if (results.scrollHeight - results.scrollTop - results.clientHeight < 600) drawMore();
+  });
   function update() {
     if (!index) return;
     const query = input.value.trim();
-    const terms = queryTerms(query);
+    terms = query ? queryTerms(query) : [];
     const candidates = scope.checked
       ? index.filter((row) => row.url.split("#")[0] === scope.value)
       : index;
@@ -134,28 +156,13 @@ export function setupGuides(dialog: HTMLDialogElement) {
     results.replaceChildren();
     status.textContent = query
       ? found.length
-        ? found.length > MOST_RESULTS
-          ? `Best ${MOST_RESULTS} of ${found.length} results`
-          : `${found.length} ${found.length === 1 ? "result" : "results"}`
+        ? `${found.length} ${found.length === 1 ? "result" : "results"}`
         : "No matches. Try a different word."
       : scope.checked
         ? "Sections on this page"
         : "Docs and examples";
-    const links = document.createDocumentFragment();
-    for (const row of query ? found.slice(0, MOST_RESULTS) : found) {
-      const link = document.createElement("a");
-      link.href = row.url;
-      const where = document.createElement("span");
-      where.textContent = row.url.includes("#")
-        ? row.page
-        : row.url.startsWith("/examples")
-          ? "Examples"
-          : "Docs";
-      link.append(where, row.title);
-      if (query && row.text) link.append(excerpt(row.text, terms));
-      links.append(link);
-    }
-    results.append(links);
+    rest = [...found];
+    drawMore();
     results.scrollTop = 0;
   }
   async function open() {

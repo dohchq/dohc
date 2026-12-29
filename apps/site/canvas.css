@@ -85,7 +85,7 @@
   inset: 0;
   cursor: grab;
   touch-action: pan-y;
-  background: var(--cx-dots) var(--cx) var(--cy) / calc(19px * var(--cz)) calc(19px * var(--cz));
+  background: var(--cx-dots) var(--cx, 0) var(--cy, 0) / calc(19px * var(--cz, 1)) calc(19px * var(--cz, 1));
   user-select: none;
 }
 .cx[data-paper='Lakeside'] .cx-stage { background: var(--sky) center bottom / cover; image-rendering: pixelated; }

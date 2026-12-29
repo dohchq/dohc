@@ -76,7 +76,7 @@ it("filters results to the current guide and shows the matching passage as text"
   expect(dialog.querySelector("nav script")).toBeNull();
 });
 
-it("draws only the best results when a search matches hundreds", async () => {
+it("draws a few results at a time when a search matches hundreds", async () => {
   const rows = Array.from({ length: 300 }, (_, i) => ({
     url: `/docs#${i}`,
     title: `Canvas ${i}`,
@@ -91,7 +91,12 @@ it("draws only the best results when a search matches hundreds", async () => {
   search.value = "canvas";
   search.dispatchEvent(new Event("input"));
   await vi.waitFor(() =>
-    expect(dialog.querySelector('[role="status"]')!.textContent).toBe("Best 40 of 300 results"),
+    expect(dialog.querySelector('[role="status"]')!.textContent).toBe("300 results"),
   );
-  expect(dialog.querySelectorAll("nav a")).toHaveLength(40);
+  const results = dialog.querySelector("nav")!;
+  expect(results.children).toHaveLength(40);
+  results.dispatchEvent(new Event("scroll"));
+  expect(results.children).toHaveLength(80);
+  for (let i = 0; i < 10; i++) results.dispatchEvent(new Event("scroll"));
+  expect(results.lastElementChild!.textContent).toContain("Canvas 299");
 });

@@ -561,7 +561,7 @@ const LOAD_AHEAD = {
         and: [
           { href_matches: "/*" },
           { not: { href_matches: ["/*.*", "/discord"] } },
-          { not: { selector_matches: "[download], [href^='#']" } },
+          { not: { selector_matches: "[download], [href^='#'], body:has(.hero) .nav-brand" } },
         ],
       },
       eagerness: "moderate",

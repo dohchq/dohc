@@ -101,7 +101,7 @@ it("shows the theme someone chose on the next page once they come back", () => {
 
 it("fetches a page once when the pointer rests on its link, but never a download", () => {
   vi.useFakeTimers();
-  const fetchPage = vi.fn(async (_path: string) => new Response());
+  const fetchPage = vi.fn(async (_path: string, _options: RequestInit) => new Response());
   vi.stubGlobal("fetch", fetchPage);
   const pass = (link: Element, ms: number) => {
     link.dispatchEvent(new Event("pointerover", { bubbles: true }));
@@ -118,5 +118,9 @@ it("fetches a page once when the pointer rests on its link, but never a download
   pass(docs, 100);
   pass(docs, 100);
   expect(fetchPage.mock.calls.map(([path]) => path)).toEqual(["/docs"]);
+  // Docs answer an agent with Markdown, so the request has to look like a visit.
+  expect(new Headers(fetchPage.mock.calls[0]![1].headers).get("accept")).toMatch(/^text\/html,/);
+  file.remove();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });

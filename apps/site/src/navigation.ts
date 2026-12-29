@@ -196,7 +196,12 @@ if (!("prerendering" in document)) {
         fetched.add(path);
         // The server varies pages by this header, so it has to match a real visit's.
         const accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
-        fetch(path, { headers: { accept } }).catch(() => fetched.delete(path));
+        // Reading the page to its end lets the browser keep it.
+        fetch(path, { headers: { accept } })
+          .then((response) => response.text())
+          .catch(() => {});
+        // By then the copy is too old to open.
+        setTimeout(() => fetched.delete(path), 10_000);
       },
       event.type === "touchstart" ? 0 : 60,
     );
