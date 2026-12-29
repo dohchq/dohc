@@ -1,5 +1,6 @@
 import { each, isFields, okAnswer, segment, text } from "./api";
 import type { ServerClient } from "./client";
+import { asked } from "./readLane";
 
 export interface DeletedFile {
   readonly path: string;
@@ -47,13 +48,16 @@ export async function listDeletedFiles(
   client: ServerClient,
   workspaceId: string,
   before: number | null,
+  signal: AbortSignal,
 ): Promise<DeletedFilesPage> {
+  const turn = asked();
   for (let from = before; ;) {
     const page: DeletedFilesPage = await client.send(
       "POST",
       `/sync/${segment(workspaceId)}/ops/deletedFiles`,
       readDeletedFiles,
       from === null ? {} : { before: from },
+      { signal, turn },
     );
     const next = page.nextBefore;
     if (page.files.length > 0 || next === null || (from !== null && next >= from)) return page;

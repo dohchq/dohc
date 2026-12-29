@@ -2,6 +2,91 @@ import type { ServerClient } from "./client";
 
 export const PREFETCH_AT_ONCE = 2;
 
+/**
+ * The reads of its copy of a workspace that the relay serves at once. It counts them for each sign-in and again for the
+ * whole account (ACCOUNT_VISITS_PER_CALLER and ACCOUNT_VISITS_PER_ACCOUNT in its serverCopies.ts), and answers 503 past
+ * either. The account's other devices and this phone's writes count too and can't be seen here, so a read can still be
+ * refused, and a busy read's retries stay.
+ */
+export const COPY_READS_AT_ONCE = 4;
+/**
+ * A read with no answer yet stops holding up the others after this long, as on a connection that died. The relay's place
+ * lasts only as long as its own work, usually well under this, so a long round trip doesn't make it too short.
+ */
+export const COPY_READ_HOLDS_MS = 500;
+
+/** Whose turn a copy read takes. The highest `order` goes first, as it stands when a place frees. */
+export interface Turn {
+  readonly order: number;
+  /** Asked while it waits: once it answers false, the read is cancelled and never sent. */
+  stillWanted?(): boolean;
+}
+let orders = 0;
+/** An order past every one before it, for what a screen starts to show or a person asks for. */
+export const nextOrder = () => ++orders;
+/** The turn of a read asked for now. */
+export const asked = (): Turn => ({ order: nextOrder() });
+
+/**
+ * Waits for a place among one sign-in's copy reads, and resolves what frees it. The relay's own place ends as its answer
+ * starts, so the read frees this one at the headers. An abort frees it too. Resolves null when the read is aborted, or no
+ * longer wanted, before its place comes: it must not be sent.
+ */
+export function createCopyTurns() {
+  const held = new Set<object>();
+  const waiting: { readonly turn: Turn; readonly since: number; start(): void; free(): void }[] =
+    [];
+  let starts = 0;
+  let draining = false;
+  function drain() {
+    draining = false;
+    while (held.size < COPY_READS_AT_ONCE) {
+      for (const each of [...waiting]) if (each.turn.stillWanted?.() === false) each.free();
+      if (waiting.length === 0) return;
+      starts += 1;
+      let next = waiting[0]!;
+      // Newer screens can't keep the oldest read waiting for good: once it has waited a while, it gets one start in four.
+      if (starts % 4 !== 0 || performance.now() - next.since < COPY_READ_HOLDS_MS)
+        for (const each of waiting) if (each.turn.order > next.turn.order) next = each;
+      waiting.splice(waiting.indexOf(next), 1);
+      next.start();
+    }
+  }
+  // Reads that start together, as after a feed answer, are all in line before the first one goes.
+  function drainSoon() {
+    if (draining || waiting.length === 0) return;
+    draining = true;
+    void Promise.resolve().then(drain);
+  }
+  return (turn: Turn, signal: AbortSignal) =>
+    new Promise<(() => void) | null>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const free = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", free);
+        const at = waiting.indexOf(own);
+        if (at >= 0) waiting.splice(at, 1);
+        held.delete(own);
+        resolve(null);
+        drainSoon();
+      };
+      const own = {
+        turn,
+        free,
+        since: performance.now(),
+        start() {
+          held.add(own);
+          timer = setTimeout(free, COPY_READ_HOLDS_MS);
+          resolve(free);
+        },
+      };
+      waiting.push(own);
+      signal.addEventListener("abort", free);
+      if (signal.aborted) free();
+      drainSoon();
+    });
+}
+
 export interface ReadLane {
   screen<T>(read: () => Promise<T>, byPerson: boolean): Promise<T>;
   ahead<T>(

@@ -2,6 +2,7 @@ import { applySavedElements, type ElementSnapshot, type JsonObject } from "@dohc
 import { z } from "zod";
 import { count, each, isFields, okAnswer, parse, segment, text } from "./api";
 import { ServerError, type ServerClient } from "./client";
+import { asked, type Turn } from "./readLane";
 import { isCursor } from "./workspaceReads";
 
 const SKETCH_TIMEOUT_MS = 45_000;
@@ -159,16 +160,17 @@ export const readSketch = async (
   workspaceId: string,
   path: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
 ): Promise<{ readonly value: SketchReadResult; readonly cursor: string | null }> => {
   const last = lastScenes.get(client);
   if (last?.key !== sceneKey(workspaceId, path))
-    return await requestSketch(client, workspaceId, path, signal);
+    return await requestSketch(client, workspaceId, path, signal, turn);
   try {
-    return await requestSketch(client, workspaceId, path, signal, last);
+    return await requestSketch(client, workspaceId, path, signal, turn, last);
   } catch (error) {
     if (!refusesRequest(error)) throw error;
     if (lastScenes.get(client) === last) lastScenes.delete(client);
-    return await requestSketch(client, workspaceId, path, signal);
+    return await requestSketch(client, workspaceId, path, signal, turn);
   }
 };
 
@@ -177,6 +179,7 @@ const requestSketch = (
   workspaceId: string,
   path: string,
   signal: AbortSignal,
+  turn: Turn,
   last?: { readonly revision: string; readonly value: SketchReadResult },
 ): Promise<{ readonly value: SketchReadResult; readonly cursor: string | null }> =>
   client.send(
@@ -206,7 +209,7 @@ const requestSketch = (
       return { value, cursor };
     },
     last ? { path, revision: last.revision } : { path },
-    { signal, timeoutMs: SKETCH_TIMEOUT_MS },
+    { signal, turn, timeoutMs: SKETCH_TIMEOUT_MS },
   );
 
 export const createSketch = (

@@ -3,6 +3,7 @@ import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { z } from "zod";
 import { parse, type Model } from "../../server/api";
 import { ServerError, type ServerClient } from "../../server/client";
+import { asked, type Turn } from "../../server/readLane";
 import type { View } from "../../server/workspaceData";
 import { operation } from "../../server/workspaceReads";
 
@@ -12,7 +13,7 @@ const Marker = z.union([
 ]);
 export type Marker = Model<typeof Marker>;
 
-// The relay admits four visits per caller. Leave two for the listings and Room,
+// The relay admits four visits per caller (COPY_READS_AT_ONCE). Leave two for the listings and Room,
 // including when a feed reset refreshes every observed marker together.
 interface Queue {
   active: number;
@@ -67,7 +68,14 @@ export function readMarkerFirst(client: ServerClient, id: string) {
   queueOf(client).waiting.sort((a, b) => first(b.path) - first(a.path));
 }
 
-export function canvasView(id: string, objectId: string): View<Marker> {
+/** Reads one layout. The canvas's own reads also wait among the other layouts, through `canvasView`. */
+export function readLayout(
+  client: ServerClient,
+  workspaceId: string,
+  id: string,
+  signal: AbortSignal,
+  turn: Turn,
+) {
   const path = marker(id);
   function decode(result: unknown): Marker | null {
     const answer = parse(PHONE_READS.readText, result);
@@ -81,6 +89,10 @@ export function canvasView(id: string, objectId: string): View<Marker> {
     } catch {}
     return { status: "invalid" };
   }
+  return operation(client, workspaceId, "readText", { path }, decode, signal, turn);
+}
+
+export function canvasView(id: string, objectId: string): View<Marker> {
   return {
     id: `canvas:${id}:${objectId}`,
     mustConfirm: true,
@@ -89,9 +101,7 @@ export function canvasView(id: string, objectId: string): View<Marker> {
       files !== undefined && (files.length === 0 || files.includes(objectId)),
     carry: (before, next) =>
       before && JSON.stringify(before) === JSON.stringify(next) ? before : next,
-    read: (client, workspaceId, signal) =>
-      limited(client, path, signal, () =>
-        operation(client, workspaceId, "readText", { path }, decode, signal),
-      ),
+    read: (client, workspaceId, signal, turn = asked()) =>
+      limited(client, marker(id), signal, () => readLayout(client, workspaceId, id, signal, turn)),
   };
 }

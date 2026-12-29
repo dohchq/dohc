@@ -14,6 +14,7 @@ import {
   PREFETCH_MAX,
   views,
   type ReadCache,
+  type View,
   type WorkspaceData,
 } from "./workspaceData";
 import { FEED_HOLD_MS } from "./workspaceReads";
@@ -155,6 +156,145 @@ describe("a workspace's reads", () => {
     data.retry(views.files);
     await vi.waitFor(() => expect(count(server, path)).toBe(2 + 2 * BUSY_RETRIES));
     await vi.waitFor(() => expect(data.state(views.files).failures).toBe(2));
+  });
+
+  it("ask the relay for no more at once than it serves, the screen on top first", async () => {
+    const server = testServer();
+    let reading = 0;
+    let refused = 0;
+    let order: string[] = [];
+    const serve = (path: string, answer: () => object) =>
+      server.on("POST", `/sync/ws-a/ops/${path}`, async ({ body }) => {
+        order.push(path === "chat" && "threadId" in (body as object) ? "thread" : path);
+        if (reading >= 4) {
+          refused += 1;
+          return BUSY;
+        }
+        reading += 1;
+        await settled();
+        reading -= 1;
+        return ops(answer(), "0.1.1");
+      });
+    server.on("GET", feedPath("ws-a", "0.1.1"), held);
+    serve("listFiles", () => ({ ...files(["a.md", "object-a"]), settled: true }));
+    serve("groupsFull", () => groups(["group", ["room"]]));
+    serve("documentRead", () => ({ ok: true, path: "a.md", markdown: "a", objectId: "object-a" }));
+    serve("fileChats", () => ({ ok: true, fileObjectId: "object-a", threads: [] }));
+    serve("chat", () => thread("room", "Hello"));
+    const { data } = open(server, "ws-a", createReadCache(), async () => {});
+    const top = views.thread("room");
+    // The thread was open before too, so the store has known it for longer than the screens under it.
+    data.subscribe(top, () => {})();
+    const all = [views.files, views.chats, views.page("a.md"), views.fileChats("a.md"), top];
+    for (const view of all) data.subscribe(view as View<unknown>, () => {});
+    const loaded = () =>
+      vi.waitFor(() => {
+        for (const view of all)
+          expect(data.state(view as View<unknown>)).toMatchObject({
+            loading: false,
+            problem: null,
+          });
+      });
+    await loaded();
+    order = [];
+    for (const view of all) void data.refresh(view as View<unknown>);
+    await loaded();
+    expect(order).toHaveLength(5);
+    expect(order[0]).toBe("thread");
+    expect(refused).toBe(0);
+    data.stop();
+  });
+
+  /** Four pages whose reads hold every place, and what was sent after them. */
+  async function full() {
+    const server = testServer();
+    const { data } = open(server);
+    server.on("POST", "/sync/ws-a/ops/documentRead", held);
+    for (let n = 0; n < 4; n += 1) data.subscribe(views.page(`held-${n}.md`), () => {});
+    await vi.waitFor(() => expect(server.calls).toHaveLength(4));
+    const page = (path: string) =>
+      ops({ ok: true, path, markdown: path, objectId: `object-${path}` }, "0.1.1");
+    server.on("GET", feedPath("ws-a", "0.1.1"), held);
+    server.on("POST", "/sync/ws-a/ops/documentRead", ({ body }) =>
+      page((body as { path: string }).path),
+    );
+    const sent = () =>
+      server.calls.slice(4).flatMap(({ body }) => (body as { path: string })?.path ?? []);
+    return { data, sent };
+  }
+
+  it("go in the order they were last asked for, by opening a screen or by Try again", async () => {
+    const { data, sent } = await full();
+    const [asked, newer] = [views.page("asked.md"), views.page("newer.md")];
+    data.subscribe(asked, () => {});
+    data.subscribe(newer, () => {});
+    void data.refresh(asked);
+    await vi.waitFor(() => expect(data.state(newer).value).not.toBeNull());
+    expect(sent()).toEqual(["asked.md", "newer.md"]);
+    data.stop();
+  });
+
+  it("are not sent once the last screen closes, and are when it opens again", async () => {
+    const { data, sent } = await full();
+    const [closed, shared] = [views.page("closed.md"), views.page("shared.md")];
+    const [tapped, retried] = [views.page("tapped.md"), views.page("retried.md")];
+    const close = data.subscribe(closed, () => {});
+    const closeOne = data.subscribe(shared, () => {});
+    data.subscribe(shared, () => {});
+    closeOne();
+    close();
+    // Wanted again before their turn, as by a press on a row, whether or not its screen then opens.
+    data.subscribe(retried, () => {})();
+    data.retry(retried);
+    data.subscribe(tapped, () => {})();
+    data.prefetch(tapped);
+    await vi.waitFor(() => expect(data.state(shared).value).not.toBeNull());
+    expect(sent()).toEqual(["tapped.md", "retried.md", "shared.md"]);
+    data.subscribe(tapped, () => {});
+    expect(data.state(tapped)).toMatchObject({ value: { kind: "page" }, loading: false });
+    expect(data.state(closed).loading).toBe(false);
+    data.subscribe(closed, () => {});
+    await vi.waitFor(() => expect(data.state(closed).value).toMatchObject({ kind: "page" }));
+    data.stop();
+  });
+
+  it("still owe a sketch its change from during a Save when both canvases close before the read is sent", async () => {
+    const server = testServer();
+    const view = views.sketch("plan.excalidraw");
+    let edit = 1;
+    server.on("POST", "/sync/ws-a/ops/readSketch", () => {
+      const scene = { path: "plan.excalidraw", objectId: "plan", elements: [], files: {} };
+      return ops({ ok: true, ...scene, appState: { edit }, missingAssets: 0 }, `0.${edit}.1`);
+    });
+    const change = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.1.1"), () => change.promise);
+    server.on("GET", feedPath("ws-a", "0.2.1"), held);
+    server.on("POST", "/sync/ws-a/ops/documentRead", held);
+    const reads = () => count(server, "/sync/ws-a/ops/readSketch");
+    const { data, cache } = open(server);
+    const canvases = [data.subscribe(view, () => {}), data.subscribe(view, () => {})];
+    await vi.waitFor(() => expect(data.state(view).value).toMatchObject({ appState: { edit: 1 } }));
+    for (let n = 0; n < 4; n += 1) data.subscribe(views.page(`held-${n}.md`), () => {});
+    await vi.waitFor(() => expect(count(server, "/sync/ws-a/ops/documentRead")).toBe(4));
+
+    const saved = data.holdFeedReads(view);
+    edit = 2;
+    change.resolve(feed({ cursor: "0.2.1", changed: { files: ["plan"] } }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.2.1"))).toBe(1));
+    expect(data.state(view).loading).toBe(false);
+    saved();
+    expect(data.state(view).loading).toBe(true);
+    for (const close of canvases) close();
+    await vi.waitFor(() => expect(data.state(view).loading).toBe(false));
+    expect(reads()).toBe(1);
+    expect(cache.get(cacheScope(testSignIn(server), "ws-a"), view.id)?.stale).toBe(true);
+    // A canvas that opens again must not let a person draw on the old ink.
+    expect(data.state(view).stale).toBe(true);
+
+    data.subscribe(view, () => {});
+    await vi.waitFor(() => expect(data.state(view).value).toMatchObject({ appState: { edit: 2 } }));
+    expect(reads()).toBe(2);
+    data.stop();
   });
 
   it("never let a slow read for one workspace land after a switch to another", async () => {
@@ -851,6 +991,69 @@ describe("the chat list as the feed names threads", () => {
     data.stop();
   });
 
+  it("loses no thread when its read waits behind others, is replaced, or is given up", async () => {
+    const chat = chatServer();
+    const { data } = open(chat.server);
+    let close = data.subscribe(views.chats, () => {});
+    await showsAll(chat, data);
+    const [plans, trips] = [chat.lists.get("g1")!, chat.lists.get("g2")!];
+    const pages = "/sync/ws-a/ops/documentRead";
+    chat.server.on("POST", pages, held);
+    /** Takes every place, then has the feed name each thread while the list's read waits. */
+    async function changeWhileFull(...threads: string[]) {
+      const before = count(chat.server, pages);
+      for (let n = 0; n < 4; n += 1) data.subscribe(views.page(`${before + n}.md`), () => {});
+      await vi.waitFor(() => expect(count(chat.server, pages)).toBe(before + 4));
+      const asks = chat.asks().length;
+      for (const id of threads) {
+        chat.change(id);
+        await vi.waitFor(() => expect(data.state(views.chats).loading).toBe(true));
+        await settled();
+      }
+      expect(chat.asks()).toHaveLength(asks);
+    }
+
+    plans[2] = row("c", 1);
+    trips[1] = row("e", 4);
+    await changeWhileFull("c", "e");
+    await showsAll(chat, data);
+    expect(chat.asks()).toEqual(["all", ["c"], ["e"]]);
+
+    // Pull to refresh replaces the waiting read, and the next change goes into the list that it brought.
+    plans[0] = row("a", 5);
+    await changeWhileFull("a");
+    chat.names.set("g2", "Journeys");
+    await data.refresh(views.chats);
+    trips[0] = row("d", 3, "posts");
+    chat.change("d");
+    await showsAll(chat, data);
+    expect(chat.asks().slice(3)).toEqual(["all", ["d"]]);
+
+    plans[1] = row("b", 2, "posts");
+    await changeWhileFull("b");
+    close();
+    await vi.waitFor(() => expect(data.state(views.chats).loading).toBe(false));
+    expect(data.state(views.chats).stale).toBe(true);
+    close = data.subscribe(views.chats, () => {});
+    await showsAll(chat, data);
+    expect(chat.asks().slice(5)).toEqual(["all"]);
+
+    // The whole read after a refusal waits its turn too, and goes with the screen.
+    const refusal = deferred<Answer>();
+    chat.server.on("POST", path, () => refusal.promise);
+    chat.change("a");
+    await vi.waitFor(() => expect(chat.asks()).toHaveLength(7));
+    const before = count(chat.server, pages);
+    for (let n = 0; n < 4; n += 1) data.subscribe(views.page(`${before + n}.md`), () => {});
+    await vi.waitFor(() => expect(count(chat.server, pages)).toBe(before + 3));
+    refusal.resolve({ status: 400, body: { ok: false, code: "bad_request" } });
+    await vi.waitFor(() => expect(count(chat.server, pages)).toBe(before + 4));
+    close();
+    await vi.waitFor(() => expect(data.state(views.chats).loading).toBe(false));
+    expect(chat.asks().slice(6)).toEqual([["a"]]);
+    data.stop();
+  });
+
   it.each([false, true])(
     "refreshes missing post lanes before merging thread changes (reopen %s)",
     async (reopen) => {
@@ -1213,7 +1416,7 @@ describe("a thread this phone holds", () => {
       ops(whole(four, { size: 4, tags: [tag(9)] }), "0.5.2"),
     );
     const { signal } = new AbortController();
-    const read = await view.read(testSignIn(server).client, "ws-a", signal, short.data);
+    const read = await view.read(testSignIn(server).client, "ws-a", signal, undefined, short.data);
     expect(read.value).toMatchObject({ messages: four.map(({ id }) => ({ id })) });
   });
 });
@@ -1719,6 +1922,7 @@ describe("a page that is live", () => {
     const answer = page.hold();
     page.leave();
     page.end();
+    await settled();
     await page.say(typed);
     await answer();
     expect(page.reads()).toBe(2);

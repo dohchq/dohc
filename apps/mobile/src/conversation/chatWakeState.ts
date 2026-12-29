@@ -18,7 +18,7 @@ import {
   type WakeTarget,
 } from "../server/chatWakes";
 import { ServerError, shownProblem, type ServerClient } from "../server/client";
-import { readLane } from "../server/readLane";
+import { nextOrder, readLane } from "../server/readLane";
 
 // The wakes of the conversations on screen, one sign-in's, in memory only. Only a visible conversation, or a Notice row
 // on screen, wants a conversation's wakes. Each wanted conversation reads its context once, then one held wake-changes
@@ -198,6 +198,8 @@ export function screenWant() {
 
 interface Entry {
   readonly target: WakeTarget;
+  /** When a screen last wanted it: the newest reads first. */
+  order: number;
   threads: ReadonlySet<string>;
   wanted: number;
   view: WakeView | null;
@@ -442,7 +444,14 @@ export function createChatWakes(options: {
     const current = () => entry.read === controller && live();
     const reading = readLane(signIn).screen(
       () =>
-        readConversationWakes(signIn.client, workspaceId, entry.target, controller.signal, fresh),
+        readConversationWakes(
+          signIn.client,
+          workspaceId,
+          entry.target,
+          controller.signal,
+          fresh,
+          entry,
+        ),
       false,
     );
     reading.then(
@@ -724,6 +733,7 @@ export function createChatWakes(options: {
       if (!entry) {
         entry = {
           target,
+          order: 0,
           threads,
           wanted: 0,
           view: null,
@@ -736,6 +746,7 @@ export function createChatWakes(options: {
       }
       const wanted = entry;
       wanted.wanted += 1;
+      wanted.order = nextOrder();
       wanted.threads = threads;
       read(workspaceId, wanted);
       let released = false;
@@ -804,6 +815,9 @@ export function createChatWakes(options: {
       const place = workspace(workspaceId);
       place.hold?.abort();
       place.hold = null;
+      // The person asked, so these go before what other screens wait for, in the order they had among themselves.
+      for (const entry of [...place.entries.values()].sort((a, b) => a.order - b.order))
+        entry.order = nextOrder();
       restart(workspaceId);
       if (place.runs.wanted > 0) hold(workspaceId);
     },

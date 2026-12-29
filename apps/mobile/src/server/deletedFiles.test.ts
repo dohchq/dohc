@@ -43,7 +43,7 @@ describe("deleted pages from the server", () => {
         return read(pages.shift());
       },
     } as unknown as ServerClient;
-    expect(await listDeletedFiles(client, "trip", null)).toEqual({
+    expect(await listDeletedFiles(client, "trip", null, new AbortController().signal)).toEqual({
       files: [row("old.md")],
       nextBefore: 5,
     });

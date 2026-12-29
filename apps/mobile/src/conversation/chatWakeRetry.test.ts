@@ -81,7 +81,7 @@ describe("Try again on a wake", () => {
     const done = wakes.retry("w1", THREAD, SOURCE, GATE);
     expect(phase()).toBe("sending");
     await done;
-    expect(callsTo(CONTEXT)).toHaveLength(2);
+    await vi.waitFor(() => expect(callsTo(CONTEXT)).toHaveLength(2));
     expect(callsTo(RETRY)[0]?.body).toEqual({
       operationId: expect.stringMatching(UUID),
       wakeId: SOURCE.wakeId,
