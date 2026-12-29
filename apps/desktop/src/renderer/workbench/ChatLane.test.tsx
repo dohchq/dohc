@@ -7,6 +7,7 @@ import { bridgeMock, channel, message, thread } from "./chatBridgeMock.testHarne
 import { CollectionChangeCard } from "./CollectionChangeCard";
 import { ThreadMessages } from "./ChatPosts";
 import { RoomLane } from "./ChatLane.testHarness";
+import { createTextDraft, type TextDraft } from "./textDraft";
 import * as landing from "./landOnMessage";
 import { emptyChatThreadReads } from "./chatThreadView";
 import { ipcErrorMessage } from "../ipcError";
@@ -37,6 +38,7 @@ function lane(
   readOnly?: string,
   focusMessageId?: string,
   onAnswering?: (send: unknown) => (result: unknown) => void,
+  answersDraft?: TextDraft,
 ) {
   return (
     <WorkspaceSessionProvider workspaceId={workspaceId}>
@@ -51,6 +53,7 @@ function lane(
             readOnly={readOnly}
             focusMessageId={focusMessageId}
             onAnswering={onAnswering}
+            answersDraft={answersDraft}
             onError={onError}
             revision={0}
             {...(reads ? { reads } : {})}
@@ -337,6 +340,24 @@ describe("ChatLane", () => {
     await act(async () => history.resolve({ threads: [thread()] }));
     expect(composer.value).toBe("Check the address");
     expect(bridgeMock.startChannelThread).not.toHaveBeenCalled();
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps a thread reply while the private Room checks the account", async () => {
+    const status = deferred<{ settled: true; connected: false }>();
+    bridgeMock.cloudStatus.mockReturnValueOnce(status.promise);
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [
+        message({ id: "parent", body: "When?" }),
+        message({ id: "reply", parentMessageId: "parent", body: "Ten" }),
+      ],
+    });
+    render(lane());
+    fireEvent.click(await screen.findByTestId("chats-lane-thread-summary"));
+    const reply = await screen.findByTestId<HTMLTextAreaElement>("chats-lane-thread-composer");
+    await userEvent.type(reply, "Keep two for now{Enter}");
+    await act(async () => status.resolve({ settled: true, connected: false }));
+    expect(reply.value).toBe("Keep two for now");
     expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
   });
 
@@ -964,6 +985,70 @@ describe("ChatLane", () => {
       await act(async () => snapshot.resolve(result));
       expect(complete).toHaveBeenCalledExactlyOnceWith(result);
       expect(onError).not.toHaveBeenCalled();
+    });
+
+    it("finishes a saved batch after restart without posting it again", async () => {
+      const { messages, decisions } = threePolls();
+      bridgeMock.listChatMessages.mockResolvedValue({ messages });
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions });
+      bridgeMock.sendChatMessage.mockReturnValueOnce(new Promise(() => {}));
+      const answers = createTextDraft();
+      const open = (draft: TextDraft) =>
+        render(
+          lane(
+            "room-chat",
+            "workspace-a",
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            draft,
+          ),
+        );
+      const first = open(answers);
+      const dock = await screen.findByTestId("chats-lane-multi-poll");
+      for (const name of ["A", "Wallet", "Synced"])
+        fireEvent.click(within(dock).getByRole("button", { name }));
+      fireEvent.click(within(dock).getByTestId("chats-lane-multi-poll-submit"));
+      await waitFor(() => expect(bridgeMock.sendChatMessage).toHaveBeenCalledOnce());
+      const { messageId, body } = bridgeMock.sendChatMessage.mock.calls[0]![0];
+      expect(messageId).toMatch(/^message-/);
+      first.unmount();
+      // Only the first decision made it to disk with the shared reply.
+      bridgeMock.listChatMessages.mockResolvedValue({
+        messages: [...messages, message({ id: messageId, body, createdAtMs: 40 })],
+      });
+      const resolved = (index: number, chosenOption: string) => ({
+        ...decisions[index]!,
+        state: "resolved" as const,
+        resolvedByMessageId: messageId,
+        chosenOption,
+      });
+      const after = [resolved(0, "A"), decisions[1]!, decisions[2]!];
+      bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: after });
+      bridgeMock.resolveChatDecision.mockImplementationOnce(async () => {
+        bridgeMock.listChatThreadDecisions.mockResolvedValue({
+          decisions: [after[0], resolved(1, "Wallet"), after[2]],
+        });
+        return { resolved: resolved(1, "Wallet") };
+      });
+      open(createTextDraft(answers.get()));
+      const retry = await screen.findAllByRole("button", { name: "Try again" });
+      expect(retry).toHaveLength(2);
+      expect(screen.queryByTestId("chats-lane-multi-poll")).toBeNull();
+      fireEvent.click(retry[0]!);
+      await waitFor(() =>
+        expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1),
+      );
+      expect(bridgeMock.resolveChatDecision).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: "workspace-a",
+        threadId: "thread-1",
+        messageId: "q2",
+        resolvedByMessageId: messageId,
+        chosenOption: "Wallet",
+      });
+      expect(bridgeMock.sendChatMessage).toHaveBeenCalledOnce();
     });
 
     it("opens the answer controls for the poll visited on the canvas", async () => {

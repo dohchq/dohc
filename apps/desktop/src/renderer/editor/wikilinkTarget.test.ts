@@ -18,12 +18,13 @@ describe("wikilinkTargets", () => {
 
   it("opens the chosen page when its name contains link delimiters or escapes", () => {
     const source = `${canvas}/Notes.md`;
-    const targets = ["Packing #2", "Packing?2", "Packing %232"].map(
+    const targets = ["Packing #2", "Packing?2", "Packing %232", "Packing [2]", "Packing|2"].map(
       (name) => `${other}/${name}.md`,
     );
     const paths = [source, `${canvas}/Packing #2.md`, `${other}/Packing.md`, ...targets];
     const link = wikilinkTargets(paths);
     const resolver = linkResolver(paths);
+    for (const path of targets) expect(link(source, path)).not.toMatch(/[|[\]]/u);
     expect(targets.map((path) => resolver.resolve(source, link(source, path), "wikilink"))).toEqual(
       targets,
     );

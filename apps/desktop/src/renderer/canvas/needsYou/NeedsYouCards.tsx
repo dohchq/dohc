@@ -78,7 +78,7 @@ type Answer = { chosenOption?: string; files?: ReturnType<typeof extractChatFile
 
 /** A comparison and the review list use the same send lock, drafts and partial-send recovery. */
 function useChatAnswer(
-  question: Pick<ChatQuestion, "id" | "threadId" | "messageId" | "post">,
+  question: Pick<ChatQuestion, "id" | "threadId" | "messageId" | "post" | "channelId">,
   store: NeedsYouStore,
   home: NeedsYouHome,
   ended: boolean,
@@ -212,7 +212,7 @@ function useChatAnswer(
     const choice = chosenOption === undefined ? {} : { chosenOption };
     return hold(async () => {
       const attempt =
-        drafts.chat(id).room && drafts.written(id)
+        question.channelId && !question.post
           ? { messageId: `message-${crypto.randomUUID()}`, ...choice }
           : undefined;
       if (attempt) drafts.setChat(id, (current) => ({ ...current, attempt }));
@@ -307,7 +307,13 @@ export function DecisionWidget({
       ),
   );
   const { read, asked, draft, setNote, sending, error, unsure, markAgain, answerOption } =
-    useChatAnswer({ id, threadId, messageId, post: false }, store, home, !waiting, channelId);
+    useChatAnswer(
+      { id, threadId, messageId, post: false, channelId },
+      store,
+      home,
+      !waiting,
+      channelId,
+    );
   useRevisionChange(revision, read.retry);
   const frames = asked && decisionImages(decision, asked.message, asked.decision);
   const movable =

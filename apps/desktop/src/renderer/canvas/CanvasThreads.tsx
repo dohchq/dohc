@@ -540,7 +540,20 @@ export function CanvasThread(
               follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
             }}
           >
-            {view.messages.length === 0 && <div className="cv-empty">No messages yet</div>}
+            {view.earlierMessages ? (
+              <button
+                className="cv-btn"
+                onMouseDown={holdBox}
+                onClick={(event) => {
+                  leaveBox(event);
+                  void open();
+                }}
+              >
+                Earlier messages in T3 Code <ExternalLink size={14} />
+              </button>
+            ) : view.messages.length === 0 ? (
+              <div className="cv-empty">No messages yet</div>
+            ) : null}
             {view.messages.map((m) => (
               <div
                 key={m.id}

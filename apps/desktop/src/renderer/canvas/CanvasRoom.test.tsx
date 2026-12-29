@@ -717,6 +717,10 @@ it("keeps an unsent answer to a poll across Rooms, and only the person's part of
   chat.post("Shop-talk", "elsewhere", "Small box");
   view.rerender(room("Shop"));
   await screen.findByTestId("chats-lane-decision-resolved");
+  expect(screen.getByText("One of ea")).toBeTruthy();
+  expect(saved()).toContain("One of ea");
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss draft" }));
+  expect(chat.calls("sendChatMessage")).toHaveLength(1);
   await waitFor(() => expect(saved()).not.toContain("One of ea"));
 });
 

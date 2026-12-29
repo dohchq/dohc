@@ -195,7 +195,13 @@ export function createNeedsYouDrafts(options: {
       const draft = typeof change === "function" ? change(current) : change;
       // It may be written from before another window sent a reply.
       const posted = draft.posted ?? current.posted;
-      if (draft.option === undefined && !draft.text && !draft.notes?.length && !posted)
+      if (
+        draft.option === undefined &&
+        !draft.text &&
+        !draft.notes?.length &&
+        !posted &&
+        !draft.attempt
+      )
         chats.delete(id);
       else saveChat(id, posted ? { ...draft, posted } : draft);
       changed();

@@ -54,7 +54,10 @@ export function wikilinkTargets(
     // A leading slash reads from the top of the home, so a note there isn't
     // taken for one beside the source with the same name.
     // The resolver splits off queries and headings before decoding the path.
-    const full = (path.includes("/") ? path : `/${path}`).replace(/[#?%]/g, encodeURIComponent);
+    const full = (path.includes("/") ? path : `/${path}`).replace(
+      /[#?%|[\]\\]/g,
+      encodeURIComponent,
+    );
     const name = path.slice(path.lastIndexOf("/") + 1);
     // Characters the engine reads as a fragment, query, alias, escape or
     // percent-encoding keep the full path, as before. So do a name the

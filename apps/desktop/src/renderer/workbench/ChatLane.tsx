@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { hasBlockingModal } from "../modalFocus";
+import { bridge } from "../bridge";
 import { groupRows, usePendingSaved, usePendingSends } from "./pendingSends";
 import { PendingSendRows } from "./PendingSendRows";
 import type {
@@ -49,6 +50,7 @@ import { useAgentOffer } from "./AgentOffer";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { changeFileOf, DecisionStatus } from "./ChatPosts";
 import {
+  beginPollSend,
   DECLINE_POLL_BODY,
   MultiPollDock,
   takeAnswers,
@@ -149,6 +151,7 @@ export function ChatLane(props: {
 }) {
   const { workspaceId, onError, focusMessageId } = props;
   const { room } = props;
+  const { text, answers, poll, onPollChange: setPoll } = props.draft;
   const channelId = props.channel.id;
   const dispatchPaused = props.dispatchPaused === true;
   // The message settling into place: one this person sent, or the last of an agent's run.
@@ -167,7 +170,21 @@ export function ChatLane(props: {
     retryWords: "dohc could not start your agent's run again.",
     onError,
     onAnswered: settle,
-    onAnswering: props.onAnswering,
+    onAnswering: (send, history) => {
+      const finish = props.onAnswering?.(send, history);
+      if (finish === null) return null;
+      if (!send.messageId || !send.resolves) return finish ?? (() => {});
+      beginPollSend(answers, send.resolves, send.messageId);
+      const sent = takeAnswers(
+        answers,
+        send.resolves.map(({ messageId }) => messageId),
+      );
+      return (result) => {
+        finish?.(result);
+        // On partial success the Room clears each draft as its decision lands.
+        if (result && !result.resolveFailures?.length) sent();
+      };
+    },
   });
   const { show, refresh, stop, resume, retryRun, readAgain, answer } = view;
   const { loading, failed, gone, dispatch, firstUnreadMessageId } = view;
@@ -179,7 +196,6 @@ export function ChatLane(props: {
   const messages = view.shown?.messages ?? NO_MESSAGES;
   const decisions = view.shown?.decisions ?? NO_DECISIONS;
   const runs = view.shown?.runs ?? NO_RUNS;
-  const { text, answers, poll, onPollChange: setPoll } = props.draft;
   const [sending, setSending] = useState(false);
   // Every response is guarded by the mount token so a slow answer for a group
   // the user left never repaints the one they opened.
@@ -396,6 +412,7 @@ export function ChatLane(props: {
   );
   const sendReply = useCallback(
     (rootId: string, body: string, answers?: string) => {
+      if (props.privateRoom && pending.sessionState !== "ready") return false;
       if (answers) return answerInReply(rootId, body, answers);
       const root = messages.find((message) => message.id === rootId)?.threadId;
       const target = root ?? threadId;
@@ -413,7 +430,17 @@ export function ChatLane(props: {
       widget?.mine(id);
       return true;
     },
-    [answerInReply, channelId, conversation, messages, pending, postThreadIds, threadId, widget],
+    [
+      answerInReply,
+      channelId,
+      conversation,
+      messages,
+      pending,
+      postThreadIds,
+      props.privateRoom,
+      threadId,
+      widget,
+    ],
   );
 
   const sendPollAnswers = useCallback(
@@ -429,15 +456,12 @@ export function ChatLane(props: {
       if (input.resolves.length === 0 || sending || loading) return false;
       const references = input.fileScanText ? extractChatFileReferences(input.fileScanText) : [];
       const current = token.current;
-      const sent = takeAnswers(
-        answers,
-        input.resolves.map(({ messageId }) => messageId),
-      );
       setSending(true);
       try {
         const saved = await answer(
           {
             threadId: input.threadId,
+            messageId: `message-${crypto.randomUUID()}`,
             body: input.body,
             ...(input.parentMessageId ? { parentMessageId: input.parentMessageId } : {}),
             ...(references.length > 0 ? { fileReferences: references } : {}),
@@ -445,7 +469,6 @@ export function ChatLane(props: {
           },
           input.words,
         );
-        if (saved) sent();
         if (saved && current === token.current) {
           input.onSaved?.();
           listRef.current?.scrollToEnd();
@@ -455,7 +478,7 @@ export function ChatLane(props: {
         if (current === token.current) setSending(false);
       }
     },
-    [answer, answers, loading, sending],
+    [answer, loading, sending],
   );
 
   const answerSinglePoll = useCallback(
@@ -796,6 +819,31 @@ export function ChatLane(props: {
       sending,
     ],
   );
+  const markAnswer = useCallback(
+    async (decision: ChatDecisionRecord) => {
+      const posted = batch.posted.get(decision.messageId);
+      if (readOnly || sending || !posted || decision.state !== "open") return;
+      const current = token.current;
+      setSending(true);
+      try {
+        const { resolved } = await bridge().resolveChatDecision({
+          workspaceId,
+          threadId: decision.threadId,
+          messageId: decision.messageId,
+          resolvedByMessageId: posted.messageId,
+          ...(posted.chosenOption !== undefined && { chosenOption: posted.chosenOption }),
+        });
+        if (current !== token.current) return;
+        show({ decisions: [resolved] });
+        void refresh();
+      } catch (error) {
+        if (current === token.current) onError("dohc could not mark the question answered.", error);
+      } finally {
+        if (current === token.current) setSending(false);
+      }
+    },
+    [batch.posted, readOnly, sending, workspaceId, show, refresh, onError],
+  );
   const renderFooter = useCallback(
     (
       message: ChatMessageRecord,
@@ -881,7 +929,10 @@ export function ChatLane(props: {
       const linked =
         comparison && !Object.hasOwn(batch.stored, message.id) && decision?.state === "open";
       const localNotes =
-        decision?.state === "resolved" && !sending && Object.hasOwn(batch.stored, message.id)
+        decision?.state === "resolved" &&
+        !sending &&
+        !batch.posted.has(message.id) &&
+        Object.hasOwn(batch.stored, message.id)
           ? writtenPollAnswers(batch.stored[message.id], decision.options)
           : [];
       return (
@@ -926,6 +977,14 @@ export function ChatLane(props: {
               chatName={room.title}
               testIdPrefix="chats-lane"
             />
+          ) : !readOnly && decision?.state === "open" && batch.posted.has(message.id) ? (
+            <RetryRow
+              testId="chats-lane-mark-again"
+              disabled={sending}
+              onRetry={() => void markAnswer(decision)}
+            >
+              Sent your answer. The question is still open.
+            </RetryRow>
           ) : linked ? (
             <button
               type="button"
@@ -1023,6 +1082,8 @@ export function ChatLane(props: {
       batch.pollIds,
       batch.drafts,
       batch.stored,
+      batch.posted,
+      markAnswer,
       batch.pickOption,
       batch.changeText,
       selectSingleOption,
@@ -1205,6 +1266,7 @@ export function ChatLane(props: {
           </>
         )}
         onSendReply={sendReply}
+        replySendDisabled={props.privateRoom && pending.sessionState !== "ready"}
         mentionCandidates={props.mentionCandidates}
         fileCandidates={props.fileCandidates}
         onAddFiles={props.onAddFiles}

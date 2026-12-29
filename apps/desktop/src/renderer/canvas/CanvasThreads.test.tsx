@@ -30,6 +30,7 @@ const link = {
   bounds: { x: 0, y: 0, width: 430, height: 400 },
 };
 const main: CanvasThreadView = {
+  earlierMessages: false,
   title: "Review the launch",
   model: "Codex",
   status: "idle",

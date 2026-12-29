@@ -107,6 +107,7 @@ function comparison(channel = "launch", answers = createTextDraft()) {
     },
     reopenWithUnmarkedReply(savedId: string) {
       reply.id = savedId;
+      reply.body = "Night";
       rerender(widget(0));
     },
     answerFromPhone(savedId?: string) {
@@ -189,7 +190,8 @@ it.each(["this computer", "phone", "still open"])(
     const widget = within(await screen.findByTestId("comparison"));
     for (const image of widget.getAllByRole("img")) fireEvent.load(image);
     fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
-    fireEvent.change(widget.getByRole("textbox"), { target: { value: "Hold for 3 seconds." } });
+    if (outcome !== "still open")
+      fireEvent.change(widget.getByRole("textbox"), { target: { value: "Hold for 3 seconds." } });
     desk.desktop.sendChatMessage.mockReturnValueOnce(new Promise(() => {}));
     fireEvent.click(widget.getByRole("button", { name: "Send answer" }));
     expect(desk.desktop.sendChatMessage).toHaveBeenCalledOnce();
