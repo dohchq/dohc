@@ -166,14 +166,7 @@ export const MessageRow = memo(function MessageRow({
           <Words segments={message.title} theme={theme} style={styles.postTitle} />
         ) : null}
         {message.replyContext ? (
-          <Text
-            style={[styles.replyContext, { color: theme.muted }]}
-            numberOfLines={1}
-            accessible
-            accessibilityLabel={message.replyContext}
-          >
-            {message.replyContext}
-          </Text>
+          <ReplyReference label={message.replyContext} theme={theme} />
         ) : null}
         {deleted ? (
           <DeletedLine theme={theme} />
@@ -1019,6 +1012,20 @@ function AgentTarget({
         />
       ) : null}
     </Pressable>
+  );
+}
+
+function ReplyReference({ label, theme }: { label: string; theme: Theme }) {
+  const lines = useLineClamp(2);
+  return (
+    <Text
+      style={[styles.replyContext, { color: theme.muted }]}
+      numberOfLines={lines}
+      accessible
+      accessibilityLabel={label}
+    >
+      {label}
+    </Text>
   );
 }
 

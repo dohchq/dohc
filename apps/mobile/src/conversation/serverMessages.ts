@@ -109,21 +109,36 @@ export const localAuthor = (accountName: string | null | undefined): Author =>
       : accountAuthorName(accountDisplayNameOf(accountName)),
   );
 
-// Bound the work per reply even when many replies quote the same long message. Keep @mentions,
-// stopping before an address or a raw file or work link.
-function replyExcerpt(text: string): string {
-  const start = text.slice(0, 256).trim().replace(/\s+/gu, " ");
-  const address = start.search(/(?:^| )\S*(?:@\[|\S@|[/\\]|[\p{L}\d]\.[\p{L}\d]|:\d)/u);
-  return cutText(address < 0 ? start : start.slice(0, address), 80);
+// Times, dates, prices and choices like Yes/No can all appear in a short answer.
+const address = /:\/\/|mailto:|\S@|\\|(?:^|[\s(<~.])\/\S|[\p{L}\d-]\.\p{L}{2,}/iu;
+const canQuote = (text: string, message: ChatMessage) =>
+  !address.test(text) &&
+  text !== message.authorUserId &&
+  text !== message.id &&
+  text !== message.threadId;
+
+// A bounded prefix keeps the work per reply small even when many replies quote one long message.
+// Drop complete links via the chat parser, then any token cut short at the edge of the prefix.
+function replyExcerpt(message: ChatMessage, limit: number): string {
+  const words = bodySegments(message.body.slice(0, 512), [])
+    .map((part) => ("text" in part ? part.text : " "))
+    .join("")
+    .replace(/@\[[^\r\n]*/gu, " ")
+    .replace(/\[([^[\]\r\n]+)\]\(\S+/gu, "$1")
+    .split(/\s+/u)
+    .filter((word) => word && canQuote(word, message));
+  return cutText(words.join(" "), limit);
 }
 
 function parentLabel(parent: ChatMessage | undefined, question: ChatMessage | undefined): string {
-  const excerpt = parent && replyExcerpt(parent.body);
-  if (!parent || !excerpt) return `${chatWords.reply} · ${chatWords.workLinkUnavailable}`;
-  const source = question && replyExcerpt(question.body);
-  const name = parent.authorName === parent.authorUserId ? "" : replyExcerpt(parent.authorName);
-  const label = chatWords.replyTo(`“${excerpt}”`);
-  return label + (source ? ` (${source})` : "") + (name ? ` · ${name}` : "");
+  if (!parent) return `${chatWords.reply} · ${chatWords.workLinkUnavailable}`;
+  const author = accountDisplayNameOf(parent.authorName);
+  const name = author && !author.includes("@[") && canQuote(author, parent) ? author : "";
+  const source = question && (replyExcerpt(question, 48) || chatWords.answer);
+  const excerpt = replyExcerpt(parent, question ? 20 : 80);
+  const target = excerpt ? `“${excerpt}”` : name || (parent.body ? chatWords.workLink : "");
+  const label = target ? chatWords.replyTo(target) : chatWords.reply;
+  return [source, label, excerpt && name].filter(Boolean).join(" · ");
 }
 
 /**

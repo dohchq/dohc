@@ -16,6 +16,7 @@ import { ops, READY } from "./testOutbox";
 
 const view = views.thread("t1");
 let thread: ChatThread;
+let fontScale = 1;
 const stores = {
   data: { workspaceId: "home", instance: 1, markRead: vi.fn() },
   drafts: createDraftStore(),
@@ -66,7 +67,7 @@ vi.mock("react-native", () => {
     }) => h("span", { "data-lines": numberOfLines, "aria-label": accessibilityLabel }, children),
     Platform: { OS: "ios", select: ({ ios }: { ios: string }) => ios },
     StyleSheet: { create: (styles: unknown) => styles },
-    useWindowDimensions: () => ({ fontScale: 1 }),
+    useWindowDimensions: () => ({ fontScale }),
   };
 });
 vi.mock("../RipplePressable", () => ({
@@ -133,6 +134,7 @@ function mount() {
   onTestFinished(async () => {
     await act(async () => root.unmount());
     screen.remove();
+    fontScale = 1;
     vi.unstubAllGlobals();
   });
   async function show(next: ChatThread) {
@@ -199,10 +201,10 @@ it("shows which B a reply targets after reopening and keeps the row's controls o
   const first = words(await show(await reopened("b1")));
   const map = await show(await reopened("b2"));
   expect([first, words(map)]).toEqual([
-    ["Reply to “B” (Cover?) · Maya", "Actually A"],
-    ["Reply to “B” (Map?) · Maya", "Actually A"],
+    ["Cover? · Reply to “B” · Maya", "Actually A"],
+    ["Map? · Reply to “B” · Maya", "Actually A"],
   ]);
-  const line = map.querySelector('[data-lines="1"]')!;
+  const line = map.querySelector('[data-lines="2"]')!;
   expect(line.getAttribute("aria-label")).toBe(line.textContent);
   expect(stores.data.markRead).toHaveBeenLastCalledWith("t1", "child", false, [
     "q1",
@@ -223,6 +225,41 @@ it("shows which B a reply targets after reopening and keeps the row's controls o
   expect(screen.querySelector("input")?.placeholder).toBe("Actually A");
 });
 
+it("distinguishes two B answers by time and refreshes just the question with larger text", async () => {
+  const { show } = mount();
+  const original = await reopened("b1");
+  const [first, second, answer, other, child] = original.messages;
+  const morning = { ...first!, body: "Meet at 8:00?" };
+  const later = { ...second!, body: "Meet at 9:00?" };
+  const read = { ...original, messages: [morning, later, answer!, other!, child!] };
+  const row = await show(read);
+  const label = () => row.querySelector("span[aria-label]")!;
+  const eight = label().textContent;
+  await show({
+    ...read,
+    messages: [morning, later, answer!, other!, { ...child!, parentMessageId: "b2" }],
+  });
+  expect([eight, label().textContent]).toEqual([
+    "Meet at 8:00? · Reply to “B” · Maya",
+    "Meet at 9:00? · Reply to “B” · Maya",
+  ]);
+  const before = thread;
+  const next = view.carry!(before, {
+    ...before,
+    messages: before.messages.map((message) =>
+      message.id === "q2" ? { ...message, body: "Meet at 19:52?" } : { ...message },
+    ),
+  });
+  if (next.kind !== "thread") throw new Error("Expected a thread");
+  expect(next.messages[3]).toBe(before.messages[3]);
+  expect(next.messages[4]).toBe(before.messages[4]);
+  fontScale = 2;
+  await show(next);
+  expect(label().textContent).toBe("Meet at 19:52? · Reply to “B” · Maya");
+  expect(label().getAttribute("aria-label")).toBe(label().textContent);
+  expect(label().hasAttribute("data-lines")).toBe(false);
+});
+
 it("quotes only the direct parent unless a single visible question names that answer", async () => {
   const { show } = mount();
   const original = await reopened("b1");
@@ -237,7 +274,7 @@ it("quotes only the direct parent unless a single visible question names that an
     [cover!, { ...map!, resolvedByMessageId: "b1" }],
   ]) {
     await show({ ...original, messages: [...questions, answer!, child!] });
-    expect(row.querySelector('[data-lines="1"]')?.textContent).toBe("Reply to “B” · Maya");
+    expect(row.querySelector('[data-lines="2"]')?.textContent).toBe("Reply to “B” · Maya");
   }
 });
 
@@ -271,11 +308,13 @@ it("refreshes the target even when the store reuses the child and drops unavaila
   });
   expect(row.textContent).toContain("Plan");
   expect(row.outerHTML).not.toMatch(/example.com|work:|aaaaa/);
+  await refresh({ ...parent, body: "https://example.com/hidden" });
+  expect(row.textContent).toContain("Reply to Maya Chen");
+  expect(row.outerHTML).not.toMatch(/example.com|hidden|Unavailable/);
   for (const entries of [
     [],
     [{ ...parent, deletedAtMs: 3 }],
     [{ ...parent, threadId: "elsewhere" }],
-    [{ ...parent, body: "https://example.com/hidden" }],
     [parent, { ...parent, body: "Ambiguous" }],
   ]) {
     await refresh(...entries);
