@@ -1,6 +1,8 @@
 //! Downloads of whole files, which go on when the request that asked for them
 //! has to answer. The next request takes them from here.
 use super::*;
+use dohc_engine_sync::{MAX_FILE_DOWNLOAD_BATCH, SMALL_FILE_BYTES, SMALL_FILE_WINDOW};
+use std::collections::HashSet;
 use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -12,12 +14,27 @@ pub(super) const UNCLAIMED_FOR: Duration = Duration::from_secs(120);
 const STORE_EVERY: Duration = Duration::from_secs(4);
 /// A file that took longer than this shares its link with no other.
 const SLOW_FILE: Duration = Duration::from_secs(15);
+/// A small file that takes longer waits for the link, not for the round trip.
+const QUICK_FILE: Duration = Duration::from_secs(1);
 
 struct FileDownload {
     /// Names one file.
     request: BlobDownloadBatchRequest,
+    /// It stops if it turns out larger than `SMALL_FILE_BYTES`.
+    only_small: bool,
     /// None while it is running.
     result: Option<Result<BlobDownloadResponse, RelayError>>,
+}
+
+impl FileDownload {
+    /// Whether it holds, or may come to hold, more than `SMALL_FILE_BYTES`.
+    fn may_be_large(&self) -> bool {
+        !self.only_small && !self.result.as_ref().is_some_and(is_small)
+    }
+}
+
+fn is_small(result: &Result<BlobDownloadResponse, RelayError>) -> bool {
+    matches!(result, Ok(file) if file.bytes.len() <= SMALL_FILE_BYTES && file.parts.is_none())
 }
 
 struct Downloaded {
@@ -29,12 +46,19 @@ struct Downloaded {
 /// The downloads of one store, held by the pull that waits for them.
 #[derive(Default)]
 pub(super) struct FileDownloads {
-    /// No more than `MAX_BLOB_DOWNLOAD_BATCH`, but for a file that is needed first.
+    /// No more than `MAX_FILE_DOWNLOAD_BATCH`, of which `MAX_BLOB_DOWNLOAD_BATCH`
+    /// may be large, but for a file that is needed first.
     files: Vec<FileDownload>,
+    /// The files that turned out larger than `SMALL_FILE_BYTES`.
+    large: HashSet<String>,
     running: JoinSet<Downloaded>,
     /// How many files may download at once, less one. A batch on a slow link
-    /// would finish no file for minutes.
+    /// would finish no file for minutes. Past `MAX_CONCURRENT_BLOB_DOWNLOADS`,
+    /// which it reaches only while files are small and quick, files download
+    /// `only_small`.
     wider: usize,
+    /// How many small files arrived since the last large one.
+    small_in_a_row: usize,
     /// The last fetch answered that files are arriving, so what fails until the
     /// next one is still news.
     arriving: bool,
@@ -74,6 +98,7 @@ impl FileDownloads {
         // Dropping a download stops it.
         self.running = JoinSet::new();
         self.files.clear();
+        self.large.clear();
     }
 
     pub(super) fn fetch_begins(&mut self) {
@@ -104,11 +129,12 @@ impl FileDownloads {
     pub(super) fn take_back(&mut self, transport: &DeferredRelayTransport) {
         for (batch, received) in transport.unread_files() {
             for (request, result) in single_files(&batch).zip(received.results) {
-                if self.files.len() < MAX_BLOB_DOWNLOAD_BATCH
+                if !self.is_full(is_small(&result))
                     && self.files.iter().all(|file| file.request != request)
                 {
                     self.files.push(FileDownload {
                         request,
+                        only_small: false,
                         result: Some(result),
                     });
                 }
@@ -131,17 +157,46 @@ impl FileDownloads {
             }
             return;
         };
+        let at = self
+            .files
+            .iter()
+            .position(|file| file.request == done.request);
+        let turned_out_large = at.is_some_and(|at| self.files[at].only_small)
+            && matches!(
+                &done.result,
+                Err(RelayError::BlobTooLarge { limit_bytes, .. }) if *limit_bytes == SMALL_FILE_BYTES
+            );
+        let small = is_small(&done.result);
+        if small {
+            self.small_in_a_row += 1;
+        } else if done.result.is_ok() || turned_out_large {
+            self.small_in_a_row = 0;
+        }
+        // What arrived of a file that turns out large is lost, so each such file
+        // makes the next guess wait for longer.
+        let likely_small =
+            self.small_in_a_row >= SMALL_FILE_WINDOW * (1 + 4 * self.large.len().min(4)) / 2;
         if done.took >= SLOW_FILE {
             self.wider = 0;
-        } else if done.took < STORE_EVERY && done.result.is_ok() && !lists_parts(&done.result) {
-            self.wider = (self.wider * 2 + 1).min(MAX_CONCURRENT_BLOB_DOWNLOADS - 1);
+        } else if done.took >= STORE_EVERY || turned_out_large {
+            self.wider = self.wider.min(MAX_CONCURRENT_BLOB_DOWNLOADS - 1);
+        } else if done.result.is_ok() && !lists_parts(&done.result) {
+            let most = if likely_small && done.took < QUICK_FILE {
+                SMALL_FILE_WINDOW
+            } else {
+                MAX_CONCURRENT_BLOB_DOWNLOADS
+            };
+            self.wider = (self.wider * 2 + 1).min(most - 1);
         }
-        if let Some(file) = self
-            .files
-            .iter_mut()
-            .find(|file| file.request == done.request)
-        {
-            file.result = Some(done.result);
+        let Some(at) = at else {
+            return;
+        };
+        if turned_out_large {
+            // It starts again as large files do.
+            let file = self.files.swap_remove(at);
+            self.large.insert(file.request.blobs[0].sha256.clone());
+        } else {
+            self.files[at].result = Some(done.result);
         }
     }
 
@@ -179,7 +234,11 @@ impl FileDownloads {
         loop {
             self.finish_all();
             let (here, at_once) = self.here(&asked);
-            if here == asked.len() || at_once || here > 0 && Instant::now() >= store_by {
+            if here == asked.len()
+                || at_once
+                || here >= SMALL_FILE_WINDOW
+                || here > 0 && Instant::now() >= store_by
+            {
                 return Some(self.take(&asked[..here]));
             }
             for file in &asked {
@@ -187,10 +246,17 @@ impl FileDownloads {
                     break;
                 }
                 if self.files.iter().all(|started| started.request != *file)
-                    && self.make_room(file, &asked)
+                    && let Some(only_small) = self.make_room(file, &asked)
                 {
-                    self.start(file.clone(), stop, execute_io);
+                    self.start(file.clone(), only_small, stop, execute_io);
                 }
+            }
+            // The next file has no room until these are stored.
+            if here > 0
+                && self.running.len() <= self.wider
+                && self.files.iter().all(|file| file.request != asked[here])
+            {
+                return Some(self.take(&asked[..here]));
             }
             let now = Instant::now();
             if now >= answer_by {
@@ -217,15 +283,46 @@ impl FileDownloads {
         tokio::time::timeout_at(answer_by, done).await.is_ok()
     }
 
-    /// Room for one more file, if need be instead of one that this fetch does
-    /// not ask for next. The first file always has room, or the files after it
-    /// could keep it out.
+    /// Whether one more file is too many.
+    fn is_full(&self, small: bool) -> bool {
+        self.files.len() >= MAX_FILE_DOWNLOAD_BATCH
+            || !small
+                && self.files.iter().filter(|file| file.may_be_large()).count()
+                    >= MAX_BLOB_DOWNLOAD_BATCH
+    }
+
+    /// Whether `file` may start, and then whether it must be small.
     fn make_room(
         &mut self,
         file: &BlobDownloadBatchRequest,
         asked: &[BlobDownloadBatchRequest],
+    ) -> Option<bool> {
+        let any_size = self
+            .files
+            .iter()
+            .filter(|file| file.result.is_none() && !file.only_small)
+            .count();
+        if any_size < MAX_CONCURRENT_BLOB_DOWNLOADS && self.make_room_for(file, false, asked) {
+            return Some(false);
+        }
+        let blob = &file.blobs[0];
+        (self.wider >= MAX_CONCURRENT_BLOB_DOWNLOADS
+            && blob.limit_bytes > SMALL_FILE_BYTES
+            && !self.large.contains(&blob.sha256)
+            && self.make_room_for(file, true, asked))
+        .then_some(true)
+    }
+
+    /// Room for one more file, if need be instead of one that this fetch does
+    /// not ask for next. The first file always has room, or the files after it
+    /// could keep it out.
+    fn make_room_for(
+        &mut self,
+        file: &BlobDownloadBatchRequest,
+        small: bool,
+        asked: &[BlobDownloadBatchRequest],
     ) -> bool {
-        while self.files.len() >= MAX_BLOB_DOWNLOAD_BATCH
+        while self.is_full(small)
             && let Some(unasked) = self
                 .files
                 .iter()
@@ -233,12 +330,13 @@ impl FileDownloads {
         {
             self.files.swap_remove(unasked);
         }
-        self.files.len() < MAX_BLOB_DOWNLOAD_BATCH || *file == asked[0]
+        !self.is_full(small) || *file == asked[0]
     }
 
     fn start<F, Fut>(
         &mut self,
         request: BlobDownloadBatchRequest,
+        only_small: bool,
         stop: &CancellationToken,
         execute_io: &F,
     ) where
@@ -246,9 +344,14 @@ impl FileDownloads {
         Fut: Future<Output = Result<RelayIoResponse, RelayError>> + Send + 'static,
     {
         let token = stop.child_token();
-        let download = execute_io(RelayIoRequest::DownloadFile(request.clone()), token.clone());
+        let asked = BlobDownloadBatchRequest {
+            likely_small: only_small,
+            ..request.clone()
+        };
+        let download = execute_io(RelayIoRequest::DownloadFile(asked), token.clone());
         self.files.push(FileDownload {
             request: request.clone(),
+            only_small,
             result: None,
         });
         let started = Instant::now();

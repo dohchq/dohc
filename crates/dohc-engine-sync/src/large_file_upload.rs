@@ -12,7 +12,8 @@ use crate::moment_apply::large_files::{show_file_here_in_tx, waits_for_an_answer
 use crate::relay::{PushWorkspaceProgress, local, local_blob_bytes, push_identity};
 use crate::{
     BlobHaveRequest, BlobUploadRequest, FileParts, FileUploadRequest, MAX_BLOB_UPLOAD_BATCH,
-    RelayError, RelaySyncClient, RelayTransport, ReplicationEnvelope, SyncError, SyncIdentity,
+    MAX_SMALL_FILE_UPLOAD_BATCH, RelayError, RelaySyncClient, RelayTransport, ReplicationEnvelope,
+    SyncError, SyncIdentity,
 };
 
 /// How long one call goes on starting uploads. The next one goes on from the
@@ -78,9 +79,50 @@ pub(crate) struct RelayContent {
     pub(crate) refused: BTreeMap<Revision, RelayError>,
     pub(crate) rounds: FileRounds,
     file: Option<FileUpload>,
+    pub(crate) upload_pace: UploadPace,
     /// Something was uploaded, so the next call goes on from more than this one
     /// did, however slow the connection is.
     pub(crate) has_sent: bool,
+}
+
+/// How many ordinary files to upload together.
+pub(crate) struct UploadPace {
+    pub(crate) files: usize,
+    /// When the last of them were sent, and the first of those.
+    sending: Option<(Instant, String)>,
+}
+
+impl Default for UploadPace {
+    fn default() -> Self {
+        Self {
+            files: MAX_BLOB_UPLOAD_BATCH,
+            sending: None,
+        }
+    }
+}
+
+impl UploadPace {
+    /// Asking again for the same files, as a push does until they are sent,
+    /// keeps the time they began.
+    pub(crate) fn sends(&mut self, first: &str) {
+        if self.sending.as_ref().is_none_or(|(_, sha)| sha != first) {
+            self.sending = Some((Instant::now(), first.to_owned()));
+        }
+    }
+
+    /// Sends more together once the relay took the last ones quickly. The
+    /// changes before a batch wait for all of it, so a slow connection goes back
+    /// to a few. The number holds until then: a refusal answers only the same
+    /// batch.
+    pub(crate) fn arrived(&mut self) {
+        if let Some((sent_at, _)) = self.sending.take() {
+            self.files = match sent_at.elapsed().as_secs() {
+                0 => (self.files * 4).min(MAX_SMALL_FILE_UPLOAD_BATCH),
+                1..4 => self.files,
+                _ => MAX_BLOB_UPLOAD_BATCH,
+            };
+        }
+    }
 }
 
 /// A file on its way to the relay.
@@ -632,4 +674,25 @@ pub(crate) fn file_in_parts(
             Ok(None)
         })
         .map_err(local)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_upload_that_took_long_sends_few_files_next_however_often_it_was_asked_for() {
+        let mut pace = UploadPace::default();
+        for files in [16, 64, 128, 128] {
+            pace.sends("quick");
+            pace.arrived();
+            assert_eq!(pace.files, files);
+        }
+        pace.sending = Instant::now()
+            .checked_sub(Duration::from_secs(5))
+            .map(|sent_at| (sent_at, "slow".to_owned()));
+        pace.sends("slow");
+        pace.arrived();
+        assert_eq!(pace.files, MAX_BLOB_UPLOAD_BATCH);
+    }
 }

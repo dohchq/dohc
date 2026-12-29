@@ -2,7 +2,7 @@
 //! the way the app does: 30 seconds a request, and again after a failure.
 use super::*;
 use dohc_engine_storage::{FILE_PART_BYTES, hex_sha256};
-use dohc_engine_sync::{FileParts, ReplicationEnvelope};
+use dohc_engine_sync::{FileParts, ReplicationEnvelope, SMALL_FILE_BYTES, SMALL_FILE_WINDOW};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -29,6 +29,10 @@ struct SlowLink {
     fails_at_end: Mutex<bool>,
     /// How many files download now, and the most that ever did.
     at_once: Mutex<(usize, usize)>,
+    /// The same, of those over `SMALL_FILE_BYTES`.
+    large_at_once: Mutex<(usize, usize)>,
+    /// How many downloads stopped because their file was not small.
+    not_small: Mutex<usize>,
     /// How long the log takes to answer.
     log_takes: Mutex<Duration>,
     /// How many fetches have asked for the log.
@@ -55,6 +59,8 @@ impl SlowLink {
             called_text: Mutex::default(),
             fails_at_end: Mutex::default(),
             at_once: Mutex::default(),
+            large_at_once: Mutex::default(),
+            not_small: Mutex::default(),
             log_takes: Mutex::default(),
             log_asked: Mutex::default(),
         })
@@ -168,8 +174,12 @@ impl SlowLink {
                 }),
             });
         }
-        {
-            let mut at_once = self.at_once.lock().unwrap();
+        let mut counts = vec![&self.at_once];
+        if file.len() > SMALL_FILE_BYTES {
+            counts.push(&self.large_at_once);
+        }
+        for count in &counts {
+            let mut at_once = count.lock().unwrap();
             at_once.0 += 1;
             at_once.1 = at_once.1.max(at_once.0);
         }
@@ -179,7 +189,9 @@ impl SlowLink {
             tokio::time::sleep(Duration::from_secs_f64(took)).await;
             *self.carried.lock().unwrap() += chunk.len();
         }
-        self.at_once.lock().unwrap().0 -= 1;
+        for count in counts {
+            count.lock().unwrap().0 -= 1;
+        }
         if std::mem::take(&mut *self.fails_at_end.lock().unwrap()) {
             return Err(RelayError::ServerBusy);
         }
@@ -200,6 +212,20 @@ impl SlowLink {
             RelayIoRequest::DownloadBlobs(request) | RelayIoRequest::DownloadFile(request) => {
                 let mut results = Vec::new();
                 for blob in &request.blobs {
+                    let too_large = |file: &Vec<u8>| {
+                        file.len() > SMALL_FILE_BYTES && hex_sha256(file) == blob.sha256
+                    };
+                    if request.likely_small && self.files.iter().any(too_large) {
+                        *self.not_small.lock().unwrap() += 1;
+                        results.push(Err(RelayError::BlobTooLarge {
+                            constraint: "MAX_INGEST_BLOB_BYTES",
+                            limit_bytes: SMALL_FILE_BYTES,
+                            observed: dohc_engine_sync::ObservedBytes::AtLeast(
+                                SMALL_FILE_BYTES + 1,
+                            ),
+                        }));
+                        continue;
+                    }
                     results.push(self.download(&blob.sha256, blob.part).await);
                 }
                 Ok(RelayIoResponse::DownloadBlobs(BlobDownloadBatchResponse {
@@ -387,6 +413,32 @@ async fn files_download_together_over_a_fast_link() {
     assert_eq!(answers, Vec::<String>::new(), "one fetch brings them");
     let most = link.at_once.lock().unwrap().1;
     assert_eq!(most, MAX_CONCURRENT_BLOB_DOWNLOADS);
+    assert_eq!(*link.not_small.lock().unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn small_files_fill_the_window_and_large_ones_do_not() {
+    let small = SlowLink::new(100, 2 * KIB, 4 * KIB * KIB);
+    let large = SlowLink::new(20, 512 * KIB, KIB).files.clone();
+    let mixed = SlowLink::with([small.files.clone(), large].concat(), 4 * KIB * KIB);
+    for link in [&small, &mixed] {
+        let answers = all_arrive(link, DEADLINE).await;
+        assert_eq!(answers, Vec::<String>::new(), "one fetch brings them");
+    }
+    assert_eq!(small.at_once.lock().unwrap().1, SMALL_FILE_WINDOW);
+    let most = mixed.large_at_once.lock().unwrap().1;
+    assert!(most <= MAX_CONCURRENT_BLOB_DOWNLOADS, "{most}");
+}
+
+/// What arrived of such a file is lost, which a slow link can't make up for.
+#[tokio::test(start_paused = true)]
+async fn only_the_first_large_files_among_small_ones_start_twice() {
+    let small = SlowLink::new(90, 2 * KIB, KIB).files.clone();
+    let large = SlowLink::new(10, 300 * KIB, KIB).files.clone();
+    let link = SlowLink::with([small, large].concat(), 128 * KIB);
+    all_arrive(&link, link.needs() * 3 / 2).await;
+    let not_small = *link.not_small.lock().unwrap();
+    assert!(not_small <= 2, "{not_small} started twice");
 }
 
 /// Whether a file still downloads after `then` ran, once one fetch began it.

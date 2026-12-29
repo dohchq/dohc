@@ -303,6 +303,14 @@ pub const MAX_BLOB_DOWNLOAD_BATCH: usize = 8;
 /// A typed update is a few bytes unless someone pastes. A larger one is read
 /// as any other blob is.
 pub const SMALL_BLOB_BYTES: usize = 16 * 1024;
+/// How many small files move at once each way. A file waits one round trip
+/// however small it is, so on a distant relay this sets the pace.
+pub const SMALL_FILE_WINDOW: usize = 16;
+/// Files up to this size may use the whole window, which then holds 1 MiB.
+pub const SMALL_FILE_BYTES: usize = 64 * 1024;
+/// The most files one download names. Twice the window, so that files keep
+/// arriving while the ones before them are stored.
+pub const MAX_FILE_DOWNLOAD_BATCH: usize = 2 * SMALL_FILE_WINDOW;
 /// The most blobs one `share_blobs` call names. Each body may run to
 /// `MAX_INGEST_BLOB_BYTES`, so this bounds what a share pull holds at once.
 pub const MAX_SHARE_BLOB_BATCH: usize = MAX_BLOB_DOWNLOAD_BATCH;
@@ -879,7 +887,7 @@ pub trait RelayTransport {
     fn blobs_have(&self, req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError>;
     fn upload_blob(&self, req: BlobUploadRequest) -> Result<(), RelayError>;
     fn upload_blobs(&self, requests: Vec<BlobUploadRequest>) -> Result<(), RelayError> {
-        if requests.is_empty() || requests.len() > MAX_BLOB_UPLOAD_BATCH {
+        if requests.is_empty() || requests.len() > MAX_SMALL_FILE_UPLOAD_BATCH {
             return Err(RelayError::InvalidResponse);
         }
         requests
@@ -1705,6 +1713,9 @@ impl PullContinuation {
 mod prepared_tests;
 
 pub const MAX_BLOB_UPLOAD_BATCH: usize = 4;
+/// The most files one upload holds, once the relay took the uploads before it
+/// quickly. `MAX_BLOB_UPLOAD_BATCH_BYTES` still limits their size together.
+pub const MAX_SMALL_FILE_UPLOAD_BATCH: usize = 128;
 /// The most pages of a share's log one pull reads while they hold nothing
 /// for the share. A page scans up to 10,000 of the owner's rows, about 170 ms
 /// on the relay plus a round trip, so 16 pages on a 400 ms round trip stay
@@ -6712,7 +6723,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             let width = if out_of_time {
                 1
             } else {
-                MAX_BLOB_UPLOAD_BATCH
+                content.upload_pace.files
             };
             let mut end = (page.uploaded_ops + width).min(ops.len());
             let batch = &ops[page.uploaded_ops..end];
@@ -6789,7 +6800,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     sha256: sha256.clone(),
                     bytes,
                 });
-                if uploads.len() == MAX_BLOB_UPLOAD_BATCH
+                if uploads.len() == content.upload_pace.files
                     || upload_bytes >= MAX_BLOB_UPLOAD_BATCH_BYTES
                 {
                     break;
@@ -6800,6 +6811,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     .iter()
                     .map(|upload| upload.sha256.clone())
                     .collect::<Vec<_>>();
+                content.upload_pace.sends(&uploaded[0]);
                 self.transport.upload_blobs(uploads)?;
                 for sha in uploaded {
                     missing.remove(&sha);
@@ -6808,6 +6820,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 continue;
             }
             page.uploaded_ops = end;
+            content.upload_pace.arrived();
         }
         Ok(page.uploaded_ops)
     }
@@ -6866,6 +6879,17 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 && chunk
                     .iter()
                     .all(|blob| state.uses.typed_updates.contains(&blob.sha256));
+            // Files go on past the batch, up to the next typed update.
+            let more = if likely_small {
+                0
+            } else {
+                state.pending[end..]
+                    .iter()
+                    .take(MAX_FILE_DOWNLOAD_BATCH - chunk.len())
+                    .take_while(|blob| !state.uses.typed_updates.contains(&blob.sha256))
+                    .count()
+            };
+            let chunk = &state.pending[state.next_blob_index..end + more];
             let received = self.hydrate_missing_blob_chunk(
                 store,
                 workspace_id,
@@ -6883,8 +6907,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
             state.arriving = received.arriving;
             // Part of a batch says nothing about the rest, which may be on its way.
-            state.last_batch_small =
-                received.blobs == chunk.len() && received.largest <= SMALL_BLOB_BYTES;
+            state.last_batch_small = received.blobs >= chunk.len().min(MAX_BLOB_DOWNLOAD_BATCH)
+                && received.largest <= SMALL_BLOB_BYTES;
             let after_chunk = store_mutation_stamp(store)?;
             // Our own chunk writes only advance `total_changes`; a changed
             // `opening` or `PRAGMA data_version` means another connection wrote

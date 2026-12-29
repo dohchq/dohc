@@ -73,6 +73,7 @@ mod tests {
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     /// Stands in for the 30 seconds a request has.
@@ -261,5 +262,73 @@ mod tests {
                 assert!(started.elapsed() < TIMEOUT, "{:?}", started.elapsed());
             });
         });
+    }
+
+    /// Uploads files of one byte to a server that answers each after a while,
+    /// but may refuse the fourth. Returns the most that waited for an answer
+    /// together, and how many came.
+    fn upload_many(files: usize, refused: bool) -> (Result<(), RelayError>, usize, usize) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let transport = transport(format!("http://{}", listener.local_addr().unwrap()));
+        let counts = Arc::new(Mutex::new((0, 0, 0)));
+        let seen = Arc::clone(&counts);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut stream, counts) = (stream.unwrap(), Arc::clone(&counts));
+                std::thread::spawn(move || {
+                    let mut byte = [0];
+                    loop {
+                        let mut head = Vec::new();
+                        while !head.ends_with(b"\r\n\r\n") {
+                            let Ok(1) = stream.read(&mut byte) else {
+                                return;
+                            };
+                            head.push(byte[0]);
+                        }
+                        // Each file is one byte.
+                        stream.read_exact(&mut byte).unwrap();
+                        {
+                            let mut counts = counts.lock().unwrap();
+                            counts.0 += 1;
+                            counts.1 = counts.1.max(counts.0);
+                            counts.2 += 1;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                        counts.lock().unwrap().0 -= 1;
+                        let (status, body) = if refused && byte[0] == 3 {
+                            ("503 Busy", r#"{"code":"server_busy"}"#)
+                        } else {
+                            ("200 OK", r#"{"ok":true}"#)
+                        };
+                        let answer = format!(
+                            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                            body.len()
+                        );
+                        stream.write_all(answer.as_bytes()).unwrap();
+                    }
+                });
+            }
+        });
+        let requests: Vec<_> = (0..files)
+            .map(|file| BlobUploadRequest {
+                workspace_id: "ws".into(),
+                replication_epoch: "epoch".into(),
+                stream_identity: "stream".into(),
+                sha256: hex_sha256(&[file as u8]),
+                bytes: vec![file as u8],
+            })
+            .collect();
+        let sent = transport.upload_files_cancellable(&requests, || false);
+        let (_, most, came) = *seen.lock().unwrap();
+        (sent, most, came)
+    }
+
+    #[test]
+    fn many_files_are_sent_a_window_at_a_time_until_one_is_refused() {
+        let window = dohc_engine_sync::SMALL_FILE_WINDOW;
+        assert_eq!(upload_many(3 * window, false), (Ok(()), window, 3 * window));
+        let (sent, most, came) = upload_many(3 * window, true);
+        assert_eq!(sent, Err(RelayError::ServerBusy));
+        assert!(most <= window && came < 3 * window, "{most} {came}");
     }
 }

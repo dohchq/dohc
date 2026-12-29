@@ -18,14 +18,14 @@ use dohc_engine_sync::{
     FileParts, FileUploadRequest, FileUploadResponse, HostedPullRequest, HostedPullResponse,
     HostedScope, KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse, KeyEnvelopeRequest,
     KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse, MAX_BLOB_DOWNLOAD_BATCH,
-    MAX_INGEST_BLOB_BYTES, MAX_PAYLOAD_JSON_BYTES, MAX_PULL_OPS, MAX_SHARE_BLOB_BATCH,
-    ObservedBytes, ProbeRequest, ProbeResponse, PullRequest, PullResponse, PushRequest,
-    PushResponse, RelayError, RelayTransport, ReplicationEnvelope, SMALL_BLOB_BYTES,
-    SeedClaimRequest, SeedClaimResult, ShareBlobRequest, ShareBlobUploadRequest,
-    ShareCollectionWriteRequest, ShareCollectionWriteResponse, ShareLogPushRequest,
-    ShareProposalChange, ShareProposalSubmitRequest, ShareProposalSubmitResponse,
-    ShareReachSignatures, ShareReplicationEnvelope, ShareViewRequest, ShareViewResponse,
-    SharedChannelRequest, SharedChannelResponse,
+    MAX_FILE_DOWNLOAD_BATCH, MAX_INGEST_BLOB_BYTES, MAX_PAYLOAD_JSON_BYTES, MAX_PULL_OPS,
+    MAX_SHARE_BLOB_BATCH, ObservedBytes, ProbeRequest, ProbeResponse, PullRequest, PullResponse,
+    PushRequest, PushResponse, RelayError, RelayTransport, ReplicationEnvelope, SMALL_BLOB_BYTES,
+    SMALL_FILE_BYTES, SMALL_FILE_WINDOW, SeedClaimRequest, SeedClaimResult, ShareBlobRequest,
+    ShareBlobUploadRequest, ShareCollectionWriteRequest, ShareCollectionWriteResponse,
+    ShareLogPushRequest, ShareProposalChange, ShareProposalSubmitRequest,
+    ShareProposalSubmitResponse, ShareReachSignatures, ShareReplicationEnvelope, ShareViewRequest,
+    ShareViewResponse, SharedChannelRequest, SharedChannelResponse,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ureq::http::{Response, Uri};
@@ -57,6 +57,9 @@ const MAX_CANCELLABLE_BODY_READ_WORKERS: usize = 4;
 /// Files that take longer than a request may have readers of their own, so that
 /// they keep none of the readers above from another workspace.
 const MAX_FILE_READ_WORKERS: usize = 4;
+/// Files read only if they are small have their own readers too, which hold
+/// `SMALL_FILE_BYTES` each.
+const MAX_SMALL_FILE_READ_WORKERS: usize = SMALL_FILE_WINDOW;
 /// A request that has moved no byte for this long fails. Any but a file's
 /// also fails when it takes this long in all.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -77,7 +80,7 @@ const MAX_BLOB_BODY_BYTES: usize = MAX_INGEST_BLOB_BYTES + 1;
 const BLOB_BODY_READ_LIMIT_BYTES: usize = MAX_BLOB_BODY_BYTES + 1;
 /// `ureq` keeps 3 idle connections to a host unless told otherwise, so a wider
 /// batch would open a connection, and pay its TLS handshake, on every batch.
-const MAX_IDLE_CONNECTIONS_PER_HOST: usize = MAX_SHARE_BLOB_BATCH;
+const MAX_IDLE_CONNECTIONS_PER_HOST: usize = SMALL_FILE_WINDOW;
 /// A `share_blobs` call downloads together as many blobs as fit in this many
 /// bytes, judged by the largest blob the call before it read. Downloads that
 /// overlap share the link, so a wide call of large blobs can miss a deadline
@@ -258,6 +261,8 @@ static CANCELLABLE_BODY_READ_WORKERS: std::sync::LazyLock<ReadWorkerBudget> =
     std::sync::LazyLock::new(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
 static FILE_READ_WORKERS: std::sync::LazyLock<ReadWorkerBudget> =
     std::sync::LazyLock::new(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
+static SMALL_FILE_READ_WORKERS: std::sync::LazyLock<ReadWorkerBudget> =
+    std::sync::LazyLock::new(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
 static CANCELLABLE_SMALL_BODY_READ_WORKERS: std::sync::LazyLock<ReadWorkerBudget> =
     std::sync::LazyLock::new(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
 static CANCELLABLE_COORDINATE_READ_WORKERS: std::sync::LazyLock<ReadWorkerBudget> =
@@ -284,6 +289,8 @@ enum BodyReader {
     Full,
     /// For a file that may take longer than a request.
     File,
+    /// For a file that is refused once it is over `SMALL_FILE_BYTES`.
+    SmallFile,
 }
 
 fn acquire_body_read_worker<C>(
@@ -303,6 +310,7 @@ where
             MAX_CANCELLABLE_BODY_READ_WORKERS,
         ),
         BodyReader::File => (&FILE_READ_WORKERS, MAX_FILE_READ_WORKERS),
+        BodyReader::SmallFile => (&SMALL_FILE_READ_WORKERS, MAX_SMALL_FILE_READ_WORKERS),
     };
     acquire_read_worker(workers, limit, cancelled)
 }
@@ -599,16 +607,25 @@ impl HttpRelayTransport {
     }
 
     /// [`Self::download_blobs_cancellable`], with time that grows with the size
-    /// a blob may have. It fails sooner once nothing arrives any more.
+    /// a blob may have. It fails sooner once nothing arrives any more. A
+    /// `likely_small` file over `SMALL_FILE_BYTES` is refused as too large.
     pub fn download_file_cancellable<C>(
         &self,
-        req: BlobDownloadBatchRequest,
+        mut req: BlobDownloadBatchRequest,
         cancelled: C,
     ) -> Result<BlobDownloadBatchResponse, RelayError>
     where
         C: Fn() -> bool,
     {
-        self.download_blobs_with(req, BodyReader::File, cancelled)
+        let reader = if req.likely_small {
+            for blob in &mut req.blobs {
+                blob.limit_bytes = blob.limit_bytes.min(SMALL_FILE_BYTES);
+            }
+            BodyReader::SmallFile
+        } else {
+            BodyReader::File
+        };
+        self.download_blobs_with(req, reader, cancelled)
     }
 
     fn download_blobs_with<C>(
@@ -620,7 +637,7 @@ impl HttpRelayTransport {
     where
         C: Fn() -> bool,
     {
-        if req.blobs.is_empty() || req.blobs.len() > MAX_BLOB_DOWNLOAD_BATCH {
+        if req.blobs.is_empty() || req.blobs.len() > MAX_FILE_DOWNLOAD_BATCH {
             return Err(RelayError::InvalidResponse);
         }
         if cancelled() {
@@ -672,7 +689,7 @@ impl HttpRelayTransport {
                     .agent
                     .get(&url)
                     .header("authorization", &self.authorization());
-                if reader == BodyReader::File {
+                if matches!(reader, BodyReader::File | BodyReader::SmallFile) {
                     let limit = file_limit(blob.limit_bytes);
                     request = request.config().timeout_global(Some(limit)).build();
                 }
@@ -844,14 +861,14 @@ impl HttpRelayTransport {
         )
     }
 
-    /// Sends a few files at once, for as long as they take over a slow link
-    /// while their bytes keep moving, and until `cancelled`.
+    /// Sends files, up to `SMALL_FILE_WINDOW` at once, for as long as they take
+    /// over a slow link while their bytes keep moving, and until `cancelled`.
     pub fn upload_files_cancellable(
         &self,
         files: &[BlobUploadRequest],
         cancelled: impl Fn() -> bool + Sync,
     ) -> Result<(), RelayError> {
-        if files.is_empty() || files.len() > dohc_engine_sync::MAX_BLOB_UPLOAD_BATCH {
+        if files.is_empty() || files.len() > dohc_engine_sync::MAX_SMALL_FILE_UPLOAD_BATCH {
             return Err(RelayError::InvalidResponse);
         }
         // They share one link.
@@ -860,10 +877,26 @@ impl HttpRelayTransport {
             return self.put_file(file, limit, &cancelled);
         }
         let cancelled = &cancelled;
+        let left = std::sync::Mutex::new(files.iter());
+        let next = || {
+            left.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next()
+        };
+        // The files after a failed one stay for the next push.
+        let failed = AtomicBool::new(false);
+        let send = || {
+            while !failed.load(Ordering::Relaxed)
+                && let Some(file) = next()
+            {
+                self.put_file(file, limit, cancelled)
+                    .inspect_err(|_| failed.store(true, Ordering::Relaxed))?;
+            }
+            Ok(())
+        };
         std::thread::scope(|scope| {
-            let jobs = files
-                .iter()
-                .map(|file| scope.spawn(move || self.put_file(file, limit, cancelled)))
+            let jobs = (0..files.len().min(SMALL_FILE_WINDOW))
+                .map(|_| scope.spawn(send))
                 .collect::<Vec<_>>();
             // Join every owned PUT before returning an error or allowing append.
             let results = jobs
@@ -1269,6 +1302,7 @@ fn configured_agent(
         .http_status_as_error(false)
         .https_only(!allow_insecure_loopback)
         .max_redirects(0)
+        .max_idle_connections(MAX_IDLE_CONNECTIONS_PER_HOST)
         .max_idle_connections_per_host(MAX_IDLE_CONNECTIONS_PER_HOST)
         .middleware(relay_middleware(endpoint_key, relay_accepts_gzip_request));
     let builder = if let Some(tls_config) = tls_config {

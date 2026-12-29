@@ -101,7 +101,9 @@ impl Relay {
     fn answer(&mut self, request: &RelayIoRequest) -> RelayIoResponse {
         match request {
             RelayIoRequest::UploadBlobs(requests) => {
-                assert!((2..=dohc_engine_sync::MAX_BLOB_UPLOAD_BATCH).contains(&requests.len()));
+                assert!(
+                    (2..=dohc_engine_sync::MAX_SMALL_FILE_UPLOAD_BATCH).contains(&requests.len())
+                );
                 for request in requests {
                     self.answer(&RelayIoRequest::UploadBlob(request.clone()));
                 }

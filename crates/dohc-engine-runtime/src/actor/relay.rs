@@ -2090,7 +2090,8 @@ where
 /// Fan one deterministic bridge request into bounded blocking GETs. At the
 /// 20 MiB widest ceiling, four active bodies plus eight capped ordered replies
 /// bound blob bytes held here to 240 MiB, plus allocator and request overhead.
-/// `FileDownloads` holds about eight more replies that wait for their fetch.
+/// `FileDownloads` holds about eight more replies that wait for their fetch,
+/// and up to 32 small ones, 2 MiB in all.
 /// Typed updates run all at once. The transport still reads four large bodies.
 async fn execute_blob_download_batch<F>(
     request: BlobDownloadBatchRequest,
