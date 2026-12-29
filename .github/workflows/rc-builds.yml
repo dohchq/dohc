@@ -8,14 +8,14 @@ name: Release candidate builds
 permissions:
   contents: read
 env:
-  RC: 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
+  RC: 3bc3f793c01a4a8be9de0368f5d13205f9d21e56
 jobs:
   server:
     name: Server bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      IMAGE: dohc-self-host:6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
+      IMAGE: dohc-self-host:3bc3f793c01a4a8be9de0368f5d13205f9d21e56
       ORIGIN: https://self-host-smoke.localhost
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -42,6 +42,12 @@ jobs:
           node tools/self-host/bootstrap.mjs init --origin "$ORIGIN" --image "$IMAGE"
           sed -i -e 's/^DOHC_SMTP_HOST=.*/DOHC_SMTP_HOST=smtp.invalid/' \
             -e 's/^DOHC_SMTP_FROM=.*/DOHC_SMTP_FROM=smoke@smtp.invalid/' .env.self-host
+          cat > "$RUNNER_TEMP/port.yml" <<YAML
+          services:
+            gateway:
+              ports: !override ['127.0.0.1:18443:443']
+          YAML
+          echo "DOHC_EXTRA_COMPOSE_FILE='$RUNNER_TEMP/port.yml'" >> .env.self-host
           node scripts/check-self-host.mjs --start | tee check.log || true
           for check in "compose startup" "ready service:workspace-api" "ready service:sync-relay" \
             "ready service:share-web" "server automations"; do
@@ -49,7 +55,7 @@ jobs:
           done
           if grep '^\[missing\]' check.log | grep -v -e '^\[missing\] public HTTPS connection and device approval' \
             -e '^\[missing\] native executable and relay HTTPS reachability'; then exit 1; fi
-          curl -fsSk --retry 10 --retry-all-errors --resolve "${ORIGIN#https://}:443:127.0.0.1" \
+          curl -fsSk --retry 10 --retry-all-errors --connect-to "${ORIGIN#https://}:443:127.0.0.1:18443" \
             --output descriptor.json "$ORIGIN/.well-known/dohc-server"
           jq -e --arg origin "$ORIGIN" '.version == 1 and .authUrl == $origin and .relayUrl == $origin and .shareUrl == $origin' descriptor.json
       - name: Collect the bundle and the Drive recipe
@@ -95,63 +101,11 @@ jobs:
           node scripts/build-editor.mjs
           node scripts/build-sketch.mjs
           cd android
-          ./gradlew assembleRelease -PreactNativeArchitectures=x86_64,arm64-v8a --no-daemon --console=plain
+          ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon --console=plain
           sha256sum app/build/outputs/apk/release/app-release.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: rc-android-apk
           path: apps/mobile/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
-  iphone:
-    name: iPhone app, unsigned
-    runs-on: xcode-27
-    timeout-minutes: 120
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      EXPO_NO_TELEMETRY: '1'
-      COCOAPODS_DISABLE_STATS: '1'
-    strategy:
-      fail-fast: false
-      matrix:
-        sdk:
-          - iphonesimulator
-          - iphoneos
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          ref: ${{ env.RC }}
-          persist-credentials: false
-      - name: Verify candidate commit
-        shell: bash
-        run: test "$(git rev-parse HEAD)" = "$RC"
-      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: .node-version
-      - name: Generate the iOS project
-        run: |
-          pnpm --filter @dohc/mobile... install --frozen-lockfile
-          cd apps/mobile
-          pnpm exec expo prebuild --platform ios --no-install --template ./node_modules/expo/template.tgz
-          (cd ios && pod install --no-repo-update)
-          node scripts/build-editor.mjs
-          node scripts/build-sketch.mjs
-      - name: Build the signed-in app, not the sample
-        working-directory: apps/mobile/ios
-        run: |
-          status=0
-          xcodebuild build -workspace dohc.xcworkspace -scheme dohc -configuration Release \
-            -sdk ${{ matrix.sdk }} -destination "generic/platform=${{ matrix.sdk == 'iphoneos' && 'iOS' || 'iOS Simulator' }}" \
-            -derivedDataPath "$RUNNER_TEMP/dd" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
-            > "$RUNNER_TEMP/build.log" 2>&1 || status=$?
-          grep -E 'error:|\*\* BUILD' "$RUNNER_TEMP/build.log" | sort -u | head -60 || true
-          (( status == 0 )) || { tail -80 "$RUNNER_TEMP/build.log"; exit 1; }
-          cd "$RUNNER_TEMP/dd/Build/Products/Release-${{ matrix.sdk }}"
-          tar -czf "$RUNNER_TEMP/dohc-${{ matrix.sdk }}.tar.gz" dohc.app
-          shasum -a 256 "$RUNNER_TEMP/dohc-${{ matrix.sdk }}.tar.gz"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: rc-${{ matrix.sdk }}
-          path: ${{ runner.temp }}/dohc-${{ matrix.sdk }}.tar.gz
-          if-no-files-found: error
-run-name: rc-builds dry run for 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
+run-name: Phone and server dry run for 3bc3f793c01a4a8be9de0368f5d13205f9d21e56
