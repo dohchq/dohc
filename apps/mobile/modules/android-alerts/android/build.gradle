@@ -12,6 +12,8 @@ android {
 
 dependencies {
   implementation 'androidx.core:core:1.17.0'
+  // RequestsPackage.kt sets up React Native's HTTP client.
+  implementation 'com.facebook.react:react-android'
   // Google's push service without a Firebase project. The connector keeps each registration's keys and decrypts, and
   // the embedded distributor registers with Google Play services.
   implementation 'org.unifiedpush.android:connector:3.3.6'
