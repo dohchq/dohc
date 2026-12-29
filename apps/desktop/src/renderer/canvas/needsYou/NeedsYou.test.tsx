@@ -1334,7 +1334,7 @@ it("puts a written answer under the first message of the question's replies", as
   );
 });
 
-it("keeps a saved reply's receipt still when dohc couldn't read which reply settled the question", async () => {
+it("keeps a saved reply for retry when switching homes hid the resolution result", async () => {
   const { desktop } = stubHome([NAME]);
   desktop.sendChatMessage.mockResolvedValueOnce({
     message: { id: "reply", threadId: "t" },
@@ -1345,8 +1345,13 @@ it("keeps a saved reply's receipt still when dohc couldn't read which reply sett
   fireEvent.change(await list.findByTestId("needs-you-answer"), { target: { value: "Fair" } });
   const pop = vi.spyOn(motion, "popMark");
   fireEvent.click(list.getByTestId("needs-you-send"));
-  expect((await list.findByTestId("needs-you-sent")).textContent).toBe("Sent to Nova: Fair");
+  const retry = await list.findByTestId("needs-you-mark-again");
   expect(pop).not.toHaveBeenCalled();
+  fireEvent.click(retry);
+  expect(await list.findByText("All clear")).toBeTruthy();
+  expect(desktop.resolveChatDecision).toHaveBeenCalledWith(
+    expect.objectContaining({ resolvedByMessageId: "reply" }),
+  );
   expect(desktop.sendChatMessage).toHaveBeenCalledTimes(1);
 });
 

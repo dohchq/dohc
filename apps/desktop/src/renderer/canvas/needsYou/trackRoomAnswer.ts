@@ -49,7 +49,11 @@ export function trackRoomAnswer(
     }
     return (result) => {
       for (const { id, messageId, chosenOption, end } of pending) {
-        if (result?.resolveFailures?.some((f) => f.messageId === messageId)) {
+        // A switch of homes may leave only the saved reply ID in the receipt.
+        if (
+          result &&
+          ("failure" in result || result.resolveFailures?.some((f) => f.messageId === messageId))
+        ) {
           const posted = { messageId: result.message.id, body: send.body, chosenOption };
           drafts.setChat(id, (current) => ({ ...current, posted }));
         } else if (result && stack.holds(id) && !drafts.written(id)) {

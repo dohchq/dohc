@@ -174,7 +174,7 @@ export function ChatLane(props: {
       const finish = props.onAnswering?.(send, history);
       if (finish === null) return null;
       if (!send.messageId || !send.resolves) return finish ?? (() => {});
-      beginPollSend(answers, send.resolves, send.messageId);
+      beginPollSend(answers, send.resolves, send.messageId, send.parentMessageId);
       const sent = takeAnswers(
         answers,
         send.resolves.map(({ messageId }) => messageId),
@@ -182,7 +182,7 @@ export function ChatLane(props: {
       return (result) => {
         finish?.(result);
         // On partial success the Room clears each draft as its decision lands.
-        if (result && !result.resolveFailures?.length) sent();
+        if (result && !("failure" in result) && !result.resolveFailures?.length) sent();
       };
     },
   });
@@ -394,6 +394,7 @@ export function ChatLane(props: {
       return answer(
         {
           threadId: target,
+          messageId: `message-${crypto.randomUUID()}`,
           body,
           ...(root !== undefined && postThreadIds.includes(root)
             ? {}
@@ -684,6 +685,7 @@ export function ChatLane(props: {
     resetKey: `${workspaceId}:${channelId}`,
     inlineNotes: true,
     answers,
+    replyDraft: room.replyDraft,
     messages: shownMessages,
     decisionsByMessage,
     isExcluded: isExcludedFromBatch,
@@ -837,7 +839,9 @@ export function ChatLane(props: {
         show({ decisions: [resolved] });
         void refresh();
       } catch (error) {
-        if (current === token.current) onError("dohc could not mark the question answered.", error);
+        if (current !== token.current) return;
+        onError("dohc could not mark the question answered.", error);
+        void refresh();
       } finally {
         if (current === token.current) setSending(false);
       }
@@ -1158,6 +1162,11 @@ export function ChatLane(props: {
         }
         banner={
           <>
+            {props.privateRoom && pending.sessionState === "failed" && (
+              <RetryRow testId="chats-lane-session-retry" onRetry={pending.retrySession}>
+                dohc could not check who is signed in.
+              </RetryRow>
+            )}
             {computerPausedStrip ? (
               <PausedDispatchLine
                 testIdPrefix="chats-lane"
@@ -1220,11 +1229,6 @@ export function ChatLane(props: {
               testIdPrefix="chats-lane"
               className="mx-5 mb-2"
             />
-            {props.privateRoom && pending.sessionState === "failed" && (
-              <RetryRow testId="chats-lane-session-retry" onRetry={pending.retrySession}>
-                dohc could not check who is signed in.
-              </RetryRow>
-            )}
             <TextDraftValue draft={text}>
               {(value) => (
                 <MentionComposer

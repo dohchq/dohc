@@ -47,7 +47,13 @@ const UnsentAnswer = z.object({
   notes: z.record(z.string().regex(/^\d+$/), z.string()),
   other: z.string(),
   // The reply may reach disk before the decision or its acknowledgement.
-  attempt: z.object({ messageId: z.string(), chosenOption: z.string().optional() }).optional(),
+  attempt: z
+    .object({
+      messageId: z.string(),
+      chosenOption: z.string().optional(),
+      replyRoot: z.string().optional(),
+    })
+    .optional(),
 });
 type UnsentAnswer = z.infer<typeof UnsentAnswer>;
 
@@ -132,11 +138,12 @@ export function beginPollSend(
   answers: TextDraft,
   targets: readonly ChatResolveTarget[],
   replyId: string,
+  replyRoot?: string,
 ) {
   const next = readAnswers(answers.get());
   for (const { messageId, chosenOption } of targets) {
     const draft = next[messageId] ?? { notes: {}, other: "" };
-    next[messageId] = { ...draft, attempt: { messageId: replyId, chosenOption } };
+    next[messageId] = { ...draft, attempt: { messageId: replyId, chosenOption, replyRoot } };
   }
   saveAnswers(answers, next);
 }
@@ -363,19 +370,31 @@ export function useBatchPolls(input: {
   resetKey: string;
   // Holds the unsent answers, so they outlast the view.
   answers: TextDraft;
+  replyDraft: (messageId: string) => TextDraft;
   inlineNotes?: boolean;
   locked?: boolean;
   messages: readonly ChatMessageRecord[];
   decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>;
   isExcluded?: (message: ChatMessageRecord) => boolean;
 }) {
-  const { resetKey, answers, inlineNotes, locked, messages, decisionsByMessage, isExcluded } =
-    input;
+  const {
+    resetKey,
+    answers,
+    replyDraft,
+    inlineNotes,
+    locked,
+    messages,
+    decisionsByMessage,
+    isExcluded,
+  } = input;
   const [sticky, setSticky] = useState<StickyBatchAnchor | null>(null);
   const saved = useSyncExternalStore(answers.subscribe, answers.get, answers.get);
   const stored = useMemo(() => readAnswers(saved), [saved]);
   const posted = useMemo(() => {
-    const found = new Map<string, NonNullable<UnsentAnswer["attempt"]>>();
+    const found = new Map<
+      string,
+      NonNullable<UnsentAnswer["attempt"]> & { reply: ChatMessageRecord }
+    >();
     const attempts = Object.entries(stored).filter(([, draft]) => draft.attempt);
     if (!attempts.length) return found;
     const replies = new Map(messages.map((m) => [m.id, m]));
@@ -385,9 +404,10 @@ export function useBatchPolls(input: {
       if (
         reply &&
         reply.deletedAtMs === undefined &&
-        reply.threadId === decisionsByMessage.get(id)?.threadId
+        reply.threadId === decisionsByMessage.get(id)?.threadId &&
+        (!attempt.replyRoot || reply.parentMessageId === attempt.replyRoot)
       )
-        found.set(id, attempt);
+        found.set(id, { ...attempt, reply });
     }
     return found;
   }, [stored, messages, decisionsByMessage]);
@@ -447,13 +467,26 @@ export function useBatchPolls(input: {
   );
   useEffect(() => {
     if (answers.get() !== saved) return;
-    const resolved = Object.keys(stored).filter(
-      (id) =>
-        decisionsByMessage.get(id)?.state === "resolved" &&
-        (posted.has(id) || !writtenPollAnswers(stored[id]).length),
-    );
-    if (resolved.length) takeAnswers(answers, resolved)();
-  }, [answers, decisionsByMessage, saved, stored, posted]);
+    const next = { ...stored };
+    let changed = false;
+    for (const [id, draft] of Object.entries(stored)) {
+      const decision = decisionsByMessage.get(id);
+      const sent = posted.get(id);
+      // Written answers live in the thread composer. Reconcile it once,
+      // without erasing a follow-up typed while the answer was saving.
+      if (sent?.replyRoot && !decision?.options?.length) {
+        const text = replyDraft(sent.replyRoot);
+        if (text.get().trim() === sent.reply.body) text.set("");
+        next[id] = { ...draft, attempt: { messageId: sent.messageId } };
+        changed = true;
+      }
+      if (decision?.state === "resolved" && (sent || !writtenPollAnswers(draft).length)) {
+        delete next[id];
+        changed = true;
+      }
+    }
+    if (changed) saveAnswers(answers, next);
+  }, [answers, replyDraft, decisionsByMessage, saved, stored, posted]);
 
   useEffect(() => {
     setSticky(null);

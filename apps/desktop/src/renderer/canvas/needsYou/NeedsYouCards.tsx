@@ -231,10 +231,14 @@ function useChatAnswer(
           ? result.resolved?.find((each) => each.messageId === messageId)?.resolvedByMessageId
           : undefined;
       const second = winner !== undefined && winner !== result.message.id;
-      if (open || second) {
+      if (open || "failure" in result || second) {
         const posted = { messageId: result.message.id, body, ...choice };
         drafts.setChat(id, (current) => ({ ...current, posted }));
         if (open) return withErrorWords(NOT_MARKED, open.failure);
+        if ("failure" in result) {
+          void retry();
+          return withErrorWords(NOT_MARKED, result.failure);
+        }
         home.notice("Someone answered this first. Your answer was sent too.");
         if (drafts.written(id)) {
           stack.ended(id, true);
@@ -404,7 +408,7 @@ export function DecisionWidget({
       ) : (
         <>
           {!waiting && !sending && <p>Answer this question in Room.</p>}
-          {roomDraft && <p>Finish your draft in Room.</p>}
+          {roomDraft && !draft.posted && <p>Finish your draft in Room.</p>}
           {error && (
             <p role="alert" className="cv-needs-failure">
               {error}
@@ -955,7 +959,12 @@ export function RoomAnswer({
               ? unsentChatAnswers(store.drafts.chat(id))
               : [...store.drafts.thread(id).values()].map((a) => a.text.trim()).filter(Boolean)
           }
-          unsure={failure !== null}
+          unsure={
+            failure !== null ||
+            (question.kind === "chat" &&
+              !!store.drafts.chat(id).attempt &&
+              !store.drafts.chat(id).posted)
+          }
           next={() => {
             stack.leave(id);
             back();

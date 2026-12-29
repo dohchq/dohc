@@ -30,6 +30,15 @@ describe("wikilinkTargets", () => {
     );
   });
 
+  it("keeps the extension when a sibling already owns the shorter name", () => {
+    const files = ["Trip.md", "Trip", "routes/Trip #2.md", "routes/Trip #2", "Note.md"];
+    const link = wikilinkTargets(files);
+    const resolver = linkResolver(files);
+    for (const target of ["Trip.md", "routes/Trip #2.md"]) {
+      expect(resolver.resolve("Note.md", link("Note.md", target), "wikilink")).toBe(target);
+    }
+  });
+
   it("keeps the path for a name the engine would read as a scheme or trim", () => {
     const paths = [`${canvas}/Notes.md`, `${canvas}/Re: Packing.md`, `${canvas}/ Packing.md`];
     expect(wikilinkTarget(`${canvas}/Notes.md`, `${canvas}/Re: Packing.md`, paths)).toBe(

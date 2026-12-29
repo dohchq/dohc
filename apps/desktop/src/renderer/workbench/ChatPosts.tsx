@@ -483,7 +483,9 @@ export function DecisionStatus(props: {
       setOtherError(null);
       const sent = await props.onFreeForm(trimmed);
       if (sent !== false) {
-        setOtherText("");
+        // A controlled draft belongs to the sender. It may still need the
+        // saved reply's ID to finish marking the question answered.
+        setOwnOtherText("");
         setOtherOpen(false);
       }
       return;
@@ -491,7 +493,7 @@ export function DecisionStatus(props: {
     if (activeOption !== undefined && props.onAnswerOption) {
       const sent = await props.onAnswerOption(activeOption, props.note?.text);
       if (sent !== false) {
-        setStagedOption(undefined);
+        setOwnSelectedOption(undefined);
       }
     }
   };
