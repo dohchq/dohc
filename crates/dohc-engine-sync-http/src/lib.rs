@@ -18,14 +18,14 @@ use dohc_engine_sync::{
     FileParts, FileUploadRequest, FileUploadResponse, HostedPullRequest, HostedPullResponse,
     HostedScope, KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse, KeyEnvelopeRequest,
     KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse, MAX_BLOB_DOWNLOAD_BATCH,
-    MAX_FILE_DOWNLOAD_BATCH, MAX_INGEST_BLOB_BYTES, MAX_PAYLOAD_JSON_BYTES, MAX_PULL_OPS,
-    MAX_SHARE_BLOB_BATCH, ObservedBytes, ProbeRequest, ProbeResponse, PullRequest, PullResponse,
-    PushRequest, PushResponse, RelayError, RelayTransport, ReplicationEnvelope, SMALL_BLOB_BYTES,
-    SMALL_FILE_BYTES, SMALL_FILE_WINDOW, SeedClaimRequest, SeedClaimResult, ShareBlobRequest,
-    ShareBlobUploadRequest, ShareCollectionWriteRequest, ShareCollectionWriteResponse,
-    ShareLogPushRequest, ShareProposalChange, ShareProposalSubmitRequest,
-    ShareProposalSubmitResponse, ShareReachSignatures, ShareReplicationEnvelope, ShareViewRequest,
-    ShareViewResponse, SharedChannelRequest, SharedChannelResponse,
+    MAX_INGEST_BLOB_BYTES, MAX_PAYLOAD_JSON_BYTES, MAX_PULL_OPS, MAX_SHARE_BLOB_BATCH,
+    ObservedBytes, ProbeRequest, ProbeResponse, PullRequest, PullResponse, PushRequest,
+    PushResponse, RelayError, RelayTransport, ReplicationEnvelope, SMALL_BLOB_BYTES,
+    SeedClaimRequest, SeedClaimResult, ShareBlobRequest, ShareBlobUploadRequest,
+    ShareCollectionWriteRequest, ShareCollectionWriteResponse, ShareLogPushRequest,
+    ShareProposalChange, ShareProposalSubmitRequest, ShareProposalSubmitResponse,
+    ShareReachSignatures, ShareReplicationEnvelope, ShareViewRequest, ShareViewResponse,
+    SharedChannelRequest, SharedChannelResponse,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ureq::http::{Response, Uri};
@@ -57,9 +57,9 @@ const MAX_CANCELLABLE_BODY_READ_WORKERS: usize = 4;
 /// Files that take longer than a request may have readers of their own, so that
 /// they keep none of the readers above from another workspace.
 const MAX_FILE_READ_WORKERS: usize = 4;
-/// Files read only if they are small have their own readers too, which hold
-/// `SMALL_FILE_BYTES` each.
-const MAX_SMALL_FILE_READ_WORKERS: usize = SMALL_FILE_WINDOW;
+/// So do the files that are likely small, which go past those four. One that is
+/// larger than `SMALL_BLOB_BYTES` waits for a file reader before it goes on.
+const MAX_SMALL_FILE_READ_WORKERS: usize = dohc_engine_sync::FILE_WINDOW - MAX_FILE_READ_WORKERS;
 /// A request that has moved no byte for this long fails. Any but a file's
 /// also fails when it takes this long in all.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -80,7 +80,7 @@ const MAX_BLOB_BODY_BYTES: usize = MAX_INGEST_BLOB_BYTES + 1;
 const BLOB_BODY_READ_LIMIT_BYTES: usize = MAX_BLOB_BODY_BYTES + 1;
 /// `ureq` keeps 3 idle connections to a host unless told otherwise, so a wider
 /// batch would open a connection, and pay its TLS handshake, on every batch.
-const MAX_IDLE_CONNECTIONS_PER_HOST: usize = SMALL_FILE_WINDOW;
+const MAX_IDLE_CONNECTIONS_PER_HOST: usize = MAX_SHARE_BLOB_BATCH;
 /// A `share_blobs` call downloads together as many blobs as fit in this many
 /// bytes, judged by the largest blob the call before it read. Downloads that
 /// overlap share the link, so a wide call of large blobs can miss a deadline
@@ -289,7 +289,7 @@ enum BodyReader {
     Full,
     /// For a file that may take longer than a request.
     File,
-    /// For a file that is refused once it is over `SMALL_FILE_BYTES`.
+    /// For such a file that is likely small.
     SmallFile,
 }
 
@@ -607,20 +607,16 @@ impl HttpRelayTransport {
     }
 
     /// [`Self::download_blobs_cancellable`], with time that grows with the size
-    /// a blob may have. It fails sooner once nothing arrives any more. A
-    /// `likely_small` file over `SMALL_FILE_BYTES` is refused as too large.
+    /// a blob may have. It fails sooner once nothing arrives any more.
     pub fn download_file_cancellable<C>(
         &self,
-        mut req: BlobDownloadBatchRequest,
+        req: BlobDownloadBatchRequest,
         cancelled: C,
     ) -> Result<BlobDownloadBatchResponse, RelayError>
     where
         C: Fn() -> bool,
     {
         let reader = if req.likely_small {
-            for blob in &mut req.blobs {
-                blob.limit_bytes = blob.limit_bytes.min(SMALL_FILE_BYTES);
-            }
             BodyReader::SmallFile
         } else {
             BodyReader::File
@@ -637,7 +633,7 @@ impl HttpRelayTransport {
     where
         C: Fn() -> bool,
     {
-        if req.blobs.is_empty() || req.blobs.len() > MAX_FILE_DOWNLOAD_BATCH {
+        if req.blobs.is_empty() || req.blobs.len() > MAX_BLOB_DOWNLOAD_BATCH {
             return Err(RelayError::InvalidResponse);
         }
         if cancelled() {
@@ -861,14 +857,14 @@ impl HttpRelayTransport {
         )
     }
 
-    /// Sends files, up to `SMALL_FILE_WINDOW` at once, for as long as they take
-    /// over a slow link while their bytes keep moving, and until `cancelled`.
+    /// Sends files, up to `FILE_WINDOW` at once, for as long as they take over a
+    /// slow link while their bytes keep moving, and until `cancelled`.
     pub fn upload_files_cancellable(
         &self,
         files: &[BlobUploadRequest],
         cancelled: impl Fn() -> bool + Sync,
     ) -> Result<(), RelayError> {
-        if files.is_empty() || files.len() > dohc_engine_sync::MAX_SMALL_FILE_UPLOAD_BATCH {
+        if files.is_empty() || files.len() > dohc_engine_sync::MAX_FILE_UPLOAD_BATCH {
             return Err(RelayError::InvalidResponse);
         }
         // They share one link.
@@ -876,26 +872,19 @@ impl HttpRelayTransport {
         if let [file] = files {
             return self.put_file(file, limit, &cancelled);
         }
-        let cancelled = &cancelled;
-        let left = std::sync::Mutex::new(files.iter());
-        let next = || {
-            left.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .next()
-        };
-        // The files after a failed one stay for the next push.
+        let next = std::sync::atomic::AtomicUsize::new(0);
         let failed = AtomicBool::new(false);
         let send = || {
             while !failed.load(Ordering::Relaxed)
-                && let Some(file) = next()
+                && let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed))
             {
-                self.put_file(file, limit, cancelled)
+                self.put_file(file, limit, &cancelled)
                     .inspect_err(|_| failed.store(true, Ordering::Relaxed))?;
             }
             Ok(())
         };
         std::thread::scope(|scope| {
-            let jobs = (0..files.len().min(SMALL_FILE_WINDOW))
+            let jobs = (0..files.len().min(dohc_engine_sync::FILE_WINDOW))
                 .map(|_| scope.spawn(send))
                 .collect::<Vec<_>>();
             // Join every owned PUT before returning an error or allowing append.
@@ -903,6 +892,9 @@ impl HttpRelayTransport {
                 .into_iter()
                 .map(|job| job.join().unwrap_or(Err(RelayError::InvalidResponse)))
                 .collect::<Vec<_>>();
+            if results.contains(&Err(RelayError::Unauthorized)) {
+                return Err(RelayError::Unauthorized);
+            }
             results.into_iter().collect()
         })
     }
@@ -1191,7 +1183,7 @@ fn read_response_body(
     let worker = std::thread::Builder::new()
         .name("dohc-relay-body-read".to_owned())
         .spawn(move || {
-            let mut small = body_reader == BodyReader::Small;
+            let mut small = matches!(body_reader, BodyReader::Small | BodyReader::SmallFile);
             let mut bytes = Vec::new();
             let mut chunk = [0_u8; 64 * 1024];
             loop {
@@ -1233,7 +1225,11 @@ fn read_response_body(
         match message_rx.recv_timeout(CANCELLABLE_BODY_READ_POLL_INTERVAL) {
             Ok(BodyReadWorkerMessage::Progress) => {}
             Ok(BodyReadWorkerMessage::Larger) => {
-                let _ = full_reader_tx.send(acquire_body_read_worker(BodyReader::Full, cancelled)?);
+                let larger = match body_reader {
+                    BodyReader::SmallFile => BodyReader::File,
+                    _ => BodyReader::Full,
+                };
+                let _ = full_reader_tx.send(acquire_body_read_worker(larger, cancelled)?);
             }
             Ok(BodyReadWorkerMessage::Finished(result)) => {
                 worker.join().map_err(|_| RelayError::InvalidResponse)?;
@@ -1302,7 +1298,6 @@ fn configured_agent(
         .http_status_as_error(false)
         .https_only(!allow_insecure_loopback)
         .max_redirects(0)
-        .max_idle_connections(MAX_IDLE_CONNECTIONS_PER_HOST)
         .max_idle_connections_per_host(MAX_IDLE_CONNECTIONS_PER_HOST)
         .middleware(relay_middleware(endpoint_key, relay_accepts_gzip_request));
     let builder = if let Some(tls_config) = tls_config {
@@ -2581,7 +2576,7 @@ mod tests {
     #[cfg(debug_assertions)]
     fn downloading(
         length: usize,
-        likely_small: bool,
+        reader: BodyReader,
         cancelled: Arc<std::sync::atomic::AtomicBool>,
     ) -> std::sync::mpsc::Receiver<Result<usize, RelayError>> {
         let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
@@ -2601,18 +2596,19 @@ mod tests {
                 "token",
             )
             .expect("transport");
-            let response = transport.download_blobs_cancellable(
+            let response = transport.download_blobs_with(
                 BlobDownloadBatchRequest {
                     workspace_id: "workspace".to_owned(),
                     replication_epoch: "epoch".to_owned(),
                     stream_identity: "stream".to_owned(),
-                    likely_small,
+                    likely_small: false,
                     blobs: vec![dohc_engine_sync::BlobDownloadSpec {
                         sha256: "blob".to_owned(),
                         limit_bytes: 4 * 1024 * 1024,
                         part: None,
                     }],
                 },
+                reader,
                 || cancelled.load(std::sync::atomic::Ordering::SeqCst),
             );
             let _ =
@@ -2664,22 +2660,33 @@ mod tests {
     #[test]
     #[cfg(debug_assertions)]
     fn a_typed_update_passes_large_bodies_and_a_large_one_waits_for_their_reader() {
+        small_passes_large(BodyReader::Small, BodyReader::Full);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_small_file_passes_large_files_and_a_large_one_waits_for_their_reader() {
+        small_passes_large(BodyReader::SmallFile, BodyReader::File);
+    }
+
+    #[cfg(debug_assertions)]
+    fn small_passes_large(small: BodyReader, large: BodyReader) {
         use std::sync::atomic::{AtomicBool, Ordering};
         const LARGE: usize = 3 * 1024 * 1024;
         let patience = Duration::from_secs(10);
         let still = Duration::from_millis(300);
         let running = || Arc::new(AtomicBool::new(false));
         let mut large_bodies = (0..MAX_CANCELLABLE_BODY_READ_WORKERS)
-            .map(|_| acquire_body_read_worker(BodyReader::Full, &|| false).expect("a free reader"))
+            .map(|_| acquire_body_read_worker(large, &|| false).expect("a free reader"))
             .collect::<Vec<_>>();
 
-        let key = downloading(SMALL_BLOB_BYTES, true, running());
+        let key = downloading(SMALL_BLOB_BYTES, small, running());
         assert_eq!(key.recv_timeout(patience), Ok(Ok(SMALL_BLOB_BYTES)));
 
         let cancelled = running();
-        let dropped = downloading(LARGE, true, Arc::clone(&cancelled));
-        let paste = downloading(LARGE, true, running());
-        let file = downloading(8, false, running());
+        let dropped = downloading(LARGE, small, Arc::clone(&cancelled));
+        let paste = downloading(LARGE, small, running());
+        let file = downloading(8, large, running());
         for waiting in [&dropped, &paste, &file] {
             assert!(waiting.recv_timeout(still).is_err(), "no reader is free");
         }
@@ -2695,8 +2702,12 @@ mod tests {
         // Every small reader came back, the cancelled one included.
         let deadline = std::time::Instant::now() + patience;
         let late = || std::time::Instant::now() > deadline;
-        let small_readers = (0..MAX_CANCELLABLE_SMALL_BODY_READ_WORKERS)
-            .map(|_| acquire_body_read_worker(BodyReader::Small, &late))
+        let readers = match small {
+            BodyReader::SmallFile => MAX_SMALL_FILE_READ_WORKERS,
+            _ => MAX_CANCELLABLE_SMALL_BODY_READ_WORKERS,
+        };
+        let small_readers = (0..readers)
+            .map(|_| acquire_body_read_worker(small, &late))
             .collect::<Result<Vec<_>, _>>();
         assert!(small_readers.is_ok(), "a small reader was never returned");
     }

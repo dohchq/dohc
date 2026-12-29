@@ -69,11 +69,12 @@ mod tests {
     use dohc_engine_storage::hex_sha256;
     use dohc_engine_sync::{
         BlobDownloadBatchRequest, BlobDownloadBatchResponse, BlobDownloadSpec, BlobUploadRequest,
-        RelayError,
+        FILE_WINDOW, RelayError,
     };
     use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::sync::{Arc, Mutex};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     /// Stands in for the 30 seconds a request has.
@@ -264,71 +265,87 @@ mod tests {
         });
     }
 
-    /// Uploads files of one byte to a server that answers each after a while,
-    /// but may refuse the fourth. Returns the most that waited for an answer
-    /// together, and how many came.
-    fn upload_many(files: usize, refused: bool) -> (Result<(), RelayError>, usize, usize) {
+    /// Sends 16 files of one byte to a server that answers none before
+    /// `FILE_WINDOW` have come. Returns the most that it held at once, and how
+    /// many came. If `refused`, it refuses each, and the last held for its token.
+    fn send_many(refused: bool) -> (Result<(), RelayError>, usize, usize) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let transport = transport(format!("http://{}", listener.local_addr().unwrap()));
-        let counts = Arc::new(Mutex::new((0, 0, 0)));
-        let seen = Arc::clone(&counts);
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let (mut stream, counts) = (stream.unwrap(), Arc::clone(&counts));
-                std::thread::spawn(move || {
-                    let mut byte = [0];
-                    loop {
-                        let mut head = Vec::new();
-                        while !head.ends_with(b"\r\n\r\n") {
-                            let Ok(1) = stream.read(&mut byte) else {
-                                return;
-                            };
-                            head.push(byte[0]);
-                        }
-                        // Each file is one byte.
-                        stream.read_exact(&mut byte).unwrap();
-                        {
-                            let mut counts = counts.lock().unwrap();
-                            counts.0 += 1;
-                            counts.1 = counts.1.max(counts.0);
-                            counts.2 += 1;
-                        }
-                        std::thread::sleep(Duration::from_millis(100));
-                        counts.lock().unwrap().0 -= 1;
-                        let (status, body) = if refused && byte[0] == 3 {
-                            ("503 Busy", r#"{"code":"server_busy"}"#)
-                        } else {
-                            ("200 OK", r#"{"ok":true}"#)
-                        };
-                        let answer = format!(
-                            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
-                            body.len()
-                        );
-                        stream.write_all(answer.as_bytes()).unwrap();
-                    }
-                });
+        let address = listener.local_addr().unwrap();
+        let transport = transport(format!("http://{address}"));
+        let held = (Mutex::new((0, 0, 0)), Condvar::new());
+        let serve = |mut stream: TcpStream| {
+            let mut byte = [0];
+            loop {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let Ok(1) = stream.read(&mut byte) else {
+                        return;
+                    };
+                    head.push(byte[0]);
+                }
+                stream.read_exact(&mut byte).unwrap();
+                let (counts, came) = &held;
+                let mut now = counts.lock().unwrap();
+                now.0 += 1;
+                now.1 = now.1.max(now.0);
+                now.2 += 1;
+                let last = now.2 == FILE_WINDOW;
+                came.notify_all();
+                let (mut now, waited) = came
+                    .wait_timeout_while(now, TIMEOUT, |now| now.2 < FILE_WINDOW)
+                    .unwrap();
+                assert!(!waited.timed_out(), "only {} came", now.2);
+                now.0 -= 1;
+                drop(now);
+                let (status, body) = match (refused, last) {
+                    (false, _) => ("200 OK", r#"{"ok":true}"#),
+                    (true, false) => ("503 Busy", r#"{"code":"server_busy"}"#),
+                    (true, true) => ("401 Unauthorized", "{}"),
+                };
+                let length = body.len();
+                let head = format!("HTTP/1.1 {status}\r\ncontent-length: {length}\r\n");
+                let answer = format!("{head}content-type: application/json\r\n\r\n{body}");
+                stream.write_all(answer.as_bytes()).unwrap();
             }
-        });
-        let requests: Vec<_> = (0..files)
+        };
+        let requests: Vec<_> = (0..16)
             .map(|file| BlobUploadRequest {
                 workspace_id: "ws".into(),
                 replication_epoch: "epoch".into(),
                 stream_identity: "stream".into(),
-                sha256: hex_sha256(&[file as u8]),
-                bytes: vec![file as u8],
+                sha256: hex_sha256(&[file]),
+                bytes: vec![file],
             })
             .collect();
-        let sent = transport.upload_files_cancellable(&requests, || false);
-        let (_, most, came) = *seen.lock().unwrap();
+        let done = AtomicBool::new(false);
+        let sent = std::thread::scope(|scope| {
+            let (listener, serve) = (&listener, &serve);
+            let done = &done;
+            scope.spawn(move || {
+                for stream in listener.incoming() {
+                    if done.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let stream = stream.unwrap();
+                    scope.spawn(move || serve(stream));
+                }
+            });
+            let sent = transport.upload_files_cancellable(&requests, || false);
+            // Its connections close with it, and one more ends the listener.
+            drop(transport);
+            done.store(true, Ordering::SeqCst);
+            TcpStream::connect(address).unwrap();
+            sent
+        });
+        let (_, most, came) = held.0.into_inner().unwrap();
         (sent, most, came)
     }
 
     #[test]
-    fn many_files_are_sent_a_window_at_a_time_until_one_is_refused() {
-        let window = dohc_engine_sync::SMALL_FILE_WINDOW;
-        assert_eq!(upload_many(3 * window, false), (Ok(()), window, 3 * window));
-        let (sent, most, came) = upload_many(3 * window, true);
-        assert_eq!(sent, Err(RelayError::ServerBusy));
-        assert!(most <= window && came < 3 * window, "{most} {came}");
+    fn many_files_go_a_window_at_a_time_until_one_is_refused() {
+        assert_eq!(send_many(false), (Ok(()), FILE_WINDOW, 16));
+        // Whichever file hears it, an ended sign-in counts first.
+        let unauthorized = Err(RelayError::Unauthorized);
+        assert_eq!(send_many(true), (unauthorized, FILE_WINDOW, FILE_WINDOW));
     }
 }
