@@ -27,7 +27,7 @@ When a payment arrives, choose **Record payment**. For a partial payment, the in
 The report app uses files from its parent folder. [Connect a server](/docs/share-an-app#connect-a-server) and check the whole `accounting` folder for anything you want to keep private.
 
 1. Open **Share** for `accounting`, select **Can view**, then **Create link**.
-2. Open `accounting/portal` and select **Review app**.
+2. Add `accounting/portal` from the Library. On its widget, choose **… → Publish app**. In v0.4.0, open `accounting/portal` and choose **Review app**.
 3. Under **Anyone with the link**, select **Choose a link**. Under **Who can open it**, pick the link you just created.
 4. Select **Prepare app**. Review the files and data access, then select **Publish**.
 5. Use **Copy app link** to send the reports to your accountant.

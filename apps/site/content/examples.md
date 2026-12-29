@@ -8,7 +8,9 @@ Rework a day in Kyoto, pick a plan with friends or run a print stall. Start with
 
 ## Try an example locally
 
-1. [Install dohc](/#downloads). Choose **Open an existing folder** and select an empty folder.
+The v0.4.0 download predates the canvas. [Build dohc from source](https://github.com/dohchq/dohc#build-from-source) to try these examples.
+
+1. Choose **Open an existing folder** and select an empty folder.
 2. Download an example and unzip it. Move the named folder into the folder you opened. Leave its contents together.
 3. Follow the example’s guide to add the first widget. Review the code and what it can access before you approve it.
 
