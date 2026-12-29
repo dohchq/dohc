@@ -68,9 +68,10 @@ export interface EngineDaemonClientSource {
 // The import's progress wakes a document that waits for its own file; the
 // settle wakes every other fenced read.
 const INITIAL_CAPTURE_WAKE_EVENTS = new Set(["capture.importProgress", "capture.initialSettled"]);
-// Matches the daemon's EARLY_IMPORT_APPLY_DEADLINE. Initial capture is
-// separate from the much shorter budget for recovering a failed transport.
-const INITIAL_CAPTURE_WAIT_MS = 120_000;
+// How long initial capture may go without an event. It outlasts the daemon's
+// EARLY_IMPORT_STALL_LIMIT, so the daemon gives up on a stuck import first, and
+// is separate from the much shorter budget for recovering a failed transport.
+const INITIAL_CAPTURE_SILENCE_MS = 130_000;
 
 type StoreBusyRetryState = { deadline?: number; attempts: number };
 
@@ -684,7 +685,7 @@ export class EngineWorkspaceSessions {
             error.disposition === "afterBackoff" &&
             isWorkspaceUpdatingRefusal(error);
           if (retryAfterInitialCapture) {
-            initialCaptureDeadline ??= this.now() + INITIAL_CAPTURE_WAIT_MS;
+            initialCaptureDeadline ??= this.now() + INITIAL_CAPTURE_SILENCE_MS;
             try {
               const deadlineReached = await this.waitForInitialCapture(
                 entry,
@@ -693,7 +694,8 @@ export class EngineWorkspaceSessions {
                 initialCaptureDeadline,
                 error,
               );
-              if (deadlineReached) initialCaptureDeadline = -Infinity;
+              // An event is progress: a large import can outlast any one wait.
+              initialCaptureDeadline = deadlineReached ? -Infinity : undefined;
             } catch (captureError) {
               if (!(captureError instanceof InitialCaptureBindingChangedError)) throw captureError;
               unsubscribeInitialCapture?.();

@@ -3796,8 +3796,9 @@ impl<'a> LinkedChatStore<'a> {
                 .then(|| receipts::journal_mark(tx, input.workspace_id))
                 .transpose()?;
 
-            let thread_id = if let Some((start, title)) = &opening {
-                start_local_thread(tx, start, thread_id, title)?
+            let (thread_id, started) = if let Some((start, title)) = &opening {
+                let (id, outcome) = start_local_thread(tx, start, thread_id, title)?;
+                (id, Some(outcome))
             } else {
                 require_thread(tx, input.workspace_id, &thread_id)?;
                 if let Some(parent_id) = parent
@@ -3808,7 +3809,7 @@ impl<'a> LinkedChatStore<'a> {
                         "Reply parent was not found in this chat thread.",
                     ));
                 }
-                thread_id
+                (thread_id, None)
             };
             let order = next_message_order(tx, input.workspace_id, &thread_id)?;
             let mut message = ChatMessage {
@@ -3837,7 +3838,7 @@ impl<'a> LinkedChatStore<'a> {
                 tx,
                 claims,
                 &mut message,
-                opening.is_some(),
+                started,
                 &wake_agent_ids,
                 author_reported_json.as_deref(),
                 work_json.as_deref(),
@@ -6537,12 +6538,17 @@ struct MessageDraft<'a> {
     request_id: Option<&'a str>,
 }
 
+enum ThreadStart {
+    Created,
+    JoinedExistingLane,
+}
+
 fn start_local_thread(
     tx: &Transaction<'_>,
     input: &StartChannelThread,
     thread_id: String,
     title: &str,
-) -> Result<String, DomainError> {
+) -> Result<(String, ThreadStart), DomainError> {
     let now = input.now_ms;
     let channel = require_channel(tx, &input.workspace_id, &input.channel_id)?;
     let channel_wire_id = wire_id_for_channel_id(tx, &input.workspace_id, &channel.channel_id)?;
@@ -6582,7 +6588,7 @@ fn start_local_thread(
         None
     };
     if let Some(existing) = existing {
-        return Ok(existing);
+        return Ok((existing, ThreadStart::JoinedExistingLane));
     }
     tx.execute(
         "INSERT INTO chat_threads \
@@ -6600,7 +6606,7 @@ fn start_local_thread(
     )
     .map_err(DomainError::sql_persist)?;
 
-    Ok(thread_id)
+    Ok((thread_id, ThreadStart::Created))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6608,7 +6614,7 @@ fn append_local_message_in_tx(
     tx: &Transaction<'_>,
     claims: &mut Vec<crate::AutomationClaim>,
     message: &mut ChatMessage,
-    opening: bool,
+    started: Option<ThreadStart>,
     wake_agent_ids: &[String],
     author_reported_json: Option<&str>,
     work_json: Option<&str>,
@@ -6702,7 +6708,7 @@ fn append_local_message_in_tx(
         )?;
     }
 
-    let thread = if opening {
+    let thread = if started.is_some() {
         let thread = require_thread(tx, &message.workspace_id, &message.thread_id)?;
         upsert_chat_search_index_row(
             tx,
@@ -6793,6 +6799,7 @@ fn append_local_message_in_tx(
             tx,
             &message.workspace_id,
             &message.thread_id,
+            matches!(started, Some(ThreadStart::Created)),
             now,
             claims,
         )?;
@@ -8788,25 +8795,93 @@ fn journal_decision_set(
     Ok(())
 }
 
+/// Where to look for a chat operation in the log. A local operation, and a
+/// message from any current writer, is logged at the time its chat row keeps, so
+/// `idx_replication_log_order` finds it directly. Nothing enforces that time, so
+/// only a scan of the log proves an operation absent.
+const LOCAL_THREAD_CREATE_SQL: [&str; 3] = [
+    // This computer started the thread.
+    "SELECT EXISTS( \
+       SELECT 1 FROM sync_identity AS identity \
+       CROSS JOIN chat_threads AS thread \
+         ON thread.workspace_id = identity.workspace_id AND thread.thread_id = ?2 \
+       CROSS JOIN replication_log AS operation INDEXED BY idx_replication_log_order \
+         ON operation.workspace_id = identity.workspace_id \
+        AND operation.recorded_at_ms = thread.created_at_ms \
+        AND operation.origin_id = identity.origin_id \
+        AND operation.imported = 0 \
+        AND operation.op_kind = 'chat.thread.create' \
+        AND json_extract(operation.payload_json, '$.threadId') = ?2 \
+       WHERE identity.workspace_id = ?1)",
+    // Another computer started it, and a message sent here exported it. Nothing
+    // was sent here before this computer had an identity.
+    "SELECT EXISTS( \
+       SELECT 1 FROM sync_identity AS identity \
+       CROSS JOIN chat_messages AS message INDEXED BY idx_chat_messages_thread_created \
+         ON message.workspace_id = identity.workspace_id AND message.thread_id = ?2 \
+        AND message.created_at_ms >= identity.created_at_ms \
+       CROSS JOIN replication_log AS operation INDEXED BY idx_replication_log_order \
+         ON operation.workspace_id = identity.workspace_id \
+        AND operation.recorded_at_ms = message.created_at_ms \
+        AND operation.origin_id = identity.origin_id \
+        AND operation.imported = 0 \
+        AND operation.op_kind = 'chat.thread.create' \
+        AND json_extract(operation.payload_json, '$.threadId') = ?2 \
+       WHERE identity.workspace_id = ?1)",
+    "SELECT EXISTS( \
+       SELECT 1 FROM sync_identity AS identity \
+       JOIN replication_log AS operation \
+         ON operation.workspace_id = identity.workspace_id \
+        AND operation.origin_id = identity.origin_id \
+        AND operation.imported = 0 \
+        AND operation.op_kind = 'chat.thread.create' \
+        AND json_extract(operation.payload_json, '$.threadId') = ?2 \
+       WHERE identity.workspace_id = ?1)",
+];
+
 fn relay_log_has_local_thread_structure(
     tx: &Transaction<'_>,
     workspace_id: &str,
     thread_id: &str,
 ) -> Result<bool, DomainError> {
-    tx.query_row(
+    for sql in LOCAL_THREAD_CREATE_SQL {
+        if tx
+            .query_row(sql, params![workspace_id, thread_id], |row| row.get(0))
+            .map_err(DomainError::sql_corrupt)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The log row of a current authored message, at the message's time or, when
+/// `anywhere`, at any time.
+fn authored_message_sql(anywhere: bool) -> String {
+    let (index, at_its_time) = if anywhere {
+        ("", "")
+    } else {
+        (
+            "INDEXED BY idx_replication_log_order",
+            "AND operation.recorded_at_ms = message.created_at_ms",
+        )
+    };
+    // Terminally refused imports remain in replication_log without a projection.
+    // Bind the log row to the current authored message before exporting derived state.
+    format!(
         "SELECT EXISTS( \
-           SELECT 1 FROM sync_identity AS identity \
-           JOIN replication_log AS operation \
-             ON operation.workspace_id = identity.workspace_id \
-            AND operation.origin_id = identity.origin_id \
-            AND operation.imported = 0 \
-            AND operation.op_kind = 'chat.thread.create' \
-            AND json_extract(operation.payload_json, '$.threadId') = ?2 \
-           WHERE identity.workspace_id = ?1)",
-        params![workspace_id, thread_id],
-        |row| row.get(0),
+           SELECT 1 FROM chat_messages AS message \
+           CROSS JOIN replication_log AS operation {index} \
+             ON operation.workspace_id = message.workspace_id {at_its_time} \
+            AND operation.op_kind = 'chat.message.append' \
+            AND json_extract(operation.payload_json, '$.threadId') = message.thread_id \
+            AND json_extract(operation.payload_json, '$.messageId') = message.message_id \
+            AND json_extract(operation.payload_json, '$.authorUserId') = message.author_user_id \
+           WHERE message.workspace_id = ?1 \
+             AND message.thread_id = ?2 \
+             AND message.message_id = ?3 \
+             AND message.author_user_id IS NOT NULL)"
     )
-    .map_err(DomainError::sql_corrupt)
 }
 
 fn relay_log_has_authored_message(
@@ -8815,25 +8890,19 @@ fn relay_log_has_authored_message(
     thread_id: &str,
     message_id: &str,
 ) -> Result<bool, DomainError> {
-    // Terminally refused imports remain in replication_log without a projection.
-    // Bind the log row to the current authored message before exporting derived state.
-    tx.query_row(
-        "SELECT EXISTS( \
-           SELECT 1 FROM chat_messages AS message \
-           JOIN replication_log AS operation \
-             ON operation.workspace_id = message.workspace_id \
-            AND operation.op_kind = 'chat.message.append' \
-            AND json_extract(operation.payload_json, '$.threadId') = message.thread_id \
-            AND json_extract(operation.payload_json, '$.messageId') = message.message_id \
-            AND json_extract(operation.payload_json, '$.authorUserId') = message.author_user_id \
-           WHERE message.workspace_id = ?1 \
-             AND message.thread_id = ?2 \
-             AND message.message_id = ?3 \
-             AND message.author_user_id IS NOT NULL)",
-        params![workspace_id, thread_id, message_id],
-        |row| row.get(0),
-    )
-    .map_err(DomainError::sql_corrupt)
+    for anywhere in [false, true] {
+        if tx
+            .query_row(
+                &authored_message_sql(anywhere),
+                params![workspace_id, thread_id, message_id],
+                |row| row.get(0),
+            )
+            .map_err(DomainError::sql_corrupt)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// One thread row as the export path reads it: title, created_at_ms,
@@ -8852,13 +8921,15 @@ fn ensure_thread_structure_exported(
     tx: &Transaction<'_>,
     workspace_id: &str,
     thread_id: &str,
+    created_here: bool,
     recorded_at_ms: i64,
     claims: &mut Vec<crate::AutomationClaim>,
 ) -> Result<(), DomainError> {
     // Imported refusals remain in replication_log, and imported valid rows
     // carry another origin. Mint this structure once on the current local
     // origin so every local message stream orders thread.create before use.
-    if relay_log_has_local_thread_structure(tx, workspace_id, thread_id)? {
+    // A file thread can already have been exported in this same millisecond.
+    if !created_here && relay_log_has_local_thread_structure(tx, workspace_id, thread_id)? {
         return Ok(());
     }
 
@@ -9877,6 +9948,71 @@ mod replicated_origin_tests {
                 .is_err(),
                 "{kind} {message_id} {user:?} {agent:?} {connection:?} {other}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod chat_log_lookup_tests {
+    use super::pending_replay::{PARKED_IN_WORKSPACE_SQL, PARKED_ON_DEPENDENCY_SQL};
+    use super::{LOCAL_THREAD_CREATE_SQL, authored_message_sql};
+
+    /// These run on every send, reply or reaction, so none may read the whole log.
+    #[test]
+    fn a_send_seeks_its_log_rows_with_and_without_statistics() {
+        let (_scratch, _, mut store) = dohc_engine_testkit::open_store();
+        store
+            .write_with(&crate::NoFaults, |tx| {
+                tx.execute_batch(
+                    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<999) \
+                     INSERT INTO replication_log \
+                       (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) \
+                     SELECT 'ws','peer',i,'chat.message.append','{}',i,1 FROM n; \
+                     INSERT INTO chat_pending_replication \
+                       (workspace_id,origin_id,origin_seq,dependency_kind,dependency_id) \
+                     SELECT 'ws','peer',origin_seq,'message-thread','t' \
+                     FROM replication_log WHERE origin_seq<20;",
+                )
+                .map_err(crate::DomainError::sql_persist)
+            })
+            .expect("log");
+        let by_time = authored_message_sql(false);
+        let by_time_step = "SEARCH operation USING INDEX idx_replication_log_order \
+                            (workspace_id=? AND recorded_at_ms=?";
+        let parked_step = "SEARCH log USING INDEX sqlite_autoindex_replication_log_1 \
+                           (workspace_id=? AND origin_id=? AND origin_seq=?)";
+        for statistics in [false, true] {
+            if statistics {
+                store
+                    .write_with(&crate::NoFaults, |tx| {
+                        tx.execute_batch("ANALYZE")
+                            .map_err(crate::DomainError::sql_persist)
+                    })
+                    .expect("analyze");
+            }
+            for (sql, step) in [
+                (LOCAL_THREAD_CREATE_SQL[0], by_time_step),
+                (LOCAL_THREAD_CREATE_SQL[1], by_time_step),
+                (by_time.as_str(), by_time_step),
+                (PARKED_IN_WORKSPACE_SQL, parked_step),
+                (PARKED_ON_DEPENDENCY_SQL, parked_step),
+            ] {
+                let plan = store
+                    .read_with(|conn| {
+                        let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                        let binds = vec!["x"; statement.parameter_count()];
+                        statement
+                            .query_map(rusqlite::params_from_iter(binds), |row| {
+                                row.get::<_, String>(3)
+                            })?
+                            .collect::<rusqlite::Result<Vec<_>>>()
+                    })
+                    .expect("plan");
+                assert!(
+                    plan.iter().any(|line| line.starts_with(step)),
+                    "statistics {statistics}: {sql}\n{plan:#?}"
+                );
+            }
         }
     }
 }
