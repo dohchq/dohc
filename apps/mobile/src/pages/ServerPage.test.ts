@@ -493,6 +493,24 @@ describe("reconnecting by itself", () => {
     expect(world.heldLive).toEqual(["page:Notes/Plan.md"]);
   }
 
+  it("explains a paused page and checks again only when asked", async () => {
+    const page = await steady();
+    const paused = answer({ status: "refused", reason: "paused" });
+    server.server.on("POST", "/sync/ws-1/ops/openPage", paused, paused, ready());
+    await drop();
+    await act(async () => page.report(facts("disconnected")));
+    await wait(60_000);
+    expect(asks()).toBe(2);
+    expect(screen.textContent).toBe("readOnlyPaused");
+    await act(async () => world.tryAgain!());
+    expect(server.server.calls.at(-1)?.body).toMatchObject({ expectedObjectId: "obj-1" });
+    expect(screen.textContent).toBe("readOnlyPaused");
+    expect(server.sockets).toHaveLength(1);
+    await act(async () => world.tryAgain!());
+    await liveAgain(page);
+    expect(screen.textContent).toBe("");
+  });
+
   it("asks nothing while hidden, and once on return", async () => {
     const page = await steady();
     await show(false);

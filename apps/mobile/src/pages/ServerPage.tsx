@@ -74,6 +74,7 @@ import type { KeptPage } from "./pageDrafts";
 import { createPageHost, pageMountKey, type HeldPageMount } from "./pageHost";
 import { createPageImages } from "./pageImages";
 import {
+  canRetryRefusal,
   createPageLive,
   holdsForMutation,
   holdsMount,
@@ -1064,7 +1065,7 @@ function PageScreen(props: {
       if (keptEdits.current === own) keptEdits.current = null;
     };
   }, [live, pageDrafts, signIn, workspaceId, path, askDiscard]);
-  // A page that won't open again can't take them back.
+  // Even on a paused page, offer to copy earlier drafts while the owner has editing stopped.
   const stuck =
     needsNewer ||
     state.value?.kind === "missing" ||
@@ -1224,7 +1225,7 @@ function PageScreen(props: {
         theme={theme}
         icon="lock"
         text={explanationOf(markKey)}
-        {...(shownLive.reason === "live_host_full"
+        {...(canRetryRefusal(shownLive)
           ? { action: documentWords.tryAgain, onAction: tryAgain }
           : {})}
       />

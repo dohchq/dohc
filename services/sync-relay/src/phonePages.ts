@@ -70,7 +70,7 @@ export function createPhonePages(options: {
   editorLimits: NamedLiveBrowserLimits;
 }): PhonePages {
   const { storage, host } = options;
-  const { diverged, state } = serviceHostReadiness({
+  const { changed, diverged, state } = serviceHostReadiness({
     storage,
     history: options.history,
     host,
@@ -150,8 +150,22 @@ export function createPhonePages(options: {
           reclaimableStarting: (enrollment) => host.blocked(enrollment) === "seed-fidelity",
         });
       } catch (error) {
-        if (error instanceof LiveHostingRefusal) return refused(error.reason);
-        throw error;
+        if (!(error instanceof LiveHostingRefusal)) throw error;
+        // After a desktop rename, Stop stays with the object at its old path.
+        // Only an explicit Resume may move that record to the new path.
+        if (caller.clientKind === "phone" && error.movedObjectId === objectId) {
+          const retained = storage.readServiceHostEnrollmentByObjectId(workspaceId, objectId);
+          if (
+            retained &&
+            retained.ownerUserId === caller.userId &&
+            retained.ownerStop !== null &&
+            !changed(retained) &&
+            !host.diverged(retained) &&
+            storage.canResumeMovedServiceHostEnrollment(retained, path)
+          )
+            return refused("paused");
+        }
+        return refused(error.reason);
       }
       host.reconcile();
       if (!row) return preparing;

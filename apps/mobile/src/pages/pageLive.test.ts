@@ -99,6 +99,7 @@ describe("opening", () => {
     for (const [reason, mark] of [
       ["live-seed-fidelity-refused", "readOnlyLossy"],
       ["live-document-too-large", "tooLarge"],
+      ["document-unavailable", "readOnlyRefused"],
     ] as const) {
       const refused = setup(answer({ status: "refused", reason }));
       refused.live.start();
@@ -153,6 +154,26 @@ describe("the save mark", () => {
 });
 
 describe("drops", () => {
+  it.each([facts("disconnected", 1), facts("quarantined")])(
+    "only retries a paused page after a clean disconnect (received $status)",
+    async (final) => {
+      const t = await connected(ready(), answer({ status: "refused", reason: "paused" }), ready());
+      const page = t.fromPage(1);
+      page({ type: "state", facts: facts("live") });
+      t.latest().close();
+      t.live.retry();
+      await vi.waitFor(() => expect(t.live.state().phase).toBe("refused"));
+      expect(t.live.state().confirming).toBe(true);
+      t.live.retry();
+      expect(t.server.paths()).toEqual([OPEN, OPEN]);
+
+      page({ type: "state", facts: final });
+      if (final.unsent) expect(liveMark(t.live.state())).toBe("readOnlySetAside");
+      t.live.retry();
+      expect(t.server.paths()).toEqual([OPEN, OPEN]);
+    },
+  );
+
   it("accepts a final report while the retry is still opening", async () => {
     const t = await connected(ready(), ready());
     const first = t.fromPage(1);

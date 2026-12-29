@@ -121,6 +121,11 @@ export const documentWords = {
       label: "Read-only",
       explanation: "dohc could not open this document for editing. You can still read it.",
     },
+    readOnlyPaused: {
+      label: "Read-only",
+      explanation:
+        "Live editing is paused. Ask your agent to resume live editing for this page or use the dohc CLI on your computer. Then try again.",
+    },
     /** Phone: the server edits only pages a computer has opened live. */
     readOnlyNeedsComputer: {
       label: "Read-only",

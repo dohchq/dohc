@@ -11,6 +11,7 @@ import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import { createLiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
+import { seedCurrentFiles } from "./testing/seedCurrentFiles";
 import {
   browserHeaders,
   sessionFromMatch,
@@ -170,6 +171,51 @@ const ready = answer({
   expiresAtMs: 2_020,
   // The phone's editor takes its bounds from the answer, so they never drift from the relay's.
   editorLimits,
+});
+
+it("explains a stopped page at its new name without resuming it from the phone", async () => {
+  const f = await phone();
+  const path = "notes/plan.md";
+  const target = "notes/itinerary.md";
+  const objectId = "plan";
+  const owner = { workspaceId: scope.workspaceId, ownerUserId: "owner-1", guard() {} };
+  f.seed(path, objectId);
+  f.publish(objectId);
+  expect(await f.open(path)).toEqual(preparing);
+  f.storage.setServiceHostEnrollmentEnabled({
+    ...owner,
+    path,
+    enabled: false,
+    retire: true,
+    nowMs: 2001,
+  });
+  expect(await f.open(path)).toEqual(refused("paused"));
+  f.raw
+    .prepare(
+      `INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms)
+      VALUES (?,?,2,'move-plan','main',?,?,'text',1,2002)`,
+    )
+    .run(scope.workspaceId, objectId, target, "b".repeat(64));
+  seedCurrentFiles(f.path);
+  expect(await f.open(target)).toEqual(refused("document-unavailable"));
+  f.storage.releaseServiceHostEnrollment({ workspaceId: scope.workspaceId, objectId, nowMs: 2003 });
+  const stopped = f.storage.readServiceHostEnrollment(scope.workspaceId, path);
+  expect(await f.open(target, undefined, "old-object")).toEqual(refused("missing"));
+  expect(await f.browserOpen(target)).toEqual(refused("document-unavailable"));
+  const finishDrain = liveEditors(f.storage).beginWorkspaceDrain(scope.workspaceId);
+  expect(await f.open(target)).toEqual(refused("document-unavailable"));
+  finishDrain();
+  expect(await f.open(target, undefined, objectId)).toEqual(refused("paused"));
+  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, path)).toEqual(stopped);
+  expect(f.mint).not.toHaveBeenCalled();
+
+  f.storage.ensureOwnedLiveDocument({
+    ...owner,
+    path: target,
+    intent: "owner-resume",
+    nowMs: 2004,
+  });
+  expect(await f.open(target, undefined, objectId)).toEqual(preparing);
 });
 
 it("checks a widget's original object before enrolling or minting a ticket", async () => {
