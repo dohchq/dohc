@@ -122,30 +122,29 @@ async fn native_watcher_single_nested_file_edit_uses_scoped_path_without_full_re
     watcher.stop().expect("stop");
 }
 
-/// Git and package managers write under ignored folders all the time, and each
-/// scan reads every folder of the workspace.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_watcher_scans_nothing_for_git_writes_and_still_captures_a_linked_note() {
+async fn native_watcher_captures_a_save_while_git_is_busy_and_still_scans_for_git() {
     let ws = Scratch::new();
     ws.write("note.md", b"note-v1");
     ws.write("linked.md", b"linked-v1");
     ws.write(".git/index", b"index");
-    ws.write("node_modules/pkg/a.js", b"a");
+    ws.write("node_modules/a.js", b"a");
     let (_actor, handle, mut watcher) = watch(ws.path()).await;
     // Drain delayed creation events from setup, as above.
     ws.write("note.md", b"note-v2");
     next_plan(&handle, "warmup reconcile").await;
 
-    let before = watcher.full_flush_count();
-    std::fs::write(ws.path().join(".git/index.lock"), b"index-v2").expect("lock");
-    std::fs::rename(
-        ws.path().join(".git/index.lock"),
-        ws.path().join(".git/index"),
-    )
-    .expect("commit the lock file");
-    for i in 0..200 {
-        ws.write(&format!("node_modules/pkg/new-{i}.js"), b"new");
-    }
+    // Git replaces its files without a pause while the note is saved.
+    let full = watcher.full_flush_count();
+    let (stop_git, stopped) = std::sync::mpsc::channel::<()>();
+    let git = ws.path().join(".git");
+    let busy = std::thread::spawn(move || {
+        while stopped.recv_timeout(Duration::from_millis(50)).is_err() {
+            std::fs::write(git.join("index.lock"), b"index-v2").expect("lock");
+            std::fs::rename(git.join("index.lock"), git.join("index")).expect("commit the lock");
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
     ws.write("note.md", b"note-v3");
     let plan = next_plan(&handle, "note reconcile").await;
     assert!(
@@ -153,33 +152,32 @@ async fn native_watcher_scans_nothing_for_git_writes_and_still_captures_a_linked
         "{:?}",
         plan.ops
     );
-    // FSEvents doesn't pair the names of a rename, so macOS still scans.
-    #[cfg(not(target_vendor = "apple"))]
-    assert_eq!(watcher.full_flush_count(), before, "ignored writes scanned");
-    #[cfg(target_vendor = "apple")]
-    let _ = before;
+    assert_eq!(watcher.full_flush_count(), full, "the note waited for git");
+    stop_git.send(()).expect("stop git");
+    busy.join().expect("git");
 
-    // A write through an ignored name reaches the note it is linked to. NTFS
-    // lists the note's old size until something opens it.
-    std::fs::hard_link(
-        ws.path().join("linked.md"),
-        ws.path().join("node_modules/linked.md"),
-    )
-    .expect("link");
-    std::fs::write(
-        ws.path().join("node_modules/linked.md"),
-        b"linked-v2 longer",
-    )
-    .expect("write");
-    #[cfg(windows)]
+    // The write reports only the ignored name, which is then replaced.
+    let link = ws.path().join("node_modules/linked.md");
+    std::fs::hard_link(ws.path().join("linked.md"), &link).expect("link");
+    std::fs::write(&link, b"linked-v2 longer").expect("write");
+    // NTFS lists the note's old size until something opens it.
     std::fs::File::open(ws.path().join("linked.md")).expect("open the note");
-    let plan = next_plan(&handle, "linked reconcile").await;
-    assert!(
-        matches!(plan.ops.as_slice(), [CaptureOp::Ingest { path, .. }] if path == "linked.md"),
-        "{:?}",
-        plan.ops
-    );
+    std::fs::remove_file(&link).expect("unlink");
+    std::fs::write(&link, b"replaced").expect("replace");
+    while !next_plan(&handle, "linked reconcile")
+        .await
+        .ops
+        .iter()
+        .any(|op| matches!(op, CaptureOp::Ingest { path, .. } if path == "linked.md"))
+    {}
+    assert!(watcher.full_flush_count() > full);
+
+    // Stopping flushes ignored work that has not settled.
+    assert!(!handle.stats().await.expect("stats").dirty);
+    std::fs::write(ws.path().join(".git/new"), b"new").expect("write");
+    tokio::time::sleep(Duration::from_millis(200)).await;
     watcher.stop().expect("stop");
+    assert!(handle.stats().await.expect("stats").dirty);
 }
 
 /// A FAT32 volume stores a name that is not UTF-8 percent-encoded but reports

@@ -6,13 +6,11 @@
 //! Ordinary events strictly below `.dohc/engine` do not enter the debounce
 //! queue, except `secret.key`: restoring it must retry secret capture. Data
 //! scans exclude that subtree. Policy files and ancestor changes still trigger
-//! a rescan, as do errors and uncertain events. Events below `.git` and other
-//! always-ignored folders are dropped too, by [`crate::ignored_writes`].
+//! a rescan, as do errors and uncertain events.
 //! Symlink notifications are harmless: the scanner uses lstat and never
 //! descends through a symlink, so only real in-root content can reach a
 //! capture plan.
 
-use crate::ignored_writes::{Ignored, IgnoredWrites, have_one_name};
 use crate::reconcile::ReconcileController;
 use crate::{CancellationToken, FilesError, FilesHandle, ReconcileRun};
 use notify::event::{
@@ -22,9 +20,9 @@ use notify::event::{
 use notify::{EventKind, RecursiveMode, Watcher};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -198,9 +196,11 @@ pub enum WatchBurst {
 }
 
 enum ThreadMessage {
-    Event(WatchBurst),
-    /// A write under an ignored folder waits for its check.
-    IgnoredWrite,
+    Event {
+        burst: WatchBurst,
+        /// See [`below_ignored_folder`].
+        ignored: bool,
+    },
     Stop,
 }
 
@@ -347,6 +347,57 @@ impl Debounce {
         } else {
             Some((FlushReason::Settle, pending))
         }
+    }
+}
+
+/// The pending burst, and the saved files in it that need not wait for all of it.
+///
+/// Git and package managers can write under ignored folders without a pause.
+/// Those events still ask for their scan, but a file saved meanwhile gets a
+/// scoped pass of its own as soon as nothing else has changed for a while.
+#[derive(Default)]
+struct Bursts {
+    /// Every event. Alone decides when a full scan runs and what it covers.
+    all: Debounce,
+    /// The events outside ignored folders, again. Only adds scoped passes.
+    saves: Debounce,
+}
+
+impl Bursts {
+    fn next_deadline(&self) -> Option<Instant> {
+        // `saves` never outlives `all`, but can be due first.
+        self.saves
+            .next_deadline()
+            .into_iter()
+            .chain(self.all.next_deadline())
+            .min()
+    }
+
+    fn event(&mut self, now: Instant, incoming: WatchBurst, ignored: bool) -> Option<WatchBurst> {
+        if !ignored {
+            let _ = self.saves.event(now, incoming.clone());
+        }
+        let due = self.all.event(now, incoming);
+        if due.is_some() {
+            self.saves = Debounce::default();
+        }
+        due
+    }
+
+    fn timeout(&mut self, now: Instant) -> Option<(FlushReason, WatchBurst)> {
+        if let Some(due) = self.all.timeout(now) {
+            self.saves = Debounce::default();
+            return Some(due);
+        }
+        // Anything but plain saves waits for the full scan in `all`.
+        self.saves
+            .timeout(now)
+            .filter(|(_, burst)| matches!(burst, WatchBurst::Paths(_)))
+    }
+
+    fn flush(&mut self) -> Option<WatchBurst> {
+        self.saves = Debounce::default();
+        self.all.flush()
     }
 }
 
@@ -792,6 +843,43 @@ fn classify_event_burst(
     }
 }
 
+/// Whether an event is certainly about the content of a folder every scan
+/// skips, such as `.git`. A write may also name that folder itself. `.dohc` has
+/// its own rules, and a name in any but its plain spelling is never certain.
+fn below_ignored_folder(
+    root: &Path,
+    canonical_root: Option<&Path>,
+    event: &notify::Event,
+    burst: &WatchBurst,
+) -> bool {
+    use crate::floor;
+    let write = matches!(burst, WatchBurst::Paths(_));
+    !event.need_rescan()
+        && !event.paths.is_empty()
+        && event.paths.iter().all(|path| {
+            let Some(relative) = strip_root(root, canonical_root, path) else {
+                return false;
+            };
+            let mut ignored = false;
+            let mut below = false;
+            for component in relative.components() {
+                let Component::Normal(name) = component else {
+                    return false;
+                };
+                let Some(name) = name.to_str().filter(|name| !name.contains(['~', '\\'])) else {
+                    return false;
+                };
+                if floor::reserved_key(name) == floor::ENGINE_STORAGE_SEGMENT {
+                    return false;
+                }
+                let normalized = floor::normalize_segment(name);
+                below = ignored;
+                ignored |= normalized == name && floor::segment_is_ignored(&normalized);
+            }
+            below || (write && ignored)
+        })
+}
+
 /// Whether an event says only that something was opened or read.
 ///
 /// Linux reports every open, and a scan opens each folder it walks. If an
@@ -827,17 +915,9 @@ fn watch_lost(root: &Path, canonical_root: Option<&Path>, error: &notify::Error)
         })
 }
 
-fn lock(writes: &Mutex<IgnoredWrites>) -> MutexGuard<'_, IgnoredWrites> {
-    writes.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// `ignored_writes` is `None` on a shared filesystem, where checking each
-/// write would cost a round trip and the folder is read on a timer anyway.
-#[allow(clippy::too_many_arguments)]
 fn event_callback(
     root: PathBuf,
     canonical_root: Option<PathBuf>,
-    ignored_writes: Option<Arc<Mutex<IgnoredWrites>>>,
     dirty: Arc<dyn Fn(WatchBurst) + Send + Sync>,
     tx: SyncSender<ThreadMessage>,
     state: Arc<WatchState>,
@@ -866,23 +946,6 @@ fn event_callback(
                 .iter()
                 .any(|path| unreadable.iter().any(|folder| folder.starts_with(path))),
         };
-        if !attach_again
-            && root.is_absolute()
-            && let (Ok(event), Some(writes)) = (&event, &ignored_writes)
-        {
-            let noted = lock(writes).note(Instant::now(), event, |path| {
-                strip_root(&root, canonical_root.as_deref(), path)
-            });
-            match noted {
-                Ignored::Dropped => return,
-                Ignored::Held => {
-                    // A full queue wakes the thread by itself.
-                    let _ = tx.try_send(ThreadMessage::IgnoredWrite);
-                    return;
-                }
-                Ignored::Uncertain => {}
-            }
-        }
         let burst = if attach_again {
             unreadable.clear();
             state.disruptions.fetch_add(1, Ordering::AcqRel);
@@ -896,14 +959,16 @@ fn event_callback(
                 Err(_) => WatchBurst::Full,
             }
         };
-        if burst == WatchBurst::Full
-            && let Some(writes) = &ignored_writes
-        {
-            lock(writes).clear();
-        }
+        let ignored = !attach_again
+            && event.as_ref().is_ok_and(|event| {
+                below_ignored_folder(&root, canonical_root.as_deref(), event, &burst)
+            });
         // A full queue drops the message, so escalate the non-droppable
         // overflow bit so no dropped path can ever leave a partial burst.
-        if tx.try_send(ThreadMessage::Event(burst)).is_err() {
+        if tx
+            .try_send(ThreadMessage::Event { burst, ignored })
+            .is_err()
+        {
             overflow_pending.store(true, Ordering::Release);
         }
     }
@@ -925,7 +990,6 @@ pub fn notify_settled_change_for_harness(root: PathBuf, path: PathBuf, handle: &
     let mut callback = event_callback(
         root,
         canonical_root,
-        None,
         Arc::clone(&dirty),
         tx,
         Arc::new(WatchState::default()),
@@ -943,7 +1007,9 @@ pub fn notify_settled_change_for_harness(root: PathBuf, path: PathBuf, handle: &
         dirty(burst);
     }
     for message in rx.try_iter() {
-        if let ThreadMessage::Event(incoming) = message
+        if let ThreadMessage::Event {
+            burst: incoming, ..
+        } = message
             && let Some(burst) = debounce.event(now, incoming)
         {
             dirty(burst);
@@ -971,12 +1037,10 @@ fn watcher_thread(
     let backend_error_pending = Arc::new(AtomicBool::new(false));
     let overflow_pending = Arc::new(AtomicBool::new(false));
     let canonical_root = std::fs::canonicalize(&root).ok();
-    let ignored_writes = Arc::new(Mutex::new(IgnoredWrites::default()));
     let mut watcher = match notify::RecommendedWatcher::new(
         event_callback(
             root.clone(),
             canonical_root,
-            timed_read.is_none().then(|| Arc::clone(&ignored_writes)),
             Arc::clone(&dirty),
             callback_tx,
             Arc::clone(&state),
@@ -1021,11 +1085,10 @@ fn watcher_thread(
         dirty(burst);
     };
 
-    let mut debounce = Debounce::default();
+    let mut debounce = Bursts::default();
     let now = Instant::now();
     let mut next_timed_read = timed_read.map(|interval| now + interval);
     let mut next_health_check = now + WATCH_ROOT_HEALTH_POLL_INTERVAL;
-    let mut next_write_check = None;
     loop {
         // Consume non-droppable backend-error and overflow signals first.
         if backend_error_pending.swap(false, Ordering::AcqRel)
@@ -1036,26 +1099,13 @@ fn watcher_thread(
             state.record_burst_kind(&WatchBurst::Full);
         }
         if overflow_pending.swap(false, Ordering::AcqRel)
-            && let Some(burst) = debounce.event(Instant::now(), WatchBurst::Full)
+            && let Some(burst) = debounce.event(Instant::now(), WatchBurst::Full, false)
         {
             publish(Some(FlushReason::HardDeadline), burst);
         }
         let now = Instant::now();
         if let Some((reason, burst)) = debounce.timeout(now) {
             publish(Some(reason), burst);
-        }
-        if next_write_check.is_none() && !lock(&ignored_writes).is_empty() {
-            next_write_check = Some(now + WATCH_SETTLE);
-        }
-        if next_write_check.is_some_and(|at| now >= at) {
-            let (due, waiting) = {
-                let mut writes = lock(&ignored_writes);
-                (writes.take_due(now), !writes.is_empty())
-            };
-            next_write_check = waiting.then(|| now + WATCH_SETTLE);
-            if !have_one_name(&due) {
-                publish(Some(FlushReason::Settle), WatchBurst::Full);
-            }
         }
         if let (Some(interval), Some(at)) = (timed_read, next_timed_read)
             && now >= at
@@ -1076,7 +1126,6 @@ fn watcher_thread(
         let wait_until = [
             debounce.next_deadline(),
             next_timed_read,
-            next_write_check,
             Some(next_health_check),
         ]
         .into_iter()
@@ -1089,26 +1138,24 @@ fn watcher_thread(
             Err(RecvTimeoutError::Disconnected) => break,
         };
         match message {
-            Some(ThreadMessage::Event(incoming)) => {
-                let incoming = if overflow_pending.swap(false, Ordering::AcqRel) {
-                    WatchBurst::Full
+            Some(ThreadMessage::Event { burst, ignored }) => {
+                let (incoming, ignored) = if overflow_pending.swap(false, Ordering::AcqRel) {
+                    (WatchBurst::Full, false)
                 } else {
-                    incoming
+                    // Every pass over a shared folder is full, so none is added.
+                    (burst, ignored && !force_full)
                 };
-                if let Some(burst) = debounce.event(Instant::now(), incoming) {
+                if let Some(burst) = debounce.event(Instant::now(), incoming, ignored) {
                     // A ready queued event must not postpone the hard bound:
                     // publish the whole burst as Full even when the queue never drains.
                     publish(Some(FlushReason::HardDeadline), burst);
                 }
             }
-            // The top of the loop schedules its check.
-            Some(ThreadMessage::IgnoredWrite) => {}
             Some(ThreadMessage::Stop) => {
                 // Final-flush parity: pending evidence (including any queued
                 // overflow) is published before the thread exits; join
                 // guarantees it cannot publish afterward.
-                let overflowed = overflow_pending.swap(false, Ordering::AcqRel)
-                    || !have_one_name(&lock(&ignored_writes).take_all());
+                let overflowed = overflow_pending.swap(false, Ordering::AcqRel);
                 match (overflowed, debounce.flush()) {
                     (true, _) => dirty(WatchBurst::Full),
                     (false, Some(burst)) => {
@@ -1252,7 +1299,6 @@ mod callback_tests {
                 send: Box::new(event_callback(
                     root.to_path_buf(),
                     canonical_root,
-                    Some(Arc::default()),
                     Arc::new(move |_| {
                         calls.fetch_add(1, Ordering::AcqRel);
                     }),
@@ -1272,7 +1318,7 @@ mod callback_tests {
         fn expect_queued(&mut self, event: notify::Event) -> WatchBurst {
             (self.send)(Ok(event.clone()));
             let burst = match self.messages.try_recv() {
-                Ok(ThreadMessage::Event(burst)) => burst,
+                Ok(ThreadMessage::Event { burst, .. }) => burst,
                 _ => panic!("event was dropped: {event:?}"),
             };
             self.expect_quiet();
@@ -1381,27 +1427,24 @@ mod callback_tests {
             assert_eq!(callback.expect_queued(event), WatchBurst::Full);
         }
 
-        // Recreated hard-link alias under an ignored directory: the write can no
-        // longer be checked once its name is gone, so the removal is Full.
+        // Recreated hard-link alias under an ignored directory: Create + Modify +
+        // Remove + Create within one debounce window must stay Full before dedup.
         let alias = root.join("node_modules/alias.md");
+        let mut alias_debounce = Debounce::default();
+        let t_alias = Instant::now();
         for kind in [
             EventKind::Create(CreateKind::File),
             EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Remove(RemoveKind::File),
+            EventKind::Create(CreateKind::File),
         ] {
-            (callback.send)(Ok(notify::Event::new(kind).add_path(alias.clone())));
+            let burst = callback.expect_queued(notify::Event::new(kind).add_path(alias.clone()));
+            assert_eq!(alias_debounce.event(t_alias, burst), None);
         }
-        assert!(matches!(
-            callback.messages.try_recv(),
-            Ok(ThreadMessage::IgnoredWrite)
-        ));
-        let removed = callback.expect_queued(
-            notify::Event::new(EventKind::Remove(RemoveKind::File)).add_path(alias.clone()),
+        assert_eq!(
+            alias_debounce.timeout(t_alias + WATCH_SETTLE),
+            Some((FlushReason::Settle, WatchBurst::Full))
         );
-        assert_eq!(removed, WatchBurst::Full);
-        (callback.send)(Ok(
-            notify::Event::new(EventKind::Create(CreateKind::File)).add_path(alias)
-        ));
-        callback.expect_quiet();
 
         // Queue saturation sets non-droppable overflow_pending.
         let mut full_cb = Callback::new(root.path(), 1);
@@ -1457,6 +1500,92 @@ mod callback_tests {
             ),
             Some(WatchBurst::Full)
         );
+    }
+
+    #[test]
+    fn work_in_ignored_folders_never_delays_a_save_and_never_loses_its_scan() {
+        const CREATE: EventKind = EventKind::Create(CreateKind::File);
+        const WRITE: EventKind = EventKind::Modify(ModifyKind::Any);
+        const REMOVE: EventKind = EventKind::Remove(RemoveKind::File);
+        const FROM: EventKind = EventKind::Modify(ModifyKind::Name(RenameMode::From));
+        const TO: EventKind = EventKind::Modify(ModifyKind::Name(RenameMode::To));
+        let root = ScratchDir::new_named("watch-ignored").unwrap();
+        let mut callback = Callback::new(root.path(), 4);
+        let mut send = |bursts: &mut Bursts, now, kind, path: &str| {
+            (callback.send)(Ok(notify::Event::new(kind).add_path(root.join(path))));
+            let Ok(ThreadMessage::Event { burst, ignored }) = callback.messages.try_recv() else {
+                panic!("event was dropped: {kind:?} {path}");
+            };
+            bursts.event(now, burst, ignored)
+        };
+        let start = Instant::now();
+        let full = Some((FlushReason::Settle, WatchBurst::Full));
+
+        // Git replaces a file every 100 ms. A note saved at the start gets its
+        // own pass once it settles, and the full scan keeps its deadline.
+        let mut bursts = Bursts::default();
+        let mut passes = Vec::new();
+        assert_eq!(send(&mut bursts, start, WRITE, "note.md"), None);
+        for step in 0..=40 {
+            let now = start + Duration::from_millis(100) * step;
+            passes.extend(bursts.timeout(now).map(|(_, burst)| (step, burst)));
+            for (kind, path) in [
+                (CREATE, ".git/index.lock"),
+                (WRITE, ".git"),
+                (FROM, ".git/index.lock"),
+                (TO, ".git/index"),
+            ] {
+                assert_eq!(send(&mut bursts, now, kind, path), None);
+            }
+        }
+        assert_eq!(
+            passes,
+            [
+                (5, WatchBurst::Paths(vec!["note.md".to_owned()])),
+                (40, WatchBurst::Full)
+            ]
+        );
+
+        for events in [
+            // A note written through its ignored hard link, which then goes.
+            &[
+                (WRITE, "node_modules/link.md"),
+                (REMOVE, "node_modules/link.md"),
+                (CREATE, "node_modules/link.md"),
+            ][..],
+            // Inotify can report a delete in a folder that was just moved out
+            // of an ignored one under its old name.
+            &[(REMOVE, "node_modules/moved/note.md")],
+            // Not certainly ignored, so the save waits for the scan too.
+            &[(WRITE, "note.md"), (CREATE, ".git")],
+            &[(WRITE, "note.md"), (CREATE, "new.md")],
+            &[(WRITE, "note.md"), (WRITE, ".dohc/files.toml")],
+        ] {
+            for stopped in [false, true] {
+                let mut bursts = Bursts::default();
+                for (kind, path) in events {
+                    assert_eq!(send(&mut bursts, start, *kind, path), None);
+                }
+                // More ignored work, so `all` settles after everything else.
+                let later = start + Duration::from_millis(100);
+                assert_eq!(send(&mut bursts, later, WRITE, ".git/index"), None);
+                if stopped {
+                    assert_eq!(bursts.flush(), Some(WatchBurst::Full), "{events:?}");
+                } else {
+                    assert_eq!(bursts.timeout(start + WATCH_SETTLE), None, "{events:?}");
+                    assert_eq!(bursts.timeout(later + WATCH_SETTLE), full, "{events:?}");
+                }
+            }
+        }
+
+        // A dropped ignored event still leaves the overflow signal.
+        let mut crowded = Callback::new(root.path(), 1);
+        for _ in 0..2 {
+            (crowded.send)(Ok(
+                notify::Event::new(REMOVE).add_path(root.join(".git/index.lock"))
+            ));
+        }
+        assert!(crowded.overflow_pending.load(Ordering::Acquire));
     }
 }
 

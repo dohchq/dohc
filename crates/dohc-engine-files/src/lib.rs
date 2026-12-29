@@ -33,7 +33,6 @@ pub mod floor;
 pub mod folder_names;
 pub mod hash;
 pub mod identity;
-mod ignored_writes;
 pub mod materialize;
 pub mod media;
 mod moves;
