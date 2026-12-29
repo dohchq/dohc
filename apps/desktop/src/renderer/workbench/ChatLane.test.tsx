@@ -43,6 +43,7 @@ function lane(
       <ReactionStoreProvider workspaceId={workspaceId}>
         <PendingSendsProvider workspaceId={workspaceId}>
           <RoomLane
+            privateRoom
             workspaceId={workspaceId}
             channel={channel({ id, type: "chat" })}
             mentionCandidates={[]}
@@ -300,6 +301,23 @@ describe("ChatLane", () => {
     });
     await act(async () => activity({ workspaceId: "workspace-a" }));
     expect(await screen.findByText("New revision")).toBeTruthy();
+  });
+
+  it("takes the first Enter in a private Room while history is still arriving", async () => {
+    const history = deferred<{ threads: ReturnType<typeof thread>[] }>();
+    bridgeMock.listChannelThreads.mockReturnValueOnce(history.promise);
+    bridgeMock.startChannelThread.mockResolvedValueOnce({
+      thread: thread(),
+      message: message({ id: "first", body: "Bring ice" }),
+    });
+    render(lane());
+    await userEvent.type(screen.getByTestId("chats-lane-composer"), "Bring ice{Enter}");
+    expect(screen.getByTestId<HTMLTextAreaElement>("chats-lane-composer").value).toBe("");
+    await act(async () => history.resolve({ threads: [] }));
+    expect(bridgeMock.startChannelThread).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ channelId: "channel-1", lane: "chat", body: "Bring ice" }),
+    );
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
   });
 
   it("keeps the composer usable while a send is out, and shows a send only in its own channel", async () => {

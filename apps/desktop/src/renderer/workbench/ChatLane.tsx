@@ -1149,7 +1149,9 @@ export function ChatLane(props: {
                       ? `Ask ${props.selectedAgent.name} in Room…`
                       : "Message the room…"
                   }
-                  sendDisabled={Boolean(loading || failed)}
+                  // A private Room can post immediately. Starting the chat lane
+                  // joins its oldest thread if history hasn't reached us yet.
+                  sendDisabled={Boolean(failed || (loading && !props.privateRoom))}
                   sendLabel="Send message"
                   candidates={props.mentionCandidates}
                   fileCandidates={props.fileCandidates}

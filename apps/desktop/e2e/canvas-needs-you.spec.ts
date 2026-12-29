@@ -62,11 +62,8 @@ test("questions from a Room and a T3 Code thread are answered one after another 
     await openAgentRoom(page);
     const ask = page.getByTestId("chats-lane-composer");
     await ask.fill("plan the release");
-    // A Room that was only just made may not take the first Enter. The words stay until one does.
-    await expect(async () => {
-      if (await ask.inputValue()) await ask.press("Enter");
-      await expect(ask).toHaveValue("", { timeout: 2_000 });
-    }).toPass({ timeout: 20_000 });
+    await ask.press("Enter");
+    await expect(ask).toHaveValue("");
     const count = page.getByTestId("needs-you-count");
     await expect(count).toHaveAccessibleName("1 question needs you", { timeout: 30_000 });
     await page.getByRole("button", { name: "New canvas", exact: true }).click();
