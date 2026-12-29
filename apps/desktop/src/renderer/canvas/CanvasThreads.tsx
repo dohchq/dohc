@@ -268,6 +268,12 @@ export function CanvasThread(
   const log = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const approval = useRef<HTMLButtonElement>(null);
+  const approvalButton = useCallback((button: HTMLButtonElement | null) => {
+    // Hand focus back to the thread when its approval gives way to the answer form.
+    if (!button && approval.current === document.activeElement)
+      root.current?.focus({ preventScroll: true });
+    approval.current = button;
+  }, []);
   const follow = useRef(true);
   useLayoutEffect(() => {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
@@ -401,11 +407,11 @@ export function CanvasThread(
   useLayoutEffect(() => {
     if (question?.requestId !== null) return;
     if (!toolWaiting) {
-      if (document.activeElement === approval.current) root.current?.focus({ preventScroll: true });
       answer(undefined);
     } else if (view && document.activeElement === root.current) approval.current?.focus();
   }, [question, toolWaiting, view]);
   const askedId = view?.waiting ? view.questionId : null;
+  const needsTool = !!view?.waiting && !askedId;
   const formId = question?.requestId ?? askedId;
   const menu = useMemo<MenuEntry[]>(() => {
     const children = view?.children ?? [];
@@ -534,7 +540,20 @@ export function CanvasThread(
               follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
             }}
           >
-            {view.messages.length === 0 && <div className="cv-empty">No messages yet</div>}
+            {view.earlierMessages ? (
+              <button
+                className="cv-btn"
+                onMouseDown={holdBox}
+                onClick={(event) => {
+                  leaveBox(event);
+                  void open();
+                }}
+              >
+                Earlier messages in T3 Code <ExternalLink size={14} />
+              </button>
+            ) : view.messages.length === 0 ? (
+              <div className="cv-empty">No messages yet</div>
+            ) : null}
             {view.messages.map((m) => (
               <div
                 key={m.id}
@@ -565,6 +584,7 @@ export function CanvasThread(
             <ThreadQuestion
               key={JSON.stringify([draftKey, formId])}
               asked={formId === askedId}
+              needsTool={needsTool}
               loading={pending}
               target={target}
               title={view.title}
@@ -580,11 +600,11 @@ export function CanvasThread(
               failed={failed}
             />
           )}
-          {((!formId && (view.waiting || view.readOnly)) || question?.requestId === null) && (
+          {(needsTool || (!formId && view.readOnly) || question?.requestId === null) && (
             <div className="cv-thread-notice">
               {question?.requestId === null && <span>{question.title} needs you in T3 Code.</span>}
               <button
-                ref={approval}
+                ref={approvalButton}
                 className="cv-btn"
                 onMouseDown={holdBox}
                 onClick={(event) => {
@@ -646,6 +666,7 @@ function ThreadQuestion(props: {
   title: string;
   requestId: string;
   asked: boolean;
+  needsTool: boolean;
   loading: boolean;
   store?: NeedsYouStore;
   focus?: QuestionFocus;
@@ -703,7 +724,10 @@ function ThreadQuestion(props: {
     void retry();
   };
   useLayoutEffect(() => {
-    if (listed) known.current = true;
+    // An approval replaces the question in the home list. On return the
+    // thread can show it again before the home has refreshed.
+    if (props.needsTool) known.current = false;
+    else if (listed) known.current = true;
     if (
       recover &&
       (document.activeElement === root.current || document.activeElement === document.body)
@@ -715,9 +739,18 @@ function ThreadQuestion(props: {
       props.answer();
       if (props.asked) void retry();
     }
-  }, [listed, retire, recover, retry, props.answer, props.asked, root, focus]);
+  }, [listed, retire, recover, retry, props.answer, props.asked, props.needsTool, root, focus]);
 
   const panel = useRef<HTMLDivElement>(null);
+  const recoveryPanel = useCallback(
+    (node: HTMLDivElement | null) => {
+      // The approval may finish in T3 while Close still has keyboard focus.
+      if (!node && panel.current?.contains(document.activeElement))
+        root.current?.focus({ preventScroll: true });
+      panel.current = node;
+    },
+    [root],
+  );
   const toggle = useRef<HTMLButtonElement>(null);
   const [view, setView] = useState<ThreadAnswerView>("loading");
   const holdsFocus = useCallback(
@@ -743,8 +776,9 @@ function ThreadQuestion(props: {
   if (recover)
     return (
       <div
+        key="recovery"
         className="cv-thread-answer"
-        ref={panel}
+        ref={recoveryPanel}
         onKeyDown={(event) => {
           if (event.key === "Escape" && !isComposingKey(event)) {
             event.stopPropagation();
@@ -759,7 +793,7 @@ function ThreadQuestion(props: {
           unsure={send.failure !== null}
           next={() => leave(true)}
         >
-          This no longer waits for you.
+          {props.needsTool ? "Continue in T3 Code." : "This no longer waits for you."}
         </Ended>
       </div>
     );

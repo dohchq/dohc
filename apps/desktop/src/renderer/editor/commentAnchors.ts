@@ -84,17 +84,26 @@ export function withoutMarkdownMarks(quote: string): string {
 
 export function quoteFinder(doc: ProseMirrorNode) {
   const index = textIndex(doc);
-  const find = (wanted: string) => {
-    if (!wanted) return null;
-    const at = index.text.indexOf(wanted);
-    return at === -1 ? null : rangeOf(index, at, at + wanted.length);
-  };
   // The engine joins a quote's lines, so a later line's marker sits mid-line.
   const joined = /(^|\s)(?:#{1,6}|[-*+]|\d+[.)]|>|\[[ xX]\])(?=\s)/g;
-  return (quote: string): { from: number; to: number } | null =>
-    find(normalizeQuote(quote)) ??
-    find(withoutMarkdownMarks(quote)) ??
-    find(withoutMarkdownMarks(quote.replace(joined, "$1")));
+  const spellings = [
+    normalizeQuote,
+    withoutMarkdownMarks,
+    (quote: string) => withoutMarkdownMarks(quote.replace(joined, "$1")),
+  ];
+  return (quote: string): { from: number; to: number } | null => {
+    // Try looser spellings only when the previous one was absent. An
+    // ambiguous quote carries no hint about which copy the author meant.
+    for (const spelling of spellings) {
+      const wanted = spelling(quote);
+      if (!wanted) continue;
+      const at = index.text.indexOf(wanted);
+      if (at < 0) continue;
+      if (index.text.indexOf(wanted, at + 1) !== -1) return null;
+      return rangeOf(index, at, at + wanted.length);
+    }
+    return null;
+  };
 }
 
 export function findQuote(doc: ProseMirrorNode, quote: string) {

@@ -323,13 +323,24 @@ it("visits a placed question, leaving the home list closed and the questions wai
 it("carries a saved Room answer into review and blocks a second post", async () => {
   const { desktop } = stubHome([STOCK]);
   show();
-  await count();
+  const draft = await openList();
+  fireEvent.click(await draft.findByText("50"));
+  fireEvent.click(draft.getByText("Add a note"));
+  fireEvent.change(draft.getByLabelText("Note for this choice"), {
+    target: { value: "Hold the rest for Friday" },
+  });
+  closeList();
   const store = stores.get("home")!;
   const question = store.stack.view().pending[0]!;
   if (question.kind !== "chat") throw new Error("Expected Room question");
   const { id, threadId, messageId } = question;
   const track = trackRoomAnswer(store, vi.fn());
-  const send = { threadId, body: "20", resolves: [{ messageId, chosenOption: "20" }] };
+  const send = {
+    threadId,
+    messageId: "saved",
+    body: "20",
+    resolves: [{ messageId, chosenOption: "20" }],
+  };
   const finish = track(send)!;
   expect(store.sends.of(id).sending).toBe(true);
   expect(track(send)).toBeNull();
@@ -348,6 +359,9 @@ it("carries a saved Room answer into review and blocks a second post", async () 
     expect(desktop.resolveChatDecision).toHaveBeenCalledWith(
       expect.objectContaining({ resolvedByMessageId: "saved", chosenOption: "20" }),
     ),
+  );
+  expect((await list.findByTestId("needs-you-ended")).textContent).toContain(
+    "Hold the rest for Friday",
   );
   expect(desktop.sendChatMessage).not.toHaveBeenCalled();
 });
@@ -576,6 +590,7 @@ it("checks only the chosen Room link in place, keeping the source out of the dra
   expect(desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith({
     workspaceId: "home",
     threadId: "t",
+    messageId: expect.stringMatching(/^message-[a-f0-9-]{36}$/u),
     parentMessageId: "name",
     body: "Keep tea",
     resolves: [{ messageId: "name" }],
@@ -1333,7 +1348,7 @@ it("puts a written answer under the first message of the question's replies", as
   );
 });
 
-it("keeps a saved reply's receipt still when dohc couldn't read which reply settled the question", async () => {
+it("keeps a saved reply for retry when switching homes hid the resolution result", async () => {
   const { desktop } = stubHome([NAME]);
   desktop.sendChatMessage.mockResolvedValueOnce({
     message: { id: "reply", threadId: "t" },
@@ -1344,8 +1359,13 @@ it("keeps a saved reply's receipt still when dohc couldn't read which reply sett
   fireEvent.change(await list.findByTestId("needs-you-answer"), { target: { value: "Fair" } });
   const pop = vi.spyOn(motion, "popMark");
   fireEvent.click(list.getByTestId("needs-you-send"));
-  expect((await list.findByTestId("needs-you-sent")).textContent).toBe("Sent to Nova: Fair");
+  const retry = await list.findByTestId("needs-you-mark-again");
   expect(pop).not.toHaveBeenCalled();
+  fireEvent.click(retry);
+  expect(await list.findByText("All clear")).toBeTruthy();
+  expect(desktop.resolveChatDecision).toHaveBeenCalledWith(
+    expect.objectContaining({ resolvedByMessageId: "reply" }),
+  );
   expect(desktop.sendChatMessage).toHaveBeenCalledTimes(1);
 });
 

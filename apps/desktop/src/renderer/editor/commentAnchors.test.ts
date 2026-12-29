@@ -36,6 +36,19 @@ describe("comment ranges", () => {
     expect(quoteForSelection(d, 6, 8)).toBeNull();
   });
 
+  it("leaves a repeated sentence unplaced instead of pointing to the first paragraph", () => {
+    const sentence = "Wait for approval.";
+    const d = doc(paragraph(sentence), paragraph(sentence));
+    const from = d.child(0).nodeSize + 1;
+    const to = from + sentence.length;
+    const selected = quoteForSelection(d, from, to);
+    expect(selected).toEqual({ quote: sentence, from, to });
+    expect(findQuote(d, selected!.quote)).toBeNull();
+    expect(findQuote(d, "**Wait for approval.**")).toBeNull();
+    const marked = doc(paragraph("**Wait** and **Wait**"), paragraph("Wait here"));
+    expect(findQuote(marked, "**Wait**")).toBeNull();
+  });
+
   it("widens even when the other occurrence overlaps the selection", () => {
     const d = doc(paragraph("aaaa"));
     expect(quoteForSelection(d, 1, 4)).toEqual({ quote: "aaaa", from: 1, to: 5 });

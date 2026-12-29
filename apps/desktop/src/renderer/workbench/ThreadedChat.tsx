@@ -90,6 +90,7 @@ export function ThreadedChat(props: {
   // the question the reply answers, after the reader pressed its Answer.
   onSendReply: (rootId: string, body: string, answers?: string) => boolean | Promise<boolean>;
   replyDisabled?: boolean;
+  replySendDisabled?: boolean;
   replyDraftStore?: (messageId: string) => TextDraft;
   mentionCandidates: readonly MentionCandidate[];
   fileCandidates?: readonly FileMentionCandidate[];
@@ -602,6 +603,7 @@ export function ThreadedChat(props: {
                   value={replyDraft}
                   sending={replying}
                   disabled={props.replyDisabled === true}
+                  sendDisabled={props.replySendDisabled}
                   placeholder="Reply…"
                   sendLabel="Send reply"
                   candidates={mentionCandidates}

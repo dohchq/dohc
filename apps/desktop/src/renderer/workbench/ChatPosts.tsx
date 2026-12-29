@@ -13,7 +13,16 @@ import {
   RotateCcw,
   Zap,
 } from "lucide-react";
-import { memo, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { showMessage } from "./chatsOnScreen";
 import type {
   ActorPresentation,
@@ -356,14 +365,17 @@ export function DecisionStatus(props: {
   const stagedOption = props.onSelectOption ? props.selectedOption : ownSelectedOption;
   const setStagedOption = props.onSelectOption ?? setOwnSelectedOption;
   const frame = hasOptions ? "flex w-full max-w-md flex-col gap-1" : "flex min-w-0 flex-1 flex-col";
+  // After posting, the sender owns a controlled draft's
+  // cleanup and may need the saved reply ID to finish answering the question.
+  const resetLocalAnswer = useCallback(() => {
+    setOtherOpen(false);
+    setOwnSelectedOption(undefined);
+    setOwnOtherText("");
+    setOtherError(null);
+  }, []);
   useEffect(() => {
-    if (!inlinePoll) {
-      setOtherOpen(false);
-      setOwnSelectedOption(undefined);
-      setOwnOtherText("");
-      setOtherError(null);
-    }
-  }, [inlinePoll]);
+    if (!inlinePoll) resetLocalAnswer();
+  }, [inlinePoll, resetLocalAnswer]);
   useEffect(() => {
     if (inlinePoll && props.selectedOption !== undefined) {
       setOtherOpen(false);
@@ -482,17 +494,12 @@ export function DecisionStatus(props: {
       }
       setOtherError(null);
       const sent = await props.onFreeForm(trimmed);
-      if (sent !== false) {
-        setOtherText("");
-        setOtherOpen(false);
-      }
+      if (sent !== false) resetLocalAnswer();
       return;
     }
     if (activeOption !== undefined && props.onAnswerOption) {
       const sent = await props.onAnswerOption(activeOption, props.note?.text);
-      if (sent !== false) {
-        setStagedOption(undefined);
-      }
+      if (sent !== false) resetLocalAnswer();
     }
   };
   return (
@@ -634,7 +641,7 @@ export function DecisionStatus(props: {
               data-testid={`${props.testIdPrefix}-poll-decline`}
               onClick={async () => {
                 const sent = await props.onDecline?.();
-                if (sent !== false) cancelSelection();
+                if (sent !== false) resetLocalAnswer();
               }}
             >
               {chatWords.decline}

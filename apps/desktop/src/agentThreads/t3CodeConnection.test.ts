@@ -314,6 +314,7 @@ it("keeps canvas links local, rechecks membership and answers only the selected 
   t3.tools.t3_thread_list = () => ({ threads: [parent, child, unrelated], nextCursor: null });
   t3.tools.t3_thread_read = ({ threadId }) => ({
     thread: threadId === "worker" ? child : parent,
+    hasMore: threadId === "worker",
     recentRuns: [],
     items: [],
   });
@@ -351,6 +352,7 @@ it("keeps canvas links local, rechecks membership and answers only the selected 
   ).rejects.toThrow("child thread");
   expect(await handlers.readCanvasThread({ ...target, childId: "worker" }, ctx)).toMatchObject({
     title: "Shipping",
+    earlierMessages: true,
     questionId: "q",
     waiting: true,
     children: [{ id: "worker" }],

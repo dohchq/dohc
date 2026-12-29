@@ -70,7 +70,7 @@ export interface NeedsYouStack {
   /** The question is on the list, waiting or ended. */
   holds(id: string): boolean;
   subscribe(listener: () => void): () => void;
-  readChats(read: SourceRead<ChatQuestion>): void;
+  readChats(read: SourceRead<ChatQuestion>, recover?: readonly ChatQuestion[]): void;
   readThreads(read: SourceRead<ThreadQuestion>): void;
   open(inCanvas?: (question: WaitingQuestion) => boolean): void;
   /** The home changed which Rooms belong to its canvases. */
@@ -228,7 +228,15 @@ export function createNeedsYouStack(options: {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    readChats: (source) => read("chat", source),
+    readChats(source, recover = []) {
+      // Treat saved drafts as if their questions were here before this read.
+      // The complete list ends them without ever offering another send.
+      if (source.whole) {
+        for (const question of recover)
+          if (!cards.has(question.id)) cards.set(question.id, question);
+      }
+      read("chat", source);
+    },
     readThreads: (source) => read("thread", source),
     open(inCanvas) {
       shown = true;

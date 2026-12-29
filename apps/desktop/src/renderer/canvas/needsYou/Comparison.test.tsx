@@ -4,10 +4,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { stubDesktopBridge } from "../../desktopBridge.fixture";
 import { WorkspaceSessionProvider } from "../../workspace/workspaceSession";
 import { createTextDraft } from "../../workbench/textDraft";
+import { NeedsYou, useNeedsYouStore, type NeedsYouStores } from "./NeedsYou";
 import { DecisionWidget } from "./NeedsYouCards";
-import { createNeedsYouDrafts } from "./needsYouDrafts";
-import { createNeedsYouSends } from "./needsYouSends";
-import { createNeedsYouStack, chatQuestionId } from "./needsYouStack";
+import { chatQuestionId } from "./needsYouStack";
 
 afterEach(() => {
   cleanup();
@@ -38,7 +37,14 @@ function comparison(channel = "launch", answers = createTextDraft()) {
     })),
   };
   const reply = { id: "phone", threadId, body: "Night\n\nHold for 3 seconds." };
+  let answered = false;
   const desktop = {
+    listOpenQuestions: vi.fn(async () => ({
+      truncated: false,
+      questions: answered
+        ? []
+        : [{ workspaceId: "home", channelId, threadId, messageId, askedAtMs: 1, lane: "chat" }],
+    })),
     listChannelThreads: vi.fn(async () => ({ threads: [{ id: threadId, channelId: channel }] })),
     listChatMessages: vi.fn(async () => ({
       messages: [original, reply, { ...reply, id: "later", body: "Got it." }],
@@ -47,6 +53,7 @@ function comparison(channel = "launch", answers = createTextDraft()) {
       decisions: [{ threadId, messageId, state: "open", options: images.map((i) => i.option) }],
     })),
     sendChatMessage: vi.fn(),
+    resolveChatDecision: vi.fn(),
   };
   stubDesktopBridge(desktop);
   const home = {
@@ -58,36 +65,54 @@ function comparison(channel = "launch", answers = createTextDraft()) {
     openWidget: vi.fn(),
     openPath: vi.fn(),
   };
-  const drafts = createNeedsYouDrafts({
-    storageKey: "comparison",
-    storage: () => localStorage,
-    onUnsaved: vi.fn(),
-  });
-  const stack = createNeedsYouStack({ begun: drafts.written, dropped: drafts.clear });
-  const store = { drafts, stack, sends: createNeedsYouSends() };
-  stack.readChats({
-    questions: [{ kind: "chat", channelId, id, threadId, messageId, askedAtMs: 1, post: false }],
-    whole: true,
-  });
-  const widget = (revision: number) => (
+  const stores: NeedsYouStores = new Map();
+  function Desk({ revision }: { revision: number | null }) {
+    const store = useNeedsYouStore("home", home.report, stores);
+    return (
+      <>
+        <NeedsYou home={home} store={store} behind={false} />
+        {revision !== null && (
+          <DecisionWidget
+            answers={answers}
+            home={home}
+            store={store}
+            decision={{ threadId, messageId, images }}
+            channelId={channelId}
+            revision={revision}
+          />
+        )}
+      </>
+    );
+  }
+  const widget = (revision: number | null) => (
     <WorkspaceSessionProvider workspaceId="home">
-      <DecisionWidget
-        answers={answers}
-        home={home}
-        store={store}
-        decision={{ threadId, messageId, images }}
-        channelId={channelId}
-        revision={revision}
-      />
+      <Desk revision={revision} />
     </WorkspaceSessionProvider>
   );
   const { rerender } = render(widget(0));
   return {
     desktop,
-    drafts,
+    get drafts() {
+      return stores.get("home")!.drafts;
+    },
+    get stack() {
+      return stores.get("home")!.stack;
+    },
     id,
-    stack,
-    answerFromPhone() {
+    switchAway: () => rerender(widget(null)),
+    returnToCanvas: () => rerender(widget(0)),
+    closeDesktop() {
+      rerender(<></>);
+      stores.clear();
+    },
+    reopenWithUnmarkedReply(savedId: string) {
+      reply.id = savedId;
+      reply.body = "Night";
+      rerender(widget(0));
+    },
+    answerFromPhone(savedId?: string) {
+      if (savedId) reply.id = savedId;
+      answered = true;
       desktop.listChatThreadDecisions.mockResolvedValue({
         decisions: [
           {
@@ -116,6 +141,7 @@ it("carries a Room choice and every note into a newly paired comparison", async 
   const widget = within(await screen.findByTestId("comparison"));
   expect((widget.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep");
   expect(drafts.chat(id)).toEqual({
+    room: { channelId: "launch", threadId: "studio", messageId: "question", askedAtMs: 1 },
     option: "Night",
     notes: [
       ["Daylight", "Crop"],
@@ -155,6 +181,75 @@ it("keeps the unsent words when a phone answers and shows the actual winning rep
   expect(desktop.sendChatMessage).not.toHaveBeenCalled();
   fireEvent.click(widget.getByRole("button", { name: "Close" }));
   expect(widget.queryByText(/Cut to wide/u)).toBeNull();
+});
+
+it.each(["this computer", "phone", "still open"])(
+  "reconciles an interrupted send by message ID (%s)",
+  async (outcome) => {
+    const desk = comparison();
+    const widget = within(await screen.findByTestId("comparison"));
+    for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+    fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+    if (outcome !== "still open")
+      fireEvent.change(widget.getByRole("textbox"), { target: { value: "Hold for 3 seconds." } });
+    desk.desktop.sendChatMessage.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(widget.getByRole("button", { name: "Send answer" }));
+    expect(desk.desktop.sendChatMessage).toHaveBeenCalledOnce();
+    const { messageId } = desk.desktop.sendChatMessage.mock.calls[0]![0];
+    expect(messageId).toMatch(/^message-/);
+    desk.closeDesktop();
+    if (outcome === "still open") {
+      desk.reopenWithUnmarkedReply(messageId);
+      await screen.findByText("Sent your answer. dohc could not mark the question answered.");
+      expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(desk.desktop.resolveChatDecision).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: "home",
+        threadId: "studio",
+        messageId: "question",
+        chosenOption: "Night",
+        resolvedByMessageId: messageId,
+      });
+      expect(desk.desktop.sendChatMessage).toHaveBeenCalledOnce();
+      return;
+    }
+    desk.answerFromPhone(outcome === "this computer" ? messageId : undefined);
+    expect((await screen.findByTestId("comparison-reply")).textContent).toBe(
+      "Night\n\nHold for 3 seconds.",
+    );
+    if (outcome === "phone") expect(screen.getByText(/may not have been sent/u)).toBeTruthy();
+    else expect(screen.queryByTestId("needs-you-ended")).toBeNull();
+    expect(desk.desktop.sendChatMessage).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps a choice's exception when a phone answers while desktop is closed", async () => {
+  const desk = comparison();
+  const widget = within(await screen.findByTestId("comparison"));
+  for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+  fireEvent.click(widget.getByRole("button", { name: "Choose Daylight" }));
+  const exception = "Keep the shadows from Night";
+  fireEvent.change(widget.getByRole("textbox"), { target: { value: exception } });
+  desk.switchAway();
+  desk.returnToCanvas();
+  expect(await screen.findByDisplayValue(exception)).toBeTruthy();
+  desk.closeDesktop();
+  desk.answerFromPhone();
+  expect((await screen.findByTestId("comparison-reply")).textContent).toBe(
+    "Night\n\nHold for 3 seconds.",
+  );
+  expect(screen.getByRole("button", { name: "Choose Night" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByTestId("needs-you-ended")?.querySelector("blockquote")?.textContent).toBe(
+    "Daylight\n\n" + exception,
+  );
+  expect(desk.stack.view()).toMatchObject({ waiting: 0, unsent: 1 });
+  expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByTestId("needs-you-count")).toBeNull();
+  expect(localStorage.getItem("dohc:needs-you:home")).toBeNull();
 });
 
 it("keeps a failed image from being chosen and lets it load again", async () => {
