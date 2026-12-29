@@ -97,6 +97,8 @@ pub struct FilesStats {
 enum PendingDirty {
     #[default]
     Clean,
+    /// See [`FilesHandle::offer_saved`]. Any real mark replaces it.
+    Saved(Vec<String>),
     Paths(BTreeSet<String>),
     Full,
 }
@@ -112,7 +114,7 @@ impl PendingDirty {
         }
         match self {
             PendingDirty::Full => {}
-            PendingDirty::Clean => {
+            PendingDirty::Clean | PendingDirty::Saved(_) => {
                 let mut set = BTreeSet::new();
                 for path in paths {
                     if path.is_empty() {
@@ -143,7 +145,11 @@ impl PendingDirty {
         }
     }
 
-    fn take(&mut self) -> Self {
+    fn take_for(&mut self, command: &Command) -> Self {
+        // Only the next pass may use an offer.
+        if matches!(self, Self::Saved(_)) && !matches!(command, Command::ReconcileIfDirty { .. }) {
+            return Self::Clean;
+        }
         std::mem::take(self)
     }
 }
@@ -173,7 +179,6 @@ enum Command {
     OfferRetireCandidates {
         paths: Vec<String>,
     },
-    OfferSaved(Vec<String>),
     StatHints {
         unless_revision: Option<u64>,
         reply: oneshot::Sender<Option<StatHintSnapshot>>,
@@ -451,10 +456,16 @@ impl FilesHandle {
             .mark_paths(paths);
     }
 
-    /// Offer saved files for an early scoped scan. The caller still owes a
-    /// notification that covers them, so an offer may be dropped or declined.
+    /// Offer saved files for an early scoped scan, in place of the last offer.
+    /// It may be declined, so the caller still owes a notification for them.
     pub fn offer_saved(&self, paths: Vec<String>) {
-        let _ = self.tx.try_send(Command::OfferSaved(paths));
+        let mut pending = self
+            .pending_dirty
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*pending, PendingDirty::Clean | PendingDirty::Saved(_)) {
+            *pending = PendingDirty::Saved(paths);
+        }
     }
 
     /// Ask for a full rescan on the next command, through the same sticky
@@ -630,9 +641,10 @@ fn worker_main(
         let pending = pending_dirty
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+            .take_for(&cmd);
         match pending {
             PendingDirty::Clean => {}
+            PendingDirty::Saved(paths) => controller.saved_paths = paths,
             PendingDirty::Full => controller.mark_dirty(),
             PendingDirty::Paths(paths) => controller.mark_paths_dirty(paths),
         }
@@ -667,7 +679,6 @@ fn worker_main(
             Command::OfferRetireCandidates { paths } => {
                 controller.offer_retire_candidates(paths);
             }
-            Command::OfferSaved(paths) => controller.saved_paths.extend(paths),
             Command::StatHints {
                 unless_revision,
                 reply,
@@ -759,5 +770,54 @@ mod saturation_tests {
                 .expect("if-dirty"),
             ReconcileRun::Completed(_)
         ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_offer_of_saves_ends_when_withdrawn_or_when_a_real_mark_arrives() {
+        let workspace = ScratchDir::new().expect("workspace");
+        let actor = FilesActor::spawn_async(workspace.to_path_buf(), ScanBounds::default())
+            .await
+            .expect("spawn");
+        let handle = actor.handle();
+        let pass = || handle.reconcile_if_dirty(CancellationToken::new());
+        let save = |name: &str, text: &str| {
+            let path = workspace.join(name);
+            std::fs::write(&path, text).expect("save");
+            // An old file gets no second look that could stand in for an offer.
+            let old = std::time::SystemTime::now() - std::time::Duration::from_mins(1);
+            crate::reconcile::fixtures::stamp_file(&path, old);
+        };
+        let capture = async |run| {
+            let ReconcileRun::Completed(plan) = run else {
+                panic!("expected a pass: {run:?}");
+            };
+            let paths: Vec<_> = plan.ops.iter().map(|op| op.path().to_owned()).collect();
+            let result = crate::reconcile::fixtures::captured_as_planned(&plan);
+            handle
+                .acknowledge_capture(*plan, result)
+                .await
+                .expect("ack");
+            paths
+        };
+        save("a.md", "a");
+        save("b.md", "b");
+        capture(pass().await.expect("baseline")).await;
+
+        save("a.md", "a, saved");
+        handle.offer_saved(vec!["a.md".to_owned()]);
+        handle.offer_saved(Vec::new());
+        assert!(matches!(pass().await, Ok(ReconcileRun::Converged)));
+        handle.offer_saved(vec!["a.md".to_owned()]);
+        assert!(!handle.stats().await.expect("stats").dirty);
+        assert_eq!(capture(pass().await.expect("early")).await, ["a.md"]);
+
+        // The next pass serves the real mark, and none after it the offer.
+        save("a.md", "a, saved again");
+        save("b.md", "b, saved");
+        handle.offer_saved(vec!["a.md".to_owned()]);
+        handle.notify_paths(vec!["b.md".to_owned()]);
+        handle.offer_saved(vec!["a.md".to_owned()]);
+        assert_eq!(capture(pass().await.expect("real")).await, ["b.md"]);
+        assert!(matches!(pass().await, Ok(ReconcileRun::Converged)));
     }
 }

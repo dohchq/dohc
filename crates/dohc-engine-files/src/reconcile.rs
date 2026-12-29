@@ -739,7 +739,7 @@ pub struct ReconcileController {
     full_dirty_epoch: u64,
     dirty_paths: BTreeMap<String, u64>,
     /// See [`crate::FilesHandle::offer_saved`]. These never count as dirty.
-    pub(crate) saved_paths: BTreeSet<String>,
+    pub(crate) saved_paths: Vec<String>,
     has_completed_full_baseline: bool,
     has_hard_linked_files: bool,
     outstanding: bool,
@@ -817,7 +817,7 @@ impl ReconcileController {
             full_dirty: true,
             full_dirty_epoch: 1,
             dirty_paths: BTreeMap::new(),
-            saved_paths: BTreeSet::new(),
+            saved_paths: Vec::new(),
             has_completed_full_baseline: false,
             has_hard_linked_files: false,
             outstanding: false,
@@ -1083,7 +1083,8 @@ impl ReconcileController {
                 .copied()
                 .unwrap_or(Some(0))
         } else {
-            Some(0)
+            // After an early look, the scan still to come is that recheck.
+            (plan.prepared_from_dirty || !self.outstanding_scoped).then_some(0)
         };
         self.insert_manifest(
             path.clone(),
@@ -1441,16 +1442,11 @@ impl ReconcileController {
             && self.can_scan_scoped(scanner)
         {
             self.mark_paths_dirty(saved);
-            let attempt = self.try_reconcile_scoped(scanner, root, token);
+            let attempt = self.try_reconcile_scoped(scanner, root, token, true);
             // Only these were dirty, and a later mark covers them.
             self.dirty_paths.clear();
-            match attempt {
-                Ok(ScopedReconcileAttempt::Completed(mut plan)) => {
-                    plan.prepared_from_dirty = false;
-                    return Ok(ReconcileRun::Completed(plan));
-                }
-                Ok(ScopedReconcileAttempt::Cancelled) => return Ok(ReconcileRun::Cancelled),
-                Ok(ScopedReconcileAttempt::EscalateToFull) | Err(_) => {}
+            if let Ok(ScopedReconcileAttempt::Completed(plan)) = attempt {
+                return Ok(ReconcileRun::Completed(plan));
             }
         }
         if !self.is_dirty() && self.can_scan_scoped(scanner) {
@@ -1464,7 +1460,7 @@ impl ReconcileController {
             && self.dirty_paths.len() <= crate::watch::MAX_SCOPED_WATCH_HINTS
             && self.can_scan_scoped(scanner);
         if scoped_eligible {
-            match self.try_reconcile_scoped(scanner, root, token)? {
+            match self.try_reconcile_scoped(scanner, root, token, false)? {
                 ScopedReconcileAttempt::Completed(plan) => {
                     return Ok(ReconcileRun::Completed(plan));
                 }
@@ -1581,6 +1577,7 @@ impl ReconcileController {
         scanner: &Scanner,
         root: &Path,
         token: &CancellationToken,
+        early: bool,
     ) -> Result<ScopedReconcileAttempt, FilesError> {
         if self.outstanding {
             return Err(FilesError::StaleReconcilePlan);
@@ -1618,7 +1615,7 @@ impl ReconcileController {
             .unpaired_paths
             .iter()
             .filter(|(path, settle_at)| {
-                **settle_at <= scan_started_ms && !tracked_set.contains(path.as_str())
+                !early && **settle_at <= scan_started_ms && !tracked_set.contains(path.as_str())
             })
             .take(budget)
             .map(|(path, _)| path.clone())
@@ -1637,7 +1634,14 @@ impl ReconcileController {
             ScopedScanOutcome::Completed(listing) => listing,
         };
 
-        let pending_unpaired_deadlines = clamp_mtimes(&mut listing.files, scan_started_ms);
+        let mut pending_unpaired_deadlines = clamp_mtimes(&mut listing.files, scan_started_ms);
+        if early {
+            // The scan still to come sets when to look again. One due stays.
+            for (path, settle_at) in &mut pending_unpaired_deadlines {
+                let waiting = self.unpaired_paths.get(path).copied();
+                *settle_at = settle_at.map(|_| waiting.unwrap_or(i64::MAX));
+            }
+        }
         crate::moves::identify_outgrown(root, &self.manifest, &mut listing.files);
         let mut changed = Vec::new();
         for file in listing.files {
@@ -1662,7 +1666,7 @@ impl ReconcileController {
         };
         let from = self.generation;
         let to = from.next();
-        let prepared_from_dirty = self.is_dirty();
+        let prepared_from_dirty = !early;
         let dirty_epoch = self.dirty_epoch;
         let mut plan = ReconcilePlan::from_diff(
             diff,
@@ -1881,11 +1885,6 @@ impl ReconcileController {
             self.full_dirty = self.full_dirty && self.full_dirty_epoch > plan.dirty_epoch;
             self.dirty_paths
                 .retain(|_, epoch| *epoch > plan.dirty_epoch);
-            return;
-        }
-
-        // An early look at a save asks for no retry. The scan to come is one.
-        if was_scoped && !plan.prepared_from_dirty {
             return;
         }
 
@@ -2184,13 +2183,13 @@ mod ack_receipt_tests {
 }
 
 #[cfg(test)]
-mod fixtures {
+pub(crate) mod fixtures {
     use super::*;
     use crate::capture::{CaptureApplyResult, CapturedIngest};
     use std::time::{Duration, SystemTime};
 
     #[track_caller]
-    pub(super) fn stamp_file(path: &Path, modified: SystemTime) {
+    pub(crate) fn stamp_file(path: &Path, modified: SystemTime) {
         std::fs::File::options()
             .write(true)
             .open(path)
@@ -2207,7 +2206,7 @@ mod fixtures {
     }
 
     /// The receipt of a sink that captured exactly what the plan ingests.
-    pub(super) fn captured_as_planned(plan: &ReconcilePlan) -> CaptureApplyResult {
+    pub(crate) fn captured_as_planned(plan: &ReconcilePlan) -> CaptureApplyResult {
         let mut receipt = CaptureApplyResult::default();
         for op in &plan.ops {
             receipt.applied_paths.push(op.path().to_owned());
@@ -2660,6 +2659,7 @@ mod scoped_reconcile_tests {
     use super::*;
     use crate::bounds::ScanBounds;
     use dohc_test_scratch::ScratchDir;
+    use std::time::{Duration, SystemTime};
 
     #[track_caller]
     fn dirty_plan(
@@ -2774,17 +2774,43 @@ mod scoped_reconcile_tests {
     fn an_early_look_at_a_save_is_declined_rather_than_widened() {
         let scratch = ScratchDir::new_named("early-look").unwrap();
         let root = scratch.path();
-        std::fs::write(root.join("a.md"), b"a").unwrap();
-        std::fs::write(root.join("b.md"), b"b").unwrap();
+        for name in ["a.md", "b.md", "gone.md"] {
+            std::fs::write(root.join(name), name).unwrap();
+            stamp_file(&root.join(name), SystemTime::now() - Duration::from_mins(1));
+        }
         let scanner = Scanner::new(ScanBounds::default()).unwrap();
         let token = CancellationToken::new();
         let mut controller = ReconcileController::new();
         let base = dirty_plan(&mut controller, &scanner, root, &token);
         ack_as_planned(&mut controller, &base);
 
-        // A capture that fails leaves the retry to the scan still to come.
+        // A note captured early gets no second look of its own, which would
+        // widen once the note is gone. One already due keeps its own.
+        std::fs::write(root.join("gone.md"), b"saved").unwrap();
+        stamp_file(
+            &root.join("gone.md"),
+            SystemTime::now() - Duration::from_secs(1),
+        );
+        controller.unpaired_paths.insert("b.md".to_owned(), 1);
+        controller.saved_paths.push("gone.md".to_owned());
+        let early = dirty_plan(&mut controller, &scanner, root, &token);
+        assert_eq!(early.ops.len(), 1);
+        ack_as_planned(&mut controller, &early);
+        assert_eq!(controller.unpaired_paths.remove("b.md"), Some(1));
+        std::fs::remove_file(root.join("gone.md")).unwrap();
+        std::thread::sleep(Duration::from_millis(1_100));
+        let run = controller.reconcile_if_dirty(&scanner, root, &token);
+        assert!(matches!(run, Ok(ReconcileRun::Converged)), "{run:?}");
+        assert!(
+            controller
+                .stat_hints()
+                .iter()
+                .any(|hint| hint.path == "gone.md")
+        );
+
+        // A capture that fails is retried as any other.
         std::fs::write(root.join("a.md"), b"a, saved").unwrap();
-        controller.saved_paths.insert("a.md".to_owned());
+        controller.saved_paths.push("a.md".to_owned());
         let early = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(early.ops.len(), 1);
         let mut failed = captured_as_planned(&early);
@@ -2792,9 +2818,13 @@ mod scoped_reconcile_tests {
         failed.captured.clear();
         failed.failed_applies.push("a.md".to_owned());
         controller.acknowledge_capture(&early, &failed).unwrap();
+        assert!(controller.is_dirty());
+        let retry = dirty_plan(&mut controller, &scanner, root, &token);
+        assert!(retry.ops.iter().any(|op| op.path() == "a.md"));
+        ack_as_planned(&mut controller, &retry);
 
         let declines = |controller: &mut ReconcileController, path: &str| {
-            controller.saved_paths.insert(path.to_owned());
+            controller.saved_paths.push(path.to_owned());
             let run = controller
                 .reconcile_if_dirty(&scanner, root, &token)
                 .unwrap();
@@ -2806,7 +2836,6 @@ mod scoped_reconcile_tests {
         std::fs::hard_link(root.join("b.md"), root.join("linked.md")).unwrap();
         controller.mark_dirty();
         let full = dirty_plan(&mut controller, &scanner, root, &token);
-        assert!(full.ops.iter().any(|op| op.path() == "a.md"));
         ack_as_planned(&mut controller, &full);
         // Windows does not list link counts, so it scans a linked home scoped.
         #[cfg(unix)]
@@ -2814,7 +2843,7 @@ mod scoped_reconcile_tests {
             std::fs::write(root.join("a.md"), b"a, saved again").unwrap();
             declines(&mut controller, "a.md");
         }
-        assert_eq!(controller.full_scan_count(), 2);
+        assert_eq!(controller.full_scan_count(), 3);
     }
 
     #[test]

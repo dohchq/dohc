@@ -179,7 +179,7 @@ async fn capture(handle: &FilesHandle, path: &str) {
 async fn native_watcher_captures_a_save_while_git_is_busy_and_still_scans_for_git() {
     let ws = Scratch::new();
     let notes = ["a.md", "b.md", "c.md", "d.md"];
-    for note in notes {
+    for note in notes.into_iter().chain(["linked.md"]) {
         ws.write(note, b"note");
         // A file this new is read again soon anyway, which would hide the wait.
         std::fs::File::options()
@@ -188,7 +188,6 @@ async fn native_watcher_captures_a_save_while_git_is_busy_and_still_scans_for_gi
             .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_mins(1)))
             .expect("make the note old");
     }
-    ws.write("linked.md", b"linked");
     ws.write(".git/index", b"index");
     ws.write("node_modules/a.js", b"a");
     let (_actor, handle, mut watcher) = watch(ws.path()).await;
@@ -208,6 +207,7 @@ async fn native_watcher_captures_a_save_while_git_is_busy_and_still_scans_for_gi
     assert!(early, "every save waited for the full scan git asked for");
     drop(git);
 
+    let before = handle.stats().await.expect("stats").full_scans;
     // The write reports only the ignored name, which is then replaced.
     let link = ws.path().join("node_modules/linked.md");
     std::fs::hard_link(ws.path().join("linked.md"), &link).expect("link");
@@ -217,6 +217,7 @@ async fn native_watcher_captures_a_save_while_git_is_busy_and_still_scans_for_gi
     std::fs::remove_file(&link).expect("unlink");
     std::fs::write(&link, b"replaced").expect("replace");
     capture(&handle, "linked.md").await;
+    assert!(handle.stats().await.expect("stats").full_scans > before);
     watcher.stop().expect("stop");
 }
 

@@ -193,8 +193,8 @@ pub enum WatchBurst {
     Full,
     /// Bounded, sorted, deduplicated workspace-relative forward-slash paths.
     Paths(Vec<String>),
-    /// An early look at saved files. A burst that covers them is still to
-    /// come, so a consumer that needs a full walk for them does nothing.
+    /// Files to look at early, in place of the last ones. A burst that covers
+    /// them is still to come, so a consumer never needs a full walk for them.
     Saved(Vec<String>),
 }
 
@@ -297,12 +297,10 @@ struct Debounce {
     // First event and the quiet-period deadline for the current burst.
     burst: Option<(Instant, Instant)>,
     pending: PendingBurst,
-    /// Files saved in this burst, and when to look at them early. Git can keep
-    /// a burst open without a pause, and a save should not wait for it.
-    saved: BTreeSet<String>,
+    /// Files saved in this burst, and when to look at them early. `Full` once
+    /// anything else changed, which no save may get ahead of.
+    saved: PendingBurst,
     saved_settle: Option<Instant>,
-    /// Something else changed in this burst, and no save may get ahead of it.
-    saves_wait: bool,
 }
 
 impl Debounce {
@@ -312,27 +310,26 @@ impl Debounce {
             .map(|due| self.saved_settle.map_or(due, |early| early.min(due)))
     }
 
-    /// Record a change outside ignored folders, after [`Self::event`] had it.
-    fn note_save(&mut self, now: Instant, incoming: &WatchBurst) {
-        match incoming {
-            WatchBurst::Paths(paths)
-                if !self.saves_wait && self.saved.len() + paths.len() <= MAX_SCOPED_WATCH_HINTS =>
-            {
-                self.saved.extend(paths.iter().cloned());
-                self.saved_settle = Some(now + WATCH_SETTLE);
-            }
-            _ => {
-                self.saves_wait = true;
-                self.saved_settle = None;
-            }
+    /// [`Self::event`], and an early look at it if it is not in ignored folders.
+    fn change(&mut self, now: Instant, incoming: WatchBurst, ignored: bool) -> Option<WatchBurst> {
+        let full = self.event(now, incoming.clone());
+        if !ignored && !matches!(self.saved, PendingBurst::Full) {
+            self.saved.merge(incoming);
+            let blocked = matches!(self.saved, PendingBurst::Full);
+            self.saved_settle = Some(if blocked { now } else { now + WATCH_SETTLE });
         }
+        full
     }
 
-    /// The saves to look at early. Call [`Self::timeout`] first.
+    /// Every save so far to look at early, or none to withdraw them. Call
+    /// [`Self::timeout`] first.
     fn early(&mut self, now: Instant) -> Option<WatchBurst> {
         self.saved_settle.take_if(|settle| now >= *settle)?;
-        let saved = std::mem::take(&mut self.saved);
-        (self.burst.is_some()).then(|| WatchBurst::Saved(saved.into_iter().collect()))
+        let saved = match &self.saved {
+            PendingBurst::Paths(paths) => paths.iter().cloned().collect(),
+            _ => Vec::new(),
+        };
+        self.burst.map(|_| WatchBurst::Saved(saved))
     }
 
     /// Merge `incoming` into the current burst. Returns `Some(WatchBurst::Full)`
@@ -350,9 +347,8 @@ impl Debounce {
             self.burst = Some((first, now + WATCH_SETTLE));
         } else {
             self.burst = Some((now, now + WATCH_SETTLE));
-            self.saved.clear();
+            self.saved = PendingBurst::Empty;
             self.saved_settle = None;
-            self.saves_wait = false;
         }
         None
     }
@@ -1067,11 +1063,10 @@ fn watcher_thread(
             attempt_reattach(&mut watcher, &root, unavailable, dirty.as_ref());
             state.record_burst_kind(&WatchBurst::Full);
         }
-        if overflow_pending.swap(false, Ordering::AcqRel) {
-            if let Some(burst) = debounce.event(Instant::now(), WatchBurst::Full) {
-                publish(Some(FlushReason::HardDeadline), burst);
-            }
-            debounce.note_save(Instant::now(), &WatchBurst::Full);
+        if overflow_pending.swap(false, Ordering::AcqRel)
+            && let Some(burst) = debounce.change(Instant::now(), WatchBurst::Full, false)
+        {
+            publish(Some(FlushReason::HardDeadline), burst);
         }
         let now = Instant::now();
         if let Some((reason, burst)) = debounce.timeout(now) {
@@ -1118,13 +1113,10 @@ fn watcher_thread(
                 } else {
                     (incoming, ignored)
                 };
-                let change = (!ignored).then(|| incoming.clone());
-                if let Some(burst) = debounce.event(Instant::now(), incoming) {
+                if let Some(burst) = debounce.change(Instant::now(), incoming, ignored) {
                     // A ready queued event must not postpone the hard bound:
                     // publish the whole burst as Full even when the queue never drains.
                     publish(Some(FlushReason::HardDeadline), burst);
-                } else if let Some(change) = change {
-                    debounce.note_save(Instant::now(), &change);
                 }
             }
             Some(ThreadMessage::Stop) => {
@@ -1511,10 +1503,7 @@ mod callback_tests {
                             _ => panic!("event was dropped: {kind:?} {path}"),
                         }
                     };
-                    assert_eq!(debounce.event(now, burst.clone()), None);
-                    if !ignored {
-                        debounce.note_save(now, &burst);
-                    }
+                    assert_eq!(debounce.change(now, burst, ignored), None);
                 }
             }
             bursts
@@ -1525,6 +1514,25 @@ mod callback_tests {
         assert_eq!(
             run(&[(0, WRITE, "note.md"), (1_000, WRITE, "note.md")]),
             [saved(500), saved(1_500), full.clone()]
+        );
+        // Each look has every save so far, so one that was declined keeps the
+        // later ones waiting. Another change withdraws them all.
+        assert_eq!(
+            run(&[
+                (0, WRITE, "note.md"),
+                (600, WRITE, "other.md"),
+                (1_200, CREATE, "new.md"),
+                (1_800, WRITE, "note.md"),
+            ]),
+            [
+                saved(500),
+                (
+                    1_100,
+                    WatchBurst::Saved(vec!["note.md".to_owned(), "other.md".to_owned()])
+                ),
+                (1_300, WatchBurst::Saved(Vec::new())),
+                full.clone(),
+            ]
         );
         // Inotify can report a delete in a folder just moved out of an ignored
         // one under its old name, so an ignored event keeps its full scan too.
@@ -1537,7 +1545,8 @@ mod callback_tests {
             .collect();
         let mut many: Vec<_> = many.iter().map(|path| (0, WRITE, path.as_str())).collect();
         many.push((600, WRITE, "note.md"));
-        assert_eq!(run(&many), std::slice::from_ref(&full));
+        let withdrawn = |ms| (ms, WatchBurst::Saved(Vec::new()));
+        assert_eq!(run(&many), [withdrawn(100), full.clone()]);
         for (kind, path) in [
             (CREATE, "new.md"),
             (TO, "note.md"),
@@ -1549,7 +1558,7 @@ mod callback_tests {
         ] {
             assert_eq!(
                 run(&[(0, kind, path), (600, WRITE, "note.md")]),
-                std::slice::from_ref(&full),
+                [withdrawn(100), full.clone()],
                 "{kind:?} {path}"
             );
         }
