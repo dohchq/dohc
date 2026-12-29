@@ -8,6 +8,9 @@ import {
   type WriteOutbox,
 } from "../conversation/conversationWrites";
 import { OutboxError } from "../server/outbox";
+import { keptDisk } from "../server/testKeptDisk";
+import { createAnswerDrafts } from "./answerDrafts";
+import { questionId } from "./decisionStack";
 import type { ChatMessage, ChatThread } from "../server/workspaceReads";
 import { answerLookup, createNoticeEditor, type NoticeEditor } from "./noticeAnswers";
 import { verifiedQuestion, type MessageTarget, type TargetRead } from "./noticeWrites";
@@ -96,12 +99,13 @@ function fakeOutbox() {
   };
 }
 
-function harness(read: TargetRead = readOf([question()])) {
+function harness(read: TargetRead = readOf([question()]), drafts = createAnswerDrafts(null)) {
   let signedIn = true;
   let current: TargetRead = read;
   let showing = true;
   const box = fakeOutbox();
   const editor = createNoticeEditor({
+    drafts,
     signIn: { isCurrent: () => signedIn },
     outbox: box.outbox,
     // As the Notices screen verifies: the Notice's workspace still shows on the phone and the latest read shows the
@@ -127,6 +131,152 @@ const visitOf = (editor: NoticeEditor) => {
 };
 
 describe("answering a Notice's question in its row", () => {
+  it("keeps Answer on the verified question while its draft loads, fails and retries", async () => {
+    const disk = keptDisk();
+    const key = questionId(TARGET);
+    disk.sql(
+      "INSERT INTO message_drafts (origin, account_id, workspace_id, chat_id, lane, text) VALUES (?, ?, ?, ?, ?, ?)",
+      SCOPE.origin,
+      SCOPE.accountId,
+      "wB",
+      "t1",
+      "reply",
+      "Lunch",
+    );
+    disk.sql(
+      "INSERT INTO answer_drafts (origin, account_id, question, draft) VALUES (?, ?, ?, ?)",
+      SCOPE.origin,
+      SCOPE.accountId,
+      key,
+      JSON.stringify({ selection: null, otherText: "The 19:52" }),
+    );
+    const drafts = createAnswerDrafts({
+      store: disk.launch(),
+      signIn: { origin: SCOPE.origin, userId: SCOPE.accountId, isCurrent: () => true },
+      held: () => false,
+    });
+    disk.failReads = /answer_drafts/;
+    const reading = drafts.load();
+    const { editor, box } = harness(undefined, drafts);
+    // False tells Notices to leave the list and open an ordinary reply.
+    expect(editor.open("relay:n1")).toBe(true);
+    const visit = visitOf(editor);
+    expect(drafts.state()).toBe("loading");
+    expect(editor.draft(visit)).toBeNull();
+    expect(editor.route(visit)?.params).toMatchObject({ answer: "q1", message: "q1" });
+    await reading;
+    expect(drafts.state()).toBe("read-failed");
+    expect(editor.draft(visit)).toBeNull();
+    expect(editor.route(visit)?.params).toMatchObject({ answer: "q1", message: "q1" });
+    editor.keepDraft(visit, "Lunch");
+    expect(await editor.submit(visit, "Lunch")).toEqual({ kind: "blocked" });
+    disk.failReads = null;
+    await drafts.load();
+    expect(editor.state()).toBe(visit);
+    expect(editor.draft(visit)).toBe("The 19:52");
+    expect(box.enqueued).toEqual([]);
+    await editor.submit(visit, "The 19:52");
+    expect(box.enqueued).toMatchObject([
+      {
+        write: {
+          args: { body: "The 19:52", parentMessageId: "q1", resolves: { messageId: "q1" } },
+        },
+      },
+    ]);
+    await drafts.save();
+    expect(disk.sql("SELECT text FROM message_drafts")).toEqual([{ text: "Lunch" }]);
+  });
+
+  it("drops only the confirmed answer when the row closes during Send", async () => {
+    for (const [result, remaining] of [
+      ["kept", ""],
+      ["edited", "Wednesday"],
+      ["indeterminate", "Tuesday"],
+      ["failed", "Tuesday"],
+    ] as const) {
+      const drafts = createAnswerDrafts(null);
+      const { editor, box } = harness(undefined, drafts);
+      const gate = deferred<void>();
+      box.holdUntil(gate.promise);
+      if (result === "indeterminate") box.fail(new OutboxError("indeterminate", "op-held"));
+      if (result === "failed") box.fail(new OutboxError("closed"));
+      editor.open("relay:n1");
+      const visit = visitOf(editor);
+      editor.keepDraft(visit, "Tuesday");
+      const pending = editor.submit(visit, "Tuesday");
+      editor.close();
+      if (result === "edited") {
+        editor.open("relay:n1");
+        editor.keepDraft(visitOf(editor), "Wednesday");
+      }
+      gate.resolve();
+      expect((await pending).kind).toBe("stale");
+      expect(box.enqueued).toHaveLength(1);
+      expect(drafts.text(questionId(TARGET)), result).toBe(remaining);
+    }
+  });
+
+  it("keeps a failed alert apart from edits in a field that was emptied but is still open", () => {
+    const drafts = createAnswerDrafts(null);
+    const { editor, box } = harness(undefined, drafts);
+    const key = questionId(TARGET);
+    editor.open("relay:n1");
+    const visit = visitOf(editor);
+    const other = questionId({ ...TARGET, messageId: "q2" });
+    expect(drafts.recover(other, "April", "r0")).toBe(other);
+    editor.keepDraft(visit, "x");
+    editor.keepDraft(visit, "");
+    const copy = drafts.recover(key, "Tuesday", "r1")!;
+    editor.keepDraft(visit, "W");
+    expect(drafts.get(copy)?.otherText).toBe("Tuesday");
+    expect(editor.draft(visit)).toBe("W");
+    expect(box.enqueued).toEqual([]);
+    editor.keepDraft(visit, "");
+    editor.close();
+    expect(drafts.recover(key, "Friday", "r2")).toBe(key);
+  });
+
+  it("resumes the exact question draft on Answer and Open after restart, only while verified", async () => {
+    const disk = keptDisk();
+    const launch = async () => {
+      const drafts = createAnswerDrafts({
+        store: disk.launch(),
+        signIn: { origin: SCOPE.origin, userId: SCOPE.accountId, isCurrent: () => true },
+        held: () => false,
+      });
+      await drafts.load();
+      return drafts;
+    };
+    const before = await launch();
+    before.set(questionId(TARGET), { selection: null, otherText: "The 19:52" });
+    await before.save();
+    disk.crash();
+    const drafts = await launch();
+    const { editor, box, read } = harness(undefined, drafts);
+    editor.open("relay:n1");
+    const visit = visitOf(editor);
+    expect(editor.draft(visit)).toBe("The 19:52");
+    editor.keepDraft(visit, "The 20:15");
+    expect(editor.route(visit)?.params).toEqual({
+      workspace: "wB",
+      thread: "1",
+      id: "t1",
+      message: "q1",
+      answer: "q1",
+    });
+    expect(drafts.get(questionId(TARGET))?.otherText).toBe("The 20:15");
+    read(readOf([question({ decisionState: "resolved" })]));
+    expect(editor.route(visit)).toBeNull();
+    read(readOf([question({ deletedAtMs: 42 })]));
+    expect(editor.route(visit)).toBeNull();
+    expect(await editor.submit(visit, "The 20:15")).toEqual({ kind: "blocked" });
+    editor.close();
+    editor.keepDraft(visit, "");
+    expect(drafts.get(questionId(TARGET))?.otherText).toBe("The 20:15");
+    await drafts.save();
+    expect(box.enqueued).toEqual([]);
+  });
+
   it("sends only to the Notice's own workspace, under the question's place, with resolves", async () => {
     const { editor, box } = harness();
     expect(editor.open("relay:n1")).toBe(true);

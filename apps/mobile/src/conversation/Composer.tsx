@@ -212,11 +212,14 @@ export function Composer({
   const [failure, setFailure] = useState<SubmitFailure | null>(null);
   const status = clearStatus(clear.request, draft.textRevision, refused);
   const busy = submitting || status === "waiting";
+  // The native paste belongs to this field. Replacing it can cancel the copy before it reports back.
+  const [pasting, setPasting] = useState(0);
   const added = files?.items ?? [];
   const saved = added.filter((file) => file.path !== null);
   const ready =
     (text.trim().length > 0 || saved.length > 0) &&
     saved.length === added.length &&
+    pasting === 0 &&
     files?.adding !== true &&
     !composing(field) &&
     !replacePending(replacing) &&
@@ -406,10 +409,13 @@ export function Composer({
             }}
             onContentHeight={(event) => setHeight(event.nativeEvent.height)}
             acceptsPictures={!revalidating && files !== null}
-            onPasteStarted={() => files?.pasteStarted()}
-            onPastePictures={({ nativeEvent: { uris, failed, tooLarge } }) =>
-              files?.paste(uris, failed, tooLarge)
-            }
+            onPasteStarted={() => {
+              if (files) setPasting((count) => count + 1);
+            }}
+            onPastePictures={({ nativeEvent: { uris, failed, tooLarge } }) => {
+              setPasting((count) => Math.max(0, count - 1));
+              files?.paste(uris, failed, tooLarge);
+            }}
             style={{
               height: Math.min(
                 Math.max(height, FIELD_MIN),

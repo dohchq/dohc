@@ -238,7 +238,7 @@ export function createWriteScope() {
  * may keep it, withheld under `operationId`, and its row offers Send, so the composer clears that text too and never
  * sends it again as another message. `not-kept`: nothing was kept, so the text stays, and Try again submits it.
  * `blocked`: nothing was asked, or the outbox wasn't open. `stale`: the account or workspace changed meanwhile, or the
- * screen closed; `unsent` when the outbox kept nothing.
+ * screen closed. A stale result says `kept` only after confirmed enqueue and `unsent` when the outbox kept nothing.
  * `parent-gone`: a reply's outbox post or send was refused or is gone, so it can't wait for it; the text stays.
  */
 export type SubmitOutcome =
@@ -247,7 +247,7 @@ export type SubmitOutcome =
   | { readonly kind: "not-kept" }
   | { readonly kind: "parent-gone" }
   | { readonly kind: "blocked" }
-  | { readonly kind: "stale"; readonly unsent?: true };
+  | { readonly kind: "stale"; readonly unsent?: true; readonly kept?: true };
 
 /** Why the composer's last submit kept nothing. `parent-gone` holds the reply it was for, as the composer named it. */
 export type SubmitFailure =
@@ -348,7 +348,7 @@ export function createConversationWrites(options: {
             write,
             ...(dependsOn === undefined ? {} : { dependsOn }),
           });
-          return isCurrent() ? { kind: "kept" } : { kind: "stale" };
+          return isCurrent() ? { kind: "kept" } : { kind: "stale", kept: true };
         } catch (error) {
           const withheld = error instanceof OutboxError && error.kind === "indeterminate";
           if (!isCurrent()) return withheld ? { kind: "stale" } : { kind: "stale", unsent: true };

@@ -5,7 +5,8 @@ import {
   type SubmitOutcome,
   type WriteOutbox,
 } from "../conversation/conversationWrites";
-import { questionId } from "./decisionStack";
+import type { AnswerDrafts } from "./answerDrafts";
+import { questionId, questionRoute } from "./decisionStack";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
 import {
   answerRecords,
@@ -33,7 +34,7 @@ import type { NoticeAnswerView } from "./phoneNotice";
 // sign-in, the visit, and that the latest list and read still verify the same question, and goes to the Notice's own
 // workspace, never the open one. What the row shows of its answers comes from the outbox's records, whatever the list
 // says now, so an answer queued for a workspace that later hides stays in sight, with Discard. The open answer's text
-// is kept here too, so it comes back when its recycled row does, and goes when the answer closes or the sign-in changes.
+// follows its question across recycled rows, Notices and the thread.
 
 const NO_RECORDS: readonly OutboxRecord[] = [];
 
@@ -194,7 +195,7 @@ export interface AnswerVisit {
   readonly target: MessageTarget;
   /** The question as the latest list and read verified it when the visit opened. */
   readonly question: ShownQuestion;
-  /** Counts visits, so each has its own field and text. */
+  /** Counts visits, so a late edit can never act on a new field. */
   readonly number: number;
 }
 
@@ -204,7 +205,9 @@ export interface NoticeEditor {
   subscribe(listener: () => void): () => void;
   /** Opens the row's answer, closing any other, when its question is verified and takes an answer now. */
   open(noticeId: string): boolean;
-  /** Closes the row's answer, or whichever is open, and drops its text. */
+  /** Continue an open answer in its thread only while this visit still verifies it. */
+  route(visit: AnswerVisit): ReturnType<typeof questionRoute> | null;
+  /** Closes the row's answer, or whichever is open. */
   close(noticeId?: string): void;
   /**
    * Answers the visit's question with `body`, or with a poll's `option`. One at a time per question, across visits, until
@@ -212,8 +215,8 @@ export interface NoticeEditor {
    * offers Send. A free answer's stays open until its field cleared the text sent, so text typed meanwhile stays.
    */
   submit(visit: AnswerVisit, body: string, option?: string): Promise<SubmitOutcome>;
-  /** The open visit's text, as its field last reported it, or "" for any other visit. */
-  draft(visit: AnswerVisit): string;
+  /** Null while the open visit can't safely show a text field. Other visits get no text. */
+  draft(visit: AnswerVisit): string | null;
   /** Keeps the open visit's text above the recycled rows. It draws nothing. */
   keepDraft(visit: AnswerVisit, text: string): void;
   /** Send and Discard on this phone's answers, whatever row they show in, for this sign-in only. */
@@ -227,6 +230,8 @@ const sameTarget = (a: MessageTarget, b: MessageTarget) =>
 
 export function createNoticeEditor(options: {
   readonly signIn: Pick<SignIn, "isCurrent">;
+  /** Free answers in ordinary Notices. Needs you manages its own fields, including poll choices. */
+  readonly drafts?: AnswerDrafts | null;
   /** Where answers go. */
   readonly outbox: WriteOutbox;
   /** The question the Notice names, as the latest list, sign-in and read verify it now, or null. */
@@ -234,12 +239,14 @@ export function createNoticeEditor(options: {
   /** This phone's answers to the question, from the outbox now. */
   answers(target: MessageTarget): readonly OutboxRecord[];
 }): NoticeEditor {
-  const { signIn, outbox, verify, answers } = options;
+  const { signIn, outbox, verify, answers, drafts } = options;
   const listeners = new Set<() => void>();
   let shown: {
     readonly visit: AnswerVisit;
     readonly writes: ConversationWrites;
     draft: string;
+    textKey: string | null;
+    readonly release: (() => void) | undefined;
   } | null = null;
   let visits = 0;
   let stopped = false;
@@ -252,6 +259,7 @@ export function createNoticeEditor(options: {
   };
   const close = (noticeId?: string) => {
     if (!shown || (noticeId !== undefined && shown.visit.noticeId !== noticeId)) return;
+    shown.release?.();
     shown = null;
     notify();
   };
@@ -271,6 +279,10 @@ export function createNoticeEditor(options: {
       if (stopped || !signIn.isCurrent()) return false;
       const question = verify(noticeId);
       if (!question || !takesAnswer(question.question, answers(question.target))) return false;
+      const textKey =
+        drafts && !question.question.options.length ? questionId(question.target) : null;
+      // A verified question keeps its visit through a slow or failed draft read.
+      // Returning false would send Answer to the ordinary thread instead.
       close();
       visits += 1;
       const visit: AnswerVisit = { noticeId, target: question.target, question, number: visits };
@@ -279,16 +291,28 @@ export function createNoticeEditor(options: {
         isCurrent: () =>
           !stopped && signIn.isCurrent() && shown?.visit === visit && stillVerified(visit) !== null,
       });
-      shown = { visit, writes, draft: "" };
+      shown = {
+        visit,
+        writes,
+        draft: "",
+        textKey,
+        release: textKey ? drafts?.openField(textKey) : undefined,
+      };
       notify();
       return true;
+    },
+    route(visit) {
+      if (!drafts || shown?.visit !== visit || !signIn.isCurrent()) return null;
+      const question = stillVerified(visit);
+      if (!question || !takesAnswer(question.question, answers(visit.target))) return null;
+      return questionRoute(visit.target, question, drafts);
     },
     close,
     async submit(visit, body, option) {
       const now = shown;
       if (!now || now.visit !== visit) return { kind: "stale" };
       const key = questionId(visit.target);
-      if (submitting.has(key)) return { kind: "blocked" };
+      if (submitting.has(key) || editor.draft(visit) === null) return { kind: "blocked" };
       const question = stillVerified(visit);
       if (!question || !takesAnswer(question.question, answers(visit.target)))
         return { kind: "blocked" };
@@ -303,7 +327,9 @@ export function createNoticeEditor(options: {
       if (!write) return { kind: "blocked" };
       submitting.add(key);
       try {
-        const outcome = await now.writes.submit(visit.target.workspaceId, write);
+        const send = () => now.writes.submit(visit.target.workspaceId, write);
+        const outcome =
+          drafts && now.textKey ? await drafts.submit(now.textKey, send, body) : await send();
         if (
           isPoll &&
           (outcome.kind === "kept" || outcome.kind === "withheld") &&
@@ -317,11 +343,14 @@ export function createNoticeEditor(options: {
     },
     draft(visit) {
       const now = shown;
-      return now && now.visit === visit ? now.draft : "";
+      if (!now || now.visit !== visit) return "";
+      return now.textKey && drafts ? drafts.text(now.textKey) : now.draft;
     },
     keepDraft(visit, text) {
       const now = shown;
-      if (now && now.visit === visit) now.draft = text;
+      if (!now || now.visit !== visit || editor.draft(visit) === null) return;
+      if (now.textKey) drafts?.set(now.textKey, { selection: null, otherText: text });
+      else now.draft = text;
     },
     recovery: createConversationWrites({
       outbox,

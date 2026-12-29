@@ -3,6 +3,8 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AccountState, SignIn } from "../server/account";
 import { createServerClient } from "../server/client";
 import { createDraftStore, draftPlace } from "../conversation/drafts";
+import { createAnswerDrafts } from "../notices/answerDrafts";
+import { questionId } from "../notices/decisionStack";
 import { createOutbox } from "../server/outbox";
 import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
 import { deferred, testServer, type Answer } from "../server/testServer";
@@ -290,7 +292,7 @@ describe("a reply typed in a question's alert", () => {
     expect(f.shown).toContainEqual(expect.objectContaining({ title: replyNotSent }));
   });
 
-  it("is kept as its chat's draft by a tap, for the account that wrote it, unless the outbox keeps it", async () => {
+  it("restores a tapped answer to its question after restart, apart from an ordinary reply", async () => {
     const f = await phone();
     const signIn = { origin: f.server.origin, userId: "u-1", isCurrent: () => true } as SignIn;
     const drafts = createDraftStore({ store: f.store, held: () => false });
@@ -311,16 +313,24 @@ describe("a reply typed in a question's alert", () => {
     await expect(recover({ generation: 3 })).resolves.toBeNull();
     expect(kept()).toEqual([]);
 
-    // Beside what the person is typing there, and on disk by the time it's shown, so dohc can close.
+    // A reply to the thread isn't part of the answer, even while it's being typed.
     const place = draftPlace(signIn, "w1", "t1", "reply");
     drafts.edit({ place, epoch: drafts.epoch() }, "About lunch");
+    await drafts.save();
+    const before = f.disk.rows();
     const recovered = await recover({ owner: ownerOf(signIn), generation: 3 });
     expect(recovered?.text).toBe("Tuesday");
     await expect(recovered?.save()).resolves.toBe(true);
     f.disk.crash();
+    const next = f.disk.launch();
+    const answers = createAnswerDrafts({ store: next, signIn, held: () => false });
+    await answers.load();
+    expect(answers.get(questionId(DATA))).toEqual({ selection: null, otherText: "Tuesday" });
+    expect(answers.get(questionId({ ...DATA, messageId: "q2" }))).toBeUndefined();
     expect(kept()).toEqual([
-      { workspace_id: "w1", chat_id: "t1", lane: "reply", text: "Tuesday\n\nAbout lunch" },
+      { workspace_id: "w1", chat_id: "t1", lane: "reply", text: "About lunch" },
     ]);
+    expect(f.disk.rows()).toEqual(before);
   });
 
   it("isn't shown by any of its alerts, which name the account a tap gives it back to", async () => {
@@ -386,10 +396,10 @@ describe("a reply typed in a question's alert", () => {
     ...[/RETURNING/, /ON CONFLICT/, /outbox/]
       .flatMap(commits)
       .map(([name, fault]) => [name, fault, "online"] as [string, Partial<KeptDisk>, "online"]),
-    ...commits(/message_drafts/).map(
+    ...commits(/answer_drafts/).map(
       ([name, fault]) => [name, fault, "offline"] as [string, Partial<KeptDisk>, "offline"],
     ),
-    ["the drafts can't be read", { failReads: /message_drafts/ }, "offline"],
+    ["the drafts can't be read", { failReads: /answer_drafts/ }, "offline"],
   ])("keeps its words once when %s", async (_, fault, server) => {
     const f = await phone();
     if (server === "offline") f.server.on("POST", READ, "offline");
@@ -409,7 +419,7 @@ describe("a reply typed in a question's alert", () => {
     }
     f.disk.failCommits = f.disk.failReads = null;
     f.disk.crash();
-    const kept = f.disk.sql("SELECT text FROM message_drafts").length;
+    const kept = f.disk.sql("SELECT draft FROM answer_drafts").length;
     const rows = f.disk.sql("SELECT record FROM outbox").length;
     const sent = f.writes().length;
     expect({ kept, rows, sent }).toEqual(
@@ -440,7 +450,7 @@ describe("a reply typed in a question's alert", () => {
     expect(tapped.words(REPLY.id, f.signIn)).toBeUndefined();
     release();
     await vi.waitFor(() => expect(tapped.words(REPLY.id, f.signIn)).toBeNull());
-    expect(f.disk.sql("SELECT text FROM message_drafts")).toEqual([]);
+    expect(f.disk.sql("SELECT draft FROM answer_drafts")).toEqual([]);
     expect(f.outbox.state().records).toHaveLength(1);
   });
 

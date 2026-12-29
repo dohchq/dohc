@@ -7,6 +7,7 @@ import type { LocalActions } from "../conversation/useOutbox";
 import type { NoticeRecord } from "../server/notices";
 import type { AccountWorkspace } from "../server/api";
 import type { WorkspaceList } from "../server/workspaceList";
+import type { AnswerDrafts } from "./answerDrafts";
 import type { NoticeAction } from "./noticeWrites";
 
 // A row in the phone's Notices, and how a Notice from the server becomes one.
@@ -99,8 +100,10 @@ export interface NoticeAnswerView {
   open?(): void;
   /** Answers with `body`, or with a poll's `option`. */
   submit(body: string, option?: string): Promise<SubmitOutcome>;
-  /** The open answer's text, kept above the recycled rows, for its field to show again when the row returns. */
-  draft(): string;
+  /** The open answer's text, or null until the row can safely show its field. */
+  draft(): string | null;
+  /** The ordinary row can retry an unread draft in place. Needs you handles its own reads. */
+  readonly draftStorage?: Pick<AnswerDrafts, "subscribe" | "state" | "load">;
   /** Keeps the open answer's text as its field reports it. */
   keepDraft(text: string): void;
   /** Send, Copy and Discard on this phone's answers. */

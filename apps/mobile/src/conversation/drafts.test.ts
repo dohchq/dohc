@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { questionId } from "../notices/decisionStack";
 import type { SignIn } from "../server/account";
 import { deleteAccountRows, type KeptStore } from "../server/keptStore";
 import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
@@ -63,22 +64,26 @@ describe("a draft", () => {
     expect((await again.signOutCounts(account("b"))).unsent).toBe(0);
   });
 
-  it("counts a recovered reply separately from other words in the same field", async () => {
+  it("counts a recovered answer once and won't replace a later draft for that question", async () => {
     const drafts = run();
-    await drafts.load(me);
-    const holder = { place: draftPlace(me, "home", "chat", "reply"), epoch: drafts.epoch() };
-    drafts.edit(holder, "Tuesday");
-    drafts.leave(holder, "r1");
-    const field = composer(chat(drafts), kept, "reply");
-    field.onText?.("Tuesday");
+    const answers = drafts.answersFor(me);
+    await answers.load();
+    const key = questionId({ workspaceId: "home", threadId: "chat", messageId: "q1" });
+    expect(answers.recover(key, "Tuesday", "r1")).toBe(key);
+    answers.set(key, { selection: null, otherText: "Tuesday" });
     expect(await drafts.signOutCounts(me)).toEqual({ unsent: 1, replies: new Set(["r1"]) });
     expect(await drafts.signOutCounts(account("b"))).toEqual({ unsent: 0, replies: new Set() });
-    field.onText?.("Wednesday");
+    answers.set(key, { selection: null, otherText: "Wednesday" });
     expect(await drafts.signOutCounts(me)).toEqual({ unsent: 1, replies: new Set() });
-    drafts.edit(holder, "Friday");
-    drafts.leave(holder, "r2");
-    expect(await drafts.signOutCounts(me)).toEqual({ unsent: 1, replies: new Set() });
+    const copy = answers.recover(key, "Friday", "r2");
+    expect(answers.get(copy!)?.otherText).toBe("Friday");
+    expect(answers.get(key)?.otherText).toBe("Wednesday");
+    expect(await drafts.signOutCounts(me)).toEqual({ unsent: 2, replies: new Set(["r2"]) });
     await saved();
+    expect(await (await relaunch()).signOutCounts(me)).toEqual({
+      unsent: 2,
+      replies: new Set(["r2"]),
+    });
   });
 
   it("is saved while someone goes on typing, and at once when the app leaves the front", async () => {
@@ -160,25 +165,39 @@ describe("a sent draft", () => {
     const drafts = run();
     await drafts.load(me);
     let answer!: (outcome: SubmitOutcome) => void;
-    const field = composer(chat(drafts), new Promise((resolve) => (answer = resolve)));
+    const lanes = chat(drafts);
+    const field = composer(lanes, new Promise((resolve) => (answer = resolve)), "reply");
     field.onText?.("One");
     await saved();
-    const sending = field.onSubmit("send", "One", "");
+    const sending = field.onSubmit("reply", "One", "");
+    const returning = lanes.pending("reply");
+    expect(returning).not.toBeNull();
+    expect(lanes.pending("chat")).toBeNull();
     await saved();
     expect(rows()).toHaveLength(1);
     answer(kept);
+    await returning;
+    // Visiting Answer and cancelling can replace the reply field before its native clear.
+    expect(composer(lanes, kept, "reply").initialText).toBe("");
+    expect(lanes.pending("reply")).toBeNull();
     await sending;
     // At once, so the app closing now doesn't show it as unsent.
     await vi.advanceTimersByTimeAsync(0);
     expect(rows()).toEqual([]);
 
-    const next = composer(chat(drafts));
+    const next = composer(lanes, kept, "reply");
     next.onText?.("Two");
-    const second = next.onSubmit("send", "Two", "");
+    const second = next.onSubmit("reply", "Two", "");
     next.onText?.("Two and three");
     await second;
+    expect(composer(lanes, kept, "reply").initialText).toBe("Two and three");
+    const retry = composer(lanes, { kind: "not-kept" }, "reply");
+    const failed = retry.onSubmit("reply", "Two and three", "");
+    await lanes.pending("reply");
+    expect(composer(lanes, kept, "reply").initialText).toBe("Two and three");
+    await failed;
     await saved();
-    expect(shown(await relaunch())).toBe("Two and three");
+    expect(composer(chat(await relaunch()), kept, "reply").initialText).toBe("Two and three");
   });
 
   it("isn't shown again after leaving mid-send, unless the outbox kept nothing", async () => {

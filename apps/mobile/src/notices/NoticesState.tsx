@@ -138,6 +138,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
     outbox,
     wakes,
     questions,
+    answerDrafts,
   } = useAccount();
   const relay = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.state ?? noState);
   const local = useLocalNotices(data?.instance);
@@ -191,6 +192,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
       createNoticeEditor({
         signIn,
         outbox,
+        drafts: answerDrafts,
         verify: (noticeId) => {
           const { workspaces: list, recordsById: byId } = latest.current;
           const record = byId.get(noticeId);
@@ -202,7 +204,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
         answers: (target) =>
           answerLookup(outbox.state(), scope)(target.workspaceId, target.messageId),
       }),
-    [signIn, outbox, targets, scope],
+    [signIn, outbox, targets, scope, answerDrafts],
   );
   useEffect(() => () => editor.stop(), [editor]);
   const visit = useSyncExternalStore(editor.subscribe, editor.state);
@@ -213,21 +215,24 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
 
   // Opening reads the Notice, and opens its target in its own workspace. It never runs anything.
   const open = useCallback(
-    (record: NoticeRecord, target: PhoneTarget) => {
+    (record: NoticeRecord, target: PhoneTarget, editing?: AnswerVisit | null) => {
+      if (editing && (!signIn.isCurrent() || editor.state() !== editing)) return;
+      const route = editing && editor.route(editing);
       if (record.readAtMs === null) void store?.mark(record.noticeId, "read");
       if (target.kind === "agents") return router.push("/settings-agents");
       chooseWorkspace(target.workspaceId);
       if (target.kind === "page" || target.kind === "sketch" || target.kind === "file")
         return router.push(fileRoute(target.kind, target.workspaceId, target.path));
       router.push(
-        threadRoute(
-          target.workspaceId,
-          target.threadId,
-          target.messageId === null ? {} : { message: target.messageId },
-        ),
+        route ??
+          threadRoute(
+            target.workspaceId,
+            target.threadId,
+            target.messageId === null ? {} : { message: target.messageId },
+          ),
       );
     },
-    [store, router, chooseWorkspace],
+    [store, router, chooseWorkspace, signIn, editor],
   );
 
   // Reply opens a mention's thread with its message chosen, as Open opens it, once the latest list, sign-in and read
@@ -370,13 +375,14 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
               editor,
               visit: editing,
               actions: answerActions,
-              ...(target ? { open: () => open(record, target) } : {}),
+              ...(target ? { open: () => open(record, target, editing) } : {}),
             })
           : null;
         const answering =
           view && named
             ? {
                 ...view,
+                ...(editing && answerDrafts ? { draftStorage: answerDrafts } : {}),
                 submit: async (body: string, option?: string) => {
                   const outcome = await view.submit(body, option);
                   if (outcome.kind === "kept") answered(named);
@@ -421,6 +427,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
       answersFor,
       visit,
       editor,
+      answerDrafts,
       answerActions,
       answered,
       wakes,
