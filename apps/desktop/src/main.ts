@@ -5258,7 +5258,8 @@ async function syncWorkspaceForDispatch(
             const engine = engineForWorkspace(workspace, capture);
             if (!engine) return false;
             try {
-              await engine.start();
+              // The engine takes one upload at a time. In a retry budget, a pass waits its turn.
+              await requireEngineSessions().withRetryBudget(120_000, () => engine.start());
               sessionWorks = true;
               lease.assertCurrent();
               return true;
