@@ -11,6 +11,7 @@ import {
   createWorkspaceData,
   BUSY_RETRIES,
   LIVE_READ_MS,
+  MARK_WAITS_MS,
   PREFETCH_MAX,
   views,
   type ReadCache,
@@ -1125,6 +1126,39 @@ describe("the chat list as the feed names threads", () => {
     data.stop();
   });
 
+  it("shows a thread's count again when its mark waited too long to send, until its next showing", async () => {
+    const chat = chatServer();
+    const slow = deferred<Answer>();
+    chat.server.on("POST", "/sync/ws-a/ops/markRead", ({ body }) =>
+      (body as { threadId: string }).threadId === "e" ? slow.promise : ops({ ok: true }, "0.1.0"),
+    );
+    const sent = () =>
+      chat.server.calls
+        .filter((call) => call.path.endsWith("/markRead"))
+        .map(({ body }) => (body as { threadId: string }).threadId);
+    const { data } = open(chat.server);
+    data.subscribe(views.chats, () => {});
+    await showsAll(chat, data);
+    const unread = () => data.state(views.chats).value?.[0]?.unreadCount;
+    void data.markRead("e", "message-1", false);
+    const waited = data.markRead("a", "message-1", true);
+    expect(unread()).toBe(0);
+    await vi.waitFor(() => expect(sent()).toEqual(["e"]));
+    // The phone was locked meanwhile, and `a` may hold messages that came since.
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now + MARK_WAITS_MS);
+    slow.resolve(ops({ ok: true }, "0.1.0"));
+    await waited;
+    expect(sent()).toEqual(["e"]);
+    expect(unread()).toBe(2);
+    const shown = data.markRead("a", "message-1", true);
+    expect(unread()).toBe(0);
+    await shown;
+    expect(sent()).toEqual(["e", "a"]);
+    clock.mockRestore();
+    data.stop();
+  });
+
   it("asks for a thread whose read mark the server took, so its count stays gone", async () => {
     const chat = chatServer();
     chat.server.on("POST", "/sync/ws-a/ops/markRead", () => {
@@ -1572,6 +1606,7 @@ describe("the read marks of a Room full of unread posts", () => {
     for (const id of ["ws-a", "ws-b"]) server.on("POST", `/sync/${id}/ops/markRead`, wait);
     const signIn = testSignIn(server);
     return {
+      server,
       store: (workspaceId: string) =>
         // Nothing here may wait for a timer.
         createWorkspaceData({
@@ -1580,7 +1615,10 @@ describe("the read marks of a Room full of unread posts", () => {
           cache: createReadCache(),
           sleep: () => new Promise(() => {}),
         }),
-      sent: () => server.calls.map(({ body }) => (body as { threadId: string }).threadId),
+      sent: () =>
+        server.calls
+          .filter((call) => call.path.endsWith("/markRead"))
+          .map(({ body }) => (body as { threadId: string }).threadId),
       async answer(answer: Answer) {
         answers.at(-1)!.resolve(answer);
         await settled();
@@ -1630,6 +1668,37 @@ describe("the read marks of a Room full of unread posts", () => {
     expect(sent()).toEqual(["a-1", "a-2", "b-1"]);
     await answer(DONE);
     expect(sent()).toHaveLength(3);
+  });
+
+  it.each([
+    ["open", false],
+    ["left for another", true],
+  ])("end at the first 404 of a workspace that is %s, and the next one's go", async (_, left) => {
+    const { store, sent, answer } = marking();
+    const data = store("ws-a");
+    for (const id of ["a-1", "a-2", "a-3", "a-4"]) void data.markRead(id, "message", false);
+    await settled();
+    if (left) data.stop();
+    void store("ws-b").markRead("b-1", "message", false);
+    await answer(NOT_FOUND);
+    // The next one leaves as the 404's headers arrive, before its body says anything.
+    expect(sent()).toEqual(["a-1", "a-2"]);
+    await answer(NOT_FOUND);
+    expect(sent()).toEqual(["a-1", "a-2", "b-1"]);
+    await answer(DONE);
+    expect(sent()).toHaveLength(3);
+  });
+
+  it("end when a read finds their workspace gone", async () => {
+    const { server, store, sent, answer } = marking();
+    server.on("POST", "/sync/ws-a/ops/listFiles", NOT_FOUND);
+    const data = store("ws-a");
+    for (const id of ["a-1", "a-2"]) void data.markRead(id, "message", false);
+    await settled();
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(data.isOpen()).toBe(false));
+    await answer(DONE);
+    expect(sent()).toEqual(["a-1"]);
   });
 
   it("wait behind reads, and leave the relay a place it still holds for a mark", async () => {

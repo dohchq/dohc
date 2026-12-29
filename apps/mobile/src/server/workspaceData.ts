@@ -1192,7 +1192,7 @@ export interface WorkspaceData {
    * not sent again; one that failed, including the server's "Couldn't send", says nothing, and the next showing sends
    * it again. A 404 that still counts means the workspace may be gone, as for a read. Resolves once the mark settles,
    * at once for one it doesn't send; it never rejects. Marks go one at a time, after the reads that wait, and still go
-   * once their screen or this store closes, while the sign-in lasts.
+   * once their screen or this store closes, while the sign-in lasts. One that waited MARK_WAITS_MS fails unsent.
    *
    * `clears`: the message is the thread's newest, from a screen the server has answered. The chats view then shows
    * the thread's unread count gone at once, once per mark. Once the server takes the mark, a chats read corrects it;
@@ -1218,6 +1218,11 @@ export const BUSY_RETRIES = 2;
 export const BUSY_RETRY_MS = 1000;
 /** The shortest time between the background reads of a page while it is live. */
 export const LIVE_READ_MS = 5000;
+/**
+ * The longest a read mark waits to be sent. A mark reads what arrived in its thread meanwhile too, so one held up by a
+ * slow server or a locked phone is dropped, and the thread's next showing marks it.
+ */
+export const MARK_WAITS_MS = 25_000;
 export const PREFETCH_MAX = 10;
 export const PROBE_TIMEOUT_MS = 3000;
 export const SLOW_PROBE_TIMEOUT_MS = 7000;
@@ -1618,6 +1623,8 @@ export function createWorkspaceData(options: {
   type SentMark = { messageId: string; shown: Set<string>; cleared: boolean };
   const sending = new Map<string, SentMark>();
   const marked = new Map<string, SentMark>();
+  // A mark's 404 ends the ones still waiting, in a stopped store too, where `hasGone` stays as it was.
+  let marksEnded = false;
   const isGone = (error: unknown) => error instanceof ServerError && error.problem === "not-found";
 
   /**
@@ -2550,7 +2557,13 @@ export function createWorkspaceData(options: {
       const own = { messageId, shown: new Set(shown), cleared: clears };
       sending.set(threadId, own);
       if (clears) clear(threadId, messageId);
-      return markThreadRead(signIn.client, workspaceId, threadId, messageId, () => !hasGone)
+      const madeAt = Date.now();
+      const stillWanted = () => {
+        const waitedMs = Date.now() - madeAt;
+        // A clock moved back can't say how long it was.
+        return !hasGone && !marksEnded && waitedMs >= 0 && waitedMs < MARK_WAITS_MS;
+      };
+      return markThreadRead(signIn.client, workspaceId, threadId, messageId, stillWanted)
         .then(
           () => {
             marked.set(threadId, own);
@@ -2558,6 +2571,7 @@ export function createWorkspaceData(options: {
           },
           (error: unknown) => {
             // As a read's 404 does, one that still counts says the workspace may be gone from this phone.
+            if (isGone(error)) marksEnded = true;
             if (live() && isGone(error)) return gone();
             if (!live() || clearing.get(threadId)?.messageId !== messageId) return;
             clearing.delete(threadId);
