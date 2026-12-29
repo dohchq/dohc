@@ -141,6 +141,8 @@ struct CacheEntry {
     /// rollback it matches the store again, so the mark is all that tells
     /// this entry from a valid one.
     unverified: Cell<bool>,
+    /// Whether an append found this entry here, rather than reload the note.
+    reused: bool,
 }
 
 type CachedGateArtifacts<'a> = (&'a Ydoc, &'a IntegratedFrontier, Option<&'a Ydoc>);
@@ -885,6 +887,7 @@ impl WriterDocCache {
         };
         let frontier_bytes = entry.frontier.approx_bytes();
         entry.tuple = tuple;
+        entry.reused = true;
         entry.approx_bytes = entry
             .approx_bytes
             .saturating_sub(previous_frontier_bytes)
@@ -953,6 +956,7 @@ impl WriterDocCache {
             approx_bytes,
             last_used: Cell::new(0),
             unverified: Cell::new(false),
+            reused: false,
         };
         self.touch(&entry);
         self.entries.insert(key.clone(), entry);
@@ -1031,6 +1035,7 @@ impl WriterDocCache {
             approx_bytes,
             last_used: Cell::new(0),
             unverified: Cell::new(false),
+            reused: false,
         };
         self.touch(&entry);
         self.entries.insert(key.clone(), entry);
@@ -1069,6 +1074,7 @@ impl WriterDocCache {
             approx_bytes: note.approx_bytes,
             last_used: Cell::new(0),
             unverified: Cell::new(false),
+            reused: false,
         };
         self.touch(&entry);
         self.entries.insert(key.clone(), entry);
@@ -1079,6 +1085,11 @@ impl WriterDocCache {
     /// that others wait for should.
     pub fn fold_large_notes_off_writer(&mut self) {
         self.folds.get_or_insert_with(crate::fold::Folds::default);
+    }
+
+    /// Whether `key`'s last append found it cached.
+    pub(crate) fn reused(&self, key: &DocKey) -> bool {
+        self.entries.get(key).is_some_and(|entry| entry.reused)
     }
 
     /// Free the finished folds of notes this cache no longer holds. They never

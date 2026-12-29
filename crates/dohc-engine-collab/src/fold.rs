@@ -274,6 +274,7 @@ pub(crate) fn step(
         return Ok(true);
     }
     let at_bound = unfolded >= i64::from(MAX_UNFOLDED_UPDATES);
+    let reused = cache.reused(key);
     let folds = cache.folds.get_or_insert_with(Folds::default);
     let mut prepared = None;
     if let Some(at) = folds.0.iter().position(|fold| fold.key == *key) {
@@ -317,6 +318,10 @@ pub(crate) fn step(
     }
     if at_bound {
         return Err(OnWriter("its log reached the bound"));
+    }
+    // A note that leaves the cache between its edits takes its fold with it.
+    if !reused {
+        return Err(OnWriter("it was not cached"));
     }
     let Some(held) = Held::take(bytes) else {
         return Ok(false);
@@ -733,15 +738,25 @@ mod tests {
             let mut note = Note::new("fold-stale");
             note.write_until_folding();
             note.wait_for_fold();
+            let mut first = None;
             if evicted {
                 for object in 0..16 {
-                    note.turn_to(&format!("other-{object}"));
+                    let before = note.turn_to(&format!("other-{object}"));
+                    first.get_or_insert(before);
                     note.write("j", &NoFaults);
                 }
             } else {
                 note.cache.clear();
             }
             assert_eq!(note.folding(), 0, "evicted: {evicted}");
+            // Another fold would be freed the same way, so the writer folds.
+            if let Some(first) = first {
+                (note.key, note.doc) = first;
+            }
+            note.write("l", &NoFaults);
+            assert_eq!(note.folding(), 0, "a fold began for a note not cached");
+            assert!(note.sequences().1 > 0);
+            note.assert_nothing_lost();
         }
     }
 
