@@ -1256,6 +1256,7 @@ fn worker_main(
         close_stranded_owner_bindings(&mut store, now_ms);
     }
     let mut doc_cache = WriterDocCache::with_released_tails(released_tails);
+    doc_cache.fold_large_notes_off_writer();
     if matches!(mode, ActorOpenMode::ReadWrite | ActorOpenMode::Passive) {
         replay_retained_owner_private(&mut store);
         if let Err(error) = dohc_engine_sync::replay_kept_format_two(

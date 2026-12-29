@@ -1238,6 +1238,15 @@ pub fn compact_cached_after_commit(
     faults: &dyn FaultInjector,
     now_ms: i64,
 ) {
+    if cache.folds.is_some() {
+        match crate::fold::step(store, cache, key, faults, now_ms) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(crate::fold::OnWriter(reason)) => {
+                eprintln!("engine: the writer folds a large note itself: {reason}");
+            }
+        }
+    }
     match maybe_compact(store, key, DEFAULT_COMPACTION_THRESHOLD, faults, now_ms) {
         Ok(TxnOutcome::Committed(CompactOutcome::Compacted {
             up_to_seq,
@@ -1359,18 +1368,27 @@ pub fn maybe_compact(
 /// (`cleanup_formatting` is off for [`Ydoc::wire`]); a reload that deleted
 /// marks the note keeps would never read back.
 pub(crate) fn snapshot_reads_back(doc: &Ydoc, snapshot: &[u8]) -> bool {
+    read_back(doc, snapshot).is_some()
+}
+
+/// [`snapshot_reads_back`], with the document read and the snapshot's scan.
+pub(crate) fn read_back(
+    doc: &Ydoc,
+    snapshot: &[u8],
+) -> Option<(Ydoc, crate::replay_parity::IntegratedFrontier)> {
     let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let reread = Ydoc::wire();
         reread.apply(snapshot)?;
-        Ok::<_, CollabError>(
-            !reread.has_pending_dependencies()
-                && reread.state_vector() == doc.state_vector()
-                && reread.delete_set() == doc.delete_set()
-                && crate::replay_parity::IntegratedFrontier::from_full_state_bytes(snapshot)?
-                    .matches_doc(&reread)?,
-        )
+        if reread.has_pending_dependencies()
+            || reread.state_vector() != doc.state_vector()
+            || reread.delete_set() != doc.delete_set()
+        {
+            return Ok(None);
+        }
+        let scan = crate::replay_parity::IntegratedFrontier::from_full_state_bytes(snapshot)?;
+        Ok::<_, CollabError>(scan.matches_doc(&reread)?.then_some((reread, scan)))
     }));
-    matches!(read, Ok(Ok(true)))
+    read.ok()?.ok()?
 }
 
 /// Test seam: the next folds on this thread encode a snapshot cut short.
@@ -1402,10 +1420,11 @@ pub(crate) mod fold_snapshot_fault {
     }
 }
 
-/// Write `snapshot_bytes` as the full-state snapshot at `up_to`, the marker's
-/// head, fold the authors through it, and prune the updates and nonzero
-/// snapshots it supersedes. Compaction writes the replayed log. A release
-/// that returns the Y.Doc to its accepted state writes that state.
+/// Write `snapshot_bytes` as the full-state snapshot at `up_to`, fold the
+/// authors through it, and prune the updates and nonzero snapshots it
+/// supersedes. `up_to` is the marker's head, except that a fold off the writer
+/// leaves the updates appended meanwhile. Compaction writes the replayed log.
+/// A release that returns the Y.Doc to its accepted state writes that state.
 pub(crate) fn write_head_snapshot_in_tx(
     tx: &Transaction<'_>,
     key: &DocKey,
@@ -3886,7 +3905,7 @@ pub(crate) fn latest_snapshot(
     .map_err(map_sql)
 }
 
-fn updates_after(
+pub(crate) fn updates_after(
     conn: &Connection,
     key: &DocKey,
     from_seq: i64,
@@ -4164,7 +4183,10 @@ fn seed_note_parents(store: &mut EngineStore, key: &DocKey, now_ms: i64) {
 }
 
 #[cfg(test)]
-fn opened_note(tag: &str, now_ms: i64) -> (dohc_test_scratch::ScratchDir, EngineStore, DocKey) {
+pub(crate) fn opened_note(
+    tag: &str,
+    now_ms: i64,
+) -> (dohc_test_scratch::ScratchDir, EngineStore, DocKey) {
     let scratch = dohc_test_scratch::ScratchDir::new_named(tag).expect("scratch");
     let mut store = EngineStore::open(&scratch.join("engine.db"), now_ms).expect("open store");
     let key = DocKey::new("ws", "main", "object").expect("key");
