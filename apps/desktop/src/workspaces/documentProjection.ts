@@ -142,6 +142,7 @@ export type NoteFile = { markdown: string; leftOut: boolean };
 export interface DocumentProjection {
   run<Request extends DocumentProjectionRequest>(
     request: Request,
+    deadline?: number,
   ): Promise<DocumentProjectionResult<Request>>;
 }
 
@@ -236,7 +237,7 @@ export const directDocumentProjection: DocumentProjection = {
 
 // Generous against the measured cost of the largest live document (2 MB), and
 // short of the CLI socket's 15 s request deadline, so the caller hears why.
-const DOCUMENT_PROJECTION_DEADLINE_MS = 12_000;
+export const DOCUMENT_PROJECTION_DEADLINE_MS = 12_000;
 
 /**
  * Runs projections one at a time in a worker thread started on first use.
@@ -319,22 +320,22 @@ export function createDocumentProjectionWorker(): DocumentProjection {
   }
 
   const projection: DocumentProjection = {
-    run(request) {
-      if (request.kind !== "seed") {
+    run(request, editDeadline) {
+      if (request.kind !== "seed" && editDeadline === undefined) {
         const result = queue.then(() => send(request));
         queue = result.catch(() => undefined);
         return result as Promise<DocumentProjectionResult<typeof request>>;
       }
 
-      // A seed's deadline includes time in the queue. Once it expires, skip
-      // its turn without disturbing the request already running.
-      const deadline = performance.now() + DOCUMENT_PROJECTION_DEADLINE_MS;
+      // Seeds and live edits count time in the queue. A rechecked edit
+      // shares its original deadline. Never interrupt another request.
+      const deadline = editDeadline ?? performance.now() + DOCUMENT_PROJECTION_DEADLINE_MS;
       let expired = false;
       const timeout = Promise.withResolvers<never>();
       const enqueueTimer = setTimeout(() => {
         expired = true;
         timeout.reject(new Error(timeoutMessage(request)));
-      }, DOCUMENT_PROJECTION_DEADLINE_MS);
+      }, deadline - performance.now());
 
       const scheduled = queue.then(() => {
         clearTimeout(enqueueTimer);

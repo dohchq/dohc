@@ -1135,6 +1135,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         edit: async ({ path, edit, origin, allowLossySourceSha256 }) => {
           refuseReceivedCopy("Editing a page");
           return await liveDocuments.editDocument({
+            append: edit.find === undefined,
             ...(allowLossySourceSha256 ? { allowLossySourceSha256 } : {}),
             workspaceId: workspace.workspaceId,
             path,
@@ -1156,15 +1157,18 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                 throw new Error(lossyNoteRefusal(resolved));
               }
             },
-            change: (state, { keepBlocks, headSha256 }) =>
-              documentProjection.run({
-                kind: "edit",
-                state,
-                edit,
-                keepBlocks,
-                headSha256,
-                ...(allowLossySourceSha256 ? {} : { refuseLossy: path }),
-              }),
+            change: (state, { keepBlocks, headSha256, deadline }) =>
+              documentProjection.run(
+                {
+                  kind: "edit",
+                  state,
+                  edit,
+                  keepBlocks,
+                  headSha256,
+                  ...(allowLossySourceSha256 ? {} : { refuseLossy: path }),
+                },
+                deadline,
+              ),
           });
         },
         create: async ({ path, markdown, origin }) => {
@@ -1175,13 +1179,14 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           await writeNewFile(path, "", origin, "documents");
           try {
             await liveDocuments.editDocument({
+              append: true,
               workspaceId: workspace.workspaceId,
               path,
               origin,
               // This verb wrote the file empty just above.
               assertEditable: async () => undefined,
-              change: (state, { keepBlocks }) =>
-                documentProjection.run({ kind: "create", state, markdown, keepBlocks }),
+              change: (state, { keepBlocks, deadline }) =>
+                documentProjection.run({ kind: "create", state, markdown, keepBlocks }, deadline),
             });
           } catch (error) {
             const cause = error instanceof Error ? error.message : String(error);
