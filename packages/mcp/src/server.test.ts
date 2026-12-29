@@ -462,38 +462,51 @@ describe("MCP tool results", () => {
   });
 });
 
-it("lets a fresh reader follow a resolved poll to the full answer after later replies", async () => {
+it("guides a fresh reader through a revised choice in a reply that answers two polls", async () => {
   const threadId = "thread-design";
+  const poll = {
+    threadId,
+    authorKind: "agent" as const,
+    authorDisplayName: "Agent",
+    body: "Which cover layout?",
+    attachments: [{ pathHint: "A.png" }, { pathHint: "B.png" }],
+    needsDecision: true,
+    decisionState: "resolved" as const,
+    options: ["A", "B"],
+    chosenOption: "A",
+    resolvedByMessageId: "message-answer",
+  };
   const reply = {
     threadId,
     authorKind: "human" as const,
     authorDisplayName: "Sam",
-    parentMessageId: "message-poll",
     needsDecision: false,
     attachments: [],
   };
-  const answer = "A\nKeep the newer photos";
+  const answer = "1. A\n   Keep the newer photos\n\n2. B\n   Use the original photos";
   const history = {
     ok: true,
-    thread: { id: threadId, title: "Design", createdAtMs: 1, updatedAtMs: 3 },
+    thread: { id: threadId, title: "Design", createdAtMs: 1, updatedAtMs: 6 },
     dispatch: { paused: null, lastRun: null },
     messages: [
       {
-        id: "message-poll",
-        threadId,
-        authorKind: "agent",
-        authorDisplayName: "Agent",
-        body: "Which layout?",
+        ...poll,
+        id: "message-original",
         createdAtMs: 1,
-        attachments: [{ pathHint: "A.png" }, { pathHint: "B.png" }],
-        needsDecision: true,
-        decisionState: "resolved",
-        options: ["A", "B"],
-        chosenOption: "A",
-        resolvedByMessageId: "message-answer",
+        chosenOption: "B",
+        resolvedByMessageId: "message-first",
       },
-      { ...reply, id: "message-answer", body: answer, createdAtMs: 2 },
-      { ...reply, id: "message-later", body: "Is B still on file?", createdAtMs: 3 },
+      { ...reply, id: "message-first", authorDisplayName: "Lee", body: "B", createdAtMs: 2 },
+      { ...poll, id: "message-cover", body: "Revise the front cover?", createdAtMs: 3 },
+      { ...poll, id: "message-back", body: "Back cover?", chosenOption: "B", createdAtMs: 4 },
+      { ...reply, id: "message-answer", body: answer, createdAtMs: 5 },
+      {
+        ...reply,
+        id: "message-later",
+        parentMessageId: "message-cover",
+        body: "Is B still on file?",
+        createdAtMs: 6,
+      },
     ],
     projection: { path: ".dohc/chats/thread-design.md", readOnly: true, text: "Read messages." },
   } satisfies CliResultByVerb["chat"];
@@ -513,6 +526,8 @@ it("lets a fresh reader follow a resolved poll to the full answer after later re
     { type: "text", text: expect.stringContaining(JSON.stringify(answer)) },
   ]);
   expect(client.getInstructions()).toContain("resolvedByMessageId");
+  expect(client.getInstructions()).toContain("each condition with its own question");
+  expect(client.getInstructions()).toContain("later decision revises");
   expect(client.getInstructions()).not.toContain("dohc_reply_to_chat");
 });
 

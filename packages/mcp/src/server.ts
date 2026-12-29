@@ -434,7 +434,7 @@ function buildInstructions(exposes: (name: McpToolName) => boolean, ctx: ToolCon
     !ctx.runId &&
       "For a private Room comparison, attach both pictures to one two-option poll with dohc_reply_to_chat. Use its IDs in dohc_place_widget with decision. Retry placement without reposting.",
     !ctx.runId && "When asked to wait for messages, use dohc_wait_for_messages.",
-    "For a decision, read dohc_read_chat by threadId. Follow resolvedByMessageId to the exact reply. Keep the choice and all conditions in its body, even with newer messages. If the reply is unavailable, leave dependent work untouched.",
+    "For decisions, read dohc_read_chat by threadId. Follow each resolvedByMessageId to the full reply body, even after newer comments. Keep each condition with its own question and chosenOption, even when one reply answers several questions. Check whether a later decision revises the answer. If the answer is unavailable or unclear, leave dependent work untouched.",
   ];
   // Each entry stands alone, even with an explicit single-tool allowlist.
   return lines
