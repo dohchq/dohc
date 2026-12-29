@@ -571,6 +571,14 @@ export function serviceHostReadiness(options: {
   // Nothing its owner does, not even a Pause or Stop, continues a document
   // whose hosted replica diverged. Its store stays for the operator.
   const diverged = (row: ServiceHostEnrollment) => !changed(row) && host.diverged(row);
+  // The phone may suggest Resume only when the owner's document list offers it.
+  function canResume(row: ServiceHostEnrollment, at: string | null | undefined, reason?: string) {
+    if (changed(row) || host.diverged(row)) return false;
+    if (at !== row.path) return Boolean(at && storage.canResumeMovedServiceHostEnrollment(row, at));
+    return row.note.state === "off"
+      ? !storage.hasServiceHostConflictEffect(row)
+      : RESUMABLE.has(reason ?? "");
+  }
   // Each row names its document, so its owner's Stop and Resume act on that document alone.
   function state(row: ServiceHostEnrollment): ServiceHostDocumentState {
     const base = { path: row.path, objectId: row.objectId };
@@ -647,7 +655,7 @@ export function serviceHostReadiness(options: {
       }),
     };
   }
-  return { changed, diverged, state };
+  return { changed, diverged, state, canResume };
 }
 
 export function createServiceHostEnrollmentRoutes(options: {
@@ -664,7 +672,12 @@ export function createServiceHostEnrollmentRoutes(options: {
   const { storage, history, host } = options;
   const activation = storage.createServiceActivationStore(history),
     reads = readTurns(MAX_KEPT_EDITS_READS);
-  const { changed, diverged, state } = serviceHostReadiness({ storage, history, host, activation });
+  const { changed, diverged, state, canResume } = serviceHostReadiness({
+    storage,
+    history,
+    host,
+    activation,
+  });
   // The exact prepared activation, pending or completed, of a document the host
   // holds for an unadmitted live edit. Its Resume retires that activation inside
   // the enrollment transaction, which checks the hold again there.
@@ -697,16 +710,7 @@ export function createServiceHostEnrollmentRoutes(options: {
     const record: LiveNoteRecord = { ...stored, since: new Date(sinceMs).toISOString() };
     const actions: LiveNoteAction[] = [];
     if (!row.retired && !diverged(row)) actions.push("stop");
-    if (
-      !changed(row) &&
-      !diverged(row) &&
-      (moved
-        ? Boolean(at && storage.canResumeMovedServiceHostEnrollment(row, at))
-        : row.note.state === "off"
-          ? !storage.hasServiceHostConflictEffect(row)
-          : RESUMABLE.has(document.reason ?? ""))
-    )
-      actions.push("resume");
+    if (canResume(row, at, document.reason)) actions.push("resume");
     return { ...document, record, actions, ...(moved && at ? { movedTo: at } : {}) };
   }
   const response = (body: unknown, status = 200) =>

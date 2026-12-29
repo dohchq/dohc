@@ -1197,9 +1197,10 @@ function PageScreen(props: {
         path,
         post,
         expectedObjectId,
+        readObjectId: displayedReadObjectId,
       }),
     );
-  }, [editsLive, webShown, live, data, signIn, path, expectedObjectId]);
+  }, [editsLive, webShown, live, data, signIn, path, expectedObjectId, displayedReadObjectId]);
 
   const canShareLink = data !== null && !deleted;
   const shareLink = () => {

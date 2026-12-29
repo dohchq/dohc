@@ -493,6 +493,24 @@ describe("reconnecting by itself", () => {
     expect(world.heldLive).toEqual(["page:Notes/Plan.md"]);
   }
 
+  it("keeps the page's identity when checking a pause before the first connection", async () => {
+    await unmount();
+    const paused = answer({ status: "refused", reason: "paused" });
+    server.server.on("POST", "/sync/ws-1/ops/openPage", paused, ready());
+    world.page = world.read({ kind: "page", markdown: "Earlier file", objectId: "original" });
+    const root = createRoot(screen);
+    unmount = () => act(async () => root.unmount());
+    await act(async () => root.render(h(ServerPage)));
+    const page = world.pages.at(-1) as Page;
+    await act(async () => page.say({ kind: "started" }));
+    expect(screen.textContent).toBe("readOnlyPaused");
+    const sockets = server.sockets.length;
+    await act(async () => world.tryAgain!());
+    expect(server.server.calls.at(-1)?.body).toMatchObject({ expectedObjectId: "original" });
+    expect(server.sockets).toHaveLength(sockets);
+    expect(screen.textContent).toBe("readOnlyRefused");
+  });
+
   it("explains a paused page and checks again only when asked", async () => {
     const page = await steady();
     const paused = answer({ status: "refused", reason: "paused" });

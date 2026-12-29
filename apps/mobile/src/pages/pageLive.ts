@@ -103,6 +103,8 @@ export function createPageLive(options: {
   readonly accountId: string;
   readonly path: string;
   readonly expectedObjectId?: string;
+  /** The file shown before the editor first connects, for a manual retry after a pause. */
+  readonly readObjectId?: string | null;
   /** Delivers a message to the web view, in order. */
   readonly post: (message: ToPage) => void;
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -117,6 +119,7 @@ export function createPageLive(options: {
     shown: false,
   };
   let gen = 0;
+  let expectedObjectId = options.expectedObjectId;
   let stopping = false;
   let open: {
     readonly controller: AbortController;
@@ -168,6 +171,10 @@ export function createPageLive(options: {
 
   const isSettled = (facts: LiveFacts | null) =>
     facts?.status === "disconnected" || facts?.status === "quarantined";
+  // A clean lineage change lets the editor create a fresh provider on the next connect.
+  const canReplace = (facts: LiveFacts) => facts.reason === "lineage-replaced" && !facts.unsent;
+  const terminalQuarantine = (facts: LiveFacts) =>
+    facts.status === "quarantined" && !canReplace(facts);
 
   function lose(reason: string) {
     if (state.phase === "ended" || state.phase === "refused") return;
@@ -194,8 +201,7 @@ export function createPageLive(options: {
     stream = null;
     set({ phase: "opening", reason: null, facts: null });
     const current = () => open === held;
-    // Once live, the editor belongs to that document even if another file takes its path.
-    const expected = options.expectedObjectId ?? state.objectId;
+    const expected = expectedObjectId ?? state.objectId;
     let delay = FIRST_RETRY_MS;
     try {
       while (true) {
@@ -204,10 +210,17 @@ export function createPageLive(options: {
           options.workspaceId,
           options.path,
           held.controller.signal,
-          expected,
+          expectedObjectId,
         );
         if (!current()) return;
-        if (answer.status === "refused") return refuse(answer.reason);
+        if (answer.status === "refused") {
+          if (answer.reason === "paused") {
+            // Keep every retry of this pause on the original file, including after another drop.
+            expectedObjectId ??= state.objectId ?? options.readObjectId ?? undefined;
+            if (!expectedObjectId) return refuse("paused-reopen");
+          }
+          return refuse(answer.reason);
+        }
         if (answer.status === "ready") {
           if (expected !== undefined && answer.objectId !== expected) return refuse("missing");
           return connect(answer);
@@ -281,7 +294,7 @@ export function createPageLive(options: {
           set({
             unsent: message.facts.unsent,
             confirming: false,
-            quarantined: message.facts.status === "quarantined",
+            quarantined: terminalQuarantine(message.facts),
           });
         else if (message.facts.unsent) set({ unsent: true });
       }
@@ -320,14 +333,13 @@ export function createPageLive(options: {
         set({
           facts,
           unsent: facts.unsent,
-          quarantined: facts.status === "quarantined",
+          quarantined: terminalQuarantine(facts),
           shown: state.shown || facts.status === "live",
           ...(settled || state.phase === "open" ? { confirming: false } : {}),
           ...(facts.status === "live" ? { objectId: held.objectId } : {}),
         });
         if (facts.status !== "quarantined") return;
-        if (facts.reason === "lineage-replaced" && !facts.unsent && state.phase === "lost")
-          void begin();
+        if (canReplace(facts) && state.phase === "lost") void begin();
         else refuse(facts.reason ?? "quarantined");
       }
     }
@@ -417,6 +429,8 @@ export function liveMark(state: PageLiveState): MarkKey {
     case "refused":
       if (state.reason === "capacity-refused") return "readOnlyFull";
       if (state.unsent) return "readOnlySetAside";
+      if (state.reason === "paused-reopen" || (state.reason === "paused" && state.quarantined))
+        return "readOnlyPausedReopen";
       if (state.reason === "paused") return "readOnlyPaused";
       return state.reason === "live-document-without-lineage"
         ? "readOnlyNeedsComputer"

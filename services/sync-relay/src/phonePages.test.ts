@@ -190,6 +190,12 @@ it("explains a stopped page at its new name without resuming it from the phone",
     nowMs: 2001,
   });
   expect(await f.open(path)).toEqual(refused("paused"));
+  f.host.diverged.mockReturnValue(true);
+  expect(await f.open(path)).toEqual(refused("document-unavailable"));
+  expect(await f.browserOpen(path)).toEqual(refused("paused"));
+  f.host.diverged.mockReturnValue(false);
+  vi.spyOn(f.storage, "hasServiceHostConflictEffect").mockReturnValueOnce(true);
+  expect(await f.open(path)).toEqual(refused("document-unavailable"));
   f.raw
     .prepare(
       `INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms)

@@ -25,6 +25,9 @@ const havePageOpen = (names: readonly (string | null)[], more: number, every: bo
   return `${listed([...known, ...others])} ${total === 1 ? "has" : "have"} this open`;
 };
 
+const pausedPage =
+  "Live editing is paused. Ask your agent to resume it for this page or use the dohc CLI on your computer.";
+
 export const documentWords = {
   /** Phone, beside their initials under a page's title, where a phone has room for little more than two names. */
   othersHereBriefly: (names: readonly (string | null)[], more: number) =>
@@ -121,10 +124,10 @@ export const documentWords = {
       label: "Read-only",
       explanation: "dohc could not open this document for editing. You can still read it.",
     },
-    readOnlyPaused: {
+    readOnlyPaused: { label: "Read-only", explanation: pausedPage },
+    readOnlyPausedReopen: {
       label: "Read-only",
-      explanation:
-        "Live editing is paused. Ask your agent to resume live editing for this page or use the dohc CLI on your computer. Then try again.",
+      explanation: `${pausedPage} Then close this page and open it again.`,
     },
     /** Phone: the server edits only pages a computer has opened live. */
     readOnlyNeedsComputer: {

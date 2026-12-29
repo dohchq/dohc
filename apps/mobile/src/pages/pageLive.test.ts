@@ -100,6 +100,7 @@ describe("opening", () => {
       ["live-seed-fidelity-refused", "readOnlyLossy"],
       ["live-document-too-large", "tooLarge"],
       ["document-unavailable", "readOnlyRefused"],
+      ["paused", "readOnlyPausedReopen"], // No read or live identity to pin on a retry.
     ] as const) {
       const refused = setup(answer({ status: "refused", reason }));
       refused.live.start();
@@ -168,11 +169,28 @@ describe("drops", () => {
       expect(t.server.paths()).toEqual([OPEN, OPEN]);
 
       page({ type: "state", facts: final });
-      if (final.unsent) expect(liveMark(t.live.state())).toBe("readOnlySetAside");
+      expect(liveMark(t.live.state())).toBe(
+        final.unsent ? "readOnlySetAside" : "readOnlyPausedReopen",
+      );
       t.live.retry();
       expect(t.server.paths()).toEqual([OPEN, OPEN]);
     },
   );
+
+  it("can open a fresh editor after a clean lineage change followed by a pause", async () => {
+    const t = await connected(ready(), answer({ status: "refused", reason: "paused" }), ready());
+    const page = t.fromPage(1);
+    page({ type: "state", facts: facts("live") });
+    t.latest().close();
+    page({ type: "state", facts: { ...facts("quarantined"), reason: "lineage-replaced" } });
+    await vi.waitFor(() => expect(t.live.state().phase).toBe("refused"));
+    expect(liveMark(t.live.state())).toBe("readOnlyPaused");
+    t.live.retry();
+    await vi.waitFor(() => expect(t.sockets).toHaveLength(2));
+    t.latest().open();
+    t.fromPage(2)({ type: "state", facts: facts("live") });
+    expect(liveMark(t.live.state())).toBe("saved");
+  });
 
   it("accepts a final report while the retry is still opening", async () => {
     const t = await connected(ready(), ready());

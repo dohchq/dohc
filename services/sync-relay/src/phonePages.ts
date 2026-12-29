@@ -70,12 +70,18 @@ export function createPhonePages(options: {
   editorLimits: NamedLiveBrowserLimits;
 }): PhonePages {
   const { storage, host } = options;
-  const { changed, diverged, state } = serviceHostReadiness({
+  const { canResume, diverged, state } = serviceHostReadiness({
     storage,
     history: options.history,
     host,
     activation: storage.createServiceActivationStore(options.history),
   });
+
+  function phonePause(row: ServiceHostEnrollment | null, userId: string, path: string) {
+    return row && row.ownerUserId === userId && row.ownerStop !== null && canResume(row, path)
+      ? refused("paused")
+      : refused("document-unavailable");
+  }
 
   function parsePage(args: unknown) {
     if (
@@ -153,17 +159,12 @@ export function createPhonePages(options: {
         if (!(error instanceof LiveHostingRefusal)) throw error;
         // After a desktop rename, Stop stays with the object at its old path.
         // Only an explicit Resume may move that record to the new path.
-        if (caller.clientKind === "phone" && error.movedObjectId === objectId) {
+        if (
+          caller.clientKind === "phone" &&
+          (error.reason === "paused" || error.movedObjectId === objectId)
+        ) {
           const retained = storage.readServiceHostEnrollmentByObjectId(workspaceId, objectId);
-          if (
-            retained &&
-            retained.ownerUserId === caller.userId &&
-            retained.ownerStop !== null &&
-            !changed(retained) &&
-            !host.diverged(retained) &&
-            storage.canResumeMovedServiceHostEnrollment(retained, path)
-          )
-            return refused("paused");
+          return phonePause(retained, caller.userId, path);
         }
         return refused(error.reason);
       }
@@ -173,7 +174,10 @@ export function createPhonePages(options: {
       const now = state(row);
       if (now.status === "ready")
         return await mint(caller, row, now.document.binding, authorize, signal);
-      if (now.status === "paused") return refused("paused");
+      if (now.status === "paused")
+        return caller.clientKind === "phone"
+          ? phonePause(row, caller.userId, path)
+          : refused("paused");
       // Preparing, unavailable without a reason, or holding a stale without-lineage block on a now-seedable owner page:
       // wait for the live host reconciliation pass to seed and activate it.
       if (
