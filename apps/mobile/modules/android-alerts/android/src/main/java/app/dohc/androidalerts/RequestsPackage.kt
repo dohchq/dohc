@@ -5,6 +5,8 @@ import android.content.Context
 import com.facebook.react.modules.network.OkHttpClientProvider
 import expo.modules.core.interfaces.ApplicationLifecycleListener
 import expo.modules.core.interfaces.Package
+import java.io.File
+import okhttp3.Cache
 import okhttp3.Dispatcher
 
 // OkHttp runs 5 requests at once to a host, over HTTP/2 too, and the ones the server holds open for news take up to 4
@@ -17,8 +19,8 @@ class RequestsPackage : Package {
     listOf(object : ApplicationLifecycleListener {
       override fun onCreate(application: Application) {
         // React Native's own client, except for the limit. Each caller gets a new one, since a client holds its caller's
-        // cookies, but they share a cache, since OkHttp allows one to a folder.
-        val cache by lazy { OkHttpClientProvider.createClientBuilder(application).build().cache }
+        // cookies, but they share a cache, since OkHttp allows one to a folder. Its folder and size are React Native's.
+        val cache by lazy { Cache(File(application.cacheDir, "http-cache"), 10L * 1024 * 1024) }
         OkHttpClientProvider.setOkHttpClientFactory {
           OkHttpClientProvider.createClientBuilder()
             .cache(cache)
