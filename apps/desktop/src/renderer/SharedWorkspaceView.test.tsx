@@ -1539,7 +1539,7 @@ it("shows a received canvas's Room from this device's copy, read-only at View", 
 
 async function openPrivateQuestion() {
   fake("sharedRoom").mockResolvedValue({ room: { ...linkedRoom, access: "read-write" } });
-  const { rerender } = receivedRoomCanvas("edit");
+  const { chat, rerender } = receivedRoomCanvas("edit");
   const plan = {
     preview: "Stock is low on prints",
     evidence: "> Stock is low on prints",
@@ -1563,7 +1563,8 @@ async function openPrivateQuestion() {
     act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     });
-  return { prepare, plan, question, allow, open, rerender, refresh };
+  const ask = () => screen.getByRole<HTMLButtonElement>("button", { name: "Ask Nova" });
+  return { prepare, plan, question, allow, open, rerender, refresh, ask, chat };
 }
 
 it("keeps the private question but drops edit consent when the received canvas changes level", async () => {
@@ -1582,8 +1583,16 @@ it("keeps the private question but drops edit consent when the received canvas c
   expect(screen.getByText("Page · Plan.md").parentElement?.textContent).toContain("Read only");
   expect(screen.getByDisplayValue("Check the draft.")).toBe(question);
 
-  prepare.mockResolvedValue(plan);
-  await act(async () => rerender({ access: "edit" }));
+  // The registry can report the new level as the foreground Refresh finishes.
+  prepare.mockClear().mockResolvedValue(plan);
+  const pull = Promise.withResolvers<RefreshSharedViewResult>();
+  fake("refreshSharedView").mockReturnValueOnce(pull.promise);
+  await refresh();
+  await act(async () => {
+    pull.resolve(UNCHANGED({ workspaceId: ID }));
+    rerender({ access: "edit" });
+  });
+  expect(prepare).toHaveBeenCalledTimes(1);
   expect(allow()?.checked).toBe(false);
   fireEvent.click(allow()!);
   fireEvent.click(screen.getByRole("button", { name: "Close private question" }));
@@ -1591,14 +1600,65 @@ it("keeps the private question but drops edit consent when the received canvas c
   expect(allow()?.checked).toBe(false);
 });
 
+it("keeps typing in a private question when an access check fails and hides unverified work", async () => {
+  const { prepare, plan, question, allow, rerender, refresh } = await openPrivateQuestion();
+  const panel = within(screen.getByRole("region", { name: "Ask my agent" }));
+  question.focus();
+  question.setSelectionRange(5, 5);
+  prepare.mockRejectedValueOnce(new Error("Check your access."));
+  await act(async () => rerender({ access: "comment" }));
+  expect(panel.getByRole("alert").textContent).toContain("Check your access.");
+  expect(document.activeElement).toBe(question);
+  expect(question.selectionStart).toBe(5);
+  expect(panel.queryByText(plan.preview)).toBeNull();
+  expect(panel.queryByText("Page · Plan.md")).toBeNull();
+  expect(allow()).toBeNull();
+  expect(panel.queryByRole("button", { name: "Ask Nova" })).toBeNull();
+  fireEvent.change(question, { target: { value: "Check again." } });
+  prepare.mockResolvedValue({ ...plan, revision: "comment", work: [], canEdit: false });
+  await refresh();
+  expect(panel.getByDisplayValue("Check again.")).toBe(question);
+  expect(panel.getByText(plan.preview)).toBeTruthy();
+  expect(allow()).toBeNull();
+});
+
+it("checks the private question once after a changed Refresh and paces background edits", async () => {
+  const { prepare, plan, allow, refresh, ask, chat } = await openPrivateQuestion();
+  refreshResult = (payload) => ({ ...UNCHANGED(payload), status: "updated", changedPaths: 1 });
+  const listing = Promise.withResolvers<void>();
+  fake("listWorkspaceFiles").mockImplementationOnce(async () => {
+    await listing.promise;
+    return known.listWorkspaceFiles();
+  });
+  const checked = Promise.withResolvers<typeof plan>();
+  prepare.mockClear().mockReturnValue(checked.promise);
+  await refresh();
+  // The Collections were listed. The file list and registry are still outstanding.
+  expect.soft(prepare).not.toHaveBeenCalled();
+  await act(async () => listing.resolve());
+  expect(prepare).toHaveBeenCalledTimes(1);
+  expect(ask().disabled).toBe(true);
+  await act(async () => checked.resolve(plan));
+  expect(allow()?.checked).toBe(true);
+  // A second file change repaints the canvas and waits for the next paced check.
+  await act(async () => chat.emit({ workspaceId: ID, pullShare: true }));
+  expect(called("listWorkspaceFiles")).toHaveLength(3);
+  expect(prepare).toHaveBeenCalledTimes(1);
+});
+
 it("refreshes an open private question at the same level and ignores a late selection", async () => {
-  const { prepare, plan, question, allow, refresh } = await openPrivateQuestion();
+  const { prepare, plan, question, allow, refresh, ask } = await openPrivateQuestion();
+  const pull = Promise.withResolvers<RefreshSharedViewResult>();
+  fake("refreshSharedView").mockReturnValueOnce(pull.promise);
   const late = Promise.withResolvers<typeof plan>();
-  const ask = () => screen.getByRole<HTMLButtonElement>("button", { name: "Ask Nova" });
   prepare.mockReturnValueOnce(late.promise);
   await refresh();
   expect(ask().disabled).toBe(true);
+  fireEvent.click(ask());
+  expect(called("askPrivately")).toEqual([]);
   fireEvent.change(question, { target: { value: "Check before printing." } });
+  await act(async () => pull.resolve(UNCHANGED({ workspaceId: ID })));
+  expect(ask().disabled).toBe(true);
 
   prepare.mockResolvedValue({
     ...plan,

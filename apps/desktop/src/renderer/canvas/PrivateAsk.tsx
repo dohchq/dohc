@@ -19,7 +19,7 @@ type Props = {
   close: () => void;
   addToDraft?: (answer: string) => void;
   roomShareId?: string;
-  questionRevision?: number;
+  questionRevision?: number | null;
   setup?: () => void;
 };
 
@@ -40,6 +40,7 @@ function Question({
   const session = useWorkspaceSession();
   const draft = useWorkspaceQuery(session, {
     key: JSON.stringify(source),
+    manual: questionRevision === null,
     load: () => bridge().preparePrivateAsk(source),
   });
   const [choice, choose] = useState<string>();
@@ -80,7 +81,7 @@ function Question({
     checked.current = questionRevision;
     // A superseded check could have seen a downgrade even if Edit returns.
     if (draft.pending) setAllowEdits(false);
-    void refresh();
+    if (questionRevision !== null) void refresh();
   }, [questionRevision, running, answer, draft.pending, refresh]);
   const receivedRoom = questionRevision !== undefined;
   useLayoutEffect(() => {
@@ -91,11 +92,12 @@ function Question({
   useLayoutEffect(() => {
     if (draftKey) setQuestion(questions.get(session)?.get(draftKey) ?? "");
   }, [session, draftKey]);
-  // Leave the received question editable while its work and permissions reload.
-  const ready = !!draft.value && !draft.error && (receivedRoom || !draft.pending);
+  const checking = draft.pending || (questionRevision === null && !running && !answer);
+  // Only the person's own text stays editable when a received selection can't be confirmed.
+  const editing = !answer && agents.length > 0 && (receivedRoom || (!checking && !draft.error));
   useLayoutEffect(() => {
-    if (!hidden && ready) editor.current?.focus();
-  }, [hidden, ready]);
+    if (!hidden && editing) editor.current?.focus();
+  }, [hidden, editing]);
 
   useLayoutEffect(
     () =>
@@ -132,7 +134,8 @@ function Question({
       !agent ||
       agent.reason ||
       !draft.value ||
-      draft.pending ||
+      checking ||
+      draft.error ||
       !question.trim() ||
       active.current
     )
@@ -203,18 +206,12 @@ function Question({
         <LockKeyhole size={14} className="shrink-0" aria-hidden />
         Your question and answer stay out of the Room.
       </p>
-      {draft.pending && (
+      {checking ? (
         <p role="status" className="mt-4">
           Loading context…
         </p>
-      )}
-      {draft.error ? (
-        <div className="mt-4">
-          <p role="alert">{withErrorWords("Couldn’t load this selection.", draft.error)}</p>
-          <SecondaryButton onClick={draft.retry}>Try again</SecondaryButton>
-        </div>
       ) : (
-        ready &&
+        !draft.error &&
         draft.value && (
           <>
             <blockquote className="mt-3 max-h-24 overflow-auto whitespace-pre-wrap wrap-anywhere border-l-2 border-line px-3 text-sm select-text">
@@ -227,7 +224,7 @@ function Question({
                 {draft.value.evidence}
               </div>
             </details>
-            {work.length > 0 && !answer && !draft.pending && (
+            {work.length > 0 && !answer && (
               <details className="mb-3 text-xs text-muted">
                 <summary className="cursor-pointer">
                   {edits ? "What your agent can read and edit" : "What your agent can read"} ·{" "}
@@ -250,6 +247,33 @@ function Question({
                 </ul>
               </details>
             )}
+          </>
+        )
+      )}
+      {editing && (
+        <textarea
+          aria-label="Question"
+          data-unsaved={!!question || undefined}
+          ref={editor}
+          value={question}
+          readOnly={running}
+          rows={2}
+          placeholder="What would you like to ask?"
+          onChange={(event) => editQuestion(event.target.value)}
+          className="w-full resize-y rounded-lg border border-line bg-bg p-3 text-sm"
+        />
+      )}
+      {draft.error ? (
+        <div className="mt-4">
+          <p role="alert">{withErrorWords("Couldn’t load this selection.", draft.error)}</p>
+          <SecondaryButton disabled={checking} onClick={draft.retry}>
+            Try again
+          </SecondaryButton>
+        </div>
+      ) : (
+        (receivedRoom || !checking) &&
+        draft.value && (
+          <>
             {answer ? (
               <>
                 <p className="mb-3 whitespace-pre-wrap break-words text-sm text-muted">
@@ -292,18 +316,7 @@ function Question({
               </>
             ) : (
               <>
-                <textarea
-                  aria-label="Question"
-                  data-unsaved={!!question || undefined}
-                  ref={editor}
-                  value={question}
-                  readOnly={running}
-                  rows={2}
-                  placeholder="What would you like to ask?"
-                  onChange={(event) => editQuestion(event.target.value)}
-                  className="w-full resize-y rounded-lg border border-line bg-bg p-3 text-sm"
-                />
-                {draft.value.canEdit && !draft.pending && (
+                {draft.value.canEdit && !checking && (
                   <label className="mt-2 flex items-start gap-2 text-sm">
                     <input
                       className="mt-1"
@@ -331,6 +344,7 @@ function Question({
                     <button
                       type="button"
                       className="underline"
+                      disabled={checking}
                       onClick={() => {
                         setFailure("");
                         void draft.retry();
@@ -367,7 +381,7 @@ function Question({
                     </>
                   ) : (
                     <PrimaryButton
-                      disabled={draft.pending || !agent || !!agent.reason || !question.trim()}
+                      disabled={checking || !agent || !!agent.reason || !question.trim()}
                       onClick={ask}
                     >
                       Ask {agent?.name ?? "my agent"}

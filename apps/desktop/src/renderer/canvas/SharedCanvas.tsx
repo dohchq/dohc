@@ -73,6 +73,7 @@ type Props = {
   viewer: string | undefined | null;
   // Moves when a pull or a version change may have changed what the canvas shows.
   revision: number;
+  refreshing: boolean;
   // Moves on every manual Refresh, sign-in and changed level, and soon after files change: the Room
   // and apps check their access again.
   checks: number;
@@ -127,7 +128,8 @@ function SharedAddress({ source }: { source: { url: string; profile: string } })
 
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
-  const { checks, listRevision, listSince, looked, signedIn, listGrants, roomChecks } = props;
+  const { refreshing, checks, listRevision, listSince, looked, signedIn, listGrants, roomChecks } =
+    props;
   const { refreshCauses, accessEnded, report, notice, onSwitchAccount } = props;
   const { canArrange, pull, viewer } = props;
   const { collectionFolders, renderCollection } = props;
@@ -420,7 +422,7 @@ export function SharedCanvas(props: Props) {
               viewWorkspaceId={workspaceId}
               folder={canvasFolder(canvasId)}
               room={linked}
-              questionRevision={checks + revision}
+              questionRevision={refreshing ? null : checks}
               {...(roomUnchecked ? { unchecked: roomUnchecked } : {})}
               onError={report}
             />
@@ -472,6 +474,7 @@ export function SharedCanvas(props: Props) {
     [
       ctx,
       revision,
+      refreshing,
       checks,
       listRevision,
       listSince,

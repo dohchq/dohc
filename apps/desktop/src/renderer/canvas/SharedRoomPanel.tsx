@@ -59,8 +59,8 @@ export function SharedRoomPanel(props: {
   viewWorkspaceId: string;
   room: SharedRoom;
   folder: string;
-  // Room posting access alone can't distinguish Edit from Comment or reveal moved work.
-  questionRevision?: number;
+  // Follow the paced canvas checks. Null holds the question until a foreground pull settles.
+  questionRevision?: number | null;
   // Why the Room couldn't be checked just now, shown in place of the composer.
   unchecked?: ReactNode;
   onError: (message: string, cause?: unknown, retry?: () => void) => void;

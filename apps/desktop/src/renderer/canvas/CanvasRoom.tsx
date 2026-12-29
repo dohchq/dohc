@@ -316,7 +316,7 @@ export function useRoomQuestion({
   folder: string;
   draft: TextDraft | null;
   roomShareId?: string;
-  questionRevision?: number;
+  questionRevision?: number | null;
   setup?: () => void;
   focusComposer?: () => void;
 }) {
