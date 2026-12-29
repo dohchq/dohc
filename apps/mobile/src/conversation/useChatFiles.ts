@@ -1,6 +1,7 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { File } from "expo-file-system";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { PictureOverLimit } from "../../modules/chat-composer";
 import { useAccountStores } from "../account/AccountProvider";
 import { choose } from "../confirm";
 import {
@@ -33,7 +34,7 @@ export interface ChatFiles {
   /** A paste of pictures started, so Send waits for them. */
   pasteStarted(): void;
   /** Pictures the message box pasted, as the field's copies of them. */
-  paste(uris: readonly string[], failed: number): void;
+  paste(uris: readonly string[], failed: number, tooLarge?: readonly PictureOverLimit[]): void;
   remove(id: string): void;
   /** The message holding these files was kept, so they leave the box. */
   sent(ids: readonly string[]): void;
@@ -229,7 +230,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
     setAdding((count) => count + 1);
   }, []);
   const paste = useCallback(
-    (uris: readonly string[], failed: number) => {
+    (uris: readonly string[], failed: number, tooLarge: readonly PictureOverLimit[] = []) => {
       if (pending.current > 0) {
         pending.current -= 1;
         setAdding((count) => count - 1);
@@ -240,6 +241,14 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
           body: workspaceWords.pasteCopyFailed(failed),
           failures: previous.failures + 1,
           title: workspaceWords.pastedPicturesFailed(failed),
+        }));
+      const [first] = tooLarge;
+      if (first)
+        setRefusal((previous) => ({
+          problem: "refused",
+          body: workspaceWords.pastedPictureOverLimit(first.unit, first.actual, first.limit),
+          failures: previous.failures + 1,
+          title: workspaceWords.pastedPicturesFailed(tooLarge.length),
         }));
       void addFiles(
         uris.map((uri) => ({
