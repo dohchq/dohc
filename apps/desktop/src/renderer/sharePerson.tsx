@@ -299,7 +299,7 @@ export function invitationResendWords(answer: ResendRelayShareInvitationResult):
   }
 }
 
-type InvitationResendState = ResendRelayShareInvitationResult | "sending";
+type InvitationResendState = (ResendRelayShareInvitationResult & { problem?: string }) | "sending";
 const invitationResends = new Map<string, InvitationResendState>();
 const invitationResendRows = new Map<string, Set<() => void>>();
 
@@ -339,7 +339,14 @@ function resendInvitation(resend: InvitationResend): void | false {
     .resendRelayShareInvitation({ workspaceId, shareId: person.shareId, grantId })
     .then(
       (answer) => ({ answer, cause: undefined }),
-      (cause: unknown) => ({ answer: { invitationEmail: "failed" as const }, cause }),
+      // A refused request does not tell us that the server attempted email.
+      (cause: unknown) => ({
+        answer: {
+          invitationEmail: "failed" as const,
+          problem: ipcErrorMessage(cause, "dohc could not confirm the invitation email."),
+        },
+        cause,
+      }),
     )
     .then(({ answer, cause }) => {
       setInvitationResend(grantId, answer);
@@ -389,7 +396,7 @@ export function useInvitationResend(
         ? null
         : state === "sending"
           ? SENDING_INVITATION
-          : invitationResendWords(state),
+          : (state.problem ?? invitationResendWords(state)),
     forget: () => {
       if (invitationResends.has(grantId) && invitationResends.get(grantId) !== "sending")
         setInvitationResend(grantId, null);

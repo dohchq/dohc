@@ -1326,6 +1326,19 @@ codex mcp login dohc-share`);
 });
 
 describe("people and links on one surface", () => {
+  it("does not suggest a mail cooldown when the request itself is refused", async () => {
+    bridgeMock.listSharingAccess.mockResolvedValue(
+      sharingAccess([invitedRow("ben", "ben@dohc.test")]),
+    );
+    const refusal = new Error("This share is no longer available.");
+    bridgeMock.resendRelayShareInvitation.mockRejectedValueOnce(refusal);
+    const user = userEvent.setup();
+    render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+    const ben = await screen.findByTestId("share-invited-ben");
+    await choosePersonOption(user, ben, "Resend invitation");
+    expect(within(ben).getByRole("status").textContent).toBe(refusal.message);
+  });
+
   it("replaces only the retried invitation's email status in the open sheet", async () => {
     bridgeMock.listSharingAccess.mockResolvedValue(
       sharingAccess([invitedRow("ben", "ben@dohc.test")]),
