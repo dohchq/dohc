@@ -813,12 +813,6 @@ test("a computer and the phone trade edits", async () => {
   await within("the page reached this computer", 180, () => page().includes("Land at 10:40."));
   await typeInto(pc, "Lisbon plan.md", " For the phone.");
   await closeHomeFile(pc.page);
-  // The canvas card has another editor even after closing the file dialog.
-  const tabs = pc.page.getByRole("navigation", { name: "Open canvases" });
-  const empty = tabs.getByRole("button", { name: "Canvas", exact: true });
-  if (await empty.isVisible()) await empty.click();
-  else await createCanvas(pc.page);
-  await expect(pc.page.getByTestId("markdown-editor")).toHaveCount(0);
   await shoot(pc.page, "phone-desk-ready");
   const earlier = ["From the phone.", "Phone offline.", "Phone reopened."];
   await within("all three phone edits reached disk once", 40 * 60, () =>
@@ -833,6 +827,16 @@ test("a computer and the phone trade edits", async () => {
   };
   await test.step("rename the confirmed phone save in dohc, then receive a phone edit under its new name", async () => {
     await delay(35000); // Let the person verify Saved and leave the phone editor before Stop.
+    // The two most recently visited canvases keep editors mounted, even when hidden.
+    const tabs = pc.page.getByRole("navigation", { name: "Open canvases" });
+    await tabs.getByRole("button", { name: "Canvas", exact: true }).click();
+    await expect(pc.page.locator("[data-current-canvas] .cv-welcome")).toBeVisible();
+    say("Mounted editors after switching tabs: " + await pc.page.getByTestId("markdown-editor").count());
+    await pc.page.getByRole("button", { name: "New canvas", exact: true }).click();
+    await expect(pc.page.getByTestId("markdown-editor")).toHaveCount(0);
+    await shoot(pc.page, "phone-desk-editors-closed");
+    await delay(3000);
+    expect(earlier.every(t=>count(page(),t)===1)).toBe(true);
     const stopped=await pc.page.evaluate(async input=> (window as unknown as Api).dohcDesktop.stopOwnerLiveDocument(input), {workspaceId:home.workspaceId,path:fromPath});
     say("Stop live editing returned "+JSON.stringify(stopped));
     expect(stopped.keptEdits).not.toBe("kept");
