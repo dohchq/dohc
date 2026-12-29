@@ -3,7 +3,7 @@ import { transactions } from "./transaction.test-helper";
 import { createHash } from "node:crypto";
 import { privateFolder } from "./private-folder.test-helper";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -48,6 +48,7 @@ async function fixture(
     nowMs?: () => number;
     materializationEvents?: number;
     idleMs?: number;
+    keepWarm?: DatasetSupervisorOptions["keepWarm"];
     queueMs?: number;
     onMaintenanceError?: DatasetSupervisorOptions["onMaintenanceError"];
     workerRoot?: string;
@@ -102,6 +103,7 @@ async function fixture(
     nowMs: options.nowMs,
     materializationEvents: options.materializationEvents,
     idleMs: options.idleMs,
+    keepWarm: options.keepWarm,
     queueMs: options.queueMs,
     onMaintenanceError: options.onMaintenanceError,
     accountOf: options.accountOf,
@@ -816,6 +818,83 @@ it("keeps recently used Collections warm when a fifth needs a worker", async () 
     ).toEqual([]);
   // A's second read protects it from E. Reopening B then evicts C.
   expect(opened).toEqual(["A", "B", "C", "D", "E", "B"]);
+});
+
+/** One worker slot, an idle limit that passes at once, and a host that keeps every idle worker. */
+async function keptWarm() {
+  const opened: string[] = [],
+    kept = new Set<() => void>();
+  let kill = () => {},
+    exited!: () => void;
+  const exit = new Promise<void>((resolve) => (exited = resolve));
+  const launch = launcher(({ command }, controls) => {
+    if (command.kind === "open") opened.push(command.input.scope.datasetId);
+    kill = controls.stop;
+    controls.deliver();
+  });
+  const f = await fixture({
+    maxWorkers: 1,
+    idleMs: 1,
+    keepWarm(stop) {
+      kept.add(stop);
+      return () => void kept.delete(stop);
+    },
+    launch: (options) =>
+      launch({
+        ...options,
+        onExit(code) {
+          options.onExit(code);
+          exited();
+        },
+      }),
+  });
+  const workers = () => readdir(join(f.directory, "workers"), { recursive: true });
+  const files = async () => (await workers()).filter((name) => name.endsWith("app.sqlite")).length;
+  await f.invoke({ id: "first", value: "saved" });
+  await vi.waitFor(() => expect(kept.size).toBe(1), workerWait);
+  return { ...f, opened, kept, files, kill: () => kill(), exited: () => exit };
+}
+
+it("reuses a kept worker, and stops it when the host, another Collection or a deletion asks", async () => {
+  const f = await keptWarm();
+  expect(await f.items()).toEqual([{ id: "first", value: "saved" }]);
+  expect(f.opened).toEqual(["dataset"]);
+  await vi.waitFor(() => expect(f.kept.size).toBe(1), workerWait);
+
+  f.initialize("other");
+  await f.invoke({}, { scope: { ...f.scope, datasetId: "other" }, readOnly: true });
+  expect(f.opened).toEqual(["dataset", "other"]);
+  await vi.waitFor(() => expect(f.kept.size).toBe(1), workerWait);
+  [...f.kept][0]!();
+  expect(f.kept.size).toBe(0);
+  await vi.waitFor(async () => expect(await f.files()).toBe(0), workerWait);
+
+  await f.items();
+  await vi.waitFor(() => expect(f.kept.size).toBe(1), workerWait);
+  f.journal.destroy({
+    expected: f.journal.head(f.scope, f.authorize).cursor,
+    authorize: f.authorize,
+  });
+  await f.supervisor.retire(f.scope);
+  expect(f.kept.size).toBe(0);
+  expect(await f.files()).toBe(0);
+});
+
+it("stops a kept worker on close, and leaves none of its files", async () => {
+  const f = await keptWarm();
+  expect(await f.files()).toBe(1);
+  await f.supervisor.close();
+  expect(f.kept.size).toBe(0);
+  expect(await f.files()).toBe(0);
+});
+
+it("reopens a kept worker that died instead of failing the next request", async () => {
+  const f = await keptWarm();
+  f.kill();
+  // Wait for the supervisor's own exit notice: before it, the worker still looks usable.
+  await f.exited();
+  expect(await f.items()).toEqual([{ id: "first", value: "saved" }]);
+  expect(f.opened).toEqual(["dataset", "dataset"]);
 });
 
 it("keeps independent datasets isolated while evicting idle workers", async () => {

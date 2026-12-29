@@ -155,7 +155,8 @@ import {
 
 /**
  * How many of a home's Collections keep a running worker. Using more than this in turn restarts workers, so it covers
- * a canvas of twelve lists. With small lists each worker holds about 48 MiB until it has been idle for 30 seconds.
+ * a canvas of twelve lists. In Electron on Windows each worker holds about 92 MiB, so it stops after 30 idle seconds,
+ * except the few that `keepWarmWorker` keeps longer.
  */
 const COLLECTION_WORKERS = 12;
 
@@ -222,6 +223,8 @@ export interface LocalDatasetHostOptions {
   datasetPath?(datasetId: string, signal: AbortSignal): Promise<string | null>;
   runtime?: AppBackendRuntimeOptions;
   persistentRuntime?: DatasetSupervisorOptions["runtime"];
+  /** Keeps a few idle workers past 30 seconds, counted across every open home. See createWarmWorkers. */
+  keepWarmWorker?: DatasetSupervisorOptions["keepWarm"];
   /** Electron supplies its installed, supervised compiler. Node tests may use the direct compiler. */
   compile?(source: string, path: string, signal: AbortSignal): Promise<string>;
   /**
@@ -838,6 +841,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         supervisor ? folderOnce("workers") : localDatasetFolder(localState, "workers"),
       runtime: options.persistentRuntime,
       maxWorkers: COLLECTION_WORKERS,
+      keepWarm: options.keepWarmWorker,
       reopenWaitCapMs: 60_000,
       onMaintenanceError(scope) {
         console.warn("dataset_materialization_deferred", scope);
