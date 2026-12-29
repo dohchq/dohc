@@ -39,8 +39,8 @@ use crate::limits::{
 use crate::ydoc::Ydoc;
 use crate::DocKey;
 
-/// Folds one writer keeps, running or waiting for their note's next append,
-/// and fold threads the process runs at once, whichever writers began them.
+/// Fold threads the process runs at once, whichever writers began them. The
+/// cache's own limits bound the folds that ended.
 const MAX_FOLDS: usize = 2;
 /// Rows the writer applies to the rebuilt note itself. More go back to the
 /// thread, because each costs the writer as much as an append does.
@@ -198,14 +198,15 @@ impl Folds {
         }
     }
 
-    /// The rebuilt notes that wait for an append: key, tick and encoded bytes
-    /// of the snapshot and the two documents built from it.
+    /// The folds that wait for their note's next append: key, tick and encoded
+    /// bytes of the snapshot and the two documents built from it.
     pub(crate) fn waiting(&self) -> impl Iterator<Item = (&DocKey, u64, usize)> {
         self.0.iter().filter_map(|fold| match &fold.state {
+            State::Running(_) => None,
             State::Done(Outcome::Ready(prepared)) => {
                 Some((&fold.key, fold.last_used, 3 * prepared.snapshot.len()))
             }
-            _ => None,
+            State::Done(_) => Some((&fold.key, fold.last_used, 0)),
         })
     }
 
@@ -296,13 +297,6 @@ pub(crate) fn step(
     }
     if bytes > MAX_BACKGROUND_FOLD_BYTES {
         return Err(OnWriter("it is over the byte budget"));
-    }
-    if folds.0.len() >= MAX_FOLDS {
-        // One that ended waits for an append its note may never get.
-        let Some(ended) = folds.0.iter_mut().position(|fold| fold.poll(0)) else {
-            return Ok(true);
-        };
-        free_elsewhere(folds.0.remove(ended));
     }
     let Some(permit) = Permit::take() else {
         return Ok(true);
@@ -510,7 +504,8 @@ mod tests {
 
         /// Append until a fold off the writer has begun.
         fn write_until_folding(&mut self) {
-            while self.folding() == 0 {
+            let before = self.folding();
+            while self.folding() == before {
                 self.write("a", &NoFaults);
             }
             assert_eq!(self.sequences().1, 0, "the writer folded the note itself");
@@ -522,7 +517,7 @@ mod tests {
 
         fn swap_state(&mut self, state: State) -> State {
             let folds = self.cache.folds.as_mut().expect("folds");
-            std::mem::replace(&mut folds.0[0].state, state)
+            std::mem::replace(&mut folds.0.last_mut().expect("a fold").state, state)
         }
 
         /// Wait for the fold under way without taking its result.
@@ -635,6 +630,35 @@ mod tests {
         assert_eq!(note.folding(), 0, "the stale fold was kept");
         assert_eq!(note.sequences().1, 0, "the stale fold was committed");
         note.assert_nothing_lost();
+    }
+
+    #[test]
+    fn several_notes_edited_in_turn_each_commit_their_fold() {
+        let mut note = Note::new("fold-several");
+        let mut others = Vec::new();
+        for object in ["second", "third"] {
+            note.write_until_folding();
+            note.wait_for_fold();
+            let key = DocKey::new("ws", "main", object).expect("key");
+            note.execute(&format!(
+                "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+                 VALUES ('ws', '{object}', 1)"
+            ));
+            let (kind, regime) = (ContentKind::Plaintext, Regime::LocalOnly);
+            ensure_marker(&mut note.store, &key, kind, regime, &NoFaults, 2).expect("marker");
+            others.push((
+                std::mem::replace(&mut note.key, key),
+                std::mem::replace(&mut note.doc, Ydoc::wire()),
+            ));
+            note.write(&"x".repeat(MIN_BACKGROUND_FOLD_BYTES), &NoFaults);
+        }
+        note.write_until_folding();
+        for (key, doc) in others {
+            (note.key, note.doc) = (key, doc);
+            note.write("h", &NoFaults);
+            assert!(note.sequences().1 > 0, "another note's fold replaced it");
+            note.assert_nothing_lost();
+        }
     }
 
     #[test]

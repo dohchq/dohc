@@ -1221,7 +1221,10 @@ impl WriterDocCache {
     }
 
     fn resident(&self) -> usize {
-        self.entries.len() + self.owner_drafts.len() + usize::from(self.queued_note.is_some())
+        self.entries.len()
+            + self.owner_drafts.len()
+            + usize::from(self.queued_note.is_some())
+            + self.waiting_folds().count()
     }
 
     /// LRU eviction under the entry cap and byte budget; pinned (live-session)
