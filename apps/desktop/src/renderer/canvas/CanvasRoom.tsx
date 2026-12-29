@@ -308,6 +308,7 @@ export function useRoomQuestion({
   folder,
   draft,
   roomShareId,
+  questionRevision,
   setup,
   focusComposer,
 }: {
@@ -315,6 +316,7 @@ export function useRoomQuestion({
   folder: string;
   draft: TextDraft | null;
   roomShareId?: string;
+  questionRevision?: number;
   setup?: () => void;
   focusComposer?: () => void;
 }) {
@@ -360,6 +362,7 @@ export function useRoomQuestion({
       }
       close={close}
       roomShareId={roomShareId}
+      questionRevision={questionRevision}
       addToDraft={
         draft && draft === ask.draft
           ? (answer) => {

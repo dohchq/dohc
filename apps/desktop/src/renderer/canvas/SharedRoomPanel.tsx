@@ -59,6 +59,8 @@ export function SharedRoomPanel(props: {
   viewWorkspaceId: string;
   room: SharedRoom;
   folder: string;
+  // Room posting access alone can't distinguish Edit from Comment or reveal moved work.
+  questionRevision?: number;
   // Why the Room couldn't be checked just now, shown in place of the composer.
   unchecked?: ReactNode;
   onError: (message: string, cause?: unknown, retry?: () => void) => void;
@@ -158,6 +160,7 @@ export function SharedRoomPanel(props: {
     folder,
     draft,
     roomShareId: room.roomShareId,
+    questionRevision: props.questionRevision,
   });
   const { onAskAgent } = question;
   const canAskAgent = useCallback(

@@ -420,6 +420,7 @@ export function SharedCanvas(props: Props) {
               viewWorkspaceId={workspaceId}
               folder={canvasFolder(canvasId)}
               room={linked}
+              questionRevision={checks + revision}
               {...(roomUnchecked ? { unchecked: roomUnchecked } : {})}
               onError={report}
             />

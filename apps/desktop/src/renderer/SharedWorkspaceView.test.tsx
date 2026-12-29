@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { cloneElement, useContext, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { bridgeMock } from "./workbench/chatBridgeMock.testHarness";
 import type {
   NoticeRow,
   RefreshSharedViewPayload,
@@ -21,7 +22,6 @@ import { RecoveryCloseGuard } from "./RecoveryCloseGuard";
 import { ShareEditStands } from "./shell/shareAccessCheck";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
 import { collectionChangeShell, collectionChangesAdmitted } from "./collectionChangeShells";
-import { bridgeMock } from "./workbench/chatBridgeMock.testHarness";
 import { inMemoryChat } from "./workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "./workbench/reactionStore";
 import { PendingSendsProvider } from "./workbench/pendingSends";
@@ -1472,7 +1472,7 @@ it("says a shared app stopped working in place of its blank frame, and opens it 
 });
 
 // A received canvas with a Room card, and this device's copy of its Room.
-function receivedRoomCanvas(access: "view" | "comment") {
+function receivedRoomCanvas(access: "view" | "comment" | "edit") {
   const canvasId = crypto.randomUUID();
   const folder = `canvas-${canvasId}`;
   const layout = canvasLayout(canvasId, [
@@ -1535,6 +1535,98 @@ it("shows a received canvas's Room from this device's copy, read-only at View", 
   fake("sharedRoom").mockResolvedValue({ room: null });
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() => expect(widget.textContent).toContain("This Room isn't open to you now."));
+});
+
+async function openPrivateQuestion() {
+  fake("sharedRoom").mockResolvedValue({ room: { ...linkedRoom, access: "read-write" } });
+  const { rerender } = receivedRoomCanvas("edit");
+  const plan = {
+    preview: "Stock is low on prints",
+    evidence: "> Stock is low on prints",
+    revision: "original",
+    draftKey: "question",
+    work: [{ kind: "page", name: "Plan.md", canEdit: true }],
+    canEdit: true,
+    writableRoomShareId: linkedRoom.roomShareId,
+    agents: [{ id: "nova", name: "Nova" }],
+  };
+  const prepare = fake("preparePrivateAsk").mockResolvedValue(plan);
+  const open = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Ask my agent" }));
+    return screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Question" });
+  };
+  const question = await open();
+  fireEvent.change(question, { target: { value: "Check the draft." } });
+  const allow = () => screen.queryByRole<HTMLInputElement>("checkbox", { name: /Allow edits/ });
+  fireEvent.click(allow()!);
+  const refresh = () =>
+    act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    });
+  return { prepare, plan, question, allow, open, rerender, refresh };
+}
+
+it("keeps the private question but drops edit consent when the received canvas changes level", async () => {
+  const { prepare, plan, question, allow, open, rerender, refresh } = await openPrivateQuestion();
+  await refresh();
+  expect(allow()?.checked).toBe(true);
+  // Both levels can post to the very same Room.
+  prepare.mockResolvedValue({
+    ...plan,
+    revision: "comment",
+    canEdit: false,
+    work: [{ kind: "page", name: "Plan.md", canEdit: false }],
+  });
+  await act(async () => rerender({ access: "comment" }));
+  expect(allow()).toBeNull();
+  expect(screen.getByText("Page · Plan.md").parentElement?.textContent).toContain("Read only");
+  expect(screen.getByDisplayValue("Check the draft.")).toBe(question);
+
+  prepare.mockResolvedValue(plan);
+  await act(async () => rerender({ access: "edit" }));
+  expect(allow()?.checked).toBe(false);
+  fireEvent.click(allow()!);
+  fireEvent.click(screen.getByRole("button", { name: "Close private question" }));
+  expect((await open()).value).toBe("Check the draft.");
+  expect(allow()?.checked).toBe(false);
+});
+
+it("refreshes an open private question at the same level and ignores a late selection", async () => {
+  const { prepare, plan, question, allow, refresh } = await openPrivateQuestion();
+  const late = Promise.withResolvers<typeof plan>();
+  const ask = () => screen.getByRole<HTMLButtonElement>("button", { name: "Ask Nova" });
+  prepare.mockReturnValueOnce(late.promise);
+  await refresh();
+  expect(ask().disabled).toBe(true);
+  fireEvent.change(question, { target: { value: "Check before printing." } });
+
+  prepare.mockResolvedValue({
+    ...plan,
+    revision: "moved",
+    work: [{ kind: "page", name: "Packing.md", canEdit: true }],
+  });
+  await refresh();
+  await act(async () => late.resolve(plan));
+  expect(screen.getByText("Page · Packing.md")).toBeTruthy();
+  expect(screen.queryByText("Page · Plan.md")).toBeNull();
+  expect(allow()?.checked).toBe(false);
+  const answer = Promise.withResolvers<{ answer: string }>();
+  fake("askPrivately").mockReturnValue(answer.promise);
+  fireEvent.click(ask());
+  expect(called("askPrivately")[0]?.[0]).toMatchObject({
+    question: "Check before printing.",
+    revision: "moved",
+    allowEdits: false,
+  });
+  // A later Refresh must leave the sent question and answer together.
+  prepare.mockClear();
+  await refresh();
+  expect(screen.getByText("Stop")).toBeTruthy();
+  await act(async () => answer.resolve({ answer: "Ready." }));
+  await refresh();
+  expect(screen.getByText("Check before printing.")).toBeTruthy();
+  expect(screen.getByText("Ready.")).toBeTruthy();
+  expect(prepare).not.toHaveBeenCalled();
 });
 
 it("stops posting in a received Room when a refresh can't check it, and says why", async () => {

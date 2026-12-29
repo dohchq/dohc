@@ -19,6 +19,7 @@ type Props = {
   close: () => void;
   addToDraft?: (answer: string) => void;
   roomShareId?: string;
+  questionRevision?: number;
   setup?: () => void;
 };
 
@@ -26,7 +27,15 @@ export function PrivateAsk(props: Props) {
   return <Question key={JSON.stringify(props.source)} {...props} />;
 }
 
-function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Props) {
+function Question({
+  hidden,
+  source,
+  close,
+  addToDraft,
+  roomShareId,
+  questionRevision,
+  setup,
+}: Props) {
   const { workspaceId } = source;
   const session = useWorkspaceSession();
   const draft = useWorkspaceQuery(session, {
@@ -62,13 +71,31 @@ function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Pro
       : agents.find((item) => item.id === choice);
   const editor = useRef<HTMLTextAreaElement>(null);
 
+  // A run and its answer belong to the selection sent. Catch up if Stop or a
+  // refusal returns to the question. A newer retry retires any older read.
+  const checked = useRef(questionRevision);
+  const refresh = draft.retry;
   useLayoutEffect(() => {
-    if (!draft.value) return;
-    setQuestion(questions.get(session)?.get(draft.value.draftKey) ?? "");
-  }, [session, draft.value]);
+    if (running || answer || checked.current === questionRevision) return;
+    checked.current = questionRevision;
+    // A superseded check could have seen a downgrade even if Edit returns.
+    if (draft.pending) setAllowEdits(false);
+    void refresh();
+  }, [questionRevision, running, answer, draft.pending, refresh]);
+  const receivedRoom = questionRevision !== undefined;
   useLayoutEffect(() => {
-    if (!hidden && draft.value) editor.current?.focus();
-  }, [hidden, draft.value]);
+    if (receivedRoom) setAllowEdits(false);
+  }, [receivedRoom, draft.value?.revision, draft.error]);
+
+  const draftKey = draft.value?.draftKey;
+  useLayoutEffect(() => {
+    if (draftKey) setQuestion(questions.get(session)?.get(draftKey) ?? "");
+  }, [session, draftKey]);
+  // Leave the received question editable while its work and permissions reload.
+  const ready = !!draft.value && !draft.error && (receivedRoom || !draft.pending);
+  useLayoutEffect(() => {
+    if (!hidden && ready) editor.current?.focus();
+  }, [hidden, ready]);
 
   useLayoutEffect(
     () =>
@@ -176,16 +203,18 @@ function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Pro
         <LockKeyhole size={14} className="shrink-0" aria-hidden />
         Your question and answer stay out of the Room.
       </p>
-      {draft.pending ? (
+      {draft.pending && (
         <p role="status" className="mt-4">
           Loading context…
         </p>
-      ) : draft.error ? (
+      )}
+      {draft.error ? (
         <div className="mt-4">
           <p role="alert">{withErrorWords("Couldn’t load this selection.", draft.error)}</p>
           <SecondaryButton onClick={draft.retry}>Try again</SecondaryButton>
         </div>
       ) : (
+        ready &&
         draft.value && (
           <>
             <blockquote className="mt-3 max-h-24 overflow-auto whitespace-pre-wrap wrap-anywhere border-l-2 border-line px-3 text-sm select-text">
@@ -198,7 +227,7 @@ function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Pro
                 {draft.value.evidence}
               </div>
             </details>
-            {work.length > 0 && !answer && (
+            {work.length > 0 && !answer && !draft.pending && (
               <details className="mb-3 text-xs text-muted">
                 <summary className="cursor-pointer">
                   {edits ? "What your agent can read and edit" : "What your agent can read"} ·{" "}
@@ -274,7 +303,7 @@ function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Pro
                   onChange={(event) => editQuestion(event.target.value)}
                   className="w-full resize-y rounded-lg border border-line bg-bg p-3 text-sm"
                 />
-                {draft.value.canEdit && (
+                {draft.value.canEdit && !draft.pending && (
                   <label className="mt-2 flex items-start gap-2 text-sm">
                     <input
                       className="mt-1"
@@ -338,7 +367,7 @@ function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Pro
                     </>
                   ) : (
                     <PrimaryButton
-                      disabled={!agent || !!agent.reason || !question.trim()}
+                      disabled={draft.pending || !agent || !!agent.reason || !question.trim()}
                       onClick={ask}
                     >
                       Ask {agent?.name ?? "my agent"}
