@@ -85,8 +85,9 @@ function Question({ hidden, source, close, addToDraft, roomShareId, questionChec
   }, [questionRevision, running, answer, draft.pending, refresh]);
   const receivedRoom = questionCheck !== undefined;
   useLayoutEffect(() => {
-    if (receivedRoom) setAllowEdits(false);
-  }, [receivedRoom, questionCheck?.hasEdit, draft.value?.revision, draft.error]);
+    // While running, the disabled checkbox describes the request already sent.
+    if (receivedRoom && !running) setAllowEdits(false);
+  }, [receivedRoom, running, questionCheck?.hasEdit, draft.value?.revision, draft.error]);
 
   const draftKey = draft.value?.draftKey;
   useLayoutEffect(() => {

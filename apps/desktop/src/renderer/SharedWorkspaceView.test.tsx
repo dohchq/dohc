@@ -1657,6 +1657,30 @@ it("keeps the private question but drops edit consent when the received canvas c
   expect(allow()?.checked).toBe(false);
 });
 
+it("keeps the edit choice on a running private question until it stops", async () => {
+  const { ask, allow, rerender, prepare } = await openPrivateQuestion();
+  const answer = Promise.withResolvers<{ answer: string }>();
+  fake("askPrivately").mockReturnValueOnce(answer.promise);
+  fake("stopPrivateAsk").mockResolvedValueOnce(undefined);
+  fireEvent.click(ask());
+  expect(called("askPrivately")[0]?.[0]).toMatchObject({ allowEdits: true });
+  prepare.mockClear();
+  await act(async () => rerender({ access: "comment" }));
+  await act(async () => rerender({ access: "edit" }));
+  expect(prepare).not.toHaveBeenCalled();
+  expect(allow()?.disabled).toBe(true);
+  expect(allow()?.checked).toBe(true);
+  expect(screen.getByText("Page · Plan.md").parentElement?.textContent).toContain("Can edit");
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+  });
+  await act(async () => answer.resolve({ answer: "Stopped." }));
+  expect(allow()?.disabled).toBe(false);
+  expect(allow()?.checked).toBe(false);
+  expect(screen.getByText("Page · Plan.md").parentElement?.textContent).toContain("Read only");
+});
+
 it("drops private edit consent if Edit is lost and restored during one Refresh", async () => {
   const { prepare, plan, question, allow, refresh, ask, rerender } = await openPrivateQuestion();
   const pull = Promise.withResolvers<RefreshSharedViewResult>();
