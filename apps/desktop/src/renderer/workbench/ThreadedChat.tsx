@@ -205,7 +205,18 @@ export function ThreadedChat(props: {
       resized?.disconnect();
     };
   }, [hasList, streamShown]);
-  const arrivals = useArrivals(!atEnd, stream, prefix);
+  const { count, heard } = useArrivals(!atEnd, stream, prefix);
+  const jumpToLatest = useMemo(
+    () => (
+      <JumpToLatest
+        testId={`${prefix}-scroll-to-end`}
+        shown={!atEnd}
+        arrivals={{ count, heard }}
+        onJump={() => streamListRef.current?.scrollToEnd()}
+      />
+    ),
+    [prefix, atEnd, count, heard],
+  );
 
   // Mount the destination list before scrolling. On narrow screens a jump
   // back to the conversation needs to close the thread first.
@@ -533,12 +544,7 @@ export function ThreadedChat(props: {
             }
             density={narrow ? "narrow" : "stream"}
             column={!narrow}
-          />
-          <JumpToLatest
-            testId={`${prefix}-scroll-to-end`}
-            shown={!atEnd}
-            arrivals={arrivals}
-            onJump={() => streamListRef.current?.scrollToEnd()}
+            jumpToLatest={jumpToLatest}
           />
           <div
             ref={watchGutter}

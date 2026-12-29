@@ -789,6 +789,8 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
   header?: ReactElement | null;
   // A row after the last message, such as an agent at work.
   footer?: ReactElement | null;
+  // Kept after the messages in tab order, even when it shares the date row.
+  jumpToLatest?: ReactElement;
   // A stream sits at the bottom, above its composer, with a line for each day.
   // A thread reads from the top, without day lines.
   anchor?: "end" | "start";
@@ -1211,25 +1213,6 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
       data-chat-stream={anchor === "end" || undefined}
       className="relative flex min-h-0 flex-1 flex-col"
     >
-      {/* Keep the day outside the scroller. Its space stays put as dividers
-          pass the top, so the view never jumps or covers a line of text. */}
-      {anchor === "end" ? (
-        <div
-          aria-hidden
-          data-chat-day-header
-          className="flex h-[30px] shrink-0 select-none items-center justify-center"
-          style={{ paddingRight: scrollbarWidth }}
-        >
-          {topDay ? (
-            <span
-              data-testid={`${props.testIdPrefix}-sticky-day`}
-              className="truncate rounded-full border border-line bg-panel px-3 py-0.5 text-[12px] font-medium leading-4 text-muted"
-            >
-              {topDay}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
       <LegendList
         ref={list}
         data={props.messages}
@@ -1295,7 +1278,8 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
           // Browser offsets include Legend's measurement compensation. Navigate by item.
           if (event.key === "Home") {
             event.preventDefault();
-            void list.current?.scrollToIndex({ index: 0, animated: false });
+            // Legend defaults to bottom alignment if the first row is also the last.
+            void list.current?.scrollToIndex({ index: 0, animated: false, viewPosition: 0 });
           } else if (event.key === "End") {
             event.preventDefault();
             void list.current?.scrollToEnd({ animated: false });
@@ -1304,6 +1288,28 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
         onFocusCapture={(event) => setFocusedMessage(messageKey(event.target))}
         onBlurCapture={(event) => setFocusedMessage(messageKey(event.relatedTarget))}
       />
+      {/* Keep the day outside the scroller. Its space stays put as dividers
+          pass the top, so the view never jumps or covers a line of text. */}
+      {anchor === "end" ? (
+        <div data-chat-navigation className="order-first shrink-0">
+          <div
+            aria-hidden
+            data-chat-day-header
+            className="flex h-[30px] min-w-0 flex-1 select-none items-center justify-center"
+            style={{ paddingRight: scrollbarWidth }}
+          >
+            {topDay ? (
+              <span
+                data-testid={`${props.testIdPrefix}-sticky-day`}
+                className="truncate rounded-full border border-line bg-panel px-3 py-0.5 text-[12px] font-medium leading-4 text-muted"
+              >
+                {topDay}
+              </span>
+            ) : null}
+          </div>
+          {props.jumpToLatest}
+        </div>
+      ) : null}
     </div>
   );
 });

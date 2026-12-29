@@ -20,11 +20,42 @@
     scrollbar-color: var(--cv-line) transparent;
   }
 
+  & [data-comparison-actions] > button {scroll-margin-block: 2px}
+
   /* The composer and notices can leave just a few lines for messages.
      Measure that space, even when the Room itself is tall. */
   & [data-chat-stream] {container: room-stream / size}
+  & [data-chat-navigation] > [data-chat-latest] {
+    position: absolute;
+    inset: auto 0 0;
+  }
+  /* In short streams, dock Latest beside the day instead of over a
+     message. Keep the same height as the empty date row. */
+  @container room-stream (height < 300px) {
+    & [data-chat-navigation] {display: flex; align-items: center}
+    & [data-chat-navigation] > [data-chat-latest] {
+      position: static;
+      height: auto;
+      flex: none;
+      max-width: 55%;
+    }
+    & [data-chat-latest] > button {
+      position: static;
+      translate: none;
+      max-width: calc(100% - 10px);
+      margin-right: 10px;
+      height: 24px;
+      padding: 0 6px;
+      animation: none;
+      box-shadow: none;
+      outline-offset: -2px;
+      & > svg {flex: none}
+      & > span {overflow: hidden; text-overflow: ellipsis}
+    }
+  }
   @container room-stream (height < 150px) {
     & [data-chat-day-header] {height: 20px}
+    & [data-chat-latest] > button {height: 20px}
     & [data-chat-day-header] > span {
       padding-block: 0;
       border: 0;
@@ -33,6 +64,25 @@
   }
   @container room-stream (height < 96px) {
     & [data-chat-day-header] {display: none}
+    /* No date row fits. Leave a fixed gutter for the arrow, so showing
+       it cannot rewrap the messages under the reader. */
+    & [data-chat-virtualized] {margin-right: 26px}
+    & [data-comparison-actions] > button {min-height: 24px; padding-inline: 4px}
+    & [data-chat-navigation] {
+      position: absolute;
+      top: 2px;
+      right: 2px;
+      width: 24px;
+    }
+    & [data-chat-navigation] > [data-chat-latest] {max-width: none}
+    & [data-chat-latest] > button {
+      width: 24px;
+      max-width: none;
+      padding: 0;
+      margin: 0;
+      justify-content: center;
+      & > span {position: absolute; width: 1px; height: 1px; clip-path: inset(50%)}
+    }
   }
 
   & [data-message-id] > .group {

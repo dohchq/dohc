@@ -995,6 +995,7 @@ export function ChatLane(props: {
             <div
               role="group"
               aria-label="Comparison actions"
+              data-comparison-actions
               className="mt-1 flex flex-wrap items-center gap-2"
             >
               {compareOnCanvas}

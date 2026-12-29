@@ -835,6 +835,33 @@ describe("ChatLane", () => {
     const decision = expect.objectContaining({ threadId: "thread-1", messageId: "poll" });
     expect(compare.mock.calls).toEqual([[decision], [decision, true]]);
   });
+  it("reaches both ends of a single overflowing Room question without covering its actions", async () => {
+    render(picturePoll("agent")(true));
+    const canvas = await screen.findByRole("button", { name: "Compare on canvas" });
+    const viewport = screen.getByRole("list");
+    const row = screen.getByTestId("chats-lane-message");
+    row.scrollIntoView = vi.fn();
+    Object.defineProperties(viewport, {
+      scrollHeight: { value: 162 },
+      clientHeight: { value: 90 },
+    });
+    viewport.scrollTop = 27;
+    fireEvent.scroll(viewport);
+    const latest = screen.getByRole("button", { name: "Jump to latest" });
+    const navigation = latest.closest("[data-chat-navigation]");
+    expect(navigation?.querySelector("[data-chat-day-header]")).toBeTruthy();
+    expect(navigation?.contains(viewport)).toBe(false);
+    fireEvent.keyDown(canvas, { key: "Home" });
+    expect(row.scrollIntoView).toHaveBeenLastCalledWith({ block: "start" });
+    fireEvent.keyDown(canvas, { key: "End" });
+    expect(row.scrollIntoView).toHaveBeenLastCalledWith({ block: "end" });
+    fireEvent.click(latest);
+    expect(row.scrollIntoView).toHaveBeenCalledTimes(3);
+    expect(row.scrollIntoView).toHaveBeenLastCalledWith({ block: "end" });
+    viewport.scrollTop = 72;
+    fireEvent.scroll(viewport);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
   it("keeps a personal poll answerable when it is outside Needs You", async () => {
     const view = picturePoll("human");
     const { rerender } = render(view(false));

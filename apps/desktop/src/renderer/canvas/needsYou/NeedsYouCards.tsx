@@ -987,11 +987,18 @@ export function RoomAnswer({
 /** Also used when a badge changes the scope but leaves the same question mounted. */
 export function focusAnswer(root: HTMLElement) {
   const first = (selector: string) => root.querySelector<HTMLElement>(selector);
-  (
+  const answer =
     first("[data-first-focus]") ??
     first("[data-testid$=poll-other-input], [data-testid$=poll-note]") ??
-    first("[data-testid$=poll-option], textarea, input")
-  )?.focus({ preventScroll: true });
+    first("[data-testid$=poll-option], textarea, input");
+  if (!answer) return;
+  answer.focus({ preventScroll: true });
+  // Pictures can put the first choice below a short Room. Reveal just
+  // that choice in the answer body, leaving the canvas where it was.
+  if (answer === document.activeElement && answer.closest(".cv-room-answer")) {
+    const nearest = { block: "nearest", container: "nearest" } as const;
+    answer.scrollIntoView?.(nearest);
+  }
 }
 
 function Card(props: {
