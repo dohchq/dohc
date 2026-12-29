@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { questionId } from "../notices/decisionStack";
 import type { SignIn } from "../server/account";
 import { deleteAccountRows, type KeptStore } from "../server/keptStore";
 import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
@@ -63,20 +64,19 @@ describe("a draft", () => {
     expect((await again.signOutCounts(account("b"))).unsent).toBe(0);
   });
 
-  it("counts a recovered reply separately from other words in the same field", async () => {
+  it("counts a recovered answer once and won't replace a later draft for that question", async () => {
     const drafts = run();
-    await drafts.load(me);
-    const holder = { place: draftPlace(me, "home", "chat", "reply"), epoch: drafts.epoch() };
-    drafts.edit(holder, "Tuesday");
-    drafts.leave(holder, "r1");
-    const field = composer(chat(drafts), kept, "reply");
-    field.onText?.("Tuesday");
+    const answers = drafts.answersFor(me);
+    await answers.load();
+    const key = questionId({ workspaceId: "home", threadId: "chat", messageId: "q1" });
+    expect(answers.recover(key, "Tuesday", "r1")).toBe(true);
+    answers.set(key, { selection: null, otherText: "Tuesday" });
     expect(await drafts.signOutCounts(me)).toEqual({ unsent: 1, replies: new Set(["r1"]) });
     expect(await drafts.signOutCounts(account("b"))).toEqual({ unsent: 0, replies: new Set() });
-    field.onText?.("Wednesday");
+    answers.set(key, { selection: null, otherText: "Wednesday" });
     expect(await drafts.signOutCounts(me)).toEqual({ unsent: 1, replies: new Set() });
-    drafts.edit(holder, "Friday");
-    drafts.leave(holder, "r2");
+    expect(answers.recover(key, "Friday", "r2")).toBe(false);
+    expect(answers.get(key)?.otherText).toBe("Wednesday");
     expect(await drafts.signOutCounts(me)).toEqual({ unsent: 1, replies: new Set() });
     await saved();
   });

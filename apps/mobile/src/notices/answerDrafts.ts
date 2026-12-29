@@ -24,6 +24,9 @@ const answer = z.strictObject({
 
 type Status = "loading" | "read-failed" | "ready" | "save-failed";
 
+const plainText = (draft: PollDraft) =>
+  draft.selection || draft.notes?.length ? null : draft.otherText;
+
 /** One sign-in's answers. The sample account keeps them in memory. */
 export function createAnswerDrafts(
   kept: {
@@ -38,6 +41,8 @@ export function createAnswerDrafts(
   const drafts = new Map<string, PollDraft | null>();
   const dirty = new Set<string>();
   const submitting = new Set<string>();
+  // A tap can move an answer here before the outbox lets go of its withheld copy.
+  const recovered = new Map<string, string>();
   const listeners = new Set<() => void>();
   let status: Status = kept ? "loading" : "ready";
   let reading: Promise<void> | undefined;
@@ -124,6 +129,7 @@ export function createAnswerDrafts(
 
   function change(key: string, draft: PollDraft | null) {
     const before = drafts.size;
+    recovered.delete(key);
     if (draft && hasPollDraft(draft)) drafts.set(key, draft);
     else if (!drafts.delete(key)) return;
     if (kept) {
@@ -134,7 +140,12 @@ export function createAnswerDrafts(
     if (drafts.size !== before) notify();
   }
   const set: PollDraftStore["set"] = (key, draft) => {
-    if (available() && loaded() && drafts.get(key) !== null) change(key, draft);
+    if (!available() || !loaded()) return;
+    const prior = drafts.get(key);
+    if (prior === null) return;
+    // The native field reports its initial text as an edit.
+    if (prior && draft && plainText(prior) === draft.otherText && plainText(draft) !== null) return;
+    change(key, draft);
   };
   return {
     get: (key: string) => (available() ? (drafts.get(key) ?? undefined) : undefined),
@@ -147,6 +158,20 @@ export function createAnswerDrafts(
     },
     set,
     clear: (key: string) => set(key, null),
+    /** Never combine a failed alert with work already staged for this question. */
+    recover(key: string, text: string, withheld?: string) {
+      if (!available() || !loaded() || submitting.has(key)) return false;
+      const prior = drafts.get(key);
+      if (prior === null || (prior && plainText(prior) !== text)) return false;
+      if (!prior) change(key, { selection: null, otherText: text });
+      if (withheld) recovered.set(key, withheld);
+      return true;
+    },
+    saved: (key: string) => available() && loaded() && !dirty.has(key),
+    signOutCounts: () =>
+      loaded() && available()
+        ? { unsent: drafts.size, replies: new Set(recovered.values()) }
+        : null,
     // A new screen can open during enqueue, before the outbox shows its record. Only a Send
     // press enters here. The editor still verifies the visit, target and live choices itself.
     async submit(key: string, send: NoticeAnswerView["submit"], body: string, option?: string) {

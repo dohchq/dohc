@@ -2,7 +2,8 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
 import type { AlertReply, AlertReplyModule } from "../../modules/alert-reply";
 import { answerRecords, answerWrite } from "../conversation/decisionAnswers";
-import { draftPlace, type DraftStore } from "../conversation/drafts";
+import type { DraftStore } from "../conversation/drafts";
+import { questionId } from "../notices/decisionStack";
 import { isPost, takesAnswer, verifiedQuestion } from "../notices/noticeWrites";
 import type { SignIn } from "../server/account";
 import { isFields, listWorkspaces, text } from "../server/api";
@@ -136,24 +137,24 @@ async function verifiedAnswer(
   return write && { workspaceId, write, stillOpen };
 }
 
-/** An unsent reply's words, in its chat's draft. */
+/** An unsent reply's words, held until its question's draft is on disk. */
 export interface RecoveredReply {
   readonly text: string;
+  placed(): boolean;
   /** Whether they are on disk, after another try when they weren't. It never adds them again. */
   save(): Promise<boolean>;
 }
 
 /**
- * Adds an unsent reply's words to its chat's draft, with any already there. Null when the outbox keeps the reply, which
- * its chat shows, or when another account wrote it. One the outbox withholds may be in memory alone, after its first
- * commit failed, so it leaves the outbox once the draft holds its words. An alert shown before dohc ran names its registration, and this
- * rejects, having added nothing, when the phone can't read its own. It asks the server nothing. Each call that resolves
- * adds the words again, so a tap makes one.
+ * Restores an unsent reply to its question's draft. Returns null when the outbox keeps the reply
+ * or another account wrote it. A withheld reply may be in memory alone after a failed commit,
+ * so it leaves the outbox only once its draft is on disk. The phone must read its own registration
+ * to identify an alert shown before dohc ran. It asks the server nothing.
  */
 export async function recoverReply(options: {
   readonly signIn: SignIn;
   readonly outbox: Pick<Outbox, "state" | "discard">;
-  readonly drafts: Pick<DraftStore, "load" | "epoch" | "edit" | "leave" | "save" | "saved">;
+  readonly drafts: Pick<DraftStore, "answersFor">;
   readonly data: unknown;
   readonly reply: { readonly id: string; readonly text: string };
   /** The registration saved on this phone. */
@@ -169,29 +170,28 @@ export async function recoverReply(options: {
   const kept = () => outbox.state().records.find((each) => each.operationId === reply.id);
   const withheld = () => kept()?.withheld === true && !kept()?.attempted;
   if (kept() && !withheld()) return null;
-  const { owner, workspaceId, threadId } = data;
+  const { owner, workspaceId, threadId, messageId } = data;
   const own =
     owner === undefined ? data.generation === (await generation()) : owner === ownerOf(signIn);
-  if (!own) return null;
-  // The store saves a draft only once it has read the account's. If it can't yet, it saves this one when it has.
-  await drafts.load(signIn).catch(() => undefined);
-  if (!signIn.isCurrent()) return null;
-  // An alert that names no chat has no draft to hold them.
-  if (!text(workspaceId, 256) || !text(threadId, 256))
-    return { text: reply.text, save: async () => true };
-  const place = draftPlace(signIn, workspaceId, threadId, "reply");
-  const holder = { place, epoch: drafts.epoch() };
-  drafts.edit(holder, reply.text);
-  drafts.leave(holder, withheld() ? reply.id : undefined);
+  if (!own || !signIn.isCurrent()) return null;
+  // An alert that names no question has no draft to hold its words.
+  if (!text(workspaceId, 256) || !text(threadId, 256) || !text(messageId, 256))
+    return { text: reply.text, placed: () => false, save: async () => true };
+  const answers = drafts.answersFor(signIn);
+  const key = questionId({ workspaceId, threadId, messageId });
+  let placed = false;
   return {
     text: reply.text,
+    placed: () => placed,
     async save() {
       if (!signIn.isCurrent()) return false;
-      if (!drafts.saved(place)) await drafts.load(signIn).catch(() => undefined);
-      await drafts.save();
-      // Someone typing in the same chat's reply meanwhile leaves its row behind once more.
-      if (!drafts.saved(place)) await drafts.save();
-      if (!drafts.saved(place)) return false;
+      if (!placed) {
+        await answers.load();
+        placed = answers.recover(key, reply.text, withheld() ? reply.id : undefined);
+        if (!placed) return false;
+      }
+      await answers.save();
+      if (!answers.saved(key)) return false;
       // Kept in both places when this fails, or when the person has just sent it from its chat, which is better than in
       // neither.
       if (withheld())

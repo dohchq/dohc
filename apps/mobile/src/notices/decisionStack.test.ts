@@ -10,7 +10,13 @@ import {
 } from "../server/openQuestions";
 import type { OutboxState } from "../server/outbox";
 import type { ChatGroup, ChatMessage, ChatThread, MissingChat } from "../server/workspaceReads";
-import { allClear, createDecisionStack, LANDS_MS, questionId } from "./decisionStack";
+import {
+  allClear,
+  createDecisionStack,
+  LANDS_MS,
+  questionId,
+  questionRoute,
+} from "./decisionStack";
 import {
   answerLookup,
   createNoticeEditor,
@@ -407,6 +413,15 @@ it("keeps a skipped question and its draft, and isn't clear until it's answered"
   await h.flush();
   expect(h.top()).toBe("q2 open");
   expect(h.drafts.get(id(2))?.otherText).toBe("Half a thought");
+  const view = h.stack.state();
+  if (view.kind !== "question") throw new Error("Expected the skipped question");
+  expect(questionRoute(view, h.drafts).params).toEqual({
+    workspace: "w1",
+    thread: "1",
+    id: "t2",
+    message: "q2",
+    answer: "q2",
+  });
   h.skip();
   h.skip();
   // Answered elsewhere, the question goes but the person's text is still theirs.

@@ -1,4 +1,3 @@
-import { threadRoute } from "../workspace/threadRoute";
 import {
   chatWords,
   noticesWords,
@@ -44,7 +43,7 @@ import { HoldRow } from "../workspace/ListStates";
 import { ActionPill } from "./ActionPill";
 import { AllClear } from "./AllClear";
 import type { AnswerDrafts } from "./answerDrafts";
-import { allClear, createDecisionStack, type StackView } from "./decisionStack";
+import { allClear, createDecisionStack, questionRoute, type StackView } from "./decisionStack";
 import { DraftRecovery } from "./DraftRecovery";
 import { NoticeAnswer } from "./NoticeAnswer";
 import {
@@ -252,7 +251,7 @@ function Card({
   const { workspaces, currentWorkspaceId, chooseWorkspace } = useAccount();
   const actions = useLocalActions(editor.recovery, blocked);
   const { question, landing } = view;
-  const { id, workspaceId, threadId, messageId, askedAtMs } = question;
+  const { id, workspaceId, askedAtMs } = question;
   // An answered card keeps its height until it leaves, though its controls have gone.
   const [height, setHeight] = useState(0);
   // A swipe would fight the caret, and an answer on its way can't be put aside.
@@ -263,8 +262,8 @@ function Card({
   const flying = useRef(false);
   const open = useCallback(() => {
     chooseWorkspace(workspaceId);
-    router.push(threadRoute(workspaceId, threadId, { message: messageId }));
-  }, [chooseWorkspace, router, workspaceId, threadId, messageId]);
+    router.push(questionRoute(view, drafts));
+  }, [chooseWorkspace, router, workspaceId, view, drafts]);
   const base = answerView({
     noticeId: id,
     shown: view.shown,

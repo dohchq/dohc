@@ -29,7 +29,7 @@ import {
 import { createAgentStates, type AgentStates } from "../agents/agentState";
 import { createChatWakes, type ChatWakes } from "../conversation/chatWakeState";
 import { createDraftStore, type DraftStore } from "../conversation/drafts";
-import { createAnswerDrafts, type AnswerDrafts } from "../notices/answerDrafts";
+import type { AnswerDrafts } from "../notices/answerDrafts";
 import { createUnsentCaptures, type UnsentCaptures } from "../home/unsentCapture";
 import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
@@ -279,10 +279,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   // Subscribed before the cache and the outbox follow the account, so it runs before either clears anything.
   useEffect(() => teardown.follow(account), [account, teardown]);
   const signIn = state.status === "signed-in" ? state.signIn : null;
-  const answerDrafts = useMemo(
-    () => signIn && createAnswerDrafts({ store: kept, signIn, held: outbox.holding }),
-    [kept, signIn, outbox],
-  );
+  const answerDrafts = signIn && drafts.answersFor(signIn);
 
   useEffect(() => cache.follow(account), [account, cache]);
   useEffect(() => clearBinaryCacheOnSignInChange(account), [account]);

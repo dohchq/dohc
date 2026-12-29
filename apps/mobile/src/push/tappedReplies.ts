@@ -21,8 +21,8 @@ type Request = Parameters<typeof replyOf>[0];
 interface Tapped {
   readonly data: unknown;
   readonly reply: { readonly id: string; readonly text: string };
-  /** The account whose sign-in it was recovered for, or is being. */
-  owner: string | null;
+  /** The sign-in whose answer store is recovering the reply. */
+  signIn: SignIn | null;
   recovered: RecoveredReply | null;
   /** Its words once they are on disk, or null when they aren't this account's or the outbox keeps them. */
   words: string | null | undefined;
@@ -62,7 +62,8 @@ export function createTappedReplies(options: {
 
   function changed() {
     const left = signIn ? waiting().filter((each) => !each.dismissed) : [];
-    const unsaved = left.find((each) => each.problem === "unsaved")?.reply ?? null;
+    const unsaved =
+      left.find((each) => each.signIn === signIn && each.problem === "unsaved")?.reply ?? null;
     state = {
       unread: left
         .filter((each) => closed || each.problem === "unread")
@@ -132,10 +133,9 @@ export function createTappedReplies(options: {
   function look() {
     const at = signIn;
     if (at && outbox.state().status === "ready") {
-      const owner = ownerOf(at);
       for (const each of held.values()) {
-        if (each.owner !== owner && !each.running)
-          Object.assign(each, { owner, recovered: null, words: undefined, problem: null });
+        if (each.signIn !== at && !each.running)
+          Object.assign(each, { signIn: at, recovered: null, words: undefined, problem: null });
         void recover(each, at);
       }
     }
@@ -176,7 +176,7 @@ export function createTappedReplies(options: {
       held.set(reply.id, {
         data,
         reply,
-        owner: null,
+        signIn: null,
         recovered: null,
         words: undefined,
         problem: null,
@@ -194,10 +194,10 @@ export function createTappedReplies(options: {
     words(id: string, of: SignIn): string | null | undefined {
       if (done.has(id)) return null;
       const each = held.get(id);
-      return each && each.owner === ownerOf(of) ? each.words : undefined;
+      return each?.signIn === of ? each.words : undefined;
     },
     /** Whether a held reply's words aren't in a draft yet, so nothing else says whether Sign out would lose them. */
-    unplaced: () => waiting().some((each) => !each.recovered),
+    unplaced: () => waiting().some((each) => !each.recovered?.placed()),
     /** Whether something keeps the reply's words from the disk, whether or not the person closed what said so. */
     stuck(id: string): boolean {
       const each = held.get(id);

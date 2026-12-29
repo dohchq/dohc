@@ -146,7 +146,10 @@ async function openFrom(
   onTestFinished(() => act(() => root.unmount()));
   await act(async () => root.render(h(AlertTaps, { key: "taps" })));
   void alerts.sync();
-  const kept = () => disk.sql("SELECT chat_id, text FROM message_drafts");
+  const kept = () =>
+    disk.sql(
+      "SELECT json_extract(question, '$[1]') AS chat_id, json_extract(draft, '$.otherText') AS text FROM answer_drafts",
+    );
   /** Lets local reads and writes finish, and no request that waits. */
   const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 100)));
   const draw = () => act(async () => root.render(h(AlertTaps, { key: "taps" })));
@@ -191,7 +194,7 @@ it("shows the words while the server can't be reached, and Try again doesn't add
   const f = await openFrom({ owner: ownerOf(OWNER) }, server);
   await f.settle();
   expect(world.toasts.at(-1)).toMatchObject({ title: chatWords.replyNotSent, body: "Tuesday" });
-  f.disk.sql("UPDATE message_drafts SET text = 'Tuesday at noon'");
+  f.disk.sql("UPDATE answer_drafts SET draft = json_set(draft, '$.otherText', 'Tuesday at noon')");
   await act(async () => world.toasts.at(-1)!.action!.onPress());
   await f.settle();
   expect(world.toasts.at(-1)).toMatchObject({ body: "Tuesday" });
@@ -293,7 +296,7 @@ it("opens the question once the phone's registration can be read again", async (
 
 it("shows the words, and opens nothing, until they are on disk", async () => {
   const f = await openFrom({ owner: ownerOf(OWNER) }, opens(), (disk) => {
-    disk.failCommits = { match: /message_drafts/, lands: false };
+    disk.failCommits = { match: /answer_drafts/, lands: false };
   });
   await f.settle();
   expect(world.toasts.at(-1)).toMatchObject({ title: chatWords.replyNotKept, body: "Tuesday" });
@@ -309,7 +312,7 @@ it("opens nothing by itself after the person closes the word that a reply can't 
   const f = await openFrom(
     { owner: ownerOf(OWNER) },
     opens(),
-    (disk) => (disk.failCommits = { match: /message_drafts/, lands: false }),
+    (disk) => (disk.failCommits = { match: /answer_drafts/, lands: false }),
     20,
   );
   await f.settle();
@@ -332,7 +335,7 @@ it("opens the last tapped chat alone, whichever is looked up first", async () =>
   list.on("GET", "/sync/account/workspaces", () => slow.promise);
   const f = await openFrom({ owner: ownerOf(OWNER) }, list);
   await f.settle();
-  f.disk.failCommits = { match: /message_drafts/, lands: false };
+  f.disk.failCommits = { match: /answer_drafts/, lands: false };
   await f.tap("reply-2", { threadId: "t2", messageId: "q2", reply: "Friday" });
   slow.resolve(answer);
   await f.settle();
@@ -350,7 +353,7 @@ it("opens the last tapped chat alone, whichever is looked up first", async () =>
 
 it("says of each reply it can't save, though the person closed what it said of another", async () => {
   const f = await openFrom({ owner: ownerOf(OWNER) }, opens(), (disk) => {
-    disk.failCommits = { match: /message_drafts/, lands: false };
+    disk.failCommits = { match: /answer_drafts/, lands: false };
   });
   await f.settle();
   await f.tap("reply-2", { threadId: "t2", messageId: "q2", reply: "Friday" });
@@ -366,7 +369,7 @@ it.each<[string, object, RegExp | null]>([
 ])("opens no other reply's chat on Try again for one that %s", async (_, first, unread) => {
   const f = await openFrom(first, opens(), (disk) => {
     disk.failReads = unread;
-    disk.failCommits = { match: /message_drafts/, lands: false };
+    disk.failCommits = { match: /answer_drafts/, lands: false };
   });
   await f.settle();
   await f.tap("reply-2", {
@@ -407,7 +410,7 @@ it("says it can't save the words while the server hasn't answered about alerts",
   server.on("GET", "/sync/push/devices", never);
   server.on("GET", "/sync/account/workspaces", never);
   const f = await openFrom({ owner: ownerOf(OWNER) }, server, (disk) => {
-    disk.failCommits = { match: /message_drafts/, lands: false };
+    disk.failCommits = { match: /answer_drafts/, lands: false };
   });
   await f.settle();
   expect(f.alerts.state().status).toBe("loading");

@@ -1,6 +1,7 @@
 import type { OutboxRecord } from "../conversation/conversationWrites";
 import { stagedChoice, type PollDraft } from "../conversation/pollDrafts";
 import type { OpenQuestionStore } from "../server/openQuestions";
+import { threadRoute } from "../workspace/threadRoute";
 import type { AnswerDrafts } from "./answerDrafts";
 import type { NoticeEditor } from "./noticeAnswers";
 import {
@@ -111,6 +112,22 @@ export type StackView = {
       readonly list: "checking" | "failed" | "cut" | "whole";
     }
 );
+
+/** Open continues a text draft in its thread. The route carries only the verified target. */
+export function questionRoute(
+  view: Extract<StackView, { kind: "question" }>,
+  drafts: AnswerDrafts,
+) {
+  const { id, workspaceId, threadId, messageId } = view.question;
+  const resume =
+    view.standing === "open" &&
+    view.verified?.question.options.length === 0 &&
+    drafts.get(id)?.otherText;
+  return threadRoute(workspaceId, threadId, {
+    message: messageId,
+    ...(resume ? { answer: messageId } : {}),
+  });
+}
 
 /** The person has nothing left to answer, as far as the server and this phone know. */
 export const allClear = (view: StackView) =>
