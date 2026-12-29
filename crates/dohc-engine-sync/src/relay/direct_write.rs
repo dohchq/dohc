@@ -928,6 +928,20 @@ fn plan_direct_writes<'a>(
     Ok(groups)
 }
 
+// `+` drops the columns' text affinity, so `replication_log_moment_object`
+// finds the file's moments. Without it SQLite reads every logged moment.
+const DESCRIPTOR_BASE: &str = "SELECT json_extract(l.payload_json,'$.payloadBeforeBlobSha256')
+     FROM snapshots s JOIN replication_log l ON l.workspace_id=s.workspace_id
+     LEFT JOIN share_direct_write_marks w
+       ON w.workspace_id=s.workspace_id AND w.share_id=?2 AND w.object_id=s.object_id
+     WHERE s.workspace_id=?1 AND s.version_id='main' AND s.path=?3
+       AND l.op_kind='moment.append' AND l.imported=0
+       AND json_extract(l.payload_json,'$.versionId')=+s.version_id
+       AND json_extract(l.payload_json,'$.objectId')=+s.object_id
+       AND json_extract(l.payload_json,'$.payloadAfterPath')=s.path
+       AND l.origin_seq > coalesce(w.delivered_through,-1)
+     ORDER BY l.origin_seq LIMIT 1";
+
 fn plan_dataset_rules<'a>(
     store: &EngineStore,
     workspace_id: &str,
@@ -955,19 +969,7 @@ fn plan_dataset_rules<'a>(
             }
 
             let mut descriptor_base = conn
-                .prepare_cached(
-                    "SELECT json_extract(l.payload_json,'$.payloadBeforeBlobSha256')
-                 FROM snapshots s JOIN replication_log l ON l.workspace_id=s.workspace_id
-                 LEFT JOIN share_direct_write_marks w
-                   ON w.workspace_id=s.workspace_id AND w.share_id=?2 AND w.object_id=s.object_id
-                 WHERE s.workspace_id=?1 AND s.version_id='main' AND s.path=?3
-                   AND l.op_kind='moment.append' AND l.imported=0
-                   AND json_extract(l.payload_json,'$.versionId')=s.version_id
-                   AND json_extract(l.payload_json,'$.objectId')=s.object_id
-                   AND json_extract(l.payload_json,'$.payloadAfterPath')=s.path
-                   AND l.origin_seq > coalesce(w.delivered_through,-1)
-                 ORDER BY l.origin_seq LIMIT 1",
-                )
+                .prepare_cached(DESCRIPTOR_BASE)
                 .map_err(SyncError::corrupt)?;
             let mut groups = Vec::new();
             for (folder, (digest, mut files)) in folders {
@@ -1688,6 +1690,27 @@ mod tests {
 
     fn id(net: &NetChange) -> String {
         direct_submit_id("share", "origin", &[net], std::slice::from_ref(&net.change))
+    }
+
+    #[test]
+    fn a_descriptor_base_is_found_among_its_own_moments() {
+        let (_scratch, _, store) = dohc_engine_testkit::open_store();
+        let plan = store
+            .read_with(|conn| {
+                conn.prepare(&format!("EXPLAIN QUERY PLAN {DESCRIPTOR_BASE}"))?
+                    .query_map(params!["ws", "share", "path"], |row| {
+                        row.get::<_, String>(3)
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .expect("the plan")
+            .join("; ");
+        assert!(
+            plan.contains(
+                "replication_log_moment_object (workspace_id=? AND <expr>=? AND <expr>=?)"
+            ),
+            "{plan}"
+        );
     }
 
     #[test]
