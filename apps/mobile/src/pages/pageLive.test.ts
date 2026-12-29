@@ -99,6 +99,8 @@ describe("opening", () => {
     for (const [reason, mark] of [
       ["live-seed-fidelity-refused", "readOnlyLossy"],
       ["live-document-too-large", "tooLarge"],
+      ["document-unavailable", "readOnlyRefused"],
+      ["paused", "readOnlyRefused"], // An older relay doesn't identify the paused file.
     ] as const) {
       const refused = setup(answer({ status: "refused", reason }));
       refused.live.start();
@@ -153,6 +155,67 @@ describe("the save mark", () => {
 });
 
 describe("drops", () => {
+  it("does not suggest resuming another file that took the live page's path", async () => {
+    const t = await connected(
+      ready(),
+      answer({ status: "refused", reason: "paused", objectId: "replacement" }),
+    );
+    const page = t.fromPage(1);
+    page({ type: "state", facts: facts("live") });
+    t.latest().close();
+    page({ type: "state", facts: facts("disconnected") });
+    t.live.retry();
+    await vi.waitFor(() => expect(t.live.state().phase).toBe("refused"));
+    expect(liveMark(t.live.state())).toBe("readOnlyRefused");
+    t.live.retry();
+    expect(t.server.paths()).toEqual([OPEN, OPEN]);
+  });
+
+  it.each([facts("disconnected", 1), facts("quarantined")])(
+    "only retries a paused page after a clean disconnect (received $status)",
+    async (final) => {
+      const t = await connected(
+        ready(),
+        answer({ status: "refused", reason: "paused", objectId: "obj-1" }),
+        ready(),
+      );
+      const page = t.fromPage(1);
+      page({ type: "state", facts: facts("live") });
+      t.latest().close();
+      t.live.retry();
+      await vi.waitFor(() => expect(t.live.state().phase).toBe("refused"));
+      expect(t.live.state().confirming).toBe(true);
+      t.live.retry();
+      expect(t.server.paths()).toEqual([OPEN, OPEN]);
+
+      page({ type: "state", facts: final });
+      expect(liveMark(t.live.state())).toBe(
+        final.unsent ? "readOnlySetAside" : "readOnlyPausedReopen",
+      );
+      t.live.retry();
+      expect(t.server.paths()).toEqual([OPEN, OPEN]);
+    },
+  );
+
+  it("can open a fresh editor after a clean lineage change followed by a pause", async () => {
+    const t = await connected(
+      ready(),
+      answer({ status: "refused", reason: "paused", objectId: "obj-1" }),
+      ready(),
+    );
+    const page = t.fromPage(1);
+    page({ type: "state", facts: facts("live") });
+    t.latest().close();
+    page({ type: "state", facts: { ...facts("quarantined"), reason: "lineage-replaced" } });
+    await vi.waitFor(() => expect(t.live.state().phase).toBe("refused"));
+    expect(liveMark(t.live.state())).toBe("readOnlyPaused");
+    t.live.retry();
+    await vi.waitFor(() => expect(t.sockets).toHaveLength(2));
+    t.latest().open();
+    t.fromPage(2)({ type: "state", facts: facts("live") });
+    expect(liveMark(t.live.state())).toBe("saved");
+  });
+
   it("accepts a final report while the retry is still opening", async () => {
     const t = await connected(ready(), ready());
     const first = t.fromPage(1);

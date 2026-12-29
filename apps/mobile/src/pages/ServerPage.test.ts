@@ -493,6 +493,50 @@ describe("reconnecting by itself", () => {
     expect(world.heldLive).toEqual(["page:Notes/Plan.md"]);
   }
 
+  it("keeps the page's identity when checking a pause before the first connection", async () => {
+    await unmount();
+    const paused = answer({ status: "refused", reason: "paused", objectId: "original" });
+    server.server.on("POST", "/sync/ws-1/ops/openPage", paused, ready());
+    world.page = world.read({ kind: "page", markdown: "Earlier file", objectId: "original" });
+    const root = createRoot(screen);
+    unmount = () => act(async () => root.unmount());
+    draw = () => act(async () => root.render(h(ServerPage)));
+    await draw();
+    const page = world.pages.at(-1) as Page;
+    await act(async () => page.say({ kind: "started" }));
+    expect(screen.textContent).toBe("readOnlyPaused");
+    // The feed can replace the file without changing the text or remounting the editor.
+    world.page = world.read({ kind: "page", markdown: "Earlier file", objectId: "replacement" });
+    await draw();
+    expect(screen.textContent).toBe("readOnlyRefused");
+    expect(world.tryAgain).toBeUndefined();
+    world.page = world.read({ kind: "page", markdown: "Earlier file", objectId: "original" });
+    await draw();
+    const sockets = server.sockets.length;
+    await act(async () => world.tryAgain!());
+    expect(server.server.calls.at(-1)?.body).toMatchObject({ expectedObjectId: "original" });
+    expect(server.sockets).toHaveLength(sockets);
+    expect(screen.textContent).toBe("readOnlyRefused");
+  });
+
+  it("explains a paused page and checks again only when asked", async () => {
+    const page = await steady();
+    const paused = answer({ status: "refused", reason: "paused", objectId: "obj-1" });
+    server.server.on("POST", "/sync/ws-1/ops/openPage", paused, paused, ready());
+    await drop();
+    await act(async () => page.report(facts("disconnected")));
+    await wait(60_000);
+    expect(asks()).toBe(2);
+    expect(screen.textContent).toBe("readOnlyPaused");
+    await act(async () => world.tryAgain!());
+    expect(server.server.calls.at(-1)?.body).toMatchObject({ expectedObjectId: "obj-1" });
+    expect(screen.textContent).toBe("readOnlyPaused");
+    expect(server.sockets).toHaveLength(1);
+    await act(async () => world.tryAgain!());
+    await liveAgain(page);
+    expect(screen.textContent).toBe("");
+  });
+
   it("asks nothing while hidden, and once on return", async () => {
     const page = await steady();
     await show(false);

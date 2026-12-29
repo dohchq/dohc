@@ -19,7 +19,7 @@ import type { MarkKey } from "./pageParts";
 // A page edited live from the phone. The app opens the page, then its owner connection, and passes protocol frames to
 // and from the web view, which runs the provider. The token stays in the server client and the ticket in `connect`.
 // A lost connection keeps the provider, so Try again reconnects it with its waiting edits' IDs; a quarantined provider
-// or a refused page never reconnects.
+// never reconnects. A few refusals allow a fresh open when the person asks.
 
 export interface PageLiveState {
   /** `lost`: Try again may work. `ended`: the session ended for good. */
@@ -34,8 +34,12 @@ export interface PageLiveState {
   readonly shown: boolean;
   /** A connected socket closed and the web view has not yet reported its post-disconnect state. */
   readonly confirming?: boolean;
+  /** The editor cannot reconnect, even if its final report arrived after the next open began. */
+  readonly quarantined?: boolean;
   /** The object identity of the live document opened by `openPage`, once bound. */
   readonly objectId?: string;
+  /** The file the server confirmed was paused. Keep retries on it even before the first live connection. */
+  readonly pausedObjectId?: string;
 }
 
 export interface PageLive {
@@ -43,7 +47,7 @@ export interface PageLive {
   subscribe(listener: () => void): () => void;
   /** Opens the page and connects. Call once the web view can take messages. */
   start(): void;
-  /** Opens the page again after a lost connection. */
+  /** Opens the page again after a lost connection or a retryable refusal. */
   retry(): void;
   /** Gives up an open whose page isn't live yet, as lost for `reason`. */
   giveUp(reason: string): void;
@@ -90,7 +94,9 @@ const sameState = (a: PageLiveState, b: PageLiveState) =>
   a.unsent === b.unsent &&
   a.shown === b.shown &&
   a.confirming === b.confirming &&
+  a.quarantined === b.quarantined &&
   a.objectId === b.objectId &&
+  a.pausedObjectId === b.pausedObjectId &&
   sameFacts(a.facts, b.facts);
 
 export function createPageLive(options: {
@@ -100,6 +106,8 @@ export function createPageLive(options: {
   readonly accountId: string;
   readonly path: string;
   readonly expectedObjectId?: string;
+  /** The file shown before the editor first connects, for a manual retry after a pause. */
+  readonly readObjectId?: string | null;
   /** Delivers a message to the web view, in order. */
   readonly post: (message: ToPage) => void;
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -165,6 +173,10 @@ export function createPageLive(options: {
 
   const isSettled = (facts: LiveFacts | null) =>
     facts?.status === "disconnected" || facts?.status === "quarantined";
+  // A clean lineage change lets the editor create a fresh provider on the next connect.
+  const canReplace = (facts: LiveFacts) => facts.reason === "lineage-replaced" && !facts.unsent;
+  const terminalQuarantine = (facts: LiveFacts) =>
+    facts.status === "quarantined" && !canReplace(facts);
 
   function lose(reason: string) {
     if (state.phase === "ended" || state.phase === "refused") return;
@@ -174,11 +186,11 @@ export function createPageLive(options: {
     set({ phase: "lost", reason, confirming });
   }
 
-  function refuse(reason: string) {
+  function refuse(reason: string, pausedObjectId = state.pausedObjectId) {
     const confirming =
       Boolean(state.confirming) || (Boolean(open?.connected) && !isSettled(state.facts));
     void close();
-    set({ phase: "refused", reason, confirming });
+    set({ phase: "refused", reason, confirming, pausedObjectId });
   }
 
   async function begin() {
@@ -191,6 +203,8 @@ export function createPageLive(options: {
     stream = null;
     set({ phase: "opening", reason: null, facts: null });
     const current = () => open === held;
+    const expectedObjectId = options.expectedObjectId ?? state.pausedObjectId;
+    const expected = expectedObjectId ?? state.objectId;
     let delay = FIRST_RETRY_MS;
     try {
       while (true) {
@@ -199,12 +213,19 @@ export function createPageLive(options: {
           options.workspaceId,
           options.path,
           held.controller.signal,
-          options.expectedObjectId,
+          expectedObjectId,
         );
         if (!current()) return;
-        if (answer.status === "refused") return refuse(answer.reason);
+        if (answer.status === "refused") {
+          if (answer.reason === "paused") {
+            // A different file may have taken this path. Older relays don't identify the paused file.
+            if (!answer.objectId || answer.objectId !== (expected ?? options.readObjectId))
+              return refuse("document-unavailable");
+            return refuse("paused", answer.objectId);
+          }
+          return refuse(answer.reason);
+        }
         if (answer.status === "ready") {
-          const expected = options.expectedObjectId;
           if (expected !== undefined && answer.objectId !== expected) return refuse("missing");
           return connect(answer);
         }
@@ -274,7 +295,11 @@ export function createPageLive(options: {
       if (retired?.check(message) === "next" && message.type === "state") {
         // Only until the next connect can the old provider settle the pending check.
         if (!held && isSettled(message.facts))
-          set({ unsent: message.facts.unsent, confirming: false });
+          set({
+            unsent: message.facts.unsent,
+            confirming: false,
+            quarantined: terminalQuarantine(message.facts),
+          });
         else if (message.facts.unsent) set({ unsent: true });
       }
       return;
@@ -312,13 +337,13 @@ export function createPageLive(options: {
         set({
           facts,
           unsent: facts.unsent,
+          quarantined: terminalQuarantine(facts),
           shown: state.shown || facts.status === "live",
           ...(settled || state.phase === "open" ? { confirming: false } : {}),
           ...(facts.status === "live" ? { objectId: held.objectId } : {}),
         });
         if (facts.status !== "quarantined") return;
-        if (facts.reason === "lineage-replaced" && !facts.unsent && state.phase === "lost")
-          void begin();
+        if (canReplace(facts) && state.phase === "lost") void begin();
         else refuse(facts.reason ?? "quarantined");
       }
     }
@@ -365,11 +390,7 @@ export function createPageLive(options: {
       if (gen === 0 && state.phase === "opening") void begin();
     },
     retry() {
-      if (
-        state.phase === "lost" ||
-        (state.phase === "refused" && state.reason === "live_host_full")
-      )
-        void begin();
+      if (state.phase === "lost" || canRetryRefusal(state)) void begin();
     },
     giveUp(reason) {
       const { phase, facts } = state;
@@ -383,6 +404,14 @@ export function createPageLive(options: {
       return closed;
     },
   };
+}
+
+// On a paused page, Try again checks whether the owner resumed editing elsewhere.
+// Keep unconfirmed edits available to copy instead of reconnecting them.
+export function canRetryRefusal(state: PageLiveState) {
+  if (state.phase !== "refused") return false;
+  if (state.reason === "live_host_full") return true;
+  return state.reason === "paused" && !holdsForMutation(state) && !state.quarantined;
 }
 
 /**
@@ -403,19 +432,20 @@ export function liveMark(state: PageLiveState): MarkKey {
         : "readOnlyOffline";
     case "refused":
       if (state.reason === "capacity-refused") return "readOnlyFull";
-      return state.unsent
-        ? "readOnlySetAside"
-        : state.reason === "live-document-without-lineage"
-          ? "readOnlyNeedsComputer"
-          : state.reason === "live-seed-fidelity-refused"
-            ? "readOnlyLossy"
-            : state.reason === "live-document-too-large"
-              ? "tooLarge"
-              : state.reason === "live_host_full"
-                ? "readOnlyServerFull"
-                : state.reason === "authority-refused"
-                  ? "readOnlyEnded"
-                  : "readOnlyRefused";
+      if (state.unsent) return "readOnlySetAside";
+      if (state.reason === "paused")
+        return state.quarantined ? "readOnlyPausedReopen" : "readOnlyPaused";
+      return state.reason === "live-document-without-lineage"
+        ? "readOnlyNeedsComputer"
+        : state.reason === "live-seed-fidelity-refused"
+          ? "readOnlyLossy"
+          : state.reason === "live-document-too-large"
+            ? "tooLarge"
+            : state.reason === "live_host_full"
+              ? "readOnlyServerFull"
+              : state.reason === "authority-refused"
+                ? "readOnlyEnded"
+                : "readOnlyRefused";
     case "ended":
       return "readOnlyPhone";
   }
