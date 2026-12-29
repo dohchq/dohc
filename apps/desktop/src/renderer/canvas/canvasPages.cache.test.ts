@@ -56,10 +56,10 @@ it("rebuilds for a new file list, other folders or other canvas titles", () => {
   const renamed = canvasPages(files, [fair], `${fair}/Notes.md`, new Map([[fair, "Shop"]]));
   expect(renamed[0]?.where).toBe("Shop");
   expect(wikilinkTargets).toHaveBeenCalledTimes(3);
-  // A folder named like a note makes its bare name ambiguous.
+  // The folder owns both Packing and the extensionless path. Keep .md to reach the note.
   const withFolder = canvasPages(files, [fair, `${fair}/Packing`], `${fair}/Notes.md`, titles);
   expect(withFolder.find((page) => page.path === `${fair}/Packing.md`)?.link).toBe(
-    `${fair}/Packing`,
+    `${fair}/Packing.md`,
   );
   expect(wikilinkTargets).toHaveBeenCalledTimes(4);
 });
