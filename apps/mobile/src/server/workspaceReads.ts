@@ -793,14 +793,15 @@ export function readFileChats(
  * Marks the account's place in a thread at a message the phone showed. The server moves the mark only forward, but every
  * mark also reads the older messages that arrived late, so one that failed goes again only when its thread shows again:
  * its reply may be all that was lost. Resolves once the server took it, or a missing thread or message, which it answers
- * as reads do; rejects on any other answer. It goes after every read that waits for a place, one mark at a time, and
- * unless `stillWanted` says otherwise by then, only the sign-in's end stops it.
+ * as reads do; rejects on any other answer. It goes after every read that waits for a place, one mark at a time, if it
+ * is `stillWanted` by then.
  */
 export function markThreadRead(
   client: ServerClient,
   workspaceId: string,
   threadId: string,
   messageId: string,
+  signal: AbortSignal,
   stillWanted?: () => boolean,
 ): Promise<void> {
   return client.send(
@@ -812,7 +813,7 @@ export function markThreadRead(
       return answer.result.ok === true || missingChat(answer.result) ? undefined : null;
     },
     { threadId, messageId },
-    { turn: { order: 0, alone: true, stillWanted } },
+    { signal, turn: { order: 0, alone: true, stillWanted } },
   );
 }
 

@@ -92,9 +92,11 @@ describe("a saved thread", () => {
 });
 
 describe("the account's unread state", () => {
+  const signal = new AbortController().signal;
+
   it("marks a thread read with exactly its ID and the message's, and takes a missing thread as done", async () => {
     const { server, client } = serveOps("markRead", { ok: true });
-    await markThreadRead(client, "ws-a", "thread-1", "message-2");
+    await markThreadRead(client, "ws-a", "thread-1", "message-2", signal);
     expect(server.calls.map((call) => call.body)).toEqual([
       { threadId: "thread-1", messageId: "message-2" },
     ]);
@@ -104,11 +106,11 @@ describe("the account's unread state", () => {
       refusal: "missing",
     });
     await expect(
-      markThreadRead(missing.client, "ws-a", "thread-1", "message-2"),
+      markThreadRead(missing.client, "ws-a", "thread-1", "message-2", signal),
     ).resolves.toBeUndefined();
     const failed = serveOps("markRead", { ok: false, reason: "failed to mark read: thread-1" });
     await expect(
-      markThreadRead(failed.client, "ws-a", "thread-1", "message-2"),
+      markThreadRead(failed.client, "ws-a", "thread-1", "message-2", signal),
     ).rejects.toMatchObject({ problem: "invalid" });
   });
 });

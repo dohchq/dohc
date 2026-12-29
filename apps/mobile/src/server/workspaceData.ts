@@ -1185,14 +1185,14 @@ export interface WorkspaceData {
   resume(): void;
   /** Stops the feed until `resume`, as when the app goes to the background. */
   pause(): void;
-  /** Ends everything this store started but its read marks. */
+  /** Ends everything this store started. */
   stop(): void;
   /**
    * Marks the account's place in a thread at a message a screen shows. A mark the server took, or one on its way, is
    * not sent again; one that failed, including the server's "Couldn't send", says nothing, and the next showing sends
    * it again. A 404 that still counts means the workspace may be gone, as for a read. Resolves once the mark settles,
    * at once for one it doesn't send; it never rejects. Marks go one at a time, after the reads that wait, and still go
-   * once their screen or this store closes, while the sign-in lasts. One that waited MARK_WAITS_MS fails unsent.
+   * once their screen closes. One that waited MARK_WAITS_MS fails unsent.
    *
    * `clears`: the message is the thread's newest, from a screen the server has answered. The chats view then shows
    * the thread's unread count gone at once, once per mark. Once the server takes the mark, a chats read corrects it;
@@ -1345,7 +1345,7 @@ export function createWorkspaceData(options: {
     [...entries.values()].filter(
       (t) => t.listeners.size > 0 && t.state.problem && !t.state.loading,
     );
-  const clearing = new Map<string, { messageId: string; taken: boolean }>();
+  const clearing = new Map<string, { mark: SentMark; taken: boolean }>();
   let chatsRead: readonly ChatGroup[] | null = null;
   // The threads the feed named since `chatsRead`, so the feed's next read asks only for them, or null when only a whole
   // read will do: a change named no thread, a read failed, or a screen marked the list stale.
@@ -1408,15 +1408,15 @@ export function createWorkspaceData(options: {
     if (target && chatsRead) set(target, { ...target.state, value: withCleared(chatsRead) });
   }
   /** Shows the thread's count gone, if the chats showed one, and says whether it did. */
-  function clear(threadId: string, messageId: string) {
+  function clear(threadId: string, mark: SentMark) {
     if (!chatsRead?.some((group) => (group.unreadByThread[threadId] ?? 0) > 0)) return false;
-    clearing.set(threadId, { messageId, taken: false });
+    clearing.set(threadId, { mark, taken: false });
     showChats();
     return true;
   }
   function correct(threadId: string, messageId: string) {
     const found = clearing.get(threadId);
-    if (found?.messageId !== messageId) return;
+    if (found?.mark.messageId !== messageId) return;
     found.taken = true;
     const cleared = () => {
       if (!chatsRead || chatsRead.some((group) => (group.unreadByThread[threadId] ?? 0) > 0))
@@ -1620,11 +1620,14 @@ export function createWorkspaceData(options: {
   const live = () => !stopped && signIn.isCurrent();
   // The message each thread's mark is on its way at, and the one the server last took, each with the messages shown up
   // to it and whether it cleared.
-  type SentMark = { messageId: string; shown: Set<string>; cleared: boolean };
+  type SentMark = { messageId: string; shown: Set<string>; cleared: boolean; madeAt: number };
   const sending = new Map<string, SentMark>();
   const marked = new Map<string, SentMark>();
-  // A mark's 404 ends the ones still waiting, in a stopped store too, where `hasGone` stays as it was.
-  let marksEnded = false;
+  const inTime = ({ madeAt }: SentMark) => {
+    const waitedMs = Date.now() - madeAt;
+    // A clock moved back can't say how long it was.
+    return waitedMs >= 0 && waitedMs < MARK_WAITS_MS;
+  };
   const isGone = (error: unknown) => error instanceof ServerError && error.problem === "not-found";
 
   /**
@@ -2543,37 +2546,34 @@ export function createWorkspaceData(options: {
     },
     markRead(threadId, messageId, clears, shown = []) {
       if (!live()) return Promise.resolve();
-      const known = [marked.get(threadId), sending.get(threadId)].find(
+      const last = sending.get(threadId);
+      const known = [marked.get(threadId), last && inTime(last) ? last : undefined].find(
         (mark) => mark?.messageId === messageId && shown.every((id) => mark.shown.has(id)),
       );
       if (known) {
         if (clears && !known.cleared) {
           known.cleared = true;
-          if (clear(threadId, messageId) && known === marked.get(threadId))
+          if (clear(threadId, known) && known === marked.get(threadId))
             correct(threadId, messageId);
         }
         return Promise.resolve();
       }
-      const own = { messageId, shown: new Set(shown), cleared: clears };
+      const own = { messageId, shown: new Set(shown), cleared: clears, madeAt: Date.now() };
       sending.set(threadId, own);
-      if (clears) clear(threadId, messageId);
-      const madeAt = Date.now();
-      const stillWanted = () => {
-        const waitedMs = Date.now() - madeAt;
-        // A clock moved back can't say how long it was.
-        return !hasGone && !marksEnded && waitedMs >= 0 && waitedMs < MARK_WAITS_MS;
-      };
-      return markThreadRead(signIn.client, workspaceId, threadId, messageId, stillWanted)
+      if (clears) clear(threadId, own);
+      const { signal } = everything;
+      return markThreadRead(signIn.client, workspaceId, threadId, messageId, signal, () =>
+        inTime(own),
+      )
         .then(
           () => {
             marked.set(threadId, own);
-            if (own.cleared && live()) correct(threadId, messageId);
+            if (own.cleared) correct(threadId, messageId);
           },
           (error: unknown) => {
             // As a read's 404 does, one that still counts says the workspace may be gone from this phone.
-            if (isGone(error)) marksEnded = true;
             if (live() && isGone(error)) return gone();
-            if (!live() || clearing.get(threadId)?.messageId !== messageId) return;
+            if (!live() || clearing.get(threadId)?.mark !== own) return;
             clearing.delete(threadId);
             showChats();
           },

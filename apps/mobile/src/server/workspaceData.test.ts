@@ -1159,6 +1159,27 @@ describe("the chat list as the feed names threads", () => {
     data.stop();
   });
 
+  it("keeps a thread's count gone when an older mark at the same message fails, not when its own does", async () => {
+    const chat = chatServer();
+    const answers = [deferred<Answer>(), deferred<Answer>()];
+    chat.server.on("POST", "/sync/ws-a/ops/markRead", ...answers.map((each) => () => each.promise));
+    const { data } = open(chat.server);
+    data.subscribe(views.chats, () => {});
+    await showsAll(chat, data);
+    const unread = () => data.state(views.chats).value?.[0]?.unreadCount;
+    // The Room marks the post, then the post opens.
+    const room = data.markRead("a", "message-1", false);
+    const post = data.markRead("a", "message-1", true, ["message-1"]);
+    expect(unread()).toBe(0);
+    answers[0]!.resolve({ status: 503, body: { ok: false } });
+    await room;
+    expect(unread()).toBe(0);
+    answers[1]!.resolve({ status: 503, body: { ok: false } });
+    await post;
+    expect(unread()).toBe(2);
+    data.stop();
+  });
+
   it("asks for a thread whose read mark the server took, so its count stays gone", async () => {
     const chat = chatServer();
     chat.server.on("POST", "/sync/ws-a/ops/markRead", () => {
@@ -1653,40 +1674,47 @@ describe("the read marks of a Room full of unread posts", () => {
     data.stop();
   });
 
-  it("go once each after a switch of workspace, one at a time with the next workspace's", async () => {
-    const { store, sent, answer } = marking();
+  it("end with their workspace at a switch, and the next one's go at once", async () => {
+    const { server, store, sent, answer } = marking();
     const last = store("ws-a");
-    for (const id of ["a-1", "a-2"]) void last.markRead(id, "message", false);
+    for (const id of ["a-1", "a-2", "a-3"]) void last.markRead(id, "message", false);
     await settled();
     last.stop();
     void store("ws-b").markRead("b-1", "message", false);
     await settled();
-    expect(sent()).toEqual(["a-1"]);
-    await answer(BUSY);
-    expect(sent()).toEqual(["a-1", "a-2"]);
+    expect(server.calls[0]!.signal.aborted).toBe(true);
+    expect(sent()).toEqual(["a-1", "b-1"]);
     await answer(DONE);
-    expect(sent()).toEqual(["a-1", "a-2", "b-1"]);
-    await answer(DONE);
-    expect(sent()).toHaveLength(3);
+    expect(sent()).toHaveLength(2);
   });
 
-  it.each([
-    ["open", false],
-    ["left for another", true],
-  ])("end at the first 404 of a workspace that is %s, and the next one's go", async (_, left) => {
+  it("end at the first 404 of their workspace", async () => {
     const { store, sent, answer } = marking();
     const data = store("ws-a");
-    for (const id of ["a-1", "a-2", "a-3", "a-4"]) void data.markRead(id, "message", false);
+    for (const id of ["a-1", "a-2", "a-3"]) void data.markRead(id, "message", false);
     await settled();
-    if (left) data.stop();
-    void store("ws-b").markRead("b-1", "message", false);
     await answer(NOT_FOUND);
     // The next one leaves as the 404's headers arrive, before its body says anything.
     expect(sent()).toEqual(["a-1", "a-2"]);
-    await answer(NOT_FOUND);
-    expect(sent()).toEqual(["a-1", "a-2", "b-1"]);
     await answer(DONE);
-    expect(sent()).toHaveLength(3);
+    expect(sent()).toHaveLength(2);
+  });
+
+  it("go again when shown after they waited too long, though the queue hasn't moved yet", async () => {
+    const { store, sent, answer } = marking();
+    const data = store("ws-a");
+    void data.markRead("first", "message", false);
+    void data.markRead("post", "message", false);
+    await settled();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now + MARK_WAITS_MS);
+    void data.markRead("post", "message", false);
+    await answer(DONE);
+    expect(sent()).toEqual(["first", "post"]);
+    await answer(DONE);
+    expect(sent()).toHaveLength(2);
+    clock.mockRestore();
+    data.stop();
   });
 
   it("end when a read finds their workspace gone", async () => {
