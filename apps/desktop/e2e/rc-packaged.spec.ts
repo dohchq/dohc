@@ -2759,3 +2759,26 @@ test("policy: private bytes survive a peer deletion and History restores the sha
   expect((await rescued())?.version).toBe(version);
   expect([...sender.errors, ...receiver.errors]).toEqual([]);
 });
+
+test("resume the moved page from a second packaged computer", async () => {
+  test.setTimeout(240_000);
+  const pc = computer("resume-desk");
+  const web = await (await browserFor()).newPage();
+  const home = await secondComputer(pc, person("Ana"), web);
+  const path = "Lisbon itinerary.md";
+  const prior = ["From the phone.", "Phone offline.", "Phone reopened."];
+  const intact = () => prior.every(t=>count(read(home.rootPath,path), t)===1) &&
+    !existsSync(join(home.rootPath, "Lisbon plan.md"));
+  await within("the renamed file kept all three edits", 90, intact);
+  const list = () => pc.page.evaluate(async workspaceId =>
+    (window as unknown as Api).dohcDesktop.listOwnerLiveDocuments({workspaceId}), home.workspaceId);
+  const before = (await list()).documents.find(d => d.movedTo===path || d.path===path);
+  say("Before resume "+JSON.stringify(before));
+  expect(before?.canResume).toBe(true);
+  const result = await pc.page.evaluate(async input =>
+    (window as unknown as Api).dohcDesktop.resumeOwnerLiveDocument(input), {workspaceId:home.workspaceId,path});
+  say("Resume returned "+JSON.stringify(result));
+  await within("live editing ready at the new path", 60, async () =>
+    (await list()).documents.some(d=>d.path===path && d.status==="ready"));
+  expect(intact()).toBe(true);
+});

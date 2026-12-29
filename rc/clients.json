@@ -1,1 +1,1 @@
-[{"name":"mac","runner":"macos-15","artifact":"unsigned-macos-package","run":52395280559,"parts":["update","sync","full","link"]}]
+[{"name":"phone","runner":"windows-2025","artifact":"desktop-Windows-x64","run":52395280559,"parts":["resume"]}]

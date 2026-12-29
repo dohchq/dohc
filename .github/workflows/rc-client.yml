@@ -1,5 +1,5 @@
-name: Packaged Mac client
-run-name: Matched Mac client at 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
+name: Packaged rename check
+run-name: Resume renamed note at 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
 'on':
   push:
     branches:
@@ -16,20 +16,16 @@ jobs:
   client:
     name: Packaged app on ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 108
+    timeout-minutes: 16
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: mac
-            runner: macos-15
-            artifact: unsigned-macos-package
+          - name: phone
+            runner: windows-2025
+            artifact: desktop-Windows-x64
             run: 52395280559
-            parts:
-              - update
-              - sync
-              - full
-              - link
+            parts: [resume]
     defaults:
       run:
         shell: bash
@@ -79,78 +75,14 @@ jobs:
         run: bash rc/client-install.sh old
       - name: Get the server's address
         run: |-
-          for i in {1..120}; do
-            server=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=drive%2Frelease-candidate&event=push&per_page=30" --jq ".workflow_runs[] | select(.display_title == \"Mac server for $GITHUB_RUN_ID at $RC\") | .id" || true)
-            if [[ "$server" =~ ^[0-9]+$ ]]; then break; fi
-            sleep 15
-          done
-          [[ "$server" =~ ^[0-9]+$ ]] || exit 1
-          echo "Matched disposable server run $server"
-          GITHUB_RUN_ID="$server" node rc/share-note.mjs note "$RUNNER_TEMP/note" "$RC_WHERE"
+          node rc/share-note.mjs pushed "$RUNNER_TEMP/note" "$RC_WHERE"
           node rc/seal.mjs open "$RUNNER_TEMP/key/key.pem" "$RUNNER_TEMP/note/note.sealed" "$RUNNER_TEMP/note/note.json"
           node -e 'const n=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const h=new URL(n.origin).host;for(const v of [n.origin,h,h.split(".")[0],n.mail.split("/").pop(),n.password])console.log("::add-mask::"+v)' "$RUNNER_TEMP/note/note.json"
-      - name: Update a 0.4.0 home
-        if: contains(matrix.parts, 'update')
-        continue-on-error: true
-        run: RC_OLD=1 bash rc/client-test.sh update "made with 0.4.0"
       - name: Install this version
         run: bash rc/client-install.sh new
-      - name: Two computers and a browser
-        if: contains(matrix.parts, 'sync')
+      - name: Resume the moved page
         continue-on-error: true
-        run: bash rc/client-test.sh sync "two computers and a browser"
-      - name: Eight lists, then sync
-        if: contains(matrix.parts, 'lists')
-        continue-on-error: true
-        run: bash rc/client-test.sh lists "eight empty lists"
-      - name: Lists refused partway, then a retry
-        if: contains(matrix.parts, 'refused')
-        continue-on-error: true
-        run: bash rc/client-test.sh refused "22 lists refused partway"
-      - name: 22 lists with room
-        if: contains(matrix.parts, 'many')
-        continue-on-error: true
-        run: bash rc/client-test.sh many "22 lists start syncing"
-      - name: Rows added just before the app dies
-        if: contains(matrix.parts, 'rows-server')
-        continue-on-error: true
-        run: bash rc/client-test.sh rows-server "a server that fails"
-      - name: Rows added just as the connection goes
-        if: contains(matrix.parts, 'rows-cut')
-        continue-on-error: true
-        run: bash rc/client-test.sh rows-cut "a lost connection"
-      - name: End the app while it saves rows
-        if: contains(matrix.parts, 'rows-saving')
-        continue-on-error: true
-        run: bash rc/client-test.sh rows-saving "ending while it saves"
-      - name: Enter rows quickly
-        if: contains(matrix.parts, 'rows-speed')
-        continue-on-error: true
-        run: bash rc/client-test.sh rows-speed "entering rows quickly"
-      - name: Discard while signed out
-        if: contains(matrix.parts, 'signed-out')
-        continue-on-error: true
-        run: bash rc/client-test.sh signed-out "discarded while signed out"
-      - name: Trade edits with the phone
-        if: contains(matrix.parts, 'phone')
-        continue-on-error: true
-        run: bash rc/client-test.sh phone "trade edits"
-      - name: A full account
-        if: contains(matrix.parts, 'full')
-        continue-on-error: true
-        run: bash rc/client-test.sh full "a full account"
-      - name: The invitation link
-        if: contains(matrix.parts, 'link')
-        continue-on-error: true
-        run: RC_LINK=1 bash rc/client-test.sh link "emailed invitation"
-      - name: Recover a private save after restart
-        if: contains(matrix.parts, 'rescue')
-        continue-on-error: true
-        run: bash rc/client-test.sh rescue "a local save is recoverable"
-      - name: Verify open typing and recovery under a tracking exclusion
-        if: contains(matrix.parts, 'policy')
-        continue-on-error: true
-        run: bash rc/client-test.sh policy "policy:"
+        run: bash rc/client-test.sh resume "resume the moved page"
       - name: Seal the evidence
         if: always()
         run: |
