@@ -268,6 +268,12 @@ export function CanvasThread(
   const log = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const approval = useRef<HTMLButtonElement>(null);
+  const approvalButton = useCallback((button: HTMLButtonElement | null) => {
+    // Hand focus back to the thread when its approval gives way to the answer form.
+    if (!button && approval.current === document.activeElement)
+      root.current?.focus({ preventScroll: true });
+    approval.current = button;
+  }, []);
   const follow = useRef(true);
   useLayoutEffect(() => {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
@@ -401,11 +407,11 @@ export function CanvasThread(
   useLayoutEffect(() => {
     if (question?.requestId !== null) return;
     if (!toolWaiting) {
-      if (document.activeElement === approval.current) root.current?.focus({ preventScroll: true });
       answer(undefined);
     } else if (view && document.activeElement === root.current) approval.current?.focus();
   }, [question, toolWaiting, view]);
   const askedId = view?.waiting ? view.questionId : null;
+  const needsTool = !!view?.waiting && !askedId;
   const formId = question?.requestId ?? askedId;
   const menu = useMemo<MenuEntry[]>(() => {
     const children = view?.children ?? [];
@@ -565,6 +571,7 @@ export function CanvasThread(
             <ThreadQuestion
               key={JSON.stringify([draftKey, formId])}
               asked={formId === askedId}
+              needsTool={needsTool}
               loading={pending}
               target={target}
               title={view.title}
@@ -580,11 +587,11 @@ export function CanvasThread(
               failed={failed}
             />
           )}
-          {((!formId && (view.waiting || view.readOnly)) || question?.requestId === null) && (
+          {(needsTool || (!formId && view.readOnly) || question?.requestId === null) && (
             <div className="cv-thread-notice">
               {question?.requestId === null && <span>{question.title} needs you in T3 Code.</span>}
               <button
-                ref={approval}
+                ref={approvalButton}
                 className="cv-btn"
                 onMouseDown={holdBox}
                 onClick={(event) => {
@@ -646,6 +653,7 @@ function ThreadQuestion(props: {
   title: string;
   requestId: string;
   asked: boolean;
+  needsTool: boolean;
   loading: boolean;
   store?: NeedsYouStore;
   focus?: QuestionFocus;
@@ -759,7 +767,7 @@ function ThreadQuestion(props: {
           unsure={send.failure !== null}
           next={() => leave(true)}
         >
-          This no longer waits for you.
+          {props.needsTool ? "Continue in T3 Code." : "This no longer waits for you."}
         </Ended>
       </div>
     );
