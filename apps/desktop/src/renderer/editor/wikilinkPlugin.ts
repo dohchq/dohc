@@ -13,8 +13,7 @@ export type WikilinkFile = {
    *  name/title or the body's first H1. May be null; fallbacks to
    *  the leaf of the path (e.g. `a`). */
   title?: string | null;
-  /** What to write between `[[` and `]]` to link this file from the open
-   *  note, when it is shorter than the path (see wikilinkTarget.ts). */
+  /** The target to write from the open note, without a display alias. */
   link?: string;
   /** The folder to show beside the name, in words, such as a canvas's
    *  title in place of its folder. */

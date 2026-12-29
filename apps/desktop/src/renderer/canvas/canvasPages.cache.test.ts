@@ -27,7 +27,7 @@ it("shares one list and one lookup between note cards in the same folder", () =>
   expect(packing).toBe(notes);
   expect(wikilinkLookup(packing)).toBe(wikilinkLookup(notes));
   expect(notes.find((page) => page.path === `${fair}/Packing.md`)?.link).toBe("Packing");
-  expect(notes.find((page) => page.path === "Packing.md")?.link).toBe("/Packing");
+  expect(notes.find((page) => page.path === "Packing.md")?.link).toBe("/Packing.md");
   expect(notes.map((page) => page.where)).toEqual(["Print fair", "Print fair", undefined]);
   expect(wikilinkTargets).toHaveBeenCalledTimes(1);
 });
@@ -38,7 +38,7 @@ it("gives cards in different folders links that read from their own folder", () 
   const top = canvasPages(files, [fair], "Packing.md", titles);
   const link = (pages: typeof top, path: string) => pages.find((page) => page.path === path)?.link;
   expect(link(inside, `${fair}/Packing.md`)).toBe("Packing");
-  expect(link(top, `${fair}/Packing.md`)).toBe(`${fair}/Packing`);
+  expect(link(top, `${fair}/Packing.md`)).toBe(`${fair}/Packing.md`);
   expect(link(top, "Packing.md")).toBe("Packing");
   // The same words open the note beside each card.
   expect(wikilinkLookup(inside).get("Packing")?.path).toBe(`${fair}/Packing.md`);
