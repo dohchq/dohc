@@ -5,6 +5,7 @@ import {
 } from "@dohc/security-contract/approval-provenance";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { JournalError } from "@dohc/app-backend-runtime/dataset-error";
 import {
   APP_BACKEND_BULK_LIMITS,
   AppBackendLimitError,
@@ -17,6 +18,7 @@ import {
   type ReclaimCheckpointStagesInput,
 } from "./checkpoint-storage.js";
 export type { CheckpointStage, CheckpointStageAllocation } from "./checkpoint-storage.js";
+export { JournalError };
 
 export interface JournalDb {
   exec(sql: string): void;
@@ -105,15 +107,6 @@ export interface MaterializationAllocation {
 /** A `conflict` for a retry key that already saved different values. The relay tells it apart by this text. */
 export const RETRY_KEY_USED = "This retry key was already used for different values.";
 
-export class JournalError extends Error {
-  constructor(
-    readonly code: "conflict" | "invalid" | "inactive" | "corrupt",
-    message: string,
-  ) {
-    super(message);
-    this.name = "JournalError";
-  }
-}
 type Authorize = () => unknown;
 /** Rolls back a batch at a row whose retry key was saved after the row ran. */
 const ALREADY_SAVED = new JournalError("conflict", "This change is already saved.");

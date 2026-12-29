@@ -55,6 +55,7 @@ async function fixture(
     accountOf?: DatasetSupervisorOptions["accountOf"];
     replayCacheMs?: number;
   } = {},
+  runtime = { createDatasetJournal, createDatasetSupervisor },
 ) {
   const approvedSchema = options.schemaSql ?? schemaSql,
     approvedSource = options.source ?? source;
@@ -76,7 +77,7 @@ async function fixture(
     "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; CREATE TABLE grants(allowed INTEGER); INSERT INTO grants VALUES(1); CREATE TABLE files(attached INTEGER); INSERT INTO files VALUES(0); COMMIT;",
   );
   const transaction = transactions(db);
-  const journal = createDatasetJournal({ db, transaction });
+  const journal = runtime.createDatasetJournal({ db, transaction });
   const scope = { workspaceId: "workspace", datasetId: "dataset" };
   const authorize = () => {
     if (db.prepare("SELECT allowed FROM grants").get()!.allowed !== 1) throw Error("denied");
@@ -94,7 +95,7 @@ async function fixture(
     });
   }
   initialize();
-  const supervisor = await createDatasetSupervisor({
+  const supervisor = await runtime.createDatasetSupervisor({
     journal: options.transform?.(journal) ?? journal,
     directory: privateFolder(options.workerRoot ?? join(directory, "workers")),
     runtime: { launch: options.launch },
@@ -508,6 +509,36 @@ it("answers rows that are already saved, and fails only a key reused for other v
   expect(await f.items()).toEqual([
     { id: "a", value: "1" },
     { id: "b", value: "2" },
+  ]);
+});
+
+it("continues past a retry conflict across separately bundled journal and supervisor entries", async () => {
+  const { createDatasetJournal, JournalError, RETRY_KEY_USED } =
+    await import("@dohc/app-backend-runtime/journal");
+  const { createDatasetSupervisor } = await import("@dohc/app-backend-runtime/supervisor");
+  const f = await fixture({ maxWorkers: 1 }, { createDatasetJournal, createDatasetSupervisor });
+  const cress = { key: "plant-cress", id: "Cress", value: "3" };
+  const basil = { key: "plant-basil", id: "Basil", value: "4" };
+  const chive = { key: "plant-chive", id: "Chive", value: "5" };
+  await f.invokeMany([cress, basil]);
+
+  const retry = await f.invokeMany([cress, { ...basil, value: "40" }, chive]);
+  expect(retry.rows).toMatchObject([
+    { kind: "saved", revision: 1, replayed: true },
+    { kind: "failed", message: RETRY_KEY_USED },
+    { kind: "saved", revision: 3, replayed: false },
+  ]);
+  expect(retry.error).toBeInstanceOf(JournalError);
+  expect(retry.error).toMatchObject({ code: "conflict" });
+  expect(f.saved()).toEqual([
+    { key: cress.key, revision: 1 },
+    { key: basil.key, revision: 2 },
+    { key: chive.key, revision: 3 },
+  ]);
+  expect(await f.items()).toEqual([
+    { id: "Basil", value: "4" },
+    { id: "Chive", value: "5" },
+    { id: "Cress", value: "3" },
   ]);
 });
 
