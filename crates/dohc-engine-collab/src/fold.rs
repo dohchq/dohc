@@ -100,7 +100,7 @@ impl Held {
             Err(held) => {
                 eprintln!(
                     "engine: the writer folds a large note itself: its {bytes} stored bytes and \
-                     the {held} other folds hold exceed {MAX_BACKGROUND_FOLD_BYTES} bytes"
+                     the {held} folds already hold exceed {MAX_BACKGROUND_FOLD_BYTES} bytes"
                 );
                 None
             }
@@ -444,10 +444,15 @@ fn finish(
             }
         });
     }
+    let bytes = store.read_with(|conn| stored_bytes(conn, &rows))?;
+    let Some(held) = Held::take(bytes) else {
+        return Ok(false);
+    };
     let blobs = store.read_with(|conn| read_blobs(conn, &rows))?;
     if !take_rows(&mut prepared.note, &blobs) {
         return Err(OnWriter("a later edit did not apply to its fold"));
     }
+    prepared.held.push(held);
     let written = store.write_with(faults, |tx| -> Result<bool, CollabError> {
         let unchanged = prepared
             .source
@@ -770,6 +775,18 @@ mod tests {
         }
         assert!(note.sequences().1 > 0);
         note.assert_nothing_lost();
+        drop((held, note));
+
+        // The last edits before the commit count too.
+        let mut note = Note::new("fold-held-last");
+        note.write_until_folding();
+        note.wait_for_fold();
+        let rest = MAX_BACKGROUND_FOLD_BYTES - HELD.load(Ordering::Acquire);
+        let held = Held::take(rest).expect("the rest fits");
+        note.write("m", &NoFaults);
+        let (head, snapshot) = note.sequences();
+        assert_eq!(snapshot, head, "a fold took an edit past the limit");
+        note.assert_nothing_lost();
         drop(held);
     }
 
@@ -814,6 +831,11 @@ mod tests {
         note.assert_nothing_lost();
         // Another process may fold it whole between two of the writer's reads.
         maybe_compact(&mut note.store, &note.key, 1, &NoFaults, 4).expect("folded");
+        let source = note.store.read_with(|conn| Source::read(conn, &note.key));
+        assert!(source.expect("nothing is missing").rows.is_empty());
+        // Or close it, which empties a local note.
+        note.execute("DELETE FROM ydoc_snapshots");
+        note.execute("UPDATE ydoc_docs SET head_update_seq = 0, head_snapshot_seq = 0");
         let source = note.store.read_with(|conn| Source::read(conn, &note.key));
         assert!(source.expect("nothing is missing").rows.is_empty());
     }
