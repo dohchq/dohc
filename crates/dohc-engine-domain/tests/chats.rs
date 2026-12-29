@@ -709,6 +709,39 @@ fn local_writes_refuse_a_link_author() {
     );
 }
 
+#[test]
+fn first_file_comment_at_creation_time_exports_the_thread_once() {
+    let (_scratch, _, mut store) = open_store();
+    let mut chats = LinkedChatStore::new(&mut store);
+    chats
+        .create_thread(
+            &dohc_engine_domain::CreateFileThread {
+                workspace_id: WS.to_owned(),
+                thread_id: "t1".to_owned(),
+                title: String::new(),
+                linked_object_id: "note".to_owned(),
+                linked_path_hint: Some("note.md".to_owned()),
+                now_ms: 20,
+                request_id: "create-file-thread".to_owned(),
+            },
+            &NoFaults,
+        )
+        .expect("create file thread");
+    chats
+        .send_message(&send_msg("t1", "m1", None, "comment", 20), &NoFaults)
+        .expect("send first comment");
+    let creates = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM replication_log WHERE op_kind='chat.thread.create'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+        })
+        .expect("count thread exports");
+    assert_eq!(creates, 1);
+}
+
 /// A send finds its thread and parent in the log by the time their chat rows
 /// keep. Log rows with another time must still count.
 #[test]

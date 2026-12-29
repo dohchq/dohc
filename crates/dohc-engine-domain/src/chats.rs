@@ -3796,8 +3796,9 @@ impl<'a> LinkedChatStore<'a> {
                 .then(|| receipts::journal_mark(tx, input.workspace_id))
                 .transpose()?;
 
-            let thread_id = if let Some((start, title)) = &opening {
-                start_local_thread(tx, start, thread_id, title)?
+            let (thread_id, started) = if let Some((start, title)) = &opening {
+                let (id, outcome) = start_local_thread(tx, start, thread_id, title)?;
+                (id, Some(outcome))
             } else {
                 require_thread(tx, input.workspace_id, &thread_id)?;
                 if let Some(parent_id) = parent
@@ -3808,7 +3809,7 @@ impl<'a> LinkedChatStore<'a> {
                         "Reply parent was not found in this chat thread.",
                     ));
                 }
-                thread_id
+                (thread_id, None)
             };
             let order = next_message_order(tx, input.workspace_id, &thread_id)?;
             let mut message = ChatMessage {
@@ -3837,7 +3838,7 @@ impl<'a> LinkedChatStore<'a> {
                 tx,
                 claims,
                 &mut message,
-                opening.is_some(),
+                started,
                 &wake_agent_ids,
                 author_reported_json.as_deref(),
                 work_json.as_deref(),
@@ -6537,12 +6538,17 @@ struct MessageDraft<'a> {
     request_id: Option<&'a str>,
 }
 
+enum ThreadStart {
+    Created,
+    JoinedExistingLane,
+}
+
 fn start_local_thread(
     tx: &Transaction<'_>,
     input: &StartChannelThread,
     thread_id: String,
     title: &str,
-) -> Result<String, DomainError> {
+) -> Result<(String, ThreadStart), DomainError> {
     let now = input.now_ms;
     let channel = require_channel(tx, &input.workspace_id, &input.channel_id)?;
     let channel_wire_id = wire_id_for_channel_id(tx, &input.workspace_id, &channel.channel_id)?;
@@ -6582,7 +6588,7 @@ fn start_local_thread(
         None
     };
     if let Some(existing) = existing {
-        return Ok(existing);
+        return Ok((existing, ThreadStart::JoinedExistingLane));
     }
     tx.execute(
         "INSERT INTO chat_threads \
@@ -6600,7 +6606,7 @@ fn start_local_thread(
     )
     .map_err(DomainError::sql_persist)?;
 
-    Ok(thread_id)
+    Ok((thread_id, ThreadStart::Created))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6608,7 +6614,7 @@ fn append_local_message_in_tx(
     tx: &Transaction<'_>,
     claims: &mut Vec<crate::AutomationClaim>,
     message: &mut ChatMessage,
-    opening: bool,
+    started: Option<ThreadStart>,
     wake_agent_ids: &[String],
     author_reported_json: Option<&str>,
     work_json: Option<&str>,
@@ -6702,7 +6708,7 @@ fn append_local_message_in_tx(
         )?;
     }
 
-    let thread = if opening {
+    let thread = if started.is_some() {
         let thread = require_thread(tx, &message.workspace_id, &message.thread_id)?;
         upsert_chat_search_index_row(
             tx,
@@ -6793,6 +6799,7 @@ fn append_local_message_in_tx(
             tx,
             &message.workspace_id,
             &message.thread_id,
+            matches!(started, Some(ThreadStart::Created)),
             now,
             claims,
         )?;
@@ -8898,24 +8905,6 @@ fn relay_log_has_authored_message(
     Ok(false)
 }
 
-/// Whether the message being sent now started this thread, so this
-/// computer hasn't logged it yet.
-fn thread_starts_now(
-    tx: &Transaction<'_>,
-    workspace_id: &str,
-    thread_id: &str,
-    now_ms: i64,
-) -> Result<bool, DomainError> {
-    tx.query_row(
-        "SELECT created_at_ms = ?3 AND (SELECT COUNT(*) FROM ( \
-           SELECT 1 FROM chat_messages WHERE workspace_id = ?1 AND thread_id = ?2 LIMIT 2)) = 1 \
-         FROM chat_threads WHERE workspace_id = ?1 AND thread_id = ?2",
-        params![workspace_id, thread_id, now_ms],
-        |row| row.get(0),
-    )
-    .map_err(DomainError::sql_corrupt)
-}
-
 /// One thread row as the export path reads it: title, created_at_ms,
 /// channel_id, linked_object_id, linked_path_hint, linked_at_ms, lane.
 type ThreadStructureRow = (
@@ -8932,15 +8921,15 @@ fn ensure_thread_structure_exported(
     tx: &Transaction<'_>,
     workspace_id: &str,
     thread_id: &str,
+    created_here: bool,
     recorded_at_ms: i64,
     claims: &mut Vec<crate::AutomationClaim>,
 ) -> Result<(), DomainError> {
     // Imported refusals remain in replication_log, and imported valid rows
     // carry another origin. Mint this structure once on the current local
     // origin so every local message stream orders thread.create before use.
-    if !thread_starts_now(tx, workspace_id, thread_id, recorded_at_ms)?
-        && relay_log_has_local_thread_structure(tx, workspace_id, thread_id)?
-    {
+    // A file thread can already have been exported in this same millisecond.
+    if !created_here && relay_log_has_local_thread_structure(tx, workspace_id, thread_id)? {
         return Ok(());
     }
 
