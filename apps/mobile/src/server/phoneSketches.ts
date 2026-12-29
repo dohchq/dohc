@@ -1,7 +1,7 @@
-import type { ElementSnapshot, JsonObject } from "@dohc/excalidraw-scene";
+import { applySavedElements, type ElementSnapshot, type JsonObject } from "@dohc/excalidraw-scene";
 import { z } from "zod";
 import { count, each, isFields, okAnswer, parse, segment, text } from "./api";
-import type { ServerClient } from "./client";
+import { ServerError, type ServerClient } from "./client";
 import { isCursor } from "./workspaceReads";
 
 const SKETCH_TIMEOUT_MS = 45_000;
@@ -9,21 +9,25 @@ const SKETCH_TIMEOUT_MS = 45_000;
 const countSchema = z.int().nonnegative();
 const optionalCount = countSchema.optional().catch(undefined);
 
+const revisionSchema = z.string().min(1).max(256);
 /** Keep every Excalidraw element and app state field, checking only what the phone uses. */
+const elementsSchema = z.array(
+  z.custom<ElementSnapshot>(
+    (item) =>
+      isFields(item) &&
+      text(item.id, 256) &&
+      text(item.type, 64) &&
+      (item.version === undefined || count(item.version)) &&
+      (item.versionNonce === undefined || count(item.versionNonce)),
+  ),
+);
+const appStateSchema = z.custom<JsonObject>(isFields);
+
 const SketchScene = z.object({
   path: z.string().min(1).max(4096),
   objectId: z.string().min(1).max(256),
-  elements: z.array(
-    z.custom<ElementSnapshot>(
-      (item) =>
-        isFields(item) &&
-        text(item.id, 256) &&
-        text(item.type, 64) &&
-        (item.version === undefined || count(item.version)) &&
-        (item.versionNonce === undefined || count(item.versionNonce)),
-    ),
-  ),
-  appState: z.custom<JsonObject>(isFields),
+  elements: elementsSchema,
+  appState: appStateSchema,
   files: z.record(
     z.string(),
     z.object({
@@ -37,6 +41,16 @@ const SketchScene = z.object({
   ),
   missingAssets: countSchema,
   readOnly: z.literal(true).optional().catch(undefined),
+  /** The server's name for exactly this scene. An older server gives none, and is sent none. */
+  revision: revisionSchema.optional().catch(undefined),
+});
+/** A Save's answer when the server knew which scene the phone held: only what that and the Save don't say. */
+const SavedDelta = z.object({
+  base: revisionSchema,
+  revision: revisionSchema,
+  changed: elementsSchema,
+  removed: z.array(z.string().min(1).max(256)),
+  appState: appStateSchema,
 });
 export type SketchScene = Readonly<Omit<z.output<typeof SketchScene>, "elements">> & {
   readonly elements: readonly ElementSnapshot[];
@@ -60,7 +74,8 @@ export type SketchSaveResult =
       readonly lostElementIds: readonly string[];
       readonly lostVersions?: Readonly<Record<string, number>>;
     } & SketchScene)
-  | { readonly kind: "missing" | "object-changed" | "invalid" };
+  /** `stale`: nothing was saved, because the sketch is no longer the scene the Save was checked against. */
+  | { readonly kind: "missing" | "object-changed" | "invalid" | "stale" };
 
 export function deltaFingerprint(elements: readonly ElementSnapshot[]): string {
   const sorted = [...elements].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -115,12 +130,54 @@ const postSketch = <T>(
     { signal, timeoutMs: SKETCH_TIMEOUT_MS },
   );
 
+/**
+ * The last scene each sign-in got whole and with a revision, so reading it again unchanged costs no download. One with
+ * a picture missing is read in full, for the picture.
+ */
+const lastScenes = new WeakMap<
+  ServerClient,
+  { readonly key: string; readonly revision: string; readonly value: SketchReadResult }
+>();
+const sceneKey = (workspaceId: string, path: string) => JSON.stringify([workspaceId, path]);
+function remember(
+  client: ServerClient,
+  workspaceId: string,
+  path: string,
+  value: { readonly kind: "sketch" } & SketchScene,
+) {
+  const { revision } = value;
+  if (revision === undefined || value.missingAssets > 0) return;
+  lastScenes.set(client, { key: sceneKey(workspaceId, path), revision, value });
+}
+/** A 400: the server refuses the request itself. One that went back to an older version does so for any revision. */
+export const refusesRequest = (error: unknown) =>
+  error instanceof ServerError && error.status === 400;
+
 /** Reads a sketch along with the server's cursor for workspaceData caching and feed invalidation. */
-export const readSketch = (
+export const readSketch = async (
   client: ServerClient,
   workspaceId: string,
   path: string,
   signal: AbortSignal,
+): Promise<{ readonly value: SketchReadResult; readonly cursor: string | null }> => {
+  const last = lastScenes.get(client);
+  if (last?.key !== sceneKey(workspaceId, path))
+    return await requestSketch(client, workspaceId, path, signal);
+  try {
+    return await requestSketch(client, workspaceId, path, signal, last);
+  } catch (error) {
+    if (!refusesRequest(error)) throw error;
+    if (lastScenes.get(client) === last) lastScenes.delete(client);
+    return await requestSketch(client, workspaceId, path, signal);
+  }
+};
+
+const requestSketch = (
+  client: ServerClient,
+  workspaceId: string,
+  path: string,
+  signal: AbortSignal,
+  last?: { readonly revision: string; readonly value: SketchReadResult },
 ): Promise<{ readonly value: SketchReadResult; readonly cursor: string | null }> =>
   client.send(
     "POST",
@@ -130,10 +187,14 @@ export const readSketch = (
       const result = answer?.result;
       if (!isFields(result)) return null;
       let value: SketchReadResult;
-      if (result.ok === true) {
+      if (result.ok === true && result.unchanged === true) {
+        if (!last || result.revision !== last.revision) return null;
+        value = last.value;
+      } else if (result.ok === true) {
         const scene = parse(SketchScene, result);
         if (!scene) return null;
         value = { kind: "sketch", ...scene };
+        remember(client, workspaceId, path, value);
       } else if (
         result.refusal === "missing" ||
         result.refusal === "too-large" ||
@@ -144,7 +205,7 @@ export const readSketch = (
       const cursor = isCursor(answer?.cursor) ? answer.cursor : null;
       return { value, cursor };
     },
-    { path },
+    last ? { path, revision: last.revision } : { path },
     { signal, timeoutMs: SKETCH_TIMEOUT_MS },
   );
 
@@ -170,6 +231,10 @@ export const createSketch = (
     signal,
   );
 
+/**
+ * Saves the elements. With `held`, the scene they were checked against, the server saves nothing and answers `stale` if
+ * the sketch is no longer that one, and otherwise answers with only what `held` lacks.
+ */
 export const saveSketch = (
   client: ServerClient,
   workspaceId: string,
@@ -180,15 +245,18 @@ export const saveSketch = (
     readonly elements: readonly ElementSnapshot[];
   },
   signal: AbortSignal,
-) =>
-  postSketch<SketchSaveResult>(
+  held?: SketchScene,
+): Promise<SketchSaveResult> => {
+  const revision = held?.revision;
+  return postSketch<SketchSaveResult>(
     client,
     workspaceId,
     "saveSketch",
-    input,
+    revision === undefined ? input : { ...input, revision },
     (r) => {
       if (r.ok === true) {
-        const scene = parse(SketchScene, r);
+        const scene =
+          r.base === undefined ? parse(SketchScene, r) : savedScene(held, input.elements, r);
         const lostElementIds = each(r.lostElementIds, (id) => (text(id, 256) ? id : null));
         if (!scene || !lostElementIds) return null;
         let lostVersions: Record<string, number> | undefined;
@@ -200,6 +268,7 @@ export const saveSketch = (
             lostVersions[id] = v;
           }
         }
+        remember(client, workspaceId, input.path, { kind: "sketch", ...scene });
         return {
           kind: "saved",
           ...scene,
@@ -207,9 +276,33 @@ export const saveSketch = (
           ...(lostVersions ? { lostVersions } : {}),
         };
       }
-      return r.refusal === "missing" || r.refusal === "object-changed" || r.refusal === "invalid"
+      return r.refusal === "missing" ||
+        r.refusal === "object-changed" ||
+        r.refusal === "invalid" ||
+        (r.refusal === "stale" && revision !== undefined)
         ? { kind: r.refusal }
         : null;
     },
     signal,
   );
+};
+
+/** The scene a Save left: `held`, with the elements sent and what the server says differs. */
+function savedScene(
+  held: SketchScene | undefined,
+  sent: readonly ElementSnapshot[],
+  answer: Record<string, unknown>,
+): SketchScene | null {
+  const delta = parse(SavedDelta, answer);
+  if (!held || !delta || delta.base !== held.revision) return null;
+  const { path, objectId, files, missingAssets } = held;
+  return {
+    path,
+    objectId,
+    elements: applySavedElements(held.elements, sent, delta.changed, delta.removed),
+    appState: delta.appState,
+    files,
+    missingAssets,
+    revision: delta.revision,
+  };
+}

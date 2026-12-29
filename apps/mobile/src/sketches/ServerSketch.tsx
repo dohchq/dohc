@@ -32,7 +32,10 @@ import {
   nextSaveAttempt,
   preserveLostElements,
   readSketch,
+  refusesRequest,
   saveSketch,
+  type SketchReadResult,
+  type SketchSaveResult,
   type SketchScene,
 } from "../server/phoneSketches";
 import { views } from "../server/workspaceData";
@@ -55,6 +58,9 @@ const CLEAN_EDIT = {
   conflicts: [] as readonly string[],
   missingAssets: 0,
 };
+
+/** How many times a Save is sent for a sketch that someone changes each time before it arrives. */
+const MAX_SAVE_TRIES = 3;
 
 const NOT_KEPT = { draft: null as KeptSketch | null, keeps: false };
 
@@ -454,39 +460,70 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     setEdit((prev) => ({ ...prev, saving: true, error: null }));
     const controller = new AbortController();
     saveAbortRef.current = controller;
+    // The feed reports a Save before its answer comes. A read then would download all of what the answer says in short.
+    const releaseFeedReads = data.holdFeedReads(sketchView);
     try {
+      const ended = () => controller.signal.aborted || !signIn.isCurrent() || !data.isOpen();
       const { elements, base } = await collectFromWeb();
-      if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
+      if (ended()) return false;
+      const { objectId } = sceneRef.current;
+      const readNow = async () =>
+        (await readSketch(signIn.client, data.workspaceId, path, controller.signal)).value;
       // The server keeps the element with the higher version and can't say which edit that replaced. So the person hears
-      // first of any the canvas hasn't told them about.
-      const { value: now } = await readSketch(
-        signIn.client,
-        data.workspaceId,
-        path,
-        controller.signal,
-      );
-      if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
-      if (now.kind === "sketch" && now.objectId === sceneRef.current.objectId) {
+      // first of any the canvas hasn't told them about. The edits are checked against the scene here, and the server
+      // saves nothing if it holds another by then. Without a revision to name the scene by, it is read again first.
+      let now: SketchReadResult =
+        sceneRef.current.revision === undefined
+          ? await readNow()
+          : { ...sceneRef.current, kind: "sketch" };
+      let answer: SketchSaveResult | null;
+      for (let tries = 0; ; tries += 1) {
+        if (ended()) return false;
+        const stop = (text: string, retryable = false) => {
+          setEdit((prev) => ({ ...prev, saving: false, error: { text, retryable } }));
+          void data.refresh(sketchView);
+          return false;
+        };
+        // Any other sketch, or none, can't be checked, and this one could be back before the Save arrives.
+        if (now.kind !== "sketch" || now.objectId !== objectId)
+          return stop(
+            now.kind === "too-large"
+              ? documentWords.tooLargeToOpen
+              : now.kind === "invalid"
+                ? workspaceWords.sketchInvalid
+                : workspaceWords.sketchChangedElsewhere,
+          );
+        if (now.readOnly) return stop(workspaceWords.sketchConflictReadOnly);
         const conflicts = changedElsewhere({ elements, base }, serverRevisions(now.elements));
         if (conflicts.some((each) => !toldConflicts.includes(each))) {
           setEdit((prev) => ({ ...prev, saving: false, conflicts }));
           void data.refresh(sketchView);
           return false;
         }
+        if (tries === MAX_SAVE_TRIES) return stop(workspaceWords.sketchSaveFailed, true);
+        const attemptState = nextSaveAttempt(saveAttemptRef.current, elements, Crypto.randomUUID);
+        saveAttemptRef.current = attemptState;
+        answer = null;
+        let refused: unknown;
+        try {
+          answer = await saveSketch(
+            signIn.client,
+            data.workspaceId,
+            { path, objectId, requestId: attemptState.requestId, elements },
+            controller.signal,
+            now,
+          );
+        } catch (err: unknown) {
+          if (now.revision === undefined || !refusesRequest(err)) throw err;
+          refused = err;
+        }
+        if (answer && answer.kind !== "stale") break;
+        if (ended()) return false;
+        now = await readNow();
+        // Either these edits are refused, or the server went back to an older version, whose scenes have no revision.
+        if (!answer && now.kind === "sketch" && now.objectId === objectId && now.revision)
+          throw refused;
       }
-      const attemptState = nextSaveAttempt(saveAttemptRef.current, elements, Crypto.randomUUID);
-      saveAttemptRef.current = attemptState;
-      const answer = await saveSketch(
-        signIn.client,
-        data.workspaceId,
-        {
-          path,
-          objectId: sceneRef.current.objectId,
-          requestId: attemptState.requestId,
-          elements,
-        },
-        controller.signal,
-      );
       if (answer.kind === "saved" && signIn.isCurrent())
         sketchDrafts.onServer(signIn, data.workspaceId, answer.objectId, answer.elements, {
           elements: elements.filter((e) => !answer.lostElementIds.includes(e.id)),
@@ -547,6 +584,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       }));
       return false;
     } finally {
+      releaseFeedReads();
       // Aborted, it may have made way for another, which is still saving.
       if (saveAbortRef.current === controller) {
         saveAbortRef.current = null;

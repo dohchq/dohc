@@ -1143,6 +1143,12 @@ export interface WorkspaceData {
    * reads it once if it is behind, whether or not a screen still shows it, and `pause` does too.
    */
   holdLive(view: View<PageRead>): () => void;
+  /**
+   * Until the returned release, a change the feed reports only marks the view stale: a write is under way, and its
+   * answer may say what the read would. The release reads the view if nothing has brought it up to date by then. Every
+   * other read still starts at once.
+   */
+  holdFeedReads(view: View<unknown>): () => void;
   /** Marks a view stale (or drops it) and reads it again if a screen is subscribed. */
   invalidate(view: View<unknown>, drop?: boolean): void;
   /** Keeps a value a screen learned outside a view's read. It goes whenever the store's reads do. */
@@ -1224,6 +1230,8 @@ interface Entry {
   feedAgainCursor?: string | "mismatch" | null;
   /** Everything behind `feedAgain` only wrote content, so a live page can wait its turn. */
   feedAgainPaced?: boolean;
+  /** How many writes hold back the feed's reads. */
+  feedHolds?: number;
   /** How many screens hold this page live. */
   liveHolds?: number;
   /** When the latest read started, in ms since the epoch. */
@@ -2087,6 +2095,8 @@ export function createWorkspaceData(options: {
       }
       return;
     }
+    // Already marked stale, so the release reads it.
+    if (target.feedHolds && !now) return;
     // A clock moved back never makes the wait longer.
     const left =
       paced && target.liveHolds
@@ -2294,6 +2304,21 @@ export function createWorkspaceData(options: {
         // A read that started after the last change already catches up.
         if (target.stale && (!target.inFlight || target.feedAgain)) void read(target, "feed");
         target.closing = Boolean(target.inFlight);
+      };
+    },
+    holdFeedReads(view) {
+      const target = entry(view);
+      target.feedHolds = (target.feedHolds ?? 0) + 1;
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        target.feedHolds! -= 1;
+        // A read on its way started after the change, or reads again for it.
+        if (target.feedHolds! > 0 || !live() || !target.stale || target.inFlight) return;
+        if (entries.get(view.id) !== target) return;
+        if (target.listeners.size > 0) void read(target, "feed");
+        else markStale(target);
       };
     },
     invalidate(view, drop = false) {
