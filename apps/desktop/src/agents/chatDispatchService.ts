@@ -569,7 +569,9 @@ function buildRunnerPrompt(
     !automation &&
       "Post a progress update only when work takes minutes and the person would otherwise see nothing.",
     !automation && chatDecision(form),
-    !automation && !mcp && "For a work link, use `dohc chat link --path <path>`.",
+    !automation &&
+      !mcp &&
+      "To create a link for your reply, use `dohc chat link --path <path>` only for a known target.",
     !automation &&
       (room === "build"
         ? "After asking, finish any associated placement and end the run without polling."

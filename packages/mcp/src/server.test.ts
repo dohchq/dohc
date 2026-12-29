@@ -205,12 +205,17 @@ describe("share-level tool profiles", () => {
       const { names, client } = await connectedToolNames({ root: "/w", home: "/h", shareAccess });
       const instructions = client.getInstructions()!;
       for (const tool of instructions.match(/dohc_[a-z_]+/g) ?? []) expect(names).toContain(tool);
+      const lookup = instructions.split("\n").find((line) => line.includes("dohc_links_work"));
+      expect(lookup).toContain("@[work:REF]");
       expect(instructions).toContain("resolvedByMessageId");
       if (shareAccess) {
+        expect(lookup).toMatch(/granted list/i);
         expect(instructions).toContain("received canvas");
         expect(instructions).not.toMatch(/verifyFrontend|prepareLocal|dohc_place_widget|occupied/);
         expect(instructions.includes("bounds only")).toBe(shareAccess === "edit");
       } else {
+        expect(lookup).toContain("open: null");
+        expect(lookup).toContain("exact path");
         expect(instructions).toContain("dohc_place_widget");
         expect(instructions).toMatch(/bounds.*occupied/);
         expect(instructions).toContain("dohc_update_widget");
@@ -237,6 +242,7 @@ describe("share-level tool profiles", () => {
     ["dohc_write_file", "preserve intervening edits"],
     ["dohc_read_drawing", "dohc_read_drawing"],
     ["dohc_create_document", "dohc://guides/skill"],
+    ["dohc_links_work", "open: null"],
   ])("keeps relevant guidance for %s alone", async (tool, expected) => {
     const { client } = await connectedToolNames(parseArgs(["--tool", tool]));
     const instructions = client.getInstructions()!;

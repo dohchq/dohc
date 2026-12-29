@@ -520,6 +520,8 @@ describe("what a Room run is told", () => {
     expect(cli).toContain("write canvas.background.html");
     for (const told of [mcp, cli]) {
       expect(told).toContain("Private canvas Room");
+      expect(told).toMatch(/\bopen:\s*null\b/i);
+      expect(told).toMatch(/\bexact path\b/i);
       expect(told).toContain("editable page");
       expect(told).toContain("Retry placement without asking again");
       expect(told).toContain("Never edit canvas.dohc.json directly.");

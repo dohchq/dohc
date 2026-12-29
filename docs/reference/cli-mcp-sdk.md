@@ -528,7 +528,7 @@ Returns `{ action, placementId, closed: true }`.
 
 ### `dohc_link`
 
-Make a link to a chat, thread, message, file, app, or Collection. Pass exactly one of `group` (a Group, DM, or agent chat, by name, #slug, or id), `thread`, `message` (ids), or `path` (a file, or an app or a Collection by its folder). With path, supply recordId for a Data Collection record, retaining the primary key's JSON type. Supply tableId for a folder with several tables. Use dohc_links_work to resolve a link and read the current record separately. Put the returned `link` text, `@[work:...]`, in a chat message: it shows as a chip that opens what it names, and keeps working after a rename or move.
+Make a link to a chat, thread, message, file, app, or Collection. Pass exactly one of `group` (a Group, DM, or agent chat, by name, #slug, or id), `thread`, `message` (ids), or `path` (a file, or an app or a Collection by its folder). With path, supply recordId for a Data Collection record, retaining the primary key's JSON type. Supply tableId for a folder with several tables. Use dohc_links_work to resolve a record link and read the current row separately. Never create links to test possible paths. Put the returned `link` text, `@[work:...]`, in a chat message: it shows as a chip that opens what it names, and keeps working after a rename or move.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -577,7 +577,7 @@ Returns `{ versionId, results: ({ path, fragment } | { path, create, fragment } 
 
 ### `dohc_links_work`
 
-In a shared canvas, resolve available file and granted list widgets by reference. In a home, find the current app, Data Collection or record behind each @[work:REF] link. Pass the REF strings. Read the links array in request order. For a shared list use dohc_collection_access with datasetId. In a home use dohc_dataset with datasetPath. Describe first, then invoke a granted operation. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists. Unavailable links have open set to null.
+Pass only the REF strings from @[work:REF] in references. Read links in request order. Work links are opaque. In a home, only apps (folder in open.path), Data Collections and their records (open.datasetPath) resolve. On a received canvas, lookup covers only available file widgets and granted list widgets. Unavailable links return open: null. In a home this includes existing Markdown pages because lookup hides their paths. Never guess a path or create links to find a match. Use a separately supplied exact path only if authorized. Otherwise ask for the source in the original thread before dependent edits. For a home Data Collection, pass open.datasetPath to dohc_dataset to describe its schema or to dohc_call to run an approved operation by name. For a record, filter by primary key using open.recordId exactly as returned. The row may be gone. For a received list, use dohc_collection_access with open.datasetId to describe then invoke a granted operation.
 
 - `references`: `string[]`. Required.
 
@@ -593,7 +593,7 @@ Returns `{ canvases: { folder, title, widgetCount, drawing? }[] }`.
 
 ### `dohc_read_canvas`
 
-Inspect a canvas in this home or the canvas shared with you. A shared canvas includes only available files and granted lists, with no saved views or occupied bounds. A private Room run reads its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Returns title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. In this home, each widget also has its saved view and a revision for dohc_update_widget and dohc_remove_widget, and occupied gives the bounds of the Room and web pages. With Edit on a shared canvas, each widget has a revision for moving it with dohc_update_widget. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve references with dohc_links_work. Use file tools for authorized files.
+Inspect a canvas in this home or the canvas shared with you. A shared canvas includes only available files and granted lists, with no saved views or occupied bounds. A private Room run reads its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Returns title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. In this home, each widget also has its saved view and a revision for dohc_update_widget and dohc_remove_widget, and occupied gives the bounds of the Room and web pages. With Edit on a shared canvas, each widget has a revision for moving it with dohc_update_widget. For an arrow anchor, use x + u × width and y + v × height on its widget. Use dohc_links_work for apps, Data Collections and their records in a home or for file and list widgets on a received canvas. Use file tools for authorized files.
 
 - `canvas`: `string`
 
@@ -1729,7 +1729,9 @@ With `--json`, prints `{ schemaVersion, versionId, results: ({ path, fragment } 
 dohc links work <reference>... [options]
 ```
 
-Resolve work links in a home or received canvas.
+Look up app, list and record links or shared canvas widgets.
+
+Pass up to 64 bare REF strings from @[work:REF] after --. Read links in request order. Work links are opaque. In a home, only apps (folder in open.path), Data Collections and their records (open.datasetPath) resolve. On a received canvas, lookup covers only available file widgets and granted list widgets. Unavailable links return open: null. In a home this includes existing Markdown pages because lookup hides their paths. Never guess a path or create links to find a match. Use a separately supplied exact path only if authorized. Otherwise ask for the source in the original thread before dependent edits.
 
 With `--json`, prints `{ schemaVersion, links: { kind, reference, label, open, versionId? }[] }`.
 
@@ -2611,7 +2613,7 @@ dohc chat link [options]
 
 Make a link to put in a chat message.
 
-Give one of --group, --thread, --message and --path. Paste the returned @[work:...] link into a message. The link keeps working after a rename or a move. Someone who cannot see what it names sees it as unavailable.
+Give one of --group, --thread, --message and --path. Paste the returned @[work:...] link into a message. This command can create a link. Never use it to test which path matches an existing reference. The link keeps working after a rename or a move. Someone who cannot see what it names sees it as unavailable.
 
 - `--group <group>`: Link a Group, DM, or agent chat, by name, #slug, or id.
 - `--thread <id>`: Link a thread.

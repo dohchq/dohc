@@ -3,7 +3,7 @@ import { parseCliResult } from "@dohc/cli/protocol";
 import { isDeepStrictEqual } from "node:util";
 import type { EvalCase, RunRecord } from "./case";
 import { CASES } from "./cases";
-import { launchOptions, launchPaths, privateInvite, resumeChecks } from "./launch";
+import { launchOptions, privateInvite, resumeChecks } from "./launch";
 import { layoutPath } from "./launchCanvas";
 import { tripFiles, tripOptions, tripPrivacy } from "./trip";
 
@@ -26,11 +26,8 @@ async function conversation(item: EvalCase, threadId: string) {
   return result.messages
     .map(({ authorKind, body, options, optionDetails }) => {
       const content = body
-        .replace(/@\[work:([^\]]+)\]/g, (_, ref: string) => {
-          const path = launchPaths.get(ref);
-          if (!path) throw Error("Unresolved selection in launch fixture");
-          return path;
-        })
+        // The person supplied the same paths for both agents. Omit only the dohc chips.
+        .replace(/@\[work:[^\]]+\] /g, "")
         .replace("in a poll", "in your reply")
         .replace("in one poll", "in one reply");
       const choices = options?.map((label, i) => `${label}: ${optionDetails?.[i]}`) ?? [];

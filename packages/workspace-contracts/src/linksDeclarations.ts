@@ -13,6 +13,10 @@ import {
 import { CURSOR_FLAG, EVERY_MCP_LEVEL, type OperationFamily } from "./operationDeclaration";
 
 const unavailable = "Workspace links are unavailable.";
+const workLinkScope =
+  "Work links are opaque. In a home, only apps (folder in open.path), Data Collections and their records (open.datasetPath) resolve. On a received canvas, lookup covers only available file widgets and granted list widgets.";
+const pageLinks =
+  "Unavailable links return open: null. In a home this includes existing Markdown pages because lookup hides their paths. Never guess a path or create links to find a match. Use a separately supplied exact path only if authorized. Otherwise ask for the source in the original thread before dependent edits.";
 
 export const LINKS_DECLARATIONS = {
   linksEdges: {
@@ -134,8 +138,13 @@ export const LINKS_DECLARATIONS = {
     cli: {
       verb: "linksWork",
       command: ["links", "work"],
-      summary: "Resolve work links in a home or received canvas.",
+      summary: "Look up app, list and record links or shared canvas widgets.",
       operands: "<reference>...",
+      notes: [
+        "Pass up to 64 bare REF strings from @[work:REF] after --. Read links in request order.",
+        workLinkScope,
+        pageLinks,
+      ],
       unavailable,
       example: ["A".repeat(43)],
     },
@@ -143,8 +152,7 @@ export const LINKS_DECLARATIONS = {
       tool: "dohc_links_work",
       levels: ["owner", "view", "comment", "edit"],
       group: "files-and-links",
-      description:
-        "In a shared canvas, resolve available file and granted list widgets by reference. In a home, find the current app, Data Collection or record behind each @[work:REF] link. Pass the REF strings. Read the links array in request order. For a shared list use dohc_collection_access with datasetId. In a home use dohc_dataset with datasetPath. Describe first, then invoke a granted operation. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists. Unavailable links have open set to null.",
+      description: `Pass only the REF strings from @[work:REF] in references. Read links in request order. ${workLinkScope} ${pageLinks} For a home Data Collection, pass open.datasetPath to dohc_dataset to describe its schema or to dohc_call to run an approved operation by name. For a record, filter by primary key using open.recordId exactly as returned. The row may be gone. For a received list, use dohc_collection_access with open.datasetId to describe then invoke a granted operation.`,
     },
   },
 } as const satisfies OperationFamily;

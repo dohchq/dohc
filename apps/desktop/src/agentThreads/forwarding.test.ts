@@ -115,6 +115,23 @@ afterEach(() => {
 });
 
 describe("forwarding", () => {
+  it("includes a scoped lookup command only for work links outside code", async () => {
+    const ref = "-" + "a".repeat(42);
+    const link = `@[work:${ref}]`;
+    const { forwarding, sent } = setup([
+      request("m1", 10, { body: `Update ${link}` }),
+      request("m2", 20, { body: `Explain \`${link}\`` }),
+    ]);
+
+    await forwarding.wake(WORKSPACE);
+
+    expect(sent[0]!.message).toContain(
+      `links work --workspace ws-1 --agent-id chief --json -- ${ref}`,
+    );
+    expect(sent[0]!.message.match(/\bopen:\s*null\b/gi)).toHaveLength(1);
+    expect(sent[1]!.message).not.toContain("links work");
+  });
+
   it("distinguishes identical poll answers by their chat handles in the original thread", async () => {
     const body = "B\n\nKeep the typography from A.";
     const { forwarding, sent, marks } = setup([
@@ -133,6 +150,9 @@ describe("forwarding", () => {
       expect(message).toContain(`\n\n${body}\n\n`);
       expect(message).toContain(`answer in msg_${id}`);
       expect(message).toContain("chat show th_a --workspace ws-1 --agent-id chief --peek");
+      // Only the original question may have a link to the page being changed.
+      expect(message).toMatch(/\bopen:\s*null\b/i);
+      expect(message).not.toContain("links work");
     }
   });
 
