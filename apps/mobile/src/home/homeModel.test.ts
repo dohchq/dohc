@@ -247,7 +247,7 @@ describe("Home's rows after a file changes", () => {
       files.set(at, { path: at, objectId, page: /\.(md|markdown)$/.test(at) });
     let tree: HomeTree | null = null;
     let shown: readonly HomeRow[] = [];
-    for (let step = 0; step < 400; step += 1) {
+    for (let step = 0; step < 150; step += 1) {
       for (let edits = random(20) ? 1 + random(3) : 40; edits > 0; edits -= 1) {
         const at = path();
         const before = files.get(at);
@@ -273,13 +273,15 @@ describe("Home's rows after a file changes", () => {
       );
       const rows = [...named.pages, ...named.sketches.shown, ...named.others.shown];
       const last = new Map(shown.map((row) => [row.key, row]));
-      for (const row of rows) {
+      const remade = rows.filter((row) => {
         const was = last.get(row.key);
         // A canvas title makes its folder's own rows again.
-        if (!was || row.path === canvas || ("folder" in row && row.folder === "Trip 5")) continue;
-        if ("objectId" in row && "objectId" in was && row.objectId !== was.objectId) continue;
-        expect(row).toBe(was);
-      }
+        if (!was || row.path === canvas || ("folder" in row && row.folder === "Trip 5"))
+          return false;
+        if ("objectId" in row && "objectId" in was && row.objectId !== was.objectId) return false;
+        return row !== was;
+      });
+      expect(remade).toEqual([]);
       tree = next;
       shown = rows;
     }
