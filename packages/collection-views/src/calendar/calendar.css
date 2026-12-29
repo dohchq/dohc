@@ -79,6 +79,23 @@
   overflow: visible;
 }
 
+/* The open record stays marked when focus moves to the panel. */
+.dohc-collection-calendar .dohc-calendar-open [data-record-id] {
+  background-color: var(--dohc-selected);
+  box-shadow: inset 3px 0 var(--dohc-accent);
+}
+
+/* Replace the vendor's blue :focus outline. Keep keyboard focus inside
+ * the clipped calendar rows, including in hosts without keyboard tracking. */
+.dohc-collection-calendar .rbc-event:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.dohc-collection-calendar :is(button, .rbc-event):focus-visible {
+  outline: 2px solid var(--dohc-focus, currentColor);
+  outline-offset: -2px;
+}
+
 .dohc-collection-calendar .rbc-show-more {
   background-color: transparent;
   color: var(--dohc-muted);
@@ -88,7 +105,8 @@
   border-radius: 4px;
 }
 
-.dohc-collection-calendar .rbc-show-more:hover {
+.dohc-collection-calendar .rbc-show-more:hover,
+.dohc-collection-calendar .rbc-show-more:focus-visible {
   background-color: var(--dohc-hover);
   color: var(--dohc-ink);
 }
@@ -112,4 +130,24 @@
 .dohc-collection-calendar .rbc-month-row:has(.rbc-day-bg:nth-child(6):hover) .rbc-date-cell:nth-child(6) .dohc-calendar-new,
 .dohc-collection-calendar .rbc-month-row:has(.rbc-day-bg:nth-child(7):hover) .rbc-date-cell:nth-child(7) .dohc-calendar-new {
   opacity: 1;
+}
+
+@media (hover: none) {
+  .dohc-collection-calendar .dohc-calendar-new {
+    opacity: 1;
+  }
+}
+
+@media (forced-colors: active) {
+  .dohc-collection-calendar .dohc-calendar-open .truncate,
+  .dohc-collection-calendar [role="radio"][aria-checked="true"] {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dohc-collection-calendar :is(button, .rbc-event, [data-record-id]) {
+    transition: none;
+  }
 }

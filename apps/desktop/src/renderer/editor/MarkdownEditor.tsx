@@ -207,6 +207,7 @@ import { clipboardText, leafText } from "./clipboardText";
 import { CanvasTopLayer } from "../ui/CanvasTopLayer";
 import { PendingState } from "../ui/PendingState";
 import { useAsyncResponseEffect } from "../useAsyncResponseEffect";
+import "./editorControls.css";
 
 export type MarkdownEditorHandle = {
   focus: (position?: "start" | "end" | number | { x: number; y: number }) => void;

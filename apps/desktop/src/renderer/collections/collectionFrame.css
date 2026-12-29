@@ -1,0 +1,61 @@
+/* Keep the full grab area, but mark only the edge being moved. */
+.dohc-collection-frame .dohc-grid-head [role="columnheader"] > [role="separator"],
+.dohc-collection-frame .dohc-record-resize {
+  background-color: transparent;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0 calc(50% - 1px);
+    border-left: 2px solid var(--grid-key, var(--dohc-accent));
+    opacity: 0;
+    transition: opacity var(--dohc-duration-quick) var(--dohc-ease-settle);
+  }
+
+  &:hover::after {
+    opacity: 0.6;
+  }
+
+  &:active::after,
+  [data-keyboard-nav] &:focus-visible::after {
+    opacity: 1;
+    transition-duration: 0s;
+  }
+}
+
+@media (forced-colors: none) {
+  .dohc-collection-frame .dohc-collection-grid {
+    /* Keep the column cue on hover. Frozen cells need opaque fills. */
+    & .dohc-grid-head > :is([aria-sort], [data-highlighted]):hover {
+      background-color: var(--grid-range);
+    }
+
+    & .dohc-grid-cell[aria-selected="true"] {
+      --dohc-subtle: var(--dohc-muted);
+    }
+
+    /* A single click marks the cell with a fine edge. The range anchor and
+     * keyboard destination keep the grid's full two-pixel outline. */
+    &:not([data-keyboard-nav] *) {
+      & [role="row"]:not([data-in-range]) > .dohc-grid-cell[data-active],
+      & [data-cell-editor][data-grid-cell] {
+        outline-width: 1px;
+        outline-offset: -1px;
+      }
+
+      &:focus-within [role="row"]:not([data-in-range]) > .dohc-grid-cell[data-active] {
+        background-color: var(--grid-range);
+      }
+    }
+
+    /* The text editor already has an outline. Only pickers need a shadow. */
+    & [data-cell-editor][data-grid-cell] {
+      box-shadow: none;
+    }
+
+    & [data-cell-editor][data-grid-cell]:has(> input[aria-invalid="true"]),
+    & .dohc-grid-cell[data-active][aria-invalid="true"] {
+      outline-color: var(--dohc-danger);
+    }
+  }
+}

@@ -41,9 +41,7 @@
 }
 
 .cv-card {
-  --cv-shadow: 0 0 0 1px var(--cv-rim), 0 2px 4px -2px var(--cv-depth), 0 12px 26px -15px var(--cv-depth);
-  --cv-depth: light-dark(#44311b34, #0009);
-  --cv-rim: var(--cv-line);
+  --cv-shadow: 0 0 0 1px var(--cv-line), 0 2px 4px -2px var(--cv-depth), 0 12px 26px -15px var(--cv-depth);
   --cv-radius: 19px;
   position: absolute;
   display: flex;
@@ -67,11 +65,10 @@
     box-shadow: var(--cv-shadow);
   }
   &[data-cv-active] {
-    --cv-rim: color-mix(in srgb, var(--cv-accent) 47%, var(--cv-line));
-    --cv-shadow: 0 0 0 1px var(--cv-rim), 0 3px 6px -4px var(--cv-depth), 0 14px 32px -13px var(--cv-depth);
+    --cv-shadow: 0 0 0 1px var(--cv-line), 0 3px 8px -3px var(--cv-depth), 0 16px 34px -13px var(--cv-depth);
   }
   &[data-cv-lift] {
-    --cv-shadow: 0 0 0 1px var(--cv-rim), 0 6px 14px -7px var(--cv-depth), 0 21px 46px -9px var(--cv-depth);
+    --cv-shadow: 0 0 0 1px var(--cv-line), 0 6px 14px -7px var(--cv-depth), 0 21px 46px -9px var(--cv-depth);
 
     & .cv-grip {
       cursor: grabbing;
@@ -138,15 +135,15 @@
     border-radius: 8px;
     cursor: pointer;
 
-    &:is(:hover, [aria-expanded=true]) {
+    &:is(:hover, [aria-expanded=true]):enabled {
       color: var(--cv-ink);
       background: var(--cv-hover);
     }
-    &:active {
-      background: color-mix(in srgb, var(--cv-ink) 12%, transparent);
+    &:active:enabled {
+      background: var(--cv-press);
     }
   }
-  & > :focus-visible, & .cv-settings:focus-visible {
+  [data-keyboard-nav] & > :focus-visible, [data-keyboard-nav] & .cv-settings:focus-visible {
     outline: 2px solid var(--cv-accent);
     outline-offset: -2px;
   }
@@ -261,6 +258,7 @@
   }
 }
 
+/* The resize corner stays visible even when Focus hides the title. */
 .cv-card:is(:hover, [data-cv-active]) [data-cv-edge="se"]::after {
   content: "";
   position: absolute;
@@ -269,9 +267,15 @@
   bottom: var(--size);
   width: calc(var(--cv-radius) - 2px);
   height: calc(var(--cv-radius) - 2px);
-  border: solid var(--cv-accent);
+  border: solid color-mix(in srgb, var(--cv-muted) 55%, transparent);
   border-width: 0 2px 2px 0;
   border-radius: 0 0 100%;
+}
+.cv-card[data-cv-active] [data-cv-edge="se"]::after {
+  border-color: color-mix(in srgb, var(--cv-accent) 72%, transparent);
+}
+.cv-card [data-cv-edge="se"]:hover::after {
+  border-color: var(--cv-accent);
 }
 
 @property --cv-handle {
@@ -404,8 +408,11 @@
   .cv-body {
     transition: box-shadow 150ms ease-out;
   }
-  .cv-head, .cv-head > button, .cv-settings {
-    transition: opacity 120ms;
+  .cv-head, .cv-grip::before {
+    transition: opacity 120ms ease-out;
+  }
+  .cv-head > button, .cv-settings {
+    transition: color 90ms, background-color 90ms;
   }
 }
 
@@ -515,7 +522,8 @@
     overflow:hidden;background:linear-gradient(146deg,#ffd3e2 43%,#e07aa6 44% 66%,#7a4fc2 67%);
     & > * {width:100%;height:100%;object-fit:cover}
   }
-  &:hover span,&[aria-pressed=true] span {outline:2px solid var(--cv-accent);outline-offset:2px}
+  &:hover span {border-color:var(--cv-muted)}
+  &[aria-pressed=true] span {box-shadow:0 2px 6px -2px var(--cv-depth)}
 }
 .cv-related {display:grid;gap:12px}
 .cv-related p {color:var(--cv-muted)}
@@ -580,7 +588,7 @@
     &[aria-current="true"] {
       border-color: var(--dohc-ink);
     }
-    &:focus-visible {
+    [data-keyboard-nav] &:focus-visible {
       outline: 2px solid var(--dohc-focus);
       outline-offset: 1px;
     }
@@ -615,7 +623,7 @@
     & .rbc-event.rbc-selected { background: color-mix(in srgb, var(--dohc-accent) 16%, transparent); }
     & .rbc-time-view .rbc-event { box-shadow: inset 2px 0 var(--dohc-accent); }
 
-    & .rbc-event:focus-visible {
+    [data-keyboard-nav] & .rbc-event:focus-visible {
       outline: 2px solid var(--dohc-focus);
       outline-offset: -1px;
     }

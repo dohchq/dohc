@@ -6,6 +6,8 @@
   & .cv-btn {gap:6px;padding:0 9px;min-height:34px;background:color-mix(in srgb,var(--cv-accent) 10%, transparent);color:var(--cv-ink)}
   & .cv-btn svg {color:var(--cv-accent)}
 }
+.cv-update-title {display:inline-block;max-width:min(15vw,180px);overflow:hidden;text-overflow:ellipsis;white-space:pre;vertical-align:bottom}
+@media(max-width:1100px) { .cv-update-title {position:absolute;width:1px;height:1px;clip-path:inset(50%)} }
 @media(max-width:870px) { .cv-updates-word {display:none} }
 @media(prefers-reduced-motion:no-preference) {
   .cv-updates .cv-btn:hover svg:last-child {translate:2px 0}

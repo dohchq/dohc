@@ -17,6 +17,8 @@ export function useServerList<T>(
   const requests = useRef(requestGenerations());
   const reload = useCallback(() => {
     const request = requests.current.next();
+    // A retry replaces the error while it runs. A refresh keeps the rows already on screen.
+    setLoad((previous) => (previous.status === "failed" ? { status: "loading" } : previous));
     read(signIn.client).then(
       (value) => {
         if (signIn.isCurrent() && requests.current.isLatest(request))

@@ -395,7 +395,7 @@ export function NewWorkspaceCard(props: {
           className={`relative z-3 -mb-0.5 flex h-8 w-fit min-w-36 max-w-[60%] cursor-text items-center gap-2 rounded-t-lg border border-b-panel bg-panel pl-4 pr-3.5 transition-colors ${
             nameError
               ? "border-t-danger border-x-danger"
-              : "border-t-raised-line border-x-raised-line focus-within:border-t-ink focus-within:border-x-ink"
+              : "border-t-raised-line border-x-raised-line keyboard:focus-within:border-t-ink keyboard:focus-within:border-x-ink"
           }`}
         >
           <input

@@ -89,7 +89,7 @@ export function ToolThreadPicker(props: {
           onKeyDown={(event) => {
             if (event.key === "Enter") event.preventDefault();
           }}
-          className="h-8 w-full rounded-md border border-line bg-bg pl-8 pr-2.5 text-[13px] text-ink focus:border-ink"
+          className="h-8 w-full rounded-md border border-line bg-bg pl-8 pr-2.5 text-[13px] text-ink"
         />
       </div>
       <div

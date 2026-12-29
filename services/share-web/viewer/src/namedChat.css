@@ -13,7 +13,6 @@
 .named-chat > header { flex: none; padding: 12px 20px; }
 .named-chat h1 { font-size: 20px; overflow-wrap: anywhere; }
 .named-chat > .download-card { flex: none; margin: 32px auto; }
-.named-chat textarea:focus-visible { outline: 2px solid var(--viewer-accent); outline-offset: 2px; }
 .chat-notice { flex: none; margin: 0; padding: 8px 20px; border-bottom: 1px solid var(--viewer-line); color: var(--viewer-danger); font-size: 12px; }
 
 .chat-channel { display: flex; flex: 1; flex-direction: column; min-height: 0; }

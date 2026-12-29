@@ -12,7 +12,7 @@ import { isComposingKey, isMacContextClick } from "../ui/keys";
 //     Cmd/Ctrl+click opens it directly instead.
 //   - Pasting a single URL over a non-empty selection links the selection.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { Extension, getMarkRange, type Editor } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
@@ -372,6 +372,7 @@ export function LinkMenu({
 }) {
   const [value, setValue] = useState("");
   const [invalid, setInvalid] = useState(false);
+  const errorId = useId();
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -488,6 +489,10 @@ export function LinkMenu({
           ref={inputRef}
           type="text"
           inputMode="url"
+          data-framed-input=""
+          aria-label="Link address"
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? errorId : undefined}
           className="dohc-link-menu__input"
           placeholder="Paste or type a URL"
           value={value}
@@ -547,7 +552,9 @@ export function LinkMenu({
         ) : null}
       </div>
       {invalid ? (
-        <div className="dohc-link-menu__error">Enter a valid web or email link.</div>
+        <div id={errorId} role="alert" className="dohc-link-menu__error">
+          Enter a valid web or email link.
+        </div>
       ) : null}
     </div>
   );

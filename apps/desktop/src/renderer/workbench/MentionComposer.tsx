@@ -1047,7 +1047,7 @@ export function MentionComposer(props: {
   const form = (
     <form
       ref={formRef}
-      className={`relative flex shrink-0 flex-col overflow-hidden rounded-xl border border-ink/20 bg-bg transition-colors duration-75 focus-within:border-accent data-dropping:border-accent! ${COMPOSER_INSET[props.inset ?? "stream"]}`}
+      className={`relative flex shrink-0 flex-col overflow-hidden rounded-xl border border-ink/20 bg-bg transition-colors duration-75 keyboard:focus-within:border-muted data-dropping:border-accent! ${COMPOSER_INSET[props.inset ?? "stream"]}`}
       data-dropping={dropping || undefined}
       onSubmit={(event) => {
         event.preventDefault();

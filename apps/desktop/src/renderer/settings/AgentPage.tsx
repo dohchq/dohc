@@ -173,7 +173,7 @@ function InlineField(props: {
             event.currentTarget.blur();
           }
         }}
-        className={`h-7 rounded-md border bg-bg px-2 text-[12px] text-ink ${error ? "border-danger" : "border-line focus:border-ink"} ${props.className}`}
+        className={`h-7 rounded-md border border-line bg-bg px-2 text-[12px] text-ink aria-invalid:border-danger ${props.className}`}
       />
       {props.after}
       {error ? (
@@ -310,7 +310,7 @@ function AgentNote(props: {
           cancelled.current = true;
           event.currentTarget.blur();
         }}
-        className="w-full resize-y rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink focus:border-ink"
+        className="w-full resize-y rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink"
       />
       <p id={hintId} className="m-0 flex gap-3 text-[12px] text-muted">
         <span className="mr-auto">dohc sends it to the thread with every message.</span>

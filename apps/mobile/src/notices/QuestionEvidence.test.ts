@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { formatChatWorkReferenceToken as token } from "@dohc/workspace-contracts/chat-mentions";
-import { act, createElement as h, type ReactNode } from "react";
+import { act, createElement as h, type ReactNode, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { createServerClient } from "../server/client";
@@ -14,7 +14,18 @@ import type { NoticeAnswerView } from "./phoneNotice";
 import { linkedQuestion } from "./QuestionEvidence";
 
 vi.mock("react-native", () => {
-  const Pass = ({ children }: { children: ReactNode }) => h("span", null, children);
+  const Pass = ({
+    children,
+    onLayout,
+    "aria-hidden": hidden,
+  }: {
+    children: ReactNode;
+    onLayout?(event: unknown): void;
+    "aria-hidden"?: boolean;
+  }) => {
+    useLayoutEffect(() => onLayout?.({ nativeEvent: { layout: { width: 320 } } }), [onLayout]);
+    return h("span", { "aria-hidden": hidden }, children);
+  };
   return {
     Text: Pass,
     ScrollView: ({ children }: { children: ReactNode }) => h("article", null, children),
@@ -29,9 +40,33 @@ vi.mock("react-native", () => {
   };
 });
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({}) }));
+const swipe = vi.hoisted(() => ({
+  pan: null as null | {
+    onActivate(event: unknown): void;
+    onUpdate(event: unknown): void;
+    onDeactivate(event: unknown): void;
+  },
+  reduced: false,
+  tick: vi.fn(),
+  spring: vi.fn((value: number) => value),
+}));
 vi.mock("react-native-gesture-handler", () => ({
   GestureHandlerRootView: ({ children }: { children: ReactNode }) => children,
+  GestureDetector: ({ children }: { children: ReactNode }) => children,
+  usePanGesture: (config: typeof swipe.pan) => (swipe.pan = config),
 }));
+vi.mock("react-native-reanimated", () => ({
+  default: { View: ({ children }: { children: ReactNode }) => children },
+  useSharedValue: (value: number) => useRef({ value }).current,
+  useAnimatedStyle: (style: () => unknown) => style(),
+  useReducedMotion: () => swipe.reduced,
+  withSpring: swipe.spring,
+  cancelAnimation: vi.fn(),
+}));
+vi.mock("react-native-worklets", () => ({
+  scheduleOnRN: (fn: (index: number) => void, index: number) => fn(index),
+}));
+vi.mock("../motion", () => ({ SETTLE: {} }));
 vi.mock("../files/ZoomableImage", () => ({
   ZoomableImage: ({ uri, title }: { uri: string; title: string }) =>
     h("img", { src: uri, alt: title }),
@@ -73,8 +108,22 @@ vi.mock("../account/AccountProvider", () => ({ useSignIn: () => account.signIn }
 vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
 vi.mock("../SpringPressable", () => ({ WIDE_GIVE: 0 }));
 vi.mock("react-native-keyboard-controller", () => ({ KeyboardController: { dismiss: vi.fn() } }));
-vi.mock("../backCloses", () => ({ useBackCloses: () => {} }));
-vi.mock("../haptics", () => ({ haptics: { landed: vi.fn() } }));
+const back = vi.hoisted(() => new Set<() => void>());
+vi.mock("../backCloses", () => ({
+  useBackCloses: (open: boolean, close: () => void) => {
+    const latest = useRef(close);
+    latest.current = close;
+    useLayoutEffect(() => {
+      if (!open) return;
+      const handle = () => latest.current();
+      back.add(handle);
+      return () => {
+        back.delete(handle);
+      };
+    }, [open]);
+  },
+}));
+vi.mock("../haptics", () => ({ haptics: { tick: swipe.tick, landed: vi.fn() } }));
 vi.mock("../Landed", () => ({}));
 vi.mock("../symbolFallback", () => ({ symbolFallback: () => null }));
 vi.mock("../conversation/MessageRow", () => ({}));
@@ -147,6 +196,10 @@ let close = async () => {};
 afterEach(async () => {
   await close();
   removed.mockClear();
+  swipe.pan = null;
+  swipe.reduced = false;
+  swipe.tick.mockClear();
+  swipe.spring.mockClear();
   vi.unstubAllGlobals();
 });
 
@@ -184,6 +237,7 @@ async function mount(body = `Keep ${token(tea)} or ${token(dinner)}?`) {
     },
   };
   const drafts = createPollDraftStore();
+  const onInspect = vi.fn();
   const show = (
     asOf: number,
     workspaceId = "trip",
@@ -198,6 +252,7 @@ async function mount(body = `Keep ${token(tea)} or ${token(dinner)}?`) {
           h(NoticeAnswer, {
             answer: view,
             stackedAs: "ask",
+            onInspect,
             attachments,
             evidence: asOf ? { workspaceId, asOf } : null,
           }),
@@ -213,7 +268,7 @@ async function mount(body = `Keep ${token(tea)} or ${token(dinner)}?`) {
   server.on("POST", work, targets);
   server.on("POST", table, description);
   await show(1);
-  return { root, server, screen, tap, show, session, answer, drafts };
+  return { root, server, screen, tap, show, session, answer, drafts, onInspect };
 }
 
 it("keeps the same custom poll input without Send while verifying the thread again", async () => {
@@ -257,6 +312,18 @@ const image = (id: number): Answer => ({
   bytes: new Uint8Array([id]),
   headers: { etag: `"${id}"` },
 });
+
+const preview = (screen: HTMLElement) =>
+  [...screen.querySelectorAll("img[alt]")].find((img) => !img.closest('[aria-hidden="true"]'));
+
+const drag = (translationX: number, velocityX = 0, canceled = false) =>
+  act(async () => {
+    const pan = swipe.pan;
+    expect(pan).toMatchObject({ maxPointers: 1, activeOffsetX: [-14, 14], failOffsetY: [-10, 10] });
+    pan!.onActivate({ translationX: 0 });
+    pan!.onUpdate({ translationX });
+    pan!.onDeactivate({ translationX, velocityX, canceled });
+  });
 
 it("inspects a bound Room pair without changing the staged choice, note or single send", async () => {
   const { root, server, screen, drafts, tap } = await mount("Which one?");
@@ -329,15 +396,34 @@ it("inspects a bound Room pair without changing the staged choice, note or singl
   expect(server.calls.map((call) => call.path)).toEqual([dark, light]);
   await tap("B" + a.pathHint);
   expect(screen.querySelector('[aria-label="Close preview of B. Light/Plan.png"]')).not.toBeNull();
-  expect(screen.querySelector("img[alt]")?.getAttribute("src")).toContain("/1/");
+  expect(preview(screen)?.getAttribute("src")).toContain("/1/");
+  await drag(-140);
+  await drag(18);
+  await drag(140, 0, true);
+  expect(swipe.tick).not.toHaveBeenCalled();
+  await drag(140);
+  expect(preview(screen)?.getAttribute("src")).toContain("/2/");
+  expect(preview(screen)?.getAttribute("alt")).toBe("A. Dark/Plan.png");
+  expect(swipe.tick).toHaveBeenCalledTimes(1);
+  await drag(-32, -1100);
+  expect(preview(screen)?.getAttribute("src")).toContain("/1/");
   await tap("A" + b.pathHint);
-  expect(screen.querySelector("img[alt]")?.getAttribute("src")).toContain("/2/");
+  expect(preview(screen)?.getAttribute("src")).toContain("/2/");
+  expect(server.calls).toHaveLength(2);
   expect(screen.querySelector("textarea")).toBe(note);
   expect(choose).not.toHaveBeenCalled();
+  // Stage the choice again after opening the viewer. Android Back still belongs to the viewer.
+  await tap("B");
+  await tap("B");
+  const restored = screen.querySelector("textarea");
+  expect(restored?.value).toBe("Keep the type from A");
+  await act(async () => [...back].at(-1)!());
+  expect(preview(screen)).toBeUndefined();
+  expect(screen.querySelector("textarea")).toBe(restored);
   await showRoom(false);
   expect(screen.querySelector("img")).toBeNull();
   expect(removed).toHaveBeenCalledTimes(2);
-  expect(screen.querySelector("textarea")).toBe(note);
+  expect(screen.querySelector("textarea")).toBe(restored);
   await tap("Send answer");
   expect(choose).toHaveBeenCalledExactlyOnceWith(message, "B", "B\n\nKeep the type from A");
 });
@@ -349,6 +435,42 @@ it("shows numbered alternatives in filename order even when attachments come bac
     { pathHint: "Ideas/2.png", objectId: null },
   ]);
   expect(screen.textContent).toMatch(/2\.png.*10\.png/);
+});
+
+it("compares full screen with motion reduced, leaving the question and custom answer in place", async () => {
+  swipe.reduced = true;
+  const { screen, server, show, answer, drafts, tap, onInspect } = await mount("Which one?");
+  const poll: NoticeAnswerView = {
+    ...answer,
+    decision: { state: { kind: "open" }, options: ["First", "Second"], details: [] },
+  };
+  drafts.set("ask", { selection: { kind: "other" }, otherText: "Neither" });
+  server.on("GET", light, image(1));
+  server.on("GET", dark, image(2));
+  await show(1, "trip", poll, [a, b]);
+  const field = screen.querySelector("textarea");
+  await tap(a.pathHint);
+  expect(onInspect).toHaveBeenCalledWith(true);
+  await tap("Full screen");
+  expect(screen.querySelector("dialog")).not.toBeNull();
+  await drag(-150);
+  expect(preview(screen)?.getAttribute("alt")).toBe(b.pathHint);
+  await tap("Previous picture");
+  expect(preview(screen)?.getAttribute("alt")).toBe(a.pathHint);
+  await tap("Next picture");
+  await tap("Close");
+  expect(screen.querySelector("dialog")).toBeNull();
+  expect(preview(screen)?.getAttribute("alt")).toBe(b.pathHint);
+  expect(swipe.spring).not.toHaveBeenCalled();
+  expect(swipe.tick).toHaveBeenCalledTimes(3);
+  expect(server.calls).toHaveLength(2);
+  expect(onInspect).toHaveBeenCalledTimes(1);
+  await tap(b.pathHint);
+  expect(onInspect).toHaveBeenLastCalledWith(false);
+  expect(screen.querySelector("textarea")).toBe(field);
+  expect(field?.value).toBe("Neither");
+  expect(answer.submit).not.toHaveBeenCalled();
+  expect(answer.cancel).not.toHaveBeenCalled();
 });
 
 it("switches between the actual Room pictures inline without replacing the poll draft", async () => {
@@ -373,14 +495,18 @@ it("switches between the actual Room pictures inline without replacing the poll 
   expect(screen.querySelector("dialog")).toBeNull();
   expect(screen.querySelector("img[alt]")?.getAttribute("src")).toContain("/1/");
   await tap(b.pathHint);
-  expect(screen.querySelector("img[alt]")?.getAttribute("src")).toContain("/2/");
-  expect(screen.querySelector("img[alt]")?.getAttribute("alt")).toBe(b.pathHint);
+  expect(preview(screen)?.getAttribute("src")).toContain("/2/");
+  expect(preview(screen)?.getAttribute("alt")).toBe(b.pathHint);
   expect(server.calls).toHaveLength(2);
   expect(screen.querySelector("textarea")).toBe(field);
   await tap(b.pathHint);
   expect(screen.querySelector("img[alt]")).toBeNull();
   await tap(b.pathHint);
+  await tap("Full screen");
+  const old = swipe.pan!;
   await show(2, "trip", poll, [a, b]);
+  await act(async () => old.onDeactivate({ translationX: 160, velocityX: 0, canceled: false }));
+  expect(screen.querySelector("dialog")).toBeNull();
   expect(server.calls[2]?.headers["if-none-match"]).toBe('"1"');
   expect(screen.querySelector("img[alt]")).toBeNull();
   expect(screen.querySelectorAll("img")).toHaveLength(1);
@@ -405,6 +531,8 @@ it("keeps an unbound or missing alternative neutral and never reads a bare path"
   expect(server.calls.map((c) => c.path)).toEqual([light]);
   expect(screen.textContent).toContain("Unavailable");
   await tap(a.pathHint);
+  expect(swipe.pan).toBeNull();
+  expect(screen.textContent).not.toContain("Swipe to compare");
   expect(screen.querySelector("img[alt]")?.getAttribute("alt")).toBe(a.pathHint);
   await show(2, "trip", poll, [a]);
   expect(screen.textContent).not.toContain("Compare pictures");

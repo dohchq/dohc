@@ -1,12 +1,10 @@
 import { memo } from "react";
 import { StyleSheet, Text, View } from "react-native";
-import Animated, { useAnimatedStyle, useReducedMotion } from "react-native-reanimated";
+import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import type { LucideIcon } from "../icons";
 import { useTheme } from "../theme";
 import type { DraftCard } from "./arrangement";
-import type { CameraValues, Carry } from "./useCanvasTouch";
-
-const LIFTED_BY = 0.04;
+import { carriedFrame, type CameraValues, type Carry } from "./useCanvasTouch";
 
 /** A card on the canvas being arranged, placed by the camera and the finger without React. */
 export const ArrangedCard = memo(function ArrangedCard({
@@ -31,17 +29,14 @@ export const ArrangedCard = memo(function ArrangedCard({
   carry: Carry;
 }) {
   const theme = useTheme();
-  const reduced = useReducedMotion();
   const place = useAnimatedStyle(() => {
-    const carried = carry.id.value === id;
-    const x = carried ? carry.x.value + carry.gapX.value : b.x;
-    const y = carried ? carry.y.value + carry.gapY.value : b.y;
+    const raised = carry.id.value === id ? carriedFrame(carry) : null;
+    const scale = raised?.scale ?? 1;
+    // React Native scales from the centre. Keep the top left at the carried frame's corner.
+    const x = (raised ?? b).x + (b.width * (scale - 1)) / 2;
+    const y = (raised ?? b).y + (b.height * (scale - 1)) / 2;
     return {
-      transform: [
-        { translateX: x * zoom.value },
-        { translateY: y * zoom.value },
-        { scale: carried && !reduced ? 1 + LIFTED_BY * carry.lift.value : 1 },
-      ],
+      transform: [{ translateX: x * zoom.value }, { translateY: y * zoom.value }, { scale }],
     };
   });
   const size = useAnimatedStyle(() => ({

@@ -1,0 +1,56 @@
+/* Keep the selected format visible under the pointer. The editor moves
+ * some menus out of its surface, so scope each rule to its own controls. */
+:is(.dohc-bubble-menu, .dohc-find-replace) button:enabled[aria-pressed="true"],
+.dohc-turn-into__trigger:enabled[aria-expanded="true"],
+.dohc-block-handle:enabled[aria-expanded="true"],
+.dohc-table-node :is(.dohc-table-grip, .dohc-table-menu-btn).is-open {
+  background-color: var(--dohc-selected);
+  color: var(--dohc-ink);
+}
+
+.dohc-table-node .dohc-table-menu-btn.is-open {
+  opacity: 1;
+}
+
+button:is(
+  .dohc-bubble-menu__button,
+  .dohc-turn-into__trigger,
+  .dohc-link-menu__button,
+  .dohc-find-replace__icon-btn,
+  .dohc-find-replace__text-btn,
+  .dohc-block-gutter-btn,
+  .dohc-table-menu-btn,
+  .dohc-table-append
+):enabled:active {
+  background-color: var(--dohc-selected);
+  transition-duration: 0s;
+}
+
+.dohc-link-menu .dohc-link-menu__input {
+  border-color: var(--dohc-line);
+}
+
+.dohc-link-menu .dohc-link-menu__input[aria-invalid="true"] {
+  border-color: var(--dohc-danger);
+}
+
+/* Match the corner button to the row and column grips in the existing gutter. */
+.dohc-table-node .dohc-table-menu-btn {
+  top: -21px;
+  left: -22px;
+  width: 20px;
+  height: 20px;
+}
+
+@media (hover: hover) {
+  .dohc-table-node table:not(.is-reordering, .is-resizing-row) tr:hover > td:not(.selectedCell) {
+    background-color: var(--dohc-hover);
+  }
+}
+
+@media (forced-colors: active) {
+  .dohc-notion-editor .selectedCell {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

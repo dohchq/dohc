@@ -18,7 +18,7 @@ import {
   viewPlace,
 } from "./schemaAuthoring";
 import { useSchemaRun, type SchemaApply } from "./FieldsDialog";
-import { inputClass, selectClass } from "./FieldForm";
+import { fieldControlClass, inputClass, selectClass } from "./FieldForm";
 
 // View management for an open collection: create, rename, and delete the
 // named views under the schema's `views:`. Every change is one schema
@@ -232,7 +232,7 @@ export function ViewsDialog(props: {
               disabled={pending}
               value={newKind}
               onChange={(event) => setNewKind(event.target.value as ViewKind)}
-              className="w-32 shrink-0 rounded-md border border-line bg-bg px-2 py-1.5 text-[13px] text-ink focus:border-ink disabled:opacity-50"
+              className={`${fieldControlClass} w-32 shrink-0 px-2 py-1.5`}
             >
               {(Object.keys(VIEW_KIND_LABELS) as ViewKind[]).map((kind) => (
                 <option key={kind} value={kind}>

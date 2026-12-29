@@ -96,11 +96,12 @@ import {
   keepSeenCanvases,
   seenAs,
   seenHome,
+  seenCanvas,
   seenOrStandIn,
   useSeenCanvas,
   useStandIns,
 } from "./seen";
-import { SeenGone } from "./seenFile";
+import { compareClosedPages, SeenGone } from "./seenFile";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { closeTopMenu, useDismiss } from "../ui/useDismiss";
@@ -138,6 +139,7 @@ import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/work
 import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost";
 import {
   CanvasFooter,
+  CanvasActivity,
   CanvasStyle,
   createMarkdown,
   pasteOnCanvas,
@@ -1327,7 +1329,7 @@ function Desk({
   selected.current = id;
   // Keep the last answer while chat activity rereads, so Running doesn't flicker away.
   const status = useWorkspaceQuery(session, {
-    key: "runs",
+    key: `runs:${workspace.sync}:${account.revision}`,
     load: async (signal) => {
       try {
         const answer = await bridge().listChatUnread({ workspaceId });
@@ -1349,19 +1351,19 @@ function Desk({
         sources: () => sources.current.values(),
         readRooms: () => void readRooms.current(),
       }),
-    [workspaceId],
+    [workspaceId, workspace.sync, account.revision],
   );
   useEffect(() => agentWatch.start(), [agentWatch]);
   useRevisionChange(revision, () => {
     void status.retry();
   });
   const runs = useMemo(() => {
-    const byChannel = new Map<string, boolean | undefined>();
+    const byChannel = new Map<string, { activeRun?: boolean | undefined; unreadCount: number }>();
     for (const chat of status.value?.chats ?? [])
-      if (!byChannel.has(chat.channelId)) byChannel.set(chat.channelId, chat.activeRun);
+      if (!byChannel.has(chat.channelId)) byChannel.set(chat.channelId, chat);
     return byChannel;
   }, [status.value]);
-  const runFor = (r: CanvasRecord) => runs.get(r.channel.id);
+  const runFor = (r: CanvasRecord) => runs.get(r.channel.id)?.activeRun;
   const previous = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!pending || creatingPlan.current !== pending) return;
@@ -1444,6 +1446,60 @@ function Desk({
       unsavedInk.includes(r.layout.id) ||
       running.some((v) => v.canvas === r.layout.id),
   );
+  // Check previously viewed pages once after paint, then only named saves.
+  // retry reads the latest tabs and listing even if someone switched during idle.
+  const home = isMain(initial.version.id) ? seenIn : null;
+  const pageChecks = useMemo(() => ({ initial: true, paths: new Set<string>() }), [home]);
+  const { retry: checkPages } = useWorkspaceQuery(session, {
+    key: JSON.stringify(["return", home]),
+    manual: true,
+    load: async (signal) => {
+      if (home === null) return;
+      const changed = pageChecks.initial
+        ? files
+        : Array.from(pageChecks.paths, (path) => ({ path, kind: "file" }));
+      const named = !pageChecks.initial;
+      pageChecks.initial = false;
+      pageChecks.paths.clear();
+      await compareClosedPages(
+        workspaceId,
+        changed,
+        records.flatMap(({ layout }) =>
+          layout.id === selected.current ||
+          settledSet.has(layout.id) ||
+          warmCanvases.includes(layout.id)
+            ? []
+            : [{ seen: seenCanvas(home, layout.id), cards: layout.cards }],
+        ),
+        signal,
+        named,
+      );
+    },
+  });
+  const pageUpdates = useMemo(() => {
+    let busy = false;
+    const batch = createActivityCoalescer(read);
+    function read() {
+      if (busy) return;
+      busy = true;
+      void checkPages().finally(() => {
+        busy = false;
+        if (pageChecks.paths.size) batch.schedule();
+      });
+    }
+    return { read, ...batch };
+  }, [checkPages, pageChecks]);
+  useEffect(() => {
+    if (home === null) return;
+    pageChecks.initial = true;
+    const idle = window.requestIdleCallback?.(pageUpdates.read, { timeout: 2000 });
+    if (idle === undefined) pageUpdates.read();
+    return () => {
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+      pageUpdates.cancel();
+      pageChecks.paths.clear();
+    };
+  }, [home, pageUpdates, pageChecks]);
   const references = Array.from(
     new Set(workReferences(visited.flatMap((r) => r.layout.cards))),
   ).sort();
@@ -1881,6 +1937,11 @@ function Desk({
       // A sync notice in the same batch as a save leaves the save's paths in namedPaths.
       const named = paths ?? e.namedPaths?.filter((p) => !markerId(p));
       if (named?.length) {
+        if (home !== null) {
+          for (const path of named)
+            if (fileKindForPath(path).displayKind === "markdown") pageChecks.paths.add(path);
+          if (pageChecks.paths.size) pageUpdates.schedule();
+        }
         reread(named.filter((p) => !shown.has(p)));
         if (paths) held.current.push(...named.filter((p) => shown.has(p)));
       }
@@ -1899,7 +1960,16 @@ function Desk({
       stop();
       refs.cancel();
     };
-  }, [workspaceId, listing, refreshLayouts, lookup.retry, present.retry]);
+  }, [
+    workspaceId,
+    listing,
+    refreshLayouts,
+    lookup.retry,
+    present.retry,
+    home,
+    pageChecks,
+    pageUpdates,
+  ]);
   useEffect(() => {
     try {
       localStorage.setItem(localKey, JSON.stringify(prefs));
@@ -2543,6 +2613,19 @@ function Desk({
       record,
       id: record.layout.id,
       title: record.layout.title,
+      activity:
+        seenIn !== null && !record.layout.deleted
+          ? {
+              watch: agentOff(record.channel) ? undefined : agentWatch,
+              canvas: record.layout.id,
+              room: record.channel.id,
+              unread: !!runs.get(record.channel.id)?.unreadCount,
+              seen:
+                home !== null && !settledSet.has(record.layout.id)
+                  ? seenCanvas(home, record.layout.id)
+                  : undefined,
+            }
+          : undefined,
       actions: () => canvasActions(record),
       archive: record.layout.deleted
         ? "Deleted"
@@ -3091,7 +3174,7 @@ function Desk({
       </div>
       {/* Each opening starts unfiltered, and typing re-renders only the list. */}
       <CanvasListFilter key={`${archive ?? "all"}:${listOpenKey}`} group={group}>
-        {({ record: r, pinned }) => {
+        {({ record: r, pinned, activity }) => {
           const { layout } = r;
           if (layout.deleted)
             return (
@@ -3116,7 +3199,7 @@ function Desk({
               <button className="cv-row" onClick={() => selectTab(layout.id)}>
                 {pinned ? <Pin size={14} /> : <span className="cv-disc" />}
                 <span>{layout.title}</span>
-                {runFor(r) && <small>Running</small>}
+                <CanvasActivity activity={activity} />
                 {id === layout.id && <Check size={14} />}
               </button>
               {archive ? (
@@ -4589,6 +4672,9 @@ const CanvasLayer = memo(function CanvasLayer({
     versionId,
     privateRoom,
   ]);
+  useEffect(() => {
+    if (visible && !loading && isMain(versionId) && resolved) seen.rememberPages(placements);
+  }, [visible, loading, versionId, resolved, seen, placements]);
   const root = useRef<HTMLDivElement>(null);
   useSparks(root, seen, workspaceId, placements, visible);
   const visit = useCallback<Visit>((questions) => deskRef.current.visit(questions), [deskRef]);

@@ -15,6 +15,7 @@ import {
   View,
 } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useHoldsLinks } from "../captureLink";
@@ -34,6 +35,7 @@ import {
 } from "../server/fileWrites";
 import { views, type WorkspaceData } from "../server/workspaceData";
 import { useTheme } from "../theme";
+import { useAccessibilityTextSize } from "../textScale";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useFailureReport, useProblemText } from "../workspace/useView";
 import { SpringPressable } from "../SpringPressable";
@@ -482,6 +484,7 @@ export function SheetModal(
   },
 ) {
   const theme = useTheme();
+  const reduced = useReducedMotion();
   const askDiscardEdits = useAskDiscardEdits(props.open);
   const close = () => {
     if (!canDismiss(props)) return;
@@ -495,7 +498,7 @@ export function SheetModal(
   return (
     <Modal
       visible={props.open}
-      animationType="slide"
+      animationType={reduced ? "none" : "slide"}
       presentationStyle="pageSheet"
       statusBarTranslucent
       navigationBarTranslucent
@@ -513,6 +516,16 @@ export function SheetFrame(props: SheetFrameProps) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const dismissible = canDismiss(props);
+  const roomy = useAccessibilityTextSize();
+  const title = (
+    <Text
+      accessibilityRole="header"
+      style={[styles.title, roomy ? styles.ownLine : styles.inline, { color: theme.ink }]}
+      numberOfLines={1}
+    >
+      {props.title}
+    </Text>
+  );
   return (
     <View
       style={[
@@ -525,51 +538,57 @@ export function SheetFrame(props: SheetFrameProps) {
       ]}
     >
       <View style={[styles.header, { borderColor: theme.line }]}>
-        {props.hideCancel ? (
-          <View style={styles.side} />
-        ) : (
-          <SpringPressable
-            onPress={props.onClose}
-            disabled={!dismissible}
-            accessibilityState={{ disabled: !dismissible }}
-            android_ripple={ripple(theme)}
-            style={({ pressed }) => [styles.btn, styles.side, pressOpacity(pressed)]}
-            accessibilityRole="button"
-          >
-            <Text style={[styles.btnText, { color: !dismissible ? theme.subtle : theme.ink }]}>
-              {props.closeLabel ?? confirmWords.cancel}
-            </Text>
-          </SpringPressable>
-        )}
-        <Text style={[styles.title, { color: theme.ink }]} numberOfLines={1}>
-          {props.title}
-        </Text>
-        {props.saving ? (
-          <View style={[styles.btn, styles.side, styles.right]}>
-            <ActivityIndicator accessibilityLabel={props.savingLabel} />
-          </View>
-        ) : props.actionLabel && props.onAction ? (
-          <SpringPressable
-            disabled={props.actionDisabled}
-            accessibilityState={{ disabled: props.actionDisabled }}
-            onPress={props.onAction}
-            android_ripple={ripple(theme)}
-            style={({ pressed }) => [styles.btn, styles.side, styles.right, pressOpacity(pressed)]}
-            accessibilityRole="button"
-          >
-            <Text
-              style={[
-                styles.btnText,
-                styles.strong,
-                { color: props.actionDisabled ? theme.subtle : theme.ink },
-              ]}
+        <View style={styles.actions}>
+          {props.hideCancel ? (
+            <View style={styles.side} />
+          ) : (
+            <SpringPressable
+              onPress={props.onClose}
+              disabled={!dismissible}
+              accessibilityState={{ disabled: !dismissible }}
+              android_ripple={ripple(theme)}
+              style={({ pressed }) => [styles.btn, styles.side, pressOpacity(pressed)]}
+              accessibilityRole="button"
             >
-              {props.actionLabel}
-            </Text>
-          </SpringPressable>
-        ) : (
-          <View style={styles.side} />
-        )}
+              <Text style={[styles.btnText, { color: !dismissible ? theme.subtle : theme.ink }]}>
+                {props.closeLabel ?? confirmWords.cancel}
+              </Text>
+            </SpringPressable>
+          )}
+          {roomy ? null : title}
+          {props.saving ? (
+            <View style={[styles.btn, styles.side, styles.right]}>
+              <ActivityIndicator accessibilityLabel={props.savingLabel} />
+            </View>
+          ) : props.actionLabel && props.onAction ? (
+            <SpringPressable
+              disabled={props.actionDisabled}
+              accessibilityState={{ disabled: props.actionDisabled }}
+              onPress={props.onAction}
+              android_ripple={ripple(theme)}
+              style={({ pressed }) => [
+                styles.btn,
+                styles.side,
+                styles.right,
+                pressOpacity(pressed),
+              ]}
+              accessibilityRole="button"
+            >
+              <Text
+                style={[
+                  styles.btnText,
+                  styles.strong,
+                  { color: props.actionDisabled ? theme.subtle : theme.ink },
+                ]}
+              >
+                {props.actionLabel}
+              </Text>
+            </SpringPressable>
+          ) : (
+            <View style={styles.side} />
+          )}
+        </View>
+        {roomy ? title : null}
       </View>
       {props.avoidKeyboard && Platform.OS === "android" ? (
         <KeyboardAvoidingView style={styles.sheet} behavior="padding" automaticOffset>
@@ -712,13 +731,16 @@ export function NameSheet(props: {
 const styles = StyleSheet.create({
   sheet: { flex: 1 },
   header: {
-    flexDirection: "row",
-    alignItems: "center",
     borderBottomWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 8,
+  },
+  actions: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     minHeight: 52,
   },
-  side: { minWidth: 84 },
+  side: { minWidth: 84, flexShrink: 1 },
   right: { alignItems: "flex-end" },
   btn: {
     minHeight: TOUCH,
@@ -729,7 +751,9 @@ const styles = StyleSheet.create({
   },
   btnText: { fontSize: 17 },
   strong: { fontWeight: "600" },
-  title: { flex: 1, textAlign: "center", fontSize: 17, fontWeight: "600" },
+  title: { textAlign: "center", fontSize: 17, fontWeight: "600" },
+  inline: { flex: 1 },
+  ownLine: { paddingHorizontal: 8, paddingBottom: 8 },
   body: { padding: 16, gap: 12 },
   input: {
     fontSize: 17,

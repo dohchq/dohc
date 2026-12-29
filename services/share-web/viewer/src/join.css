@@ -7,7 +7,6 @@
 .join-form { display: flex; width: 100%; flex-direction: column; gap: 12px; margin-top: 4px; text-align: left; }
 .join-form label { display: flex; flex-direction: column; gap: 4px; color: var(--viewer-muted); font-size: 12px; font-weight: 500; }
 .join-form input { height: 32px; border: 1px solid var(--viewer-line-strong); border-radius: 6px; padding: 0 10px; background: var(--viewer-field); color: var(--viewer-ink); font: inherit; font-size: 13px; }
-.join-form input:focus-visible { outline: 2px solid var(--viewer-accent); outline-offset: 1px; }
 .join-form input:disabled { color: var(--viewer-subtle); }
 .join-forgot { align-self: center; font-size: 12px; }
 .join-page a { color: var(--viewer-link); text-underline-offset: 3px; }

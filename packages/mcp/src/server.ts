@@ -400,6 +400,13 @@ function buildInstructions(exposes: (name: McpToolName) => boolean, ctx: ToolCon
     owner &&
       !ctx.runId &&
       "To bring work onto a canvas, pass the original's reference from dohc_link to dohc_place_widget. Placement grants no access.",
+    owner &&
+      !ctx.runId &&
+      exposes("dohc_place_widget") &&
+      "Use bounds to keep related work in view together, clear of other widgets and occupied areas from dohc_read_canvas. Default placement can stack widgets vertically.",
+    owner &&
+      !ctx.runId &&
+      "Check the bounds returned by dohc_place_widget. Repeating it won't move a widget. To move it, use dohc_update_widget with its revision.",
     !owner && "On a received canvas dohc_update_widget changes bounds only, for everyone.",
     !owner &&
       exposes("dohc_write_file") &&

@@ -224,6 +224,60 @@ const opens = () => {
   return server;
 };
 
+it.each([{}, { reply: undefined, replyId: undefined, replyWaiting: true }])(
+  "ignores another account's reply even if this registration and chat have the same IDs (%j)",
+  async (extra) => {
+    const f = await openFrom({ owner: ownerOf({ ...OWNER, userId: "u-2" }), ...extra }, opens());
+    await f.settle();
+    expect(f.kept()).toEqual([]);
+    expect(world.stores.chooseWorkspace).not.toHaveBeenCalled();
+    expect(world.router.push).not.toHaveBeenCalled();
+  },
+);
+
+it("opens a poll from the push payload without answering it with a previous unsent reply", async () => {
+  const f = await openFrom({}, offlineServer());
+  await f.settle();
+  f.server.on("GET", "/sync/account/workspaces", listedTrip);
+  world.response = {
+    actionIdentifier: "default",
+    notification: {
+      date: 2,
+      request: {
+        identifier: "room",
+        content: { data: null },
+        trigger: { type: "push", payload: { ...NAMED, messageId: "poll" } },
+      },
+    },
+  };
+  await f.draw();
+  await f.settle();
+  expect(world.router.push).toHaveBeenCalledExactlyOnceWith({
+    pathname: "/chat/[id]",
+    params: { workspace: "w1", thread: "1", id: "t1", message: "poll" },
+  });
+  expect(f.kept()).toEqual([{ chat_id: "t1", text: "Tuesday" }]);
+  expect(f.outbox.state().records).toEqual([]);
+});
+
+it("ignores a repeated tap on an earlier reply while opening the latest question", async () => {
+  const list = opens();
+  const slow = deferred<Answer>();
+  list.on("GET", "/sync/account/workspaces", () => slow.promise);
+  const f = await openFrom({}, list);
+  await f.settle();
+  await f.tap("reply-2", { threadId: "t2", messageId: "q2", reply: "Friday" });
+  await f.settle();
+  await f.tap("reply-1", {});
+  slow.resolve(listedTrip);
+  await f.settle();
+  expect(world.router.push).toHaveBeenCalledExactlyOnceWith({
+    pathname: "/chat/[id]",
+    params: { workspace: "w1", thread: "1", id: "t2", message: "q2", answer: "q2" },
+  });
+  expect(f.kept()).toHaveLength(2);
+});
+
 it("opens the question once the phone's registration can be read again", async () => {
   const f = await openFrom({}, opens(), failRegistration);
   await f.settle();

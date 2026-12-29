@@ -61,6 +61,8 @@ export function NoticeAnswer({
   stackedAs,
   landing = false,
   questionRef,
+  inspecting,
+  onInspect,
   evidence,
   attachments,
 }: {
@@ -70,6 +72,8 @@ export function NoticeAnswer({
   landing?: boolean;
   /** The question's own element, for VoiceOver's focus. */
   questionRef?: Ref<ViewInstance>;
+  inspecting?: boolean;
+  onInspect?(open: boolean): void;
   evidence?: EvidenceScope | null;
   attachments?: readonly ChatAttachment[] | undefined;
 }) {
@@ -149,6 +153,7 @@ export function NoticeAnswer({
             scope={evidence}
             attachments={attachments}
             compare={decision.options.length === 2}
+            onInspect={onInspect}
           />
         </>
       ) : null}
@@ -158,6 +163,7 @@ export function NoticeAnswer({
         decision={decision}
         {...(pollDraftKey ? { draftKey: pollDraftKey } : {})}
         keepsDraft={stacked}
+        noticePreviewOpen={inspecting}
         {...(open && polls ? { answers: choices } : {})}
       />
       {left ? (

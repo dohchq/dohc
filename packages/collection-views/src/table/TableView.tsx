@@ -2580,7 +2580,7 @@ export function TableView({
         }}
         className={
           editingPickerWidth === null
-            ? `${pinned ? "pointer-events-auto sticky" : "absolute"} z-10 m-0 min-w-0 border-0 bg-bg p-0 font-normal ring-2 ring-inset ring-accent`
+            ? `${pinned ? "pointer-events-auto sticky" : "absolute"} z-10 m-0 min-w-0 border-0 bg-bg p-0 font-normal outline-2 -outline-offset-2 outline-accent`
             : `dohc-popover dohc-pop-in ${pinned ? "pointer-events-auto sticky" : "absolute"} z-10 m-0 min-w-0 rounded-lg border border-line bg-bg p-0 font-normal`
         }
         style={
@@ -2687,7 +2687,7 @@ export function TableView({
       // selected the grid wears the halo, inset so its scroller cannot clip it.
       // The table's layers, such as its sticky header, stack among themselves
       // and never over a menu of the page that holds the table.
-      className={`dohc-collection-grid isolate h-full overflow-auto ${at ? "outline-none" : "focus-visible:-outline-offset-2"}`}
+      className="dohc-collection-grid isolate h-full overflow-auto"
       onKeyDown={onGridKeyDown}
       onFocus={() => (outside.current = false)}
       onBlur={(event) => {

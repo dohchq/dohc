@@ -1007,7 +1007,7 @@ export function ProtectedFilesRow(props: {
               setRefused(null);
               props.onPassphrase(event.currentTarget.value);
             }}
-            className="h-8 w-40 rounded-md border border-line bg-bg px-2 text-[13px] text-ink focus:border-ink"
+            className="h-8 w-40 rounded-md border border-line bg-bg px-2 text-[13px] text-ink aria-invalid:border-danger"
           />
           <PrimaryButton
             type="submit"

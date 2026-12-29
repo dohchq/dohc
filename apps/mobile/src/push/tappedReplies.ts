@@ -1,5 +1,6 @@
 import type { DraftStore } from "../conversation/drafts";
 import type { AccountState, SignIn } from "../server/account";
+import { isFields } from "../server/api";
 import type { Outbox, OutboxState } from "../server/outbox";
 import { ownerOf, recoverReply, replyOf, type RecoveredReply } from "./alertReply";
 
@@ -148,17 +149,32 @@ export function createTappedReplies(options: {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    /** Takes the reply a tapped alert gives back, if it does, once however often it is told of the tap. */
-    hold(request: Request) {
+    /** Holds a reply once. Only a tap that can still open its chat may replace the screen's current tap. */
+    hold(request: Request, at: SignIn | null = signIn): boolean {
+      if (signedOut) return false;
+      if (isFields(request.trigger) && request.trigger.type === "push") return true;
       const reply = replyOf(request);
-      if (!reply || signedOut || held.has(reply.id) || done.has(reply.id)) return;
+      const { data } = request.content;
+      // A local alert can name its owner even when the outbox already has the words.
+      if (at && isFields(data) && data.owner !== undefined && data.owner !== ownerOf(at)) {
+        if (reply) {
+          done.add(reply.id);
+          if (held.delete(reply.id)) changed();
+        }
+        return false;
+      }
+      if (!reply) return true;
+      // The launch listener can hold it before the screen sees it. A released one is a repeat.
+      const previous = held.get(reply.id);
+      if (previous) return !previous.released;
+      if (done.has(reply.id)) return false;
       // Only the last tap opens a chat, also when no screen has seen the others.
       for (const each of held.values()) {
         each.released = true;
         drop(each);
       }
       held.set(reply.id, {
-        data: request.content.data,
+        data,
         reply,
         owner: null,
         recovered: null,
@@ -169,6 +185,7 @@ export function createTappedReplies(options: {
         released: false,
       });
       look();
+      return true;
     },
     /**
      * A held reply's words once they are on disk, null when they aren't this account's or its chat shows the reply

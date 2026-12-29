@@ -33,9 +33,6 @@
     "apps/desktop/src/renderer/accentColor.ts": {
       "raw-hex": 2
     },
-    "apps/desktop/src/renderer/collections/CollectionFrame.tsx": {
-      "raw-duration": 4
-    },
     "apps/desktop/src/renderer/collections/RecordPanel.tsx": {
       "raw-duration": 1
     },

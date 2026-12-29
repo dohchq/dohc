@@ -80,7 +80,7 @@ export const MARKDOWN_COMPONENTS = {
               <col key={index} style={{ minWidth: `${TABLE_CELL_MIN_WIDTH}px` }} />
             ))}
           </colgroup>
-          <tbody>{p.children}</tbody>
+          <tbody className="[&>tr]:hover:bg-hover">{p.children}</tbody>
         </table>
       </div>
     );

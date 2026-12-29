@@ -34,6 +34,7 @@ import { createWorkspaceAuthorityOwner } from "../../workspaces/workspaceAuthori
 import { WorkspaceFileListingCache } from "../../workspaces/workspaceFileListingCache";
 import { canvasFolder, newCanvas } from "./canvasStore";
 import { dismissOrphanedDraft, useAllOrphanedDrafts } from "../orphanedDrafts";
+import { seenCanvas } from "./seen";
 import { playSound } from "../sound";
 import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
@@ -137,6 +138,8 @@ async function openHome(
     // Refused with its batch once more, as recording ends between two batches.
     late?: string | undefined;
     activeRun?: boolean;
+    shared?: string;
+    unread?: string;
     lastRun?: object;
     // By Room, what an agent's own thread does with a message forwarded from it.
     rooms?: Record<string, { forwarded: boolean; waiting?: true }>;
@@ -178,6 +181,7 @@ async function openHome(
       return {
         channels: layouts.map((layout, index) => ({
           id: layout.roomId,
+          ...(held.shared === layout.roomId ? { roomShared: true } : {}),
           fileLinks: { kind: "any" },
           name: layout.channelName,
           folderPath: canvasFolder(layout.id),
@@ -296,7 +300,7 @@ async function openHome(
         chats: layouts.map(({ roomId }) => ({
           channelId: roomId,
           kind: "channel",
-          unreadCount: 0,
+          unreadCount: held.unread === roomId ? 1 : 0,
           activeRun,
           agentWork: { forwarded: false, lastRun, ...held.rooms?.[roomId] },
         })),
@@ -747,6 +751,98 @@ it("looks again after a lookup that failed for one widget, when the status chang
   home.failing.clear();
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 1 });
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("excludes the tab opened before the idle check and tracks later named edits on a cold tab", async () => {
+  const home = await openHome([card], undefined, undefined, LOCAL);
+  fireEvent.click(screen.getByRole("button", { name: "Fair" }));
+  await home.settle();
+  const idle = new Set<() => void>();
+  vi.stubGlobal("requestIdleCallback", (callback: () => void) => {
+    idle.add(callback);
+    return idle.size;
+  });
+  vi.stubGlobal("cancelIdleCallback", vi.fn());
+  const path = "Plans/Train.md";
+  home.known.set(reference, path);
+  home.texts.set(path, "Train");
+  await home.restart();
+  const shop = seenCanvas(HOME.workspaceId, home.ids[1]!);
+  const checked = vi.spyOn(shop, "closedPages");
+  fireEvent.click(screen.getByRole("button", { name: "Shop" }));
+  await home.settle();
+  const notes = seenCanvas(HOME.workspaceId, home.ids[2]!);
+  const cold = vi.spyOn(notes, "closedPages");
+  await home.after(() => {
+    for (const run of idle) run();
+  });
+  expect(cold).toHaveBeenCalled();
+  expect(checked).not.toHaveBeenCalled();
+  notes.rememberPages([{ ...card, source: { kind: "file", path } }]);
+  notes.file(card.id, "before");
+  notes.seen(card.id);
+  expect(notes.changed()).toBe(false);
+  const tokens = vi.fn(async () => ({ tokens: ["after"] }));
+  home.named.fileTokens = tokens;
+  const save = (file: string) =>
+    home.after(() =>
+      home.notifyRenderer({
+        workspaceId: HOME.workspaceId,
+        paths: [file],
+        pathSetChanged: false,
+      }),
+    );
+  await save("Plans/Other.md");
+  expect(tokens).not.toHaveBeenCalled();
+  await save(path);
+  expect(tokens).toHaveBeenCalledWith({ workspaceId: HOME.workspaceId, paths: [path] });
+  expect(notes.changed()).toBe(true);
+  tokens.mockResolvedValue({ tokens: ["before"] });
+  await save(path);
+  expect(notes.changed()).toBe(false);
+});
+
+it("keeps unread Room activity on an owned canvas with sharing on", async () => {
+  const home = await openHome([], undefined, undefined, LOCAL);
+  fireEvent.click(screen.getByRole("button", { name: "Fair" }));
+  await home.settle();
+  home.held.shared = "room-1";
+  home.held.unread = "room-1";
+  await home.restart();
+  expect(document.querySelector('[data-cv-tab="' + home.ids[1] + '"]')?.getAttribute("title")).toBe(
+    "Shop · Unread in Room",
+  );
+});
+
+it("points back to the right tab for Room and linked thread activity without opening other canvases", async () => {
+  const home = await openHome([], undefined, undefined, LOCAL);
+  fireEvent.click(screen.getByRole("button", { name: "Fair" }));
+  await home.settle();
+  const shop = document.querySelector('[data-cv-tab="' + home.ids[1] + '"]')!;
+  const notes = document.querySelector('[data-cv-tab="' + home.ids[2] + '"]')!;
+  home.held.unread = "room-1";
+  home.held.threads = [{ canvasId: home.ids[2]!, working: true }];
+  const reads = await home.after(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(shop.getAttribute("title")).toBe("Shop · Unread in Room");
+  expect(notes.getAttribute("title")).toBe("Notes · Agent working");
+  expect(reads).toMatchObject({ links: 0, runs: 1 });
+  expect(tabs().toSorted()).toEqual(["Fair", "Notes", "Shop"]);
+  await home.restart();
+  expect(
+    document.querySelector('[data-cv-tab="' + home.ids[1] + '"]')?.getAttribute("aria-description"),
+  ).toContain("Unread in Room");
+  delete home.held.unread;
+  home.held.threads = [{ canvasId: home.ids[2]!, working: false, waiting: true }];
+  await home.after(() => home.statusChanged(home.entry));
+  expect(document.querySelector('[data-cv-tab="' + home.ids[1] + '"]')?.getAttribute("title")).toBe(
+    "Shop",
+  );
+  await home.settle();
+  expect(document.querySelector('[data-cv-tab="' + home.ids[2] + '"]')?.getAttribute("title")).toBe(
+    "Notes · Agent waiting",
+  );
 });
 
 it("lights the Room an agent works in, and no other widget, until its run ends", async () => {
