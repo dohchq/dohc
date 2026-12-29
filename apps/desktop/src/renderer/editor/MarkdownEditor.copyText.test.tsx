@@ -38,11 +38,21 @@ function copiedText(editor: Editor, from: number, to: number): string {
 }
 
 describe("plain text copied from a note", () => {
-  const markdown = "Some **bold** and *em* and a [link](https://example.com).\n\n- one\n- two\n";
+  it("keeps the visible page name in a sentence or on its own", async () => {
+    const { editor } = await openLiveNote(
+      "**Refer to** [[plans/Launch.md|Launch plan]] before Friday.  \n[[Agenda]]",
+      "notes/copy.md",
+    );
+    const end = editor.state.doc.content.size - 1;
+    expect(copiedText(editor, 1, end)).toBe("Refer to Launch plan before Friday.\nAgenda");
+    expect(copiedText(editor, end - 1, end)).toBe("Agenda");
+  });
 
   it("is the Markdown of the blocks it holds", async () => {
+    const markdown =
+      "Some **bold** and *em* and a [link](https://example.com).\n\n- [[plans/Launch.md|Launch plan]]\n- two";
     const { editor } = await openLiveNote(markdown, "notes/copy.md");
     const text = copiedText(editor, 1, editor.state.doc.content.size - 1);
-    expect(text).toBe("Some **bold** and *em* and a [link](https://example.com).\n\n- one\n- two");
+    expect(text).toBe(markdown);
   });
 });
