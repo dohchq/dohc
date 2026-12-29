@@ -74,8 +74,8 @@ type Props = {
   // Moves when a pull or a version change may have changed what the canvas shows.
   revision: number;
   refreshing: boolean;
-  // Moves on every manual Refresh, sign-in and changed level, and soon after files change: the Room
-  // and apps check their access again.
+  // The Room and apps check access after a foreground refresh, sign-in or changed level,
+  // and soon after files change.
   checks: number;
   // Moves with it except as files change, so a list reads its grant again. Each read counts against
   // the few requests the owner's server gives this person and their agent for a list.

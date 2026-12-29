@@ -1587,14 +1587,16 @@ it("keeps the private question but drops edit consent when the received canvas c
       },
     });
   }
-  const { prepare, plan, question, allow, open, refresh } = await openPrivateQuestion((initial) => (
-    <Registry initial={initial} />
-  ));
-  const refreshAt = async (access: "comment" | "edit") => {
+  const { prepare, plan, question, allow, open, refresh, ask, chat } = await openPrivateQuestion(
+    (initial) => <Registry initial={initial} />,
+  );
+  const refreshAt = async (access: "comment" | "edit", start = refresh) => {
     registry = Promise.withResolvers<WorkspaceSummary>();
     refreshingAtPublication = undefined;
     prepare.mockClear();
-    await refresh();
+    await start();
+    expect(ask().disabled).toBe(true);
+    expect(prepare).not.toHaveBeenCalled();
     await act(async () => {
       registry.resolve(withShare({ access }));
       // Let the registry and the waiting Refresh finish in the same turn.
@@ -1606,12 +1608,13 @@ it("keeps the private question but drops edit consent when the received canvas c
   await refreshAt("edit");
   expect(allow()?.checked).toBe(true);
   // Both levels can post to the very same Room.
-  prepare.mockResolvedValue({
+  const comment = {
     ...plan,
     revision: "comment",
     canEdit: false,
     work: [{ kind: "page", name: "Plan.md", canEdit: false }],
-  });
+  };
+  prepare.mockResolvedValue(comment);
   await refreshAt("comment");
   expect(allow()).toBeNull();
   expect(screen.getByText("Page · Plan.md").parentElement?.textContent).toContain("Read only");
@@ -1620,6 +1623,34 @@ it("keeps the private question but drops edit consent when the received canvas c
   prepare.mockResolvedValue(plan);
   await refreshAt("edit");
   expect(allow()?.checked).toBe(false);
+  fireEvent.click(allow()!);
+
+  // A background check can also start a foreground refresh to confirm an upgrade.
+  prepare.mockResolvedValue(comment);
+  await refreshAt("comment");
+  fake("refreshSharedView").mockResolvedValueOnce({
+    ...UNCHANGED({ workspaceId: ID }),
+    probed: true,
+    levelChanged: true,
+  });
+  fake("checkSharedViewAccess").mockResolvedValueOnce({
+    status: "current",
+    access: "comment",
+    relayStatesMore: true,
+  });
+  prepare.mockResolvedValue(plan);
+  await refreshAt("edit", () =>
+    act(async () => {
+      chat.emit({ workspaceId: ID, pullShare: true });
+    }),
+  );
+  expect(
+    called("refreshSharedView")
+      .slice(-2)
+      .map(([input]) => input.trigger),
+  ).toEqual(["background", "manual"]);
+  expect(allow()?.checked).toBe(false);
+  expect(screen.getByDisplayValue("Check the draft.")).toBe(question);
   fireEvent.click(allow()!);
   fireEvent.click(screen.getByRole("button", { name: "Close private question" }));
   expect((await open()).value).toBe("Check the draft.");
@@ -1633,8 +1664,9 @@ it("keeps typing in a private question when an access check fails and hides unve
   await refresh();
   question.focus();
   question.setSelectionRange(5, 5);
-  prepare.mockRejectedValueOnce(new Error("Check your access."));
+  prepare.mockClear().mockRejectedValueOnce(new Error("Check your access."));
   await act(async () => rerender({ access: "comment" }));
+  expect(prepare).toHaveBeenCalledTimes(1);
   expect(panel.getByRole("alert").textContent).toContain("Check your access.");
   expect(document.activeElement).toBe(question);
   expect(question.selectionStart).toBe(5);

@@ -364,7 +364,7 @@ function View(props: SharedWorkspaceViewProps) {
 
   const [epoch, setEpoch] = useState(0);
   const [editVerified, setEditVerified] = useState(0);
-  // Each manual Refresh, changed or not: a canvas's lists read their grants again. So does a changed level.
+  // A canvas's lists read their grants after each foreground refresh and each changed level.
   const [refreshed, setRefreshed] = useState(0);
   // Rises when the canvas's Room can't be followed, and when it can again: the canvas asks about it.
   const [roomChecks, setRoomChecks] = useState(0);
@@ -402,7 +402,6 @@ function View(props: SharedWorkspaceViewProps) {
   );
   const [foregroundRefreshes, setForegroundRefreshes] = useState(0);
   const refreshing = foregroundRefreshes > 0;
-  const pressedRefresh = useRef(0);
   const listSince = useRef(0);
   const [excluded, setExcluded] = useState<Parameters<typeof shareUnjournalableNotice>[0]>([]);
   const [dismissedGeneration, setDismissedGeneration] = useState<number | null>(null);
@@ -442,7 +441,6 @@ function View(props: SharedWorkspaceViewProps) {
       if (ended) return "ended";
       const background = trigger !== "manual" && trigger !== "stated-level";
       const retry = () => void refreshRef.current();
-      const pressed = trigger === "manual";
       // A pull can bring a new Collection, which opens from the list of Collections.
       const reload = () => Promise.all([reloadFiles(), lookAgain(!background)]);
       const repaint = async () => {
@@ -450,8 +448,7 @@ function View(props: SharedWorkspaceViewProps) {
         if (!admission.superseded) setEpoch((n) => n + 1);
       };
       if (!background) setForegroundRefreshes((n) => n + 1);
-      const pressedAt = Date.now();
-      if (pressed) pressedRefresh.current += 1;
+      const startedAt = Date.now();
       try {
         const outcome = await bridge().refreshSharedView({
           workspaceId,
@@ -511,13 +508,12 @@ function View(props: SharedWorkspaceViewProps) {
         reportShellError("dohc could not refresh the shared view.", error, retry);
         return "stale";
       } finally {
-        if (pressed) pressedRefresh.current -= 1;
         // A failed Refresh asks again too, so nothing shown outlasts a check it failed.
-        if (pressed && !admission.superseded) {
-          listSince.current = Math.max(listSince.current, pressedAt);
+        if (!background && !admission.superseded) {
+          listSince.current = Math.max(listSince.current, startedAt);
           setRefreshed((n) => n + 1);
+          setForegroundRefreshes((n) => n - 1);
         }
-        if (!background && !admission.superseded) setForegroundRefreshes((n) => n - 1);
       }
     },
     [
@@ -611,9 +607,9 @@ function View(props: SharedWorkspaceViewProps) {
     seenAccess.current.access = access;
     if (!before) return;
     listSince.current = Date.now();
-    // A manual Refresh covers the new level, including when its completion and
+    // A foreground refresh covers the new level, including when its completion and
     // the registry's access update land in the same commit.
-    if (pressedRefresh.current === 0 && lastRefresh === refreshed) setRefreshed((n) => n + 1);
+    if (!refreshing && lastRefresh === refreshed) setRefreshed((n) => n + 1);
     const words = `${view.sharerName || granter} changed your access to ${LEVEL_WORDS[access]}.`;
     if (shareAccessRank(access) < shareAccessRank(before))
       showWarningNotice(words, { change: true, identity: "share-level-lowered" });
@@ -623,6 +619,7 @@ function View(props: SharedWorkspaceViewProps) {
     }
   }, [
     access,
+    refreshing,
     refreshed,
     membership,
     ended,
