@@ -2,6 +2,7 @@ import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { each, isFields, okAnswer, segment, text } from "./api";
 import { ServerError, type ServerClient } from "./client";
 import { sleep } from "./deviceFlow";
+import { asked } from "./readLane";
 
 export interface SearchHit {
   readonly path: string;
@@ -117,7 +118,7 @@ export async function searchWorkspace(
         (body) => (okAnswer(body)?.preparing === true ? "preparing" : readSearchAnswer(body)),
         { query, limit: 20 },
         // The server holds these on purpose, which says nothing about the link.
-        { signal, held: true },
+        { signal, held: true, turn: asked() },
       );
     } catch (error) {
       if (signal.aborted) throw error;

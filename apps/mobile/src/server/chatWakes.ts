@@ -12,6 +12,7 @@ import { z } from "zod";
 import { isFields, okAnswer, parse, segment, text } from "./api";
 import { isRefusalReason } from "./chatWrites";
 import { REQUEST_TIMEOUT_MS, ServerError, type ServerClient } from "./client";
+import { asked, type Turn } from "./readLane";
 import { fetchSharedStreamContext, isCursor, type MissingChat } from "./workspaceReads";
 
 // The relay also sends lane permissions. Older replies can omit fields that only the lane reader uses.
@@ -59,6 +60,7 @@ export function readChatContext(
   signal: AbortSignal,
   before?: number,
   fresh = false,
+  turn: Turn = asked(),
 ): Promise<ChatContextPage | MissingChat> {
   const read = (body: unknown): ChatContextPage | MissingChat | null => {
     const answer = okAnswer(body);
@@ -84,13 +86,13 @@ export function readChatContext(
     return { kind: "context", mentions, wakes, wakeCursor, nextBefore };
   };
   if (target.kind === "stream")
-    return fetchSharedStreamContext(client, workspaceId, target.groupId, read, signal, fresh);
+    return fetchSharedStreamContext(client, workspaceId, target.groupId, read, signal, turn, fresh);
   return client.send(
     "POST",
     `/sync/${segment(workspaceId)}/ops/chatContext`,
     read,
     { threadId: target.threadId, ...(before === undefined ? {} : { before }) },
-    { signal },
+    { signal, turn },
   );
 }
 
@@ -113,13 +115,14 @@ export async function readConversationWakes(
   target: WakeTarget,
   signal: AbortSignal,
   fresh = false,
+  turn: Turn = asked(),
 ): Promise<ConversationContext | MissingChat> {
   const mentions = new Map<string, PhoneMentionCandidate>();
   const wakes: PhoneChatWake[] = [];
   let wakeCursor: string | null = null;
   let before: number | undefined;
   for (;;) {
-    const page = await readChatContext(client, workspaceId, target, signal, before, fresh);
+    const page = await readChatContext(client, workspaceId, target, signal, before, fresh, turn);
     if (page.kind === "missing") return page;
     for (const row of page.mentions)
       if (mentions.size < PHONE_MENTION_CANDIDATES_MAX) mentions.set(JSON.stringify(row), row);

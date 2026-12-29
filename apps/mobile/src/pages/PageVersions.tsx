@@ -62,7 +62,8 @@ function VersionList(props: {
   const router = useRouter();
   const signIn = useSignIn();
   const read = useCallback(
-    (client: ServerClient) => listPageVersions(client, workspaceId, { path, objectId }),
+    (client: ServerClient, signal: AbortSignal) =>
+      listPageVersions(client, workspaceId, { path, objectId }, signal),
     [workspaceId, path, objectId],
   );
   const { load, reload } = useServerList(signIn, read);

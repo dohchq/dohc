@@ -86,11 +86,12 @@ function VersionScreen({
   const [shown, setShown] = useState<Shown>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    let current = true;
+    const closing = new AbortController();
+    const { signal } = closing;
     setShown({ kind: "loading" });
-    fetchPageVersion(signIn.client, workspaceId, { path, objectId }, momentId).then(
+    fetchPageVersion(signIn.client, workspaceId, { path, objectId }, momentId, signal).then(
       (found) => {
-        if (!current || !signIn.isCurrent()) return;
+        if (signal.aborted || !signIn.isCurrent()) return;
         setShown(
           typeof found === "string"
             ? {
@@ -105,12 +106,10 @@ function VersionScreen({
       },
       (error: unknown) => {
         const problem = shownProblem(error);
-        if (current && signIn.isCurrent() && problem) setShown({ kind: "failed", problem });
+        if (!signal.aborted && signIn.isCurrent() && problem) setShown({ kind: "failed", problem });
       },
     );
-    return () => {
-      current = false;
-    };
+    return () => closing.abort();
   }, [signIn, workspaceId, path, objectId, momentId, attempt]);
 
   const mounted = useMounted();

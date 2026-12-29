@@ -12,7 +12,7 @@ import { appOperations, PhoneApp } from "./phoneApps";
 import { collectionOperations, PhoneCollection } from "./phoneCollections";
 import { readDocumentCollections, DocumentCollectionSummary } from "./phoneDocumentCollections";
 import { readSketch, SketchReadResult } from "./phoneSketches";
-import { readLane } from "./readLane";
+import { nextOrder, readLane, type Turn } from "./readLane";
 import {
   cursorCovers,
   earlierCursor,
@@ -135,6 +135,8 @@ export interface View<T> {
     client: ServerClient,
     workspaceId: string,
     signal: AbortSignal,
+    /** For a read the relay's copy answers. Without one, it goes as a read the person asked for. */
+    turn?: Turn,
     held?: T | null,
   ): Promise<
     Omit<Read<T>, "cursor"> & {
@@ -407,7 +409,8 @@ export const views = {
       codec: StreamOrMissing.refine(
         (value) => value.kind === "missing" || value.groupId === groupId,
       ),
-      read: (client, workspaceId, signal) => readStream(client, workspaceId, groupId, signal),
+      read: (client, workspaceId, signal, turn) =>
+        readStream(client, workspaceId, groupId, signal, turn),
       carry(previous, next) {
         if (next.kind === "missing") return previous?.kind === "missing" ? previous : next;
         if (previous?.kind !== "stream") return next;
@@ -446,7 +449,8 @@ export const views = {
     return {
       id: `lanes:${groupId}`,
       codec: LanesOrMissing,
-      read: (client, workspaceId, signal) => readStreamLanes(client, workspaceId, groupId, signal),
+      read: (client, workspaceId, signal, turn) =>
+        readStreamLanes(client, workspaceId, groupId, signal, turn),
       affectedBy(changes, known) {
         if (changes.chats === undefined) return false;
         if (changes.chats.length === 0 || known.chats === null) return true;
@@ -464,8 +468,8 @@ export const views = {
     return {
       id: `thread:${threadId}`,
       codec: ThreadOrMissing,
-      read: (client, workspaceId, signal, held) =>
-        readThread(client, workspaceId, threadId, signal, held),
+      read: (client, workspaceId, signal, turn, held) =>
+        readThread(client, workspaceId, threadId, signal, turn, held),
       carry(previous, next) {
         if (next.kind === "missing") return previous?.kind === "missing" ? previous : next;
         if (previous?.kind !== "thread") return next;
@@ -493,7 +497,8 @@ export const views = {
       // It says which comments only the owner reads, which any change can end.
       mustConfirm: true,
       codec: FileChatsRead,
-      read: (client, workspaceId, signal) => readFileChats(client, workspaceId, path, signal),
+      read: (client, workspaceId, signal, turn) =>
+        readFileChats(client, workspaceId, path, signal, turn),
       threads: (value) => value.threads.map((thread) => thread.id),
       affectedBy(changes, known, value) {
         if (changes.chats !== undefined) return true;
@@ -523,7 +528,8 @@ export const views = {
     return {
       id: `page:${path}`,
       codec: PageRead,
-      read: (client, workspaceId, signal) => readPage(client, workspaceId, path, signal),
+      read: (client, workspaceId, signal, turn) =>
+        readPage(client, workspaceId, path, signal, turn),
       carry(previous, next) {
         if (next.kind !== "missing") return next;
         const last =
@@ -593,7 +599,8 @@ export const views = {
     return {
       id: `sketch:${path}`,
       codec: SketchReadResult,
-      read: (client, workspaceId, signal) => readSketch(client, workspaceId, path, signal),
+      read: (client, workspaceId, signal, turn) =>
+        readSketch(client, workspaceId, path, signal, turn),
       affectedBy(changes, known, value) {
         if (changes.files === undefined) return false;
         const changedSince = known.changedFileIdsSinceFiles;
@@ -1212,6 +1219,12 @@ let instances = 0;
 
 interface Entry {
   readonly view: View<unknown>;
+  /** When a screen last started showing it or a person asked for it, or 0. The newest reads first. */
+  order: number;
+  /** Its last screen closed since its latest read started, and nothing has asked for it again. */
+  left?: boolean;
+  /** How many callers of `refresh` wait for its read. */
+  awaited?: number;
   state: ViewState<unknown>;
   readonly listeners: Set<() => void>;
   stale: boolean;
@@ -1341,6 +1354,7 @@ export function createWorkspaceData(options: {
     previous: readonly ChatGroup[],
     from: string,
     signal: AbortSignal,
+    turn: Turn,
   ): Promise<Read<readonly ChatGroup[]>> {
     try {
       const { value, cursor: at } = await readChangedChats(
@@ -1349,6 +1363,7 @@ export function createWorkspaceData(options: {
         previous,
         changed,
         signal,
+        turn,
       );
       // It holds only the changes the feed has named, so it is no newer than the feed was as it started.
       if (floorOf(at) === floorOf(from)) return { value, cursor: earlierCursor(at, from) };
@@ -1357,7 +1372,7 @@ export function createWorkspaceData(options: {
         throw error;
       if (error.status === 400) readsChangedChats = false;
     }
-    return views.chats.read(signIn.client, workspaceId, signal);
+    return views.chats.read(signIn.client, workspaceId, signal, turn);
   }
   const withCleared = (groups: readonly ChatGroup[] | null) =>
     clearing.size === 0
@@ -1400,9 +1415,9 @@ export function createWorkspaceData(options: {
     };
     if (cleared()) return;
     const inFlight = entries.get(views.chats.id)?.inFlight;
-    if (!inFlight) return void store.refresh(views.chats);
+    if (!inFlight) return void readAgain(views.chats);
     void inFlight.then(() => {
-      if (live() && clearing.get(threadId) === found && !cleared()) void store.refresh(views.chats);
+      if (live() && clearing.get(threadId) === found && !cleared()) void readAgain(views.chats);
     });
   }
   function seed(
@@ -1627,6 +1642,7 @@ export function createWorkspaceData(options: {
         : { value: null, loading: restoring, problem: null, failures: 0 };
       found = {
         view,
+        order: 0,
         state,
         listeners: new Set(),
         stale: false,
@@ -1724,6 +1740,7 @@ export function createWorkspaceData(options: {
     target.ahead = null;
     target.liveWait = null;
     target.closing = false;
+    target.left = false;
     target.readStartedAt = Date.now();
     if (typeof by === "string") {
       // A screen's or feed's read starts after every change reported so far, so it answers them all.
@@ -1745,8 +1762,20 @@ export function createWorkspaceData(options: {
       for (const [threadId, found] of retiring)
         if (clearing.get(threadId) === found) clearing.delete(threadId);
     };
+    // While it waits to be sent, a newer read or the last screen closing makes it pointless.
+    let unsent = false;
+    const turn: Turn = {
+      get order() {
+        return target.order;
+      },
+      stillWanted() {
+        const shows = !target.left || target.awaited || target.liveHolds || target.closing;
+        unsent = !target.reads.isLatest(request) || !shows;
+        return !unsent;
+      },
+    };
     let ask = (signal: AbortSignal) =>
-      target.view.read(signIn.client, workspaceId, signal, target.state.value);
+      target.view.read(signIn.client, workspaceId, signal, turn, target.state.value);
     if (target.view.id === views.chats.id) {
       // A mark the server took shows once this read lands, so its thread is asked for too.
       const changed = new Set([...(chatsChanged ?? []), ...retiring.map(([threadId]) => threadId)]);
@@ -1760,7 +1789,7 @@ export function createWorkspaceData(options: {
         changed.size > 0 &&
         changed.size <= PHONE_CHAT_THREADS_MAX
       )
-        ask = (signal) => readChats(changed, previous, from, signal);
+        ask = (signal) => readChats(changed, previous, from, signal, turn);
       chatsChanged = null;
       chatsChangedSinceRead = new Set();
     }
@@ -1855,6 +1884,13 @@ export function createWorkspaceData(options: {
         if (!live() || !target.reads.isLatest(request)) return;
         if (target.view.id === views.files.id) filesChangedSinceRead = null;
         if (isGone(error)) return gone();
+        if (unsent && error instanceof ServerError && error.problem === "cancelled") {
+          forget(target);
+          // A screen opened again just as it was given up.
+          if (target.listeners.size > 0) void read(target);
+          else if (target.stale) markStale(target);
+          return;
+        }
         if (retiring.length > 0) {
           retire();
           showChats();
@@ -2278,6 +2314,21 @@ export function createWorkspaceData(options: {
     }
   }
 
+  async function readAgain(view: View<unknown>, invalidate = false) {
+    const target = entry(view);
+    if (restoring && restored) await restored;
+    // After a write the old value is only an offline fallback, even if
+    // this read fails, is superseded, or the app has just gone to sleep.
+    if (invalidate) markStale(target);
+    if (!live()) return;
+    target.awaited = (target.awaited ?? 0) + 1;
+    try {
+      await read(target);
+    } finally {
+      target.awaited -= 1;
+    }
+  }
+
   const store: WorkspaceData = {
     workspaceId,
     isOpen: () => !stopped,
@@ -2286,6 +2337,8 @@ export function createWorkspaceData(options: {
     subscribe(view, listener) {
       const target = entry(view);
       target.listeners.add(listener);
+      target.order = nextOrder();
+      target.left = false;
       if (target.listeners.size === 1) {
         // A read from before anything listened, as after a widget is saved, may be of another object at the same path.
         if (view.mustConfirm && (target.inFlight || target.state.readAt !== undefined)) {
@@ -2300,12 +2353,15 @@ export function createWorkspaceData(options: {
       shown(target);
       return () => {
         // It stays tracked, so the feed still marks its saved row.
-        if (target.listeners.delete(listener) && view.mustConfirm && target.listeners.size === 0)
-          forget(target);
+        if (!target.listeners.delete(listener) || target.listeners.size > 0) return;
+        target.left = true;
+        if (view.mustConfirm) forget(target);
       };
     },
     prefetch(view) {
       const target = entry(view);
+      target.order = nextOrder();
+      target.left = false;
       if (target.onDisk && hydrateTarget(target)) return;
       if (!target.ahead?.promote() && due(target)) void read(target);
     },
@@ -2340,6 +2396,8 @@ export function createWorkspaceData(options: {
     retry(view) {
       if (hasGone) return options.reopen?.();
       const target = entry(view);
+      target.order = nextOrder();
+      target.left = false;
       if (live() && !target.state.loading) void read(target);
     },
     refresh(view, refreshOptions) {
@@ -2347,14 +2405,8 @@ export function createWorkspaceData(options: {
         options.reopen?.();
         return Promise.resolve();
       }
-      const target = entry(view);
-      const start = async () => {
-        // After a write the old value is only an offline fallback, even if
-        // this read fails, is superseded, or the app has just gone to sleep.
-        if (refreshOptions?.invalidate) markStale(target);
-        if (live()) await read(target);
-      };
-      return restoring && restored ? restored.then(start) : start();
+      entry(view).order = nextOrder();
+      return readAgain(view, refreshOptions?.invalidate);
     },
     holdLive(view) {
       const target = entry(view);

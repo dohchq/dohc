@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { ReportedAgent } from "@dohc/interface-words/notices";
 import { each, isFields, okAnswer, parse, segment, text, type Model } from "./api";
 import { createSharedFlights, REQUEST_TIMEOUT_MS, ServerError, type ServerClient } from "./client";
+import { asked, type Turn } from "./readLane";
 
 /** A read's value, and the feed's cursor for what the server's copy had synced when it answered. */
 export interface Read<T> {
@@ -36,6 +37,8 @@ export function operation<T>(
   args: object,
   read: (result: unknown) => T | null,
   signal: AbortSignal,
+  /** For an operation the relay's copy answers. */
+  turn?: Turn,
 ): Promise<Read<T>> {
   return client.send(
     "POST",
@@ -50,7 +53,7 @@ export function operation<T>(
       return value === null ? null : { value, cursor: answer.cursor };
     },
     args,
-    { signal },
+    { signal, turn },
   );
 }
 
@@ -67,6 +70,7 @@ export async function readFiles(
   client: ServerClient,
   workspaceId: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
 ): Promise<Read<readonly WorkspaceFile[]> & { readonly unsettled?: true }> {
   const read = await operation(
     client,
@@ -87,6 +91,7 @@ export async function readFiles(
         : null;
     },
     signal,
+    turn,
   );
   return {
     value: read.value.files,
@@ -133,6 +138,7 @@ export async function readChats(
   client: ServerClient,
   workspaceId: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
 ): Promise<Read<readonly ChatGroup[]>> {
   const read = await operation(
     client,
@@ -147,6 +153,7 @@ export async function readChats(
       return { groups, missingChatLanes: missingLanes(answer.groups) };
     },
     signal,
+    turn,
   );
   return {
     value: read.value.groups,
@@ -169,6 +176,7 @@ export function readChangedChats(
   previous: readonly ChatGroup[],
   changed: ReadonlySet<string>,
   signal: AbortSignal,
+  turn: Turn,
 ): Promise<Read<readonly ChatGroup[]>> {
   return operation(
     client,
@@ -188,6 +196,7 @@ export function readChangedChats(
       return groups.every((group) => group !== null) ? groups : null;
     },
     signal,
+    turn,
   );
 }
 
@@ -407,6 +416,7 @@ export function readStream(
   workspaceId: string,
   groupId: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
 ): Promise<Read<GroupStream | MissingChat>> {
   return operation<GroupStream | MissingChat>(
     client,
@@ -435,6 +445,7 @@ export function readStream(
       };
     },
     signal,
+    turn,
   );
 }
 
@@ -448,14 +459,16 @@ const StreamLanes = z.object({
 export type StreamLanes = Model<typeof StreamLanes>;
 export const LanesOrMissing = z.union([StreamLanes, MissingChat]);
 
-const streamContextFlights = new WeakMap<
-  ServerClient,
-  ReturnType<typeof createSharedFlights<unknown>>
->();
+interface StreamContexts {
+  readonly flights: ReturnType<typeof createSharedFlights<unknown>>;
+  /** Who shares each request. */
+  readonly readers: Map<string, { readonly turn: Turn; readonly signal: AbortSignal }[]>;
+}
+const streamContexts = new WeakMap<ServerClient, StreamContexts>();
 
 /**
  * Shares one in-flight `POST /sync/<ws>/ops/chatContext` (`{ group }`) request
- * between concurrent stream-lanes and wake-context readers.
+ * between concurrent stream-lanes and wake-context readers. It takes the turn of whichever still wants it and goes first.
  */
 export async function fetchSharedStreamContext<T>(
   client: ServerClient,
@@ -463,26 +476,50 @@ export async function fetchSharedStreamContext<T>(
   groupId: string,
   parse: (body: unknown) => T | null,
   signal: AbortSignal,
+  turn: Turn,
   fresh = false,
 ): Promise<T> {
-  const send = (sharedSignal: AbortSignal) =>
+  const send = (sharedSignal: AbortSignal, sharedTurn: Turn) =>
     client.send(
       "POST",
       `/sync/${segment(workspaceId)}/ops/chatContext`,
       (body) => (body === undefined ? null : body),
       { group: groupId },
-      { signal: sharedSignal },
+      { signal: sharedSignal, turn: sharedTurn },
     );
   let raw: unknown;
   if (fresh) {
-    raw = await send(signal);
+    raw = await send(signal, turn);
   } else {
-    let flights = streamContextFlights.get(client);
-    if (!flights) {
-      flights = createSharedFlights<unknown>();
-      streamContextFlights.set(client, flights);
-    }
-    raw = await flights.get(JSON.stringify([workspaceId, groupId]), signal, send);
+    const { flights, readers } = streamContexts.get(client) ?? {
+      flights: createSharedFlights<unknown>(),
+      readers: new Map(),
+    };
+    streamContexts.set(client, { flights, readers });
+    const key = JSON.stringify([workspaceId, groupId]);
+    const own = { turn, signal };
+    const answer = flights.get(key, signal, (sharedSignal) => {
+      const sharing = [own];
+      readers.set(key, sharing);
+      const wanting = () =>
+        sharing.filter((each) => !each.signal.aborted && each.turn.stillWanted?.() !== false);
+      return send(sharedSignal, {
+        get order() {
+          return Math.max(...wanting().map((each) => each.turn.order));
+        },
+        stillWanted() {
+          if (wanting().length > 0) return true;
+          // A reader that comes after this starts a request of its own.
+          flights.drop(key);
+          return false;
+        },
+      }).finally(() => {
+        if (readers.get(key) === sharing) readers.delete(key);
+      });
+    });
+    const sharing = readers.get(key);
+    if (sharing && !sharing.includes(own)) sharing.push(own);
+    raw = await answer;
   }
   const parsed = parse(raw);
   if (parsed === null) throw new ServerError("invalid", 200);
@@ -498,6 +535,7 @@ export function readStreamLanes(
   workspaceId: string,
   groupId: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
 ): Promise<Read<StreamLanes | MissingChat>> {
   return fetchSharedStreamContext<Read<StreamLanes | MissingChat>>(
     client,
@@ -517,6 +555,7 @@ export function readStreamLanes(
       return value && { value, cursor: answer.cursor };
     },
     signal,
+    turn,
   );
 }
 
@@ -615,10 +654,11 @@ export async function readThread(
   workspaceId: string,
   threadId: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
   held?: ChatThread | MissingChat | null,
 ): Promise<Read<ChatThread | MissingChat>> {
   const read = (args: object, answer: (result: unknown) => ChatThread | MissingChat | null) =>
-    operation(client, workspaceId, "chat", { threadId, ...args }, answer, signal);
+    operation(client, workspaceId, "chat", { threadId, ...args }, answer, signal, turn);
   if (held?.kind === "thread" && held.blocks?.tags.length && tagsFit(held.messages, held.blocks)) {
     const { blocks } = held;
     try {
@@ -645,6 +685,7 @@ export function readFileChats(
   workspaceId: string,
   path: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
 ): Promise<Read<FileChatsRead>> {
   return operation<FileChatsRead>(
     client,
@@ -658,6 +699,7 @@ export function readFileChats(
       return { fileObjectId, threads };
     },
     signal,
+    turn,
   );
 }
 
@@ -704,6 +746,7 @@ export function readPage(
   workspaceId: string,
   path: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
 ): Promise<Read<PageRead>> {
   return operation<PageRead>(
     client,
@@ -719,6 +762,7 @@ export function readPage(
       return { kind: "page", markdown, ...(objectId === undefined ? {} : { objectId }) };
     },
     signal,
+    turn,
   );
 }
 

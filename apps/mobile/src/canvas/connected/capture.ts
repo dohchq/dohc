@@ -9,7 +9,7 @@ import { z } from "zod";
 import type { SignIn } from "../../server/account";
 import type { Model } from "../../server/api";
 import { fileWriteOperations } from "../../server/fileWrites";
-import { canvasView } from "./marker";
+import { readLayout } from "./marker";
 
 /** Kept with the capture. A canvas with the same title or folder is not enough. */
 export const CaptureCanvas = z.strictObject({
@@ -31,7 +31,9 @@ export async function placeCapture(
   signal: AbortSignal,
 ) {
   const { id, objectId, roomId, channelName } = canvas;
-  const { value } = await canvasView(id, objectId).read(signIn.client, workspaceId, signal);
+  // It runs behind whatever screen shows, so it goes last, and takes no place among the layouts the canvas reads.
+  const last = { order: 0 };
+  const { value } = await readLayout(signIn.client, workspaceId, id, signal, last);
   if (
     signal.aborted ||
     !signIn.isCurrent() ||

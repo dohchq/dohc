@@ -1,5 +1,5 @@
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createServerClient } from "./client";
 import { testServer } from "./testServer";
@@ -113,6 +113,31 @@ describe("the account's unread state", () => {
       markThreadRead(failed.client, "ws-a", "thread-1", "message-2", signal),
     ).rejects.toMatchObject({ problem: "invalid" });
   });
+});
+
+it("sends a chat's shared context in the turn of its newest reader, and not at all once none wants it", async () => {
+  const { server, client } = serveOps("chatContext", {});
+  const hung = () => new Promise<never>(() => {});
+  server.on("POST", "/sync/ws-a/ops/chat", hung);
+  server.on("POST", "/sync/ws-a/ops/chatContext", hung);
+  const { signal } = new AbortController();
+  const stream = (group: string, order: number) =>
+    void readStream(client, "ws-a", group, signal, { order }).catch(() => {});
+  const sent = () => server.calls.map(({ body }) => (body as { group: string }).group);
+  for (let n = 0; n < 4; n += 1) stream(`held-${n}`, 1);
+  await vi.waitFor(() => expect(sent()).toHaveLength(4));
+  let wanted = true;
+  const lanes = (group: string, order: number) =>
+    readStreamLanes(client, "ws-a", group, signal, { order, stillWanted: () => wanted });
+  void lanes("shared", 2).catch(() => {});
+  for (let n = 0; n < 3; n += 1) stream(`under-${n}`, 3);
+  void lanes("shared", 4).catch(() => {});
+  await vi.waitFor(() => expect(sent()).toHaveLength(8));
+  expect(sent()[4]).toBe("shared");
+  const unwanted = lanes("left", 5);
+  wanted = false;
+  await expect(unwanted).rejects.toMatchObject({ problem: "cancelled" });
+  expect(sent()).not.toContain("left");
 });
 
 describe("a stream's lanes", () => {
