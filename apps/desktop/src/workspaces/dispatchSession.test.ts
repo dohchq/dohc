@@ -1,28 +1,21 @@
+import { mkdir, rename } from "node:fs/promises";
+import { join } from "node:path";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { mockDaemonSessions } from "../testing/liveEngineSessions";
-import { DISPATCH_SESSION_MAX_AGE_MS, dispatchSessionFor } from "./dispatchSession";
+import {
+  createDispatchSessions,
+  DISPATCH_SESSION_MAX_AGE_MS,
+  MAX_KEPT_DISPATCH_SESSIONS,
+} from "./dispatchSession";
 import { createTestScratch } from "./testTemp";
 import { createWorkspaceEngineCapture } from "./workspaceEngineCapture";
 
-it("keeps the session for the same folder until it is old, and replaces it for another or unknown folder", () => {
-  const folder = { dev: 1n, ino: 7n };
-  const first = dispatchSessionFor(null, folder, 1_000);
-  expect(first).toEqual({ folder, openedAtMs: 1_000 });
+afterEach(() => void vi.restoreAllMocks());
 
-  const lastMoment = 1_000 + DISPATCH_SESSION_MAX_AGE_MS - 1;
-  expect(dispatchSessionFor(first, { ...folder }, lastMoment)).toBe(first);
-  expect(dispatchSessionFor(first, folder, lastMoment + 1)).not.toBe(first);
-  expect(dispatchSessionFor(first, { dev: 1n, ino: 8n }, 2_000)).not.toBe(first);
-
-  // A missing folder, or a disk without file numbers, reopens on every pass.
-  const unknown = dispatchSessionFor(first, null, 2_000);
-  expect(unknown).not.toBe(first);
-  expect(dispatchSessionFor(unknown, null, 2_001)).not.toBe(unknown);
-});
-
-it("opens the engine session once across background passes, where an ordinary stop closes it", async () => {
-  const rootPath = await createTestScratch("dohc-dispatch-session-");
+it("reuses one engine session across passes, and opens another when it can no longer be trusted", async () => {
+  const rootPath = join(await createTestScratch("dohc-dispatch-session-"), "home");
+  await mkdir(rootPath);
   const workspaceId = "dispatch-session";
   const requests: { method: string }[] = [];
   const workspace = { workspaceId, rootPath, attachmentId: Symbol(workspaceId) };
@@ -32,17 +25,68 @@ it("opens the engine session once across background passes, where an ordinary st
     loopback: new VersionedLoopbackEngine(),
     requests: requests as never,
   });
-  const pass = async (keepSession: boolean) => {
-    const capture = createWorkspaceEngineCapture({ ...workspace, rustEngineSessions, keepSession });
+  const sessions = createDispatchSessions((closed) => rustEngineSessions.closeWorkspace(closed));
+  let signedIn = true;
+  const pass = async () => {
+    const capture = createWorkspaceEngineCapture({
+      ...workspace,
+      rustEngineSessions,
+      keepSession: true,
+    });
     await capture.flush();
     await capture.stop();
+    return sessions.endPass(workspace, () => signedIn);
   };
-  const count = (method: string) => requests.filter((request) => request.method === method).length;
+  const opens = () => requests.filter(({ method }) => method === "workspace.open").length;
 
-  await pass(true);
-  await pass(true);
-  expect([count("workspace.open"), count("workspace.close")]).toEqual([1, 0]);
+  expect([await pass(), await pass(), await pass()]).toEqual([false, true, true]);
+  expect(opens()).toBe(2);
 
-  await pass(false);
-  expect([count("workspace.open"), count("workspace.close")]).toEqual([1, 1]);
+  // Opening the workspace by hand reads its folder again.
+  await sessions.close(workspace.attachmentId);
+  expect(rustEngineSessions.currentBinding(workspace)).toBeNull();
+  expect([await pass(), await pass()]).toEqual([false, true]);
+
+  // Another folder now sits at the path.
+  await rename(rootPath, `${rootPath}-moved`);
+  await mkdir(rootPath);
+  expect([await pass(), await pass()]).toEqual([false, true]);
+
+  const now = performance.now() + DISPATCH_SESSION_MAX_AGE_MS;
+  const clock = vi.spyOn(performance, "now").mockReturnValue(now);
+  expect(await pass()).toBe(false);
+  clock.mockRestore();
+
+  // The account changed while a pass ran, so neither that pass nor the next trusts the session.
+  expect(await pass()).toBe(true);
+  signedIn = false;
+  expect(await pass()).toBe(false);
+  expect(rustEngineSessions.currentBinding(workspace)).toBeNull();
+  signedIn = true;
+  expect(await pass()).toBe(false);
+});
+
+it("keeps a limited number of sessions, and asks again after a close that failed", async () => {
+  const rootPath = await createTestScratch("dohc-dispatch-session-");
+  let failing = false;
+  const sessions = createDispatchSessions(async () => {
+    if (failing) throw new Error("close failed");
+  });
+  const homes = Array.from({ length: MAX_KEPT_DISPATCH_SESSIONS + 1 }, (_, index) => ({
+    workspaceId: `home-${index}`,
+    rootPath,
+    attachmentId: Symbol(`home-${index}`),
+  }));
+  const endAll = async () => {
+    const kept: boolean[] = [];
+    for (const home of homes) kept.push(await sessions.endPass(home, () => true));
+    return kept.filter(Boolean).length;
+  };
+  expect([await endAll(), await endAll()]).toEqual([0, MAX_KEPT_DISPATCH_SESSIONS]);
+
+  sessions.expireAll();
+  failing = true;
+  await expect(sessions.endPass(homes[0]!, () => true)).rejects.toThrow("close failed");
+  failing = false;
+  expect(await sessions.endPass(homes[0]!, () => true)).toBe(false);
 });

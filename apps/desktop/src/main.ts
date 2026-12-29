@@ -419,7 +419,7 @@ import { captureOpenPathFailureTarget } from "./window/openPathFailureTarget";
 import { createOpenPathFailures } from "./window/openPathFailures";
 import { createWorkspaceFileOpens } from "./window/workspaceFileOpens";
 import { confirmOpenPathWorkspace, createOpenPathOpener } from "./workspaces/openPathTarget";
-import { dispatchSessionFor, type DispatchSession } from "./workspaces/dispatchSession";
+import { createDispatchSessions } from "./workspaces/dispatchSession";
 import { folderIdentitySync, folderNamesSync } from "./workspaces/workspaceRootIdentity";
 import { runInWorkspaceAuthorityLane } from "./workspaces/workspaceAuthorityLane";
 import { randomUUID } from "node:crypto";
@@ -926,6 +926,7 @@ import { createShareSkipRecorder } from "./workspaces/shareSkipRecorder";
 import {
   AUTOMATION_SERVER_INSTALL_ID,
   RelayUnauthorizedError,
+  RelayUnreachableError,
   SharedFileReadOnlyError,
   ShareUnavailableError,
   type SyncRelayConnection,
@@ -2206,6 +2207,7 @@ function endSessionForServer(): void {
 }
 function clearCachedCredentials(): void {
   credentialSessionCache.clear();
+  void dispatchSessions.closeAll();
   void namedDatasetPages
     .credentialsChanged(null)
     .catch((error) => console.error("Saved Collection page cleanup failed", error));
@@ -2932,8 +2934,6 @@ interface DesktopWorkspaceAuthorityState extends DesktopChatBookmarkProjectionSt
   agentDispatchStoreHandle: LiveAgentDispatchStoreHandle | null;
   dispatchAgentRunId: string | null;
   dispatchSync: Promise<boolean> | null;
-  /** The engine session background sync keeps open between passes while the workspace is closed. */
-  dispatchSession: DispatchSession | null;
   activityOpening: Promise<SyncStatusResult> | null;
   activityBootstrap: {
     entry: object;
@@ -2989,7 +2989,6 @@ function createDesktopWorkspaceAuthorityState(
     agentDispatchStoreHandle: null,
     dispatchAgentRunId: null,
     dispatchSync: null,
-    dispatchSession: null,
     retainedActivity: false,
     backgroundHolds: 0,
     activityOpening: null,
@@ -3051,6 +3050,7 @@ const workspaceAuthorities = createWorkspaceAuthorityOwner({
     browserViews?.closeWorkspace(binding.workspaceId);
     forgetWorkspacePresentation(binding.workspaceId);
     phoneAppSender?.close(binding.workspaceId);
+    dispatchSessions.forget(binding.attachmentId);
     const physicalWorkspace = {
       ...workspaceAtDisposal,
       rootPath: binding.canonicalRootPath,
@@ -4388,9 +4388,11 @@ function withWorkspaceActivityState<Result>(
 // physical attachment and then works only with that authority-owned state.
 const activity = {
   open: (workspace: RegistryEntry) =>
-    workspaceAuthorities.withAuthority(workspace.workspaceId, (lease) => {
+    workspaceAuthorities.withAuthority(workspace.workspaceId, async (lease) => {
       const canonical = canonicalWorkspaceFor(lease);
       assertNotStateFolder(canonical.rootPath, stateDir());
+      await dispatchSessions.close(canonical.attachmentId);
+      lease.assertCurrent();
       return workspaceActivity.open(canonical, lease.state.activity);
     }),
   close: (
@@ -5199,6 +5201,10 @@ function completePendingEngineStoreMoveForWorkspace(
   });
 }
 
+const dispatchSessions = createDispatchSessions((workspace) =>
+  closeRelayTransportWorkspace(workspace),
+);
+
 async function syncWorkspaceForDispatch(
   dispatchWorkspace: ChatDispatchWorkspace,
 ): Promise<boolean> {
@@ -5228,22 +5234,8 @@ async function syncWorkspaceForDispatch(
             activity.queueCloudPull(workspaceId);
             return activity.engineCaptureFor(workspaceId, workspace.rootPath) !== null;
           }
-          // The scan after this pass, and the next pass, use the same session.
-          // Opening one reads the whole workspace again. Close an old one before
-          // the capture and relay below use it: closing drops the relay's route.
-          const kept = lease.state.dispatchSession;
-          const session = dispatchSessionFor(
-            kept,
-            folderIdentitySync(workspace.rootPath),
-            performance.now(),
-          );
-          if (session !== kept) {
-            await closeRelayTransportWorkspace(
-              workspaceSessionTargetForPhysicalWorkspace(workspaceId, workspace),
-            ).catch(() => undefined);
-            lease.assertCurrent();
-            lease.state.dispatchSession = session;
-          }
+          const generation = credentialCacheGeneration;
+          let sessionWorks = false;
           const { capture } = captureForWorkspace(
             {
               ...workspace,
@@ -5265,16 +5257,33 @@ async function syncWorkspaceForDispatch(
           try {
             const engine = engineForWorkspace(workspace, capture);
             if (!engine) return false;
-            ownerLive.retryOwnerDelivery(workspaceId);
             try {
               await engine.start();
+              sessionWorks = true;
               lease.assertCurrent();
               return true;
+            } catch (error) {
+              // The server is away, which says nothing against the local session.
+              sessionWorks ||= error instanceof RelayUnreachableError;
+              throw error;
             } finally {
               await engine.stop().catch(() => undefined);
             }
           } finally {
-            await capture.stop().catch(() => undefined);
+            await capture.stop().catch(() => (sessionWorks = false));
+            const { rootPath, attachmentId } = workspace;
+            const kept = await dispatchSessions
+              .endPass(
+                { workspaceId, rootPath, attachmentId },
+                () =>
+                  sessionWorks &&
+                  generation === credentialCacheGeneration &&
+                  workspaceAuthorities.isCurrentAttachment(workspaceId, attachmentId) &&
+                  !workspaceActivity.isOpen(lease.state.activity),
+              )
+              .catch(() => false);
+            // Closing restarts live delivery, which looks for new work. Keeping asks for that.
+            if (kept) ownerLive.retryOwnerDelivery(workspaceId);
           }
         });
       } catch (error) {
@@ -10483,6 +10492,8 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
         // A backoff or a dead connection can outlast a sleep. On wake, every
         // sync checks its server now.
         powerMonitor.on("resume", () => activity.reconnectCloudSyncs("all"));
+        // The clock that ages a session can stop during sleep.
+        powerMonitor.on("resume", () => dispatchSessions.expireAll());
         powerMonitor.on("resume", finalizeOpenWorkSummaries);
         powerMonitor.on("unlock-screen", finalizeOpenWorkSummaries);
         void endedCopies

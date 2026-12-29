@@ -31,6 +31,7 @@ import {
   RelayLimitReachedError,
   RelayTransportRouteGuard,
 } from "./engineRelayClient";
+import { createDispatchSessions } from "./dispatchSession";
 import { INSECURE_LOOPBACK_RELAY_TEST_ENV } from "./cloudConfiguration";
 import { refreshStandaloneShareThroughOwnerForTest } from "../testing/shareViewFilesMountHarness";
 
@@ -684,6 +685,20 @@ describe("EngineRelayClient", () => {
 
     expect(await readFile(join(rootPath, "notes/daemon.md"), "utf8")).toBe(body);
     expect(daemon.requests.map((request) => request.method)).toContain("versionedText.read");
+    await sessions.closeAll();
+  });
+
+  it("lets an account change finish after a background pass could not open a workspace", async () => {
+    const daemon = new MockDaemon((request) => {
+      if (request.method === "workspace.open") throw new Error("folder is missing");
+      return undefined;
+    });
+    const { rootPath, attachmentId, sessions, live, client } = await harness(daemon);
+    const background = createDispatchSessions((workspace) => live.closeWorkspace(workspace));
+
+    await expect(client.push()).rejects.toThrow("folder is missing");
+    await background.endPass({ workspaceId: "workspace-a", rootPath, attachmentId }, () => false);
+    await live.closeAll({ accountChanged: true });
     await sessions.closeAll();
   });
 
