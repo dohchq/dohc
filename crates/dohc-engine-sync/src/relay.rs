@@ -879,7 +879,7 @@ pub trait RelayTransport {
     fn blobs_have(&self, req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError>;
     fn upload_blob(&self, req: BlobUploadRequest) -> Result<(), RelayError>;
     fn upload_blobs(&self, requests: Vec<BlobUploadRequest>) -> Result<(), RelayError> {
-        if requests.is_empty() || requests.len() > MAX_BLOB_UPLOAD_BATCH {
+        if requests.is_empty() || requests.len() > MAX_FILE_UPLOAD_BATCH {
             return Err(RelayError::InvalidResponse);
         }
         requests
@@ -1705,6 +1705,9 @@ impl PullContinuation {
 mod prepared_tests;
 
 pub const MAX_BLOB_UPLOAD_BATCH: usize = 4;
+/// The most ordinary files that one request uploads. They also fit in
+/// `MAX_BLOB_UPLOAD_BATCH_BYTES` together, unless there is only one.
+pub const MAX_FILE_UPLOAD_BATCH: usize = 16;
 /// The most pages of a share's log one pull reads while they hold nothing
 /// for the share. A page scans up to 10,000 of the owner's rows, about 170 ms
 /// on the relay plus a round trip, so 16 pages on a 400 ms round trip stay
@@ -6712,7 +6715,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             let width = if out_of_time {
                 1
             } else {
-                MAX_BLOB_UPLOAD_BATCH
+                MAX_FILE_UPLOAD_BATCH
             };
             let mut end = (page.uploaded_ops + width).min(ops.len());
             let batch = &ops[page.uploaded_ops..end];
@@ -6789,7 +6792,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     sha256: sha256.clone(),
                     bytes,
                 });
-                if uploads.len() == MAX_BLOB_UPLOAD_BATCH
+                if uploads.len() == MAX_FILE_UPLOAD_BATCH
                     || upload_bytes >= MAX_BLOB_UPLOAD_BATCH_BYTES
                 {
                     break;
