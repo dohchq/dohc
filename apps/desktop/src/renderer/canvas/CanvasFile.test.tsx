@@ -183,16 +183,28 @@ it("updates every open note's links when a note is added, renamed, moved or dele
     view.rerender(cards(["Fair/Plan.md", ...paths]));
     return screen.getAllByRole("button").map((card) => card.getAttribute("data-links"));
   };
-  expect(links("Fair/Packing.md")).toEqual(["Plan Packing", "Plan Packing", "Plan Packing"]);
-  expect(links("Fair/Boxes.md")).toEqual(["Plan Boxes", "Plan Boxes", "Plan Boxes"]);
+  expect(links("Fair/Packing.md")).toEqual([
+    "Plan Packing",
+    "Plan Packing",
+    "Fair/Plan.md Fair/Packing.md",
+  ]);
+  expect(links("Fair/Boxes.md")).toEqual([
+    "Plan Boxes",
+    "Plan Boxes",
+    "Fair/Plan.md Fair/Boxes.md",
+  ]);
   // Two notes share a name, so each card's short link means the one beside it.
   expect(links("Fair/Boxes.md", "Shop/Boxes.md")).toEqual([
-    "Plan Boxes Shop/Boxes",
-    "Plan Boxes Shop/Boxes",
-    "Plan Fair/Boxes Boxes",
+    "Plan Boxes Shop/Boxes.md",
+    "Plan Boxes Shop/Boxes.md",
+    "Fair/Plan.md Fair/Boxes.md Boxes",
   ]);
-  expect(links("Shop/Boxes.md")).toEqual(["Plan Boxes", "Plan Boxes", "Plan Boxes"]);
-  expect(links()).toEqual(["Plan", "Plan", "Plan"]);
+  expect(links("Shop/Boxes.md")).toEqual([
+    "Plan Shop/Boxes.md",
+    "Plan Shop/Boxes.md",
+    "Fair/Plan.md Boxes",
+  ]);
+  expect(links()).toEqual(["Plan", "Plan", "Fair/Plan.md"]);
 });
 
 it("says how far a file over 10 MB is until other computers have it", () => {

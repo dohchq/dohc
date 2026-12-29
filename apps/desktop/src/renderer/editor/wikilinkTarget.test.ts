@@ -12,7 +12,7 @@ describe("wikilinkTargets", () => {
   it("keeps the path when another file elsewhere shares the name", () => {
     const paths = [`${canvas}/Notes.md`, `${other}/Packing.md`, "trips/Packing.md"];
     expect(wikilinkTarget(`${canvas}/Notes.md`, `${other}/Packing.md`, paths)).toBe(
-      `${other}/Packing`,
+      `${other}/Packing.md`,
     );
   });
 

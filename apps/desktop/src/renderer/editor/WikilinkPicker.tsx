@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import { defaultDisplayName, type AutocompleteState, type WikilinkFile } from "./wikilinkPlugin";
+import { fullWikilinkPath } from "./wikilinkTarget";
 import {
   anchorAt,
   FLOATING_LIST_MIN_HEIGHT,
@@ -27,28 +27,15 @@ import {
 import { Ref } from "../ui/Ref";
 import { queryMatcher } from "../workbench/quick-open-rank";
 
-/** How a picked file gets written into the doc.
- *  - "text" — the `[[` picker's original behavior: insert literal
- *    `[[path]]` text. The wikilink pill comes later, from either the
- *    decoration plugin (wikilinkPlugin.ts) or a markdown round-trip.
- *  - "node" — the `@`-mention picker: insert the real `wikilink`
- *    atom node directly, with a `label` attr set to the file's
- *    display name, so it reads like a Notion mention pill
- *    immediately (no decoration/round-trip needed). */
-type WikilinkInsertMode = "text" | "node";
-
 type Props = {
   state: AutocompleteState;
   files: ReadonlyArray<WikilinkFile>;
   view: EditorView | null;
-  /** @default "text" */
-  insertMode?: WikilinkInsertMode;
+  /** An @ mention keeps its label even when it matches the target. */
+  mention?: boolean;
   onDismiss: () => void;
 };
 
-/** The picker-list display name for a file: its title, falling back
- *  to the leaf segment of its path. Shared between the list render
- *  and the "node" insert mode's `label` attr so they never drift. */
 /** An option's accessible name: its display name, then its path without
  *  `.md` (or its folder in words) unless that is the same words. */
 function optionName(file: WikilinkFile): string {
@@ -63,36 +50,29 @@ function optionName(file: WikilinkFile): string {
   return subpath === display ? display : `${display} ${subpath}`;
 }
 
-/** Replace the `from..cursor` range with the picked file, either as
- *  literal `[[path]]` text or as a real `wikilink` node. Exported
- *  standalone (not a closure inside the component) so it's directly
- *  testable against a real Editor without rendering React. */
+// Both pickers commit a wikilink node. Plain text starting with `[[` at the
+// beginning of a paragraph gets escaped on save and loses its link.
 export function applyWikilinkPick(
   view: EditorView,
   from: number,
   file: WikilinkFile,
-  insertMode: WikilinkInsertMode = "text",
+  mention = false,
 ): void {
-  const cursorPos = view.state.selection.from;
-  const pathNoExt = file.link ?? file.path.replace(/\.md$/i, "");
-  let content: ProseMirrorNode;
-  let insertedSize: number;
-  if (insertMode === "node") {
-    const wikilinkNodeType = view.state.schema.nodes.wikilink;
-    if (!wikilinkNodeType) return; // schema doesn't have the node — no-op, not a throw.
-    content = wikilinkNodeType.create({
-      target: pathNoExt,
-      label: defaultDisplayName(file),
-    });
-    insertedSize = 1; // atom nodes occupy a single doc position.
-  } else {
-    const insert = `[[${pathNoExt}]]`;
-    content = view.state.schema.text(insert);
-    insertedSize = insert.length;
-  }
-  const tr = view.state.tr.replaceWith(from, cursorPos, content);
-  const afterInsert = from + insertedSize;
-  tr.setSelection(TextSelection.near(tr.doc.resolve(afterInsert)));
+  const wikilink = view.state.schema.nodes.wikilink;
+  if (!wikilink) return;
+  const target = file.link ?? fullWikilinkPath(file.path);
+  const display = defaultDisplayName(file);
+  // The engine reads up to the first ] or newline, within 500 UTF-16 units.
+  // Leave off an alias that would prevent it from indexing the target.
+  const label =
+    (mention || display !== target) &&
+    !/[\]\r\n]/.test(display) &&
+    target.length + 1 + display.replace(/[|\\]/g, "\\$&").length <= 500
+      ? display
+      : null;
+  const content = wikilink.create({ target, label });
+  const tr = view.state.tr.replaceWith(from, view.state.selection.from, content);
+  tr.setSelection(TextSelection.near(tr.doc.resolve(from + content.nodeSize)));
   view.dispatch(tr);
   view.focus();
 }
@@ -137,7 +117,7 @@ function prepareWikilinkSearch(ordered: readonly WikilinkFile[]) {
   };
 }
 
-export function WikilinkPicker({ state, files, view, insertMode = "text", onDismiss }: Props) {
+export function WikilinkPicker({ state, files, view, mention, onDismiss }: Props) {
   const [activeIdx, setActiveIdx] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -172,7 +152,7 @@ export function WikilinkPicker({ state, files, view, insertMode = "text", onDism
 
   function commit(file: WikilinkFile) {
     if (!view || !state.active) return;
-    applyWikilinkPick(view, state.from, file, insertMode);
+    applyWikilinkPick(view, state.from, file, mention);
     onDismiss();
   }
 
