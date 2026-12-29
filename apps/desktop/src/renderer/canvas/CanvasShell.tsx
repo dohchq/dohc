@@ -5093,6 +5093,7 @@ const CanvasLayer = memo(function CanvasLayer({
               <FileWidget
                 ctx={contextForCard}
                 path={filePath}
+                inUse={activeId === p.id || expandedId === p.id}
                 sync={largeFiles.get(filePath)}
                 revision={canvasChangedFiles[filePath] ?? 0}
                 {...(landingHere?.card === p.id && landingHere.heading

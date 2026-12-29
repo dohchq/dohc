@@ -1,7 +1,7 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { File, FolderOpen, Headphones, Video } from "lucide-react";
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import type { LargeFileSync } from "../../ipc/bridgeContract";
 import { largeFileNote } from "./largeFileSyncWords";
 import { revealInFileManagerLabel } from "../../workspaces/explorerMenu";
@@ -11,9 +11,11 @@ import { assetUrl } from "../editor/imageSrc";
 import type { HeadingTarget, PageEditor, ScrollTarget } from "../MarkdownView";
 import { MediaFile } from "../MediaFile";
 import { ImageView } from "../ImageView";
-import { basenameOf } from "../path";
+import { useOrphanedDrafts } from "../orphanedDrafts";
+import { basenameOf, isHtmlPath } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
 import { useRequestSequence } from "../useRequestSequence";
+import { useOpenNear } from "./openNear";
 import { useSeenFile } from "./seenFile";
 import { chatFileLook } from "../workbench/chatFileLook";
 import type { PathAllows } from "../shell/pathAllows";
@@ -217,8 +219,12 @@ function useRevealFile(ctx: FileContext, path: string) {
 }
 
 // Only the home's file widgets have this menu. Previews and received canvases render CanvasFile directly.
-export function FileWidget(props: Props) {
+// `inUse` opens the file even while its card is out of view.
+export function FileWidget({ inUse, ...props }: Props & { inUse: boolean }) {
   const reveal = useRevealFile(props.ctx, props.path);
+  const waiting = useRef<HTMLDivElement>(null);
+  const unsaved = useOrphanedDrafts(props.ctx.workspaceId, props.path).length > 0;
+  const opened = useOpenNear(waiting, inUse || unsaved || isHtmlPath(props.path));
   return (
     <>
       {!isSharedWithMePath(props.path) && (
@@ -234,9 +240,17 @@ export function FileWidget(props: Props) {
         />
       )}
       {props.sync && <p className="cv-file-sync">{largeFileNote(props.sync)}</p>}
-      <CanvasFile {...props} />
+      {opened ? <CanvasFile {...props} /> : <WaitingFile {...props} ref={waiting} />}
     </>
   );
+}
+
+// Stands in for a file until its card is first near the screen. It still notices that the file
+// changed, so the canvas can count and point to it.
+function WaitingFile({ ctx, path, revision, ref }: Props & { ref: Ref<HTMLDivElement> }) {
+  const { workspaceId, versionEpoch = 0, mountContentEpoch = 0 } = ctx;
+  useSeenFile(workspaceId, path, `${versionEpoch}:${revision}:${mountContentEpoch}`);
+  return <div ref={ref} className="cv-waiting" aria-hidden />;
 }
 
 function FileDetails({ ctx, path, retry }: Pick<Props, "ctx" | "path"> & { retry?: () => void }) {

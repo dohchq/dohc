@@ -198,11 +198,69 @@ it("says how far a file over 10 MB is until other computers have it", () => {
   const note = "Syncing… 40%";
   const widget = (sync?: LargeFileSync) => (
     <WidgetFrame title="Plans" actions={[]}>
-      <FileWidget ctx={context()} path="Plans.zip" revision={0} sync={sync} />
+      <FileWidget ctx={context()} path="Plans.zip" revision={0} inUse sync={sync} />
     </WidgetFrame>
   );
   const view = render(widget({ state: "moving", percent: 40 }));
   expect(screen.getByText(note)).toBeTruthy();
   view.rerender(widget());
   expect(screen.queryByText(note)).toBeNull();
+});
+
+it("opens a file once its card is near, keeps it open, and notices changes before that", async () => {
+  const cards = new Map<Element, (near: boolean) => void>();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(private tell: (entries: { isIntersecting: boolean }[]) => void) {}
+      observe(card: Element) {
+        cards.set(card, (near) => this.tell([{ isIntersecting: near }]));
+      }
+      disconnect() {}
+    },
+  );
+  let token = "first";
+  vi.stubGlobal("dohcDesktop", { fileTokens: vi.fn(async () => ({ tokens: [token] })) });
+  const ctx = context();
+  const seen = new SeenCanvas(ctx.workspaceId, "near");
+  const notes = Array.from({ length: 11 }, (_, i) => `${i}.md`);
+  const page = (revision: number, used?: string) => (
+    <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
+      {notes.map((path) => (
+        <SeenWidgetProvider key={path} seen={seen} id={path}>
+          <FileWidget ctx={ctx} path={path} revision={revision} inUse={path === used} />
+        </SeenWidgetProvider>
+      ))}
+    </WorkspaceSessionProvider>
+  );
+  const turns: (() => void)[] = [];
+  vi.stubGlobal("requestIdleCallback", (next: () => void) => turns.push(next));
+  const idle = () => act(async () => turns.splice(0).forEach((next) => next()));
+  const open = () => screen.queryAllByRole("button").map((note) => note.textContent);
+
+  const view = render(page(1));
+  await act(async () => {});
+  expect(open()).toEqual([]);
+
+  // Changed elsewhere while out of view, so the canvas can point to it.
+  token = "second";
+  await act(async () => view.rerender(page(2)));
+  expect(seen.beat("10.md")).toBeGreaterThan(0);
+
+  // In use while out of view, then no longer.
+  await act(async () => view.rerender(page(2, "10.md")));
+  await act(async () => view.rerender(page(2)));
+  expect(open()).toEqual(["10.md"]);
+
+  // Ten come near at once, more than open together. One leaves again before its turn.
+  const near = [...cards.values()];
+  act(() => near.slice(0, 10).forEach((tell) => tell(true)));
+  act(() => near[9]!(false));
+  await idle();
+  expect(open()).toEqual([...notes.slice(0, 8), "10.md"]);
+  await idle();
+  expect(open()).toEqual([...notes.slice(0, 9), "10.md"]);
+  act(() => near.forEach((tell) => tell(false)));
+  await idle();
+  expect(open()).toEqual([...notes.slice(0, 9), "10.md"]);
 });
