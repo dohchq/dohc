@@ -99,6 +99,8 @@ async fn failed_first_layer_start_releases_link_drain_in_the_open_workspace() {
         carried: None,
         rules: None,
         quarantine_retry_at: None,
+        unread_new: Vec::new(),
+        ready_once_converged: false,
         stat_hints: StatHintsState::default(),
         names: LayerNames::default(),
         disk_names: None,

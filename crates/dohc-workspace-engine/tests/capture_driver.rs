@@ -1524,3 +1524,153 @@ async fn a_save_that_renames_the_old_file_aside_edits_the_same_file() {
     );
     close_workspace(&transport, handle, 500).await;
 }
+
+/// Keeps every reader out of a file until dropped, as a program that opened it
+/// without sharing does on Windows.
+#[cfg(windows)]
+struct HeldFile {
+    _handle: std::fs::File,
+}
+
+#[cfg(windows)]
+impl HeldFile {
+    fn hold(root: &Path, path: &str) -> Self {
+        use std::os::windows::fs::OpenOptionsExt;
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(root.join(path))
+            .expect("hold the file");
+        Self { _handle: handle }
+    }
+}
+
+#[cfg(unix)]
+struct HeldFile(std::path::PathBuf);
+
+#[cfg(unix)]
+impl HeldFile {
+    fn hold(root: &Path, path: &str) -> Self {
+        let path = root.join(path);
+        Self::set_mode(&path, 0o000);
+        Self(path)
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("set mode");
+    }
+}
+
+#[cfg(unix)]
+impl Drop for HeldFile {
+    fn drop(&mut self) {
+        Self::set_mode(&self.0, 0o644);
+    }
+}
+
+/// A new file another program holds must not delay opening a home, and what a
+/// caller writes at its path must survive the late capture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_unreadable_files_open_at_once_and_never_replace_a_callers_write() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    write_settled_file(scratch.path(), "note.md", b"note\n");
+    let first = InProcessTransport::new(Arc::new(EngineService::default()));
+    let handle = open_workspace(&first, &scratch, 1).await;
+    settle(&first, &handle, 100).await;
+    close_workspace(&first, handle, 200).await;
+
+    let paths = ["held.md", "written-held.md", "written-after.md"];
+    let held = paths.map(|path| {
+        write_file(scratch.path(), path, b"disk\n");
+        HeldFile::hold(scratch.path(), path)
+    });
+    let probe = CaptureApplyProbe::default();
+    let transport = InProcessTransport::new(Arc::new(
+        EngineService::with_capture_apply_probe_for_harness(probe.clone()),
+    ));
+    let handle = open_workspace(&transport, &scratch, 300).await;
+    assert_eq!(probe.baseline_retry_count(), 0, "the open did not wait");
+    let status = call(&transport, &handle, 301, "watcher.status", json!({})).await;
+    assert_eq!(status["phase"], json!("degraded"));
+    write_text(
+        &transport,
+        &handle,
+        302,
+        "main",
+        "written-held.md",
+        "caller\n",
+    )
+    .await;
+
+    // One flush uses up the rescans the same failures get. The release that
+    // follows raises no file event.
+    let flush = call(&transport, &handle, 400, "capture.flush", json!({})).await;
+    assert_eq!(flush["settled"], json!(false));
+    let status = call(&transport, &handle, 500, "watcher.status", json!({})).await;
+    assert_eq!(status["degraded"], json!(true));
+    assert_eq!(status["phase"], json!("ready"));
+    drop(held);
+    write_text(
+        &transport,
+        &handle,
+        501,
+        "main",
+        "written-after.md",
+        "caller\n",
+    )
+    .await;
+
+    wait_for_text(&transport, &handle, "held.md", Some("disk\n")).await;
+    settle(&transport, &handle, 700).await;
+    let status = call(&transport, &handle, 800, "watcher.status", json!({})).await;
+    assert_eq!(status["degraded"], json!(false));
+    for (id, path) in [(801, "written-held.md"), (802, "written-after.md")] {
+        assert_eq!(
+            read_text(&transport, &handle, id, path).await.as_deref(),
+            Some("caller\n"),
+            "{path}"
+        );
+    }
+    close_workspace(&transport, handle, 900).await;
+}
+
+/// Capture claims the head of a tracked file that changed, so a retry after
+/// the open could replace a caller's first write. The open waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unreadable_change_to_a_tracked_file_still_holds_the_open() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    write_settled_file(scratch.path(), "tracked.md", b"before\n");
+    let first = InProcessTransport::new(Arc::new(EngineService::default()));
+    let handle = open_workspace(&first, &scratch, 1).await;
+    settle(&first, &handle, 100).await;
+    close_workspace(&first, handle, 200).await;
+
+    write_file(scratch.path(), "tracked.md", b"changed while closed\n");
+    write_file(scratch.path(), "new.md", b"new\n");
+    let held = ["tracked.md", "new.md"].map(|path| HeldFile::hold(scratch.path(), path));
+    let probe = CaptureApplyProbe::default();
+    let transport = InProcessTransport::new(Arc::new(
+        EngineService::with_capture_apply_probe_for_harness(probe.clone()),
+    ));
+    let release = async {
+        while probe.baseline_retry_count() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        drop(held);
+    };
+    let (handle, ()) = tokio::time::timeout(WAIT, async {
+        tokio::join!(open_workspace(&transport, &scratch, 300), release)
+    })
+    .await
+    .expect("the open waits for a retry");
+    assert_eq!(
+        read_text(&transport, &handle, 301, "tracked.md")
+            .await
+            .as_deref(),
+        Some("changed while closed\n")
+    );
+    close_workspace(&transport, handle, 400).await;
+}
