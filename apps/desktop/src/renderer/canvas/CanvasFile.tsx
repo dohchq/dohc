@@ -232,6 +232,7 @@ export function FileWidget({
   const { ctx, path } = props;
   const reveal = useRevealFile(ctx, path);
   const [opened, setOpened] = useState(typeof IntersectionObserver === "undefined");
+  const onOpen = useCallback(() => setOpened(true), []);
   if (!opened && (inUse || isHtmlPath(path))) setOpened(true);
   // Followed from here, so the canvas can count and point to a change in a file that is not open yet.
   const { versionEpoch = 0, mountContentEpoch = 0 } = ctx;
@@ -254,12 +255,7 @@ export function FileWidget({
       {opened ? (
         <CanvasFile {...props} followed />
       ) : (
-        <WaitingFile
-          workspaceId={ctx.workspaceId}
-          path={path}
-          showing={showing}
-          onOpen={() => setOpened(true)}
-        />
+        <WaitingFile workspaceId={ctx.workspaceId} path={path} showing={showing} onOpen={onOpen} />
       )}
     </>
   );
@@ -283,7 +279,7 @@ function WaitingFile(props: {
     if (unsaved) onOpen();
   }, [unsaved, onOpen]);
   return (
-    <div ref={card} className="cv-waiting" onDragEnter={onOpen}>
+    <div ref={card} className="cv-waiting" data-cv-waiting="" onDragEnter={onOpen}>
       <span className="sr-only">Not open yet. Opens when you go to it.</span>
       {page && <div className="cv-waiting-text" aria-hidden />}
     </div>

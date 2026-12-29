@@ -1,9 +1,7 @@
 import {
   createContext,
   createElement,
-  useCallback,
   useEffect,
-  useEffectEvent,
   useRef,
   useSyncExternalStore,
   type ReactNode,
@@ -22,12 +20,13 @@ const READABLE_ZOOM = 0.25;
 
 /** Whether the canvas is zoomed in far enough to read a page on it. */
 export const CanvasReadable = createContext(true);
-export function CanvasReadableProvider(props: { camera: CameraLink; children: ReactNode }) {
-  const { camera, children } = props;
-  const value = useSyncExternalStore(
-    camera.subscribe,
-    useCallback(() => camera.get().zoom >= READABLE_ZOOM, [camera]),
-  );
+export function CanvasReadableProvider(props: {
+  camera: CameraLink;
+  zoom: () => number;
+  children: ReactNode;
+}) {
+  const { camera, zoom, children } = props;
+  const value = useSyncExternalStore(camera.subscribe, () => zoom() >= READABLE_ZOOM);
   return createElement(CanvasReadable, { value }, children);
 }
 
@@ -73,11 +72,11 @@ function openNext() {
   next.push(...revealed.slice(0, TOGETHER));
   try {
     for (const [card, { open }] of next) {
-      open();
+      // First, so one that keeps failing does not hold up the rest.
       waiting.delete(card);
+      open();
     }
   } finally {
-    // After an error the rest still get their turn.
     takeTurn();
   }
 }
@@ -107,6 +106,13 @@ function stopWaitingForSize(stage: Element, look: () => void) {
   sizeless.delete(stage);
 }
 
+const openers = new WeakMap<Element, () => void>();
+/** Opens the file still waiting in `card`, however far out the canvas is. */
+export function openNow(card: Element) {
+  const file = card.querySelector("[data-cv-waiting]");
+  if (file) openers.get(file)?.();
+}
+
 /**
  * Calls `onOpen` once `card` is on or near the screen. `showing`: its canvas is on screen and no
  * expanded widget covers it. Until then where the card lies says nothing about what can be seen.
@@ -118,7 +124,9 @@ export function useOpenNear(
   readable: boolean,
   onOpen: () => void,
 ) {
-  const open = useEffectEvent(onOpen);
+  useEffect(() => {
+    if (card.current) openers.set(card.current, onOpen);
+  }, [card, onOpen]);
   // Whether the canvas has only just appeared, so whatever is in view opens together.
   const first = useRef(true);
   useEffect(() => {
@@ -142,7 +150,7 @@ export function useOpenNear(
         }
         // One that has left again, as in a fast pan, gives up its turn.
         if (isIntersecting) {
-          waiting.set(element, { stage, first: first.current, open: () => open() });
+          waiting.set(element, { stage, first: first.current, open: onOpen });
           takeTurn();
         } else leave(element);
         first.current = false;
@@ -155,5 +163,5 @@ export function useOpenNear(
       stopWaitingForSize(stage, look);
       leave(element);
     };
-  }, [card, showing, readable]);
+  }, [card, showing, readable, onOpen]);
 }

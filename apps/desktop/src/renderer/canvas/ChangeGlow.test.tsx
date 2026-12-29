@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentLightsContext } from "./AgentLight";
+import { ImageView } from "../ImageView";
 import { PendingState } from "../ui/PendingState";
 import { createAgentLights } from "./agentLights";
-import { ChangeGlow, SeenWidgetProvider } from "./ChangeGlow";
+import { ChangeGlow, clearNow, SeenWidgetProvider } from "./ChangeGlow";
 import {
   SeenCanvas,
   keepSeenCanvases,
@@ -436,7 +437,7 @@ it("goes around the part of the widget that is on screen", async () => {
 /** Stands in the widget for a file that has not opened yet. */
 function unopened(card: HTMLElement) {
   const placeholder = document.createElement("div");
-  placeholder.className = "cv-waiting";
+  placeholder.setAttribute("data-cv-waiting", "");
   card.append(placeholder);
   return placeholder;
 }
@@ -474,6 +475,7 @@ it("waits while its file is unopened or loading, or another widget or a dialog c
   expect(lights).toHaveLength(2);
   expect(seen.beat("a")).toBeGreaterThan(0);
   // It opens, but its text takes a while to come.
+  placeholder.removeAttribute("data-cv-waiting");
   placeholder.className = "cv-file";
   const reading = render(<PendingState label="Loading…" />, { container: placeholder });
   act(() => vi.advanceTimersByTime(5_000));
@@ -484,6 +486,22 @@ it("waits while its file is unopened or loading, or another widget or a dialog c
   expect(lights).toHaveLength(3);
   finish();
   expect(seen.beat("a")).toBe(0);
+});
+
+it("takes a picture as unread until it loads or fails, and a note never for a class in it", () => {
+  place(new DOMRect(0, 0, 400, 300), new DOMRect(0, 0, 1000, 1000), () => null);
+  const view = render(
+    <article className="cv-card cv-file" data-testid="card">
+      <code className="language-js cv-waiting cv-doc-state cv-pdf" />
+      <ImageView path="orbit.png" url="orbit.png" />
+    </article>,
+  );
+  const clear = () => clearNow(view.getByTestId("card"));
+  expect(clear()).toBe(false);
+  fireEvent.load(screen.getByRole("img", { hidden: true }));
+  expect(clear()).toBe(true);
+  fireEvent.error(screen.getByRole("img"));
+  expect(clear()).toBe(true);
 });
 
 it("keeps its record to a size, and drops the widgets saved longest ago first", async () => {

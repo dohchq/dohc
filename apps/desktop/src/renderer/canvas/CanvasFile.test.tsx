@@ -342,27 +342,26 @@ it("opens a file once its card is near, keeps it open, and notices changes befor
   expect(open()).toEqual([...notes.slice(0, 39), "40.md"]);
 
   // Something dragged over a file that is not open.
-  fireEvent.dragEnter(screen.getByLabelText("39.md").querySelector(".cv-waiting")!);
+  fireEvent.dragEnter(screen.getByLabelText("39.md").querySelector("[data-cv-waiting]")!);
   expect(open()).toEqual(notes);
 });
 
-it("opens the other files after one that fails to open", () => {
+it("opens the other files once when one keeps failing to open", () => {
   const { cards, turns } = stubView();
   const opened: string[] = [];
-  let fails = true;
+  const names = ["a", ...Array.from({ length: 20 }, (_, i) => `${i}`)];
   function Card({ name }: { name: string }) {
     const card = useRef<HTMLDivElement>(null);
     useOpenNear(card, true, true, () => {
-      if (name === "a" && fails) throw new Error("Too many updates");
+      if (name === "a") throw new Error("Too many updates");
       opened.push(name);
     });
     return <div ref={card} />;
   }
-  render(["a", "b", "c"].map((name) => <Card key={name} name={name} />));
+  render(names.map((name) => <Card key={name} name={name} />));
   act(() => [...cards.values()].forEach((tell) => tell(true)));
   expect(() => turns.shift()!()).toThrow("Too many updates");
-  fails = false;
   turns.shift()!();
-  expect(opened).toEqual(["a", "b", "c"]);
+  expect(opened).toEqual(names.slice(1));
   expect(turns).toHaveLength(0);
 });

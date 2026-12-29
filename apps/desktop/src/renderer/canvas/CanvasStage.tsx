@@ -60,7 +60,7 @@ import {
 import { ChangeGlow, SeenWidgetProvider } from "./ChangeGlow";
 import type { SeenCanvas } from "./seen";
 import { useCardMotion } from "./cardMotion";
-import { CanvasReadableProvider } from "./openNear";
+import { CanvasReadableProvider, openNow } from "./openNear";
 import { usePeek } from "./peek";
 import { flyToTab } from "./tabFlight";
 import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
@@ -495,7 +495,10 @@ function CanvasStageInner(props: Props) {
       const p = placements.find((item) => item.id === id);
       if (p && active()) {
         glideTo(fitCamera(rect(), [p], Math.max(1, live.current.zoom), props.tabs));
-        const head = cardElements.current.get(id)?.querySelector(".cv-head");
+        const card = cardElements.current.get(id);
+        // A tall note can land too far out to open by itself.
+        if (card) openNow(card);
+        const head = card?.querySelector(".cv-head");
         if (head)
           animate(
             head,
@@ -526,6 +529,12 @@ function CanvasStageInner(props: Props) {
   });
   // Where a peek is heading.
   const peeked = useRef(camera);
+  // A peek opens notes for where it stops, not for what passes on the way there and back.
+  const zoomToRead = () => {
+    if (motion.current?.saved) return 0;
+    const peeking = stage.current?.hasAttribute("data-cv-peek");
+    return peeking ? peeked.current.zoom : cameraLink.get().zoom;
+  };
   const stopPeek = peek.stop;
   const land = useCallback(() => {
     stopPeek();
@@ -1885,7 +1894,9 @@ function CanvasStageInner(props: Props) {
   return (
     <PortalOverlays.Provider value>
       <CanvasVisible.Provider value={props.visible !== false}>
-        <CanvasReadableProvider camera={cameraLink}>{surface}</CanvasReadableProvider>
+        <CanvasReadableProvider camera={cameraLink} zoom={zoomToRead}>
+          {surface}
+        </CanvasReadableProvider>
       </CanvasVisible.Provider>
     </PortalOverlays.Provider>
   );
