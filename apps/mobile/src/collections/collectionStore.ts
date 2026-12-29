@@ -352,7 +352,7 @@ export interface WorkspaceCollections {
    */
   sendAgain(id: string, agreed?: boolean): Promise<Again>;
   /** Discards one. False when the phone still has it. */
-  discardUnsent(id: string): Promise<boolean>;
+  discardUnsent(id: string, expectedKey?: string): Promise<boolean>;
   /** Opens an edit's record over the list on screen, whose view stays. `gone` when the list no longer has it. */
   openUnsent(id: string): Promise<"opened" | "gone" | "failed">;
   stop(): void;
@@ -408,6 +408,8 @@ export function createWorkspaceCollections(
   let operations = collectionOperations(signIn.client, workspaceId, controller.signal);
   let stopped = false;
   const viewReads = requestGenerations();
+  let receiptRead: number | undefined;
+  let formGeneration = 0;
   const recordReads = requestGenerations();
   /** The new records that saved, by their form's ID, so a form still open never adds its record again. */
   const added = new Set<string>();
@@ -874,11 +876,12 @@ export function createWorkspaceCollections(
     const outcome = await sending;
     if (outcome.kind !== "saved" || !("id" in outcome.answer)) {
       // Entering it again needs the rules and the history as they are now.
-      const reason = unsent().find((each) => each.id === id)?.why?.kind;
+      const keptChange = unsent().find((each) => each.id === id);
+      const reason = keptChange?.why?.kind;
       if (
         (reason === "rulesChanged" || reason === "historyChanged") &&
         isLive() &&
-        view?.datasetId === datasetId
+        shown(datasetId, tableId)
       )
         void read("refresh", true);
       return "kept";
@@ -940,11 +943,13 @@ export function createWorkspaceCollections(
     mode: "first" | "refresh" | "more",
     describe: boolean,
     again = false,
+    afterReceipt = false,
   ): Promise<void> {
     const now = view;
     if (!now) return;
     const { datasetId } = now;
     const request = viewReads.next();
+    receiptRead = afterReceipt ? request : undefined;
     let authority = authorityEpoch;
     const lands = () => isLive() && viewReads.isLatest(request) && view?.datasetId === datasetId;
     const more = mode === "more";
@@ -1022,7 +1027,7 @@ export function createWorkspaceCollections(
         // The list was restored between two of these reads.
         restarted(datasetId);
         if (again) throw new ServerError("server-busy");
-        return await read("first", true, true);
+        return await read("first", true, true, afterReceipt);
       }
       if (before !== history) {
         const crossed = authority !== authorityEpoch;
@@ -1567,7 +1572,14 @@ export function createWorkspaceCollections(
       if (!isLive() || !datasetId || !tableId || !description) return null;
       const last = unsent().find((each) => each.id === id && each.change.kind === "create");
       // Its line was showing a record that has saved or been discarded since.
-      if (id !== undefined && !last) return null;
+      if (id !== undefined && (!last || last.state === "checking" || last.state === "saved"))
+        return null;
+      // A background receipt refresh must not replace the table under a new form.
+      formGeneration++;
+      if (receiptRead !== undefined && viewReads.isLatest(receiptRead) && view?.reading) {
+        viewReads.next();
+        update(datasetId, { reading: null });
+      }
       if (last) used.add(last.id);
       return {
         id: last?.id ?? crypto.randomUUID(),
@@ -1739,7 +1751,13 @@ export function createWorkspaceCollections(
           if (problem === "refused") invalidateDelete(datasetId);
           return {
             why: problem && { kind: "problem", problem },
-            check: problem === "refused",
+            check:
+              problem === "refused" &&
+              !(
+                entry.change.kind === "create" &&
+                error instanceof ServerError &&
+                error.problem === "not-found"
+              ),
           };
         }
       };
@@ -1747,7 +1765,20 @@ export function createWorkspaceCollections(
       if (entry.change.kind === "edit") return (await sending).kind;
       return land(id, entry.change.request, sending);
     },
-    discardUnsent: (id) => kept.discard(place, id),
+    async discardUnsent(id, expectedKey) {
+      const before = unsent().find((each) => each.id === id);
+      if (expectedKey && before?.change.request.idempotencyKey !== expectedKey) return false;
+      const generation = formGeneration;
+      const removed = await kept.discard(place, id);
+      // Refresh only on OK, after the sheet can close. A late receipt alone must
+      // never replace a different draft or a different table in the same list.
+      if (removed && before?.state === "saved" && generation === formGeneration && isLive()) {
+        const { datasetId, tableId } = before.change.request;
+        const current = shown(datasetId, tableId);
+        if (current && !current.opened) void read("refresh", true, false, true);
+      }
+      return removed;
+    },
     async openUnsent(id) {
       const change = unsent().find((each) => each.id === id)?.change;
       if (change?.kind !== "edit") return "failed";

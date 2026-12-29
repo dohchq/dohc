@@ -1,4 +1,4 @@
-import { call } from "./collectionCall";
+import { call, savedCreate } from "./collectionCall";
 import {
   validDescription,
   canEdit,
@@ -59,13 +59,15 @@ export type ListChange = NewListChange & {
    * `refused`: the server refused the only send this key had, so it isn't saved.
    * `check`: nothing can tell any more, so only the person can.
    */
-  state: "saving" | "unconfirmed" | "refused" | "check";
+  state: "saving" | "unconfirmed" | "refused" | "check" | "saved";
   why?: { kind: "refused"; code: string; message: string } | { kind: "rules" | "history" };
   /** How many times this key was sent. */
   sends: number;
 };
 export type Settled = { change: ListChange; answer: ListAnswer };
 type Snapshot = {
+  /** Keep the identity of an open form's change while looking for its receipt. */
+  checking: ReadonlySet<string>;
   changes: readonly ListChange[];
   /** The changes a list on screen already shows, on their record or form. */
   shown: ReadonlySet<string>;
@@ -87,6 +89,7 @@ export class ListChanges {
   /** Hears each answer about who is signed in. */
   onUser: ((user: User) => void) | null = null;
   #snapshot: Snapshot = {
+    checking: new Set(),
     changes: [],
     shown: new Set(),
     hidden: false,
@@ -170,12 +173,20 @@ export class ListChanges {
   get count() {
     return this.#snapshot.changes.length;
   }
+  /** A saved notice stays private until OK, but leaving cannot lose that record. */
+  get unconfirmedChanges() {
+    return this.#snapshot.changes.filter((change) => change.state !== "saved");
+  }
   get account() {
     return this.#account;
   }
   /** `ready` said no because nobody answered, not because the account is another one. */
   get unanswered() {
     return this.#failed || this.#away;
+  }
+  /** A different signed-in account, distinct from an expired session. */
+  get differentAccount() {
+    return this.#other;
   }
   /** The page is out of view, where it asks nothing either. */
   get away() {
@@ -228,11 +239,12 @@ export class ListChanges {
   }
 
   /** The account the page is for, as the server last named it. Another one's changes go. */
-  setAccount(id: string | null) {
+  setAccount(id: string | null, away = this.#away) {
     if (id !== this.#account) this.#session = {};
     this.#account = id;
     if (id === null) return;
     this.#stopChecking();
+    this.#away = away;
     this.#other = this.#failed = false;
     this.#unsure = this.#away;
     this.#keep(this.#snapshot.changes.filter((change) => change.accountId === id));
@@ -247,7 +259,7 @@ export class ListChanges {
   signedOut() {
     this.#session = {};
     this.#stopChecking();
-    const deleted = this.#snapshot.deleted || this.count > 0;
+    const deleted = this.#snapshot.deleted || this.unconfirmedChanges.length > 0;
     this.#keep([]);
     this.#set({ deleted });
   }
@@ -308,8 +320,9 @@ export class ListChanges {
       if (this.#checking?.controller !== controller) return "late";
       this.#checking = null;
       this.#failed = false;
-      const same = user !== null && user.id === this.#account,
-        before = this.count;
+      const same = user !== null && user.id === this.#account;
+      const deleted =
+        user === null && (this.#snapshot.deleted || this.unconfirmedChanges.length > 0);
       if (!same) this.#session = {};
       if (same) this.#unsure = this.#away;
       this.#other = user !== null && !same;
@@ -318,7 +331,7 @@ export class ListChanges {
         hidden: this.#away || (!same && this.#copies.size > 0),
         checkFailed: false,
         // Someone else signed in learns nothing of what went.
-        deleted: user === null && (this.#snapshot.deleted || this.count < before),
+        deleted,
       });
       this.onUser?.(user);
       return same ? "same" : "other";
@@ -364,7 +377,13 @@ export class ListChanges {
       if (existing.state === "saving") return "busy";
       replaces = existing;
     }
-    if (replaces && this.get(replaces.id) !== replaces) return "moved";
+    if (
+      replaces &&
+      (this.get(replaces.id) !== replaces ||
+        replaces.state === "saved" ||
+        this.#snapshot.checking.has(replaces.id))
+    )
+      return "moved";
     if (
       change.kind === "edit" &&
       changes.some((each) => each !== replaces && sameRecord(each, change.request))
@@ -386,7 +405,8 @@ export class ListChanges {
    */
   async tryAgain(id: string, agreed = false): Promise<"ask" | void> {
     const change = this.get(id);
-    if (change?.state !== "unconfirmed" || this.#snapshot.paused) return;
+    if (change?.state !== "unconfirmed" || this.#snapshot.paused || this.#snapshot.checking.has(id))
+      return;
     // One send at a time, wherever it was pressed.
     this.#update(id, { state: "saving" });
     const { request } = change;
@@ -424,6 +444,7 @@ export class ListChanges {
         if (!waiting()) return;
         // An earlier server can't check the history, and refuses a request that names one.
         if (request.history !== undefined && now.history === undefined) {
+          if (change.kind === "create" && (await this.#lookup(change)) !== false) return;
           this.#update(id, { state: "check", why: { kind: "history" } });
           return;
         }
@@ -435,9 +456,33 @@ export class ListChanges {
     if (waiting()) void this.#send(id);
     else stop();
   }
-  discard(id: string) {
-    if (this.get(id)?.state !== "saving")
-      this.#keep(this.#snapshot.changes.filter((change) => change.id !== id));
+  async #lookup(change: ListChange) {
+    const { id, request } = change;
+    const signal = this.#signal(id);
+    this.#set({ checking: new Set(this.#snapshot.checking).add(id) });
+    const saved = await savedCreate({ workspaceId: change.workspaceId }, request, signal);
+    const checking = new Set(this.#snapshot.checking);
+    checking.delete(id);
+    this.#sends.delete(id);
+    if (signal.aborted || this.get(id)?.request !== request) {
+      this.#set({ checking });
+      return null;
+    }
+    this.#snapshot = { ...this.#snapshot, checking };
+    if (saved) {
+      this.#update(id, { state: "saved", why: undefined });
+      for (const listener of [...this.#settled]) listener({ change, answer: {} });
+    } else if (saved === null) this.#update(id, { state: "unconfirmed", why: undefined });
+    return saved;
+  }
+  async discard(id: string) {
+    const change = this.get(id);
+    if (!change || change.state === "saving" || this.#snapshot.checking.has(id)) return false;
+    if (change.kind === "create" && (change.state === "unconfirmed" || change.state === "check")) {
+      if ((await this.#lookup(change)) || this.get(id)?.request !== change.request) return false;
+    }
+    this.#keep(this.#snapshot.changes.filter((change) => change.id !== id));
+    return true;
   }
   /** The server refused a request without saying why, so the page asks who is signed in. */
   refused = () => {
@@ -490,6 +535,13 @@ export class ListChanges {
       tell();
       return this.#keep(this.#snapshot.changes.filter((each) => each.id !== id));
     }
+    if (
+      change.kind === "create" &&
+      sends > 1 &&
+      (answer?.refused || answer?.rulesChanged || answer?.historyChanged)
+    ) {
+      if ((await this.#lookup(change)) !== false) return;
+    }
     if (answer?.refused)
       this.#update(id, {
         state: sends === 1 ? "refused" : "check",
@@ -508,7 +560,7 @@ export class ListChanges {
   }
   /** Whether the browser should ask before the page goes. */
   warns() {
-    return this.count > 0 && !this.#leaving;
+    return this.unconfirmedChanges.length > 0 && !this.#leaving;
   }
 }
 

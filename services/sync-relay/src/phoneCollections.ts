@@ -70,6 +70,7 @@ const OPERATIONS = new Set([
   "collectionRecordsById",
   "collectionEdit",
   "collectionCreate",
+  "collectionSaved",
   "collectionDelete",
   "collectionRelationOptions",
   "collectionAttachmentUpload",
@@ -242,6 +243,7 @@ export function createPhoneCollections(options: {
         | "dataUpload"
         | "dataReadFile"
         | "ownerRecordReads"
+        | "savedCreate"
       >
     | undefined;
 }) {
@@ -776,6 +778,25 @@ export function createPhoneCollections(options: {
         receipt: result && typeof result === "object" && !Array.isArray(result) ? result : null,
       };
     };
+    if (operation === "collectionSaved") {
+      const body = args(input.args, ["datasetId", "tableId", "idempotencyKey"]);
+      const datasetId = id(body.datasetId),
+        tableId = id(body.tableId),
+        idempotencyKey = id(body.idempotencyKey);
+      const check = () => {
+        stillHolds();
+        allowedDescription(datasetId);
+      };
+      await authorize();
+      check();
+      const saved = host.savedCreate(
+        auth,
+        { workspaceId, datasetId, tableId, idempotencyKey },
+        check,
+      );
+      check();
+      return { saved };
+    }
     if (operation === "collectionCreate") {
       const body = args(
         input.args,

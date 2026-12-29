@@ -4,7 +4,7 @@ import type { SignIn } from "../server/account";
 import { deleteAccountRows } from "../server/keptStore";
 import { signedIn } from "../server/testApps";
 import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
-import { testServer, type Answer, type Call } from "../server/testServer";
+import { deferred, testServer, type Answer, type Call } from "../server/testServer";
 import { createWorkspaceCollections } from "./collectionStore";
 import { createKeptChanges, type Submission } from "./keptChanges";
 
@@ -27,7 +27,7 @@ type Body = Record<string, unknown> & { idempotencyKey: string; history?: string
 type Next = "save" | "lose-request" | "lose-answer" | "refuse" | "rules" | "no-access";
 
 /** One list on a server: it applies a write once per key, and only under the history the write names. */
-function listServer(history: string | null = FIRST) {
+function listServer(history: string | null = FIRST, secondTable = false) {
   const server = testServer();
   const list = {
     server,
@@ -64,6 +64,9 @@ function listServer(history: string | null = FIRST) {
   };
   for (const workspace of ["ws-1", "ws-2"]) {
     const ops = `/sync/${workspace}/ops`;
+    server.on("POST", `${ops}/collectionSaved`, ({ body }) =>
+      ok({ saved: list.applied.has((body as Body).idempotencyKey) }),
+    );
     server.on("POST", `${ops}/collection`, () =>
       ok({
         datasetId: D,
@@ -87,6 +90,30 @@ function listServer(history: string | null = FIRST) {
             canCreate: true,
             canDelete: true,
           },
+          ...(secondTable
+            ? [
+                {
+                  tableId: "t-other",
+                  name: "Other",
+                  primaryFieldId: "f-name",
+                  fields: [
+                    {
+                      fieldId: "f-name",
+                      name: "Name",
+                      type: "text",
+                      editable: true,
+                      reversible: true,
+                    },
+                  ],
+                  createFields: [
+                    { fieldId: "f-name", name: "Name", type: "text", required: false },
+                  ],
+                  canRead: true,
+                  canCreate: true,
+                  canDelete: true,
+                },
+              ]
+            : []),
         ],
       }),
     );
@@ -388,6 +415,121 @@ it("sends nothing after a replacement it can't read back, and the next one leave
   expect(list.names()).toEqual(["a0", "Mina"]);
 });
 
+it.each(["restore", "restart", "rules", "discard"] as const)(
+  "finds a saved new record after a lost answer and %s",
+  async (action) => {
+    const disk = keptDisk();
+    const list = listServer();
+    let phone = await launch(disk, list);
+    list.next = "lose-answer";
+    await phone.add("Maya");
+    await phone.settled();
+    if (action === "restore" || action === "restart") {
+      list.history = RESTORED;
+    }
+    if (action === "restart") {
+      disk.crash();
+      phone = await launch(disk, list);
+    }
+    list.next = action === "rules" ? "rules" : "save";
+    const { id } = phone.unsent()[0]!;
+    if (action === "discard") await phone.collections.discardUnsent(id);
+    else await phone.collections.sendAgain(id);
+    expect(phone.unsent()).toMatchObject([{ state: "saved", check: false }]);
+    await phone.collections.sendAgain(id);
+    expect(list.sent).toHaveLength(action === "rules" || action === "restore" ? 2 : 1);
+    expect(list.names()).toEqual(["a0", "Maya"]);
+    expect(await phone.collections.discardUnsent(id)).toBe(true);
+    expect(phone.unsent()).toEqual([]);
+  },
+);
+
+it.each(["collection", "collectionCreate"])(
+  "keeps Try again when %s is not found",
+  async (operation) => {
+    const list = listServer();
+    const phone = await launch(keptDisk(), list);
+    list.next = "lose-answer";
+    await phone.add("Maya");
+    await phone.settled();
+    if (operation === "collection") phone.collections.close(D);
+    list.server.on("POST", `/sync/ws-1/ops/${operation}`, { status: 404 });
+    await phone.collections.sendAgain(phone.unsent()[0]!.id);
+    expect(phone.unsent()).toMatchObject([{ state: "unconfirmed", check: false }]);
+  },
+);
+
+it("prevents a second tap while checking, then retries only local removal when OK fails", async () => {
+  const list = listServer(),
+    disk = keptDisk();
+  const phone = await launch(disk, list);
+  list.next = "lose-answer";
+  await phone.add("Maya");
+  await phone.settled();
+  const { id } = phone.unsent()[0]!;
+  const held = deferred<Answer>();
+  const path = "/sync/ws-1/ops/collectionSaved";
+  list.server.on("POST", path, () => held.promise);
+  const checking = phone.collections.discardUnsent(id);
+  await until(() => phone.unsent()[0]?.state === "checking");
+  expect(phone.collections.newRecord(id)).toBeNull();
+  expect(await phone.collections.sendAgain(id)).toBe("kept");
+  expect(await phone.collections.discardUnsent(id)).toBe(false);
+  held.resolve(ok({ saved: true }));
+  expect(await checking).toBe(false);
+  expect(phone.collections.newRecord(id)).toBeNull();
+  disk.failWrites = /DELETE FROM list_changes/;
+  expect(await phone.collections.discardUnsent(id)).toBe(false);
+  expect(phone.unsent()).toMatchObject([{ state: "saved", why: { kind: "notDiscarded" } }]);
+  disk.failWrites = null;
+  expect(await phone.collections.discardUnsent(id)).toBe(true);
+  expect(list.server.calls.filter((each) => each.path === path)).toHaveLength(1);
+});
+
+it("never asks for a receipt when discarding a refused first send", async () => {
+  const list = listServer();
+  const phone = await launch(keptDisk(), list);
+  list.next = "refuse";
+  await phone.add("Maya");
+  await phone.settled();
+  expect(await phone.collections.discardUnsent(phone.unsent()[0]!.id)).toBe(true);
+  expect(list.server.paths().some((path) => path.endsWith("/collectionSaved"))).toBe(false);
+});
+
+it("ignores the old account's receipt after signing out during Discard", async () => {
+  const list = listServer(),
+    disk = keptDisk();
+  const phone = await launch(disk, list);
+  list.next = "lose-answer";
+  await phone.add("Maya");
+  await phone.settled();
+  const held = deferred<Answer>();
+  list.server.on("POST", "/sync/ws-1/ops/collectionSaved", () => held.promise);
+  const checking = phone.collections.discardUnsent(phone.unsent()[0]!.id);
+  await until(() => phone.unsent()[0]?.state === "checking");
+  await phone.signOut();
+  const other = await launch(disk, list, { userId: "u-2", earlier: phone.kept });
+  held.resolve(ok({ saved: true }));
+  expect(await checking).toBe(false);
+  expect(other.unsent()).toEqual([]);
+  expect(onDisk(disk)).toBe(0);
+});
+
+it("keeps Try again without a receipt answer, but lets an offline Discard finish", async () => {
+  const list = listServer(),
+    phone = await launch(keptDisk(), list);
+  list.next = "lose-request";
+  await phone.add("Maya");
+  await phone.settled();
+  const { id } = phone.unsent()[0]!;
+  list.server.on("POST", "/sync/ws-1/ops/collectionSaved", "offline");
+  list.next = "rules";
+  await phone.collections.sendAgain(id);
+  expect(phone.unsent()).toMatchObject([{ state: "unconfirmed", check: false }]);
+  expect(await phone.collections.discardUnsent(id)).toBe(true);
+  expect(phone.unsent()).toEqual([]);
+});
+
 it.each([false, true])(
   "never sends a change to a restored list (app restarted: %s)",
   async (restart) => {
@@ -632,6 +774,33 @@ it("never shows or sends one account's change under another, on the same phone",
   ]);
   expect(list.sent, "each sent once, by its own account").toHaveLength(2);
 });
+
+it.each([0, 1])(
+  "Sign out counts %i pending edits beside a saved notice before OK",
+  async (pending) => {
+    const disk = keptDisk();
+    const list = listServer();
+    const phone = await launch(disk, list);
+    list.next = "lose-answer";
+    await phone.add("Maya");
+    await phone.settled();
+    const { id } = phone.unsent()[0]!;
+    expect(await phone.collections.discardUnsent(id)).toBe(false);
+    if (pending) {
+      list.next = "lose-request";
+      await phone.edit("Mia");
+      await phone.settled();
+    }
+    expect(await phone.kept.count(phone.signIn)).toBe(pending);
+    expect(phone.unsent().find((entry) => entry.id === id)?.state).toBe("saved");
+    expect(onDisk(disk)).toBe(pending + 1);
+
+    // The receipt is only known in memory. Even before reopening the list, count every row.
+    disk.crash();
+    const restarted = createKeptChanges({ store: disk.launch(), held: () => false });
+    expect(await restarted.count(phone.signIn)).toBe(pending + 1);
+  },
+);
 
 it("Sign out counts the changes, deletes them, and lets no late one back", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -1466,4 +1635,52 @@ it("opens no form from the line of a record that Try again saved", async () => {
   list.next = "save";
   expect(await phone.collections.sendAgain(id, true)).toBe("opened");
   expect(phone.collections.newRecord(id)).toBeNull();
+});
+
+it.each(["retry", "discard"])(
+  "does not refresh a different table under a new draft on a late %s receipt",
+  async (action) => {
+    const list = listServer(FIRST, true);
+    const phone = await launch(keptDisk(), list);
+    const { collections } = phone;
+    list.next = "lose-answer";
+    await phone.add("Maya");
+    await phone.settled();
+    const { id } = phone.unsent()[0]!;
+    const held = deferred<Answer>();
+    list.server.on("POST", "/sync/ws-1/ops/collectionSaved", () => held.promise);
+    list.next = "rules";
+    const result = action === "retry" ? collections.sendAgain(id) : collections.discardUnsent(id);
+    await until(() => phone.unsent()[0]?.state === "checking");
+    await collections.chooseTable("t-other");
+    expect(collections.newRecord()?.tableId).toBe("t-other");
+    const reads = list.server.calls.length;
+    held.resolve(ok({ saved: true }));
+    await result;
+    expect(phone.unsent()[0]?.state).toBe("saved");
+    expect(list.server.calls).toHaveLength(reads);
+    expect(collections.view()?.tableId).toBe("t-other");
+  },
+);
+
+it("refreshes the saved table on OK but leaves a form opened during that refresh alone", async () => {
+  const list = listServer();
+  const phone = await launch(keptDisk(), list);
+  const { collections } = phone;
+  list.next = "lose-answer";
+  await phone.add("Ana");
+  await phone.settled();
+  const { id } = phone.unsent()[0]!;
+  await collections.discardUnsent(id);
+  expect(phone.unsent()[0]?.state).toBe("saved");
+  const held = deferred<Answer>();
+  list.server.on("POST", "/sync/ws-1/ops/collection", () => held.promise);
+  expect(await collections.discardUnsent(id)).toBe(true);
+  expect(collections.view()?.reading).toBe("refresh");
+  const form = collections.newRecord();
+  expect(form?.tableId).toBe("t-people");
+  held.resolve({ status: 404 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(collections.view()?.reading).toBeNull();
+  expect(collections.view()?.description?.tables[0]?.tableId).toBe("t-people");
 });

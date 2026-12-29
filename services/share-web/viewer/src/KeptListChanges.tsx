@@ -62,7 +62,7 @@ const SEND_UNCHECKED: ConfirmWords = {
   keep: "Cancel",
   discard: "Try again",
 };
-const STOP_CHECKING: ConfirmWords = {
+export const STOP_CHECKING: ConfirmWords = {
   title: sharingWords.discardListChange,
   body: [sharingWords.discardListBody],
   keep: "Cancel",
@@ -119,26 +119,38 @@ export function KeptChange({
   onDiscard?(): void;
 }) {
   const { id, state, text } = change;
-  const { paused } = useListChanges(lists)!;
+  const { paused, checking } = useListChanges(lists)!;
   const retry = async () => {
     if ((await lists.tryAgain(id)) === "ask" && (await ask(SEND_UNCHECKED)))
       // The yes is for this change as it is, so one entered again meanwhile isn't sent.
       if (lists.get(id)?.request === change.request) await lists.tryAgain(id, true);
   };
   const discard = async () => {
-    if (state !== "refused" && !(await ask(STOP_CHECKING))) return;
-    if (lists.get(id)?.request !== change.request) return;
-    lists.discard(id);
-    onDiscard?.();
+    if (state !== "refused" && state !== "saved" && !(await ask(STOP_CHECKING))) return;
+    if (lists.get(id) !== change) return;
+    if (await lists.discard(id)) onDiscard?.();
   };
   const what = change.kind === "create" ? collectionWords.newRecord : change.field;
   return (
-    <div className="named-kept" role="group" aria-label={`Unsent change to ${change.list}`}>
+    <div
+      className="named-kept"
+      role="group"
+      aria-label={state === "saved" ? change.list : `Unsent change to ${change.list}`}
+    >
       {named && (
         <p className="named-kept-name">{[change.list, what].filter(Boolean).join(" · ")}</p>
       )}
       {!open && text && <p className="named-kept-value">{text}</p>}
-      {state === "saving" ? (
+      {checking.has(id) ? (
+        <p role="status">{sharingWords.checkingRecord}</p>
+      ) : state === "saved" ? (
+        <>
+          <p role="status">{sharingWords.recordAlreadySaved}</p>
+          <button type="button" className="handoff-button secondary" onClick={() => void discard()}>
+            {sharingWords.acknowledgeRecord}
+          </button>
+        </>
+      ) : state === "saving" ? (
         <Saving />
       ) : (
         <>
@@ -194,14 +206,20 @@ export function useKeptSlot(kept: KeptLists, account: string | null) {
   const { changes, shown, hidden, checkFailed } = useListChanges(lists)!;
   const mine = changes.filter((change) => change.accountId === account);
   if (!mine.length) return null;
+  const pending = mine.filter((change) => change.state !== "saved").length;
+  const label = pending === mine.length ? "Unsent list changes" : "List changes";
   if (hidden)
     return checkFailed ? (
-      <div className="workspace-kept" role="group" aria-label="Unsent list changes">
+      <div className="workspace-kept" role="group" aria-label={label}>
         <div className="named-kept">
-          <p role="alert">
-            dohc could not check who is signed in, so it hides your unsent list{" "}
-            {mine.length === 1 ? "change. It is" : "changes. They are"} still in this tab.
-          </p>
+          {pending ? (
+            <p role="alert">
+              dohc could not check who is signed in, so it hides your unsent list{" "}
+              {pending === 1 ? "change. It is" : "changes. They are"} still in this tab.
+            </p>
+          ) : (
+            <p role="alert">dohc could not check your account. Try again.</p>
+          )}
           <div className="unsent-actions">
             <button
               type="button"
@@ -216,7 +234,7 @@ export function useKeptSlot(kept: KeptLists, account: string | null) {
     ) : null;
   const elsewhere = mine.filter((change) => !shown.has(change.id));
   return elsewhere.length ? (
-    <div className="workspace-kept" role="group" aria-label="Unsent list changes">
+    <div className="workspace-kept" role="group" aria-label={label}>
       {elsewhere.map((change) => (
         <KeptChange key={change.id} change={change} kept={kept} named />
       ))}
