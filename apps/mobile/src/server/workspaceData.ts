@@ -128,10 +128,12 @@ export interface View<T> {
   readonly readsAgainMs?: number;
   /** The value cache.db keeps for it. A restored value that fails it, as one an earlier build saved, reads as absent. */
   readonly codec: { safeParse(value: unknown): { success: true; data: T } | { success: false } };
+  /** `held` is the value the store has, which a view may ask the server for only the changes to. */
   read(
     client: ServerClient,
     workspaceId: string,
     signal: AbortSignal,
+    held?: T | null,
   ): Promise<
     Omit<Read<T>, "cursor"> & {
       readonly cursor: string | null;
@@ -280,6 +282,9 @@ const sameReported = (a: ChatMessage["authorReported"], b: ChatMessage["authorRe
     a.product === b.product &&
     a.version === b.version &&
     a.model === b.model);
+
+const sameBlocks = (a: ChatThread["blocks"], b: ChatThread["blocks"]) =>
+  a?.size === b?.size && sameOptionalList(a?.tags, b?.tags, equal);
 
 const sameMessage = (a: ChatMessage, b: ChatMessage) =>
   a.id === b.id &&
@@ -457,14 +462,16 @@ export const views = {
     return {
       id: `thread:${threadId}`,
       codec: ThreadOrMissing,
-      read: (client, workspaceId, signal) => readThread(client, workspaceId, threadId, signal),
+      read: (client, workspaceId, signal, held) =>
+        readThread(client, workspaceId, threadId, signal, held),
       carry(previous, next) {
         if (next.kind === "missing") return previous?.kind === "missing" ? previous : next;
         if (previous?.kind !== "thread") return next;
         const messages = keep(previous.messages, next.messages, (each) => each.id, sameMessage);
         return messages === previous.messages &&
           previous.id === next.id &&
-          previous.title === next.title
+          previous.title === next.title &&
+          sameBlocks(previous.blocks, next.blocks)
           ? previous
           : { ...next, messages };
       },
@@ -1693,12 +1700,11 @@ export function createWorkspaceData(options: {
       target.hydrating = false;
       set(target, { ...target.state, loading: true });
     }
+    const ask = (signal: AbortSignal) =>
+      target.view.read(signIn.client, workspaceId, signal, target.state.value);
     const reading = ahead
-      ? target.view.read(signIn.client, workspaceId, ahead.signal)
-      : lane.screen(
-          () => target.view.read(signIn.client, workspaceId, active?.signal ?? everything.signal),
-          by === "person",
-        );
+      ? ask(ahead.signal)
+      : lane.screen(() => ask(active?.signal ?? everything.signal), by === "person");
     if (ahead) {
       target.ahead = {
         promote() {

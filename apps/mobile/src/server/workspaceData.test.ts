@@ -848,6 +848,97 @@ describe("a thread's deleted message", () => {
   });
 });
 
+describe("a thread this phone holds", () => {
+  it("asks for only what changed, keeps the rest as it was, and reads whole when the server can't say or it doesn't fit", async () => {
+    const server = testServer();
+    const path = "/sync/ws-a/ops/chat";
+    const tag = (n: number) => String(n).padStart(22, "t");
+    const said = (n: number, body = `m${n}`) => message(`message-${n}`, "thread-1", body);
+    const whole = (messages: object[], blocks?: object) => ({
+      ...thread("thread-1", ""),
+      messages,
+      ...(blocks ? { blocks } : {}),
+    });
+    const changed = (total: number, ...blocks: unknown[]) => ({
+      ok: true,
+      thread: { id: "thread-1", title: "Plans" },
+      size: 2,
+      total,
+      changed: blocks,
+    });
+    const tagged = whole([said(1), said(2), said(3)], { size: 2, tags: [tag(1), tag(2)] });
+    server.on("GET", feedPath("ws-a", "0.5.2"), held);
+    const { data } = open(server);
+    const view = views.thread("thread-1");
+    const next = async (...answers: Answer[]) => {
+      server.on("POST", path, ...answers);
+      const before = server.calls.length;
+      await data.refresh(view);
+      const value = data.state(view).value;
+      if (value?.kind !== "thread") throw new Error("No thread");
+      const asked = server.calls.slice(before).filter((call) => call.path === path);
+      return { value, known: asked.map((call) => (call.body as { known?: string[] }).known) };
+    };
+    const bodies = (value: { messages: readonly { body: string }[] }) =>
+      value.messages.map((each) => each.body);
+    data.subscribe(view, () => {});
+
+    const first = await next(ops(tagged, "0.5.2"));
+    expect(first.known.at(-1)).toBeUndefined();
+
+    const added = { tag: tag(3), messages: [said(3, "edited"), said(4)] };
+    const second = await next(ops(changed(4, 0, added), "0.5.2"));
+    expect(second.known).toEqual([[tag(1), tag(2)]]);
+    expect(bodies(second.value)).toEqual(["m1", "m2", "edited", "m4"]);
+    expect(second.value.messages[0]).toBe(first.value.messages[0]);
+
+    const same = await next(ops(changed(4, 0, 1), "0.5.2"));
+    expect(same.known).toEqual([[tag(1), tag(3)]]);
+    expect(same.value).toBe(second.value);
+
+    // A block it doesn't hold, a short one before the last, and another count than the server's make no thread.
+    for (const wrong of [
+      changed(4, 0, 7),
+      changed(3, { tag: tag(4), messages: [said(1)] }, 1),
+      changed(4, 0, 1),
+    ]) {
+      const read = await next(ops(wrong, "0.5.2"), ops(tagged, "0.5.2"));
+      expect(read.known).toEqual([expect.any(Array), undefined]);
+      expect(bodies(read.value)).toEqual(["m1", "m2", "m3"]);
+    }
+
+    // A server put back to an older build refuses the tags once, then never sees them.
+    const refusal: Answer = { status: 400, body: { ok: false, code: "bad_request" } };
+    const old = await next(refusal, ops(whole([said(1), said(2)]), "0.5.2"));
+    expect(old.known).toEqual([[tag(1), tag(2)], undefined]);
+    expect(bodies(old.value)).toEqual(["m1", "m2"]);
+    expect((await next(ops(whole([said(1)]), "0.5.2"))).known).toEqual([undefined]);
+    data.stop();
+
+    // A saved thread whose tags don't fit its messages isn't restored.
+    const { value } = first;
+    const saved = (size: number, tags: string[], messages = value.messages) =>
+      view.codec.safeParse({ ...value, messages, blocks: { ...value.blocks!, size, tags } });
+    expect(saved(2, [tag(1), tag(2)]).success).toBe(true);
+    expect(saved(1, [tag(1), tag(2)]).success).toBe(false);
+    expect(saved(2, [tag(1)]).success).toBe(false);
+    expect(saved(2, [tag(1), tag(2)], value.messages.slice(1)).success).toBe(false);
+    // One tag fits three messages at any larger size, but the server's thread behind it has four.
+    const short = saved(4, [tag(9)]);
+    if (!short.success) throw new Error("Refused");
+    const four = [said(1), said(2), said(3), said(4)];
+    server.on(
+      "POST",
+      path,
+      ops({ ...changed(4, 0), size: 4 }, "0.5.2"),
+      ops(whole(four, { size: 4, tags: [tag(9)] }), "0.5.2"),
+    );
+    const { signal } = new AbortController();
+    const read = await view.read(testSignIn(server).client, "ws-a", signal, short.data);
+    expect(read.value).toMatchObject({ messages: four.map(({ id }) => ({ id })) });
+  });
+});
+
 describe("a workspace's read marks", () => {
   it("sends a mark at the same message again when the screen shows another before it, as when one arrives late", async () => {
     const server = testServer();

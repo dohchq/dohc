@@ -2,7 +2,7 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { AGENT_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import { FileChats, PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
+import { FileChats, PHONE_READS, ThreadBlocks } from "@dohc/workspace-contracts/phone-reads";
 import { z } from "zod";
 import type { ReportedAgent } from "@dohc/interface-words/notices";
 import { each, isFields, okAnswer, parse, segment, text, type Model } from "./api";
@@ -440,40 +440,121 @@ export function readStreamLanes(
   );
 }
 
-const ChatThread = z.object({
-  kind: z.literal("thread"),
-  id: z.string(),
-  title: z.string(),
-  /** Oldest first. */
-  messages: z.array(ChatMessage),
+/**
+ * How this build turns the server's messages into a `ChatThread`. Raise it with any change to what `chatMessage` keeps:
+ * a saved thread then reads whole again, since the server can't tell that this phone's copy lacks something.
+ */
+export const THREAD_FORMAT = 1;
+
+const HeldBlocks = ThreadBlocks.extend({
+  format: z.literal(THREAD_FORMAT),
+  /** The messages the tags are for. */
+  total: z.number(),
 });
+/** Whether these are the messages the tags are for, by their number. */
+const tagsFit = (messages: readonly unknown[], { size, tags, total }: Model<typeof HeldBlocks>) =>
+  messages.length === total && tags.length === Math.ceil(total / size);
+
+const ChatThread = z
+  .object({
+    kind: z.literal("thread"),
+    id: z.string(),
+    title: z.string(),
+    /** Oldest first. */
+    messages: z.array(ChatMessage),
+    /** The server's tags for `messages`, which ask it for only what changed. Absent from an older server. */
+    blocks: z.optional(HeldBlocks).catch(undefined),
+  })
+  // A damaged saved thread reads as absent.
+  .refine(({ messages, blocks }) => !blocks || tagsFit(messages, blocks));
 export type ChatThread = Model<typeof ChatThread>;
 export const ThreadOrMissing = z.union([ChatThread, MissingChat]);
 
-export function readThread(
+function wholeThread(result: unknown): ChatThread | MissingChat | null {
+  const answer = parse(PHONE_READS.chatThread, result);
+  if (!answer?.ok) return answer?.refusal === "missing" ? { kind: "missing" } : null;
+  const { thread, messages } = answer;
+  const blocks =
+    answer.blocks &&
+    ({
+      ...answer.blocks,
+      format: THREAD_FORMAT,
+      total: messages.length,
+    } as const);
+  return {
+    kind: "thread",
+    id: thread.id,
+    title: thread.title,
+    messages: messages.map(chatMessage),
+    ...(blocks && tagsFit(messages, blocks) ? { blocks } : {}),
+  };
+}
+
+/** The whole thread from the blocks that changed and the ones `held` has, or null when they don't make one. */
+function changedThread(
+  held: ChatThread & { blocks: NonNullable<ChatThread["blocks"]> },
+  result: unknown,
+): ChatThread | null {
+  const answer = parse(PHONE_READS.chatThreadChanges, result);
+  if (!answer) return null;
+  const { size, total, changed, thread } = answer;
+  const messages: ChatMessage[] = [];
+  const tags: string[] = [];
+  for (const [index, block] of changed.entries()) {
+    const kept = typeof block === "number";
+    const tag = kept ? held.blocks.tags[block] : block.tag;
+    const found = kept
+      ? held.messages.slice(block * held.blocks.size, (block + 1) * held.blocks.size)
+      : block.messages.map(chatMessage);
+    const last = index === changed.length - 1;
+    if (
+      tag === undefined ||
+      (last ? found.length < 1 || found.length > size : found.length !== size)
+    )
+      return null;
+    for (const message of found) messages.push(message);
+    tags.push(tag);
+  }
+  // With every block full but the last, this also proves the size `held` was cut by.
+  if (messages.length !== total) return null;
+  return {
+    kind: "thread",
+    id: thread.id,
+    title: thread.title,
+    messages,
+    blocks: { format: THREAD_FORMAT, size, tags, total },
+  };
+}
+
+/**
+ * A thread, whole. Given the one this phone `held`, tagged by the server, it asks for only the blocks of messages that
+ * changed and puts the rest from `held` with them.
+ */
+export async function readThread(
   client: ServerClient,
   workspaceId: string,
   threadId: string,
   signal: AbortSignal,
+  held?: ChatThread | MissingChat | null,
 ): Promise<Read<ChatThread | MissingChat>> {
-  return operation<ChatThread | MissingChat>(
-    client,
-    workspaceId,
-    "chat",
-    { threadId },
-    (result) => {
-      const answer = parse(PHONE_READS.chatThread, result);
-      if (!answer?.ok) return answer?.refusal === "missing" ? { kind: "missing" } : null;
-      const { id, title } = answer.thread;
-      return {
-        kind: "thread",
-        id,
-        title,
-        messages: answer.messages.map(chatMessage),
-      };
-    },
-    signal,
-  );
+  const read = (args: object, answer: (result: unknown) => ChatThread | MissingChat | null) =>
+    operation(client, workspaceId, "chat", { threadId, ...args }, answer, signal);
+  if (held?.kind === "thread" && held.blocks?.tags.length && tagsFit(held.messages, held.blocks)) {
+    const { blocks } = held;
+    try {
+      return await read({ known: blocks.tags }, (result) =>
+        isFields(result) && "changed" in result
+          ? changedThread({ ...held, blocks }, result)
+          : wholeThread(result),
+      );
+    } catch (error) {
+      // A server put back to an older build refuses `known`. Its whole answer has no tags, so this asks it only once.
+      const whole =
+        error instanceof ServerError && (error.status === 400 || error.problem === "invalid");
+      if (!whole) throw error;
+    }
+  }
+  return read({}, wholeThread);
 }
 
 export const FileChatsRead = FileChats;
