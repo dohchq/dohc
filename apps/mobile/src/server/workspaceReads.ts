@@ -12,6 +12,8 @@ import { createSharedFlights, REQUEST_TIMEOUT_MS, ServerError, type ServerClient
 export interface Read<T> {
   readonly value: T;
   readonly cursor: string;
+  /** An older server left out thread lanes. The next chat refresh must read all of them. */
+  readonly missingChatLanes?: true;
 }
 
 /** A cursor as the server writes one: the log floor, the log and the live-edit journal. */
@@ -127,24 +129,34 @@ export const ChatGroup = z.object({
 export type ChatGroup = Model<typeof ChatGroup>;
 
 /** The workspace's groups, person chats and agent chats, with the account's unread counts. A phone's read never creates General. */
-export function readChats(
+export async function readChats(
   client: ServerClient,
   workspaceId: string,
   signal: AbortSignal,
 ): Promise<Read<readonly ChatGroup[]>> {
-  return operation(
+  const read = await operation(
     client,
     workspaceId,
     "groupsFull",
     {},
     (result) => {
       const answer = parse(PHONE_READS.groupsFull, result);
-      const groups = answer?.ok ? answer.groups.map(chatGroup) : null;
-      return groups?.every((group) => group !== null) ? groups : null;
+      if (!answer?.ok) return null;
+      const groups = answer.groups.map(chatGroup);
+      if (!groups.every((group) => group !== null)) return null;
+      return { groups, missingChatLanes: missingLanes(answer.groups) };
     },
     signal,
   );
+  return {
+    value: read.value.groups,
+    cursor: read.cursor,
+    ...(read.value.missingChatLanes ? { missingChatLanes: true } : {}),
+  };
 }
+
+const missingLanes = (groups: readonly GroupAnswer[]) =>
+  groups.some((group) => group.threads.some((thread) => thread.lane === undefined));
 
 /**
  * `previous` with only the threads in `changed` read again. The server answers every Group, so a rename, a new order or
@@ -165,7 +177,7 @@ export function readChangedChats(
     { threads: [...changed] },
     (result) => {
       const answer = parse(PHONE_READS.groupsFull, result);
-      if (!answer?.ok) return null;
+      if (!answer?.ok || missingLanes(answer.groups)) return null;
       const before = new Map(previous.map((group) => [group.id, group]));
       const groups = answer.groups.map((group) => {
         const last = before.get(group.id);

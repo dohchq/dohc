@@ -40,6 +40,7 @@ const groups = (...entries: [string, string[]][]) => ({
     threads: threads.map((thread) => ({
       id: thread,
       title: "",
+      lane: "chat",
       messageCount: 1,
       unreadCount: 0,
       updatedAtMs: 1,
@@ -47,7 +48,7 @@ const groups = (...entries: [string, string[]][]) => ({
   })),
 });
 /** `result` as a server answers it for a request's arguments: with only the threads it asks for, when it names any. */
-const asked = (result: ReturnType<typeof groups>, body: unknown) => {
+const asked = (result: { ok: boolean; groups: { threads: { id: string }[] }[] }, body: unknown) => {
   const { threads } = body as { threads?: string[] };
   return {
     ...result,
@@ -850,32 +851,37 @@ describe("the chat list as the feed names threads", () => {
     data.stop();
   });
 
-  it("refreshes post lanes missing from an older saved list before merging thread changes", async () => {
-    const chat = chatServer();
-    const cache = createReadCache();
-    const plans = chat.lists.get("g1")!;
-    const post = plans[1]!;
-    // Without a lane the older server's post looks like a chat in the saved list.
-    plans[1] = { ...post };
-    delete plans[1]!.lane;
-    const first = open(chat.server, "ws-a", cache);
-    first.data.subscribe(views.chats, () => {});
-    await showsAll(chat, first.data);
-    first.data.stop();
+  it.each([false, true])(
+    "refreshes missing post lanes before merging thread changes (reopen %s)",
+    async (reopen) => {
+      const chat = chatServer();
+      const cache = createReadCache();
+      const plans = chat.lists.get("g1")!;
+      const post = plans[1]!;
+      // Without a lane the older server's post looks like a chat in the saved list.
+      plans[1] = { ...post };
+      delete plans[1]!.lane;
+      let { data } = open(chat.server, "ws-a", cache);
+      data.subscribe(views.chats, () => {});
+      await showsAll(chat, data);
+      if (reopen) {
+        data.stop();
+        data = open(chat.server, "ws-a", cache).data;
+        data.subscribe(views.chats, () => {});
+        expect(data.state(views.chats).fromCache).toBe(true);
+      }
 
-    plans[1] = post;
-    const { data } = open(chat.server, "ws-a", cache);
-    data.subscribe(views.chats, () => {});
-    expect(data.state(views.chats).fromCache).toBe(true);
-    plans[0] = row("a", 3);
-    chat.change("a");
-    await showsAll(chat, data);
-    plans[2] = row("c", 1);
-    chat.change("c");
-    await showsAll(chat, data);
-    expect(chat.asks()).toEqual(["all", "all", ["c"]]);
-    data.stop();
-  });
+      plans[1] = post;
+      plans[0] = row("a", 3);
+      chat.change("a");
+      await showsAll(chat, data);
+      plans[2] = row("c", 1);
+      chat.change("c");
+      await showsAll(chat, data);
+      expect(chat.asks()).toEqual(["all", "all", ["c"]]);
+      data.stop();
+    },
+  );
 
   it("asks a server without the argument once, then reads the whole list each time", async () => {
     const chat = chatServer(true);

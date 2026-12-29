@@ -1822,7 +1822,11 @@ export function createWorkspaceData(options: {
           filesChangedSinceRead = covered && answer.cursor !== null ? new Set() : null;
         }
         if (target.view.id === views.chats.id)
-          chatsChanged = covered ? new Set() : chatsChangedSinceRead;
+          chatsChanged = answer.missingChatLanes
+            ? null
+            : covered
+              ? new Set()
+              : chatsChangedSinceRead;
         retire();
         set(target, {
           value: received(target.view, value),
