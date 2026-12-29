@@ -83,6 +83,7 @@ import {
   flattenHomeTree,
   homeItems,
   keepHomeItems,
+  nameHomeTree,
   NO_HOME_ITEMS,
   prepareHomeTree,
   revealedPages,
@@ -90,6 +91,7 @@ import {
   type HomeItem,
   type HomeRow,
   type HomeSection,
+  type HomeTree,
 } from "./homeModel";
 import { RowPressable, useRowPress } from "../useRowPress";
 import { Rotating } from "../Rotating";
@@ -361,11 +363,18 @@ function Files({
   );
   const { canvases, deleted } = useCanvasSession().home;
   const names = useMemo(() => canvasNames({ canvases, deleted }), [canvases, deleted]);
-  const treeForNames = useMemo(
-    () => (state.value ? prepareHomeTree(state.value, docCollectionPaths) : null),
-    [state.value, docCollectionPaths],
+  // The last listing's tree, so a changed file sorts only what changed. Another sign-in's or workspace's starts afresh.
+  const lastTree = useRef<{ data: unknown; tree: HomeTree | null }>({ data: null, tree: null });
+  const sortedTree = useMemo(() => {
+    const previous = lastTree.current.data === data ? lastTree.current.tree : null;
+    const tree = state.value ? prepareHomeTree(state.value, docCollectionPaths, previous) : null;
+    lastTree.current = { data, tree };
+    return tree;
+  }, [data, state.value, docCollectionPaths]);
+  const homeTree = useMemo(
+    () => (sortedTree ? nameHomeTree(sortedTree, names) : null),
+    [sortedTree, names],
   );
-  const homeTree = useMemo(() => treeForNames?.(names), [treeForNames, names]);
   const rows = useMemo(
     () => (homeTree ? flattenHomeTree(homeTree, expanded, showAllOthers, showAllSketches) : null),
     [homeTree, expanded, showAllOthers, showAllSketches],

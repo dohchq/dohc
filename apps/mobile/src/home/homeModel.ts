@@ -65,6 +65,7 @@ type Folder = {
 };
 
 type FolderRow = Extract<HomeRow, { kind: "folder" }>;
+type PageRow = Extract<HomeRow, { kind: "page" }>;
 type FileRow = Extract<HomeRow, { kind: "sketch" | "other" }>;
 
 /** A folder with its rows built once, so a folder toggle hands the same row objects back to Home's memoized rows. */
@@ -73,13 +74,63 @@ type SortedFolder = {
   readonly closed: FolderRow;
   readonly opened: FolderRow;
   readonly folders: readonly SortedFolder[];
-  readonly pages: readonly HomeRow[];
+  readonly pages: readonly PageRow[];
 };
 
 export interface HomeTree {
   readonly root: SortedFolder;
-  readonly sketchesSorted: readonly HomeRow[];
-  readonly othersSorted: readonly HomeRow[];
+  readonly sketchesSorted: readonly FileRow[];
+  readonly othersSorted: readonly FileRow[];
+}
+
+type Named = { readonly path: string; readonly name: string };
+
+/** By name, as people count and spell. Names that read the same go by path, so the order never depends on the listing's. */
+const byName = (a: Named, b: Named) =>
+  collator.compare(a.name, b.name) ||
+  collator.compare(a.path, b.path) ||
+  (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+
+/**
+ * A row for each source, sorted. A row's place depends only on its path, so those `previous` had stay in its order and
+ * only new ones are compared: Intl.Collator is slow in Hermes. When nothing changed, it returns `previous` itself.
+ */
+function sortedFrom<S extends { readonly path: string }, R extends { readonly path: string }>(
+  sources: readonly S[],
+  previous: readonly R[] | undefined,
+  toRow: (source: S, before?: R) => R,
+  compare: (a: R, b: R) => number,
+): readonly R[] {
+  if (previous && previous.length + sources.length === 0) return previous;
+  if (!previous?.length) return sources.map((source) => toRow(source)).sort(compare);
+  const added = new Map<string, S>();
+  for (const source of sources) added.set(source.path, source);
+  let same = sources.length === previous.length;
+  const kept: R[] = [];
+  for (const before of previous) {
+    const source = added.get(before.path);
+    if (!source) continue;
+    added.delete(before.path);
+    const row = toRow(source, before);
+    if (row !== before) same = false;
+    kept.push(row);
+  }
+  if (added.size === 0) return same ? previous : kept;
+  const rows: R[] = [];
+  let next = 0;
+  for (const row of Array.from(added.values(), (source) => toRow(source)).sort(compare)) {
+    let low = next;
+    let high = kept.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (compare(kept[middle]!, row) < 0) low = middle + 1;
+      else high = middle;
+    }
+    while (next < low) rows.push(kept[next++]!);
+    rows.push(row);
+  }
+  while (next < kept.length) rows.push(kept[next++]!);
+  return rows;
 }
 
 const newest = (apps: readonly PhoneApp[]) =>
@@ -144,8 +195,13 @@ export function revealedPages(rows: readonly HomeRow[], passed: Set<string>): st
   return fresh;
 }
 
-function sortFolder(name: string, folder: Folder, depth: number): SortedFolder {
-  const closed: FolderRow = {
+function sortFolder(
+  name: string,
+  folder: Folder,
+  depth: number,
+  previous?: SortedFolder,
+): SortedFolder {
+  const closed: FolderRow = previous?.closed ?? {
     kind: "folder",
     key: `folder:${folder.path}`,
     path: folder.path,
@@ -153,24 +209,35 @@ function sortFolder(name: string, folder: Folder, depth: number): SortedFolder {
     depth,
     open: false,
   };
+  const folders = sortedFrom(
+    [...folder.folders.values()],
+    previous?.folders,
+    (child, before) => sortFolder(basename(child.path), child, depth + 1, before),
+    (a, b) => byName(a.closed, b.closed),
+  );
+  const pages = sortedFrom(
+    folder.pages,
+    previous?.pages,
+    (page, before): PageRow =>
+      before?.objectId === page.objectId
+        ? before
+        : {
+            kind: "page",
+            key: `page:${page.path}`,
+            path: page.path,
+            objectId: page.objectId,
+            name: pageTitle(page.path),
+            depth: depth + 1,
+          },
+    byName,
+  );
+  if (previous && folders === previous.folders && pages === previous.pages) return previous;
   return {
     path: folder.path,
     closed,
-    opened: { ...closed, open: true },
-    folders: [...folder.folders]
-      .sort(([a, x], [b, y]) => collator.compare(a, b) || collator.compare(x.path, y.path))
-      .map(([childName, child]) => sortFolder(childName, child, depth + 1)),
-    pages: folder.pages
-      .map((page) => ({ path: page.path, objectId: page.objectId, name: pageTitle(page.path) }))
-      .sort((a, b) => collator.compare(a.name, b.name) || collator.compare(a.path, b.path))
-      .map((page): HomeRow => ({
-        kind: "page",
-        key: `page:${page.path}`,
-        path: page.path,
-        objectId: page.objectId,
-        name: page.name,
-        depth: depth + 1,
-      })),
+    opened: previous?.opened ?? { ...closed, open: true },
+    folders,
+    pages,
   };
 }
 
@@ -216,11 +283,15 @@ function relabel<T>(rows: readonly T[], label: (row: T) => T): T[] | undefined {
   return changed;
 }
 
-/** Sort the files once per listing. Canvas titles arrive separately and can only reorder root folders. */
+/**
+ * Sorts the files once per listing, reusing the order and rows of `previous`, the same workspace's last tree, which it
+ * returns when nothing shown changed. `nameHomeTree` then adds the canvas titles, which arrive separately.
+ */
 export function prepareHomeTree(
   files: readonly WorkspaceFile[],
   documentCollections?: ReadonlySet<string>,
-): (names?: ReadonlyMap<string, string>) => HomeTree {
+  previous?: HomeTree | null,
+): HomeTree {
   const owned = ownedByCollection(files, documentCollections);
   const root: Folder = { path: "", folders: new Map(), pages: [] };
   const sketches: WorkspaceFile[] = [];
@@ -244,46 +315,59 @@ export function prepareHomeTree(
     }
     folder.pages.push(file);
   }
-  const sortedRows = (kind: "sketch" | "other", list: WorkspaceFile[]): FileRow[] =>
-    list
-      .sort(
-        (a, b) =>
-          collator.compare(basename(a.path), basename(b.path)) || collator.compare(a.path, b.path),
-      )
-      .map((file): FileRow => ({
-        kind,
-        key: `${kind}:${file.path}`,
-        path: file.path,
-        objectId: file.objectId,
-        name: basename(file.path),
-        folder: dirname(file.path),
-      }));
-  const tree = {
-    root: sortFolder("", root, -1),
-    sketchesSorted: sortedRows("sketch", sketches),
-    othersSorted: sortedRows("other", others),
-  };
-  return (names) => {
-    const folders = relabel(tree.root.folders, (child) => {
-      const name = folderName(child.path, names);
-      if (name === child.closed.name) return child;
-      return { ...child, closed: { ...child.closed, name }, opened: { ...child.opened, name } };
-    });
-    folders?.sort(
-      (a, b) => collator.compare(a.closed.name, b.closed.name) || collator.compare(a.path, b.path),
+  const fileRows = (
+    kind: "sketch" | "other",
+    list: readonly WorkspaceFile[],
+    before?: readonly FileRow[],
+  ) =>
+    sortedFrom(
+      list,
+      before,
+      (file, row): FileRow =>
+        row?.objectId === file.objectId
+          ? row
+          : {
+              kind,
+              key: `${kind}:${file.path}`,
+              path: file.path,
+              objectId: file.objectId,
+              name: basename(file.path),
+              folder: dirname(file.path),
+            },
+      byName,
     );
-    const label = (row: FileRow) => {
-      const folder = folderName(row.folder, names);
-      return folder === row.folder ? row : { ...row, folder };
-    };
-    const sketchesSorted = relabel(tree.sketchesSorted, label);
-    const othersSorted = relabel(tree.othersSorted, label);
-    if (!folders && !sketchesSorted && !othersSorted) return tree;
-    return {
-      root: folders ? { ...tree.root, folders } : tree.root,
-      sketchesSorted: sketchesSorted ?? tree.sketchesSorted,
-      othersSorted: othersSorted ?? tree.othersSorted,
-    };
+  const tree: HomeTree = {
+    root: sortFolder("", root, -1, previous?.root),
+    sketchesSorted: fileRows("sketch", sketches, previous?.sketchesSorted),
+    othersSorted: fileRows("other", others, previous?.othersSorted),
+  };
+  return previous &&
+    tree.root === previous.root &&
+    tree.sketchesSorted === previous.sketchesSorted &&
+    tree.othersSorted === previous.othersSorted
+    ? previous
+    : tree;
+}
+
+/** `tree` with canvas folders under their titles, which can only reorder root folders. */
+export function nameHomeTree(tree: HomeTree, names?: ReadonlyMap<string, string>): HomeTree {
+  const folders = relabel(tree.root.folders, (child) => {
+    const name = folderName(child.path, names);
+    if (name === child.closed.name) return child;
+    return { ...child, closed: { ...child.closed, name }, opened: { ...child.opened, name } };
+  });
+  folders?.sort((a, b) => byName(a.closed, b.closed));
+  const label = (row: FileRow) => {
+    const folder = folderName(row.folder, names);
+    return folder === row.folder ? row : { ...row, folder };
+  };
+  const sketchesSorted = relabel(tree.sketchesSorted, label);
+  const othersSorted = relabel(tree.othersSorted, label);
+  if (!folders && !sketchesSorted && !othersSorted) return tree;
+  return {
+    root: folders ? { ...tree.root, folders } : tree.root,
+    sketchesSorted: sketchesSorted ?? tree.sketchesSorted,
+    othersSorted: othersSorted ?? tree.othersSorted,
   };
 }
 
@@ -551,11 +635,13 @@ export function keepHomeItems(previous: KeptHomeItems, next: readonly HomeItem[]
   return same ? previous : { items, byKey };
 }
 
-// A file row's HomeRow is made again each time the files are read, so it is compared by its fields.
+// Home can hold thousands of file rows, so theirs are compared field by field only when the HomeRow was made again, as
+// a canvas title does. Both items have the same key.
 const sameItem = (before: HomeItem, item: HomeItem) =>
   before.kind === "file" && item.kind === "file"
-    ? sameFields({ ...before, row: null }, { ...item, row: null }) &&
-      sameFields(before.row, item.row)
+    ? before.actions === item.actions &&
+      before.busy === item.busy &&
+      (before.row === item.row || sameFields(before.row, item.row))
     : sameFields(before, item);
 
 /**
