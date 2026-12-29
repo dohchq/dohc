@@ -1105,27 +1105,23 @@ describe("the chat list as the feed names threads", () => {
     data.stop();
   });
 
-  it("shows a thread's count again when its mark fails, until the mark goes again", async () => {
+  it("shows a thread's count again when its mark fails, until a mark at its next showing lands", async () => {
     const chat = chatServer();
-    const mark = "/sync/ws-a/ops/markRead";
-    chat.server.on("POST", mark, { status: 503, body: { ok: false } }, () => {
+    chat.server.on("POST", "/sync/ws-a/ops/markRead", { status: 503, body: { ok: false } }, () => {
       chat.lists.get("g1")![0] = row("a");
       return ops({ ok: true }, "0.1.0");
     });
-    const again = deferred<void>();
-    const { data } = open(chat.server, "ws-a", createReadCache(), () => again.promise);
+    const { data } = open(chat.server);
     data.subscribe(views.chats, () => {});
     await showsAll(chat, data);
     const unread = () => data.state(views.chats).value?.[0]?.unreadCount;
-    const marked = data.markRead("a", "message-1", true);
+    const failed = data.markRead("a", "message-1", true);
     expect(unread()).toBe(0);
-    await vi.waitFor(() => expect(unread()).toBe(2));
-    again.resolve();
-    await marked;
-    expect(count(chat.server, mark)).toBe(2);
-    chat.change("a");
+    await failed;
+    expect(unread()).toBe(2);
+    await data.markRead("a", "message-1", true);
+    expect(unread()).toBe(0);
     await showsAll(chat, data);
-    expect(unread()).toBe(0);
     data.stop();
   });
 
@@ -1565,40 +1561,75 @@ describe("the read marks of a Room full of unread posts", () => {
   const DONE = ops({ ok: true }, "0.1.1");
   const BUSY: Answer = { status: 503, body: { ok: false, code: "server_busy" } };
 
-  it("go one at a time, again after a failure, and still go once their workspace closes", async () => {
+  /** A server whose marks each wait for `answer`, and the threads they named in the order they came. */
+  function marking() {
     const server = testServer();
     const answers: ReturnType<typeof deferred<Answer>>[] = [];
-    server.on("POST", path, () => {
+    const wait = () => {
       answers.push(deferred<Answer>());
       return answers.at(-1)!.promise;
-    });
-    const sent = () =>
-      server.calls
-        .filter((call) => call.path === path)
-        .map(({ body }) => (body as { threadId: string }).threadId);
-    const { data } = open(server, "ws-a", createReadCache(), async () => {});
-    const posts = ["post-1", "post-2", "post-3", "post-4"];
-    const show = () => posts.map((id) => data.markRead(id, `${id}-message`, false));
-    const settledMarks = Promise.all(show());
-    // The screen shows them again each time one lands.
-    show();
-    for (const [answer, now] of [
-      [BUSY, ["post-1"]],
-      [DONE, ["post-1", "post-2"]],
-      [DONE, ["post-1", "post-2", "post-3"]],
-    ] as const) {
-      await vi.waitFor(() => expect(sent()).toEqual(now));
-      await settled();
-      expect(sent()).toEqual(now);
-      answers.at(-1)!.resolve(answer);
-    }
-    await vi.waitFor(() => expect(sent()).toHaveLength(4));
+    };
+    for (const id of ["ws-a", "ws-b"]) server.on("POST", `/sync/${id}/ops/markRead`, wait);
+    const signIn = testSignIn(server);
+    return {
+      store: (workspaceId: string) =>
+        // Nothing here may wait for a timer.
+        createWorkspaceData({
+          signIn,
+          workspaceId,
+          cache: createReadCache(),
+          sleep: () => new Promise(() => {}),
+        }),
+      sent: () => server.calls.map(({ body }) => (body as { threadId: string }).threadId),
+      async answer(answer: Answer) {
+        answers.at(-1)!.resolve(answer);
+        await settled();
+      },
+    };
+  }
+
+  it("go one at a time, the next at once when one fails, and a failed one only when it is shown again", async () => {
+    const { store, sent, answer } = marking();
+    const data = store("ws-a");
+    const show = (...posts: string[]) => {
+      for (const id of posts) void data.markRead(id, `${id}-message`, false);
+    };
+    show("busy", "lost", "third");
+    await settled();
+    // Shown again while they wait, as each time one lands.
+    show("busy", "lost", "third");
+    await settled();
+    expect(sent()).toEqual(["busy"]);
+    await answer(BUSY);
+    expect(sent()).toEqual(["busy", "lost"]);
+    // The server may have taken this one: only its reply was lost.
+    await answer("offline");
+    expect(sent()).toEqual(["busy", "lost", "third"]);
+    await answer(DONE);
+    expect(sent()).toHaveLength(3);
+    show("busy", "lost", "third");
+    await settled();
+    await answer(DONE);
+    await answer(DONE);
+    expect(sent().slice(3)).toEqual(["busy", "lost"]);
     data.stop();
-    answers.at(-1)!.resolve(DONE);
-    await vi.waitFor(() => expect(sent()).toEqual([...posts, "post-1"]));
-    answers.at(-1)!.resolve(DONE);
-    await settledMarks;
-    expect(sent()).toHaveLength(5);
+  });
+
+  it("go once each after a switch of workspace, one at a time with the next workspace's", async () => {
+    const { store, sent, answer } = marking();
+    const last = store("ws-a");
+    for (const id of ["a-1", "a-2"]) void last.markRead(id, "message", false);
+    await settled();
+    last.stop();
+    void store("ws-b").markRead("b-1", "message", false);
+    await settled();
+    expect(sent()).toEqual(["a-1"]);
+    await answer(BUSY);
+    expect(sent()).toEqual(["a-1", "a-2"]);
+    await answer(DONE);
+    expect(sent()).toEqual(["a-1", "a-2", "b-1"]);
+    await answer(DONE);
+    expect(sent()).toHaveLength(3);
   });
 
   it("wait behind reads, and leave the relay a place it still holds for a mark", async () => {

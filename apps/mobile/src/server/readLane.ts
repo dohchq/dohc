@@ -18,8 +18,12 @@ export const COPY_READ_HOLDS_MS = 500;
 /** Whose turn a copy read takes. The highest `order` goes first, as it stands when a place frees. */
 export interface Turn {
   readonly order: number;
-  /** It keeps its place until it is answered, however long: the relay's place for a write can outlast a read's. */
-  readonly untilAnswered?: true;
+  /**
+   * For a read mark: only one goes at a time, and it keeps its place until it is answered, however long. The relay holds
+   * a place through two syncs of its copy for each, so a Room's worth at once has it refuse most, and the reads beside
+   * them.
+   */
+  readonly alone?: true;
   /** Asked while it waits: once it answers false, the read is cancelled and never sent. */
   stillWanted?(): boolean;
 }
@@ -35,7 +39,7 @@ export const asked = (): Turn => ({ order: nextOrder() });
  * longer wanted, before its place comes: it must not be sent.
  */
 export function createCopyTurns() {
-  const held = new Set<object>();
+  const held = new Set<{ readonly turn: Turn }>();
   const waiting: { readonly turn: Turn; readonly since: number; start(): void; free(): void }[] =
     [];
   let starts = 0;
@@ -44,12 +48,14 @@ export function createCopyTurns() {
     draining = false;
     while (held.size < COPY_READS_AT_ONCE) {
       for (const each of [...waiting]) if (each.turn.stillWanted?.() === false) each.free();
-      if (waiting.length === 0) return;
+      const taken = [...held].some((each) => each.turn.alone);
+      const ready = waiting.filter((each) => !taken || !each.turn.alone);
+      let next = ready[0];
+      if (!next) return;
       starts += 1;
-      let next = waiting[0]!;
       // Newer screens can't keep the oldest read waiting for good: once it has waited a while, it gets one start in four.
       if (starts % 4 !== 0 || performance.now() - next.since < COPY_READ_HOLDS_MS)
-        for (const each of waiting) if (each.turn.order > next.turn.order) next = each;
+        for (const each of ready) if (each.turn.order > next.turn.order) next = each;
       waiting.splice(waiting.indexOf(next), 1);
       next.start();
     }
@@ -78,7 +84,7 @@ export function createCopyTurns() {
         since: performance.now(),
         start() {
           held.add(own);
-          if (!turn.untilAnswered) timer = setTimeout(free, COPY_READ_HOLDS_MS);
+          if (!turn.alone) timer = setTimeout(free, COPY_READ_HOLDS_MS);
           resolve(free);
         },
       };
