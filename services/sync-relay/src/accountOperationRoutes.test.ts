@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { PHONE_READS, type PhoneReadName } from "@dohc/workspace-contracts/phone-reads";
 import { isCompressibleRelayRead } from "./accountOperationRoutes";
 import { streamsRequestBody } from "./relayRoutes";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
 import {
   UnauthorizedError,
@@ -11,6 +12,7 @@ import {
 import {
   CHATS_METHOD,
   ChatsLiveAdapter,
+  VersionedLiveAdapter,
   type EngineTransport,
 } from "@dohc/workspace-engine-client";
 import type { EngineClient } from "@dohc/workspace-engine-client/daemon";
@@ -1012,6 +1014,109 @@ describe("whether the server's copy lists every file where the log puts it", () 
     expect(await settled()).toBeUndefined();
     setHoldsWork(false);
     expect(await settled()).toBe(true);
+  });
+
+  it("gives a phone that holds it only the blocks that changed, and nothing of a hidden file", async () => {
+    const { h, file, engine, setHoldsWork, storage, copies } = await trip();
+    const name = (n: number) => `docs/${String(n).padStart(2, "0")}.md`;
+    for (let n = 0; n < 60; n++) await file(`page-${n}`, name(n), name(n));
+    const read = (known?: unknown) => h(op("trip", "listFiles", known ? { known } : {}));
+    const whole = async () => {
+      const list = PHONE_READS.listFiles.parse(await answer(await read(), "listFiles"));
+      if (!list.ok || !list.blocks) throw new Error("No tags");
+      const { size, tags, counts } = list.blocks;
+      return { list, counts, known: { size, tags } };
+    };
+    const changed = async (known: object) =>
+      PHONE_READS.listFilesChanges.parse(await answer(await read(known), "listFilesChanges"));
+    /** What a phone that holds `held` makes of `answered`. */
+    const rebuilt = (
+      { list, counts }: Awaited<ReturnType<typeof whole>>,
+      answered: Awaited<ReturnType<typeof changed>>,
+    ) =>
+      answered.changed.flatMap((block) => {
+        if (typeof block !== "number") return block.files;
+        const start = counts.slice(0, block).reduce((sum, each) => sum + each, 0);
+        return list.files.slice(start, start + counts[block]!);
+      });
+
+    const first = await whole();
+    expect(first.known.tags.length).toBeGreaterThan(2);
+    expect(await changed(first.known)).toEqual({
+      ok: true,
+      size: first.known.size,
+      total: 60,
+      changed: first.known.tags.map((_, index) => index),
+      settled: true,
+    });
+
+    // One file more changes one block, and a hidden one none. Neither does a tag for a list that has the hidden file.
+    await file("extra", "docs/30b.md", "docs/30b.md");
+    const before = await (await read(first.known)).text();
+    const listed = VersionedLiveAdapter.prototype.listTextFileMetadata;
+    const copy = vi.spyOn(VersionedLiveAdapter.prototype, "listTextFileMetadata");
+    onTestFinished(() => copy.mockRestore());
+    copy.mockImplementation(async function (this: VersionedLiveAdapter, input) {
+      const all = await listed.call(this, input);
+      return [...all, { ...all[0]!, path: "docs/.env", objectId: "secret" }];
+    });
+    expect(await (await read(first.known)).text()).toBe(before);
+    const more = await changed(first.known);
+    expect(more.changed.filter((block) => typeof block !== "number")).toHaveLength(1);
+    const second = await whole();
+    expect(rebuilt(first, more)).toEqual(
+      second.list.files.map(({ path, objectId }) => ({ path, objectId })),
+    );
+    const guess = createHash("sha256")
+      .update(JSON.stringify([{ path: "docs/.env", objectId: "secret" }]))
+      .digest("base64url")
+      .slice(0, 22);
+    const guessed = await changed({ ...second.known, tags: [guess, ...second.known.tags] });
+    expect(guessed.changed).toEqual(second.known.tags.map((_, index) => index + 1));
+    expect(await (await read({ size: 16, tags: [guess] })).text()).toBe(
+      await (await read()).text(),
+    );
+
+    // Another file at the same path is another file, and a copy that holds work settles nothing.
+    engine.files.seedTextFile({
+      workspace: "trip",
+      path: name(3),
+      text: "text",
+      objectId: "taken-over",
+    });
+    setHoldsWork(true);
+    const taken = await changed(second.known);
+    expect(taken.settled).toBeUndefined();
+    expect(rebuilt(second, taken)).toContainEqual({ path: name(3), objectId: "taken-over" });
+
+    for (const known of [
+      { size: 16, tags: [] },
+      { size: 16, tags: ["short"] },
+      { size: 0, tags: [guess] },
+      { size: 16, tags: Array(2049).fill(guess) },
+      [guess],
+    ])
+      expect((await read(known)).status).toBe(400);
+    const notPhone = (args: object) =>
+      runAccountOperation(
+        { storage, copies },
+        {
+          owner: "ana",
+          workspaceId: "trip",
+          operation: "listFiles",
+          args,
+          visitor: {
+            reason: "account",
+            userId: "ana",
+            caller: "session",
+            signal: new AbortController().signal,
+            phone: false,
+          },
+          authorize: async () => undefined,
+        },
+      );
+    await expect(notPhone({ known: second.known })).rejects.toMatchObject({ code: "bad_request" });
+    expect((await notPhone({})).result).not.toHaveProperty("blocks");
   });
 });
 

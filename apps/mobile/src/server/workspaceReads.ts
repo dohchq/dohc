@@ -65,34 +65,100 @@ export const WorkspaceFile = z.object({
 });
 export type WorkspaceFile = Model<typeof WorkspaceFile>;
 
-/** Every file in the workspace, in lexical order, as the desktop lists them. */
+/**
+ * The server's tags for the blocks of a list it answered, by the list. They stay in memory, so a list restored from the
+ * cache, or made any other way than from an answer, has none and is read whole.
+ */
+const fileBlocks = new WeakMap<readonly WorkspaceFile[], FileBlocks>();
+interface FileBlocks {
+  readonly size: number;
+  readonly tags: readonly string[];
+  readonly counts: readonly number[];
+}
+/** `to`, which has the same files as `from`, with the tags of `from`. */
+export function withBlocksOf(from: readonly WorkspaceFile[], to: readonly WorkspaceFile[]) {
+  const blocks = fileBlocks.get(from);
+  if (blocks) fileBlocks.set(to, blocks);
+  else fileBlocks.delete(to);
+  return to;
+}
+
+const workspaceFile = ({ path, objectId }: { path: string; objectId: string }): WorkspaceFile => ({
+  path,
+  objectId,
+  page: fileKindForPath(path).displayKind === "markdown",
+});
+
+function wholeFiles(result: unknown) {
+  const answer = parse(PHONE_READS.listFiles, result);
+  if (!answer?.ok) return null;
+  const files = answer.files.map(workspaceFile);
+  const { blocks } = answer;
+  if (
+    blocks &&
+    blocks.counts.length === blocks.tags.length &&
+    blocks.counts.reduce((sum, each) => sum + each, 0) === files.length
+  )
+    fileBlocks.set(files, blocks);
+  return { settled: answer.settled === true, files };
+}
+
+/** The whole list from the blocks that changed and the ones `held` has, or null when they don't make one. */
+function changedFiles(held: readonly WorkspaceFile[], blocks: FileBlocks, result: unknown) {
+  const answer = parse(PHONE_READS.listFilesChanges, result);
+  if (!answer) return null;
+  const starts: number[] = [];
+  let start = 0;
+  for (const each of blocks.counts) {
+    starts.push(start);
+    start += each;
+  }
+  const files: WorkspaceFile[] = [];
+  const tags: string[] = [];
+  const counts: number[] = [];
+  for (const block of answer.changed) {
+    const kept = typeof block === "number";
+    const tag = kept ? blocks.tags[block] : block.tag;
+    if (tag === undefined) return null;
+    const found = kept
+      ? held.slice(starts[block], starts[block]! + blocks.counts[block]!)
+      : block.files.map(workspaceFile);
+    for (const file of found) files.push(file);
+    tags.push(tag);
+    counts.push(found.length);
+  }
+  if (files.length !== answer.total) return null;
+  fileBlocks.set(files, { size: answer.size, tags, counts });
+  return { settled: answer.settled === true, files };
+}
+
+/**
+ * Every file in the workspace, in lexical order, as the desktop lists them. Given the list this phone `held`, tagged by
+ * the server, it asks for only the blocks of files that changed and puts the rest from `held` with them.
+ */
 export async function readFiles(
   client: ServerClient,
   workspaceId: string,
   signal: AbortSignal,
   turn: Turn = asked(),
+  held?: readonly WorkspaceFile[] | null,
 ): Promise<Read<readonly WorkspaceFile[]> & { readonly unsettled?: true }> {
-  const read = await operation(
-    client,
-    workspaceId,
-    "listFiles",
-    {},
-    (result) => {
-      const answer = parse(PHONE_READS.listFiles, result);
-      return answer?.ok
-        ? {
-            settled: answer.settled === true,
-            files: answer.files.map(({ path, objectId }) => ({
-              path,
-              objectId,
-              page: fileKindForPath(path).displayKind === "markdown",
-            })),
-          }
-        : null;
-    },
-    signal,
-    turn,
-  );
+  const ask = (args: object, answer: (result: unknown) => ReturnType<typeof wholeFiles>) =>
+    operation(client, workspaceId, "listFiles", args, answer, signal, turn);
+  const blocks = held ? fileBlocks.get(held) : undefined;
+  const read =
+    held && blocks?.tags.length
+      ? await ask({ known: { size: blocks.size, tags: blocks.tags } }, (result) =>
+          isFields(result) && "changed" in result
+            ? changedFiles(held, blocks, result)
+            : wholeFiles(result),
+        ).catch((error: unknown) => {
+          // A server put back to an older build refuses `known`. Its whole answer has no tags, so this asks it only once.
+          if (error instanceof ServerError && (error.status === 400 || error.problem === "invalid"))
+            return ask({}, wholeFiles);
+          throw error;
+        })
+      : await ask({}, wholeFiles);
   return {
     value: read.value.files,
     cursor: read.cursor,

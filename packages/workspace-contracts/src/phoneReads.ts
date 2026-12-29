@@ -148,6 +148,17 @@ export const ThreadBlocks = z.object({
   tags: z.array(BlockTag).max(PHONE_THREAD_BLOCKS_MAX),
 });
 
+/** The most blocks of the file list a phone may say it holds. */
+export const PHONE_FILE_BLOCKS_MAX = 2048;
+const BlockSize = z.int().min(1);
+/** The blocks of the file list a phone holds, by the size and the tags the server gave them, in the list's order. */
+export const PhoneFilesKnown = z.strictObject({
+  size: BlockSize,
+  tags: z.array(BlockTag).min(1).max(PHONE_FILE_BLOCKS_MAX),
+});
+export type PhoneFilesKnown = z.output<typeof PhoneFilesKnown>;
+const ListedFile = z.object({ path: text(), objectId: text(256) });
+
 /** The most work references one phone read resolves. */
 export const PHONE_WORK_REFERENCE_BATCH = 64;
 
@@ -264,12 +275,33 @@ export const PHONE_READS = {
   listFiles: z.discriminatedUnion("ok", [
     z.object({
       ok: z.literal(true),
-      files: z.array(z.object({ path: text(), objectId: text(256) })),
+      files: z.array(ListedFile),
       /** The list stays right until the feed reports a file added, moved or removed. Absent when it might not. */
       settled: z.optional(z.literal(true)),
+      /** `files` in blocks of `counts` files each, tagged by content. Absent on an older server, which takes no `known`. */
+      blocks: z
+        .optional(
+          z.object({
+            size: BlockSize,
+            tags: z.array(BlockTag).max(PHONE_FILE_BLOCKS_MAX),
+            counts: z.array(z.int().min(1)),
+          }),
+        )
+        .catch(undefined),
     }),
     z.object({ ok: z.literal(false), reason: z.string() }),
   ]),
+  /** The op `listFiles` asked with `known`: each block, as its place in `known` or, when not there, whole. */
+  listFilesChanges: z.object({
+    ok: z.literal(true),
+    size: BlockSize,
+    /** The files in the whole list, which the phone's must come to. */
+    total: count,
+    changed: z
+      .array(z.union([count, z.object({ tag: BlockTag, files: z.array(ListedFile).min(1) })]))
+      .max(PHONE_FILE_BLOCKS_MAX),
+    settled: z.optional(z.literal(true)),
+  }),
   readText: z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(true), path: text(), text: z.string() }),
     refused("binary", "too-large"),
