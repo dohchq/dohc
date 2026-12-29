@@ -1700,18 +1700,20 @@ describe("the read marks of a Room full of unread posts", () => {
     expect(sent()).toHaveLength(2);
   });
 
-  it("go again when shown after they waited too long, though the queue hasn't moved yet", async () => {
+  it("go once each when shown again after long, whether still waiting or already on their way", async () => {
     const { store, sent, answer } = marking();
     const data = store("ws-a");
-    void data.markRead("first", "message", false);
-    void data.markRead("post", "message", false);
+    const show = (id: string) => data.markRead(id, "message", false);
+    const settledMarks = [show("sent"), show("waiting")];
     await settled();
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now + MARK_WAITS_MS);
-    void data.markRead("post", "message", false);
+    void show("sent");
+    void show("waiting");
     await answer(DONE);
-    expect(sent()).toEqual(["first", "post"]);
+    expect(sent()).toEqual(["sent", "waiting"]);
     await answer(DONE);
+    await Promise.all(settledMarks);
     expect(sent()).toHaveLength(2);
     clock.mockRestore();
     data.stop();

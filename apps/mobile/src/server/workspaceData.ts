@@ -2546,11 +2546,12 @@ export function createWorkspaceData(options: {
     },
     markRead(threadId, messageId, clears, shown = []) {
       if (!live()) return Promise.resolve();
-      const last = sending.get(threadId);
-      const known = [marked.get(threadId), last && inTime(last) ? last : undefined].find(
+      const known = [marked.get(threadId), sending.get(threadId)].find(
         (mark) => mark?.messageId === messageId && shown.every((id) => mark.shown.has(id)),
       );
       if (known) {
+        // The person is looking at these messages now, so a mark still waiting for them is good for as long again.
+        known.madeAt = Date.now();
         if (clears && !known.cleared) {
           known.cleared = true;
           if (clear(threadId, known) && known === marked.get(threadId))
