@@ -219,12 +219,18 @@ function useRevealFile(ctx: FileContext, path: string) {
 }
 
 // Only the home's file widgets have this menu. Previews and received canvases render CanvasFile directly.
-// `inUse` opens the file even while its card is out of view.
-export function FileWidget({ inUse, ...props }: Props & { inUse: boolean }) {
+// `inUse` opens the file even while its card is out of view. `showing`: see `useOpenNear`.
+export function FileWidget({
+  inUse,
+  showing,
+  ...props
+}: Props & { inUse: boolean; showing: boolean }) {
   const reveal = useRevealFile(props.ctx, props.path);
   const waiting = useRef<HTMLDivElement>(null);
   const unsaved = useOrphanedDrafts(props.ctx.workspaceId, props.path).length > 0;
-  const opened = useOpenNear(waiting, inUse || unsaved || isHtmlPath(props.path));
+  const [draggedOver, setDraggedOver] = useState(false);
+  const now = inUse || unsaved || draggedOver || isHtmlPath(props.path);
+  const opened = useOpenNear(waiting, now, showing);
   return (
     <>
       {!isSharedWithMePath(props.path) && (
@@ -240,17 +246,33 @@ export function FileWidget({ inUse, ...props }: Props & { inUse: boolean }) {
         />
       )}
       {props.sync && <p className="cv-file-sync">{largeFileNote(props.sync)}</p>}
-      {opened ? <CanvasFile {...props} /> : <WaitingFile {...props} ref={waiting} />}
+      {opened ? (
+        <CanvasFile {...props} />
+      ) : (
+        <WaitingFile {...props} ref={waiting} onDragEnter={() => setDraggedOver(true)} />
+      )}
     </>
   );
 }
 
 // Stands in for a file until its card is first near the screen. It still notices that the file
 // changed, so the canvas can count and point to it.
-function WaitingFile({ ctx, path, revision, ref }: Props & { ref: Ref<HTMLDivElement> }) {
+function WaitingFile({
+  ctx,
+  path,
+  revision,
+  ref,
+  onDragEnter,
+}: Props & { ref: Ref<HTMLDivElement>; onDragEnter: () => void }) {
   const { workspaceId, versionEpoch = 0, mountContentEpoch = 0 } = ctx;
   useSeenFile(workspaceId, path, `${versionEpoch}:${revision}:${mountContentEpoch}`);
-  return <div ref={ref} className="cv-waiting" aria-hidden />;
+  const text = fileKindForPath(path).displayKind === "markdown";
+  return (
+    <div ref={ref} className="cv-waiting" onDragEnter={onDragEnter}>
+      <span className="sr-only">Not open yet. Opens when you go to it.</span>
+      {text && <div className="cv-waiting-text" aria-hidden />}
+    </div>
+  );
 }
 
 function FileDetails({ ctx, path, retry }: Pick<Props, "ctx" | "path"> & { retry?: () => void }) {

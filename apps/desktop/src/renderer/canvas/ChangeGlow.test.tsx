@@ -432,7 +432,15 @@ it("goes around the part of the widget that is on screen", async () => {
   expect(light.style.inset).toBe("");
 });
 
-it("waits while another widget or a dialog covers it, also one that came during the light", async () => {
+/** Stands in the widget for a file that has not opened yet. */
+function unopened(card: HTMLElement) {
+  const placeholder = document.createElement("div");
+  placeholder.className = "cv-waiting";
+  card.append(placeholder);
+  return placeholder;
+}
+
+it("waits while its file is unopened, or another widget or a dialog covers it, also one that came during the light", async () => {
   vi.useFakeTimers();
   let over: Element | null = null;
   place(new DOMRect(0, 0, 400, 300), new DOMRect(0, 0, 1000, 1000), () => over);
@@ -458,6 +466,15 @@ it("waits while another widget or a dialog covers it, also one that came during 
   expect(lights).toHaveLength(2);
   finish();
   expect(seen.beat("a")).toBe(0);
+  const placeholder = unopened(view.getByTestId("card"));
+  await change(seen, "3");
+  views.at(-1)!.ratio(1);
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(lights).toHaveLength(2);
+  expect(seen.beat("a")).toBeGreaterThan(0);
+  placeholder.remove();
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(lights).toHaveLength(3);
 });
 
 it("keeps its record to a size, and drops the widgets saved longest ago first", async () => {
@@ -981,7 +998,10 @@ it("keeps a change due when the line for it had not been up long enough", async 
 it("lands no line where nobody could see it, then or later", async () => {
   let over: Element | null = null;
   place(new DOMRect(0, 0, 400, 300), new DOMRect(0, 0, 1000, 1000), () => over);
-  const { save, open, getByTestId } = drawForAgent(canvas());
+  const { save, open, getByTestId, ring } = drawForAgent(canvas());
+  const placeholder = unopened(ring.parentElement!);
+  save();
+  placeholder.remove();
   open(false);
   save();
   open(true);
