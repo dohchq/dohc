@@ -126,6 +126,8 @@ export interface Message {
   readonly post?: true;
   /** Only this phone has it, and it's a reply that waits for the post or send that makes this message. */
   readonly waitsFor?: string;
+  /** The direct parent as shown in this full thread, separate from the reply's own selectable text. */
+  readonly replyContext?: string;
   readonly body: readonly Segment[];
   /** The files the server says the message attached, which its file links resolve against. */
   readonly attachments?: readonly ChatAttachment[];

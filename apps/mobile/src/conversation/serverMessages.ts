@@ -10,11 +10,12 @@ import { continuesRun } from "@dohc/workspace-contracts/conversation";
 import { chatWords } from "@dohc/interface-words/notices";
 import { accountDisplayNameOf } from "@dohc/security-contract/share-discussion";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import { accountAuthorName } from "@dohc/workspace-contracts/names";
+import { accountAuthorName, cutText } from "@dohc/workspace-contracts/names";
 import { postText } from "@dohc/workspace-contracts/post-text";
 import type {
   ChatAttachment,
   ChatMessage,
+  ChatThread,
   GroupStream,
   StreamItem,
   StreamPosition,
@@ -108,7 +109,61 @@ export const localAuthor = (accountName: string | null | undefined): Author =>
       : accountAuthorName(accountDisplayNameOf(accountName)),
   );
 
-// A read that keeps an unchanged message's object keeps its drawn message too, so its row doesn't draw again. A
+// Bound the work per reply even when many replies quote the same long message. Keep @mentions,
+// stopping before an address or a raw file or work link.
+function replyExcerpt(text: string): string {
+  const start = text.slice(0, 256).trim().replace(/\s+/gu, " ");
+  const address = start.search(/(?:^| )\S*(?:@\[|\S@|[/\\]|[\p{L}\d]\.[\p{L}\d]|:\d)/u);
+  return cutText(address < 0 ? start : start.slice(0, address), 80);
+}
+
+function parentLabel(parent: ChatMessage | undefined, question: ChatMessage | undefined): string {
+  const excerpt = parent && replyExcerpt(parent.body);
+  if (!parent || !excerpt) return `${chatWords.reply} · ${chatWords.workLinkUnavailable}`;
+  const source = question && replyExcerpt(question.body);
+  const name = parent.authorName === parent.authorUserId ? "" : replyExcerpt(parent.authorName);
+  const label = chatWords.replyTo(`“${excerpt}”`);
+  return label + (source ? ` (${source})` : "") + (name ? ` · ${name}` : "");
+}
+
+/**
+ * Index the full thread once for its rows and controls. A poll answer can sit beside its question.
+ * Only a unique, explicit resolution can tell us which question a reply to “B” refers to.
+ */
+export function threadMessages(thread: ChatThread | null) {
+  const byId = new Map<string, ChatMessage>();
+  const duplicates = new Set<string>();
+  const questions = new Map<string, ChatMessage | null>();
+  for (const entry of thread?.messages ?? []) {
+    if (byId.has(entry.id)) duplicates.add(entry.id);
+    byId.set(entry.id, entry);
+    const answer = entry.resolvedByMessageId;
+    if (entry.needsDecision && entry.decisionState === "resolved" && answer !== null) {
+      questions.set(answer, questions.has(answer) ? null : entry);
+    }
+  }
+  const shown: Shown = (id) => byId.get(id);
+  const visible = (entry: ChatMessage | null | undefined) =>
+    entry &&
+    entry.threadId === thread?.id &&
+    entry.deletedAtMs === undefined &&
+    !duplicates.has(entry.id)
+      ? entry
+      : undefined;
+  const bases =
+    thread?.messages.map((entry) => {
+      const id = entry.parentMessageId;
+      if (id === null || entry.deletedAtMs !== undefined) return serverMessage(entry, null, shown);
+      const parent = id !== entry.id && visible(entry) ? visible(byId.get(id)) : undefined;
+      const question = visible(questions.get(id));
+      const source =
+        question && question.id !== id && question.id !== entry.id ? question : undefined;
+      return serverMessage(entry, null, shown, parentLabel(parent, source));
+    }) ?? null;
+  return { byId, shown, bases };
+}
+
+// A read that keeps an unchanged message's object and reply context keeps its drawn message too. A
 // question or poll is drawn again each time: its card shows the replies the read has.
 const plainMessages = new WeakMap<
   ChatMessage,
@@ -120,13 +175,14 @@ export function serverMessage(
   entry: ChatMessage,
   replies: { count: number; lastMs: number } | null,
   shown?: Shown,
+  replyContext?: string,
 ): Message {
-  if (entry.decisionState !== null) return drawnMessage(entry, replies, shown);
+  if (entry.decisionState !== null) return drawnMessage(entry, replies, shown, replyContext);
   ensureFormats();
   const key = `${formatOffset}:${replies ? `${replies.count}:${replies.lastMs}` : ""}`;
   const kept = plainMessages.get(entry);
-  if (kept && kept.key === key) return kept.message;
-  const message = drawnMessage(entry, replies, shown);
+  if (kept && kept.key === key && kept.message.replyContext === replyContext) return kept.message;
+  const message = drawnMessage(entry, replies, shown, replyContext);
   plainMessages.set(entry, { key, message });
   return message;
 }
@@ -135,6 +191,7 @@ function drawnMessage(
   entry: ChatMessage,
   replies: { count: number; lastMs: number } | null,
   shown?: Shown,
+  replyContext?: string,
 ): Message {
   const deleted = entry.deletedAtMs !== undefined;
   const decision = deleted ? null : decisionOf(entry, [], shown);
@@ -152,6 +209,7 @@ function drawnMessage(
       authorUserId: entry.authorUserId,
     },
     body: deleted ? [] : [{ text: entry.body }],
+    ...(!deleted && replyContext ? { replyContext } : {}),
     ...(!deleted && entry.attachments.length > 0 ? { attachments: entry.attachments } : {}),
     ...(deleted ? { deleted: true as const } : {}),
     ...(replies ? { replies: { count: replies.count, last: timeOf(replies.lastMs) } } : {}),

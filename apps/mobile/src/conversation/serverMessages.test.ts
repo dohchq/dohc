@@ -8,6 +8,7 @@ import {
   conversationItems,
   segmentWords,
   serverMessage,
+  threadMessages,
 } from "./serverMessages";
 
 const at = new Date(2026, 10, 5, 12, 0).getTime();
@@ -60,6 +61,18 @@ describe("a conversation's runs", () => {
       continued(entry("m1", "automation", "Nova", 0), entry("m2", "human", "Nova", 1)),
     ).toEqual([false, false]);
   });
+});
+
+it("reuses an unchanged thread reply without carrying its quote into a stream", () => {
+  const parent = chatMessage({ id: "first", body: "@Maya Cover? @[drafts/cover.png]" });
+  const reply = chatMessage({ id: "second", parentMessageId: parent.id, body: "Yes" });
+  const thread = { kind: "thread", id: "t1", title: "", messages: [parent, reply] } as const;
+  const row = threadMessages(thread).bases![1]!;
+  expect(row.replyContext).toContain("@Maya Cover?");
+  expect(row.replyContext).not.toContain("drafts");
+  const refreshed = { ...thread, messages: [...thread.messages, chatMessage({ id: "third" })] };
+  expect(threadMessages(refreshed).bases![1]).toBe(row);
+  expect(serverMessage(reply, null).replyContext).toBeUndefined();
 });
 
 describe("bodySegments", () => {

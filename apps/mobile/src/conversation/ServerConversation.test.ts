@@ -1,0 +1,290 @@
+// @vitest-environment jsdom
+import { act, createElement as h, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { copyText } from "../copy";
+import { createServerClient } from "../server/client";
+import { chatMessage } from "../server/testMessages";
+import { testServer } from "../server/testServer";
+import { views } from "../server/workspaceData";
+import { ThreadOrMissing, type ChatThread } from "../server/workspaceReads";
+import { threadRoute } from "../workspace/threadRoute";
+import { createDraftStore } from "./drafts";
+import { ServerConversation } from "./ServerConversation";
+import type { ConversationItem } from "./serverMessages";
+import { ops, READY } from "./testOutbox";
+
+const view = views.thread("t1");
+let thread: ChatThread;
+const stores = {
+  data: { workspaceId: "home", instance: 1, markRead: vi.fn() },
+  drafts: createDraftStore(),
+  outbox: { state: () => READY, subscribe: () => () => {} },
+};
+vi.mock("../account/AccountProvider", () => ({
+  useAccountStores: () => stores,
+  useSignIn: () => ({ userId: "owner" }),
+  useAccount: () => ({ workspaces: { status: "loading" } }),
+}));
+vi.mock("../workspace/useView", () => ({
+  useView: ({ id }: { id: string }) => ({
+    state: { value: id === view.id ? thread : null, loading: false, problem: null },
+  }),
+  useKeptContentProblem: () => null,
+  useProblemText: () => vi.fn(),
+}));
+vi.mock("expo-router", () => ({
+  Stack: { Screen: () => null },
+  useLocalSearchParams: () => threadRoute("home", "t1", { message: "child" }).params,
+  useRouter: () => ({}),
+}));
+// Render only the anchored row. The other messages must not supply words to the assertions below.
+vi.mock("@legendapp/list/keyboard", () => ({
+  KeyboardAwareLegendList: ({
+    data,
+    initialScrollIndex,
+    renderItem,
+  }: {
+    data: ConversationItem[];
+    initialScrollIndex: number;
+    renderItem(props: { item: ConversationItem }): ReactNode;
+  }) => h("article", null, renderItem({ item: data[initialScrollIndex]! })),
+}));
+vi.mock("react-native", () => {
+  const Pass = ({ children }: { children: ReactNode }) => children;
+  return {
+    View: Pass,
+    Pressable: Pass,
+    Text: ({
+      children,
+      numberOfLines,
+      accessibilityLabel,
+    }: {
+      children: ReactNode;
+      numberOfLines?: number;
+      accessibilityLabel?: string;
+    }) => h("span", { "data-lines": numberOfLines, "aria-label": accessibilityLabel }, children),
+    Platform: { OS: "ios", select: ({ ios }: { ios: string }) => ios },
+    StyleSheet: { create: (styles: unknown) => styles },
+    useWindowDimensions: () => ({ fontScale: 1 }),
+  };
+});
+vi.mock("../RipplePressable", () => ({
+  RipplePressable: ({
+    accessibilityLabel,
+    onPress,
+  }: {
+    accessibilityLabel: string;
+    onPress(): void;
+  }) => h("button", { "aria-label": accessibilityLabel, onClick: onPress }),
+}));
+vi.mock("./Composer", () => ({
+  Composer: ({ replyTo }: { replyTo?: { excerpt: string } }) =>
+    h("input", { placeholder: replyTo?.excerpt }),
+  outboxProblem: () => null,
+  dockOffset: () => ({ opened: 0 }),
+}));
+vi.mock("react-native-keyboard-controller", () => ({}));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("react-native-reanimated", () => ({ useReducedMotion: () => true }));
+vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
+vi.mock("../theme", () => ({ useTheme: () => ({}) }));
+vi.mock("../icons", () => ({
+  Reply: () => null,
+  Copy: () => null,
+  SmilePlus: () => null,
+  Ban: () => null,
+}));
+vi.mock("../haptics", () => ({}));
+vi.mock("../sampleBuild", () => ({ sampleBuild: false }));
+vi.mock("../copy", () => ({ copyText: vi.fn(), useCopiedMark: () => [false, vi.fn()] }));
+vi.mock("../backCloses", () => ({ useBackCloses: vi.fn() }));
+vi.mock("../agents/useAgentStates", () => ({ useWatchAgents: vi.fn() }));
+vi.mock("../account/useAccountName", () => ({ useAccountName: () => "Maya" }));
+vi.mock("../workspace/ListStates", () => ({ useWorkspaceGap: () => null, HoldRow: () => null }));
+vi.mock("../account/ProblemLine", () => ({}));
+vi.mock("../chats/AgentCardSheet", () => ({}));
+vi.mock("../AgentMark", () => ({}));
+vi.mock("../Landed", () => ({}));
+vi.mock("../openWebLink", () => ({}));
+vi.mock("../SpringPressable", () => ({ WIDE_GIVE: 0 }));
+vi.mock("../symbolFallback", () => ({ symbolFallback: () => null }));
+vi.mock("./useVisible", () => ({ useVisible: () => true }));
+vi.mock("./useChatFiles", () => ({ useChatFiles: () => null }));
+vi.mock("./useChatWakes", () => ({ useChatWakes: () => ({ view: null }) }));
+vi.mock("./MessageFiles", () => ({
+  PicturesProvider: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("./WorkLinks", () => ({
+  WorkLinksProvider: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("./SwipeToReply", () => ({
+  SwipeToReply: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("./DecisionCard", () => ({}));
+vi.mock("./ReactionDetailSheet", () => ({}));
+vi.mock("./Rise", () => ({}));
+vi.mock("./WakeState", () => ({}));
+
+function mount() {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const screen = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(screen);
+  onTestFinished(async () => {
+    await act(async () => root.unmount());
+    screen.remove();
+    vi.unstubAllGlobals();
+  });
+  async function show(next: ChatThread) {
+    thread = next;
+    await act(async () => root.render(h(ServerConversation)));
+    return screen.querySelector("article")!;
+  }
+  return { screen, show };
+}
+
+async function reopened(parentMessageId: string) {
+  const server = testServer();
+  const message = (id: string, body: string, createdAtMs: number) => ({
+    id,
+    body,
+    createdAtMs,
+    threadId: "t1",
+    authorKind: "human",
+    authorDisplayName: "Maya",
+    needsDecision: false,
+    attachments: [],
+  });
+  const poll = (id: string, body: string, resolvedByMessageId: string) => ({
+    ...message(id, body, 1),
+    needsDecision: true,
+    decisionState: "resolved",
+    options: ["A", "B"],
+    chosenOption: "B",
+    resolvedByMessageId,
+  });
+  server.on(
+    "POST",
+    "/sync/home/ops/chat",
+    ops({
+      ok: true,
+      thread: { id: "t1", title: "Trip" },
+      messages: [
+        poll("q1", "Cover?", "b1"),
+        poll("q2", "Map?", "b2"),
+        message("b1", "B", 2),
+        message("b2", "B", 3),
+        { ...message("child", "Actually A", 4), parentMessageId },
+        message("later", "Later", 5),
+      ],
+    }),
+  );
+  const signal = new AbortController().signal;
+  const client = createServerClient({
+    origin: server.origin,
+    fetch: server.fetch,
+    token: "test",
+    signal,
+  });
+  const { value } = await view.read(client, "home", signal);
+  const restored = ThreadOrMissing.parse(JSON.parse(JSON.stringify(value)));
+  if (restored.kind !== "thread") throw new Error("Expected a thread");
+  return restored;
+}
+
+it("shows which B a reply targets after reopening and keeps the row's controls on the reply", async () => {
+  const { screen, show } = mount();
+  const words = (row: HTMLElement) =>
+    [...row.querySelectorAll("span")].map((text) => text.textContent);
+  const first = words(await show(await reopened("b1")));
+  const map = await show(await reopened("b2"));
+  expect([first, words(map)]).toEqual([
+    ["Reply to “B” (Cover?) · Maya", "Actually A"],
+    ["Reply to “B” (Map?) · Maya", "Actually A"],
+  ]);
+  const line = map.querySelector('[data-lines="1"]')!;
+  expect(line.getAttribute("aria-label")).toBe(line.textContent);
+  expect(stores.data.markRead).toHaveBeenLastCalledWith("t1", "child", false, [
+    "q1",
+    "q2",
+    "b1",
+    "b2",
+    "child",
+  ]);
+  const buttons = [...map.querySelectorAll("button")];
+  expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+    "Add reaction",
+    "Reply",
+    "Copy text",
+  ]);
+  await act(async () => buttons[2]!.click());
+  expect(copyText).toHaveBeenCalledExactlyOnceWith("Actually A");
+  await act(async () => buttons[1]!.click());
+  expect(screen.querySelector("input")?.placeholder).toBe("Actually A");
+});
+
+it("quotes only the direct parent unless a single visible question names that answer", async () => {
+  const { show } = mount();
+  const original = await reopened("b1");
+  const [cover, map, answer, , child] = original.messages;
+  const row = await show({ ...original, messages: [cover!, { ...child!, parentMessageId: "q1" }] });
+  expect(row.textContent).toContain("Reply to “Cover?”");
+  await show(original);
+  expect(row.textContent).toContain("Cover?");
+  for (const questions of [
+    [map!],
+    [{ ...cover!, deletedAtMs: 5 }],
+    [cover!, { ...map!, resolvedByMessageId: "b1" }],
+  ]) {
+    await show({ ...original, messages: [...questions, answer!, child!] });
+    expect(row.querySelector('[data-lines="1"]')?.textContent).toBe("Reply to “B” · Maya");
+  }
+});
+
+it("refreshes the target even when the store reuses the child and drops unavailable text", async () => {
+  const { show, screen } = mount();
+  const parent = chatMessage({ id: "parent", body: "Original" });
+  const child = chatMessage({
+    id: "child",
+    parentMessageId: parent.id,
+    body: "Actually A",
+    createdAtMs: 2,
+  });
+  const initial: ChatThread = { kind: "thread", id: "t1", title: "", messages: [parent, child] };
+  const row = await show(initial);
+  expect(row.textContent).toContain("Original");
+  const field = screen.querySelector("input")!;
+  field.focus();
+  const refresh = async (...parents: ChatThread["messages"]) => {
+    const next = view.carry!(thread, { ...initial, messages: [...parents, { ...child }] });
+    if (next.kind !== "thread") throw new Error("Expected a thread");
+    expect(next.messages.at(-1)).toBe(child);
+    await show(next);
+    expect(document.activeElement).toBe(field);
+  };
+  await refresh({ ...parent, body: "New\nwording" });
+  expect(row.textContent).toContain("New wording");
+  await refresh({
+    ...parent,
+    authorName: "someone@example.com",
+    body: "Plan @[work:" + "a".repeat(43) + "]",
+  });
+  expect(row.textContent).toContain("Plan");
+  expect(row.outerHTML).not.toMatch(/example.com|work:|aaaaa/);
+  for (const entries of [
+    [],
+    [{ ...parent, deletedAtMs: 3 }],
+    [{ ...parent, threadId: "elsewhere" }],
+    [{ ...parent, body: "https://example.com/hidden" }],
+    [parent, { ...parent, body: "Ambiguous" }],
+  ]) {
+    await refresh(...entries);
+    expect(row.textContent).toContain("Unavailable");
+    expect(row.outerHTML).not.toMatch(/Original|New wording|parent|hidden|Ambiguous/);
+  }
+  await show({ ...initial, messages: [{ ...child, parentMessageId: null }] });
+  expect(row.textContent).not.toContain("Reply");
+  await show({ ...initial, messages: [parent, { ...child, deletedAtMs: 3 }] });
+  expect(row.textContent).toContain("Message deleted");
+  expect(row.textContent).not.toContain("Original");
+});
