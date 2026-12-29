@@ -60,7 +60,7 @@ export function useCanvasSources(
   useLayoutEffect(() => (visible ? actions?.start() : undefined), [actions, visible]);
   useLayoutEffect(() => {
     // A return starts with no record read, so it reads them all.
-    if (visible) void actions?.listed(files, reach);
+    if (visible) void actions?.refresh(true);
   }, [actions, visible, files, reach]);
   useEffect(
     () => (visible && actions && data ? data.subscribeChanges(actions.follow) : undefined),
