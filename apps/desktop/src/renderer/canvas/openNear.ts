@@ -1,4 +1,15 @@
-import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
+import {
+  createContext,
+  createElement,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useSyncExternalStore,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import type { CameraLink } from "./types";
 
 // How far outside the view a card starts to open, as a share of the view.
 const NEAR = "25%";
@@ -6,6 +17,19 @@ const NEAR = "25%";
 const TOGETHER = 16;
 // The longest a card waits for the window to be idle.
 const WAIT_MS = 1_000;
+// Below this zoom a page's text, 15px at full size, is under 4px on screen.
+const READABLE_ZOOM = 0.25;
+
+/** Whether the canvas is zoomed in far enough to read a page on it. */
+export const CanvasReadable = createContext(true);
+export function CanvasReadableProvider(props: { camera: CameraLink; children: ReactNode }) {
+  const { camera, children } = props;
+  const value = useSyncExternalStore(
+    camera.subscribe,
+    useCallback(() => camera.get().zoom >= READABLE_ZOOM, [camera]),
+  );
+  return createElement(CanvasReadable, { value }, children);
+}
 
 type Waiting = { stage: Element; first: boolean; open: () => void };
 const waiting = new Map<Element, Waiting>();
@@ -16,9 +40,8 @@ const middle = (element: Element) => {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 };
 
-function wait(card: Element, entry: Waiting) {
-  waiting.set(card, entry);
-  turn ??= requestIdleCallback(openNext, { timeout: WAIT_MS });
+function takeTurn() {
+  if (waiting.size) turn ??= requestIdleCallback(openNext, { timeout: WAIT_MS });
 }
 
 function leave(card: Element) {
@@ -48,49 +71,89 @@ function openNext() {
     revealed.sort(([a], [b]) => away.get(a)! - away.get(b)!);
   }
   next.push(...revealed.slice(0, TOGETHER));
-  for (const [card] of next) waiting.delete(card);
-  for (const [, { open }] of next) open();
-  if (waiting.size) turn ??= requestIdleCallback(openNext, { timeout: WAIT_MS });
+  try {
+    for (const [card, { open }] of next) {
+      open();
+      waiting.delete(card);
+    }
+  } finally {
+    // After an error the rest still get their turn.
+    takeTurn();
+  }
+}
+
+// Cards of a canvas that has no size yet, as in a window that is still opening.
+const sizeless = new Map<Element, { size: ResizeObserver; cards: Set<() => void> }>();
+function onceSized(stage: Element, look: () => void) {
+  let entry = sizeless.get(stage);
+  if (!entry) {
+    const cards = new Set<() => void>();
+    const size = new ResizeObserver(([{ contentRect }]) => {
+      if (!contentRect.width || !contentRect.height) return;
+      size.disconnect();
+      sizeless.delete(stage);
+      for (const card of cards) card();
+    });
+    entry = { size, cards };
+    sizeless.set(stage, entry);
+    size.observe(stage);
+  }
+  entry.cards.add(look);
+}
+function stopWaitingForSize(stage: Element, look: () => void) {
+  const entry = sizeless.get(stage);
+  if (!entry?.cards.delete(look) || entry.cards.size) return;
+  entry.size.disconnect();
+  sizeless.delete(stage);
 }
 
 /**
- * True once `card` has been on or near the screen, or once `now` was true. It never goes back, so an
- * open editor keeps its edits, undo and cursor. `showing`: its canvas is on screen and no expanded
- * widget covers it. Until then where the card lies says nothing about what can be seen.
+ * Calls `onOpen` once `card` is on or near the screen. `showing`: its canvas is on screen and no
+ * expanded widget covers it. Until then where the card lies says nothing about what can be seen.
+ * `readable`: the canvas is zoomed in far enough for what the card holds.
  */
 export function useOpenNear(
   card: RefObject<Element | null>,
-  now: boolean,
   showing: boolean,
-): boolean {
-  const [opened, setOpened] = useState(now || typeof IntersectionObserver === "undefined");
-  if (now && !opened) setOpened(true);
-  const open = useEffectEvent(() => setOpened(true));
+  readable: boolean,
+  onOpen: () => void,
+) {
+  const open = useEffectEvent(onOpen);
+  // Whether the canvas has only just appeared, so whatever is in view opens together.
   const first = useRef(true);
   useEffect(() => {
+    first.current = true;
+  }, [showing]);
+  useEffect(() => {
     const element = card.current;
-    if (opened || !showing || !element) return;
+    if (!showing || !element) return;
+    if (!readable) {
+      first.current = false;
+      return;
+    }
     const stage = element.closest(".cv-stage") ?? document.documentElement;
+    const look = () => observer.observe(element);
     const observer = new IntersectionObserver(
       (entries) => {
         const { isIntersecting, rootBounds } = entries.at(-1)!;
-        // The canvas has no size yet, as in a window that is still opening. Ask again.
         if (rootBounds && !(rootBounds.width && rootBounds.height)) {
           observer.unobserve(element);
-          return observer.observe(element);
+          return onceSized(stage, look);
         }
         // One that has left again, as in a fast pan, gives up its turn.
-        if (isIntersecting) wait(element, { stage, first: first.current, open: () => open() });
-        else leave(element);
+        if (isIntersecting) {
+          waiting.set(element, { stage, first: first.current, open: () => open() });
+          takeTurn();
+        } else leave(element);
         first.current = false;
       },
       { root: stage, rootMargin: NEAR },
     );
-    observer.observe(element);
+    look();
     return () => {
       observer.disconnect();
+      stopWaitingForSize(stage, look);
       leave(element);
     };
-  }, [card, opened, showing]);
-  return opened;
+  }, [card, showing, readable]);
 }

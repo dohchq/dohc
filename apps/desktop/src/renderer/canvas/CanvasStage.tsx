@@ -60,6 +60,7 @@ import {
 import { ChangeGlow, SeenWidgetProvider } from "./ChangeGlow";
 import type { SeenCanvas } from "./seen";
 import { useCardMotion } from "./cardMotion";
+import { CanvasReadableProvider } from "./openNear";
 import { usePeek } from "./peek";
 import { flyToTab } from "./tabFlight";
 import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
@@ -1883,7 +1884,9 @@ function CanvasStageInner(props: Props) {
   );
   return (
     <PortalOverlays.Provider value>
-      <CanvasVisible.Provider value={props.visible !== false}>{surface}</CanvasVisible.Provider>
+      <CanvasVisible.Provider value={props.visible !== false}>
+        <CanvasReadableProvider camera={cameraLink}>{surface}</CanvasReadableProvider>
+      </CanvasVisible.Provider>
     </PortalOverlays.Provider>
   );
 }

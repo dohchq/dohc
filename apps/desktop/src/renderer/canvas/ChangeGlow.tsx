@@ -57,11 +57,14 @@ const LOOK_MS = 1_000;
 const stageOf = (card: HTMLElement) => card.closest(".cv-stage") ?? document.documentElement;
 /** Whether the pointer is kept off the widgets, as the canvas is moved or peeked. Then nothing says what covers them. */
 const veiled = (card: HTMLElement) => stageOf(card).matches("[data-cv-hand], [data-cv-peek]");
-/** Whether its file has not opened yet, so none of its content has been on screen. */
-const unopened = (card: HTMLElement) => card.querySelector(".cv-waiting") !== null;
+/** Whether its file has not opened or is still loading, so its content has not been on screen. */
+const unread = (card: HTMLElement) =>
+  card.querySelector(
+    ".cv-waiting, .cv-file :is([data-pending-state], .cv-doc-state[role=status], .cv-pdf[aria-busy=true])",
+  ) !== null;
 /** Whether enough of an open widget's edge shows, with no other widget or dialog over it. */
 export const clearNow = (card: HTMLElement) =>
-  !unopened(card) && !veiled(card) && edge(card) !== null;
+  !unread(card) && !veiled(card) && edge(card) !== null;
 
 /** The same as `fills`, measured now. */
 function fillsNow(card: HTMLElement): boolean {
@@ -211,7 +214,7 @@ export function ChangeGlow(props: {
     if (!shown) return;
     const ring = light.current!;
     const inset = edge(ring.parentElement!);
-    if (inset === null || veiled(ring.parentElement!) || unopened(ring.parentElement!))
+    if (inset === null || veiled(ring.parentElement!) || unread(ring.parentElement!))
       return setSaved(false);
     ring.style.inset = inset;
     const save = shown === "save";

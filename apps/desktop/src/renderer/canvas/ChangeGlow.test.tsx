@@ -3,6 +3,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentLightsContext } from "./AgentLight";
+import { PendingState } from "../ui/PendingState";
 import { createAgentLights } from "./agentLights";
 import { ChangeGlow, SeenWidgetProvider } from "./ChangeGlow";
 import {
@@ -440,7 +441,7 @@ function unopened(card: HTMLElement) {
   return placeholder;
 }
 
-it("waits while its file is unopened, or another widget or a dialog covers it, also one that came during the light", async () => {
+it("waits while its file is unopened or loading, or another widget or a dialog covers it, also one that came during the light", async () => {
   vi.useFakeTimers();
   let over: Element | null = null;
   place(new DOMRect(0, 0, 400, 300), new DOMRect(0, 0, 1000, 1000), () => over);
@@ -472,9 +473,17 @@ it("waits while its file is unopened, or another widget or a dialog covers it, a
   act(() => vi.advanceTimersByTime(5_000));
   expect(lights).toHaveLength(2);
   expect(seen.beat("a")).toBeGreaterThan(0);
-  placeholder.remove();
+  // It opens, but its text takes a while to come.
+  placeholder.className = "cv-file";
+  const reading = render(<PendingState label="Loading…" />, { container: placeholder });
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(lights).toHaveLength(2);
+  expect(seen.beat("a")).toBeGreaterThan(0);
+  reading.rerender(<p>Its text</p>);
   act(() => vi.advanceTimersByTime(1_000));
   expect(lights).toHaveLength(3);
+  finish();
+  expect(seen.beat("a")).toBe(0);
 });
 
 it("keeps its record to a size, and drops the widgets saved longest ago first", async () => {
