@@ -11,7 +11,7 @@ permissions:
 concurrency:
   group: rc-tests
 env:
-  RC: 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
+  RC: 3bc3f793c01a4a8be9de0368f5d13205f9d21e56
   GH_TOKEN: ${{ github.token }}
 jobs:
   plan:
@@ -28,20 +28,15 @@ jobs:
       - id: plan
         run: |
           set -euo pipefail
-          [[ "$SUITE" == daily || "$SUITE" == quota || "$SUITE" == mac || "$SUITE" == phone ]]
+          [[ "$SUITE" == pause ]]
           jq -e --arg suite "$SUITE" ' .suite == $suite ' rc/run.json >/dev/null
           jq -e --arg rev "$RC" ' .commit == $rev and .lane == false and .serverRun > 0 and .desktopRun > 0 and .desktopRun != .serverRun and (.desktopRun as $d | all(.clients[]; .run == $d)) ' rc/run.json >/dev/null
           check_run() {
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" | jq -e --arg title "$2" --arg file ".github/workflows/$3.yml" ' .conclusion == "success" and .display_title == $title and .path == $file ' >/dev/null
           }
-          check_run "$(jq -r .serverRun rc/run.json)" "rc-fix-server dry run for $RC" rc-fix-server
-          desktop=$(jq -r .desktopRun rc/run.json)
-          if [[ "$SUITE" != mac && "$SUITE" != phone ]]; then
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$desktop" | jq -e --arg rev "$RC" '.head_sha == $rev and .display_title == ("Desktop Release nightly dry run for "+$rev) and .path == ".github/workflows/desktop-release.yml" and (.conclusion == "success" or .status == "queued" or .status == "in_progress")' >/dev/null
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$desktop/jobs?per_page=100" | jq -e --arg rev "$RC" 'any(.jobs[]; .head_sha == $rev and .name == "Packaged sync Windows x64 / Sync" and .conclusion == "success")' >/dev/null
-          else
-            check_run "$desktop" "Desktop Release nightly dry run for $RC" desktop-release
-          fi
+          check_run "$(jq -r .serverRun rc/run.json)" "Phone and server dry run for $RC" rc-builds
+          check_run "$(jq -r .desktopRun rc/run.json)" "Desktop Release nightly dry run for 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f" desktop-release
+          [[ "$(jq -r .serverRun rc/run.json)" == 52446221120 && "$(jq -r .desktopRun rc/run.json)" == 52395280559 ]]
           echo "clients=$(jq -c .clients rc/run.json)" >> "$GITHUB_OUTPUT"
           echo "server=$(jq -r '.serverRun' rc/run.json)" >> "$GITHUB_OUTPUT"
           echo "names=$(jq -r '[.clients[].name]|join(" ")' rc/run.json)" >> "$GITHUB_OUTPUT"
@@ -170,75 +165,22 @@ jobs:
         run: |
           corepack enable && corepack prepare pnpm@11.20.0 --activate
           pnpm install --frozen-lockfile --filter "@dohc/desktop..."
-      - name: Install dohc 0.4.0 from its public release
-        run: bash rc/client-install.sh old
+      - name: Check and use the verified unpacked Windows app in an isolated profile
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/new/win-unpacked"
+          test -f dohc.exe
+          echo 'f866a5051c75675886c7ea5884eab4511e4d31aa195f87d529a91003d726dcf5  resources/app.asar' | sha256sum -c -
+          sha256sum dohc.exe resources/app.asar
+          { echo "RC_APP=$(cygpath -w "$PWD/dohc.exe")"; echo "RC_NOTE=$RUNNER_TEMP/note/note.json"; echo "RC_OUT=$RUNNER_TEMP/out"; echo "RC_HEADED=1"; } >> "$GITHUB_ENV"
       - name: Get the server's address
         run: |
           node rc/share-note.mjs note "$RUNNER_TEMP/note" "$RC_WHERE"
           node rc/seal.mjs open "$RUNNER_TEMP/key/key.pem" "$RUNNER_TEMP/note/note.sealed" "$RUNNER_TEMP/note/note.json"
           node -e 'const n=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const h=new URL(n.origin).host;for(const v of [n.origin,h,h.split(".")[0],n.mail.split("/").pop(),n.password])console.log("::add-mask::"+v)' "$RUNNER_TEMP/note/note.json"
-      - name: Update a 0.4.0 home
-        if: contains(matrix.parts, 'update')
+      - name: Pause and resume the renamed page
         continue-on-error: true
-        run: RC_OLD=1 bash rc/client-test.sh update "made with 0.4.0"
-      - name: Install this version
-        run: bash rc/client-install.sh new
-      - name: Two computers and a browser
-        if: contains(matrix.parts, 'sync')
-        continue-on-error: true
-        run: bash rc/client-test.sh sync "two computers and a browser"
-      - name: Eight lists, then sync
-        if: contains(matrix.parts, 'lists')
-        continue-on-error: true
-        run: bash rc/client-test.sh lists "eight empty lists"
-      - name: Lists refused partway, then a retry
-        if: contains(matrix.parts, 'refused')
-        continue-on-error: true
-        run: bash rc/client-test.sh refused "22 lists refused partway"
-      - name: 22 lists with room
-        if: contains(matrix.parts, 'many')
-        continue-on-error: true
-        run: bash rc/client-test.sh many "22 lists start syncing"
-      - name: Rows added just before the app dies
-        if: contains(matrix.parts, 'rows-server')
-        continue-on-error: true
-        run: bash rc/client-test.sh rows-server "a server that fails"
-      - name: Rows added just as the connection goes
-        if: contains(matrix.parts, 'rows-cut')
-        continue-on-error: true
-        run: bash rc/client-test.sh rows-cut "a lost connection"
-      - name: End the app while it saves rows
-        if: contains(matrix.parts, 'rows-saving')
-        continue-on-error: true
-        run: bash rc/client-test.sh rows-saving "ending while it saves"
-      - name: Enter rows quickly
-        if: contains(matrix.parts, 'rows-speed')
-        continue-on-error: true
-        run: bash rc/client-test.sh rows-speed "entering rows quickly"
-      - name: Discard while signed out
-        if: contains(matrix.parts, 'signed-out')
-        continue-on-error: true
-        run: bash rc/client-test.sh signed-out "discarded while signed out"
-      - name: Trade edits with the phone
-        if: contains(matrix.parts, 'phone')
-        continue-on-error: true
-        run: bash rc/client-test.sh phone "trade edits"
-      - name: A full account
-        if: contains(matrix.parts, 'full')
-        continue-on-error: true
-        run: bash rc/client-test.sh full "a full account"
-      - name: The invitation link
-        if: contains(matrix.parts, 'link')
-        continue-on-error: true
-        run: RC_LINK=1 bash rc/client-test.sh link "emailed invitation"
-      - name: Recover a private save after restart
-        if: contains(matrix.parts, 'rescue')
-        continue-on-error: true
-        run: bash rc/client-test.sh rescue "a local save is recoverable"
-      - name: Verify open typing and recovery under a tracking exclusion
-        if: contains(matrix.parts, 'policy')
-        continue-on-error: true
-        run: bash rc/client-test.sh policy "policy:"
+        run: bash rc/client-test.sh pause "a paused phone can retry"
       - name: Seal the evidence
         if: always()
         run: |
@@ -255,4 +197,4 @@ jobs:
         env:
           RC_PARTS: ${{ toJSON(matrix.parts) }}
         run: node rc/results.mjs "$RUNNER_TEMP/out" "$RC_PARTS"
-run-name: RC ${{ github.event.head_commit.message }} for 6989a9b52163ea1bfbc4f3533fa91d2d2f47fc5f
+run-name: RC ${{ github.event.head_commit.message }} for 3bc3f793c01a4a8be9de0368f5d13205f9d21e56

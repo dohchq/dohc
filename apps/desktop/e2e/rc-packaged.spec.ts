@@ -2782,3 +2782,78 @@ test("resume the moved page from a second packaged computer", async () => {
     (await list()).documents.some(d=>d.path===path && d.status==="ready"));
   expect(intact()).toBe(true);
 });
+
+test("a paused phone can retry the renamed page in place", async () => {
+  test.setTimeout(42 * 60_000);
+  const pc = computer("phone-owner");
+  const web = await (await browserFor()).newPage();
+  const { home } = await firstComputer(pc, person("Ana"), web);
+  const workspaceId = home.workspaceId;
+  const fromPath = "Lisbon plan.md", toPath = "Lisbon itinerary.md";
+  const before = "Phone before stop.", after = "Phone after resume.";
+  const log: unknown[] = [];
+  const mark = (step: string, data: object = {}) => {
+    log.push({ at: new Date().toISOString(), step, ...data });
+    writeFileSync(join(out, "pause-observations.json"), JSON.stringify(log, null, 2));
+    say(step);
+  };
+  const list = async () => (await pc.page.evaluate(async workspaceId =>
+    (window as unknown as Api).dohcDesktop.listOwnerLiveDocuments({workspaceId}), workspaceId)).documents;
+  const observe = () => {
+    const text = read(home.rootPath, toPath);
+    return {originalAbsent: !existsSync(join(home.rootPath, fromPath)), text,
+      beforeCount: count(text,before), afterCount: count(text,after)};
+  };
+  const verify = (expected: number) => {
+    const disk = observe();
+    expect(disk.originalAbsent).toBe(true);
+    expect(disk.text).toContain("Land at noon.");
+    expect(disk.beforeCount).toBe(1);
+    expect(disk.afterCount).toBe(expected);
+    return disk;
+  };
+  writeFileSync(join(home.rootPath, fromPath), "# Lisbon\n\nLand at noon.\n");
+  await expect.poll(() => pc.page.evaluate(async id =>
+    (await (window as unknown as Api).dohcDesktop.listWorkspaceFiles({workspaceId:id})).files.map(file=>file.path),
+    workspaceId), {timeout:60_000}).toContain(fromPath);
+  await placeCanvasFile(pc.page, fromPath);
+  await shoot(pc.page,"before-stop");
+  await within("phone edit on disk before Stop", 18*60, () => count(read(home.rootPath,fromPath),before)===1);
+  mark("Initial phone edit arrived once");
+  await delay(35000);
+  const current = (await list()).find(row=>row.path===fromPath);
+  expect(current?.status).toBe("ready");
+  // Leave both the visible and most recent canvas so no hidden editor owns the file.
+  const tabs = pc.page.getByRole("navigation", {name:"Open canvases"});
+  await tabs.getByRole("button",{name:"Canvas",exact:true}).click();
+  await expect(pc.page.locator("[data-current-canvas] .cv-welcome")).toBeVisible();
+  await pc.page.getByRole("button",{name:"New canvas",exact:true}).click();
+  await expect(pc.page.getByTestId("markdown-editor")).toHaveCount(0);
+  await delay(3000);
+  const stopped = await pc.page.evaluate(async input =>
+    (window as unknown as Api).dohcDesktop.stopOwnerLiveDocument(input), {workspaceId,path:fromPath});
+  mark("Stop answered",{keptEdits:stopped.keptEdits});
+  expect(stopped.keptEdits).not.toBe("kept");
+  await delay(5000);
+  await pc.page.evaluate(async input =>
+    (window as unknown as Api).dohcDesktop.moveWorkspacePath(input), {workspaceId,fromPath,toPath});
+  const paused = async () => (await list()).find(row=>row.objectId===current!.objectId &&
+    row.path===fromPath && row.movedTo===toPath && row.status==="retired" && row.stopped && row.canResume);
+  await within("retired original now offers Resume at the destination",120,async()=>Boolean(await paused()));
+  mark("Retired, stopped, same object, Resume offered",{fromPath,toPath,...verify(0)});
+  // Allow the Android operator to inspect the guidance and try again before Resume.
+  await delay(210000);
+  expect(await paused()).toBeTruthy();
+  mark("Still stopped before explicit Resume",verify(0));
+  const result = await pc.page.evaluate(async input =>
+    (window as unknown as Api).dohcDesktop.resumeOwnerLiveDocument(input), {workspaceId,path:toPath});
+  expect(result.ended).not.toBe(true);
+  await within("same object live at destination",90,async()=>
+    (await list()).some(row=>row.objectId===current!.objectId && row.path===toPath && row.status==="ready"));
+  mark("Explicit Resume ready at destination",verify(0));
+  await within("Android edit reached renamed file",12*60,()=>observe().afterCount>0);
+  mark("Android edit reached disk",verify(1));
+  await delay(15000);
+  mark("Final disk check",verify(1));
+  expect(pc.errors).toEqual([]);
+});
