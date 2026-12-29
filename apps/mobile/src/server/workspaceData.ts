@@ -1148,8 +1148,8 @@ export interface WorkspaceData {
   retry(view: View<unknown>): void;
   /**
    * Reads the view now, in place of any read on its way, as a pull to refresh asks. Settles once this read answers,
-   * whatever a later read does. After a write, pass `invalidate` to keep the
-   * old value marked stale until a read succeeds.
+   * whatever a later read does. If a later read replaces it during a wait after a busy answer, it settles with that
+   * one. After a write, pass `invalidate` to keep the old value marked stale until a read succeeds.
    */
   refresh(view: View<unknown>, options?: { invalidate: true }): Promise<void>;
   /**
@@ -1213,8 +1213,8 @@ export const FEED_FAILURES_SHOWN = 3;
  * A busy server (5xx) often answers a moment later. An open view's read that fails busy reads again after each of these
  * waits, still loading: all of them while the relay says `server_busy`, as it does while it opens its copy of a
  * workspace, and the first BUSY_RETRIES after any other 5xx. The view shows the failure, and Try again, once no wait is
- * left or a read fails another way. A tap on Try again, a screen that opens, or a return to the app ends a wait, and
- * the read goes at once. A 429 names its own wait, so it shows at once.
+ * left or a read fails another way. A tap on Try again, a screen that opens a view no other screen shows, or a return
+ * to the app ends a wait, and the read goes at once. A 429 names its own wait, so it shows at once.
  */
 export const BUSY_WAITS_MS = [1000, 3000, 6000, 6000];
 export const BUSY_RETRIES = 2;
@@ -2180,6 +2180,8 @@ export function createWorkspaceData(options: {
 
   /** Drops the answer of a read in flight for a view no screen has open: it may predate the change. */
   function forget(target: Entry) {
+    target.endWait?.();
+    target.endWait = null;
     target.ahead = null;
     target.liveWait = null;
     target.closing = false;

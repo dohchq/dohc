@@ -323,6 +323,31 @@ describe("a workspace's reads", () => {
     data.stop();
   });
 
+  it("end the wait, and the refresh behind it, of a view that is let go", async () => {
+    const server = testServer();
+    server.on("POST", "/sync/ws-a/ops/readText", BUSY);
+    server.on("POST", "/sync/ws-a/ops/documentRead", BUSY);
+    const { waits, sleep } = waiting();
+    const { data } = open(server, "ws-a", createReadCache(), sleep);
+    // The canvas must be confirmed, so closing it lets it go. The page goes when it is dropped, as after a delete.
+    const [canvas, page] = [views.canvas("canvas-1", "object-1"), views.page("a.md")];
+    const closes = [canvas, page].map((view) => data.subscribe(view as View<unknown>, () => {}));
+    const [canvasRead, pageRead] = [vi.fn(), vi.fn()];
+    void data.refresh(canvas).then(canvasRead);
+    void data.refresh(page).then(pageRead);
+    await vi.waitFor(() => expect(waits).toEqual([1000, 1000]));
+    const sent = server.calls.length;
+    for (const close of closes) close();
+    await settled();
+    expect(canvasRead).toHaveBeenCalled();
+    expect(pageRead).not.toHaveBeenCalled();
+    data.invalidate(page, true);
+    await settled();
+    expect(pageRead).toHaveBeenCalled();
+    expect(server.calls).toHaveLength(sent);
+    data.stop();
+  });
+
   it("ask the relay for no more at once than it serves, the screen on top first", async () => {
     const server = testServer();
     let reading = 0;
