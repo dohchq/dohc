@@ -391,7 +391,7 @@ export interface LiveDocumentEdit {
    */
   change(
     state: Uint8Array,
-    options: { keepBlocks: boolean; headSha256?: string | null },
+    options: { keepBlocks: boolean; headSha256?: string | null; deadline?: number },
   ): Promise<Uint8Array | null>;
   /**
    * Throws when the document at the resolved `path` is a lossy note
@@ -801,6 +801,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
         let lastSaveState: EngineYDocSaveStateName | null = null;
         let confirmedSavedSeq = 0;
         let highestReceivedSeq = 0;
+        let retiredThrough = 0;
         let currentReadOnlyCause: ReadOnlyTransitionCause = "reconnecting";
         let pendingShare = false;
         const emit = (event: SessionEvent): void => {
@@ -908,6 +909,9 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
               publish(() => signals.remoteUpdate({ update, ...(head ? { head } : {}) }));
             },
             onLineageReplaced: (update, recoveredPaths, head) => {
+              // Queued updates to the retired document may never arm a save.
+              // Discard them from the typing check only, never certify a save.
+              retiredThrough = highestReceivedSeq;
               lastEvent = null;
               lastSaveState = "settling";
               publish(() =>
@@ -1005,7 +1009,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           noteEditReceived(seq: number) {
             if (seq > highestReceivedSeq) highestReceivedSeq = seq;
           },
-          hasQueuedTyping: () => highestReceivedSeq > saveSeq.dirtySeq,
+          hasQueuedTyping: () => highestReceivedSeq > Math.max(retiredThrough, saveSeq.dirtySeq),
           isClean: () =>
             !owned.deleted &&
             !owned.objectChanged &&
@@ -2161,6 +2165,25 @@ type DocumentEditSession = {
   show(update: Uint8Array): void;
 };
 
+// Finding the same words exactly once again need not mean the same passage.
+// A replacement must still remove the same Yjs items. For a pure insertion,
+// compare the two neighbors of the gap where the new text starts.
+function sameEditTarget(before: Uint8Array, after: Uint8Array): boolean {
+  const a = Y.decodeUpdate(before);
+  const b = Y.decodeUpdate(after);
+  if (!Y.equalDeleteSets(a.ds, b.ds)) return false;
+  if (a.ds.clients.size > 0) return true;
+  const left = a.structs[0];
+  const right = b.structs[0];
+  return (
+    left instanceof Y.Item &&
+    right instanceof Y.Item &&
+    (left.origin !== null || left.rightOrigin !== null) &&
+    Y.compareIDs(left.origin, right.origin) &&
+    Y.compareIDs(left.rightOrigin, right.rightOrigin)
+  );
+}
+
 // The worker checks the whole Markdown match but returns only the characters
 // that differ. A stale change from 18 to 16 applied over 19 can leave 196.
 // Recheck once against concurrent typing, only before admitting any bytes.
@@ -2173,8 +2196,21 @@ async function admitDocumentEdit(
 ): Promise<Uint8Array | null> {
   const deadline = performance.now() + DOCUMENT_PROJECTION_DEADLINE_MS;
   let settledCapacity = false;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  let retriedTyping = false;
+  let firstUpdate: Uint8Array | undefined;
+  const checkDeadline = () => {
+    if (performance.now() >= deadline) {
+      throw new Error(
+        `Preparing the edit to ${path} took too long. Nothing was applied. Read the document again before trying again.`,
+      );
+    }
+  };
+  for (;;) {
+    // Take the snapshot after any typing already received has had its
+    // turn on the journal chain. Returning null journals nothing.
+    if (session.hasQueuedTyping?.()) await provider.applyDecidedLocalUpdate(() => null);
     session.assertSame();
+    checkDeadline();
     const doc = provider.doc;
     let changed = false;
     const markChanged = () => {
@@ -2186,31 +2222,31 @@ async function admitDocumentEdit(
       const update = await input.change(Y.encodeStateAsUpdate(doc), {
         keepBlocks: session.keepBlocks,
         headSha256: provider.headSha256,
+        deadline,
       });
-      if (update === null) return null;
       session.assertSame();
-      const options = { ...input.origin, idempotencyKey: randomUUID() };
+      if (update === null) return null;
+      if (firstUpdate && !sameEditTarget(firstUpdate, update)) {
+        throw new Error(
+          `The text to edit in ${path} is now in a different place. Nothing was applied. Read the document again.`,
+        );
+      }
+      firstUpdate ??= update;
       let stale = false;
-      const append = () =>
-        provider.applyDecidedLocalUpdate(
+      let accepted: boolean;
+      try {
+        accepted = await provider.applyDecidedLocalUpdate(
           (current) => {
             session.assertSame();
-            if (performance.now() >= deadline) {
-              throw new Error(
-                `Preparing the edit to ${path} took too long. Nothing was applied. Read the document again before trying again.`,
-              );
-            }
+            checkDeadline();
             // A renderer update received behind this operation is already
             // queued, even though its text isn't in the canonical doc yet.
             stale = changed || current !== doc || !!session.hasQueuedTyping?.();
             return stale ? null : update;
           },
           undefined,
-          options,
+          { ...input.origin, idempotencyKey: randomUUID() },
         );
-      let accepted: boolean;
-      try {
-        accepted = await append();
       } catch (error) {
         if (settledCapacity || !input.allowLossySourceSha256 || !isYdocAuthorCapacityRefusal(error))
           throw error;
@@ -2218,10 +2254,14 @@ async function admitDocumentEdit(
         session.assertSame();
         await settleCapacity(input.allowLossySourceSha256);
         session.assertSame();
-        accepted = await append();
+        // A definite refusal can roll back into a replacement doc. Prepare
+        // fresh bytes without spending the single retry for typing.
+        continue;
       }
       if (accepted) return update;
       if (!stale) throw new Error(`The engine did not accept the edit to ${path}.`);
+      if (retriedTyping) break;
+      retriedTyping = true;
     } finally {
       doc.off("update", markChanged);
     }
