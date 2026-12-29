@@ -1,0 +1,135 @@
+@import "./scenery.css";
+@import "./overnight.css";
+@import "./friend.css";
+@import "./computers.css";
+
+/* The Drive page: your computers, a friend, then your customers, from morning to night. */
+
+.opening { margin-top: calc(-1 * var(--nav-size)); padding-top: calc(var(--nav-size) + clamp(34px, 3.4vw, 64px)); }
+.opening h1 { font-size: clamp(46px, 6vw, 98px); }
+.opening .sky-light { top: calc(var(--nav-size) + 14px); }
+.ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px 18px; margin-top: 26px; font-size: 15px; font-weight: 600; }
+.opening .btn-primary { color: #fffaf0; background: #101f2b; }
+.opening .btn-primary:hover { background: #2b3a46; }
+[data-theme='dark'] .opening .btn-primary { color: #101526; background: #fff9ed; }
+.overnight .section-lede { max-width: 32em; margin-inline: auto; padding-inline: 20px; color: inherit; }
+:is(.afternoon, .evening) h2 { margin-bottom: 0; }
+:is(.afternoon, .evening) .section-lede { margin-block: 20px clamp(28px, 2.8vw, 44px); }
+
+/* ---------- a customer in the evening ---------- */
+
+.evening { margin-top: 0; padding-top: clamp(66px, 6.4vw, 108px); scroll-margin-top: 0; }
+.evening .sky-light { left: 85%; }
+.link { --px: 3px; display: grid; grid-template-columns: minmax(0, 1fr) 312px; align-items: center; width: min(92%, 1160px); margin-inline: auto; text-align: left; }
+.link .launch { width: calc(100% + 40px); }
+.link-grid { display: grid; grid-template-columns: 1fr 1.35fr; gap: 22px; height: 400px; padding-right: 48px; }
+.card-shop .card-body { display: grid; grid-template: minmax(0, 1fr) auto auto / 1fr auto; gap: 2px 10px; padding: 14px; color: #142e46; background: #fff1da; }
+.card-shop img { grid-column: 1 / -1; width: 100%; height: 100%; margin-bottom: 10px; border-radius: 9px; }
+.card-shop p { font: italic 700 23px/1.1 Georgia, serif; letter-spacing: -.04em; }
+.card-shop strong { font-size: 18px; }
+.card-shop small { font-size: 14px; font-weight: 600; }
+.card-orders .card-body { padding: 6px 0; }
+.card-orders table { width: 100%; border-collapse: collapse; font-size: 15.5px; }
+.card-orders :is(th, td) { height: 45px; padding: 0 18px; text-align: left; }
+.card-orders th { height: 38px; font-size: 13.5px; font-weight: 600; color: var(--cx-muted); }
+.card-orders tr + tr, .card-orders tbody tr { border-top: 1px solid var(--cx-line); }
+.card-orders td:first-child { font-weight: 620; }
+.card-orders [data-new] { background: color-mix(in srgb, var(--cx-accent) 11%, transparent); }
+.evening[data-played] [data-new] { animation: booked .5s cubic-bezier(.2, .8, .2, 1); }
+@keyframes booked { from { opacity: 0; transform: translateX(28px); } }
+
+.phone { position: relative; z-index: 1; display: flex; flex-direction: column; border: solid transparent; border-width: calc(var(--px) * 7) calc(var(--px) * 4) calc(var(--px) * 5); border-image: url('/phone.png') 7 4 5 / calc(var(--px) * 7) calc(var(--px) * 4) calc(var(--px) * 5) stretch; image-rendering: pixelated; color: #142e46; background: #fff1da; background-clip: padding-box; font-size: 15px; letter-spacing: -.015em; }
+.phone > * { margin-inline: 16px; }
+.phone-bar { margin: 0 0 14px; padding: 9px 12px; font-size: 13px; font-weight: 600; text-align: center; color: #3b4252; background: #e6e8ee; }
+.phone img { width: calc(100% - 32px); height: 210px; border-radius: 9px; object-fit: cover; object-position: 50% 35%; image-rendering: auto; }
+.phone-title { display: flex; justify-content: space-between; align-items: baseline; margin-top: 13px; font-size: 17px; font-weight: 640; }
+.phone-title b { font: italic 700 25px/1.1 Georgia, serif; letter-spacing: -.04em; }
+.phone-left { margin-top: 2px; font-size: 14px; }
+.phone :is(input, button) { min-height: 46px; margin-top: 10px; border: 0; border-radius: 10px; font: 500 16px/1.2 var(--font-sans); letter-spacing: -.015em; }
+.phone input { padding: 0 13px; color: inherit; background: #fffdf8; box-shadow: inset 0 0 0 1.5px #142e4660; }
+.phone input::placeholder { color: #55687a; }
+.phone button { font-weight: 640; color: #fff1da; background: #142e46; transition: scale .15s; }
+.phone button:hover { background: #24425e; }
+.phone button:active, [data-playing='press'] .phone button { scale: .95; }
+.phone :disabled { opacity: .55; cursor: default; }
+.phone :focus-visible { outline: 2.5px solid #295dbb; outline-offset: 2px; }
+.phone-done { min-height: 40px; padding-block: 8px; font-size: 14px; font-weight: 620; text-align: center; color: #14654a; }
+
+/* ---------- the server, by night ---------- */
+
+.servers { display: grid; grid-template-columns: 1fr 1fr; gap: 7%; margin-top: clamp(34px, 3.6vw, 56px); }
+.servers > div { display: flex; flex-direction: column; align-items: start; gap: 10px; padding-top: 22px; border-top: 1px solid #fff9ed66; }
+.servers h3 { font-size: 30px; line-height: 1.15; }
+.servers p { max-width: 27em; font-size: 18px; line-height: 1.5; color: #e4ddf3; }
+.servers .btn { margin-top: auto; translate: 0 8px; }
+.servers .btn:not(.btn-primary) { border-color: #fff9ed80; }
+.servers .btn:not(.btn-primary):hover { background: #ffffff1a; }
+.uploads { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 32px 7%; margin-top: clamp(84px, 8.4vw, 136px); }
+.uploads h2 { font-size: clamp(28px, 2.6vw, 40px); line-height: 1.1; }
+.uploads ul { list-style: none; }
+.uploads li { padding: 17px 0; border-top: 1px solid var(--line); font-size: 17px; line-height: 1.55; color: #e4ddf3; }
+.uploads li:last-child { border-bottom: 1px solid var(--line); }
+.invite { display: flex; flex-direction: column; align-items: center; margin-top: clamp(84px, 8.4vw, 136px); text-align: center; }
+.invite img { width: 108px; height: 108px; }
+.invite h2 { margin-top: 14px; font-size: clamp(36px, 4.2vw, 66px); }
+.invite .waitlist { width: min(100%, 460px); margin-top: 28px; }
+.invite-note { margin-top: 12px; font-size: 14px; color: #e4ddf3; }
+
+.waitlist { margin-top: 30px; max-width: 420px; }
+.waitlist-field {
+  display: flex;
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
+  border-radius: 10px;
+  background: var(--panel);
+  transition: border-color 0.14s ease-out;
+}
+.waitlist-field:focus-within { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.waitlist-field input {
+  flex: 1;
+  min-width: 0;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 400 15px/1.4 var(--font-sans);
+  outline: none;
+}
+.waitlist-field input::placeholder { color: var(--subtle); }
+.waitlist-field .btn { flex: none; padding: 10px 16px; font-size: 13px; }
+.waitlist-field .btn[aria-disabled='true'] { cursor: progress; }
+.waitlist-status:focus { outline: none; }
+.waitlist-status:empty { margin: 0; }
+.waitlist-status { margin-top: 10px; color: var(--subtle); font-size: 13px; line-height: 1.5; }
+.waitlist[data-state='error'] .waitlist-status { color: var(--ink); }
+.waitlist[data-state='joined'] .waitlist-field { display: none; }
+.waitlist[data-state='joined'] .waitlist-status { margin-top: 0; color: var(--ink); font-size: 15px; }
+
+@media (max-width: 1000px) {
+  .link { grid-template-columns: minmax(0, 1fr) 290px; }
+  .link-grid { grid-template-columns: 1fr; padding-right: 40px; }
+  .card-shop { display: none; }
+}
+@media (max-width: 1100px) {
+  .evening .sky .cloud { display: none; }
+}
+@media (max-width: 800px) {
+  .opening { padding-top: calc(var(--nav-size) + 78px); }
+  .opening h1 { font-size: clamp(30px, 10vw, 62px); }
+  .opening .sky-light { top: calc(var(--nav-size) + 10px); }
+  .opening .sky .cloud { top: calc(var(--nav-size) + 28px); }
+}
+@media (max-width: 760px) {
+  .link { grid-template-columns: minmax(0, 1fr); justify-items: center; }
+  .link .launch { grid-row: 2; width: 100%; margin-top: -64px; padding-top: 72px; }
+  .link-grid { height: 322px; padding: 0; }
+  .phone { width: min(300px, 84%); }
+  .phone img { height: 150px; }
+  .servers, .uploads { grid-template-columns: 1fr; }
+  .servers { gap: 52px; }
+  .servers .btn { margin-top: 6px; translate: none; }
+  .waitlist-field { flex-direction: column; }
+  .waitlist-field input { height: 48px; flex: none; width: 100%; }
+  .waitlist-field .btn { min-height: 46px; }
+}

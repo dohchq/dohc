@@ -1,0 +1,68 @@
+/* Maya looks, comments, then edits. Pick a level to see what it allows. */
+
+.afternoon {
+  --maya: #b4481f;
+  margin-top: 0;
+  padding-top: clamp(66px, 6.4vw, 108px);
+  scroll-margin-top: 0;
+}
+.afternoon .sky-light { left: 12%; top: 5%; }
+.afternoon .sky .cloud { left: 68%; }
+.afternoon .sky .cloud + .cloud { left: 26%; top: 6%; }
+.party { display: grid; grid-template-columns: 250fr 640fr 250fr; gap: 22px; height: 410px; }
+.launch-bar .crew { gap: 0; }
+.crew i { display: grid; place-items: center; width: 32px; height: 32px; margin-left: -7px; border-radius: 50%; font: 650 13px/1 var(--font-sans); color: #fff; background: #295dbb; box-shadow: 0 0 0 2.5px var(--cx-paper); }
+.crew i + i { background: var(--maya); }
+.party .card-page { grid-column: 2; }
+.party .card-page .card-body { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr auto auto 1fr; gap: 12px 30px; padding: 20px; justify-items: start; text-align: left; }
+.party .cover { grid-row: 1 / -1; width: 100%; height: 100%; }
+.party .cover img { opacity: 1; }
+/* Maya's edit puts the cat on the cover. */
+[data-level='edit']:not([data-writing]) .party .cover img:first-child, :is([data-level='view'], [data-level='comment'], [data-writing]) .party .cover img:last-child { flex-grow: 0; }
+.party .card-page p { align-self: end; font-size: 27px; }
+.party .card-page strong { grid-column: 2; min-height: 2.32em; width: 100%; display: block; font-size: 29px; line-height: 1.16; letter-spacing: -.045em; }
+.party .card-page small { grid-column: 2; align-self: start; }
+.party .side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+[data-level='edit'] .party strong { border-radius: 4px; outline: 2.5px solid var(--maya); outline-offset: 7px; }
+[data-level='edit'][data-writing] .party [data-title]::after { content: ''; display: inline-block; width: 2.5px; height: .95em; margin-left: 2px; vertical-align: -.1em; background: var(--maya); }
+.says { position: absolute; z-index: 2; right: 26px; top: 104px; width: 244px; padding: 13px 15px 14px; border-radius: 17px 17px 17px 4px; background: var(--cx-card); box-shadow: 0 0 0 1px var(--cx-line), 0 18px 34px -16px var(--cx-depth); font-size: 15px; transform-origin: 0 100%; }
+.says b { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-weight: 640; }
+.says i { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 50%; font: 650 12px/1 var(--font-sans); color: #fff; background: var(--maya); }
+[data-level='view'] .says, [data-await] .says { visibility: hidden; }
+[data-level='comment']:not([data-await]) .says { animation: say .4s cubic-bezier(.2, .8, .2, 1); }
+.afternoon .pointer { --tone: var(--maya); left: 73.5%; top: 59%; translate: none; opacity: 1; font-size: 14px; transition: left .9s cubic-bezier(.4, 0, .2, 1), top .9s cubic-bezier(.4, 0, .2, 1); }
+.afternoon .pointer svg { width: 23px; left: -16px; top: -18px; }
+[data-level='view'] .pointer { left: 12%; top: 46%; }
+[data-level='view'][data-playing] .pointer { animation: look 3.4s cubic-bezier(.45, 0, .3, 1) both; }
+@keyframes look { 0% { left: 102%; top: 86%; } 34% { left: 36%; top: 60%; } 48% { left: 36%; top: 60%; } 74%, 100% { left: 12%; top: 46%; } }
+[data-level='comment'] .pointer { left: 46%; top: 40%; }
+.afternoon[data-level='comment'] li:first-child > button::after, .afternoon[data-level='edit'] li:not(:last-child) > button::after, .afternoon[data-done] .steps button::after { transform: none; }
+.afternoon .steps button { color: #dcebd9; }
+.afternoon .steps button[aria-pressed='true'], .afternoon .steps button:hover { color: #fffaf0; }
+@media (max-width: 1100px) {
+  .afternoon .pointer { left: 66%; top: 66%; }
+  .afternoon .sky .cloud + .cloud { display: none; }
+  .afternoon .sky .cloud { left: 80%; top: 3%; }
+  .party { grid-template-columns: 1fr 226px; }
+  .party .side:first-child { display: none; }
+  .party .card-page { grid-column: 1; }
+  .says { right: 14px; width: 228px; }
+  [data-level='view'] .pointer { left: 30%; top: 60%; }
+}
+@media (max-width: 800px) {
+  .afternoon { padding-top: 110px; }
+  .afternoon h2 { font-size: clamp(26px, 7.9vw, 50px); }
+  .afternoon .sky-light { left: 12%; top: 26px; }
+  .afternoon .sky .cloud { left: 58%; top: 44px; }
+  .party { grid-template-columns: 1fr; height: 428px; }
+  [data-level='edit'] .says { visibility: hidden; }
+  .party .side { display: none; }
+  .party .card-page .card-body { grid-template: 200px auto auto / 1fr; gap: 10px; padding: 14px; align-content: start; }
+  .party .cover { grid-row: 1; }
+  .party .card-page :is(p, strong, small) { grid-column: 1; }
+  .party .card-page strong { min-height: 2.4em; font-size: 24px; }
+  .party .card-page small { display: block; }
+  .says { right: 20px; top: 172px; width: 220px; }
+  .afternoon .pointer { left: 72%; top: 86%; }
+  [data-level='comment'] .pointer { left: 24%; top: 32%; }
+}

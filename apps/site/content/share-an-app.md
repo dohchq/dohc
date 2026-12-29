@@ -4,7 +4,7 @@ Give someone a link to use your app in a browser. They don't need to install doh
 
 ## Connect a server
 
-[dohc Drive](/#drive) is paused. To publish now, [set up a server](/docs/self-host) and [enable app publishing](/docs/self-host#publish-apps). Keep the server online so people can open the app and save changes.
+[dohc Drive](/drive) is invite only for now. You can also [set up your own server](/docs/self-host) and [enable app publishing](/docs/self-host#publish-apps). Keep your server online so people can open the app and save changes.
 
 For a local form with text fields, you can [collect responses without syncing your folder](/docs/self-host#publish-apps).
 

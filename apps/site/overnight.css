@@ -47,7 +47,7 @@
   --cloud: #fff0dc;
   --cloud-shade: #f3b99b;
 }
-.overnight[data-phase='night'] {
+.overnight[data-phase='night'], [data-theme='dark'] .opening {
   color-scheme: dark;
   --sky-1: #141a40;
   --sky-2: #1f2558;
@@ -68,6 +68,15 @@
   --cx-dots: radial-gradient(#dcdfee22 .85px, transparent 1.1px);
   --done: #96dcbd;
 }
+.overnight[data-phase='afternoon'] {
+  --sky-1: #86cfe0;
+  --sky-2: #abdfdb;
+  --sky-3: #d3ecca;
+  --sky-4: #fbf1bd;
+  --hills: #86b98c;
+  --pines: #24603f;
+  --head: #14302b;
+}
 /* Going back to the evening before you arrive isn't worth a transition. */
 .overnight[data-started] { transition: --sky-1 1.5s, --sky-2 1.5s, --sky-3 1.5s, --sky-4 1.5s, --hills 1.5s, --pines 1.5s, color 1.1s; }
 .overnight h2 { margin-bottom: clamp(26px, 2.6vw, 42px); }
@@ -76,6 +85,8 @@
 
 .sky { position: absolute; inset: 0; z-index: -1; overflow: clip; background: var(--sky-4); image-rendering: pixelated; }
 .sky::before { content: ''; position: absolute; z-index: 1; inset: 0 0 auto; height: calc(var(--dot) * 32); background: var(--bg); mask: url('/fade-short.png') 0 0 / calc(var(--dot) * 8) 100% repeat-x; }
+/* Only the first sky fades out of the page. The others meet a dark section. */
+.sky.meets::before { display: none; }
 .sky-band { position: absolute; inset: 0 0 auto; height: 66%; background: var(--sky-3); }
 .sky-band + .sky-band { height: 42%; background: var(--sky-2); }
 .sky-band + .sky-band + .sky-band { height: 18%; background: var(--sky-1); }
@@ -87,17 +98,17 @@
 .sky-light + .sky-light { left: 10%; background-image: url('/moon.png'); translate: -20vw 30vw; opacity: 0; }
 /* The sun goes down behind the canvas. */
 [data-phase='evening'] .sky-light { translate: 0 10vw; }
-[data-phase='night'] .sky-light { translate: 4vw 56vw; opacity: 0; }
-[data-phase='night'] .sky-light + .sky-light { translate: 0 0; opacity: 1; }
+:is([data-phase='night'], [data-theme='dark'] .opening) .sky-light { translate: 4vw 56vw; opacity: 0; }
+:is([data-phase='night'], [data-theme='dark'] .opening) .sky-light + .sky-light { translate: 0 0; opacity: 1; }
 .sky .cloud { left: 9%; top: 8%; width: calc(var(--dot) * 96); opacity: .85; animation: none; }
 [data-started] .sky .cloud { transition: opacity 1.1s, translate 9s linear; }
 .sky .cloud + .cloud { left: 75%; top: 17%; width: calc(var(--dot) * 60); }
-[data-phase='night'] .sky .cloud { opacity: .5; translate: 3vw; }
+:is([data-phase='night'], [data-theme='dark'] .opening) .sky .cloud { opacity: .5; translate: 3vw; }
 [data-phase='morning'] .sky .cloud { translate: 5vw; }
 .sky .stars { display: block; opacity: 0; animation: none; }
 [data-started] .sky .stars { transition: opacity 1.1s; }
-[data-phase='night'] .sky .stars { opacity: 1; animation: twinkle 5s steps(5) infinite; }
-[data-phase='night'] .sky .stars + .stars { animation-delay: -2.5s; }
+:is([data-phase='night'], [data-theme='dark'] .opening) .sky .stars { opacity: 1; animation: twinkle 5s steps(5) infinite; }
+:is([data-phase='night'], [data-theme='dark'] .opening) .sky .stars + .stars { animation-delay: -2.5s; }
 
 /* ---------- the canvas ---------- */
 

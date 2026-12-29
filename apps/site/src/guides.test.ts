@@ -21,7 +21,7 @@ it("keeps every guide reachable through the navigation, search and Markdown", ()
     } else if (def.section === "docs")
       expect(html).toContain(`href="${def.route}" aria-current="page"`);
     for (const { route, fragment } of internalLinks) {
-      if (route === "/" || route === "/llms.txt" || exampleArchives.has(route)) continue;
+      if (["/", "/drive", "/llms.txt"].includes(route) || exampleArchives.has(route)) continue;
       expect(routes.has(route), `${def.route} → ${route}`).toBe(true);
       if (fragment)
         expect(routes.get(route)!.headingIds.has(fragment), `${route}#${fragment}`).toBe(true);

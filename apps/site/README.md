@@ -21,13 +21,21 @@ artwork in `examples/little-shop/catalogue`.
 through the night and you decide in the morning. It's scripted. The HTML holds the finished
 morning, so the section also works without the script or motion.
 
-`src/scenes.ts` runs three shorter scenes the same way. Each plays once when you reach it, then
+`src/scenes.ts` runs two shorter scenes the same way. Each plays once when you reach it, then
 hands over to you:
 
 - **Garage:** you ask for an app, the engine builds it and the calculator works.
 - **Desk:** the Wi-Fi goes off and the note still saves to its file. You can type in the note and
   press the router.
-- **Friend:** Maya looks, comments and edits. Pick a level to see what it allows.
+
+The Drive page (`drive.html`, styles in `drive.css`) has three more:
+
+- **Computers (`src/computers.ts`):** a line typed on the laptop turns up on the desktop. You can
+  type on either.
+- **Friend (`src/friend.ts`):** Maya looks, comments and edits. Pick a level to see what it allows.
+- **Shop (`src/shop.ts`):** a reservation on a customer's phone turns up in the list on the canvas.
+
+`partials.ts` holds the markup both pages share: the sky, its symbols and the two computers.
 
 When the desktop canvas changes, check that the demo still matches it.
 

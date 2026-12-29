@@ -1,0 +1,57 @@
+/* The sky, the night valley and the headings that the home and Drive pages share. */
+
+/* ---------- small signs of life ---------- */
+
+.cloud { position: absolute; left: 0; top: 15%; width: 15vw; animation: drift 92s linear -22s infinite; }
+.wisp { top: 47%; width: 9.375vw; animation-duration: 124s; animation-delay: -95s; }
+.wisp + .wisp { top: 31%; animation-duration: 150s; animation-delay: -61s; }
+.stars, .headlight { display: none; }
+[data-theme='dark'] :is(.stars, .headlight) { display: block; }
+.stars { position: absolute; top: 0; left: 0; width: max(2px, .16vw); aspect-ratio: 1; color: #fff6dd; box-shadow: 8vw 9vw, 21vw 3vw, 33vw 13vw, 47vw 2vw, 61vw 7vw, 72vw 3vw, 91vw 11vw, 15vw 17vw; animation: twinkle 5s steps(5) infinite; }
+.stars + .stars { box-shadow: 4vw 4vw, 13vw 12vw, 28vw 7vw, 40vw 9vw, 55vw 4vw, 67vw 12vw, 79vw 14vw, 96vw 5vw; animation-delay: -2.5s; }
+.smoke { position: absolute; left: 85.77%; top: 46%; width: 3.44%; aspect-ratio: 22 / 38; translate: 0 -100%; overflow: clip; pointer-events: none; }
+.smoke i { display: block; width: 2400%; height: 100%; background: var(--smoke) 0 0 / 100% 100%; image-rendering: pixelated; animation: puff 6s steps(24) infinite; }
+.headlight { position: absolute; left: 60.5%; top: 60.5%; width: 14.5%; height: 13%; pointer-events: none; opacity: .7; background: url('/headlight.png') 0 0 / 100% 100%; image-rendering: pixelated; transition: opacity .4s; }
+@keyframes drift { from { transform: translateX(-20vw); } to { transform: translateX(105vw); } }
+@keyframes twinkle { 50% { opacity: .15; } }
+@keyframes puff { to { transform: translateX(-100%); } }
+
+/* ---------- sections ---------- */
+
+main { overflow-x: clip; }
+
+.section { width: min(90%, 1240px); margin-inline: auto; padding-block: clamp(76px, 7.6vw, 122px); }
+main h2 {
+  font-size: clamp(42px, 5vw, 80px);
+  line-height: 1;
+}
+.section-lede { margin-top: 22px; max-width: 33em; font-size: clamp(17px, 1.46vw, 22px); line-height: 1.5; letter-spacing: -.015em; color: var(--muted); }
+.section-head > a, .demo-foot a {
+  color: var(--link);
+  font-weight: 600;
+  text-decoration-thickness: 1.5px;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 5px;
+}
+.section-head > a { display: inline-block; margin-top: 24px; font-size: 17px; }
+:is(.section-head > a, .demo-foot a):hover { text-decoration-color: currentColor; }
+main img { image-rendering: pixelated; }
+@media (max-width: 760px) {
+  .section { padding-block: 62px; }
+  main h2 { font-size: clamp(32px, 10.4vw, 56px); }
+}
+
+/* ---------- night falls on the valley ---------- */
+
+.nightfall { position: relative; overflow: clip; color: var(--ink); background: url('/dusk.png') 0 0 / 256px 1000px repeat-x #0c122f; image-rendering: pixelated; }
+[data-theme='dark'] .nightfall { background-image: url('/dusk-night.png'); }
+.nightfall > .section { position: relative; padding-block: clamp(190px, 17vw, 270px) 0; }
+.nightfall :is(.section-lede, .downloads-meta a, .download-card-spec, .download-card-match) { color: #e4ddf3; }
+.night-valley { position: relative; margin-top: 24px; pointer-events: none; }
+.night-valley img { display: block; width: 100%; height: auto; }
+.nightfall > .section { z-index: 1; }
+.home .footer { margin-top: 0; background: #10142d; }
+@media (max-width: 600px) {
+  .nightfall > .section { padding-top: 150px; }
+  .night-valley { margin-top: -14vw; }
+}

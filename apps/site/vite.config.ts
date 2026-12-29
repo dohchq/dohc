@@ -12,6 +12,7 @@ import {
   siteFooter,
 } from "./pages.ts";
 import { kits, liveHtml, stillHtml } from "./kits.ts";
+import { fillPartials } from "./partials.ts";
 import { home } from "./src/canvas/content.ts";
 import { prefersMarkdown } from "./src/worker.ts";
 
@@ -79,9 +80,9 @@ function dohcPagesPlugin(): Plugin {
   return {
     name: "dohc-site-pages",
     enforce: "post",
-    transformIndexHtml(html) {
-      return renderHomeCanvas(html)
-        .replace("<!-- site-header -->", siteHeader())
+    transformIndexHtml(html, { path }) {
+      return fillPartials(renderHomeCanvas(html))
+        .replace("<!-- site-header -->", siteHeader(path === "/drive.html" ? "drive" : undefined))
         .replace("<!-- site-footer -->", siteFooter);
     },
     configureServer(server) {
@@ -141,22 +142,14 @@ function dohcPagesPlugin(): Plugin {
       });
     },
     generateBundle(_options, bundle) {
-      const index = bundle["index.html"];
-      const privacy = bundle["privacy.html"];
-      const notFound = bundle["404.html"];
-      if (
-        !index ||
-        index.type !== "asset" ||
-        typeof index.source !== "string" ||
-        !privacy ||
-        privacy.type !== "asset" ||
-        typeof privacy.source !== "string" ||
-        !notFound ||
-        notFound.type !== "asset" ||
-        typeof notFound.source !== "string"
-      ) {
-        throw new Error("Expected index.html, privacy.html, and 404.html assets in Vite bundle.");
-      }
+      const entry = (name: string) => {
+        const asset = bundle[name];
+        if (asset?.type !== "asset" || typeof asset.source !== "string")
+          throw new Error(`Missing ${name} in site build`);
+        return asset;
+      };
+      const privacy = entry("privacy.html");
+      const notFound = entry("404.html");
 
       const takeStyles = (name: string) => {
         const asset = Object.values(bundle).find(
@@ -182,7 +175,7 @@ function dohcPagesPlugin(): Plugin {
       // Inline the small site stylesheet into every HTML entry so no page
       // waits on a render-blocking CSS round-trip.
       const inlinedAssets = new Set<string>();
-      for (const htmlAsset of [index, privacy, notFound]) {
+      for (const htmlAsset of [entry("index.html"), entry("drive.html"), privacy, notFound]) {
         htmlAsset.source = inlineSiteStylesheet(htmlAsset.source as string, bundle, inlinedAssets);
       }
       for (const assetPath of inlinedAssets) {
@@ -220,7 +213,7 @@ export default defineConfig({
   plugins: [dohcPagesPlugin()],
   build: {
     rolldownOptions: {
-      input: ["index.html", "privacy.html", "404.html", "guides.css", "canvas.css"],
+      input: ["index.html", "drive.html", "privacy.html", "404.html", "guides.css", "canvas.css"],
     },
   },
   server: {

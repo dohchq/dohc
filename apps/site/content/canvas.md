@@ -80,7 +80,7 @@ The [phone app](https://github.com/dohchq/dohc/tree/main/apps/mobile) is in deve
 
 > **Sync uploads your whole home.** When you turn it on, the server receives every canvas and Room, your lists and your files with their History. Your lists stay on the server even if you turn sync off. Keep anything you want to leave off the server in a separate home that doesn't sync.
 
-[Connect to your own server](/docs/self-host#connect-the-desktop-app). [dohc Drive](/#drive) is paused. Connecting your home doesn't invite anyone.
+[Request an invite to dohc Drive](/drive) or [connect to your own server](/docs/self-host#connect-the-desktop-app). Connecting your home doesn't invite anyone.
 
 Choose how to share.
 

@@ -1,0 +1,55 @@
+// One canvas on two computers. A line typed on the laptop turns up on the desktop, then
+// you can type on either. The HTML holds both notes finished.
+
+import { scene } from "./stage.ts";
+
+export function startComputers(root: HTMLElement) {
+  const { motion, get, after, stop } = scene(root);
+  const laptop = get<HTMLTextAreaElement>(".laptop textarea");
+  const desktop = get<HTMLTextAreaElement>(".desktop textarea");
+  const caret = get(".laptop .screen-caret");
+  const finished = laptop.value;
+  const start = finished.lastIndexOf("\n") + 1;
+
+  const receive = (note: HTMLTextAreaElement, text: string) => {
+    if (note.value === text) return;
+    note.value = text;
+    const card = note.parentElement!;
+    // Dropping the attribute for a frame lights the note up again.
+    delete card.dataset.received;
+    card.getBoundingClientRect();
+    card.dataset.received = "";
+  };
+  const write = (text: string) => {
+    laptop.value = text;
+    caret.textContent = text;
+  };
+  const takeOver = () => {
+    if (root.dataset.typing === undefined) return;
+    stop();
+    delete root.dataset.typing;
+    write(finished);
+    receive(desktop, finished);
+  };
+  for (const [from, to] of [
+    [laptop, desktop],
+    [desktop, laptop],
+  ] as const) {
+    from.addEventListener("focus", takeOver);
+    from.addEventListener("input", () => {
+      stop();
+      after(350, () => receive(to, from.value));
+    });
+  }
+  if (!motion) return;
+
+  root.dataset.typing = "";
+  const before = finished.slice(0, start);
+  write(before);
+  desktop.value = before;
+  let ms = 1500;
+  for (let i = start + 1; i <= finished.length; i++)
+    after((ms += 75), () => write(finished.slice(0, i)));
+  after(ms + 650, () => receive(desktop, finished));
+  after(ms + 1800, () => delete root.dataset.typing);
+}
