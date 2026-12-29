@@ -143,7 +143,7 @@ function parentLabel(parent: ChatMessage | undefined, question: ChatMessage | un
 
 /**
  * Index the full thread once for its rows and controls. A poll answer can sit beside its question.
- * Only a unique, explicit resolution can tell us which question a reply to “B” refers to.
+ * A unique resolution can identify the question for a quoted “B” unless the answer is a shared root.
  */
 export function threadMessages(thread: ChatThread | null) {
   const byId = new Map<string, ChatMessage>();
@@ -165,6 +165,20 @@ export function threadMessages(thread: ChatThread | null) {
     !duplicates.has(entry.id)
       ? entry
       : undefined;
+  // The desktop composer sends under the thread root even when discussing a later question.
+  // Keep the root quote alone in that case. Visit each ancestor once across all question chains.
+  const visited = new Set<string>();
+  for (const question of byId.values()) {
+    if (!question.needsDecision || !visible(question)) continue;
+    let id = question.parentMessageId;
+    while (id !== null && !visited.has(id)) {
+      visited.add(id);
+      const ancestor = byId.get(id);
+      if (!ancestor || ancestor.threadId !== question.threadId) break;
+      id = ancestor.parentMessageId;
+      if (id === null || !byId.has(id)) questions.delete(ancestor.id);
+    }
+  }
   const bases =
     thread?.messages.map((entry) => {
       const id = entry.parentMessageId;

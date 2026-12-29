@@ -260,6 +260,28 @@ it("distinguishes two B answers by time and refreshes just the question with lar
   expect(label().hasAttribute("data-lines")).toBe(false);
 });
 
+it("quotes a shared desktop root without assigning the comment to its earlier poll", async () => {
+  const { show } = mount();
+  const original = await reopened("b1");
+  const [cover, map, first, second, child] = original.messages;
+  const root = first!.id;
+  const label = async (...messages: ChatThread["messages"]) =>
+    (await show({ ...original, messages })).querySelector("span[aria-label]")?.textContent;
+  const question = { ...map!, parentMessageId: root, createdAtMs: 3 };
+  const answer = { ...second!, parentMessageId: root };
+  // A poll choice sits beside its question. The desktop thread composer also sends under the root.
+  expect(await label(cover!, first!, child!)).toBe("Cover? · Reply to “B” · Maya");
+  expect(await label(cover!, first!, question, answer, child!)).toBe("Reply to “B” · Maya");
+  expect(
+    await label(cover!, first!, question, answer, { ...child!, parentMessageId: answer.id }),
+  ).toBe("Map? · Reply to “B” · Maya");
+  // A question further down a reply chain opens under the same desktop root.
+  const followUp = chatMessage({ id: "follow-up", parentMessageId: root, body: "One more thing" });
+  expect(
+    await label(cover!, first!, followUp, { ...question, parentMessageId: followUp.id }, child!),
+  ).toBe("Reply to “B” · Maya");
+});
+
 it("quotes only the direct parent unless a single visible question names that answer", async () => {
   const { show } = mount();
   const original = await reopened("b1");
