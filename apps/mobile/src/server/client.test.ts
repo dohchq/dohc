@@ -1,12 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listWorkspaces } from "./api";
-import {
-  createServerClient,
-  REQUEST_TIMEOUT_MS,
-  requestGenerations,
-  ServerError,
-  SLOW_REQUEST_TIMEOUT_MS,
-} from "./client";
+import { createServerClient, REQUEST_TIMEOUT_MS, requestGenerations, ServerError } from "./client";
 import { asked, COPY_READ_HOLDS_MS, COPY_READS_AT_ONCE } from "./readLane";
 import { deferred, testServer, type Answer } from "./testServer";
 
@@ -276,69 +270,135 @@ describe("reads of the relay's copy", () => {
     expect(c.slowLink?.()).toBe(false);
   });
 
-  it("wait for a place when the relay's are full of this phone's own, the newest first, and fail once none is out", async () => {
+  const FULL: Answer = { status: 503, body: { ok: false, code: "server_busy" } };
+  const after = (ms: number, answer: () => Answer) => async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return answer();
+  };
+
+  it("wait for a place while this phone's own fill the relay, only the newest asking, and each place wakes one", async () => {
     const { sent, send } = setup();
     // The relay opens its copy: four reads wait there, and it refuses any other at once.
     const opens = Array.from({ length: COPY_READS_AT_ONCE }, () => deferred<Answer>());
     opens.forEach((open, n) => void send(`open-${n}`, { turn: { order: 0 } }, () => open.promise));
     await vi.advanceTimersByTimeAsync(COPY_READ_HOLDS_MS);
-    const FULL: Answer = { status: 503, body: { ok: false, code: "server_busy" } };
-    let full = true;
-    const later: Record<string, unknown> = {};
-    const answer = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      return full ? FULL : { status: 200, body: {} };
-    };
-    for (const [name, order] of [
-      ["under", 1],
-      ["tapped", 2],
-    ] as const)
-      void send(name, { turn: { order } }, answer).then(
-        () => (later[name] = "shown"),
-        (error: ServerError) => (later[name] = error.problem),
+    let places = 0;
+    const ended: string[] = [];
+    const names = ["oldest", "older", "newer", "tapped"];
+    names.forEach((name, order) => {
+      const answer = after(100, () => (places > 0 ? { status: 200, body: {} } : FULL));
+      void send(name, { turn: { order: order + 1 } }, answer).then(
+        () => ended.push(name),
+        () => ended.push(`${name} failed`),
       );
+    });
     await vi.advanceTimersByTimeAsync(9_000);
-    expect(later).toEqual({});
-    // Neither sends the other again: each went at once, then after 1 s and every 3 s.
-    expect(sent().slice(4)).toHaveLength(2 * 4);
-    full = false;
-    const before = sent().length;
-    opens[0]!.resolve({ status: 200, body: {} });
-    await vi.advanceTimersByTimeAsync(100);
-    expect(later).toEqual({ under: "shown", tapped: "shown" });
-    expect(sent().slice(before)).toEqual(["tapped", "under"]);
+    // Each went at once. Then only the newest did, after 1 s and every 3 s.
+    expect(sent().slice(4, 8).sort()).toEqual([...names].sort());
+    expect(sent().slice(8)).toEqual(["tapped", "tapped", "tapped"]);
 
-    full = true;
-    for (const open of opens) open.resolve({ status: 200, body: {} });
-    await vi.advanceTimersByTimeAsync(0);
-    const down = send("down", { turn: asked() }, FULL).catch((error: ServerError) => error.problem);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(await down).toBe("server-busy");
+    const before = sent().length;
+    places = 1;
+    opens[0]!.resolve({ status: 200, body: {} });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(sent().slice(before)).toEqual(["tapped"]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(ended).toEqual(["tapped", "newer", "older", "oldest"]);
   });
 
-  it("go again once after a timeout if the server answered anything meanwhile, and fail at once if not", async () => {
-    const { sent, send, read } = setup();
-    let problem: unknown = null;
-    const start = (name: string) => {
-      problem = null;
-      void read(name, 1).then((found) => (problem = found));
-    };
-    start("dead");
-    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
-    expect(problem).toBe("offline");
-    expect(sent()).toEqual(["dead"]);
+  it("don't keep each other waiting when the relay refuses them all, over a slow link", async () => {
+    const { sent, send } = setup();
+    const failed: string[] = [];
+    // Past a round trip of 500 ms, each looks as if the relay works on it while another is refused.
+    for (const [name, ms] of [
+      ["first", 2_000],
+      ["second", 2_100],
+      ["third", 30_000],
+    ] as const) {
+      const answer = after(3_000, () => FULL);
+      void send(name, { turn: asked() }, answer).catch(() => failed.push(name));
+      await vi.advanceTimersByTimeAsync(ms);
+    }
+    expect(failed.sort()).toEqual(["first", "second", "third"]);
+    expect(sent().length).toBeLessThan(8);
+    const alone = send("alone", { turn: asked() }, FULL).catch(() => "failed");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await Promise.race([alone, "waits"])).toBe("failed");
+  });
 
-    const other = () => send("other", {}, { status: 200, body: {} });
-    await other();
-    start("slow");
+  it("share one wait of 30 s, which an answer or a long quiet ends", async () => {
+    const { send, read } = setup();
+    // Something is always out, as while the relay can't open its copy.
+    for (let at = 0; at < 200_000; at += 10_000) setTimeout(() => void read(`out-${at}`, 0), at);
+    const failed: string[] = [];
+    const refuse = (name: string) =>
+      void send(name, { turn: asked() }, FULL).catch(() => failed.push(name));
     await vi.advanceTimersByTimeAsync(1_000);
-    await other();
-    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
-    expect(problem).toBeNull();
-    await other();
-    await vi.advanceTimersByTimeAsync(SLOW_REQUEST_TIMEOUT_MS);
-    expect(problem).toBe("offline");
-    expect(sent().filter((name) => name === "slow")).toHaveLength(2);
+    refuse("first");
+    await vi.advanceTimersByTimeAsync(20_000);
+    refuse("later");
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(failed).toEqual([]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(failed.sort()).toEqual(["first", "later"]);
+    // As the store's own retry does.
+    refuse("retry");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(failed).toContain("retry");
+
+    await send("answered", { turn: asked() }, { status: 200, body: {} });
+    refuse("after an answer");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(failed).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(failed).toContain("after an answer");
+    // Nothing was refused for a while, and nothing answered.
+    await vi.advanceTimersByTimeAsync(31_000);
+    refuse("much later");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(failed).toHaveLength(4);
+  });
+
+  it("leave no timer or listener behind when cancelled or unwanted while refused", async () => {
+    const { signIn, sent, send, fill } = setup();
+    fill();
+    await vi.advanceTimersByTimeAsync(COPY_READ_HOLDS_MS);
+    const add = vi.spyOn(AbortSignal.prototype, "addEventListener");
+    const remove = vi.spyOn(AbortSignal.prototype, "removeEventListener");
+    const listeners = () => {
+      const left = new Map<unknown, number>();
+      for (const signal of add.mock.contexts) left.set(signal, (left.get(signal) ?? 0) + 1);
+      for (const signal of remove.mock.contexts) left.set(signal, (left.get(signal) ?? 0) - 1);
+      return left;
+    };
+    const timers = vi.getTimerCount();
+    const refuse = (name: string, options: object) =>
+      send(name, options, FULL).catch((error: ServerError) => error.problem);
+    let shown = true;
+    const workspace = new AbortController();
+    const closed = refuse("closed", { turn: { order: 1, stillWanted: () => shown } });
+    const switched = refuse("switched", { turn: { order: 2 }, signal: workspace.signal });
+    await vi.advanceTimersByTimeAsync(8_000);
+    // However often one went, it listens to the sign-in once, and to nothing more than that.
+    expect(listeners().get(signIn.signal)).toBe(2);
+    expect(Math.max(...listeners().values())).toBe(2);
+    shown = false;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(await closed).toBe("cancelled");
+    workspace.abort();
+    expect(await switched).toBe("cancelled");
+    expect(listeners().get(signIn.signal)).toBe(0);
+    expect(vi.getTimerCount()).toBe(timers);
+
+    const waiting = refuse("signed-out", { turn: asked() });
+    await vi.advanceTimersByTimeAsync(100);
+    const calls = sent().length;
+    signIn.abort();
+    expect(await waiting).toBe("cancelled");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(sent()).toHaveLength(calls);
+    vi.restoreAllMocks();
   });
 
   it("give their place up at once when cancelled, and are never sent once the sign-in ends", async () => {

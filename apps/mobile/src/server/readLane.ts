@@ -14,11 +14,8 @@ export const COPY_READS_AT_ONCE = 4;
  * lasts only as long as its own work, usually well under this, so a long round trip doesn't make it too short.
  */
 export const COPY_READ_HOLDS_MS = 500;
-/**
- * The relay refuses a read it has no place for at once. A later 503 is its own limit on how long one read may take, 12 s
- * (ACCOUNT_READ_DEADLINE_MS), and frees the place that read had.
- */
-export const COPY_REFUSES_WITHIN_MS = 10_000;
+/** How long refused reads wait for a place, all told: as long as the relay waits for its copy to open (COPY_OPEN_MS). */
+const COPY_WAITS_MS = 30_000;
 
 /** Whose turn a copy read takes. The highest `order` goes first, as it stands when a place frees. */
 export interface Turn {
@@ -39,18 +36,39 @@ export const nextOrder = () => ++orders;
 export const asked = (): Turn => ({ order: nextOrder() });
 
 /**
- * Waits for a place among one sign-in's copy reads, and resolves what frees it. The relay's own place ends as its answer
- * starts, so the read frees this one at the headers. An abort frees it too. Resolves null when the read is aborted, or no
+ * `take` waits for a place among one sign-in's copy reads, and resolves what frees it. The relay's own place ends as its
+ * answer starts, so the read frees this one at the headers, with their status. An abort frees it too. Resolves null when the read is aborted, or no
  * longer wanted, before its place comes: it must not be sent.
  */
 export function createCopyTurns() {
   const held = new Set<{ readonly turn: Turn }>();
   // When each read with no answer yet was sent, whether or not it still has its place here.
   const out = new Map<object, number>();
-  const refused = new Set<(again: boolean) => void>();
-  /** Whether a read has been out long enough that the relay must be working on it, as while it opens its copy. */
   const working = () =>
     [...out.values()].some((sentAt) => performance.now() - sentAt >= COPY_READ_HOLDS_MS);
+  const refused = new Set<{ readonly turn: Turn; go(again: boolean): void }>();
+  let asking: ReturnType<typeof setTimeout> | undefined;
+  // Wall time, which goes on while the phone is locked. `firstRefusal` is 0 once the relay has answered a read since.
+  let firstRefusal = 0;
+  let lastRefusal = 0;
+  const waitedOut = () => firstRefusal > 0 && Date.now() - firstRefusal >= COPY_WAITS_MS;
+  /** Sends the newest refused read again. `take` drops one no longer wanted. */
+  function wake() {
+    let next: { readonly turn: Turn; go(again: boolean): void } | undefined;
+    for (const each of [...refused])
+      if (each.turn.stillWanted?.() === false) each.go(true);
+      else if (!next || each.turn.order >= next.turn.order) next = each;
+    next?.go(true);
+  }
+  const letGo = (again: boolean) => [...refused].forEach((each) => each.go(again));
+  function askAfter(ms: number) {
+    clearTimeout(asking);
+    asking = setTimeout(() => {
+      if (waitedOut()) return letGo(false);
+      wake();
+      if (refused.size > 0) askAfter(3000);
+    }, ms);
+  }
   const waiting: { readonly turn: Turn; readonly since: number; start(): void; free(): void }[] =
     [];
   let starts = 0;
@@ -78,7 +96,7 @@ export function createCopyTurns() {
     void Promise.resolve().then(drain);
   }
   const take = (turn: Turn, signal: AbortSignal) =>
-    new Promise<((full?: boolean) => void) | null>((resolve) => {
+    new Promise<((status?: number) => void) | null>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const free = () => {
         clearTimeout(timer);
@@ -89,12 +107,6 @@ export function createCopyTurns() {
         resolve(null);
         drainSoon();
       };
-      const answered = (full = false) => {
-        free();
-        if (!out.delete(own)) return;
-        if (!full) for (const go of [...refused]) go(true);
-        else if (!working()) for (const go of [...refused]) go(false);
-      };
       const own = {
         turn,
         free,
@@ -103,7 +115,14 @@ export function createCopyTurns() {
           held.add(own);
           out.set(own, performance.now());
           if (!turn.alone) timer = setTimeout(free, COPY_READ_HOLDS_MS);
-          resolve(answered);
+          resolve((status) => {
+            free();
+            if (!out.delete(own)) return;
+            const answered = status !== undefined && status < 500;
+            if (answered) firstRefusal = 0;
+            if (status !== 503) wake();
+            if (!working()) letGo(answered);
+          });
         },
       };
       waiting.push(own);
@@ -112,25 +131,35 @@ export function createCopyTurns() {
       drainSoon();
     });
   /**
-   * Whether a read the relay had no place for goes again: once one of this phone's reads frees a place, or after as long
-   * as a busy read waits (BUSY_RETRY_MS). False once none is working, when something else holds the places or the relay
-   * is down.
+   * Whether a read the relay was too busy for goes again. While others of this phone's are out, as when they all wait for
+   * the relay to open its copy, it waits: each that ends sends one refused read again, and the newest also asks after 1 s
+   * and every 3 s. False once none is out, or COPY_WAITS_MS after the first refusal, whichever read got it.
    */
-  const again = (signal: AbortSignal, refusals: number) =>
-    new Promise<boolean>((resolve) => {
-      if (!working()) return resolve(false);
-      const go = (value: boolean) => {
-        clearTimeout(timer);
-        refused.delete(go);
-        signal.removeEventListener("abort", stop);
-        resolve(value);
+  async function again(turn: Turn, signal: AbortSignal, tries: number) {
+    const now = Date.now();
+    // One long after the last belongs to another time, as does one before it, once the clock was set back.
+    if (firstRefusal === 0 || now < lastRefusal || now - lastRefusal > COPY_WAITS_MS)
+      firstRefusal = now;
+    lastRefusal = now;
+    if (waitedOut() || !working()) return false;
+    return new Promise<boolean>((resolve) => {
+      const own = {
+        turn,
+        go(goes: boolean) {
+          refused.delete(own);
+          if (refused.size === 0) clearTimeout(asking);
+          signal.removeEventListener("abort", stop);
+          resolve(goes);
+        },
       };
-      const stop = () => go(true);
-      const timer = setTimeout(stop, refusals === 0 ? 1000 : 3000);
-      refused.add(go);
+      const stop = () => own.go(true);
+      if ([...refused].every((each) => each.turn.order <= turn.order))
+        askAfter(tries === 0 ? 1000 : 3000);
+      refused.add(own);
       signal.addEventListener("abort", stop);
       if (signal.aborted) stop();
     });
+  }
   return { take, again };
 }
 
