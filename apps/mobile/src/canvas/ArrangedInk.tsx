@@ -25,40 +25,42 @@ export function UnderCamera({ camera, children }: { camera: CameraValues; childr
   return <CameraG animatedProps={view}>{children}</CameraG>;
 }
 
+/** One mark, drawn again only when `inkScene` answers with a new one for it, so moving a card leaves the rest alone. */
+const InkMark = memo(function InkMark({ mark: m, ink }: { mark: Mark; ink: string }) {
+  const { x, y, width, height } = m.localBox;
+  const color =
+    m.strokeColor && /^#[a-f0-9]{6}$/i.test(m.strokeColor) && !DEFAULT_STROKES.has(m.strokeColor)
+      ? m.strokeColor
+      : ink;
+  return (
+    <G
+      rotation={((m.angle ?? 0) * 180) / Math.PI}
+      originX={x + width / 2}
+      originY={y + height / 2}
+      opacity={m.proposal ? 0.65 : 1}
+    >
+      {m.type === "text" ? (
+        m.text?.split("\n").map((line, i) => (
+          <Label key={i} x={x} y={y + 20 + i * 25} fill={color} fontSize={20}>
+            {line}
+          </Label>
+        ))
+      ) : (
+        <Path
+          d={inkPathData(m.type, m.localBox, m.points)}
+          stroke={color}
+          strokeWidth={3}
+          strokeDasharray={m.proposal || m.detached ? [6, 6] : undefined}
+          fill="none"
+        />
+      )}
+    </G>
+  );
+});
+
 export const InkMarks = memo(function InkMarks({ marks }: { marks: readonly Mark[] }) {
-  const theme = useTheme();
-  return marks.map((m) => {
-    const { x, y, width, height } = m.localBox;
-    const color =
-      m.strokeColor && /^#[a-f0-9]{6}$/i.test(m.strokeColor) && !DEFAULT_STROKES.has(m.strokeColor)
-        ? m.strokeColor
-        : theme.ink;
-    return (
-      <G
-        key={m.id}
-        rotation={((m.angle ?? 0) * 180) / Math.PI}
-        originX={x + width / 2}
-        originY={y + height / 2}
-        opacity={m.proposal ? 0.65 : 1}
-      >
-        {m.type === "text" ? (
-          m.text?.split("\n").map((line, i) => (
-            <Label key={i} x={x} y={y + 20 + i * 25} fill={color} fontSize={20}>
-              {line}
-            </Label>
-          ))
-        ) : (
-          <Path
-            d={inkPathData(m.type, m.localBox, m.points)}
-            stroke={color}
-            strokeWidth={3}
-            strokeDasharray={m.proposal || m.detached ? [6, 6] : undefined}
-            fill="none"
-          />
-        )}
-      </G>
-    );
-  });
+  const { ink } = useTheme();
+  return marks.map((m) => <InkMark key={m.id} mark={m} ink={ink} />);
 });
 
 /**
