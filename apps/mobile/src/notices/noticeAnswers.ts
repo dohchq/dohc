@@ -215,8 +215,8 @@ export interface NoticeEditor {
    * offers Send. A free answer's stays open until its field cleared the text sent, so text typed meanwhile stays.
    */
   submit(visit: AnswerVisit, body: string, option?: string): Promise<SubmitOutcome>;
-  /** The open visit's text, as its field last reported it, or "" for any other visit. */
-  draft(visit: AnswerVisit): string;
+  /** Null while the open visit can't safely show a text field. Other visits get no text. */
+  draft(visit: AnswerVisit): string | null;
   /** Keeps the open visit's text above the recycled rows. It draws nothing. */
   keepDraft(visit: AnswerVisit, text: string): void;
   /** Send and Discard on this phone's answers, whatever row they show in, for this sign-in only. */
@@ -281,7 +281,8 @@ export function createNoticeEditor(options: {
       if (!question || !takesAnswer(question.question, answers(question.target))) return false;
       const textKey =
         drafts && !question.question.options.length ? questionId(question.target) : null;
-      if (textKey && drafts?.text(textKey) === null) return false;
+      // A verified question keeps its visit through a slow or failed draft read.
+      // Returning false would send Answer to the ordinary thread instead.
       close();
       visits += 1;
       const visit: AnswerVisit = { noticeId, target: question.target, question, number: visits };
@@ -311,7 +312,7 @@ export function createNoticeEditor(options: {
       const now = shown;
       if (!now || now.visit !== visit) return { kind: "stale" };
       const key = questionId(visit.target);
-      if (submitting.has(key)) return { kind: "blocked" };
+      if (submitting.has(key) || editor.draft(visit) === null) return { kind: "blocked" };
       const question = stillVerified(visit);
       if (!question || !takesAnswer(question.question, answers(visit.target)))
         return { kind: "blocked" };
@@ -343,11 +344,11 @@ export function createNoticeEditor(options: {
     draft(visit) {
       const now = shown;
       if (!now || now.visit !== visit) return "";
-      return now.textKey ? (drafts?.text(now.textKey) ?? "") : now.draft;
+      return now.textKey && drafts ? drafts.text(now.textKey) : now.draft;
     },
     keepDraft(visit, text) {
       const now = shown;
-      if (!now || now.visit !== visit) return;
+      if (!now || now.visit !== visit || editor.draft(visit) === null) return;
       if (now.textKey) drafts?.set(now.textKey, { selection: null, otherText: text });
       else now.draft = text;
     },

@@ -229,7 +229,8 @@ export function createAnswerDrafts(
         const result = await send(body, option);
         // A native edit may already have arrived when Send reports an earlier revision.
         // Thread answers can include uploaded file links after the field's text.
-        if (result.kind === "kept" && draft && drafts.get(key) === draft) {
+        const confirmed = result.kind === "kept" || (result.kind === "stale" && result.kept);
+        if (confirmed && draft && drafts.get(key) === draft) {
           const text = plainText(draft);
           if (text === null || text === body || text === splitComposerDraft(body).text)
             set(key, null);

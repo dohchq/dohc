@@ -121,8 +121,9 @@ export function questionRoute(
 ) {
   const { workspaceId, threadId, messageId } = target;
   const id = questionId(target);
+  // Only an empty string confirms there's no draft. Keep the question selected through a failed read.
   const resume =
-    open?.question.options.length === 0 && questionId(open.target) === id && drafts.text(id);
+    open?.question.options.length === 0 && questionId(open.target) === id && drafts.text(id) !== "";
   return threadRoute(workspaceId, threadId, {
     message: messageId,
     ...(resume ? { answer: messageId } : {}),

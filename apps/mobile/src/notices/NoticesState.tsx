@@ -382,6 +382,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
           view && named
             ? {
                 ...view,
+                ...(editing && answerDrafts ? { draftStorage: answerDrafts } : {}),
                 submit: async (body: string, option?: string) => {
                   const outcome = await view.submit(body, option);
                   if (outcome.kind === "kept") answered(named);
@@ -426,6 +427,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
       answersFor,
       visit,
       editor,
+      answerDrafts,
       answerActions,
       answered,
       wakes,

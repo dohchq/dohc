@@ -131,6 +131,91 @@ const visitOf = (editor: NoticeEditor) => {
 };
 
 describe("answering a Notice's question in its row", () => {
+  it("keeps Answer on the verified question while its draft loads, fails and retries", async () => {
+    const disk = keptDisk();
+    const key = questionId(TARGET);
+    disk.sql(
+      "INSERT INTO message_drafts (origin, account_id, workspace_id, chat_id, lane, text) VALUES (?, ?, ?, ?, ?, ?)",
+      SCOPE.origin,
+      SCOPE.accountId,
+      "wB",
+      "t1",
+      "reply",
+      "Lunch",
+    );
+    disk.sql(
+      "INSERT INTO answer_drafts (origin, account_id, question, draft) VALUES (?, ?, ?, ?)",
+      SCOPE.origin,
+      SCOPE.accountId,
+      key,
+      JSON.stringify({ selection: null, otherText: "The 19:52" }),
+    );
+    const drafts = createAnswerDrafts({
+      store: disk.launch(),
+      signIn: { origin: SCOPE.origin, userId: SCOPE.accountId, isCurrent: () => true },
+      held: () => false,
+    });
+    disk.failReads = /answer_drafts/;
+    const reading = drafts.load();
+    const { editor, box } = harness(undefined, drafts);
+    // False tells Notices to leave the list and open an ordinary reply.
+    expect(editor.open("relay:n1")).toBe(true);
+    const visit = visitOf(editor);
+    expect(drafts.state()).toBe("loading");
+    expect(editor.draft(visit)).toBeNull();
+    expect(editor.route(visit)?.params).toMatchObject({ answer: "q1", message: "q1" });
+    await reading;
+    expect(drafts.state()).toBe("read-failed");
+    expect(editor.draft(visit)).toBeNull();
+    expect(editor.route(visit)?.params).toMatchObject({ answer: "q1", message: "q1" });
+    editor.keepDraft(visit, "Lunch");
+    expect(await editor.submit(visit, "Lunch")).toEqual({ kind: "blocked" });
+    disk.failReads = null;
+    await drafts.load();
+    expect(editor.state()).toBe(visit);
+    expect(editor.draft(visit)).toBe("The 19:52");
+    expect(box.enqueued).toEqual([]);
+    await editor.submit(visit, "The 19:52");
+    expect(box.enqueued).toMatchObject([
+      {
+        write: {
+          args: { body: "The 19:52", parentMessageId: "q1", resolves: { messageId: "q1" } },
+        },
+      },
+    ]);
+    await drafts.save();
+    expect(disk.sql("SELECT text FROM message_drafts")).toEqual([{ text: "Lunch" }]);
+  });
+
+  it("drops only the confirmed answer when the row closes during Send", async () => {
+    for (const [result, remaining] of [
+      ["kept", ""],
+      ["edited", "Wednesday"],
+      ["indeterminate", "Tuesday"],
+      ["failed", "Tuesday"],
+    ] as const) {
+      const drafts = createAnswerDrafts(null);
+      const { editor, box } = harness(undefined, drafts);
+      const gate = deferred<void>();
+      box.holdUntil(gate.promise);
+      if (result === "indeterminate") box.fail(new OutboxError("indeterminate", "op-held"));
+      if (result === "failed") box.fail(new OutboxError("closed"));
+      editor.open("relay:n1");
+      const visit = visitOf(editor);
+      editor.keepDraft(visit, "Tuesday");
+      const pending = editor.submit(visit, "Tuesday");
+      editor.close();
+      if (result === "edited") {
+        editor.open("relay:n1");
+        editor.keepDraft(visitOf(editor), "Wednesday");
+      }
+      gate.resolve();
+      expect((await pending).kind).toBe("stale");
+      expect(box.enqueued).toHaveLength(1);
+      expect(drafts.text(questionId(TARGET)), result).toBe(remaining);
+    }
+  });
+
   it("keeps a failed alert apart from edits in a field that was emptied but is still open", () => {
     const drafts = createAnswerDrafts(null);
     const { editor, box } = harness(undefined, drafts);
