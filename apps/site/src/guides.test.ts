@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { resolve } from "node:path";
 import { kits } from "../kits";
 import { exampleArchives, renderAllGeneratedPages } from "../pages";
+import { labs } from "./canvas/lab";
 import { matches } from "./guides";
 
 const all = renderAllGeneratedPages(resolve(import.meta.dirname, "../../.."), { headTags: "" });
@@ -14,7 +15,7 @@ it("keeps every guide reachable through the navigation, search and Markdown", ()
     expect(missingRepoTargets).toEqual([]);
     expect(html).toContain(`href="/${def.markdownPath}"`);
     expect(search.filter((entry) => entry.url === def.route)).toHaveLength(1);
-    expect(markdown + html).not.toMatch(/\{\{(plain-)?(canvases|projects|apps)\}\}/);
+    expect(markdown + html).not.toMatch(/\{\{(plain-)?(canvases|labs|projects|apps)\}\}/);
     if (def.section === "examples" && def.route !== "/examples") {
       expect(html).toContain('href="/examples">Examples</a> / <span aria-current="page">');
     } else if (def.section === "docs")
@@ -67,6 +68,12 @@ it("starts each canvas with the widget that creates its list", () => {
 
 it("pairs every example with its own download and setup steps", () => {
   const gallery = routes.get("/examples")!.html;
+  for (const { slug } of labs) {
+    expect(gallery).toContain(`href="/examples/${slug}"`);
+    const page = routes.get(`/examples/${slug}`)!;
+    expect(page.headingIds.has("set-it-up")).toBe(true);
+    expect(page.html).not.toContain(`/downloads/${slug}.zip`);
+  }
   for (const path of exampleArchives.keys()) {
     const slug = /^\/downloads\/(.+)\.zip$/.exec(path)![1]!;
     const route = `/examples/${slug}`;

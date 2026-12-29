@@ -3,6 +3,7 @@ import { join, posix } from "node:path";
 import { escapeHtml } from "@dohc/workspace-core/html";
 import { Marked, type Tokens } from "marked";
 import { kits, liveHtml, stillHtml, type Kit } from "./kits.ts";
+import { labs, type Lab } from "./src/canvas/lab.ts";
 import { home } from "./src/canvas/content.ts";
 
 export const SITE_ORIGIN = "https://dohc.computer";
@@ -97,6 +98,7 @@ const apps = [
 
 const guidedExamples = [...projects, ...apps];
 const exampleSections: [string, ...string[]][] = [
+  ["With T3 Code", ...labs.map(({ slug }) => `/examples/${slug}`)],
   ["Projects", "/examples", ...projects.map(({ slug }) => `/examples/${slug}`)],
   ["In your browser", ...kits.map(({ slug }) => `/examples/${slug}`)],
   ["Apps", ...apps.map(({ slug }) => `/examples/${slug}`)],
@@ -338,6 +340,14 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "Example canvases | dohc",
     "Plan a trip with friends, run a print shop or keep a reading journal. Download a project for dohc or try a canvas in your browser.",
   ],
+  ...labs.map(({ slug, title, lead }): PageSpec => [
+    `/examples/${slug}`,
+    "apps/site/content/examples/t3-code.md",
+    "examples",
+    title,
+    `${title} with T3 Code | dohc examples`,
+    lead,
+  ]),
   ...kits.map(({ slug, title, lead }): PageSpec => [
     `/examples/${slug}`,
     `examples/${slug}/README.md`,
@@ -613,13 +623,13 @@ function galleryLayout(page: GeneratedPageDef, body: string) {
 function canvasLayout(
   page: GeneratedPageDef,
   body: string,
-  example: Kit | (typeof projects)[number],
+  example: Lab | Kit | (typeof projects)[number],
 ) {
   const [head, about, ...rest] = body.split(/(?=<h2 )/);
   const { slug } = example;
   const preview =
     "seed" in example
-      ? `<header class="kit-head doc-prose"><div>${head}</div><p><a class="btn btn-primary" href="#set-it-up">Set it up</a><a class="btn btn-ghost" download href="/downloads/${slug}.zip">Download ${slug}.zip</a></p></header>
+      ? `<header class="kit-head doc-prose"><div>${head}</div><p><a class="btn btn-primary" href="#set-it-up">Set it up</a>${"folders" in example ? `<a class="btn btn-ghost" download href="/downloads/${slug}.zip">Download ${slug}.zip</a>` : ""}</p></header>
   <svg class="os-symbols" aria-hidden="true"><symbol id="dohc-mark" viewBox="0 0 96 104">${MARK_SHAPE}</symbol></svg>
   <section class="kit-canvas" data-demo aria-label="${escapeHtml(example.seed.canvases[0]!.name)} canvas"><h2 class="visually-hidden">Interactive canvas preview</h2>${liveHtml(example.seed)}</section>
   <script type="application/json" id="canvas-seed">${JSON.stringify(example.seed).replaceAll("<", "\\u003c")}</script>`
@@ -636,7 +646,7 @@ function canvasLayout(
     page,
     exampleSections.flatMap(([, ...routes]) => routes),
   )}
-  ${docMeta(page, `tree/main/examples/${slug}`)}
+  ${docMeta(page, "seed" in example && !("folders" in example) ? "blob/main/apps/site/src/canvas/lab.ts" : `tree/main/examples/${slug}`)}
 </main>${searchDialog(page)}`;
 }
 
@@ -736,6 +746,8 @@ export function renderGeneratedPage(
   let assembled = stripHtmlCommentsOutsideFences(stripLeadingFrontmatter(rawSource));
   const gallery = page.route === "/examples";
   const kit = kits.find((item) => page.route === `/examples/${item.slug}`);
+  const lab = labs.find((item) => page.route === `/examples/${item.slug}`);
+  if (lab) assembled = `# ${lab.title}\n\n${lab.lead}\n\n${assembled}`;
   const app = guidedExamples.find((item) => page.route === `/examples/${item.slug}`);
   const project = app && "firstWidget" in app ? app : undefined;
   if (gallery) {
@@ -747,6 +759,10 @@ export function renderGeneratedPage(
         .map(({ slug, title, lead }) => card(slug, title, lead))
         .join("\n\n");
     assembled = assembled
+      .replace(
+        "{{labs}}",
+        labs.map(({ slug, title, lead }) => card(slug, title, lead)).join("\n\n"),
+      )
       .replace(
         "{{projects}}",
         projects.map(({ slug, name, description }) => card(slug, name, description)).join("\n\n"),
@@ -880,13 +896,15 @@ ${assembled}
         const first = gallery && slugOf(raw);
         if (!first) return false;
         const kit = kits.find((item) => item.slug === first);
-        const kind = kit
-          ? kit.plain
-            ? "plain"
-            : "canvases"
-          : projects.some(({ slug }) => slug === first)
-            ? "projects"
-            : "apps";
+        const kind = labs.some(({ slug }) => slug === first)
+          ? "labs"
+          : kit
+            ? kit.plain
+              ? "plain"
+              : "canvases"
+            : projects.some(({ slug }) => slug === first)
+              ? "projects"
+              : "apps";
         return `</div><ul class="cards" data-kind="${kind}">${items.map((item) => `<li><!--${slugOf(item.raw)}-->${this.parser.parse(item.tokens)}</li>`).join("")}</ul><div class="doc-prose">\n`;
       },
       link({ href, title, tokens }) {
@@ -912,10 +930,10 @@ ${assembled}
     throw new Error(`Expected sync Markdown render for ${page.route}.`);
   let content: string;
   const tags = [assets.headTags];
-  const canvas = kit ?? project;
+  const canvas = lab ?? kit ?? project;
   if (canvas) {
     content = canvasLayout(page, bodyHtml, canvas);
-    if (kit) tags.push(assets.canvasTags ?? "", assets.canvasScript ?? "");
+    if (kit || lab) tags.push(assets.canvasTags ?? "", assets.canvasScript ?? "");
   } else if (gallery) {
     const picture = (_: string, slug: string) => {
       if (projects.some((item) => item.slug === slug))
@@ -923,7 +941,7 @@ ${assembled}
       const art = apps.find((item) => item.slug === slug)?.art;
       return art
         ? `<img width="544" height="344" src="/${art}.png" alt="" loading="lazy" decoding="async">`
-        : stillHtml(kits.find((item) => item.slug === slug)!);
+        : stillHtml([...labs, ...kits].find((item) => item.slug === slug)!);
     };
     content = galleryLayout(page, bodyHtml.replace(/<!--([\w-]+)-->/g, picture));
     tags.push(assets.canvasTags ?? "");

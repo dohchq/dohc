@@ -333,7 +333,7 @@ export const liveHtml = (seed: Seed) =>
   `${shellHtml(seed)}<script>(${fitCanvas.toString()})(document.querySelector(".cx"))</script>`;
 
 /** A small picture of the same canvas, with nothing to press. */
-export function stillHtml({ seed }: Kit): string {
+export function stillHtml({ seed }: Pick<Kit, "seed">): string {
   const canvas = seed.canvases[0]!;
   const ends = canvas.widgets.map(({ box: [x, y, w, h] }) => [x + w, y + h] as const);
   const size = [0, 1].map((side) => Math.max(...ends.map((end) => end[side]!)));

@@ -221,6 +221,7 @@ article > .doc-meta { display: none; }
   .cards[data-kind='projects'] > li:last-child img { grid-row: 1 / -1; }
   .cards[data-kind='projects'] > li:last-child p:first-of-type { align-self: end; }
 }
+.cards[data-kind='labs'] .cx-still { --ratio: 2.12; }
 .cards[data-kind='plain'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .cards[data-kind='plain'] > li > p:first-of-type { font-size: 21px; }
 .cards[data-kind='apps'] { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 18px; }

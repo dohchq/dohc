@@ -1,0 +1,72 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { startCanvas } from "./canvas.ts";
+import { labs } from "./lab.ts";
+import { shellHtml } from "./view.ts";
+
+const get = (selector: string) => {
+  const found = document.querySelector<HTMLElement>(selector);
+  if (!found) throw new Error(`Nothing matches ${selector}`);
+  return found;
+};
+const card = (id: string) => `[data-widget="${id}"]`;
+function open(slug: string) {
+  const { seed } = labs.find((lab) => lab.slug === slug)!;
+  document.body.innerHTML = shellHtml(seed);
+  startCanvas(get(".cx"), seed);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  const observer = class {
+    observe() {}
+  };
+  vi.stubGlobal("ResizeObserver", observer);
+  vi.stubGlobal("IntersectionObserver", observer);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+it("fixes the cactus in the app and on the board once you send the message", () => {
+  open("bug-list");
+  const column = (name: string) => get(`${card("bugs")} [data-column="${name}"]`).textContent;
+  expect(column("To do")).toContain("Cactus");
+  expect(get("[data-turned]").dataset.turned).toBe("down");
+  get(`${card("cactus")} [data-answer]`).click();
+  expect(column("Working")).toContain("Cactus");
+  vi.advanceTimersByTime(1500);
+  expect(column("Fixed")).toContain("Cactus");
+  expect(get("[data-turned]").dataset.turned).toBe("up");
+  get('[data-do="reset"]').click();
+  expect(column("To do")).toContain("Cactus");
+  expect(get("[data-turned]").dataset.turned).toBe("down");
+});
+
+it("keeps the design you pick and fades the other", () => {
+  open("before-and-after");
+  expect(get(".cx-needs").textContent).toBe("1");
+  get('[data-answer="redesign/1"]').click();
+  vi.advanceTimersByTime(1500);
+  expect(get(card("before")).hasAttribute("data-dropped")).toBe(true);
+  expect(get(card("after")).hasAttribute("data-dropped")).toBe(false);
+  expect(document.querySelector(".cx-needs")).toBeNull();
+});
+
+it("shows your edits and version on the release page", () => {
+  open("release-notes");
+  const note = get(`${card("notes")} .cx-note`);
+  // jsdom has no innerText.
+  Object.defineProperty(note, "innerText", { value: "What’s new\n\n<b>Faster</b> to open\n" });
+  note.dispatchEvent(new Event("input", { bubbles: true }));
+  const page = () => get(`${card("page")} .garden`);
+  expect([...page().querySelectorAll("li")].map((li) => li.textContent)).toEqual([
+    "<b>Faster</b> to open",
+  ]);
+  get('[data-answer="draft/1"]').click();
+  vi.advanceTimersByTime(1500);
+  expect(page().querySelector("h3")!.textContent).toBe("Pocket Garden 2.0");
+  expect(page().querySelectorAll("li")).toHaveLength(1);
+});

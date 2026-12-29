@@ -55,19 +55,28 @@ export interface Widget {
   href?: string;
   /** The T3 Code thread it shows. */
   thread?: string;
+  /** The page a browser widget shows, and its address. */
+  page?: "shelf" | "list" | "release";
+  address?: string;
+  /** When Pocket Garden's reminders arrive, if nobody has to choose. */
+  time?: string;
 }
 
 /** A coding agent's thread in T3 Code. The page plays it from a script. */
 export interface Thread {
-  state: "working" | "asks" | "done";
+  /** A ready thread has a first message to send. */
+  state: "ready" | "working" | "asks" | "done";
   said: string[];
   question?: string;
-  choices?: readonly { label: string; reply: string }[];
+  /** The answers to its question. One can name the browser widget to keep. */
+  choices?: readonly { label: string; reply: string; keeps?: string }[];
+  /** What it says when it finishes by itself. */
+  finally?: string;
   /** What the visitor chose, and what the agent said once it had made the change. */
   answer?: string;
   reply?: string;
-  /** Its row in the to-do list. */
-  task: number;
+  /** Its status in a list, as a `data-cell` path. */
+  task?: string;
 }
 
 /** A question for the agent, below the Room's messages. The page answers it from a script. */
@@ -101,6 +110,8 @@ export interface Canvas {
   threads?: Record<string, Thread>;
   /** The plants watered in Pocket Garden. */
   watered?: number[];
+  /** The note a release page shows, line by line. */
+  lines?: string[];
 }
 
 export interface Seed {
@@ -172,12 +183,13 @@ const canvases: Canvas[] = [
       history: {
         state: "working",
         said: ["I’m adding a Watered button to each plant."],
-        task: 2,
+        finally: "Each plant now has a Watered button.",
+        task: "To do/2/1",
       },
       plants: {
         state: "done",
         said: ["Added the plant list.", "Each plant shows when it needs water."],
-        task: 1,
+        task: "To do/1/1",
       },
       reminders: {
         state: "asks",
@@ -187,7 +199,7 @@ const canvases: Canvas[] = [
           { label: "8 am", reply: "Reminders are set for 8 am." },
           { label: "6 pm", reply: "Reminders are set for 6 pm." },
         ],
-        task: 3,
+        task: "To do/3/1",
       },
     },
     widgets: [
@@ -210,6 +222,7 @@ const canvases: Canvas[] = [
       {
         id: "app",
         kind: "web",
+        address: "localhost:5173",
         title: "Pocket Garden",
         box: [320, 0, 492, 482],
         phone: [0, 0, 272, 276],

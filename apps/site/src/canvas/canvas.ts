@@ -7,6 +7,7 @@ import {
   type ListView,
   type PaperStyle,
   type Seed,
+  type Thread,
   type Widget,
   type WidgetKind,
 } from "./content.ts";
@@ -353,10 +354,10 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
   let turns: number[] = [];
   const later = (wait: number, run: () => void) => void turns.push(window.setTimeout(run, wait));
 
-  /** Redraws the threads and the app they are building. */
+  /** Redraws the threads and the pages they are building. */
   function drawGarden() {
     const home = garden()!;
-    const waits = home.threads!.reminders!.state === "asks";
+    const waits = Object.values(home.threads!).some(({ state }) => state === "asks");
     for (const widget of home.widgets) {
       if (widget.kind !== "thread" && widget.kind !== "web") continue;
       const body = planes.get(home.id)?.querySelector(`[data-widget="${widget.id}"] .cx-body`);
@@ -364,30 +365,40 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       if (body && body.innerHTML !== html) repaint(body, html);
     }
     if (!waits) tabs.querySelector(".cx-needs")?.remove();
-    hint!.innerHTML = waits ? words.answerAgent : "Try the print fair";
+    if (hint) hint.innerHTML = waits ? words.answerAgent : "Try the print fair";
   }
-  /** An agent finishes: the app changes, and so does its row in the list. */
-  function finish(id: string, reply: string) {
+  /** Moves a thread's row in its list: 1 while it works, 2 once it's done. */
+  function progress({ task }: Thread, at: 1 | 2) {
+    if (!task) return;
+    const cell = cellAt(task);
+    cell.set(cell.field.options![at]!);
+  }
+  /** An agent finishes: the page changes, and so does its row in the list. */
+  function finish(id: string, reply: string, keeps?: string) {
     const thread = garden()!.threads![id]!;
     thread.state = "done";
     thread.reply = reply;
     drawGarden();
-    cellAt(`To do/${thread.task}/1`).set("Done");
-    const app = planes.get(garden()!.id)?.querySelector('[data-kind="web"]');
-    if (app) mark(app);
+    progress(thread, 2);
+    const pages = [
+      ...(planes.get(garden()!.id)?.querySelectorAll<HTMLElement>('[data-kind="web"]') ?? []),
+    ];
+    for (const page of pages)
+      if (!keeps || page.dataset.widget === keeps) mark(page);
+      else page.toggleAttribute("data-dropped", true);
     announce(reply);
   }
   function answer(path: string) {
     const [id, choice] = path.split("/") as [string, string];
     const thread = garden()!.threads![id]!;
-    if (thread.state !== "asks") return;
-    const { label, reply } = thread.choices![Number(choice)]!;
-    thread.said.push(thread.question!);
+    if (thread.state !== "asks" && thread.state !== "ready") return;
+    const { label, reply, keeps } = thread.choices![Number(choice)]!;
+    if (thread.question) thread.said.push(thread.question);
     thread.state = "working";
     thread.answer = label;
     drawGarden();
-    cellAt(`To do/${thread.task}/1`).set("Working");
-    later(1500, () => finish(id, reply));
+    progress(thread, 1);
+    later(1500, () => finish(id, reply, keeps));
   }
   /** Goes to the question that waits, from any canvas. */
   function needsYou() {
@@ -398,10 +409,12 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     reveal(choice, cardOf(choice)!);
     choice.focus({ preventScroll: true });
   }
-  /** The other agent finishes by itself, a while after someone reaches the canvas. */
-  const carryOn = () =>
-    later(7000, () => finish("history", "Each plant now has a Watered button."));
-  if (hint) {
+  /** Some agents finish by themselves, a while after someone reaches the canvas. */
+  const carryOn = () => {
+    for (const [id, { finally: last }] of Object.entries(garden()?.threads ?? {}))
+      if (last) later(7000, () => finish(id, last));
+  };
+  if (garden()) {
     const arrival = new IntersectionObserver(
       ([entry]) => {
         if (!entry!.isIntersecting) return;
@@ -493,7 +506,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const status = shell.querySelector("[data-status]");
     if (status) status.textContent = "";
     resetLists();
-    if (hint) {
+    if (garden()) {
       drawGarden();
       carryOn();
     }
@@ -837,6 +850,15 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     cellAt(control.dataset.cell).set(
       control instanceof HTMLInputElement ? control.checked : control.value,
     );
+  });
+
+  // A release page shows its note as someone types.
+  shell.addEventListener("input", (event) => {
+    const note = event.target as HTMLElement;
+    const home = canvas();
+    if (!home.lines || cardOf(note)?.dataset.widget !== "notes") return;
+    home.lines = note.innerText.split("\n").filter((line) => line.trim());
+    drawGarden();
   });
 
   shell.addEventListener("submit", (event) => {

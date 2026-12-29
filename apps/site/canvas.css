@@ -174,7 +174,7 @@
 
 .cx-note { min-height: 100%; padding: 18px 20px; font-size: 15px; line-height: 1.5; cursor: text; user-select: text; outline: none; }
 .cx-note:empty::before { content: attr(data-placeholder); color: var(--cx-muted); }
-.cx-note h2 { font-size: 21px; font-weight: 650; letter-spacing: -.045em; line-height: 1.2; margin-bottom: 10px; }
+.cx-note h2 { margin-top: 0; font-size: 21px; font-weight: 650; letter-spacing: -.045em; line-height: 1.2; margin-bottom: 10px; }
 .cx-note ul { list-style: none; }
 .cx-note li { padding-block: 4px; }
 .cx-note h3 { margin: 14px 0 4px; font-size: 16px; font-weight: 630; letter-spacing: -.03em; }
@@ -338,8 +338,8 @@
 
 /* A small picture of a canvas, scaled to the width it's given. */
 .cx-still {
-  --frame: calc(max(var(--wide), var(--tall) * 1.6) + 90);
-  aspect-ratio: 1.6;
+  --frame: calc(max(var(--wide), var(--tall) * var(--ratio, 1.6)) + 90);
+  aspect-ratio: var(--ratio, 1.6);
   height: auto;
   container-type: inline-size;
   content-visibility: auto;
@@ -347,7 +347,7 @@
 }
 .cx-still .cx-plane {
   transform: scale(tan(atan2(100cqw, var(--frame) * 1px)))
-    translate(calc((var(--frame) - var(--wide)) * .5px), calc((var(--frame) / 1.6 - var(--tall)) * .5px));
+    translate(calc((var(--frame) - var(--wide)) * .5px), calc((var(--frame) / var(--ratio, 1.6) - var(--tall)) * .5px));
 }
 .cx-still[data-paper='Lakeside'] .cx-stage { background-image: var(--sky-small); }
 .cx-still .cx-card { left: calc(var(--x) * 1px); top: calc(var(--y) * 1px); width: calc(var(--w) * 1px); height: calc(var(--h) * 1px); }
@@ -404,13 +404,13 @@
 .cx .cx-tabs .cx-needs { color: var(--cx-card); }
 .cx-tabs .cx-needs:hover { background: var(--cx-ink); }
 
-[data-widget='todo'] .cx-table :is(td, tbody th) { height: 39px; }
+:is([data-widget='todo'], [data-widget='release']) .cx-table :is(td, tbody th) { height: 38px; }
 
 /* One pixel of the picture is --dot wide. */
 .cx-body:has(> .garden) { display: flex; flex-direction: column; overflow: hidden; container-type: inline-size; }
 .cx-address { flex: none; margin: 9px; padding: 5px 13px; border-radius: 10px; font-size: 13px; color: var(--cx-muted); background: color-mix(in srgb, var(--cx-ink) 5%, transparent); }
 .garden { --dot: 3px; --sky-a: #a9d9ee; --sky-b: #c0e4f1; --sky-c: #d8eef3; position: relative; isolation: isolate; flex: 1; display: flex; flex-direction: column; min-height: 0; color: #20303a; background: #fff6e2; image-rendering: pixelated; }
-.cx .garden h3 { padding: 17px 20px 0; font: 700 27px/1.1 var(--font-display, inherit); letter-spacing: -.04em; }
+.cx .garden h3 { flex: none; padding: 17px 20px 0; font: 700 27px/1.1 var(--font-display, inherit); letter-spacing: -.04em; }
 .garden-sky { --shelf: 164px; position: absolute; z-index: -1; inset: 0 0 var(--shelf); background: linear-gradient(var(--sky-a) 34%, var(--sky-b) 34% 64%, var(--sky-c) 64%); }
 .garden-sky::before { content: ''; position: absolute; right: 24px; top: 18px; width: calc(var(--dot) * 24); height: calc(var(--dot) * 24); background: url('/sun-moon.png') 0 0 / 200% 100%; opacity: 0; }
 .garden-sky::after { content: ''; position: absolute; inset: auto 0 0; height: calc(var(--dot) * 5); background: linear-gradient(#a35c36 20%, #d98b52 20% 60%, #8a4a2e 60%); translate: 0 100%; }
@@ -435,24 +435,61 @@
 @media (prefers-reduced-motion: no-preference) {
   .cx-body:has([data-state='working']) { animation: at-work 2.2s ease-in-out infinite; }
   .garden li button { animation: cx-arrive .4s; }
+  .garden [data-turned='up'] { animation: upright .7s cubic-bezier(.3, 1.5, .5, 1); }
 }
+@keyframes upright { from { rotate: 180deg; } }
 @keyframes at-work { 50% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--cx-accent) 60%, var(--cx-card)), 0 12px 26px -15px var(--cx-depth); } }
+.cx .cx-draft { margin-top: 11px; }
+.cx-draft { display: grid; gap: 14px; padding: 13px 14px; border-radius: 14px; background: var(--cx-hover); }
+.cx .cx-draft button { justify-content: center; justify-self: end; gap: 7px; min-height: 38px; padding: 0 15px; border: 0; border-radius: 11px; color: var(--cx-card); background: var(--cx-accent); font-weight: 620; }
+.cx .cx-draft button:hover { background: color-mix(in srgb, var(--cx-accent) 86%, var(--cx-ink)); }
+.cx-body:has([data-state='ready']) { box-shadow: 0 0 0 2.5px var(--cx-accent), 0 12px 26px -15px var(--cx-depth); }
+.cx-card[data-dropped] .garden { opacity: .4; }
+
+.garden[data-page='list'] { background: #fff; font-size: 16px; }
+.garden[data-page='list'] h3 { padding-bottom: 14px; border-bottom: 1px solid #20303a1f; }
+.garden[data-page='list'] ul { display: block; padding: 0 20px; }
+.garden[data-page='list'] li { display: flex; justify-content: space-between; align-items: center; padding: 15px 0; border-bottom: 1px solid #20303a1f; }
+.garden [data-turned='down'] { rotate: 180deg; }
+.garden[data-page='release'] .garden-sky { --shelf: 184px; }
+.garden[data-page='release'] .garden-row { display: flex; justify-content: space-evenly; align-items: end; height: calc(100% - 184px - 47px); }
+.garden[data-page='release'] .garden-sky::before { display: none; }
+.garden-row i { width: calc(var(--dot) * 40); height: calc(var(--dot) * 48); translate: 0 5px; background: url('/plants.png') 0 0 / 300% 200%; }
+.cx .garden h4 { margin: 34px 22px 8px; font-size: 18px; font-weight: 680; letter-spacing: -.03em; }
+.garden[data-page='release'] ul { display: block; padding: 0 22px 14px; overflow: auto; }
+.garden[data-page='release'] li { display: block; padding: 5px 0; font-size: 15px; text-align: left; }
 @media (max-width: 720px) {
-  .cx-address { margin: 6px; padding: 2px 11px; font-size: 12px; }
-  .garden { --dot: 2px; }
-  .cx-tabs .cx-needs { margin-left: -4px; }
-  .cx .garden h3 { padding: 8px 13px 0; font-size: 19px; }
-  .garden-sky { --shelf: 102px; }
-  .garden-sky::before { right: 12px; top: 8px; width: 36px; height: 36px; }
-  .garden ul { padding: 0 4px; }
-  .garden li { grid-template-rows: 1fr auto auto 28px; }
-  .garden li i { width: 60px; height: 72px; margin-bottom: 9px; }
-  .garden li b { font-size: 13.5px; line-height: 1.25; }
-  .garden li span { font-size: 12px; line-height: 1.25; }
-  .garden li button { margin-top: 3px; padding: 0 8px; font-size: 12px; }
-  .garden-reminder { margin: 5px 7px 7px; padding: 3px 10px; font-size: 12px; }
-  .cx-thread { padding-block: 10px 8px; }
-  [data-hint='garden'] span { display: none; }
+  /* The small pictures of these canvases keep their desktop layout. */
+  .cx:not(.cx-still) {
+    .cx-address { margin: 6px; padding: 2px 11px; font-size: 12px; }
+    .garden { --dot: 2px; }
+    .cx-tabs .cx-needs { margin-left: -4px; }
+    .garden h3 { padding: 8px 13px 0; font-size: 19px; }
+    .garden-sky { --shelf: 102px; }
+    .garden-sky::before { right: 12px; top: 8px; width: 36px; height: 36px; }
+    .garden ul { padding: 0 4px; }
+    .garden li { grid-template-rows: 1fr auto auto 28px; }
+    .garden li i { width: 60px; height: 72px; margin-bottom: 9px; }
+    .garden li b { font-size: 13.5px; line-height: 1.25; }
+    .garden li span { font-size: 12px; line-height: 1.25; }
+    .garden li button { margin-top: 3px; padding: 0 8px; font-size: 12px; }
+    .garden-reminder { margin: 5px 7px 7px; padding: 3px 10px; font-size: 12px; }
+    .cx-thread { padding-block: 10px 8px; }
+    .cx-draft { padding: 10px 12px; gap: 8px; }
+    .garden[data-page='list'] h3 { padding-bottom: 8px; }
+    .garden[data-page='list'] li { padding: 7px 0; }
+    .garden[data-page='list'] ul { padding: 0 13px; }
+    .garden[data-page='release'] h3 { padding-top: 5px; }
+    .garden[data-page='release'] .garden-sky { --shelf: 96px; }
+    .garden[data-page='release'] .garden-row { height: calc(100% - 96px - 26px); }
+    .garden-row i { width: 40px; height: 48px; translate: 0 3px; }
+    [data-widget='after'] .garden-reminder { display: none; }
+    [data-widget='after'] .garden-sky { --shelf: 73px; }
+    .garden h4 { margin: 15px 13px 0; font-size: 14px; }
+    .garden[data-page='release'] ul { padding: 0 13px 8px; }
+    .garden[data-page='release'] li { padding: 1px 0; font-size: 12px; }
+    [data-hint='garden'] span { display: none; }
+  }
 }
 @media (max-width: 350px) {
   .cx[data-open='garden'] .cx-top .cx-brand { display: none; }

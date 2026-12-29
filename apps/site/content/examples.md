@@ -1,6 +1,14 @@
 # Canvas examples
 
-Download a project to try in dohc or [explore a canvas in your browser](#try-a-canvas-in-your-browser). These five projects work offline without an account or AI agent.
+## Build an app with T3 Code
+
+Try four ways to work on Pocket Garden, a plant-watering app. Agent replies are scripted.
+
+{{labs}}
+
+## Projects to download
+
+Try one in dohc or [explore a canvas in your browser](#try-a-canvas-in-your-browser). These five projects work offline without an account or AI agent.
 
 {{projects}}
 
