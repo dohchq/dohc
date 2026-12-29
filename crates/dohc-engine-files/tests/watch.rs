@@ -9,7 +9,7 @@ use dohc_engine_storage::NoFaults;
 use std::path::Path;
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 async fn apply_and_ack(handle: &FilesHandle, run: ReconcileRun) -> ReconcilePlan {
     let plan = completed_plan(run);
@@ -178,7 +178,16 @@ async fn capture(handle: &FilesHandle, path: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_watcher_captures_a_save_while_git_is_busy_and_still_scans_for_git() {
     let ws = Scratch::new();
-    ws.write("note.md", b"note");
+    let notes = ["a.md", "b.md", "c.md", "d.md"];
+    for note in notes {
+        ws.write(note, b"note");
+        // A file this new is read again soon anyway, which would hide the wait.
+        std::fs::File::options()
+            .write(true)
+            .open(ws.path().join(note))
+            .and_then(|file| file.set_modified(SystemTime::now() - Duration::from_mins(1)))
+            .expect("make the note old");
+    }
     ws.write("linked.md", b"linked");
     ws.write(".git/index", b"index");
     ws.write("node_modules/a.js", b"a");
@@ -187,10 +196,10 @@ async fn native_watcher_captures_a_save_while_git_is_busy_and_still_scans_for_gi
     // An unrelated event can make one save wait for the full scan, not all.
     let git = BusyGit::start(ws.path());
     let mut early = false;
-    for save in 0..4 {
+    for note in notes {
         let before = handle.stats().await.expect("stats").full_scans;
-        ws.write("note.md", format!("note, save {save}").as_bytes());
-        capture(&handle, "note.md").await;
+        ws.write(note, b"note, saved");
+        capture(&handle, note).await;
         early |= handle.stats().await.expect("stats").full_scans == before;
         if early {
             break;
