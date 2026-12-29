@@ -2,7 +2,7 @@
 //! the way the app does: 30 seconds a request, and again after a failure.
 use super::*;
 use dohc_engine_storage::{FILE_PART_BYTES, hex_sha256};
-use dohc_engine_sync::{FILE_WINDOW, FileParts, ReplicationEnvelope};
+use dohc_engine_sync::{FileParts, ReplicationEnvelope};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -29,10 +29,6 @@ struct SlowLink {
     fails_at_end: Mutex<bool>,
     /// How many files download now, and the most that ever did.
     at_once: Mutex<(usize, usize)>,
-    /// The same, of those not asked for as likely small.
-    any_size_at_once: Mutex<(usize, usize)>,
-    /// How many files it sends at once. It refuses any more.
-    allows: usize,
     /// How long the log takes to answer.
     log_takes: Mutex<Duration>,
     /// How many fetches have asked for the log.
@@ -50,11 +46,7 @@ impl SlowLink {
     }
 
     fn with(files: Vec<Vec<u8>>, bytes_a_second: usize) -> Arc<Self> {
-        Arc::new(Self::carrying(files, bytes_a_second))
-    }
-
-    fn carrying(files: Vec<Vec<u8>>, bytes_a_second: usize) -> Self {
-        Self {
+        Arc::new(Self {
             files,
             bytes_a_second,
             link: tokio::sync::Mutex::default(),
@@ -63,11 +55,9 @@ impl SlowLink {
             called_text: Mutex::default(),
             fails_at_end: Mutex::default(),
             at_once: Mutex::default(),
-            any_size_at_once: Mutex::default(),
-            allows: usize::MAX,
             log_takes: Mutex::default(),
             log_asked: Mutex::default(),
-        }
+        })
     }
 
     fn bytes(&self) -> usize {
@@ -180,9 +170,6 @@ impl SlowLink {
         }
         {
             let mut at_once = self.at_once.lock().unwrap();
-            if at_once.0 >= self.allows {
-                return Err(RelayError::ServerBusy);
-            }
             at_once.0 += 1;
             at_once.1 = at_once.1.max(at_once.0);
         }
@@ -212,16 +199,8 @@ impl SlowLink {
             }
             RelayIoRequest::DownloadBlobs(request) | RelayIoRequest::DownloadFile(request) => {
                 let mut results = Vec::new();
-                if !request.likely_small {
-                    let mut at_once = self.any_size_at_once.lock().unwrap();
-                    at_once.0 += 1;
-                    at_once.1 = at_once.1.max(at_once.0);
-                }
                 for blob in &request.blobs {
                     results.push(self.download(&blob.sha256, blob.part).await);
-                }
-                if !request.likely_small {
-                    self.any_size_at_once.lock().unwrap().0 -= 1;
                 }
                 Ok(RelayIoResponse::DownloadBlobs(BlobDownloadBatchResponse {
                     results,
@@ -408,29 +387,6 @@ async fn files_download_together_over_a_fast_link() {
     assert_eq!(answers, Vec::<String>::new(), "one fetch brings them");
     let most = link.at_once.lock().unwrap().1;
     assert_eq!(most, MAX_CONCURRENT_BLOB_DOWNLOADS);
-}
-
-#[tokio::test(start_paused = true)]
-async fn small_files_go_past_the_few_that_may_be_large() {
-    let small = SlowLink::new(100, 2 * KIB, KIB).files.clone();
-    let large = SlowLink::new(5, 512 * KIB, KIB).files.clone();
-    let link = SlowLink::with([small, large].concat(), 512 * KIB);
-    let answers = all_arrive(&link, DEADLINE).await;
-    assert!(
-        answers.iter().all(|answer| answer == "arriving"),
-        "{answers:?}"
-    );
-    assert_eq!(link.at_once.lock().unwrap().1, FILE_WINDOW);
-    let any_size = link.any_size_at_once.lock().unwrap().1;
-    assert_eq!(any_size, MAX_CONCURRENT_BLOB_DOWNLOADS);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_server_that_sends_few_files_at_once_is_soon_asked_for_no_more() {
-    let mut link = SlowLink::carrying(SlowLink::new(120, 2 * KIB, KIB).files.clone(), 512 * KIB);
-    link.allows = 6;
-    let answers = all_arrive(&Arc::new(link), DEADLINE).await;
-    assert_eq!(answers, ["Relay(ServerBusy)"]);
 }
 
 /// Whether a file still downloads after `then` ran, once one fetch began it.

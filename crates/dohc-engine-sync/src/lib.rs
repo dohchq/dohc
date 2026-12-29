@@ -138,7 +138,7 @@ pub use relay::{
     BlobDownloadBatchRequest, BlobDownloadBatchResponse, BlobDownloadResponse, BlobDownloadSpec,
     BlobHaveRequest, BlobHaveResponse, BlobUploadRequest, ClaimRequest, ClaimResponse,
     DirectWritePushOutcome, DirectWriteReport, DirectWriteResult, DirectWriteState,
-    DirectWriteStatus, DirectWritesWaiting, EpochRequest, EpochResponse, FILE_WINDOW, FileParts,
+    DirectWriteStatus, DirectWritesWaiting, EpochRequest, EpochResponse, FileParts,
     FileUploadRequest, FileUploadResponse, HostedPassOutcome, HostedPullRequest,
     HostedPullResponse, HostedPushRefusal, HostedScope, HostedScopeDocument,
     KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse, KeyEnvelopeRequest,

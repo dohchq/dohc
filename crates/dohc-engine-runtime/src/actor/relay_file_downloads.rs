@@ -1,7 +1,6 @@
 //! Downloads of whole files, which go on when the request that asked for them
 //! has to answer. The next request takes them from here.
 use super::*;
-use dohc_engine_sync::{FILE_WINDOW, SMALL_BLOB_BYTES};
 use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -14,50 +13,9 @@ const STORE_EVERY: Duration = Duration::from_secs(4);
 /// A file that took longer than this shares its link with no other.
 const SLOW_FILE: Duration = Duration::from_secs(15);
 
-/// Lets a home move `FILE_WINDOW` files at once one way, after enough small ones
-/// in a row arrived quickly.
-pub(super) struct FileWindow {
-    in_a_row: usize,
-    needed: usize,
-}
-
-impl Default for FileWindow {
-    fn default() -> Self {
-        Self {
-            in_a_row: 0,
-            needed: FILE_WINDOW,
-        }
-    }
-}
-
-impl FileWindow {
-    pub(super) fn is_open(&self) -> bool {
-        self.in_a_row >= self.needed
-    }
-
-    pub(super) fn arrived(&mut self, files: usize, small: bool, took: Duration) {
-        self.in_a_row = if small && took < STORE_EVERY {
-            self.in_a_row + files
-        } else {
-            0
-        };
-    }
-
-    /// The relay may allow fewer at once, so each failure while this is open
-    /// keeps it shut for longer.
-    pub(super) fn failed(&mut self) {
-        if self.is_open() {
-            self.needed = (self.needed * 16).min(2048);
-        }
-        self.in_a_row = 0;
-    }
-}
-
 struct FileDownload {
     /// Names one file.
     request: BlobDownloadBatchRequest,
-    /// It is past `MAX_CONCURRENT_BLOB_DOWNLOADS`, for small files only.
-    extra: bool,
     /// None while it is running.
     result: Option<Result<BlobDownloadResponse, RelayError>>,
 }
@@ -77,7 +35,6 @@ pub(super) struct FileDownloads {
     /// How many files may download at once, less one. A batch on a slow link
     /// would finish no file for minutes.
     wider: usize,
-    window: FileWindow,
     /// The last fetch answered that files are arriving, so what fails until the
     /// next one is still news.
     arriving: bool,
@@ -109,7 +66,6 @@ impl FileDownloads {
     pub(super) fn of(&mut self, account: &RelayConfiguration) {
         if self.account.as_ref() != Some(account) {
             self.clear();
-            self.window = FileWindow::default();
             self.account = Some(account.clone());
         }
     }
@@ -153,7 +109,6 @@ impl FileDownloads {
                 {
                     self.files.push(FileDownload {
                         request,
-                        extra: false,
                         result: Some(result),
                     });
                 }
@@ -176,22 +131,10 @@ impl FileDownloads {
             }
             return;
         };
-        match &done.result {
-            Ok(file) => {
-                let small = file.parts.is_none() && file.bytes.len() <= SMALL_BLOB_BYTES;
-                self.window.arrived(1, small, done.took);
-            }
-            Err(_) => self.window.failed(),
-        }
         if done.took >= SLOW_FILE {
             self.wider = 0;
         } else if done.took < STORE_EVERY && done.result.is_ok() && !lists_parts(&done.result) {
-            self.wider = (self.wider * 2 + 1).min(FILE_WINDOW - 1);
-        }
-        // A hosted replica reads through a socket, with few threads.
-        let is_replica = |account: &RelayConfiguration| account.socket_path.is_some();
-        if !self.window.is_open() || self.account.as_ref().is_some_and(is_replica) {
-            self.wider = self.wider.min(MAX_CONCURRENT_BLOB_DOWNLOADS - 1);
+            self.wider = (self.wider * 2 + 1).min(MAX_CONCURRENT_BLOB_DOWNLOADS - 1);
         }
         if let Some(file) = self
             .files
@@ -200,12 +143,6 @@ impl FileDownloads {
         {
             file.result = Some(done.result);
         }
-    }
-
-    fn has_failed(&self, file: &BlobDownloadBatchRequest) -> bool {
-        self.files
-            .iter()
-            .any(|held| held.request == *file && matches!(held.result, Some(Err(_))))
     }
 
     /// How many of the first files are here, and whether the fetch must have
@@ -245,9 +182,7 @@ impl FileDownloads {
             if here == asked.len() || at_once || here > 0 && Instant::now() >= store_by {
                 return Some(self.take(&asked[..here]));
             }
-            // The fetch ends with the first file that failed.
-            let failed = asked.iter().position(|file| self.has_failed(file));
-            for file in &asked[..failed.unwrap_or(asked.len())] {
+            for file in &asked {
                 if self.running.len() > self.wider {
                     break;
                 }
@@ -311,19 +246,9 @@ impl FileDownloads {
         Fut: Future<Output = Result<RelayIoResponse, RelayError>> + Send + 'static,
     {
         let token = stop.child_token();
-        let ordinary = self
-            .files
-            .iter()
-            .filter(|file| file.result.is_none() && !file.extra);
-        let extra = ordinary.count() >= MAX_CONCURRENT_BLOB_DOWNLOADS;
-        let asked = BlobDownloadBatchRequest {
-            likely_small: extra,
-            ..request.clone()
-        };
-        let download = execute_io(RelayIoRequest::DownloadFile(asked), token.clone());
+        let download = execute_io(RelayIoRequest::DownloadFile(request.clone()), token.clone());
         self.files.push(FileDownload {
             request: request.clone(),
-            extra,
             result: None,
         });
         let started = Instant::now();

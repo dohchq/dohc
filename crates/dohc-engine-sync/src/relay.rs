@@ -1708,9 +1708,6 @@ pub const MAX_BLOB_UPLOAD_BATCH: usize = 4;
 /// The most ordinary files that one request uploads. They also fit in
 /// `MAX_BLOB_UPLOAD_BATCH_BYTES` together, unless there is only one.
 pub const MAX_FILE_UPLOAD_BATCH: usize = 16;
-/// How many files a home moves at once each way while they are small and the
-/// relay keeps up. A small file waits one round trip, whatever its size.
-pub const FILE_WINDOW: usize = 8;
 /// The most pages of a share's log one pull reads while they hold nothing
 /// for the share. A page scans up to 10,000 of the owner's rows, about 170 ms
 /// on the relay plus a round trip, so 16 pages on a 400 ms round trip stay

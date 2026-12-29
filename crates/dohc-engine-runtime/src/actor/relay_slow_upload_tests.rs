@@ -19,8 +19,6 @@ struct SlowLink {
     carried: Mutex<usize>,
     /// What the next single upload answers, once its bytes are here.
     refusal: Mutex<Option<RelayError>>,
-    /// The most files it takes at once.
-    allows: Mutex<usize>,
 }
 
 impl SlowLink {
@@ -31,7 +29,6 @@ impl SlowLink {
             link: tokio::sync::Mutex::default(),
             carried: Mutex::default(),
             refusal: Mutex::default(),
-            allows: Mutex::new(usize::MAX),
         })
     }
 
@@ -55,9 +52,6 @@ impl SlowLink {
                 }
             }
             RelayIoRequest::UploadBlobs(uploads) => {
-                if uploads.len() > *self.allows.lock().unwrap() {
-                    return Err(RelayError::ServerBusy);
-                }
                 let bytes = uploads.iter().map(|upload| upload.bytes.len()).sum();
                 self.carry(bytes).await;
             }
@@ -250,22 +244,6 @@ async fn small_files_that_need_many_pushes_together_are_sent_once() {
     home.push_until_sent(None).await;
     assert_eq!(home.link.sent(), 4);
     assert_eq!(*home.link.carried.lock().unwrap(), 800 * KIB);
-    home.supervisor.close(&home.path).unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_server_that_takes_few_files_at_once_is_soon_sent_no_more() {
-    let _held = hold_clock();
-    let home = home(&[KIB; 60], 512 * KIB);
-    *home.link.allows.lock().unwrap() = 6;
-    let pushed = home.push().await;
-    assert!(
-        matches!(pushed, Err(RuntimeError::Relay(RelayError::ServerBusy))),
-        "{pushed:?}"
-    );
-    home.wait(5).await;
-    home.push_until_sent(None).await;
-    assert_eq!(home.link.sent(), 60);
     home.supervisor.close(&home.path).unwrap();
 }
 

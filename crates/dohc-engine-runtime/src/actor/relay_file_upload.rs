@@ -1,6 +1,6 @@
 //! The upload of a push's files, which goes on when the push has to answer.
 //! The next push finds it here.
-use super::relay_file_downloads::{FileWindow, UNCLAIMED_FOR};
+use super::relay_file_downloads::UNCLAIMED_FOR;
 use super::*;
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -146,7 +146,6 @@ struct Destination {
 
 struct Upload {
     sha256s: Vec<String>,
-    began: Instant,
     reply: UploadReply,
     /// Cancelled once it must stop. What it answers then says nothing.
     stopped: CancellationToken,
@@ -186,7 +185,6 @@ impl UploadReply {
 struct Uploads {
     to: Option<Destination>,
     running: Option<Upload>,
-    window: FileWindow,
     /// The files that arrived a short time ago, and when. A push that asked the
     /// server before then was told they are missing.
     arrived: HashMap<String, Instant>,
@@ -263,7 +261,7 @@ impl FileUploads {
             {
                 return Some(Err(error.clone()));
             }
-            let mut missing: Vec<_> = files
+            let missing: Vec<_> = files
                 .iter()
                 .filter(|file| {
                     let arrived = uploads.arrived.get(&file.sha256);
@@ -272,9 +270,6 @@ impl FileUploads {
                 .collect();
             if missing.is_empty() {
                 return Some(Ok(()));
-            }
-            if !uploads.window.is_open() {
-                missing.truncate(dohc_engine_sync::MAX_BLOB_UPLOAD_BATCH);
             }
             let batch: Vec<_> = missing.iter().map(|file| file.sha256.clone()).collect();
             if let Some(refusal) = uploads.refused.get_mut(&batch)
@@ -298,12 +293,7 @@ impl FileUploads {
                 return None;
             };
             let sha256s = std::mem::take(&mut running.sha256s);
-            let took = at.duration_since(running.began);
             uploads.running = None;
-            match &sent {
-                Ok(()) => uploads.window.arrived(sha256s.len(), true, took),
-                Err(_) => uploads.window.failed(),
-            }
             match sent {
                 Ok(()) => {
                     uploads.refused.remove(&sha256s);
@@ -374,7 +364,6 @@ impl Upload {
         });
         Self {
             sha256s: files.iter().map(|file| file.sha256.clone()).collect(),
-            began: Instant::now(),
             reply: UploadReply { asked_at, sent },
             _stops: stopped.clone().drop_guard(),
             stopped,

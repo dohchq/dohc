@@ -65,11 +65,11 @@ impl<T: Transport> Transport for QuietLimited<T> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{HttpRelayTransport, configured_agent};
+    use crate::{HttpRelayTransport, UPLOADS_AT_ONCE, configured_agent};
     use dohc_engine_storage::hex_sha256;
     use dohc_engine_sync::{
         BlobDownloadBatchRequest, BlobDownloadBatchResponse, BlobDownloadSpec, BlobUploadRequest,
-        FILE_WINDOW, RelayError,
+        MAX_BLOB_UPLOAD_BATCH, RelayError,
     };
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -265,13 +265,14 @@ mod tests {
         });
     }
 
-    /// Sends 16 files of one byte to a server that answers none before
-    /// `FILE_WINDOW` have come. Returns the most that it held at once, and how
-    /// many came. If `refused`, it refuses each, and the last held for its token.
-    fn send_many(refused: bool) -> (Result<(), RelayError>, usize, usize) {
+    /// Uploads 16 files of one byte to a server that answers none before
+    /// `UPLOADS_AT_ONCE` have come, and then with `status` for what comes when.
+    /// Returns the most that it held at once, how many came, and how many go at
+    /// once next time.
+    fn send_many(status: fn(usize) -> u16) -> (Result<(), RelayError>, usize, usize, usize) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let transport = transport(format!("http://{address}"));
+        // How many it holds, the most it held, and how many came.
         let held = (Mutex::new((0, 0, 0)), Condvar::new());
         let serve = |mut stream: TcpStream| {
             let mut byte = [0];
@@ -289,21 +290,17 @@ mod tests {
                 now.0 += 1;
                 now.1 = now.1.max(now.0);
                 now.2 += 1;
-                let last = now.2 == FILE_WINDOW;
+                let status = status(now.2);
                 came.notify_all();
                 let (mut now, waited) = came
-                    .wait_timeout_while(now, TIMEOUT, |now| now.2 < FILE_WINDOW)
+                    .wait_timeout_while(now, TIMEOUT, |now| now.2 < UPLOADS_AT_ONCE)
                     .unwrap();
                 assert!(!waited.timed_out(), "only {} came", now.2);
                 now.0 -= 1;
                 drop(now);
-                let (status, body) = match (refused, last) {
-                    (false, _) => ("200 OK", r#"{"ok":true}"#),
-                    (true, false) => ("503 Busy", r#"{"code":"server_busy"}"#),
-                    (true, true) => ("401 Unauthorized", "{}"),
-                };
+                let body = r#"{"ok":true,"code":"server_busy"}"#;
                 let length = body.len();
-                let head = format!("HTTP/1.1 {status}\r\ncontent-length: {length}\r\n");
+                let head = format!("HTTP/1.1 {status} It\r\ncontent-length: {length}\r\n");
                 let answer = format!("{head}content-type: application/json\r\n\r\n{body}");
                 stream.write_all(answer.as_bytes()).unwrap();
             }
@@ -319,8 +316,7 @@ mod tests {
             .collect();
         let done = AtomicBool::new(false);
         let sent = std::thread::scope(|scope| {
-            let (listener, serve) = (&listener, &serve);
-            let done = &done;
+            let (listener, serve, done) = (&listener, &serve, &done);
             scope.spawn(move || {
                 for stream in listener.incoming() {
                     if done.load(Ordering::SeqCst) {
@@ -330,22 +326,28 @@ mod tests {
                     scope.spawn(move || serve(stream));
                 }
             });
-            let sent = transport.upload_files_cancellable(&requests, || false);
             // Its connections close with it, and one more ends the listener.
-            drop(transport);
+            let sent = transport(format!("http://{address}"))
+                .upload_files_cancellable(&requests, || false);
             done.store(true, Ordering::SeqCst);
             TcpStream::connect(address).unwrap();
             sent
         });
         let (_, most, came) = held.0.into_inner().unwrap();
-        (sent, most, came)
+        let next = transport(format!("http://{address}")).uploads_at_once();
+        (sent, most, came, next)
     }
 
     #[test]
-    fn many_files_go_a_window_at_a_time_until_one_is_refused() {
-        assert_eq!(send_many(false), (Ok(()), FILE_WINDOW, 16));
+    fn many_files_go_together_until_a_server_takes_fewer() {
+        let (all, few) = (UPLOADS_AT_ONCE, MAX_BLOB_UPLOAD_BATCH);
+        assert_eq!(send_many(|_| 200), (Ok(()), all, 16, all));
+        // It takes six at once. Only the two it refused go again.
+        let six = |came| if came == 7 || came == 8 { 503 } else { 200 };
+        assert_eq!(send_many(six), (Ok(()), all, 18, few));
         // Whichever file hears it, an ended sign-in counts first.
+        let ended = |came| if came == 8 { 401 } else { 503 };
         let unauthorized = Err(RelayError::Unauthorized);
-        assert_eq!(send_many(true), (unauthorized, FILE_WINDOW, FILE_WINDOW));
+        assert_eq!(send_many(ended), (unauthorized, all, all, few));
     }
 }
