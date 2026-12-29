@@ -398,6 +398,8 @@
 .cx-thread[data-state='asks'] .cx-thread-top b { color: var(--cx-accent); }
 .cx-thread[data-state='done'] .cx-thread-top b { color: light-dark(#14654a, #96dcbd); }
 .cx-body:has([data-state='asks']) { box-shadow: 0 0 0 2.5px var(--cx-accent), 0 12px 26px -15px var(--cx-depth); }
+.cx-plane:has([data-spot]) .cx-card:not([data-spot]) { opacity: .28; }
+.cx-card[data-spot] { scale: 1.06; }
 .cx-question { font-size: 16px; font-weight: 610; line-height: 1.35; letter-spacing: -.02em; }
 .cx-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
 .cx .cx-choices button { justify-content: center; min-height: 42px; border: 0; border-radius: 12px; color: var(--cx-card); background: var(--cx-accent); font-weight: 620; }
@@ -440,6 +442,7 @@
 @media (prefers-reduced-motion: no-preference) {
   /* Only the opacity changes, so the browser never has to repaint for it. */
   .cx-card:has([data-state='working'])::after { content: ''; position: absolute; inset: 42px 0 0; border-radius: 19px; box-shadow: 0 0 0 2px color-mix(in srgb, var(--cx-accent) 60%, var(--cx-card)); opacity: 0; pointer-events: none; animation: at-work 2.2s ease-in-out infinite; }
+  .cx-card { transition: opacity .25s, scale .35s cubic-bezier(.3, 1.5, .5, 1); }
   .garden li button { animation: cx-arrive .4s; }
   .garden [data-turned='up'] { animation: upright .7s cubic-bezier(.3, 1.5, .5, 1); }
 }

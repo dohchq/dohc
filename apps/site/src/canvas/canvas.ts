@@ -389,7 +389,14 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       else page.toggleAttribute("data-dropped", true);
     announce(reply);
   }
+  /** Fades everything but one widget, until someone answers it or goes elsewhere. */
+  function spotlight(card?: HTMLElement) {
+    for (const lit of stage.querySelectorAll("[data-spot]"))
+      if (lit !== card) lit.removeAttribute("data-spot");
+    card?.toggleAttribute("data-spot", true);
+  }
   function answer(path: string) {
+    spotlight();
     const [id, choice] = path.split("/") as [string, string];
     const thread = garden()!.threads![id]!;
     if (thread.state !== "asks" && thread.state !== "ready") return;
@@ -407,8 +414,11 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     if (open !== home.id) show(home.id);
     const choice = plane().querySelector<HTMLElement>("[data-answer]");
     if (!choice) return;
-    reveal(choice, cardOf(choice)!);
+    const card = cardOf(choice)!;
+    reveal(choice, card);
     choice.focus({ preventScroll: true });
+    raise(card);
+    spotlight(card);
   }
   /** Some agents finish by themselves, a while after someone reaches the canvas. */
   const carryOn = () => {
@@ -921,6 +931,10 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
   document.addEventListener("pointerdown", (event) => {
     if (!shell.contains(event.target as Node)) closePop();
   });
+  for (const sign of ["pointerdown", "focusin"])
+    document.addEventListener(sign, ({ target }) => {
+      if (!(target instanceof Element && target.closest("[data-spot]"))) spotlight();
+    });
 
   // The first call fits again, in case the page loaded at another size, such as in a background tab.
   // It leaves alone what someone has already moved or opened.

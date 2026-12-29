@@ -345,6 +345,19 @@ it("takes you to the waiting question from another canvas", () => {
   expect(document.activeElement).toBe(get(`${card("reminders")} [data-answer]`));
 });
 
+it("points out the waiting question until you answer it or press somewhere else", () => {
+  const pointedOut = () =>
+    [...document.querySelectorAll<HTMLElement>("[data-spot]")].map((each) => each.dataset.widget);
+  const prompt = get('[data-hint="garden"]');
+  prompt.click();
+  expect(pointedOut()).toEqual(["reminders"]);
+  get(".cx-stage").dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  expect(pointedOut()).toEqual([]);
+  prompt.click();
+  get('[data-answer="reminders/0"]').click();
+  expect(pointedOut()).toEqual([]);
+});
+
 it("asks again after a reset, without the earlier answer arriving late", () => {
   vi.useFakeTimers();
   click(`${card("reminders")} [data-answer="reminders/0"]`);
