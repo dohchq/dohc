@@ -6,6 +6,8 @@
 //! workspace file, and a write through it reports only the ignored name.
 //! Each write is therefore held until its file is seen to have a single name.
 //! A write whose file is gone or replaced before that asks for a full scan.
+//! Git replaces the same few files again and again through lock files, so a
+//! file is also looked at as soon as it is renamed into place.
 
 use crate::floor;
 use crate::watch::{WATCH_HARD_DEADLINE, WATCH_SETTLE};
@@ -24,6 +26,10 @@ const MAX_HELD_WRITES: usize = 8_192;
 /// Longest one check may take. A slower disk gets the scan instead.
 const CHECK_BUDGET: Duration = Duration::from_millis(500);
 
+/// How long before a file goes it must have been seen with one name. An event
+/// arrives a little late, so a shorter gap could have shown its replacement.
+const SEEN_BEFORE: Duration = Duration::from_millis(50);
+
 /// What an event under an ignored folder calls for.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Ignored {
@@ -38,6 +44,8 @@ pub(crate) enum Ignored {
 struct Write {
     first: Instant,
     last: Instant,
+    /// When the file was seen to have one name, after its last write.
+    seen: Option<Instant>,
 }
 
 /// Writes under ignored folders whose files are not yet seen to have one name.
@@ -81,27 +89,26 @@ impl IgnoredWrites {
         let certain = match event.kind {
             _ if event.paths.len() != if both { 2 } else { 1 } => false,
             EventKind::Create(CreateKind::Any | CreateKind::File | CreateKind::Folder) => {
-                !self.held.contains_key(path)
+                self.release(now, path)
             }
             EventKind::Remove(RemoveKind::Folder) => {
                 // A folder has no other name, so only files below it matter.
                 self.held.remove(path);
-                !self.holds_under(path)
+                self.release(now, path)
             }
-            EventKind::Remove(RemoveKind::Any | RemoveKind::File) => !self.holds_under(path),
+            EventKind::Remove(RemoveKind::Any | RemoveKind::File) => self.release(now, path),
             EventKind::Modify(ModifyKind::Name(RenameMode::From)) => {
-                self.moving = self
-                    .holds_under(path)
-                    .then(|| (path.clone(), event.tracker()));
+                self.moving =
+                    (!self.under(path).is_empty()).then(|| (path.clone(), event.tracker()));
                 true
             }
             EventKind::Modify(ModifyKind::Name(RenameMode::To)) => {
-                self.finish_move(path, event.tracker())
+                self.finish_move(now, path, event.tracker())
             }
             // Linux repeats a finished rename with both names.
-            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => !self.holds_under(path),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => self.release(now, path),
             // macOS doesn't say which name is the new one.
-            EventKind::Modify(ModifyKind::Name(RenameMode::Any)) => !self.holds_under(path),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Any)) => self.release(now, path),
             _ => false,
         };
         if certain {
@@ -116,9 +123,14 @@ impl IgnoredWrites {
         for path in paths {
             if let Some(write) = self.held.get_mut(path) {
                 write.last = now;
+                write.seen = None;
             } else if self.held.len() < MAX_HELD_WRITES {
-                let (first, last) = (now, now);
-                self.held.insert(path.clone(), Write { first, last });
+                let write = Write {
+                    first: now,
+                    last: now,
+                    seen: None,
+                };
+                self.held.insert(path.clone(), write);
             } else {
                 return Ignored::Uncertain;
             }
@@ -130,37 +142,46 @@ impl IgnoredWrites {
         }
     }
 
-    /// Whether a write is held for `path` or anything below it.
-    fn holds_under(&self, path: &Path) -> bool {
+    /// The held writes for `path` and anything below it.
+    fn under(&self, path: &Path) -> Vec<PathBuf> {
         self.held
             .range::<Path, _>((Bound::Included(path), Bound::Unbounded))
-            .next()
-            .is_some_and(|(held, _)| held.starts_with(path))
+            .map(|(held, _)| held)
+            .take_while(|held| held.starts_with(path))
+            .cloned()
+            .collect()
+    }
+
+    /// Let go of writes whose files are gone from `path`. `false` when one was
+    /// not seen to have a single name in time.
+    fn release(&mut self, now: Instant, path: &Path) -> bool {
+        self.under(path).iter().all(|path| {
+            self.held.remove(path).is_none_or(|write| {
+                write
+                    .seen
+                    .is_some_and(|seen| now.saturating_duration_since(seen) >= SEEN_BEFORE)
+            })
+        })
     }
 
     /// Follow held writes to the new name. `false` when `to` replaced a file
-    /// whose own write was still held.
-    fn finish_move(&mut self, to: &Path, tracker: Option<usize>) -> bool {
-        if self.holds_under(to) {
+    /// whose own write was still in doubt.
+    fn finish_move(&mut self, now: Instant, to: &Path, tracker: Option<usize>) -> bool {
+        if !self.release(now, to) {
             return false;
         }
         // Without its new name, a moved write is missing at its check.
         let Some((from, _)) = self.moving.take_if(|(_, moving)| *moving == tracker) else {
             return true;
         };
-        let moved: Vec<PathBuf> = self
-            .held
-            .range::<Path, _>((Bound::Included(from.as_path()), Bound::Unbounded))
-            .map(|(path, _)| path)
-            .take_while(|path| path.starts_with(&from))
-            .cloned()
-            .collect();
-        for path in moved {
-            let Some(write) = self.held.remove(&path) else {
+        for path in self.under(&from) {
+            let Some(mut write) = self.held.remove(&path) else {
                 continue;
             };
             let below = path.strip_prefix(&from).unwrap_or(Path::new(""));
             let renamed = if below.as_os_str().is_empty() {
+                // A look inside a moved folder could block its next rename.
+                write.seen = has_one_name(to).then(Instant::now);
                 to.to_path_buf()
             } else {
                 to.join(below)
@@ -366,6 +387,42 @@ mod tests {
             ],
         ] {
             assert!(scans(root.path(), events), "{events:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_replaced_again_needs_a_scan_only_if_it_was_not_seen_in_time() {
+        let root = ScratchDir::new_named("ignored-replaced").unwrap();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".git/index"), "index").unwrap();
+        std::fs::write(root.join("note.md"), "note").unwrap();
+        std::fs::hard_link(root.join("note.md"), root.join(".git/link")).unwrap();
+
+        for (name, wait, certain) in [
+            (".git/index", SEEN_BEFORE * 2, true),
+            (".git/index", Duration::ZERO, false),
+            (".git/link", SEEN_BEFORE * 2, false),
+        ] {
+            let mut writes = IgnoredWrites::default();
+            let mut noted = Ignored::Dropped;
+            let mut now = Instant::now();
+            for _ in 0..2 {
+                for (kind, path) in [
+                    (CREATE, ".git/index.lock"),
+                    (WRITE, ".git/index.lock"),
+                    (REMOVE, name),
+                    (FROM, ".git/index.lock"),
+                    (TO, name),
+                ] {
+                    let event = notify::Event::new(kind).add_path(root.join(path));
+                    let next = writes.note(now, &event, |path| path.strip_prefix(&root).ok());
+                    if next == Ignored::Uncertain {
+                        noted = next;
+                    }
+                }
+                now = Instant::now() + wait;
+            }
+            assert_eq!(noted == Ignored::Dropped, certain, "{name} after {wait:?}");
         }
     }
 }
