@@ -12,7 +12,7 @@ import { shareAccessRank } from "@dohc/security-contract/share-selector";
 import type { ResendRelayShareInvitationResult, ShareAccess } from "../ipc/bridgeContract";
 import { AutomationShareNote, useAutomationShareCheck } from "./automationShareCheck";
 import { bridge } from "./bridge";
-import { accessOptions } from "./EmailShareForm";
+import { accessOptions, invitationEmailLimitWords } from "./EmailShareForm";
 import { ipcErrorMessage } from "./ipcError";
 import type { RelayShareTarget } from "./RelayShareDialog";
 import {
@@ -290,14 +290,12 @@ export function invitationResendWords(answer: ResendRelayShareInvitationResult):
       return "Email invitation sent.";
     case "unavailable":
       return "This server does not send email.";
-    case "limit": {
-      const { sent, limit, windowHours } = answer.invitationEmailLimit;
-      return `No email sent: ${sent} of ${limit} invitation emails used in the last ${windowHours} ${windowHours === 1 ? "hour" : "hours"}.`;
-    }
     case "recent":
-      return "Sent recently. Wait a minute before trying again.";
+      return "Try again one minute after the last email attempt.";
+    case "limit":
+      return invitationEmailLimitWords(answer.invitationEmailLimit);
     case "failed":
-      return "dohc could not send the email.";
+      return "dohc could not send the email. Try again in a minute.";
   }
 }
 
