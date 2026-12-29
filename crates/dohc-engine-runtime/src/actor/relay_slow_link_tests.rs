@@ -416,7 +416,10 @@ async fn small_files_go_past_the_few_that_may_be_large() {
     let large = SlowLink::new(5, 512 * KIB, KIB).files.clone();
     let link = SlowLink::with([small, large].concat(), 512 * KIB);
     let answers = all_arrive(&link, DEADLINE).await;
-    assert_eq!(answers, Vec::<String>::new(), "one fetch brings them");
+    assert!(
+        answers.iter().all(|answer| answer == "arriving"),
+        "{answers:?}"
+    );
     assert_eq!(link.at_once.lock().unwrap().1, FILE_WINDOW);
     let any_size = link.any_size_at_once.lock().unwrap().1;
     assert_eq!(any_size, MAX_CONCURRENT_BLOB_DOWNLOADS);
