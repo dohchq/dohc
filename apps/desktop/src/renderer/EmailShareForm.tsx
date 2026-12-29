@@ -282,7 +282,7 @@ export function EmailShareForm(props: {
         <label htmlFor={emailId} className="text-[12px] font-medium text-muted">
           Invite by email
         </label>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             ref={field}
             id={emailId}
@@ -309,35 +309,43 @@ export function EmailShareForm(props: {
             }}
             placeholder="name@example.com"
             spellCheck={false}
-            className="h-8 min-w-0 flex-1 rounded-md border border-line bg-bg px-3 text-[13px] text-ink placeholder:text-subtle focus:border-ink"
+            className="h-8 min-w-0 flex-[1_1_10rem] rounded-md border border-line bg-bg px-3 text-[13px] text-ink placeholder:text-subtle aria-invalid:border-danger disabled:opacity-50"
           />
-          <ShareAccessMenu
-            label="Access"
-            access={access}
-            options={options}
-            disabled={phase === "creating"}
-            testId="share-access"
-            width={288}
-            align="end"
-            onPick={(next) => edit(() => setAccess(next))}
-          />
-          <PrimaryButton
-            type="button"
-            className="shrink-0"
-            data-testid="share-create"
-            disabled={busy || waiting}
-            onClick={() => void createShare()}
-          >
-            {phase === "checking"
-              ? "Checking automations…"
-              : phase === "creating"
-                ? canvas
-                  ? "Sharing…"
-                  : "Inviting…"
-                : `${canvas ? "Share" : "Invite"}${note?.warning ? " anyway" : ""}`}
-          </PrimaryButton>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            <ShareAccessMenu
+              label="Access"
+              access={access}
+              options={options}
+              disabled={phase === "creating"}
+              testId="share-access"
+              width={288}
+              align="end"
+              onPick={(next) => edit(() => setAccess(next))}
+            />
+            <PrimaryButton
+              type="button"
+              className="shrink-0"
+              data-testid="share-create"
+              disabled={busy || waiting}
+              onClick={() => void createShare()}
+            >
+              {phase === "checking"
+                ? "Checking automations…"
+                : phase === "creating"
+                  ? canvas
+                    ? "Sharing…"
+                    : "Inviting…"
+                  : `${canvas ? "Share" : "Invite"}${note?.warning ? " anyway" : ""}`}
+            </PrimaryButton>
+          </div>
         </div>
       </div>
+
+      {error ? (
+        <FieldError id={errorId} testId="share-error" className="mt-2">
+          {error.words}
+        </FieldError>
+      ) : null}
 
       {canvas && props.target.kind === "paths" ? (
         <div className="mt-3 flex flex-col gap-3">
@@ -407,11 +415,6 @@ export function EmailShareForm(props: {
         <div className="mt-2">
           <AutomationShareNote note={note} />
         </div>
-      ) : null}
-      {error ? (
-        <FieldError id={errorId} testId="share-error" className="mt-2">
-          {error.words}
-        </FieldError>
       ) : null}
       <div
         data-testid="share-invited"

@@ -227,7 +227,7 @@ function CreateWebhookDialog(props: {
                 setName(event.target.value);
                 if (nameError) setNameError(null);
               }}
-              className="w-full rounded-md border border-line bg-bg px-3 py-2 text-[13px] text-ink placeholder:text-subtle focus:border-ink disabled:opacity-50"
+              className="w-full rounded-md border border-line bg-bg px-3 py-2 text-[13px] text-ink placeholder:text-subtle aria-invalid:border-danger disabled:opacity-50"
             />
             {nameError ? (
               <FieldError id={`${id}-name-error`} testId="incoming-webhook-name-error">
@@ -257,7 +257,7 @@ function CreateWebhookDialog(props: {
                 setCollectionPath(event.target.value);
                 if (collectionError) setCollectionError(null);
               }}
-              className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-[13px] text-ink placeholder:text-subtle focus:border-ink disabled:opacity-50"
+              className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-[13px] text-ink placeholder:text-subtle aria-invalid:border-danger disabled:opacity-50"
             />
             {collectionError ? (
               <FieldError id={`${id}-collection-error`} testId="incoming-webhook-collection-error">
@@ -309,7 +309,7 @@ function CreateWebhookDialog(props: {
                     setFormFields(event.target.value);
                     if (fieldsError) setFieldsError(null);
                   }}
-                  className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-[13px] text-ink placeholder:text-subtle focus:border-ink disabled:opacity-50"
+                  className="w-full rounded-md border border-line bg-bg px-3 py-2 font-mono text-[13px] text-ink placeholder:text-subtle aria-invalid:border-danger disabled:opacity-50"
                 />
                 {fieldsError ? (
                   <FieldError id={`${id}-fields-error`} testId="incoming-webhook-form-fields-error">

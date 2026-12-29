@@ -65,6 +65,7 @@ import { views, type ReadProblem } from "../server/workspaceData";
 import { uniqueSketchPath } from "../sketches/sketchList";
 import { useExpectSketch } from "../sketches/useExpectSketch";
 import { useTheme } from "../theme";
+import { useAccessibilityTextSize, useLineClamp } from "../textScale";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { fileRoute } from "../workspace/fileRoute";
 import { collectionRoute } from "../collections/collectionRoute";
@@ -82,6 +83,7 @@ import {
   flattenHomeTree,
   homeItems,
   keepHomeItems,
+  nameHomeTree,
   NO_HOME_ITEMS,
   prepareHomeTree,
   revealedPages,
@@ -89,6 +91,7 @@ import {
   type HomeItem,
   type HomeRow,
   type HomeSection,
+  type HomeTree,
 } from "./homeModel";
 import { RowPressable, useRowPress } from "../useRowPress";
 import { Rotating } from "../Rotating";
@@ -360,11 +363,18 @@ function Files({
   );
   const { canvases, deleted } = useCanvasSession().home;
   const names = useMemo(() => canvasNames({ canvases, deleted }), [canvases, deleted]);
-  const treeForNames = useMemo(
-    () => (state.value ? prepareHomeTree(state.value, docCollectionPaths) : null),
-    [state.value, docCollectionPaths],
+  // The last listing's tree, so a changed file sorts only what changed. Another sign-in's or workspace's starts afresh.
+  const lastTree = useRef<{ data: unknown; tree: HomeTree | null }>({ data: null, tree: null });
+  const sortedTree = useMemo(() => {
+    const previous = lastTree.current.data === data ? lastTree.current.tree : null;
+    const tree = state.value ? prepareHomeTree(state.value, docCollectionPaths, previous) : null;
+    lastTree.current = { data, tree };
+    return tree;
+  }, [data, state.value, docCollectionPaths]);
+  const homeTree = useMemo(
+    () => (sortedTree ? nameHomeTree(sortedTree, names) : null),
+    [sortedTree, names],
   );
-  const homeTree = useMemo(() => treeForNames?.(names), [treeForNames, names]);
   const rows = useMemo(
     () => (homeTree ? flattenHomeTree(homeTree, expanded, showAllOthers, showAllSketches) : null),
     [homeTree, expanded, showAllOthers, showAllSketches],
@@ -552,6 +562,9 @@ function Files({
     documentCollections,
   ]);
   const handlers = useLatest({ startNewSketch });
+  const roomy = useAccessibilityTextSize();
+  const lines = roomy ? undefined : 1;
+  const showWait = data !== null && covered === null && !refresh?.refreshing;
   useLayoutEffect(() => {
     newSketch.current = canCreateSketch ? () => void handlers.current.startNewSketch() : null;
     onCanCreateSketch(canCreateSketch);
@@ -565,7 +578,7 @@ function Files({
       switch (item.kind) {
         case "captures":
           return (
-            <Pressable
+            <RowPressable
               onPress={() => captureQueue.wake(workspaceId)}
               android_ripple={ripple(theme)}
               style={({ pressed }) => [
@@ -574,27 +587,33 @@ function Files({
                 pressFill(theme, pressed),
               ]}
               accessibilityRole="button"
+              accessibilityState={{ busy: item.sending }}
             >
               {item.sending ? <ActivityIndicator size="small" /> : null}
-              <Text style={[styles.captureText, { color: theme.muted }]} numberOfLines={1}>
+              <Text style={[styles.captureText, { color: theme.muted }]} numberOfLines={lines}>
                 {item.sending
                   ? workspaceWords.captureSending(item.count)
                   : workspaceWords.captureWaiting(item.count)}
               </Text>
-            </Pressable>
+            </RowPressable>
           );
         case "refused": {
           const capture = item.capture;
           return (
             <View
-              style={[styles.captureRow, { backgroundColor: theme.panel, borderColor: theme.line }]}
+              style={[
+                styles.captureRow,
+                roomy && styles.wrapActions,
+                { backgroundColor: theme.panel, borderColor: theme.line },
+              ]}
             >
               <Text
                 style={[
                   styles.captureText,
+                  roomy && styles.fullLine,
                   { color: capture.stage === "queued" ? theme.muted : theme.danger },
                 ]}
-                numberOfLines={capture.stage === "queued" ? 2 : 6}
+                numberOfLines={roomy ? undefined : capture.stage === "queued" ? 2 : 6}
               >
                 {capture.stage === "queued"
                   ? workspaceWords.capturePhotoWaitingFor(captureTitle(capture))
@@ -624,7 +643,7 @@ function Files({
             />
           );
         case "hold":
-          return <HoldRow />;
+          return <HoldRow indicator={showWait} />;
         case "retry":
           return item.section === "apps" ? (
             <RetryRow label={appsFailed} onRetry={retryApps} />
@@ -638,6 +657,7 @@ function Files({
         case "app":
           return (
             <AppRow
+              roomy={roomy}
               app={item.app}
               update={item.update}
               name={appName(item.app)}
@@ -652,6 +672,7 @@ function Files({
         case "file":
           return (
             <Row
+              roomy={roomy}
               row={item.row}
               onPress={press}
               onPressIn={pressInRow}
@@ -674,7 +695,7 @@ function Files({
               accessibilityRole="button"
               {...(item.section === "other" ? { accessibilityLabel: label } : {})}
             >
-              <Text style={[styles.name, { color: theme.accent }]} numberOfLines={1}>
+              <Text style={[styles.name, { color: theme.accent }]} numberOfLines={lines}>
                 {label}
               </Text>
             </RowPressable>
@@ -688,14 +709,17 @@ function Files({
               android_ripple={ripple(theme)}
               style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
               accessibilityRole="button"
-              accessibilityLabel={workspaceWords.newSketch}
+              accessibilityState={{ busy: item.creating }}
+              accessibilityLabel={
+                item.creating ? workspaceWords.creatingSketch : workspaceWords.newSketch
+              }
             >
               {item.creating ? (
                 <ActivityIndicator size="small" />
               ) : (
                 <Plus size={18} color={theme.accent} strokeWidth={2} />
               )}
-              <Text style={[styles.name, { color: theme.accent }]} numberOfLines={1}>
+              <Text style={[styles.name, { color: theme.accent }]} numberOfLines={lines}>
                 {item.creating ? workspaceWords.creatingSketch : workspaceWords.newSketch}
               </Text>
             </RowPressable>
@@ -715,7 +739,7 @@ function Files({
               accessibilityLabel={item.name}
             >
               <Table2 size={18} color={theme.ink} strokeWidth={1.9} />
-              <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
+              <Text style={[styles.name, { color: theme.ink }]} numberOfLines={lines}>
                 {item.name}
               </Text>
             </RowPressable>
@@ -730,6 +754,9 @@ function Files({
     },
     [
       theme,
+      roomy,
+      lines,
+      showWait,
       landing,
       captureQueue,
       workspaceId,
@@ -773,6 +800,7 @@ const NO_LIST: readonly never[] = [];
 
 function DeletedFilesRow() {
   const theme = useTheme();
+  const lines = useLineClamp(1);
   const router = useRouter();
   return (
     <RowPressable
@@ -782,7 +810,7 @@ function DeletedFilesRow() {
       accessibilityRole="button"
     >
       <Trash2 size={18} color={theme.muted} strokeWidth={1.9} />
-      <Text style={[styles.name, styles.rowMain, { color: theme.ink }]} numberOfLines={1}>
+      <Text style={[styles.name, styles.rowMain, { color: theme.ink }]} numberOfLines={lines}>
         {confirmWords.recentlyDeleted}
       </Text>
       <ChevronRight size={16} color={theme.subtle} strokeWidth={2} />
@@ -796,6 +824,7 @@ const DELETED_FOOTER = <DeletedFilesRow />;
  * and otherwise opens its review, or its newer version's, and says that it waits for one.
  */
 const AppRow = memo(function AppRow(props: {
+  roomy: boolean;
   app: PhoneApp;
   update: PhoneApp | null;
   name: string;
@@ -804,12 +833,13 @@ const AppRow = memo(function AppRow(props: {
   onPressIn(publicationId: string): void;
   actions: ReturnType<typeof useOpenApp>;
 }) {
-  const { update, name, approvedBefore, onPressIn, actions } = props;
+  const { update, name, approvedBefore, onPressIn, actions, roomy } = props;
   const note = props.unsent ? appWords.notSentLatest : null;
   const theme = useTheme();
   const opens = props.app.approved;
   const app = opens ? props.app : (update ?? props.app);
   const state = appState(app, approvedBefore);
+  const wrap = roomy && opens && update !== null;
   const main = (
     <RowPressable
       onPressIn={opens ? undefined : () => onPressIn(app.publicationId)}
@@ -819,6 +849,7 @@ const AppRow = memo(function AppRow(props: {
         styles.row,
         styles.app,
         opens ? styles.appOpens : null,
+        wrap && styles.fullLine,
         pressFill(theme, pressed),
       ]}
       accessibilityRole="button"
@@ -826,16 +857,22 @@ const AppRow = memo(function AppRow(props: {
     >
       <AppWindow size={18} color={theme.ink} strokeWidth={1.9} />
       <View style={styles.names}>
-        <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
+        <Text style={[styles.name, { color: theme.ink }]} numberOfLines={roomy ? undefined : 1}>
           {name}
         </Text>
         {note ? (
-          <Text style={[styles.note, { color: theme.subtle }]} numberOfLines={1}>
+          <Text
+            style={[styles.note, { color: theme.subtle }]}
+            numberOfLines={roomy ? undefined : 1}
+          >
             {note}
           </Text>
         ) : null}
+        {roomy && state ? (
+          <Text style={[styles.note, { color: theme.accent }]}>{state}</Text>
+        ) : null}
       </View>
-      {state ? (
+      {!roomy && state ? (
         <Text
           style={[note ? styles.state : styles.detail, { color: theme.accent }]}
           numberOfLines={note ? 2 : 1}
@@ -846,7 +883,7 @@ const AppRow = memo(function AppRow(props: {
     </RowPressable>
   );
   return opens ? (
-    <View style={styles.rowWrap}>
+    <View style={[styles.rowWrap, wrap && styles.wrapActions]}>
       {main}
       {update ? (
         <SpringPressable
@@ -879,6 +916,7 @@ const AppRow = memo(function AppRow(props: {
 
 function UnsentRow({ name }: { name: string }) {
   const theme = useTheme();
+  const lines = useLineClamp(1);
   return (
     <View
       style={[styles.row, styles.app]}
@@ -887,7 +925,7 @@ function UnsentRow({ name }: { name: string }) {
     >
       <AppWindow size={18} color={theme.subtle} strokeWidth={1.9} />
       <View style={styles.names}>
-        <Text style={[styles.name, { color: theme.muted }]} numberOfLines={1}>
+        <Text style={[styles.name, { color: theme.muted }]} numberOfLines={lines}>
           {name}
         </Text>
         <Text style={[styles.note, { color: theme.subtle }]}>{appWords.notSent}</Text>
@@ -897,12 +935,14 @@ function UnsentRow({ name }: { name: string }) {
 }
 
 const Row = memo(function Row({
+  roomy,
   row,
   onPress,
   onPressIn,
   onActions,
   busy,
 }: {
+  roomy: boolean;
   row: HomeRow;
   onPress(row: HomeRow): void;
   onPressIn?(row: HomeRow): void;
@@ -915,7 +955,13 @@ const Row = memo(function Row({
     onPress: () => onPress(row),
   });
   const depth = row.kind === "folder" || row.kind === "page" ? row.depth : 0;
+  const folder = row.kind === "sketch" || row.kind === "other" ? row.folder : "";
   const Icon = row.kind === "folder" ? (row.open ? FolderOpen : Folder) : kindIcon(row.path);
+  const name = (
+    <Text style={[styles.name, { color: theme.ink }]} numberOfLines={roomy ? undefined : 1}>
+      {row.name}
+    </Text>
+  );
   const content = (
     <>
       <View style={styles.chevron}>
@@ -926,12 +972,17 @@ const Row = memo(function Row({
         ) : null}
       </View>
       <Icon size={18} color={row.kind === "folder" ? theme.ink : theme.subtle} strokeWidth={1.9} />
-      <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
-        {row.name}
-      </Text>
-      {(row.kind === "sketch" || row.kind === "other") && row.folder ? (
+      {roomy && folder ? (
+        <View style={styles.names}>
+          {name}
+          <Text style={[styles.note, { color: theme.subtle }]}>{folder}</Text>
+        </View>
+      ) : (
+        name
+      )}
+      {!roomy && folder ? (
         <Text style={[styles.detail, { color: theme.subtle }]} numberOfLines={1}>
-          {row.folder}
+          {folder}
         </Text>
       ) : null}
     </>
@@ -956,7 +1007,11 @@ const Row = memo(function Row({
     ) : null;
   const style = [
     styles.row,
-    { paddingLeft: 8 + depth * 20, paddingRight: actionButton ? 4 : 16 },
+    // Deep folders must leave room for a name and its actions even on a narrow phone.
+    {
+      paddingLeft: 8 + Math.min(depth, 5) * (roomy ? 10 : 20),
+      paddingRight: actionButton ? 4 : 16,
+    },
     actionButton ? styles.rowMain : null,
   ];
   const main = (
@@ -965,7 +1020,7 @@ const Row = memo(function Row({
       android_ripple={ripple(theme)}
       style={[style, pressFill(theme, press.pressed)]}
       accessibilityRole="button"
-      accessibilityLabel={row.name}
+      accessibilityLabel={folder ? `${row.name}, ${folder}` : row.name}
       accessibilityState={row.kind === "folder" ? { expanded: row.open } : undefined}
     >
       {content}
@@ -986,6 +1041,8 @@ const styles = StyleSheet.create({
   content: { flexGrow: 1 },
   headerRight: { flexDirection: "row", alignItems: "center" },
   rowWrap: { flexDirection: "row", alignItems: "center", paddingRight: 4 },
+  wrapActions: { flexWrap: "wrap", justifyContent: "flex-end" },
+  fullLine: { flexBasis: "100%" },
   rowMain: { flex: 1 },
   rowMenu: { minWidth: TOUCH, minHeight: TOUCH, alignItems: "center", justifyContent: "center" },
   row: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: TOUCH, paddingRight: 16 },

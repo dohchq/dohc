@@ -9,14 +9,13 @@
 /* The number has its own target above the label. Neither it nor its removal moves a tab. */
 .cv-needs-badge {
   position:absolute;top:-12px;right:0;min-width:24px;height:24px;
-  display:grid;place-items:center;cursor:pointer;border-radius:14px;
+  display:grid;place-items:center;cursor:pointer;border-radius:14px;outline-offset:-2px;
   & b {
     min-width:17px;padding:0 4px;border-radius:10px;font-size:11px;font-weight:650;line-height:17px;
     font-variant-numeric:tabular-nums;color:var(--cv-card);background:var(--cv-accent);
     box-shadow:0 0 0 2px var(--cv-card);
   }
   &:is(:hover,[aria-expanded=true]) b {background:var(--cv-ink)}
-  &:focus-visible {outline:2px solid var(--cv-accent);outline-offset:-2px}
 }
 .cv-strip > .cv-needs-badge {z-index:1;left:20px;right:auto;top:-6px}
 .cv-footer .cv-needs,.cv-top .cv-needs {
@@ -67,7 +66,8 @@
   display:inline-flex;align-items:center;gap:4px;vertical-align:baseline;padding:0 5px;
   color:var(--cv-accent);background:var(--cv-hover);border-radius:6px;cursor:pointer;
   font-size:12px;font-weight:550;line-height:21px;
-  &:hover,&[aria-expanded=true] {background:color-mix(in srgb,var(--cv-accent) 12%,transparent)}
+  &:hover {background:var(--dohc-selected)}
+  &[aria-expanded=true] {background:color-mix(in srgb,var(--cv-accent) 12%,transparent)}
   &[aria-expanded=true] > svg:last-child {transform:rotate(180deg)}
 }
 .cv-needs-details {

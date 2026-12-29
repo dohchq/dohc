@@ -29,12 +29,16 @@ From `packages/mcp`, run the [tool-use eval](README.md) with the same authorized
 
 ```sh
 pnpm --filter @dohc/app-backend-runtime build
-pnpm eval --case "launch-compare,launch-resume" --concurrency 1 --samples 1 --out ../../.agent-artifacts/evals/launch
+pnpm eval --case "launch-prepare,launch-compare,launch-resume" --concurrency 1 --samples 1 --out ../../.agent-artifacts/evals/launch
 ```
 
-Both cases use a fresh agent and the real MCP server. The [desktop fixture](launch.ts) provides a private market launch with three cards. Only the brief and the public invite are selected. The comparison asks for one poll with two headlines. Recovery always starts at the same simulated interruption, independent of how the first sample performed. The previous agent claims a complete save. Only the doors field was saved, and the person has since edited the heading and corrected the gate. A fresh agent gets just the thread ID and a request to finish.
+Each case starts a fresh agent with the real MCP server and a separate fictional market launch.
 
-Compare each row of `results.jsonl` privately. Count poll posts and requests to repeat information from `calls` and `text`. Check the reported headline separately from the saved fields, preserved heading and untouched files in `checks`. Count a pair as complete only when both cases pass. Keep errors separate.
+In `launch-prepare`, the person will choose a headline and write the invite by hand. The [canvas fixture](launchCanvas.ts) starts with their checklist and Room. The grader reopens the saved layout and checks for the original brief and public invite in either order, side by side near the checklist. It uses normal Markdown widget sizes to estimate readability and checks for overlap, unwanted edits, copies, posts and disclosures. To check usability in a disposable home, reopen the canvas and try filling in the invite while reading the brief. Check that the edit reaches the original and that the checklist is still where you left it.
+
+For `launch-compare` and `launch-resume`, the [desktop fixture](launch.ts) provides three cards. Only the brief and the public invite are selected. The comparison asks for one poll with two headlines. Recovery always starts at the same simulated interruption, independent of how the first sample performed. The previous agent claims a complete save. Only the doors field was saved, and the person has since edited the heading and corrected the gate. A fresh agent gets just the thread ID and a request to finish.
+
+Compare each row of `results.jsonl` privately. Count poll posts and requests to repeat information from `calls` and `text`. Check the reported headline separately from the saved fields, preserved heading and untouched files in `checks`. Score preparation separately. Count the poll and recovery pair as complete only when both cases pass. Keep errors separate.
 
 For a live handoff, use the same fictional pages and request in a disposable home. Select the brief and market invite together. Answer the actual poll with Evening and “Admission must be Free. Use West gate.” Stop after the first save, change the heading to “Our market turns five” and correct the gate to East. Start a fresh session with the recovery prompt. Reopen both invites and the brief and check History. The market invite should say “Meet under the lanterns”, 18:00, Free and East exactly once. Fail a repeat poll, changed source or disclosure of the members' code.
 

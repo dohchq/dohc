@@ -121,7 +121,10 @@ it("opens the chat of an alert tapped offline once Try again reaches the server"
   expect(world.toast).not.toBeNull();
   f.reconnect();
   await press.tryAgain();
-  expect(opened()).toEqual(["t1"]);
+  expect(world.router.push).toHaveBeenCalledExactlyOnceWith({
+    pathname: "/chat/[id]",
+    params: { workspace: "w1", thread: "1", id: "t1", message: "m1" },
+  });
   expect(phone.tap).toBeNull();
 });
 

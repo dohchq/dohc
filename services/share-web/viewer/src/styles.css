@@ -87,7 +87,28 @@
 body { margin: 0; min-width: 320px; min-height: 100vh; }
 button, a { font: inherit; }
 input, textarea, select { font-family: inherit; }
-button:focus-visible, a:focus-visible { outline: 2px solid var(--viewer-accent); outline-offset: 2px; }
+button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--viewer-accent); outline-offset: 2px; }
+@media (forced-colors: none) {
+  /* Text fields match :focus-visible even on a click. Trace the existing edge once. */
+  :is(.comment-composer input, .chat-composer textarea, .link-channel-name input,
+      .collection-file-editor textarea, .named-collection :where(input:not([type="checkbox"], [type="radio"], [type="file"]), textarea),
+      .unsent-edits textarea, .app-sign-in input, .join-form input):focus,
+  .link-page .comment-composer:has(#comment-body:focus) {
+    outline: 1px solid var(--viewer-subtle);
+    outline-offset: -1px;
+    box-shadow: 0 0 0 3px var(--viewer-hover);
+  }
+  .app-sign-in input[aria-invalid="true"]:focus { outline-color: var(--viewer-danger); }
+  .link-page .comment-composer:has(#comment-body:focus) #comment-body { outline: none; }
+  /* A line in the margin marks the active editor without framing the whole page. */
+  .named-body-editor { position: relative; }
+  .named-body-editor .ProseMirror:focus { outline: none; }
+  .named-body-editor:focus-within::before { content: ""; position: absolute; inset: 0 auto 0 -10px; width: 2px; border-radius: 1px; background: var(--viewer-subtle); pointer-events: none; }
+}
+@media (forced-colors: active) {
+  .named-body-editor .ProseMirror:focus, :is(input, textarea):focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  :is(button, a):is([aria-current="page"], [aria-selected="true"], [aria-pressed="true"], .icon-button.on):not(:focus-visible) { outline: 1px solid ButtonText; outline-offset: -2px; }
+}
 
 .viewer { min-height: 100vh; }
 header {
@@ -190,7 +211,7 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
 .tile.warn { color: var(--viewer-warning); }
 
 .link-page .handoff-button, .state-page .handoff-button { display: inline-flex; height: 32px; align-items: center; justify-content: center; gap: 8px; border-radius: 6px; padding: 0 12px; font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; transition: background-color 80ms; }
-.link-page .handoff-button.primary:hover { opacity: 1; }
+.link-page .handoff-button.primary:enabled:hover { background: color-mix(in srgb, var(--viewer-accent) 90%, var(--viewer-paper)); opacity: 1; }
 .link-page .handoff-button.secondary, .state-page .handoff-button.secondary { border-color: var(--viewer-line); background: var(--viewer-paper); color: var(--viewer-ink); }
 .link-page .handoff-button.secondary:hover, .state-page .handoff-button.secondary:hover { background: var(--viewer-hover); }
 .link-page .handoff-button:disabled { border-color: var(--viewer-line); background: var(--viewer-line); color: var(--viewer-subtle); opacity: 1; }
@@ -198,6 +219,8 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
 .icon-button:hover { background: var(--viewer-hover); color: var(--viewer-ink); }
 .icon-button.on { background: var(--viewer-selected); color: var(--viewer-ink); }
 .icon-button.agent { color: var(--viewer-agent); }
+:is(.icon-button, .menu-item, .toolbar-button, .tree button, .handoff-button.secondary):enabled:active { background: var(--viewer-selected); color: var(--viewer-ink); }
+.link-page .handoff-button.primary:enabled:active { background: color-mix(in srgb, var(--viewer-accent) 82%, var(--viewer-paper)); }
 
 .link-page > nav { width: 248px; flex: none; overflow-y: auto; border-right: 1px solid var(--viewer-line); padding: 10px 4px 8px; background: var(--viewer-panel); }
 .link-page .tree ul { padding-left: 20px; }
@@ -321,10 +344,11 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
 .app-landing-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .app-landing-head h1 { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: 18px; font-weight: 600; line-height: 1.3; }
 .app-landing-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.app-sign-in { display: flex; width: 100%; flex-direction: column; gap: 8px; }
+.app-sign-in { display: flex; width: 100%; min-width: 0; flex-direction: column; gap: 8px; overflow-wrap: anywhere; }
+.app-sign-in-account { display: grid; gap: 8px; }
+.link-page .app-sign-in .handoff-button { height: auto; min-height: 32px; max-width: 100%; padding-block: 6px; white-space: normal; }
 .app-sign-in label { color: var(--viewer-muted); font-size: 12px; font-weight: 500; }
-.app-sign-in input { height: 32px; border: 1px solid var(--viewer-line-strong); border-radius: 6px; padding: 0 10px; background: var(--viewer-field); color: var(--viewer-ink); font: inherit; font-size: 13px; }
-.app-sign-in input:focus-visible { outline: 2px solid var(--viewer-accent); outline-offset: 1px; }
+.app-sign-in input { min-width: 0; height: 32px; border: 1px solid var(--viewer-line-strong); border-radius: 6px; padding: 0 10px; background: var(--viewer-field); color: var(--viewer-ink); font: inherit; font-size: 13px; }
 .app-sign-in input[aria-invalid="true"] { border-color: var(--viewer-danger); }
 .column > section[aria-label="Shared app"] .app-sign-in p.app-sign-in-error { display: flex; align-items: flex-start; gap: 4px; color: var(--viewer-danger); font-size: 12px; }
 .app-sign-in-error .icon { flex: none; margin-top: 3px; }
@@ -345,9 +369,7 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
 .link-page .comment-list { margin-bottom: 0; }
 .link-page .comment-row { border: 0; padding: 0; }
 .link-page .comment-composer { flex: none; max-height: 60%; overflow-y: auto; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 8px; margin: 0 12px 12px; border: 1px solid var(--viewer-line); border-radius: 8px; padding: 8px; background: var(--viewer-paper); }
-/* The composer shows focus on its frame, where the text goes. */
-.link-page .comment-composer:focus-within { border-color: var(--viewer-ink); }
-.link-page #comment-body { grid-area: 1 / 1 / 2 / 3; min-height: 64px; max-height: min(140px, 28dvh); field-sizing: content; border: 0; padding: 2px; background: transparent; outline: none; resize: none; }
+.link-page #comment-body { grid-area: 1 / 1 / 2 / 3; min-height: 64px; max-height: min(140px, 28dvh); field-sizing: content; border: 0; padding: 2px; background: transparent; resize: none; }
 .link-page .comment-composer label[for="comment-body"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .link-page .comment-composer label[for="comment-name"] { grid-area: 2 / 1 / 3 / 3; margin-top: 2px; }
 .link-page #comment-name { grid-area: 3 / 1; height: 30px; padding: 0 8px; }
@@ -357,7 +379,7 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
 .link-page .comment-submit-row button { height: 30px; border-radius: 6px; padding: 0 10px; font-weight: 500; }
 
 .popover { position: absolute; top: 48px; right: 12px; z-index: 30; width: 360px; max-width: calc(100% - 24px); max-height: calc(100% - 60px); overflow-y: auto; border: 1px solid var(--viewer-line); border-radius: 12px; padding: 16px; background: var(--viewer-panel); box-shadow: var(--viewer-shadow); }
-.popover.link-more { width: 232px; border-radius: 8px; padding: 4px; }
+.popover.link-more { width: 264px; border-radius: 8px; padding: 4px; }
 /* The leading apps sit in the page, under anything that opens over it. */
 .popover.apps-lead { z-index: 10; top: 96px; right: auto; left: 50%; width: min(440px, calc(100% - 32px)); transform: translateX(-50%); box-shadow: none; }
 .menu-item, .link-page .link-more .handoff-open { display: flex; width: 100%; height: 32px; align-items: center; justify-content: flex-start; gap: 8px; border: 0; border-radius: 6px; padding: 0 8px; background: transparent; color: var(--viewer-muted); cursor: pointer; font-size: 13px; font-weight: 400; }
@@ -380,8 +402,7 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
 .link-page .named-document-status.stopped { margin: 0 0 12px; color: var(--viewer-ink); font-size: 13px; }
 .link-page .named-document > .handoff-button { align-self: flex-start; margin-bottom: 16px; }
 .link-page .named-body-editor { border: 0; }
-/* The caret shows where typing goes, so the text takes no ring of its own. */
-.link-page .named-body-editor .ProseMirror { min-height: 240px; overflow-wrap: anywhere; padding: 0; outline: none; caret-color: var(--viewer-ink); white-space: pre-wrap; }
+.link-page .named-body-editor .ProseMirror { min-height: 240px; overflow-wrap: anywhere; padding: 0; caret-color: var(--viewer-ink); white-space: pre-wrap; }
 .edit-alert { margin: 0 0 16px; color: var(--viewer-danger); }
 .link-page .edit-notice { position: absolute; top: 48px; right: 12px; z-index: 15; display: flex; width: 360px; max-width: calc(100% - 24px); align-items: flex-start; gap: 12px; border: 1px solid var(--viewer-line); border-radius: 12px; padding: 12px; background: var(--viewer-panel); box-shadow: var(--viewer-shadow); color: var(--viewer-muted); font-size: 12px; }
 .edit-notice { text-wrap: pretty; }
@@ -411,7 +432,11 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
 .pending-ring { width: 12px; height: 12px; flex: none; border: 1.5px solid var(--viewer-line-strong); border-top-color: var(--viewer-subtle); border-radius: 50%; animation: viewer-spin 900ms linear infinite; }
 @keyframes viewer-appear { from { opacity: 0; } }
 @keyframes viewer-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .pending-state { animation-duration: 0.001ms; } .pending-ring { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .pending-state { animation-duration: 0.001ms; }
+  .pending-ring { animation: none; }
+  :is(.link-page, .state-page) .handoff-button, .icon-button, .toolbar-button { transition: none; }
+}
 
 @media (pointer: coarse), (max-width: 720px) {
   .comment-composer input, .comment-composer textarea, .collection-file-editor textarea, .named-sign-in input, .password-field input, .named-collection select, .named-cell-editor :is(input:not([type="checkbox"]), textarea), .app-sign-in input { font-size: 16px; }
@@ -435,7 +460,7 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
   .column.app-landing-column { padding: 16px max(16px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   .app-landing-actions { flex-direction: column; }
   .app-landing-actions .handoff-button { width: 100%; }
-  .app-sign-in input { min-height: 44px; }
+  .app-sign-in input, .link-page .app-sign-in .handoff-button { min-height: 44px; }
   .page-title, .link-page :is(.markdown, .ProseMirror) h1 { font-size: 28px; }
   .link-page > nav { position: fixed; inset: 0 auto 0 0; z-index: 35; width: 284px; border-bottom: 0; padding-left: max(12px, env(safe-area-inset-left)); padding-bottom: calc(12px + env(safe-area-inset-bottom)); box-shadow: var(--viewer-shadow); }
   .backdrop { background: var(--viewer-scrim); }

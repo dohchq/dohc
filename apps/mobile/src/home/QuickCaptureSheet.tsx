@@ -424,6 +424,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     if (canvasHome) destinations.unshift(canvasHome);
     const options = destinations.map((to) => ({
       label: canvasHome || home?.canvas ? label(to) : to.name,
+      selected: to.id === home?.id && to.canvas?.objectId === home?.canvas?.objectId,
     }));
     const stillOpen = showing();
     choosing.current = true;
@@ -615,7 +616,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
 const styles = StyleSheet.create({
   form: { padding: 16, gap: 10, paddingBottom: 48 },
   details: { gap: 10 },
-  photo: { flexDirection: "row", alignItems: "center", gap: 12 },
+  photo: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 },
   remove: { alignSelf: "center" },
   picture: { width: 96, height: 96, borderRadius: 10 },
   preparing: { alignSelf: "flex-start", height: TOUCH },

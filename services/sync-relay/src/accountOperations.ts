@@ -13,7 +13,7 @@ import { isChatRunnerAgentId } from "@dohc/workspace-contracts/chat-wakes";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import type { ChatChannelType, ChatMessage, ChatThread } from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
-import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
+import { PhoneThreadKnown, phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import {
   ChatsLiveAdapter,
   DaemonRefusalError,
@@ -56,6 +56,7 @@ import { commandStages, judgeOperation, readStages, receiptReader } from "./oper
 import { untilAborted } from "./namedLiveFrameHost";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
+import { threadForPhone } from "./threadBlocks";
 
 // The reads an account makes through this server's copy of a workspace it
 // owns. The caller authenticates the account and decides what it can reach;
@@ -68,6 +69,7 @@ export type AccountOperationResult =
   | (Extract<CliResultByVerb["documentRead"], { ok: true }> & { objectId: string })
   | Extract<CliResultByVerb["fileChats"], { ok: true }>
   | ChatThreadResult
+  | ReturnType<typeof threadForPhone>
   | PhoneGroupsResult
   | (Extract<FileListResult, { ok: true }> & { settled?: true })
   | Extract<FileListResult, { ok: false }>
@@ -200,7 +202,10 @@ type ParsedOperation = {
     operation: Operation;
     args: ReturnType<(typeof serverOperationArgsSchemas)[Operation]["parse"]>;
   };
-}[ServerOperation];
+}[ServerOperation] & {
+  /** The blocks of the thread the phone says it holds (threadBlocks.ts). */
+  known?: readonly string[];
+};
 
 export const ACCOUNT_READ_DEADLINE_MS = 12_000;
 
@@ -233,7 +238,7 @@ export async function runAccountOperation(
   server: { storage: SyncRelayStorage; copies: ServerCopies },
   input: AccountOperationInput,
 ): Promise<{ result: AccountOperationResult; cursor: string }> {
-  const request = parseOperation(input.operation, input.args);
+  const request = parseOperation(input.operation, input.args, input.visitor.phone);
   const signal = input.visitor.signal;
   const authorize = () => untilAborted(input.authorize(), signal);
   const spent: string[] = [];
@@ -330,11 +335,21 @@ export function copyIsCurrent(storage: SyncRelayStorage, replica: AutomationRepl
   );
 }
 
-function parseOperation(operation: string, args: unknown): ParsedOperation {
+function parseOperation(operation: string, args: unknown, phone: boolean): ParsedOperation {
   if (!isAccountOperation(operation)) throw notFound();
-  const parsed = serverOperationArgsSchemas[operation].safeParse(args);
-  if (!parsed.success) throw badRequest(`the arguments do not fit ${operation}`);
-  return { operation, args: parsed.data } as ParsedOperation;
+  const misfit = () => badRequest(`the arguments do not fit ${operation}`);
+  let asked = args;
+  let known: readonly string[] | undefined;
+  // Only a phone's thread read says what it holds. The operation itself takes no such argument.
+  if (phone && operation === "chat" && typeof args === "object" && args && "known" in args) {
+    const { known: held, ...rest } = args;
+    known = PhoneThreadKnown.safeParse(held).data;
+    if (!known || !("threadId" in rest)) throw misfit();
+    asked = rest;
+  }
+  const parsed = serverOperationArgsSchemas[operation].safeParse(asked);
+  if (!parsed.success) throw misfit();
+  return { operation, args: parsed.data, known } as ParsedOperation;
 }
 
 async function answer(
@@ -372,6 +387,7 @@ async function answer(
         if (visitor.phone && read.ok)
           await hideUnpublishedAnswers(storage, replica, read, visitor.signal);
         if ("stream" in read) return phoneWire("chatStream", read);
+        if (visitor.phone && read.ok) return threadForPhone(read, request.known);
         return phoneWire(
           "chatThread",
           read.ok || !(await chatMissing(chats, request.args))

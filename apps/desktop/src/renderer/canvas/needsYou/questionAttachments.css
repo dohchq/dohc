@@ -5,7 +5,8 @@
   min-width:0;overflow:hidden;border-radius:9px;border:1px solid var(--cv-line);
   cursor:zoom-in;text-align:left;color:var(--cv-ink);
   &:only-child {grid-column:1/-1}
-  &:hover {background:var(--cv-hover);border-color:var(--cv-accent)}
+  &:hover {background:var(--cv-hover)}
+  &:active {background:var(--dohc-selected)}
   & > span:first-child {
     display:flex;align-items:center;justify-content:center;height:clamp(88px,16vh,136px);background:var(--cv-paper);
   }
@@ -14,4 +15,5 @@
     padding:6px 8px;font-size:12px;font-weight:500;
     & svg {flex:none;color:var(--cv-muted)}
   }
+  &:hover > span:last-child svg {color:var(--cv-ink)}
 }

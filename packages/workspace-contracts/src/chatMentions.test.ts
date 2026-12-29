@@ -44,6 +44,11 @@ describe("shared mention scanning", () => {
       "agent:default",
       "user:you",
     ]);
+    // Of two candidates with one handle, the first is named, also once an unknown name has read the whole list.
+    const twins = [you, { ...agent, handle: "You" }];
+    expect(findMentions("@nobody @you", twins).map((mention) => mention.candidate.id)).toEqual([
+      "user:you",
+    ]);
   });
 
   it("makes inline code and both fence styles inert", () => {

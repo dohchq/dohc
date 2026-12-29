@@ -13,7 +13,9 @@ unless tests
   tests.add_dependency(app)
 end
 group = project.main_group[name] || project.main_group.new_group(name, File.join(root, 'uitests'), :absolute)
-Dir[File.join(root, 'uitests/*.swift')].sort.each do |path|
+# PastedPictureTests calls these two directly, since a UI test can't reach the app's own code.
+sources = %w[PastedPicture PictureFile].map { |file| File.join(root, "modules/chat-composer/ios/#{file}.swift") }
+(Dir[File.join(root, 'uitests/*.swift')].sort + sources).each do |path|
   next if group.files.any? { |file| file.real_path.to_s == path }
   tests.add_file_references([group.new_reference(path, :absolute)])
 end

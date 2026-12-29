@@ -101,11 +101,19 @@ function engineChats(client: AutomationReplica["client"], workspace: string): Ch
   };
 }
 
-// Where a person last read, and the wire IDs a computer gives its Groups, are each engine's own.
+// Where a person last read, and the wire IDs a computer gives its Groups, are each engine's own. Only the phone's route
+// tags a thread's blocks.
 const shared = (value: unknown): unknown =>
   JSON.parse(
     JSON.stringify(value, (key, field: unknown) =>
-      ["unread", "unreadCount", "lastReadSequence", "readPosition", "channelWireId"].includes(key)
+      [
+        "unread",
+        "unreadCount",
+        "lastReadSequence",
+        "readPosition",
+        "channelWireId",
+        "blocks",
+      ].includes(key)
         ? undefined
         : field,
     ),

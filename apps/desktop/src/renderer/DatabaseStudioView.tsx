@@ -498,7 +498,7 @@ export function DatabaseStudioView(props: {
         <main className="flex min-h-0 min-w-0 flex-col overflow-hidden px-4 py-3">
           {active ? (
             <>
-              <label className="mb-2.5 flex h-7 w-[260px] max-w-full shrink-0 items-center gap-1.5 rounded-md border border-line bg-bg px-2.5 text-subtle transition-colors focus-within:border-ink">
+              <label className="mb-2.5 flex h-7 w-[260px] max-w-full shrink-0 items-center gap-1.5 rounded-md border border-line bg-bg px-2.5 text-subtle transition-colors">
                 <Search size={13} aria-hidden className="shrink-0" />
                 <span className="sr-only">Search loaded rows</span>
                 <input

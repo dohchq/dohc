@@ -88,6 +88,39 @@ afterEach(() => {
 
 const canvas = () => new SeenCanvas("home", "canvas");
 const saved = () => act(async () => {});
+
+it("carries one quiet return cue through restart without marking unseen content read", async () => {
+  const seen = canvas();
+  seen.show("a", "file", "before");
+  seen.show("b", "file", "before");
+  await saved();
+  expect(seen.changed()).toBe(false);
+  const notify = vi.fn();
+  const stop = seen.onChange(notify);
+  seen.show("a", "file", "after");
+  seen.show("a", "file", "later");
+  seen.show("b", "file", "after");
+  seen.show("b", "file", "before");
+  await saved();
+  expect(notify).toHaveBeenCalledTimes(1);
+  expect(seen.changed()).toBe(true);
+  const back = canvas();
+  expect(back.changed()).toBe(true);
+  expect(new SeenCanvas("other", "canvas").changed()).toBe(false);
+  back.keep(new Set(["a", "b"]));
+  back.show("a", "file", "later");
+  expect(back.beat("a")).toBeGreaterThan(0);
+  expect(back.changed()).toBe(true);
+  back.seen("a");
+  await saved();
+  expect(canvas().changed()).toBe(false);
+  stop();
+  seen.show("a", "file", "before");
+  expect(seen.changed()).toBe(false);
+  seen.show("a@other", "file", "before");
+  seen.show("a@other", "file", "later");
+  expect(seen.changed()).toBe(false);
+});
 const change = (seen: SeenCanvas, value: string, own = false) =>
   act(async () => seen.show("a", "file", value, own));
 const finish = (at = -1) =>

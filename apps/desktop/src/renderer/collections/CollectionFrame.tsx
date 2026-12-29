@@ -40,6 +40,7 @@ import { ObjectGlyph } from "../ui/KindGlyph";
 import { IconPicker } from "../IconPicker";
 import { PortalOverlays } from "../Overlay";
 import { inputClass, selectClass } from "./FieldForm";
+import "./collectionFrame.css";
 
 // The page both kinds of Collection draw in: the name and its status, the
 // view tabs, the toolbar, and one actions menu. The frame owns the layout and
@@ -227,7 +228,7 @@ export function CollectionFrame({
       {...rest}
       data-testid="collection-page"
       aria-label={name}
-      className={`@container/collection flex min-h-0 min-w-0 flex-1 flex-col bg-bg${className ? ` ${className}` : ""}`}
+      className={`dohc-collection-frame @container/collection flex min-h-0 min-w-0 flex-1 flex-col bg-bg${className ? ` ${className}` : ""}`}
     >
       {!widget && (
         <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 pt-3 @min-[520px]/collection:px-4 @min-[520px]/collection:pt-4">
@@ -420,7 +421,7 @@ export function CollectionFrame({
               {item.onEdit ? (
                 <button
                   type="button"
-                  className="max-w-56 truncate hover:text-hue-teal"
+                  className="max-w-56 truncate rounded-sm enabled:hover:text-hue-teal enabled:active:text-ink disabled:text-subtle"
                   title={item.label}
                   aria-label={`Edit filter ${item.label}`}
                   disabled={activeQuery.disabled}
@@ -440,7 +441,7 @@ export function CollectionFrame({
                   title={`Remove ${item.label}`}
                   disabled={activeQuery.disabled}
                   onClick={item.onRemove}
-                  className="-mr-0.5 grid size-4 place-items-center rounded text-subtle transition-colors duration-75 hover:bg-hover hover:text-ink"
+                  className="-mr-1.5 grid size-5 place-items-center rounded text-muted transition-colors enabled:hover:bg-hover enabled:hover:text-ink enabled:active:bg-selected disabled:text-subtle"
                 >
                   <X size={12} strokeWidth={2} aria-hidden />
                 </button>
@@ -452,7 +453,7 @@ export function CollectionFrame({
               type="button"
               disabled={activeQuery.disabled}
               onClick={activeQuery.onClearAll}
-              className="rounded px-1.5 py-0.5 text-[12px] text-muted transition-colors duration-75 hover:bg-hover hover:text-ink"
+              className="rounded px-1.5 py-0.5 text-[12px] text-muted transition-colors enabled:hover:bg-hover enabled:hover:text-ink enabled:active:bg-selected disabled:text-subtle"
             >
               Clear
             </button>
@@ -577,6 +578,7 @@ function SearchBox({
     >
       <input
         autoFocus={autoFocus}
+        data-framed-input=""
         aria-label="Search records"
         title={search.hint}
         placeholder="Search records"
@@ -924,7 +926,7 @@ function ViewTabs(props: {
                       keyboard: false,
                     });
                   }}
-                  className={`flex h-8 items-center gap-2 rounded-md px-2 text-[13px] font-medium transition-colors duration-75 disabled:text-subtle ${
+                  className={`flex h-8 items-center gap-2 rounded-md px-2 text-[13px] font-medium transition-colors disabled:text-subtle ${
                     active
                       ? "text-hue-teal"
                       : "text-muted enabled:hover:bg-hover enabled:hover:text-ink"
@@ -1273,7 +1275,7 @@ function AddViewForm(props: {
                 setKind(entry.kind);
                 setProblem(null);
               }}
-              className="flex flex-col items-center gap-1 rounded-lg border border-line px-1 py-2 text-[12px] text-muted transition-colors duration-75 enabled:hover:bg-hover enabled:hover:text-ink disabled:text-subtle aria-checked:border-ink aria-checked:bg-selected aria-checked:text-ink"
+              className="flex flex-col items-center gap-1 rounded-lg border border-line px-1 py-2 text-[12px] text-muted transition-colors enabled:hover:bg-hover enabled:hover:text-ink disabled:text-subtle aria-checked:border-ink aria-checked:bg-selected aria-checked:text-ink"
             >
               <entry.icon size={18} strokeWidth={1.9} aria-hidden />
               {entry.name}

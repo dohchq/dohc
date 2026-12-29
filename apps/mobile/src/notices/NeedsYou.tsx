@@ -257,6 +257,7 @@ function Card({
   const [height, setHeight] = useState(0);
   // A swipe would fight the caret, and an answer on its way can't be put aside.
   const typing = useKeyboardState((state) => state.isVisible);
+  const [inspecting, setInspecting] = useState(false);
   const swipe = useRef<SwipeRowMethods>(null);
   // The question is put aside once its card has flown, so the next doesn't rise over it.
   const flying = useRef(false);
@@ -328,7 +329,7 @@ function Card({
   return (
     <SwipeRow
       ref={swipe}
-      enabled={!landing && !typing}
+      enabled={!landing && !typing && !inspecting}
       onDismiss={(_height, travels) => {
         void KeyboardController.dismiss();
         if (travels) flying.current = true;
@@ -357,6 +358,8 @@ function Card({
                 stackedAs={id}
                 landing={landing}
                 questionRef={asked}
+                inspecting={inspecting}
+                onInspect={setInspecting}
                 attachments={view.verified?.question.attachments}
                 evidence={
                   visible &&

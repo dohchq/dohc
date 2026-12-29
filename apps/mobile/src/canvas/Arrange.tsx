@@ -409,6 +409,7 @@ export default function Arrange(props: Props) {
     setTrace([]);
     drag.current = null;
   }
+  const controlsDisabled = saving || holding || trace.length > 0;
   const action = (
     Icon: Icons.LucideIcon,
     label: string,
@@ -420,7 +421,7 @@ export default function Arrange(props: Props) {
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={active ? { selected: true } : undefined}
-      disabled={disabled || saving}
+      disabled={disabled || controlsDisabled}
       onPress={run}
       android_ripple={ripple(theme)}
       style={({ pressed }) => [
@@ -588,7 +589,7 @@ export default function Arrange(props: Props) {
         )}
       </View>
       <View
-        style={[styles.bar, { paddingHorizontal: 12 }]}
+        style={[styles.bar, { paddingHorizontal: 8, gap: 2 }]}
         pointerEvents={holding || trace.length ? "none" : "auto"}
       >
         {drawingMode ? (
@@ -597,9 +598,14 @@ export default function Arrange(props: Props) {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={selected ? info(selected).name : words.select}
-            disabled={!cards.length || saving}
+            disabled={!cards.length || controlsDisabled}
             onPress={() => void pick()}
-            style={[styles.bar, { flex: 1 }]}
+            android_ripple={ripple(theme)}
+            style={({ pressed }) => [
+              styles.bar,
+              { flex: 1, minWidth: TOUCH },
+              pressOpacity(pressed),
+            ]}
           >
             <Text numberOfLines={1} style={[styles.name, { color: theme.ink }]}>
               {selected ? info(selected).name : words.select}

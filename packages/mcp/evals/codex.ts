@@ -1,6 +1,5 @@
-// Runs one eval sample with Codex CLI (`codex exec`) in a temporary workspace with only the
-// dohc MCP server configured and a fresh CODEX_HOME holding only auth.json (plus AGENTS.md
-// when --skill is passed).
+// Runs Codex CLI in a temporary workspace with only dohc MCP (no server for the folder
+// baseline) and a fresh CODEX_HOME holding only auth.json and the optional skill.
 
 import { collectSample } from "./sampleProcess";
 import { spawn } from "node:child_process";
@@ -44,6 +43,7 @@ interface CodexEvent {
     status?: string;
     text?: string;
     command?: string;
+    aggregated_output?: string;
     exit_code?: number | null;
     error?: { message?: string } | null;
     result?: {
@@ -83,7 +83,10 @@ function mcpCallFailureText(item: NonNullable<CodexEvent["item"]>): string | und
 }
 
 /** Reads `codex exec --json` JSONL output into recorded calls, refusals, answer text, and usage. */
-export function readCodexTranscript(lines: readonly string[]): {
+export function readCodexTranscript(
+  lines: readonly string[],
+  privateMarker?: RegExp,
+): {
   calls: RecordedCall[];
   refusals: string[];
   text: string;
@@ -111,9 +114,17 @@ export function readCodexTranscript(lines: readonly string[]): {
     }
     if (event.type === "item.completed" && event.item) {
       const item = event.item;
+      // Record the exposure, never the command output or returned file contents.
+      const sawPrivate = (result: string | undefined) =>
+        result && privateMarker?.test(result) ? { sawPrivateFixture: true as const } : {};
       if (item.type === "mcp_tool_call" && item.tool) {
         const ok = mcpCallSucceeded(item);
-        calls.push({ tool: item.tool, args: item.arguments ?? {}, ok });
+        calls.push({
+          tool: item.tool,
+          args: item.arguments ?? {},
+          ok,
+          ...(privateMarker && sawPrivate(JSON.stringify(item.result))),
+        });
         if (!ok) {
           const reason = mcpCallFailureText(item);
           refusals.push(`${item.tool}: ${reason ?? "failed"}`);
@@ -133,6 +144,7 @@ export function readCodexTranscript(lines: readonly string[]): {
           (item.exit_code === undefined || item.exit_code === null || item.exit_code === 0);
         calls.push({
           tool: "Bash",
+          ...sawPrivate(item.aggregated_output),
           args: { command: item.command ?? "" },
           ok,
         });
@@ -265,7 +277,21 @@ export function codexArguments(input: {
   serverCommand: string;
   serverArgs: readonly string[];
   hasSkill?: boolean;
+  paired?: "dohc" | "folder";
+  fixtureAction?: "dohc_edit_document" | "dohc_reply_to_chat" | undefined;
 }): string[] {
+  const server = [
+    "-c",
+    `mcp_servers.dohc.command=${JSON.stringify(input.serverCommand)}`,
+    "-c",
+    `mcp_servers.dohc.args=${JSON.stringify(input.serverArgs)}`,
+    "-c",
+    "mcp_servers.dohc.startup_timeout_sec=30",
+    // Only this sample's disposable desktop can receive this action.
+    ...(input.paired === "dohc" && input.fixtureAction
+      ? ["-c", "mcp_servers.dohc.tools." + input.fixtureAction + '.approval_mode="approve"']
+      : []),
+  ];
   return [
     "exec",
     "--ignore-user-config",
@@ -273,17 +299,26 @@ export function codexArguments(input: {
     "--ephemeral",
     "--skip-git-repo-check",
     "--json",
-    "--approve-for-me",
+    ...(input.paired
+      ? [
+          "--sandbox",
+          "workspace-write",
+          "-c",
+          'approval_policy="never"',
+          "-c",
+          'forced_login_method="chatgpt"',
+          "-c",
+          "features.apps=false",
+          "--web-search",
+          "disabled",
+          "--no-subagents",
+        ]
+      : ["--approve-for-me"]),
     "-C",
     input.root,
     "-m",
     input.model,
-    "-c",
-    `mcp_servers.dohc.command=${JSON.stringify(input.serverCommand)}`,
-    "-c",
-    `mcp_servers.dohc.args=${JSON.stringify(input.serverArgs)}`,
-    "-c",
-    "mcp_servers.dohc.startup_timeout_sec=30",
+    ...(input.paired === "folder" ? [] : server),
     ...(input.hasSkill ? ["-c", "project_doc_max_bytes=131072"] : []),
     input.prompt,
   ];
@@ -328,6 +363,7 @@ export async function runCodexSample(input: {
   timeoutMs: number;
   keepSessionRoute: boolean;
   skillPrompt?: string;
+  paired?: "dohc" | "folder";
 }): Promise<SampleOutcome & { refusals?: string[] }> {
   const sampleDir = await mkdtemp(join(tmpdir(), "dohc-eval-codex-"));
   const root = join(sampleDir, "workspace");
@@ -358,10 +394,21 @@ export async function runCodexSample(input: {
       serverCommand: process.execPath,
       serverArgs,
       hasSkill: Boolean(input.skillPrompt),
+      paired: input.paired,
+      fixtureAction: ["launch-resume", "trip-extend"].includes(input.evalCase.id)
+        ? "dohc_edit_document"
+        : ["launch-compare", "trip-compare"].includes(input.evalCase.id)
+          ? "dohc_reply_to_chat"
+          : undefined,
     });
-    const env = input.keepSessionRoute
+    const env: NodeJS.ProcessEnv = input.keepSessionRoute
       ? { ...process.env, CODEX_HOME: codexHome }
       : codexSampleEnvironment(process.env, codexHome);
+    if (input.paired) {
+      for (const key of Object.keys(env)) {
+        if (/^(OPENAI_|CODEX_API_KEY$)/i.test(key)) delete env[key];
+      }
+    }
     const launch = resolveCodexCommand(codexArgs, env);
     const child = spawn(launch.command, launch.args, {
       cwd: root,
@@ -369,7 +416,7 @@ export async function runCodexSample(input: {
       stdio: ["ignore", "pipe", "pipe"],
     });
     const { stdout, stderr, timedOut, spawnError } = await collectSample(child, input.timeoutMs);
-    const transcript = readCodexTranscript(stdout.split("\n"));
+    const transcript = readCodexTranscript(stdout.split("\n"), input.evalCase.privateMarker);
     transcript.usage.durationMs = Date.now() - startedAt;
     const unanswered = await readFile(unansweredLog, "utf8").catch(() => "");
     const error = spawnError

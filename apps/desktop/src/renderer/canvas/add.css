@@ -59,9 +59,6 @@
 .cv-app-ended button:hover {
   background: var(--cv-hover);
 }
-.cv-add > :where(:not(.cv-add-preview)) button:focus-visible {
-  outline: 2px solid var(--cv-accent);
-}
 .cv-add > :where(:not(.cv-add-preview)) button:disabled {
   cursor: default;
   opacity: 0.5;
@@ -92,8 +89,13 @@
   border: 1px solid var(--cv-line);
   background: var(--cv-card);
 }
-.cv-add-search:focus-within {
-  border-color: color-mix(in srgb, var(--cv-accent) 60%, var(--cv-line));
+.cv-add-search:has(> input:focus) {
+  background: color-mix(in srgb, var(--cv-accent) 5%, var(--cv-card));
+  & > svg { color: var(--cv-ink); }
+}
+/* The frame marks the input. Clear and Close have their own keyboard focus. */
+[data-keyboard-nav] .cv-add-search:has(> input:focus-visible) {
+  outline: 2px solid var(--dohc-focus);
 }
 .cv-add-search input,
 .cv-folder-form input {
@@ -104,8 +106,11 @@
   min-height: 20px;
   padding: 3px;
 }
-.cv-add-entry:focus-visible {
+[data-keyboard-nav] .cv-add-entry:focus-visible {
   background: var(--cv-hover);
+}
+.cv-add-results button.cv-add-entry:enabled:active {
+  background: var(--dohc-selected);
 }
 .cv-add > :where(:not(.cv-add-preview)) :is(h2, span, small) {
   overflow: hidden;
@@ -265,7 +270,6 @@
   & .cv-add-head h2 {font-size:20px;letter-spacing:-.045em}
   & .cv-add-body {padding:10px 20px 0 16px}
   & .cv-add-search {padding:11px 15px;background:var(--cv-hover);border-color:transparent}
-  & .cv-add-search:focus-within {border-color:var(--cv-line)}
   & .cv-add-search input::placeholder {font-size:13px}
   & .cv-categories {
     padding:10px 4px 20px 14px;
@@ -288,7 +292,7 @@
     & > :is(p,[role=alert],button:not(.cv-add-entry)) {grid-column:1/-1}
     & button.cv-add-entry {
       display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;
-      gap:0;padding:0 0 8px;border-radius:15px;
+      gap:0;padding:0 0 8px;border-radius:15px;outline-offset:1px;
       & > span:nth-child(2) {margin:9px 6px 0;flex:none;font-weight:610;font-size:14px;letter-spacing:-.025em}
       & > small {margin:3px 6px 0;max-width:100%;font-size:12px;line-height:17px}
       &:has(> [data-art=folder]) {
@@ -297,7 +301,6 @@
         & > .cv-art {grid-column:1/-1}
         & > svg {margin:9px 6px 0 0}
       }
-      &:focus-visible {outline-offset:1px}
     }
   }
   & .cv-add-row {position:relative;min-width:0}
@@ -346,7 +349,6 @@
   & label, & input {min-width:0}
   & label {display:grid;gap:6px;color:var(--cv-muted);font-size:12px;font-weight:550}
   & input {padding:10px 12px;border-radius:12px;border:1px solid var(--cv-line);background:var(--cv-card);color:var(--cv-ink);font-size:13px;font-weight:450}
-  & input:focus {border-color:color-mix(in srgb,var(--cv-accent) 60%,var(--cv-line));outline:none}
   & [role=alert] {margin:0;color:var(--cv-muted);overflow-wrap:anywhere;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
   & footer {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:12px;padding-top:4px}
   & .cv-browser-incognito {display:flex;align-items:center;gap:8px;color:var(--cv-ink);font-size:13px;cursor:pointer}
@@ -365,7 +367,7 @@
   & .cv-browser-bar button:enabled:hover {background:var(--cv-hover);color:var(--cv-ink)}
   & .cv-browser-bar button:disabled {opacity:.4}
   & .cv-browser-bar input {flex:1;min-width:0;height:26px;padding:0 9px;border:1px solid transparent;border-radius:7px;background:var(--cv-hover);color:var(--cv-ink);font-size:12px}
-  & .cv-browser-bar input:focus {outline:none;border-color:color-mix(in srgb,var(--cv-accent) 60%,var(--cv-line));background:var(--cv-card)}
+  & .cv-browser-bar input:focus {background:var(--cv-card)}
   & .cv-browser-note {margin:0;padding:4px 10px;color:var(--cv-muted);font-size:12px}
   & .cv-browser-page {position:relative;display:flex;flex:1;min-height:0}
   & webview {flex:1;min-height:0}

@@ -19,12 +19,12 @@ import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { CollectionTableView } from "@dohc/workspace-contracts/canvas";
 import { DRAIN_TIMEOUT_HEADER, jsonResponse } from "@dohc/service-http";
 import { UnauthorizedError, type AccountSession } from "@dohc/workspace-auth/session";
-import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
+import { PHONE_RECORD_BATCH, phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import { hiddenFile } from "./accountFeed";
 import { createAppBackendAdmission } from "./appBackendAdmission";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { RelayDatasetHost } from "./datasetHost";
-import { firstTableRead as readOperation } from "./recordReads";
+import { exactRecord, firstTableRead as readOperation } from "./recordReads";
 import { badRequest, notFound, RelayError, relayError, RELAY_ERROR_MESSAGES } from "./errors";
 import type { SyncRelayStorage } from "./storage";
 import { accountIsFenced } from "./storage/accountDeletion";
@@ -46,11 +46,28 @@ const RELATION_LABEL_PAGES = 5;
 const RELATION_LABEL_MAX = 500;
 const RELATION_KEY_FALLBACK_MAX = 200;
 const RELATION_KEY_BATCH = 8;
+/**
+ * How many of a batch's lookups one request of the sign-in's allowance covers. Its 2 a second then come to 20 lookups a
+ * second, the pace its owner's computer has on the same host (`organizer` in appBackendAdmission.ts).
+ */
+const RECORDS_PER_REQUEST = 10;
+/** The rows one batch answers with, as much as one read's own result can hold. */
+const RECORD_BATCH_BYTES = 256 * 1024;
+/** Worker failures of the lookup that was running. The next one gets a worker again. */
+const LOOKUP_FAILURES = new Set([
+  "worker_budget",
+  "worker_stalled",
+  "worker_deadline",
+  "worker_stopped",
+]);
+/** When a batch stops starting lookups, so a slow table shows its first cards soon and not all at the end. */
+const RECORD_BATCH_MS = 2_000;
 
 const OPERATIONS = new Set([
   "collections",
   "collection",
   "collectionRecords",
+  "collectionRecordsById",
   "collectionEdit",
   "collectionCreate",
   "collectionDelete",
@@ -88,6 +105,29 @@ const isRecordId = (value: unknown): value is string | number =>
 const isRelationKey = (value: unknown): value is string | number =>
   (typeof value === "string" && value.length > 0 && value.length <= 1024) ||
   (typeof value === "number" && Number.isFinite(value));
+const relationKeys = (relation: { many: boolean }, raw: unknown) =>
+  relation.many
+    ? Array.isArray(raw)
+      ? raw.filter(isRelationKey)
+      : []
+    : isRelationKey(raw)
+      ? [raw]
+      : [];
+/** Whether the whole Collection can't be read for now, so no other lookup would do better. */
+const isListFailure = (error: unknown) =>
+  isDatasetReopenWaitError(error) ||
+  (isDatasetWorkerFailure(error) &&
+    (error.retryAfterMs !== undefined || !LOOKUP_FAILURES.has(error.code)));
+/** The IDs a batch asks for, each once. 1 and "1" are two IDs. */
+function recordBatch(value: unknown): (string | number)[] {
+  if (!Array.isArray(value) || !value.length || !value.every(isRecordId))
+    throw badRequest("Invalid Collection arguments.");
+  if (value.length > PHONE_RECORD_BATCH)
+    throw badRequest(
+      `This asks for ${value.length} records, and one request reads at most ${PHONE_RECORD_BATCH}.`,
+    );
+  return [...new Set(value)];
+}
 const isCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 
@@ -430,6 +470,11 @@ export function createPhoneCollections(options: {
       operation: string;
       args: unknown;
       authorize(): Promise<void>;
+      /**
+       * Takes one more request from the sign-in's allowance, or says it's spent. Only a route that passes it reads
+       * records in batches, so a shared canvas and a named list don't.
+       */
+      spend?(): boolean;
       signal: AbortSignal;
       /** An attachment upload's request: what the file is in `x-dohc-app-meta`, its bytes as the body. */
       upload?: Request;
@@ -559,6 +604,7 @@ export function createPhoneCollections(options: {
         revisionSha256: description.revisionSha256,
         history: historyOf(datasetId),
         supportsDeleteHistory: true,
+        ...(input.spend ? { readsRecordsById: true } : {}),
         tables: description.tables.map((table) => {
           // Only what the read gives, so a field it leaves out never shows as empty or unchecked.
           const read = readOperation(description, table.tableId);
@@ -1180,15 +1226,20 @@ export function createPhoneCollections(options: {
         if (!streaming) release();
       }
     }
-    const body = args(
-      input.args,
-      ["datasetId", "tableId"],
-      ["after", "recordId", "search", "sort", "filters"],
-    );
+    const byId = operation === "collectionRecordsById";
+    if (byId && !input.spend) throw notFound();
+    const body = byId
+      ? args(input.args, ["datasetId", "tableId", "recordIds"])
+      : args(
+          input.args,
+          ["datasetId", "tableId"],
+          ["after", "recordId", "search", "sort", "filters"],
+        );
     const datasetId = id(body.datasetId),
       tableId = id(body.tableId),
       after = cursor(body.after),
       recordId = body.recordId,
+      recordIds = byId ? recordBatch(body.recordIds) : undefined,
       search = searchTerm(body.search);
     const parsed = CollectionTableView.shape.filters.optional().safeParse(body.filters);
     if (!parsed.success) throw badRequest("Invalid Collection arguments.");
@@ -1224,28 +1275,91 @@ export function createPhoneCollections(options: {
       }
     }
     const key = table.primaryKeyFieldId;
-    if (recordId !== undefined && (!key || !read.fieldIds.includes(key))) throw notFound();
+    if ((recordId !== undefined || recordIds) && (!key || !read.fieldIds.includes(key)))
+      throw notFound();
+    const invokeRead = async (opInput: AppBackendJson) =>
+      (
+        await host.invoke(auth, {
+          workspaceId,
+          datasetId,
+          revision: description.revision,
+          revisionSha256: description.revisionSha256,
+          operationId: read.operationId,
+          input: opInput,
+          idempotencyKey: randomUUID(),
+          signal: input.signal,
+        })
+      ).result;
+    const lookUp = (value: string | number) =>
+      invokeRead({ limit: 1, filters: [{ fieldId: key!, value }] });
+    const relFields = table.fields.filter(
+      (f): f is Exclude<DescribedField, { type: "button" }> & { relation: DescribedRelation } =>
+        f.type === "relation" && f.relation !== undefined && read.fieldIds.includes(f.fieldId),
+    );
+    let unread: (string | number)[] | undefined;
+    /**
+     * Each record through the read a single one takes, one after another, as the host runs a Collection's work anyway.
+     * One that isn't there, that the read refuses, or whose answer can't be shown is left out, and nothing says which.
+     * `unread` are those it had no room, time or allowance for, or that the Collection stopped answering for. Each
+     * request gets through at least one, or fails as a single read does, so asking again for those comes to an end.
+     */
+    const readBatch = async (ids: readonly (string | number)[]) => {
+      const rows: AppBackendJson[] = [];
+      const started = performance.now();
+      let bytes = 0,
+        keys = 0,
+        failures = 0,
+        failure: unknown,
+        next = 0;
+      for (; next < ids.length; next++) {
+        if (next > 0) {
+          if (performance.now() - started >= RECORD_BATCH_MS) break;
+          if (next % RECORDS_PER_REQUEST === 0 && !input.spend!()) break;
+        }
+        const recordId = ids[next]!;
+        let found: AppBackendJson;
+        try {
+          found = await lookUp(recordId);
+        } catch (error) {
+          input.signal.throwIfAborted();
+          if (next > 0 && isListFailure(error)) break;
+          if (
+            isListFailure(error) ||
+            (!isAppBackendRuntimeError(error) &&
+              !isLimitError(error) &&
+              !isDatasetWorkerFailure(error))
+          )
+            throw error;
+          failure ??= error;
+          failures++;
+          continue;
+        }
+        if (!exactRecord(found, key!, recordId)) continue;
+        const [row] = (found as { rows: [{ values: Record<string, AppBackendJson> }] }).rows;
+        bytes += Buffer.byteLength(JSON.stringify(row));
+        // More keys than one answer looks up on their own would leave out labels that a single read gives.
+        for (const field of relFields)
+          keys += relationKeys(field.relation, row.values[field.fieldId]).length;
+        if (rows.length && (bytes > RECORD_BATCH_BYTES || keys > RELATION_KEY_FALLBACK_MAX)) break;
+        rows.push(row);
+      }
+      if (failures === ids.length) throw failure;
+      unread = ids.slice(next);
+      return { rows, nextCursor: null };
+    };
     let result: AppBackendJson;
     try {
-      ({ result } = await host.invoke(auth, {
-        workspaceId,
-        datasetId,
-        revision: description.revision,
-        revisionSha256: description.revisionSha256,
-        operationId: read.operationId,
-        input:
-          recordId !== undefined
-            ? { limit: 1, filters: [{ fieldId: key!, value: recordId }] }
-            : {
+      result = recordIds
+        ? await readBatch(recordIds)
+        : await (recordId !== undefined
+            ? lookUp(recordId as string | number)
+            : invokeRead({
                 limit: PHONE_COLLECTION_PAGE,
                 ...(after ? { after } : {}),
                 ...(search ? { search } : {}),
                 ...(sort ? { sort } : {}),
                 ...(filters?.length ? { filters } : {}),
-              },
-        idempotencyKey: randomUUID(),
-        signal: input.signal,
-      }));
+              }));
     } catch (error) {
       if (querying && isAppBackendRuntimeError(error) && error.refusal.code === "invalid_input") {
         const fresh = await answers(datasetId);
@@ -1255,39 +1369,33 @@ export function createPhoneCollections(options: {
       throw error;
     }
     const page = readRows(result, PHONE_COLLECTION_PAGE);
-    const attachments = table.fields.filter((field) => field.type === "attachment");
-    const relFields = table.fields.filter(
-      (f): f is Exclude<DescribedField, { type: "button" }> & { relation: DescribedRelation } =>
-        f.type === "relation" && f.relation !== undefined && read.fieldIds.includes(f.fieldId),
-    );
-    const fileIds = new Set<string>();
     const relGroups = new Map<
       string,
-      { relation: DescribedRelation; fieldIds: string[]; wanted: Map<string, string | number> }
+      {
+        relation: DescribedRelation;
+        fieldIds: string[];
+        wanted: Map<string, string | number>;
+        /** In a batch, keys whose label couldn't be looked up, and those it stopped before. */
+        lost: Set<string>;
+        untried: Set<string>;
+      }
     >();
+    const groupKey = ({ datasetId, tableId, fieldId }: DescribedRelation) =>
+      `${datasetId}\0${tableId}\0${fieldId}`;
     for (const row of page.rows) {
       if (!row || typeof row !== "object" || Array.isArray(row)) continue;
       const values = row.values;
       if (!values || typeof values !== "object" || Array.isArray(values)) continue;
-      for (const field of attachments) {
-        const value = values[field.fieldId];
-        if (typeof value === "string" && FILE_ID.test(value)) fileIds.add(value);
-      }
       for (const field of relFields) {
-        const raw = values[field.fieldId];
-        const keys = field.relation.many
-          ? Array.isArray(raw)
-            ? raw.filter(isRelationKey)
-            : []
-          : isRelationKey(raw)
-            ? [raw]
-            : [];
+        const keys = relationKeys(field.relation, values[field.fieldId]);
         if (!keys.length) continue;
-        const gk = `${field.relation.datasetId}\0${field.relation.tableId}\0${field.relation.fieldId}`;
+        const gk = groupKey(field.relation);
         const group = relGroups.get(gk) ?? {
           relation: field.relation,
           fieldIds: [] as string[],
           wanted: new Map<string, string | number>(),
+          lost: new Set<string>(),
+          untried: new Set<string>(),
         };
         relGroups.set(gk, group);
         if (!group.fieldIds.includes(field.fieldId)) group.fieldIds.push(field.fieldId);
@@ -1300,9 +1408,15 @@ export function createPhoneCollections(options: {
       fieldIds: string[];
       labels: Record<string, string>;
     }> = [];
+    // The worker failure that ended a batch's label lookups. Another could outlast the phone's wait for the answer.
+    let labelFailure: unknown;
     for (const group of relGroups.values()) {
       const target = relationTarget(host, auth, workspaceId, description, group.relation);
       if (!target) continue;
+      if (labelFailure) {
+        for (const encoded of group.wanted.keys()) group.untried.add(encoded);
+        continue;
+      }
       const labels: Record<string, string> = {};
       const collect = (raw: AppBackendJson) => {
         if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw.rows))
@@ -1327,7 +1441,17 @@ export function createPhoneCollections(options: {
           if (isAppBackendRuntimeError(error))
             return { ok: false as const, code: error.refusal.code };
           if (error instanceof DatasetHostError) return { ok: false as const, code: error.code };
-          throw error;
+          if (
+            !recordIds ||
+            !(
+              isLimitError(error) ||
+              isDatasetWorkerFailure(error) ||
+              isDatasetReopenWaitError(error)
+            )
+          )
+            throw error;
+          labelFailure = error;
+          return { ok: false as const, code: "failed" };
         }
       };
       let pageLimit = RELATION_LABEL_LIMIT;
@@ -1357,14 +1481,19 @@ export function createPhoneCollections(options: {
         nextCursor = collect(more.result);
         hasMore = nextCursor !== null;
       }
+      if (labelFailure)
+        for (const encoded of group.wanted.keys())
+          if (!Object.hasOwn(labels, encoded)) group.lost.add(encoded);
       if (hasMore && Object.keys(labels).length < group.wanted.size) {
         const missing = [...group.wanted.entries()]
           .filter(([encoded]) => !Object.hasOwn(labels, encoded))
           .slice(0, RELATION_KEY_FALLBACK_MAX);
-        for (let i = 0; i < missing.length; i += RELATION_KEY_BATCH) {
+        // A batch goes one key at a time, so a failure is one key's and ends the lookups.
+        const together = recordIds ? 1 : RELATION_KEY_BATCH;
+        for (let i = 0; i < missing.length; i += together) {
           const batch = await Promise.all(
             missing
-              .slice(i, i + RELATION_KEY_BATCH)
+              .slice(i, i + together)
               .map(([, item]) =>
                 tryTarget({ limit: 1, filters: [{ fieldId: target.fieldId, value: item }] }),
               ),
@@ -1374,11 +1503,58 @@ export function createPhoneCollections(options: {
             if (single.ok) collect(single.result);
             else failed = true;
           }
-          if (failed) break;
+          if (labelFailure) {
+            group.lost.add(missing[i]![0]);
+            for (const [encoded] of missing.slice(i + 1)) group.untried.add(encoded);
+            break;
+          }
+          // One record's bad key doesn't cost the rest of a batch their labels.
+          if (failed && !recordIds) break;
         }
       }
       if (Object.keys(labels).length > 0)
         resolved.push({ relation: group.relation, target, fieldIds: group.fieldIds, labels });
+    }
+    if (labelFailure) {
+      // Only the records that need a lost label go, as one read alone fails. Those that need an untried one are asked
+      // for again. At least one is lost, so that comes to an end.
+      const linked = (row: AppBackendJson) => {
+        const { values } = row as { values: Record<string, AppBackendJson> };
+        return relFields.flatMap((field) => {
+          const group = relGroups.get(groupKey(field.relation))!;
+          return relationKeys(field.relation, values[field.fieldId]).map((item) => ({
+            group,
+            encoded: JSON.stringify(item),
+          }));
+        });
+      };
+      const needs = (row: AppBackendJson, which: "lost" | "untried") =>
+        linked(row).some(({ group, encoded }) => group[which].has(encoded));
+      const left = page.rows.filter((row) => !needs(row, "lost"));
+      page.rows = left.filter((row) => !needs(row, "untried"));
+      unread = [
+        ...left
+          .filter((row) => needs(row, "untried"))
+          .map((row) => (row as { id: string | number }).id),
+        ...unread!,
+      ];
+      if (!page.rows.length && !unread.length) throw labelFailure;
+      const shown = page.rows.flatMap(linked);
+      for (const { relation, labels } of resolved)
+        for (const encoded of Object.keys(labels))
+          if (!shown.some((link) => link.group.relation === relation && link.encoded === encoded))
+            delete labels[encoded];
+    }
+    const attachments = table.fields.filter((field) => field.type === "attachment");
+    const fileIds = new Set<string>();
+    for (const row of page.rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+      const values = row.values;
+      if (!values || typeof values !== "object" || Array.isArray(values)) continue;
+      for (const field of attachments) {
+        const value = values[field.fieldId];
+        if (typeof value === "string" && FILE_ID.test(value)) fileIds.add(value);
+      }
     }
     const fresh = await answers(datasetId);
     const freshTable = fresh.tables.find((t) => t.tableId === tableId);
@@ -1424,6 +1600,7 @@ export function createPhoneCollections(options: {
       history,
       rows: page.rows,
       nextCursor: page.nextCursor,
+      ...(unread ? { unread } : {}),
       files: fileNames(workspaceId, datasetId, fileIds),
       relations,
     };

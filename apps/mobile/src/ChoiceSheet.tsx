@@ -5,6 +5,7 @@ import Animated, { FadeIn, ReduceMotion, SlideInDown } from "react-native-reanim
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHoldsLinks } from "./captureLink";
 import { showSheetWith, type Choices } from "./confirm";
+import { Check } from "./icons";
 import { ENTER_MS, MOVE_MS } from "./motion";
 import { useTheme } from "./theme";
 import { ripple, TOUCH } from "./touch";
@@ -47,7 +48,8 @@ export function ChoiceSheetHost() {
   useHoldsLinks(asked !== null);
   if (!asked) return null;
   const answer = (index: number | null) => {
-    if (activeRef.current === asked) activeRef.current = null;
+    if (activeRef.current !== asked) return;
+    activeRef.current = null;
     setAsked(null);
     asked.answer(index);
   };
@@ -84,19 +86,22 @@ export function ChoiceSheetHost() {
         ]}
         accessibilityViewIsModal
       >
-        {title ? (
-          <Text style={[styles.title, { color: theme.muted }]} accessibilityRole="header">
-            {title}
-          </Text>
-        ) : null}
-        {message ? <Text style={[styles.message, { color: theme.muted }]}>{message}</Text> : null}
-        <ScrollView bounces={false}>
+        <ScrollView bounces={false} keyboardShouldPersistTaps="handled">
+          {title ? (
+            <Text style={[styles.title, { color: theme.muted }]} accessibilityRole="header">
+              {title}
+            </Text>
+          ) : null}
+          {message ? <Text style={[styles.message, { color: theme.muted }]}>{message}</Text> : null}
           {options.map((option, index) => (
             <Pressable
               key={`${index}:${option.label}`}
               onPress={() => answer(index)}
               android_ripple={ripple(theme)}
               accessibilityRole="button"
+              accessibilityState={
+                option.selected === undefined ? undefined : { selected: option.selected }
+              }
               style={styles.row}
             >
               <Text
@@ -104,6 +109,7 @@ export function ChoiceSheetHost() {
               >
                 {option.label}
               </Text>
+              {option.selected ? <Check size={20} color={theme.accent} strokeWidth={2} /> : null}
             </Pressable>
           ))}
         </ScrollView>
@@ -127,9 +133,11 @@ const styles = StyleSheet.create({
   message: { fontSize: 15, lineHeight: 20, paddingHorizontal: 24, paddingBottom: 8 },
   row: {
     minHeight: TOUCH + 8,
-    justifyContent: "center",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
     paddingHorizontal: 24,
     paddingVertical: 12,
   },
-  label: { fontSize: 17 },
+  label: { flex: 1, fontSize: 17 },
 });

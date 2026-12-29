@@ -5,6 +5,8 @@ import { ActionSheetIOS, Alert, Platform } from "react-native";
 
 export interface Choice {
   readonly label: string;
+  /** The current value in a picker. Action menus leave this unset. */
+  readonly selected?: boolean;
   readonly destructive?: boolean;
 }
 
@@ -47,7 +49,11 @@ export function choose({ title, message, options, menu = false }: Choices): Prom
         {
           title,
           message,
-          options: [...options.map((option) => option.label), confirmWords.cancel],
+          // ActionSheetIOS takes plain strings and has no selected state.
+          options: [
+            ...options.map(({ label, selected }) => (selected ? `✓ ${label}` : label)),
+            confirmWords.cancel,
+          ],
           cancelButtonIndex: options.length,
           destructiveButtonIndex: destructive,
         },

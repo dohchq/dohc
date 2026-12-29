@@ -898,6 +898,30 @@ codex mcp login dohc-share`);
     }
   });
 
+  it.each([
+    ["2,001 characters", "2,000 characters", "😀".repeat(1_999) + "ab"],
+    ["8,001 bytes", "8,000 bytes", "\u1100\u1161\u11a8".repeat(889)],
+  ])("explains the comment limit for a draft of %s", async (used, limit, draft) => {
+    bridgeMock.listRelayShareLinks.mockResolvedValue({
+      links: [readableLink("link-1", { shareId: "share-1" })],
+    });
+    const user = userEvent.setup();
+    render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+    const group = await openOwnerComments(user, "share-1");
+    const box = within(group).getByRole("textbox", { name: "Add a comment" });
+    const post = within(group).getByRole<HTMLButtonElement>("button", { name: "Post" });
+    await user.click(box);
+    await user.paste(draft);
+    const error = within(group).getByRole("alert");
+    expect(box.getAttribute("aria-describedby")).toBe(error.id);
+    expect(error.textContent).toContain(used);
+    expect(error.textContent).toContain(limit);
+    expect(post.disabled).toBe(true);
+    await user.keyboard("{Backspace}");
+    expect(within(group).queryByRole("alert")).toBeNull();
+    expect(post.disabled).toBe(false);
+  });
+
   it.each(["succeeds", "fails"])("keeps a hidden post's result when it %s", async (outcome) => {
     bridgeMock.listRelayShareLinks.mockResolvedValue({
       links: [readableLink("link-1", { shareId: "share-1" })],

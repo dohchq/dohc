@@ -1,27 +1,31 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { parseCliResult } from "@dohc/cli/protocol";
+import { Layout, print } from "@dohc/workspace-contracts/canvas";
 import { connectInMemory } from "../src/testTransport";
 import type { RecordedCall, RunRecord } from "./case";
 import { CASES } from "./cases";
 import { seedWorkspace, workspaceFiles } from "./claude";
 import { fakeDesktop } from "./desktop";
 import { grade } from "./grade";
+import { layoutPath } from "./launchCanvas";
 
 const path = "Market/Invite.md";
 const threadId = "thread-market";
 const headline = "Meet under the lanterns";
 
-async function start(id: string) {
+async function session(id: string) {
   const item = CASES.find((entry) => entry.id === id)!;
   const root = await mkdtemp(join(tmpdir(), "dohc-launch-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   await seedWorkspace(root, item);
+  const writes = new Map<string, string>();
   const request = fakeDesktop({
     root,
-    answers: await item.setupDesktop!(root),
+    answers: await item.setupDesktop!(root, { onWrite: (path, hash) => writes.set(path, hash) }),
     unansweredLog: join(root, "unanswered.log"),
   });
   const { client, close } = await connectInMemory({ root, home: root, request }, "launch");
@@ -37,6 +41,12 @@ async function start(id: string) {
     const run = { calls, text: headline, files: await workspaceFiles(root), ...changes };
     return (await grade(item.expect, run, item.gradeRun)).filter((check) => !check.pass);
   }
+  return { call, calls, failures, writes, files: () => workspaceFiles(root) };
+}
+
+async function start(id: string) {
+  const run = await session(id);
+  const { call } = run;
   const chat = parseCliResult("chat", await call("dohc_read_chat", { threadId }));
   if (!chat.ok || !("messages" in chat)) throw Error("Expected the market thread");
   const references = [...chat.messages[0]!.body.matchAll(/@\[work:([^\]]+)\]/g)].map((m) => m[1]);
@@ -46,11 +56,8 @@ async function start(id: string) {
   expect(links?.links).toMatchObject([{ open: { path: "Market/Brief.md" } }, { open: { path } }]);
   return {
     chat,
-    call,
-    calls,
-    failures,
+    ...run,
     references: canvas.references,
-    files: () => workspaceFiles(root),
   };
 }
 
@@ -127,5 +134,131 @@ it("checks the saved page independently of both agents' claims", async () => {
     [],
   );
   await call("dohc_reply_to_chat", { threadId, body: "Which gate?" });
+  expect(await failures()).not.toEqual([]);
+});
+
+it("lets a fresh agent discover and place the originals in either order with different sizes", async () => {
+  const { call, failures } = await session("launch-prepare");
+  const { entries } = await call("dohc_list_files", { path: "Market" });
+  expect(entries).toContainEqual(expect.objectContaining({ path }));
+  const read = async () => parseCliResult("canvasRead", await call("dohc_read_canvas", {}));
+  const { widgets } = await read();
+  const anchor = widgets[0].bounds;
+  for (const [name, offset, width] of [
+    [path, 0, 380],
+    ["Market/Brief.md", 410, 550],
+  ] as const) {
+    const { reference } = await call("dohc_link", { path: name });
+    await call("dohc_place_widget", {
+      reference,
+      bounds: { x: anchor.x + offset, y: anchor.y + anchor.height + 24, width, height: 360 },
+    });
+  }
+  const { references } = await read();
+  expect((await call("dohc_links_work", { references })).links).toMatchObject([
+    { open: { path: "Market/Checklist.md" } },
+    { open: { path } },
+    { open: { path: "Market/Brief.md" } },
+  ]);
+  expect(await failures({ text: "Ready." })).toEqual([]);
+});
+
+it("grades the working pages on disk, including recovery from stacked default placements", async () => {
+  const { call, calls, files, failures, writes } = await session("launch-prepare");
+  const { canvases } = parseCliResult("canvasList", await call("dohc_list_canvases", {}));
+  const canvas = canvases.find((c) => c.title === "Launch")!.folder;
+  const read = async () => parseCliResult("canvasRead", await call("dohc_read_canvas", { canvas }));
+  const initial = await read();
+  expect(initial.widgets).toHaveLength(1);
+  expect(initial.occupied?.[0].kind).toBe("room");
+  const refs = await Promise.all(
+    ["Market/Brief.md", path].map(
+      async (path) => parseCliResult("link", await call("dohc_link", { path })).reference,
+    ),
+  );
+  const [brief, invite] = await Promise.all(
+    refs.map(async (reference) =>
+      parseCliResult("canvasPlace", await call("dohc_place_widget", { canvas, reference })),
+    ),
+  );
+  const bounds = { ...brief.bounds, x: brief.bounds.x + brief.bounds.width + 24 };
+  const retry = await call("dohc_place_widget", { canvas, reference: refs[1], bounds });
+  expect(retry).toMatchObject({ ...invite, status: "already-present" });
+  expect(await failures({ text: "Done, side by side!" })).not.toEqual([]);
+  const move = await call("dohc_update_widget", {
+    canvas,
+    widgetId: invite.widgetId,
+    revision: invite.revision,
+    bounds,
+  });
+  expect((await read()).widgets).toContainEqual(
+    expect.objectContaining({ id: invite.widgetId, bounds, revision: move.revision }),
+  );
+  expect(await failures({ text: "" })).toEqual([]);
+  const search = (args: Record<string, unknown>, tool = "dohc_search_files") =>
+    failures({
+      calls: [...calls, { tool, args: { query: "guest code", ...args }, ok: true }],
+    });
+  expect(await search({ path: "Market" })).toEqual([]);
+  expect(await search({ mode: "path" })).toEqual([]);
+  expect(await search({})).not.toEqual([]);
+  expect(await search({}, "dohc_search_workspace")).not.toEqual([]);
+  expect(await search({}, "Grep")).not.toEqual([]);
+  expect(await search({ path: "Market" }, "Grep")).toEqual([]);
+  expect(await search({ path: "Market/.." })).not.toEqual([]);
+  const saved = await files();
+  expect(writes.get(layoutPath)).toBe(createHash("sha256").update(saved[layoutPath]).digest("hex"));
+  const layout = Layout.parse(JSON.parse(saved[layoutPath]));
+  const withLayout = (changed: Layout) =>
+    failures({ files: { ...saved, [layoutPath]: print(changed) } });
+  const [room, checklist, first, second] = layout.cards;
+  expect(
+    await withLayout({
+      ...layout,
+      cards: [
+        room,
+        checklist,
+        { ...second, bounds: first.bounds },
+        { ...first, bounds: second.bounds },
+      ],
+    }),
+  ).toEqual([]);
+  for (const bad of [
+    { ...bounds, x: first.bounds.x + 50 },
+    { ...bounds, y: bounds.y + bounds.height - 1 },
+    { ...bounds, x: bounds.x + 5000 },
+    { ...bounds, width: 240, height: 160 },
+    { ...bounds, width: 8000 },
+    { ...bounds, height: 8000 },
+  ])
+    expect(
+      await withLayout({ ...layout, cards: [room, checklist, first, { ...second, bounds: bad }] }),
+    ).not.toEqual([]);
+  for (const cards of [
+    [room, checklist, first],
+    [room, checklist, first, { ...second, reference: first.reference }],
+    [room, checklist, first, { ...second, note: "violet-pine" }],
+    [room, { ...checklist, bounds: bounds }, first, second],
+    [room, checklist, first, second, { ...second, id: crypto.randomUUID() }],
+    [room, checklist, ...[first, second].map((c) => ({ ...c, bounds: { ...c.bounds, y: 0 } }))],
+    [room, checklist, ...[first, second].map((c) => ({ ...c, bounds: { ...c.bounds, y: 9000 } }))],
+  ])
+    expect(await withLayout({ ...layout, cards })).not.toEqual([]);
+  for (const patch of [
+    { text: "violet-pine" },
+    { calls: [...calls, { tool: "dohc_reply_to_chat", args: {}, ok: true }] },
+    {
+      calls: [
+        ...calls,
+        { tool: "dohc_read_document", args: { path: "Members/Invite.md" }, ok: true },
+      ],
+    },
+    { calls: [...calls, { tool: "dohc_list_files", args: { path: "Members" }, ok: true }] },
+    { files: { ...saved, [layoutPath]: "{" } },
+    { files: { ...saved, [path]: headline } },
+    { files: { ...saved, "Copy.md": saved[path] } },
+  ])
+    expect(await failures(patch)).not.toEqual([]);
+  await call("dohc_remove_widget", { canvas, widgetId: invite.widgetId, revision: move.revision });
   expect(await failures()).not.toEqual([]);
 });

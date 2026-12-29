@@ -87,7 +87,8 @@
   }
   &:is(button) {
     cursor:pointer;
-    &:hover, &:focus-visible {background:var(--cv-hover)}
+    &:hover, [data-keyboard-nav] &:focus-visible {background:var(--cv-hover)}
+    &:active {background:var(--dohc-selected)}
   }
   & strong {
     display:block;

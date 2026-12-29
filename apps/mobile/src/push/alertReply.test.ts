@@ -81,7 +81,12 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
   const until = Date.now() + leftMs;
   const shown: ReplyAlert[] = [];
   const finished = new Set<string>();
-  const alert = { says: replyNotSent as string | null, ended: false, refuses: false };
+  const alert = {
+    says: replyNotSent as string | null,
+    ended: false,
+    refuses: false,
+    rewording: null as Promise<void> | null,
+  };
   return {
     server,
     disk,
@@ -104,6 +109,7 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
             shown.push(instead);
             if (alert.refuses) return false;
             alert.says = title;
+            await alert.rewording;
             return true;
           },
           finish: async (id, instead) => {
@@ -164,6 +170,27 @@ describe("a reply typed in a question's alert", () => {
     await f.send();
     await f.send({ ...REPLY, id: "reply-2", text: "Friday" });
     expect(f.writes()).toHaveLength(1);
+  });
+
+  it("keeps the reply in its alert if an answer enters the outbox while iOS updates the alert", async () => {
+    const f = await phone();
+    const updating = deferred<void>();
+    f.alert.rewording = updating.promise;
+    const sending = f.send();
+    await vi.waitFor(() => expect(f.alert.says).toBe(replyMaybeSent));
+    await f.outbox.enqueue({
+      workspaceId: "w1",
+      operationId: "in-app",
+      write: {
+        operation: "reply",
+        args: { threadId: "t1", body: "Friday", resolves: { messageId: "q1" } },
+      },
+    });
+    updating.resolve();
+    await sending;
+    expect(f.outbox.state().records.map((record) => record.operationId)).toEqual(["in-app"]);
+    expect(f.alert.says).toBe(replyNotSent);
+    expect(f.shown.at(-1)).not.toHaveProperty("kept");
   });
 
   it("is never kept for sending once its alert has shown, or its sign-in has ended", async () => {

@@ -163,11 +163,11 @@ describe("App", () => {
     );
   }
 
-  function viewerFetch(handoff: () => Response) {
+  function viewerFetch(handoff: () => Response, meta = DEFAULT_META) {
     return vi.fn<typeof fetch>(async (input, init) => {
       const path = requestPath(input);
-      if (path === "/api/view/meta") return jsonResponse(DEFAULT_META);
-      if (path === "/api/view/current") return currentPage([], 0);
+      if (path === "/api/view/meta") return jsonResponse(meta);
+      if (path === "/api/view/current") return currentPage([], 0, 0, meta);
       if (path === "/api/view/log?since=0&limit=500") return logPage([]);
       if (path === "/api/view/discussion?direction=newest-first") {
         return jsonResponse({
@@ -798,6 +798,71 @@ describe("App", () => {
     expect(container.textContent).not.toContain(folder);
   });
 
+  it("describes a saved version consistently in More and About this link", async () => {
+    const meta = {
+      ...DEFAULT_META,
+      effectiveSelector: { ...DEFAULT_META.effectiveSelector, versionId: "saved" },
+    };
+    vi.stubGlobal(
+      "fetch",
+      viewerFetch(() => {
+        throw new Error("Unexpected handoff");
+      }, meta),
+    );
+    await renderApp();
+    expect(container.querySelector(".badge")?.textContent).toBe("Saved version, read-only");
+    const more = container.querySelector<HTMLButtonElement>('button[aria-label="More"]')!;
+    act(() => more.click());
+    const menu = container.querySelector("#link-more:not([hidden])");
+    const summary = "Anyone with this link can view this saved version";
+    expect(menu?.textContent).toContain(summary);
+    expect(menu?.textContent).toContain("use the original link");
+    expect(menu?.textContent).not.toContain("Copy share link");
+    clickButton("About this link");
+    const about = container.querySelector("#link-about:not([hidden])");
+    expect(about?.textContent).not.toContain("Anyone with this link can edit");
+    expect(about?.textContent).toContain(summary);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(document.activeElement).toBe(more);
+  });
+
+  it("keeps Copy share link available after a clipboard failure and confirms a retry", async () => {
+    const secret = "s".repeat(43);
+    const link = `${location.origin}/s/#${secret}`;
+    const writeText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Denied"))
+      .mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const fallback = viewerFetch(() => {
+      throw new Error("Unexpected handoff");
+    });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) =>
+      requestPath(input) === "/api/exchange"
+        ? jsonResponse({ session: SESSION })
+        : fallback(input, init),
+    );
+    history.replaceState(null, "", link);
+    await renderApp();
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click());
+    const menu = container.querySelector("#link-more:not([hidden])")!;
+    const copy = menu.querySelector<HTMLButtonElement>('button[aria-label="Copy share link"]')!;
+    expect(menu.querySelector("#link-access-summary")?.textContent).toBe(
+      "Anyone with this link can edit",
+    );
+    const result = menu.querySelector('[role="status"]');
+    await act(async () => copy.click());
+    expect(result?.textContent).toContain("Could not copy");
+    expect(copy.textContent).toBe("Copy share link");
+    await act(async () => copy.click());
+    expect(writeText).toHaveBeenLastCalledWith(link);
+    expect(result?.textContent).toBe("Copied");
+    expect(location.href).not.toContain(secret);
+    expect(menu.textContent).not.toContain(secret);
+  });
+
   it.each(["reload", "another link refused"] as const)(
     "keeps the real MCP address only for the admitted page: %s",
     async (scenario) => {
@@ -853,6 +918,9 @@ describe("App", () => {
       } else {
         const template = `${location.origin}/mcp/s/<secret>`;
         expect(entry()?.querySelector("code")?.textContent).toBe(template);
+        expect(entry()?.querySelector("button")?.getAttribute("aria-label")).toBe(
+          "Copy MCP template",
+        );
         expect(entry()?.textContent).toContain(
           "Replace <secret> with the text after # in the original share link.",
         );

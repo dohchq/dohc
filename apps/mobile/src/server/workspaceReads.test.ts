@@ -1,7 +1,15 @@
+import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { createServerClient } from "./client";
 import { testServer } from "./testServer";
-import { markThreadRead, readStream, readStreamLanes } from "./workspaceReads";
+import {
+  markThreadRead,
+  readStream,
+  readStreamLanes,
+  THREAD_FORMAT,
+  ThreadOrMissing,
+} from "./workspaceReads";
 
 const answered = (result: unknown) => ({
   status: 200,
@@ -57,6 +65,29 @@ describe("a chat read's messages", () => {
       new AbortController().signal,
     );
     expect(read.value).toEqual({ kind: "missing" });
+  });
+});
+
+describe("a saved thread", () => {
+  it("is read whole again by a build that keeps other fields of a message", () => {
+    // Its tags would tell the server this phone has messages that lack a field added since. When a field changes here,
+    // raise THREAD_FORMAT, then update both.
+    const fields = (schema: z.ZodType) => {
+      const found = new Set<string>();
+      JSON.stringify(
+        z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }),
+        (key, value) => {
+          if (key === "properties") for (const name of Object.keys(value)) found.add(name);
+          return value;
+        },
+      );
+      return [...found].sort().join(" ");
+    };
+    expect([THREAD_FORMAT, fields(PHONE_READS.chatThread), fields(ThreadOrMissing)]).toEqual([
+      1,
+      "atMs attachmentId attachments authorDisplayName authorId authorKind authorReported authorUserId blocks body chosenOption createdAtMs decisionState deletedAtMs emoji id messages model needsDecision objectId ok optionDetails options parentMessageId pathHint product reactions refusal resolvedByMessageId size tags thread threadId title version",
+      "atMs attachmentId attachments authorId authorKind authorName authorReported authorUserId blocks body chosenOption createdAtMs decisionState deletedAtMs emoji format id kind messages model needsDecision objectId optionDetails options parentMessageId pathHint product reactions resolvedByMessageId size tags threadId title total version",
+    ]);
   });
 });
 

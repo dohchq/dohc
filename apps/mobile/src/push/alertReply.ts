@@ -63,10 +63,16 @@ export async function sendAlertReply(options: Sending): Promise<void> {
     if (
       !answer ||
       !(await native.reword(id, { title: chatWords.replyMaybeSent, owner })) ||
-      !mayAsk()
+      !mayAsk() ||
+      // An answer from the chat may have entered the outbox while iOS updated the alert.
+      !answer.stillOpen()
     )
       return await notSent();
-    const kept = outbox.enqueue({ ...answer, operationId: id });
+    const kept = outbox.enqueue({
+      workspaceId: answer.workspaceId,
+      write: answer.write,
+      operationId: id,
+    });
     const others = keeping.get(outbox) ?? new Map<string, Promise<unknown>>();
     keeping.set(outbox, others.set(id, kept));
     await kept.finally(() => others.delete(id));
@@ -95,7 +101,11 @@ export async function sendAlertReply(options: Sending): Promise<void> {
 async function verifiedAnswer(
   { signIn, outbox, generation, reply }: Sending,
   signal: AbortSignal,
-): Promise<{ readonly workspaceId: string; readonly write: ChatWrite } | null> {
+): Promise<{
+  readonly workspaceId: string;
+  readonly write: ChatWrite;
+  stillOpen(): boolean;
+} | null> {
   const [saved, workspaces] = await Promise.all([
     generation(),
     listWorkspaces(signIn.client, signal),
@@ -117,12 +127,13 @@ async function verifiedAnswer(
   if (question.authorUserId !== signIn.userId) return null;
   if (question.options.length > 0 || question.deletedAtMs !== undefined) return null;
   const account = { origin: signIn.origin, accountId: signIn.userId, workspaceId };
-  const answers = answerRecords(outbox.state(), account).get(messageId) ?? [];
-  if (!takesAnswer(question, answers)) return null;
+  const stillOpen = () =>
+    takesAnswer(question, answerRecords(outbox.state(), account).get(messageId) ?? []);
+  if (!stillOpen()) return null;
   const parentOf = (id: string) => byId.get(id)?.parentMessageId;
   const place = answerPlace(question, parentOf, { post, beside: false });
   const write = answerWrite(place, messageId, reply.text);
-  return write && { workspaceId, write };
+  return write && { workspaceId, write, stillOpen };
 }
 
 /** An unsent reply's words, in its chat's draft. */

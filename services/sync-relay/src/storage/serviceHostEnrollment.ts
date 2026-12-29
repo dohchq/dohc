@@ -315,7 +315,11 @@ export type LiveHostingRefusalReason =
   | "document-unavailable"
   | "session-host-diverged";
 export class LiveHostingRefusal extends Error {
-  constructor(readonly reason: LiveHostingRefusalReason) {
+  constructor(
+    readonly reason: LiveHostingRefusalReason,
+    /** Set only when the current document is still enrolled at its previous path. */
+    readonly movedObjectId?: string,
+  ) {
     super(
       reason === "live_host_full"
         ? "The server has no room for more live documents."
@@ -2032,7 +2036,7 @@ function ensureInsideTransaction(
   // A document retained at its old path is never rebound here. An owner's open hears that as an answer.
   if (moved(objectId))
     throw input.intent === "owner-open"
-      ? new LiveHostingRefusal("document-unavailable")
+      ? new LiveHostingRefusal("document-unavailable", objectId)
       : relayError("conflict", MOVED);
   assertCapacity(
     storage,

@@ -40,7 +40,7 @@ export type PhonePageAnswer =
     }
   | { status: "preparing" }
   /** A hidden page and a missing one both answer `missing`. */
-  | { status: "refused"; reason: string };
+  | { status: "refused"; reason: string; objectId?: string };
 
 const preparing = { status: "preparing" } as const;
 const refused = (reason: string) => ({ status: "refused", reason }) as const;
@@ -70,12 +70,18 @@ export function createPhonePages(options: {
   editorLimits: NamedLiveBrowserLimits;
 }): PhonePages {
   const { storage, host } = options;
-  const { diverged, state } = serviceHostReadiness({
+  const { canResume, diverged, state } = serviceHostReadiness({
     storage,
     history: options.history,
     host,
     activation: storage.createServiceActivationStore(options.history),
   });
+
+  function phonePause(row: ServiceHostEnrollment | null, userId: string, path: string) {
+    return row && row.ownerUserId === userId && row.ownerStop !== null && canResume(row, path)
+      ? ({ status: "refused", reason: "paused", objectId: row.objectId } as const)
+      : refused("document-unavailable");
+  }
 
   function parsePage(args: unknown) {
     if (
@@ -150,8 +156,17 @@ export function createPhonePages(options: {
           reclaimableStarting: (enrollment) => host.blocked(enrollment) === "seed-fidelity",
         });
       } catch (error) {
-        if (error instanceof LiveHostingRefusal) return refused(error.reason);
-        throw error;
+        if (!(error instanceof LiveHostingRefusal)) throw error;
+        // After a desktop rename, Stop stays with the object at its old path.
+        // Only an explicit Resume may move that record to the new path.
+        if (
+          caller.clientKind === "phone" &&
+          (error.reason === "paused" || error.movedObjectId === objectId)
+        ) {
+          const retained = storage.readServiceHostEnrollmentByObjectId(workspaceId, objectId);
+          return phonePause(retained, caller.userId, path);
+        }
+        return refused(error.reason);
       }
       host.reconcile();
       if (!row) return preparing;
@@ -159,7 +174,10 @@ export function createPhonePages(options: {
       const now = state(row);
       if (now.status === "ready")
         return await mint(caller, row, now.document.binding, authorize, signal);
-      if (now.status === "paused") return refused("paused");
+      if (now.status === "paused")
+        return caller.clientKind === "phone"
+          ? phonePause(row, caller.userId, path)
+          : refused("paused");
       // Preparing, unavailable without a reason, or holding a stale without-lineage block on a now-seedable owner page:
       // wait for the live host reconciliation pass to seed and activate it.
       if (

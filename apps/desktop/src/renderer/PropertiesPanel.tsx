@@ -39,7 +39,7 @@ const LEADING_BLOCK = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;
 // Each property is one pill: its name, then its value. The inputs size to
 // their text, so a pill is as wide as what it says.
 const PILL =
-  "group/pill relative inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-line bg-panel px-[9px] text-[12px] transition-colors duration-100 hover:bg-hover focus-within:border-muted";
+  "group/pill relative inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-line bg-panel px-[9px] text-[12px] transition-colors duration-100 hover:bg-hover focus-within:bg-hover";
 const ADD =
   "grid size-6 shrink-0 place-items-center rounded-md border border-dashed border-line text-subtle";
 const PILL_FIELD =

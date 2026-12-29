@@ -104,6 +104,7 @@ export function FindReplaceBar({ editor }: { editor: Editor | null }) {
           <input
             ref={findInputRef}
             type="text"
+            data-framed-input=""
             className="dohc-find-replace__input"
             aria-label="Find"
             placeholder="Find"
@@ -194,6 +195,7 @@ export function FindReplaceBar({ editor }: { editor: Editor | null }) {
             <input
               ref={replaceInputRef}
               type="text"
+              data-framed-input=""
               className="dohc-find-replace__input"
               aria-label="Replace"
               placeholder="Replace"

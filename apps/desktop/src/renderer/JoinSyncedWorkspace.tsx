@@ -360,7 +360,7 @@ export function JoinSyncedWorkspace(
                 // In view but fixed while a join runs, so its answer is about what shows.
                 readOnly={joining}
                 onKeyDown={onEnter}
-                className={`h-9 w-full rounded-md border bg-bg px-3 font-mono text-[13px] text-ink placeholder:text-subtle ${fieldErrors.code ? "border-danger focus:border-danger!" : "border-line focus:border-ink"}`}
+                className="h-9 w-full rounded-md border border-line bg-bg px-3 font-mono text-[13px] text-ink placeholder:text-subtle read-only:text-muted aria-invalid:border-danger!"
               />
             </>
           ) : (
@@ -404,7 +404,7 @@ export function JoinSyncedWorkspace(
                 aria-invalid={fieldErrors.passphrase ? true : undefined}
                 aria-describedby={fieldErrors.passphrase ? "join-sync-passphrase-error" : undefined}
                 onKeyDown={onEnter}
-                className={`h-9 w-full rounded-md border bg-bg px-3 text-[13px] text-ink placeholder:text-subtle ${fieldErrors.passphrase ? "border-danger focus:border-danger!" : "border-line focus:border-ink"}`}
+                className="h-9 w-full rounded-md border border-line bg-bg px-3 text-[13px] text-ink placeholder:text-subtle read-only:text-muted aria-invalid:border-danger!"
               />
               {fieldErrors.passphrase ? (
                 <FieldError id="join-sync-passphrase-error">{fieldErrors.passphrase}</FieldError>

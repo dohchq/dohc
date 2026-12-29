@@ -9,7 +9,15 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import { Children, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  Children,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefCallback,
+  type RefObject,
+} from "react";
 import {
   nextStepSettingsAction,
   nextStepWords,
@@ -327,6 +335,8 @@ export function WaitingLine(props: {
 }
 
 export function FailedRunLine(props: {
+  ref?: RefCallback<HTMLElement> | undefined;
+  inThread?: boolean;
   testIdPrefix: string;
   failed: ChatDispatchFailedRun;
   busy: boolean;
@@ -350,6 +360,7 @@ export function FailedRunLine(props: {
     props.onRetry || askAgain || inSettings || Children.toArray(props.children).length > 0;
   return (
     <div
+      ref={actions ? undefined : props.ref}
       data-testid={`${props.testIdPrefix}-run-failed`}
       className={`flex flex-col gap-1.5 rounded-lg border border-line bg-panel px-3 py-2 text-[13px] text-muted ${props.className ?? ""}`}
     >
@@ -358,7 +369,7 @@ export function FailedRunLine(props: {
           <span aria-hidden className="flex h-[1lh] shrink-0 items-center">
             <TriangleAlert size={14} className="text-danger" />
           </span>
-          <span role="status" className="min-w-0">
+          <span role="status" className="min-w-0 wrap-anywhere">
             {props.failed.words}
           </span>
         </span>
@@ -375,6 +386,8 @@ export function FailedRunLine(props: {
       {actions ? (
         <span
           data-testid={`${props.testIdPrefix}-run-actions`}
+          ref={props.ref}
+          role={props.inThread && askAgain ? "status" : undefined}
           className="flex flex-wrap items-center gap-2 pl-[22px]"
         >
           {props.onRetry ? (
@@ -400,7 +413,11 @@ export function FailedRunLine(props: {
               onClick={() => props.onAskAgain?.(askAgain.agentId, !ownChat)}
             >
               {ownChat ? <MessageSquare size={12} aria-hidden /> : <AtSign size={12} aria-hidden />}
-              {ownChat ? `Message ${askAgain.name}` : `Mention @${askAgain.handle}`}
+              {props.inThread
+                ? nextStepWords(askAgain, props.chatAgentId)
+                : ownChat
+                  ? `Message ${askAgain.name}`
+                  : `Mention @${askAgain.handle}`}
             </SecondaryButton>
           ) : null}
           {inSettings ? (

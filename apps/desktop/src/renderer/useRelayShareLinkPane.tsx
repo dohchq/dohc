@@ -2,7 +2,12 @@ import { withErrorWords } from "../ipc/errorWords";
 import { ipcErrorMessage } from "./ipcError";
 import { ChevronRight, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { normalizeShareDiscussionBody } from "@dohc/security-contract/share-discussion";
+import {
+  normalizeShareDiscussionBody,
+  SHARE_DISCUSSION_BODY_CODE_POINT_LIMIT,
+  SHARE_DISCUSSION_BODY_INPUT_BYTE_LIMIT,
+} from "@dohc/security-contract/share-discussion";
+import { utf8ByteLength } from "@dohc/live-session-contract/limits";
 import { shareAccessRank } from "@dohc/security-contract/share-selector";
 import type {
   CreateRelayShareLinkPayload,
@@ -23,6 +28,7 @@ import {
 } from "./automationShareCheck";
 import {
   DangerButton,
+  FieldError,
   GhostButton,
   IconButton,
   PrimaryButton,
@@ -72,6 +78,17 @@ const LINK_WAS_RESET = "This link was reset since Share opened. Copy the new lin
 const LINK_ENDED = "This link has ended since Share opened.";
 const AGENTS_DISCONNECT =
   "Agents connected through it are disconnected, and Undo does not reconnect them.";
+
+// Only count a rejected draft. The relay checks bytes before normalization
+// and counts Unicode code points after it.
+function commentLimitMessage(draft: string) {
+  const bytes = utf8ByteLength(draft);
+  if (bytes > SHARE_DISCUSSION_BODY_INPUT_BYTE_LIMIT) {
+    return `This comment uses ${bytes.toLocaleString("en-US")} bytes. Shorten it to ${SHARE_DISCUSSION_BODY_INPUT_BYTE_LIMIT.toLocaleString("en-US")} bytes or less.`;
+  }
+  const characters = Array.from(draft.normalize("NFC")).length;
+  return `This comment has ${characters.toLocaleString("en-US")} characters. Shorten it to ${SHARE_DISCUSSION_BODY_CODE_POINT_LIMIT.toLocaleString("en-US")} characters or fewer.`;
+}
 
 export function linkRetuneLabels(
   widens: boolean,
@@ -2828,12 +2845,12 @@ export function useRelayShareLinkPane(props: {
                 appendError: false,
               }));
             }}
-            className="w-full resize-y rounded-lg border border-line bg-bg px-3 py-2 text-[13px] leading-relaxed text-ink placeholder:text-subtle focus:border-ink disabled:opacity-50"
+            className="w-full resize-y rounded-lg border border-line bg-bg px-3 py-2 text-[13px] leading-relaxed text-ink placeholder:text-subtle aria-invalid:border-danger disabled:opacity-50"
           />
           {ownerDraftInvalid ? (
-            <p id={ownerDraftErrorId} role="alert" className="m-0 text-[12px] text-danger">
-              This comment is too long. Shorten it before posting.
-            </p>
+            <FieldError id={ownerDraftErrorId}>
+              {commentLimitMessage(ownerDiscussion.draft)}
+            </FieldError>
           ) : showOwnerAppendRetry ? (
             <p role="alert" className="m-0 text-[12px] text-danger">
               dohc could not post the comment.
