@@ -173,6 +173,7 @@ enum Command {
     OfferRetireCandidates {
         paths: Vec<String>,
     },
+    OfferSaved(Vec<String>),
     StatHints {
         unless_revision: Option<u64>,
         reply: oneshot::Sender<Option<StatHintSnapshot>>,
@@ -450,6 +451,12 @@ impl FilesHandle {
             .mark_paths(paths);
     }
 
+    /// Offer saved files for an early scoped scan. The caller still owes a
+    /// notification that covers them, so an offer may be dropped or declined.
+    pub fn offer_saved(&self, paths: Vec<String>) {
+        let _ = self.tx.try_send(Command::OfferSaved(paths));
+    }
+
     /// Ask for a full rescan on the next command, through the same sticky
     /// flag an overflow sets. Infallible and non-blocking.
     pub fn request_rescan(&self) {
@@ -660,6 +667,7 @@ fn worker_main(
             Command::OfferRetireCandidates { paths } => {
                 controller.offer_retire_candidates(paths);
             }
+            Command::OfferSaved(paths) => controller.saved_paths.extend(paths),
             Command::StatHints {
                 unless_revision,
                 reply,

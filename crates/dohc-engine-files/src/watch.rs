@@ -193,14 +193,14 @@ pub enum WatchBurst {
     Full,
     /// Bounded, sorted, deduplicated workspace-relative forward-slash paths.
     Paths(Vec<String>),
+    /// An early look at saved files. A burst that covers them is still to
+    /// come, so a consumer that needs a full walk for them does nothing.
+    Saved(Vec<String>),
 }
 
 enum ThreadMessage {
-    Event {
-        burst: WatchBurst,
-        /// See [`below_ignored_folder`].
-        ignored: bool,
-    },
+    /// A change, and whether it is [`below_ignored_folder`].
+    Event(WatchBurst, bool),
     Stop,
 }
 
@@ -233,7 +233,7 @@ impl WatchState {
 
     fn record_burst_kind(&self, burst: &WatchBurst) {
         let counter = match burst {
-            WatchBurst::Paths(_) => &self.scoped_flushes,
+            WatchBurst::Paths(_) | WatchBurst::Saved(_) => &self.scoped_flushes,
             WatchBurst::Full => &self.full_flushes,
         };
         counter.fetch_add(1, Ordering::Relaxed);
@@ -252,7 +252,7 @@ impl PendingBurst {
     fn merge(&mut self, incoming: WatchBurst) {
         match incoming {
             WatchBurst::Full => *self = Self::Full,
-            WatchBurst::Paths(paths) => {
+            WatchBurst::Paths(paths) | WatchBurst::Saved(paths) => {
                 if paths.is_empty() {
                     *self = Self::Full;
                     return;
@@ -297,12 +297,42 @@ struct Debounce {
     // First event and the quiet-period deadline for the current burst.
     burst: Option<(Instant, Instant)>,
     pending: PendingBurst,
+    /// Files saved in this burst, and when to look at them early. Git can keep
+    /// a burst open without a pause, and a save should not wait for it.
+    saved: BTreeSet<String>,
+    saved_settle: Option<Instant>,
+    /// Something else changed in this burst, and no save may get ahead of it.
+    saves_wait: bool,
 }
 
 impl Debounce {
     fn next_deadline(&self) -> Option<Instant> {
         self.burst
             .map(|(first, settle)| settle.min(first + WATCH_HARD_DEADLINE))
+            .map(|due| self.saved_settle.map_or(due, |early| early.min(due)))
+    }
+
+    /// Record a change outside ignored folders, after [`Self::event`] had it.
+    fn note_save(&mut self, now: Instant, incoming: &WatchBurst) {
+        match incoming {
+            WatchBurst::Paths(paths)
+                if !self.saves_wait && self.saved.len() + paths.len() <= MAX_SCOPED_WATCH_HINTS =>
+            {
+                self.saved.extend(paths.iter().cloned());
+                self.saved_settle = Some(now + WATCH_SETTLE);
+            }
+            _ => {
+                self.saves_wait = true;
+                self.saved_settle = None;
+            }
+        }
+    }
+
+    /// The saves to look at early. Call [`Self::timeout`] first.
+    fn early(&mut self, now: Instant) -> Option<WatchBurst> {
+        self.saved_settle.take_if(|settle| now >= *settle)?;
+        let saved = std::mem::take(&mut self.saved);
+        (self.burst.is_some()).then(|| WatchBurst::Saved(saved.into_iter().collect()))
     }
 
     /// Merge `incoming` into the current burst. Returns `Some(WatchBurst::Full)`
@@ -320,6 +350,9 @@ impl Debounce {
             self.burst = Some((first, now + WATCH_SETTLE));
         } else {
             self.burst = Some((now, now + WATCH_SETTLE));
+            self.saved.clear();
+            self.saved_settle = None;
+            self.saves_wait = false;
         }
         None
     }
@@ -347,57 +380,6 @@ impl Debounce {
         } else {
             Some((FlushReason::Settle, pending))
         }
-    }
-}
-
-/// The pending burst, and the saved files in it that need not wait for all of it.
-///
-/// Git and package managers can write under ignored folders without a pause.
-/// Those events still ask for their scan, but a file saved meanwhile gets a
-/// scoped pass of its own as soon as nothing else has changed for a while.
-#[derive(Default)]
-struct Bursts {
-    /// Every event. Alone decides when a full scan runs and what it covers.
-    all: Debounce,
-    /// The events outside ignored folders, again. Only adds scoped passes.
-    saves: Debounce,
-}
-
-impl Bursts {
-    fn next_deadline(&self) -> Option<Instant> {
-        // `saves` never outlives `all`, but can be due first.
-        self.saves
-            .next_deadline()
-            .into_iter()
-            .chain(self.all.next_deadline())
-            .min()
-    }
-
-    fn event(&mut self, now: Instant, incoming: WatchBurst, ignored: bool) -> Option<WatchBurst> {
-        if !ignored {
-            let _ = self.saves.event(now, incoming.clone());
-        }
-        let due = self.all.event(now, incoming);
-        if due.is_some() {
-            self.saves = Debounce::default();
-        }
-        due
-    }
-
-    fn timeout(&mut self, now: Instant) -> Option<(FlushReason, WatchBurst)> {
-        if let Some(due) = self.all.timeout(now) {
-            self.saves = Debounce::default();
-            return Some(due);
-        }
-        // Anything but plain saves waits for the full scan in `all`.
-        self.saves
-            .timeout(now)
-            .filter(|(_, burst)| matches!(burst, WatchBurst::Paths(_)))
-    }
-
-    fn flush(&mut self) -> Option<WatchBurst> {
-        self.saves = Debounce::default();
-        self.all.flush()
     }
 }
 
@@ -519,6 +501,7 @@ impl NativeWatcher {
                 Arc::new(move |burst| match burst {
                     WatchBurst::Full => thread_handle.notify_overflow(),
                     WatchBurst::Paths(paths) => thread_handle.notify_paths(paths),
+                    WatchBurst::Saved(paths) => thread_handle.offer_saved(paths),
                 }),
                 rx,
                 tx,
@@ -843,40 +826,30 @@ fn classify_event_burst(
     }
 }
 
-/// Whether an event is certainly about the content of a folder every scan
-/// skips, such as `.git`. A write may also name that folder itself. `.dohc` has
-/// its own rules, and a name in any but its plain spelling is never certain.
+/// Whether an event is certainly inside folders every scan skips, such as
+/// `.git`. A write may also name that folder itself. Not `.dohc`, which has its
+/// own rules, and not a short Windows name, which may stand for another folder.
 fn below_ignored_folder(
     root: &Path,
     canonical_root: Option<&Path>,
     event: &notify::Event,
-    burst: &WatchBurst,
+    write: bool,
 ) -> bool {
     use crate::floor;
-    let write = matches!(burst, WatchBurst::Paths(_));
     !event.need_rescan()
         && !event.paths.is_empty()
         && event.paths.iter().all(|path| {
-            let Some(relative) = strip_root(root, canonical_root, path) else {
-                return false;
-            };
-            let mut ignored = false;
-            let mut below = false;
-            for component in relative.components() {
-                let Component::Normal(name) = component else {
-                    return false;
-                };
-                let Some(name) = name.to_str().filter(|name| !name.contains(['~', '\\'])) else {
-                    return false;
-                };
-                if floor::reserved_key(name) == floor::ENGINE_STORAGE_SEGMENT {
-                    return false;
-                }
-                let normalized = floor::normalize_segment(name);
-                below = ignored;
-                ignored |= normalized == name && floor::segment_is_ignored(&normalized);
-            }
-            below || (write && ignored)
+            strip_root(root, canonical_root, path)
+                .and_then(|path| if write { Some(path) } else { path.parent() })
+                .and_then(|folder| folder.iter().map(|name| name.to_str()).collect())
+                .is_some_and(|names: Vec<&str>| {
+                    names.iter().all(|name| {
+                        !name.contains('~')
+                            && floor::reserved_key(name) != floor::ENGINE_STORAGE_SEGMENT
+                    }) && names
+                        .iter()
+                        .any(|name| floor::segment_is_ignored(&floor::normalize_segment(name)))
+                })
         })
 }
 
@@ -959,16 +932,13 @@ fn event_callback(
                 Err(_) => WatchBurst::Full,
             }
         };
-        let ignored = !attach_again
-            && event.as_ref().is_ok_and(|event| {
-                below_ignored_folder(&root, canonical_root.as_deref(), event, &burst)
-            });
+        let write = matches!(burst, WatchBurst::Paths(_));
+        let ignored = event.as_ref().is_ok_and(|event| {
+            !attach_again && below_ignored_folder(&root, canonical_root.as_deref(), event, write)
+        });
         // A full queue drops the message, so escalate the non-droppable
         // overflow bit so no dropped path can ever leave a partial burst.
-        if tx
-            .try_send(ThreadMessage::Event { burst, ignored })
-            .is_err()
-        {
+        if tx.try_send(ThreadMessage::Event(burst, ignored)).is_err() {
             overflow_pending.store(true, Ordering::Release);
         }
     }
@@ -984,6 +954,7 @@ pub fn notify_settled_change_for_harness(root: PathBuf, path: PathBuf, handle: &
     let dirty: Arc<dyn Fn(WatchBurst) + Send + Sync> = Arc::new(move |burst| match burst {
         WatchBurst::Full => dirty_handle.notify_overflow(),
         WatchBurst::Paths(paths) => dirty_handle.notify_paths(paths),
+        WatchBurst::Saved(paths) => dirty_handle.offer_saved(paths),
     });
     let canonical_root = std::fs::canonicalize(&root).ok();
     let overflow_pending = Arc::new(AtomicBool::new(false));
@@ -1007,9 +978,7 @@ pub fn notify_settled_change_for_harness(root: PathBuf, path: PathBuf, handle: &
         dirty(burst);
     }
     for message in rx.try_iter() {
-        if let ThreadMessage::Event {
-            burst: incoming, ..
-        } = message
+        if let ThreadMessage::Event(incoming, _) = message
             && let Some(burst) = debounce.event(now, incoming)
         {
             dirty(burst);
@@ -1085,7 +1054,7 @@ fn watcher_thread(
         dirty(burst);
     };
 
-    let mut debounce = Bursts::default();
+    let mut debounce = Debounce::default();
     let now = Instant::now();
     let mut next_timed_read = timed_read.map(|interval| now + interval);
     let mut next_health_check = now + WATCH_ROOT_HEALTH_POLL_INTERVAL;
@@ -1098,14 +1067,19 @@ fn watcher_thread(
             attempt_reattach(&mut watcher, &root, unavailable, dirty.as_ref());
             state.record_burst_kind(&WatchBurst::Full);
         }
-        if overflow_pending.swap(false, Ordering::AcqRel)
-            && let Some(burst) = debounce.event(Instant::now(), WatchBurst::Full, false)
-        {
-            publish(Some(FlushReason::HardDeadline), burst);
+        if overflow_pending.swap(false, Ordering::AcqRel) {
+            if let Some(burst) = debounce.event(Instant::now(), WatchBurst::Full) {
+                publish(Some(FlushReason::HardDeadline), burst);
+            }
+            debounce.note_save(Instant::now(), &WatchBurst::Full);
         }
         let now = Instant::now();
         if let Some((reason, burst)) = debounce.timeout(now) {
             publish(Some(reason), burst);
+        }
+        // Every look at a shared folder is a full one, so it gets no early one.
+        if let Some(burst) = debounce.early(now).filter(|_| !force_full) {
+            publish(Some(FlushReason::Settle), burst);
         }
         if let (Some(interval), Some(at)) = (timed_read, next_timed_read)
             && now >= at
@@ -1138,17 +1112,19 @@ fn watcher_thread(
             Err(RecvTimeoutError::Disconnected) => break,
         };
         match message {
-            Some(ThreadMessage::Event { burst, ignored }) => {
+            Some(ThreadMessage::Event(incoming, ignored)) => {
                 let (incoming, ignored) = if overflow_pending.swap(false, Ordering::AcqRel) {
                     (WatchBurst::Full, false)
                 } else {
-                    // Every pass over a shared folder is full, so none is added.
-                    (burst, ignored && !force_full)
+                    (incoming, ignored)
                 };
-                if let Some(burst) = debounce.event(Instant::now(), incoming, ignored) {
+                let change = (!ignored).then(|| incoming.clone());
+                if let Some(burst) = debounce.event(Instant::now(), incoming) {
                     // A ready queued event must not postpone the hard bound:
                     // publish the whole burst as Full even when the queue never drains.
                     publish(Some(FlushReason::HardDeadline), burst);
+                } else if let Some(change) = change {
+                    debounce.note_save(Instant::now(), &change);
                 }
             }
             Some(ThreadMessage::Stop) => {
@@ -1318,7 +1294,7 @@ mod callback_tests {
         fn expect_queued(&mut self, event: notify::Event) -> WatchBurst {
             (self.send)(Ok(event.clone()));
             let burst = match self.messages.try_recv() {
-                Ok(ThreadMessage::Event { burst, .. }) => burst,
+                Ok(ThreadMessage::Event(burst, _)) => burst,
                 _ => panic!("event was dropped: {event:?}"),
             };
             self.expect_quiet();
@@ -1471,7 +1447,7 @@ mod callback_tests {
         assert_eq!(
             debounce.timeout(t0 + WATCH_SETTLE).map(|(_, b)| match b {
                 WatchBurst::Paths(p) => p.len(),
-                WatchBurst::Full => 0,
+                _ => 0,
             }),
             Some(MAX_SCOPED_WATCH_HINTS)
         );
@@ -1503,89 +1479,99 @@ mod callback_tests {
     }
 
     #[test]
-    fn work_in_ignored_folders_never_delays_a_save_and_never_loses_its_scan() {
+    fn an_early_look_at_a_save_waits_for_no_ignored_folder_and_passes_no_other_change() {
         const CREATE: EventKind = EventKind::Create(CreateKind::File);
         const WRITE: EventKind = EventKind::Modify(ModifyKind::Any);
         const REMOVE: EventKind = EventKind::Remove(RemoveKind::File);
-        const FROM: EventKind = EventKind::Modify(ModifyKind::Name(RenameMode::From));
         const TO: EventKind = EventKind::Modify(ModifyKind::Name(RenameMode::To));
-        let root = ScratchDir::new_named("watch-ignored").unwrap();
+        let root = ScratchDir::new_named("watch-early").unwrap();
         let mut callback = Callback::new(root.path(), 4);
-        let mut send = |bursts: &mut Bursts, now, kind, path: &str| {
-            (callback.send)(Ok(notify::Event::new(kind).add_path(root.join(path))));
-            let Ok(ThreadMessage::Event { burst, ignored }) = callback.messages.try_recv() else {
-                panic!("event was dropped: {kind:?} {path}");
-            };
-            bursts.event(now, burst, ignored)
+        // Git works without a pause while `changes` arrive at their
+        // millisecond. An empty path is an overflow. Returns every burst.
+        let mut run = |changes: &[(u64, EventKind, &str)]| {
+            let start = Instant::now();
+            let mut debounce = Debounce::default();
+            let mut bursts = Vec::new();
+            for ms in (0..=4_000).step_by(100) {
+                let now = start + Duration::from_millis(ms);
+                bursts.extend(debounce.timeout(now).map(|(_, burst)| (ms, burst)));
+                bursts.extend(debounce.early(now).map(|burst| (ms, burst)));
+                let git = [
+                    (ms, CREATE, ".git/index.lock"),
+                    (ms, WRITE, ".git"),
+                    (ms, TO, ".git/index"),
+                ];
+                for (_, kind, path) in changes.iter().filter(|(at, ..)| *at == ms).chain(&git) {
+                    let (burst, ignored) = if path.is_empty() {
+                        (WatchBurst::Full, false)
+                    } else {
+                        (callback.send)(Ok(notify::Event::new(*kind).add_path(root.join(path))));
+                        match callback.messages.try_recv() {
+                            Ok(ThreadMessage::Event(burst, ignored)) => (burst, ignored),
+                            _ => panic!("event was dropped: {kind:?} {path}"),
+                        }
+                    };
+                    assert_eq!(debounce.event(now, burst.clone()), None);
+                    if !ignored {
+                        debounce.note_save(now, &burst);
+                    }
+                }
+            }
+            bursts
         };
-        let start = Instant::now();
-        let full = Some((FlushReason::Settle, WatchBurst::Full));
+        let full = (4_000, WatchBurst::Full);
+        let saved = |ms| (ms, WatchBurst::Saved(vec!["note.md".to_owned()]));
 
-        // Git replaces a file every 100 ms. A note saved at the start gets its
-        // own pass once it settles, and the full scan keeps its deadline.
-        let mut bursts = Bursts::default();
-        let mut passes = Vec::new();
-        assert_eq!(send(&mut bursts, start, WRITE, "note.md"), None);
-        for step in 0..=40 {
-            let now = start + Duration::from_millis(100) * step;
-            passes.extend(bursts.timeout(now).map(|(_, burst)| (step, burst)));
-            for (kind, path) in [
-                (CREATE, ".git/index.lock"),
-                (WRITE, ".git"),
-                (FROM, ".git/index.lock"),
-                (TO, ".git/index"),
-            ] {
-                assert_eq!(send(&mut bursts, now, kind, path), None);
-            }
-        }
         assert_eq!(
-            passes,
-            [
-                (5, WatchBurst::Paths(vec!["note.md".to_owned()])),
-                (40, WatchBurst::Full)
-            ]
+            run(&[(0, WRITE, "note.md"), (1_000, WRITE, "note.md")]),
+            [saved(500), saved(1_500), full.clone()]
         );
-
-        for events in [
-            // A note written through its ignored hard link, which then goes.
-            &[
-                (WRITE, "node_modules/link.md"),
-                (REMOVE, "node_modules/link.md"),
-                (CREATE, "node_modules/link.md"),
-            ][..],
-            // Inotify can report a delete in a folder that was just moved out
-            // of an ignored one under its old name.
-            &[(REMOVE, "node_modules/moved/note.md")],
-            // Not certainly ignored, so the save waits for the scan too.
-            &[(WRITE, "note.md"), (CREATE, ".git")],
-            &[(WRITE, "note.md"), (CREATE, "new.md")],
-            &[(WRITE, "note.md"), (WRITE, ".dohc/files.toml")],
+        // Inotify can report a delete in a folder just moved out of an ignored
+        // one under its old name, so an ignored event keeps its full scan too.
+        assert_eq!(
+            run(&[(0, REMOVE, "node_modules/moved/a.md")]),
+            std::slice::from_ref(&full)
+        );
+        let many: Vec<_> = (0..=MAX_SCOPED_WATCH_HINTS)
+            .map(|i| format!("{i}.md"))
+            .collect();
+        let mut many: Vec<_> = many.iter().map(|path| (0, WRITE, path.as_str())).collect();
+        many.push((600, WRITE, "note.md"));
+        assert_eq!(run(&many), std::slice::from_ref(&full));
+        for (kind, path) in [
+            (CREATE, "new.md"),
+            (TO, "note.md"),
+            (CREATE, ".git"),
+            (REMOVE, "GIT~1/a.md"),
+            (WRITE, "shared/.dohc-access"),
+            (WRITE, ".dohc/visibility.toml"),
+            (WRITE, ""),
         ] {
-            for stopped in [false, true] {
-                let mut bursts = Bursts::default();
-                for (kind, path) in events {
-                    assert_eq!(send(&mut bursts, start, *kind, path), None);
-                }
-                // More ignored work, so `all` settles after everything else.
-                let later = start + Duration::from_millis(100);
-                assert_eq!(send(&mut bursts, later, WRITE, ".git/index"), None);
-                if stopped {
-                    assert_eq!(bursts.flush(), Some(WatchBurst::Full), "{events:?}");
-                } else {
-                    assert_eq!(bursts.timeout(start + WATCH_SETTLE), None, "{events:?}");
-                    assert_eq!(bursts.timeout(later + WATCH_SETTLE), full, "{events:?}");
-                }
-            }
+            assert_eq!(
+                run(&[(0, kind, path), (600, WRITE, "note.md")]),
+                std::slice::from_ref(&full),
+                "{kind:?} {path}"
+            );
         }
 
-        // A dropped ignored event still leaves the overflow signal.
-        let mut crowded = Callback::new(root.path(), 1);
-        for _ in 0..2 {
-            (crowded.send)(Ok(
-                notify::Event::new(REMOVE).add_path(root.join(".git/index.lock"))
-            ));
-        }
-        assert!(crowded.overflow_pending.load(Ordering::Acquire));
+        // Stopping passes on ignored work that has not settled.
+        let (tx, rx) = mpsc::sync_channel(4);
+        let (ready, _attached) = tokio::sync::oneshot::channel();
+        tx.send(ThreadMessage::Event(WatchBurst::Full, true))
+            .unwrap();
+        tx.send(ThreadMessage::Stop).unwrap();
+        let bursts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&bursts);
+        watcher_thread(
+            root.to_path_buf(),
+            Arc::new(move |burst| seen.lock().unwrap().push(burst)),
+            rx,
+            tx,
+            Arc::default(),
+            ready,
+            None,
+        );
+        assert_eq!(*bursts.lock().unwrap(), [WatchBurst::Full]);
     }
 }
 

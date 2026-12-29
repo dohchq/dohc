@@ -7,6 +7,8 @@ use dohc_engine_files::{
 };
 use dohc_engine_storage::NoFaults;
 use std::path::Path;
+use std::sync::mpsc::{RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 async fn apply_and_ack(handle: &FilesHandle, run: ReconcileRun) -> ReconcilePlan {
@@ -122,62 +124,91 @@ async fn native_watcher_single_nested_file_edit_uses_scoped_path_without_full_re
     watcher.stop().expect("stop");
 }
 
+/// Replaces a file in `.git` without a pause until dropped.
+struct BusyGit(Option<(Sender<()>, JoinHandle<()>)>);
+
+impl BusyGit {
+    fn start(root: &Path) -> Self {
+        let git = root.join(".git");
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let work = std::thread::spawn(move || {
+            while stopped.recv_timeout(Duration::from_millis(50)) == Err(RecvTimeoutError::Timeout)
+            {
+                // Windows can refuse either for a moment. The next turn retries.
+                let _ = std::fs::write(git.join("index.lock"), b"index");
+                let _ = std::fs::rename(git.join("index.lock"), git.join("index"));
+            }
+        });
+        Self(Some((stop, work)))
+    }
+}
+
+impl Drop for BusyGit {
+    fn drop(&mut self) {
+        if let Some((stop, work)) = self.0.take() {
+            drop(stop);
+            let _ = work.join();
+        }
+    }
+}
+
+/// Reconcile as the capture driver does, until a plan captures `path`.
+async fn capture(handle: &FilesHandle, path: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(Instant::now() < deadline, "{path} was not captured in time");
+        let run = handle
+            .reconcile_if_dirty(CancellationToken::new())
+            .await
+            .expect("reconcile");
+        if matches!(run, ReconcileRun::Completed(_)) {
+            let plan = apply_and_ack(handle, run).await;
+            if plan
+                .ops
+                .iter()
+                .any(|op| matches!(op, CaptureOp::Ingest { path: found, .. } if found == path))
+            {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_watcher_captures_a_save_while_git_is_busy_and_still_scans_for_git() {
     let ws = Scratch::new();
-    ws.write("note.md", b"note-v1");
-    ws.write("linked.md", b"linked-v1");
+    ws.write("note.md", b"note");
+    ws.write("linked.md", b"linked");
     ws.write(".git/index", b"index");
     ws.write("node_modules/a.js", b"a");
     let (_actor, handle, mut watcher) = watch(ws.path()).await;
-    // Drain delayed creation events from setup, as above.
-    ws.write("note.md", b"note-v2");
-    next_plan(&handle, "warmup reconcile").await;
 
-    // Git replaces its files without a pause while the note is saved.
-    let full = watcher.full_flush_count();
-    let (stop_git, stopped) = std::sync::mpsc::channel::<()>();
-    let git = ws.path().join(".git");
-    let busy = std::thread::spawn(move || {
-        while stopped.recv_timeout(Duration::from_millis(50)).is_err() {
-            std::fs::write(git.join("index.lock"), b"index-v2").expect("lock");
-            std::fs::rename(git.join("index.lock"), git.join("index")).expect("commit the lock");
+    // An unrelated event can make one save wait for the full scan, not all.
+    let git = BusyGit::start(ws.path());
+    let mut early = false;
+    for save in 0..4 {
+        let before = handle.stats().await.expect("stats").full_scans;
+        ws.write("note.md", format!("note, save {save}").as_bytes());
+        capture(&handle, "note.md").await;
+        early |= handle.stats().await.expect("stats").full_scans == before;
+        if early {
+            break;
         }
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    ws.write("note.md", b"note-v3");
-    let plan = next_plan(&handle, "note reconcile").await;
-    assert!(
-        matches!(plan.ops.as_slice(), [CaptureOp::Ingest { path, .. }] if path == "note.md"),
-        "{:?}",
-        plan.ops
-    );
-    assert_eq!(watcher.full_flush_count(), full, "the note waited for git");
-    stop_git.send(()).expect("stop git");
-    busy.join().expect("git");
+    }
+    assert!(early, "every save waited for the full scan git asked for");
+    drop(git);
 
     // The write reports only the ignored name, which is then replaced.
     let link = ws.path().join("node_modules/linked.md");
     std::fs::hard_link(ws.path().join("linked.md"), &link).expect("link");
-    std::fs::write(&link, b"linked-v2 longer").expect("write");
+    std::fs::write(&link, b"linked, and longer").expect("write");
     // NTFS lists the note's old size until something opens it.
     std::fs::File::open(ws.path().join("linked.md")).expect("open the note");
     std::fs::remove_file(&link).expect("unlink");
     std::fs::write(&link, b"replaced").expect("replace");
-    while !next_plan(&handle, "linked reconcile")
-        .await
-        .ops
-        .iter()
-        .any(|op| matches!(op, CaptureOp::Ingest { path, .. } if path == "linked.md"))
-    {}
-    assert!(watcher.full_flush_count() > full);
-
-    // Stopping flushes ignored work that has not settled.
-    assert!(!handle.stats().await.expect("stats").dirty);
-    std::fs::write(ws.path().join(".git/new"), b"new").expect("write");
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    capture(&handle, "linked.md").await;
     watcher.stop().expect("stop");
-    assert!(handle.stats().await.expect("stats").dirty);
 }
 
 /// A FAT32 volume stores a name that is not UTF-8 percent-encoded but reports

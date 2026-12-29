@@ -267,6 +267,12 @@ impl FileObservation {
                                         files.notify_paths(paths);
                                     }
                                 }
+                                // Only capture looks early.
+                                WatchBurst::Saved(paths) => {
+                                    if let Some((_, files)) = lock(&capture).as_ref() {
+                                        files.offer_saved(paths);
+                                    }
+                                }
                             }
                         }),
                     ));
