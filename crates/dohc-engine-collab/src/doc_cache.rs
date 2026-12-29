@@ -422,7 +422,6 @@ enum Resident {
     Entry,
     OwnerDraft,
     QueuedNote,
-    Fold,
 }
 
 /// The single-writer-thread cache. `!Send` on purpose (it caches `Ydoc`s); it
@@ -1082,6 +1081,16 @@ impl WriterDocCache {
         self.folds.get_or_insert_with(crate::fold::Folds::default);
     }
 
+    /// Drop the finished folds of notes this cache no longer holds, so there is
+    /// at most one for each note it keeps. They never push a note out. `key` is
+    /// being appended to, which is when its own is used.
+    pub(crate) fn drop_stale_folds(&mut self, key: &DocKey) {
+        let entries = &self.entries;
+        if let Some(folds) = &mut self.folds {
+            folds.retain_done(|held| held == key || entries.contains_key(held));
+        }
+    }
+
     /// Drop the entry for `key`. The mandatory hook for every lineage reset
     /// the tuple cannot see. Always safe: the next append misses and
     /// reconstructs.
@@ -1212,28 +1221,16 @@ impl WriterDocCache {
             .map(|entry| entry.approx_bytes)
             .chain(self.owner_drafts.values().map(|entry| entry.approx_bytes))
             .chain(self.queued_note.iter().map(|note| note.approx_bytes))
-            .chain(self.waiting_folds().map(|(_, _, bytes)| bytes))
             .sum()
     }
 
-    fn waiting_folds(&self) -> impl Iterator<Item = (&DocKey, u64, usize)> {
-        self.folds.iter().flat_map(|folds| folds.waiting())
-    }
-
     fn resident(&self) -> usize {
-        self.entries.len()
-            + self.owner_drafts.len()
-            + usize::from(self.queued_note.is_some())
-            + self.waiting_folds().count()
+        self.entries.len() + self.owner_drafts.len() + usize::from(self.queued_note.is_some())
     }
 
     /// LRU eviction under the entry cap and byte budget; pinned (live-session)
     /// entries evict last, but the caps hold absolutely.
     fn evict_to_budget(&mut self) {
-        let tick = self.tick.get();
-        if let Some(folds) = &mut self.folds {
-            folds.poll(tick);
-        }
         while self.resident() > MAX_ENTRIES || self.total_bytes() > self.max_total_bytes() {
             let victim = self
                 .entries
@@ -1249,10 +1246,6 @@ impl WriterDocCache {
                         .iter()
                         .map(|note| (&note.key, note.last_used, Resident::QueuedNote)),
                 )
-                .chain(
-                    self.waiting_folds()
-                        .map(|(key, tick, _)| (key, tick, Resident::Fold)),
-                )
                 .min_by_key(|(key, tick, _)| (self.pinned.contains(*key), *tick))
                 .map(|(key, _, kind)| (key.clone(), kind));
             let Some((victim, kind)) = victim else {
@@ -1262,11 +1255,6 @@ impl WriterDocCache {
                 Resident::Entry => drop(self.entries.remove(&victim)),
                 Resident::OwnerDraft => drop(self.owner_drafts.remove(&victim)),
                 Resident::QueuedNote => self.queued_note = None,
-                Resident::Fold => {
-                    if let Some(folds) = &mut self.folds {
-                        folds.forget(&victim);
-                    }
-                }
             }
             self.removes += 1;
         }

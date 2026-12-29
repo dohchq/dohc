@@ -40,7 +40,7 @@ use crate::ydoc::Ydoc;
 use crate::DocKey;
 
 /// Fold threads the process runs at once, whichever writers began them. The
-/// cache's own limits bound the folds that ended.
+/// writer keeps an ended one only while it keeps the note cached.
 const MAX_FOLDS: usize = 2;
 /// Rows the writer applies to the rebuilt note itself. More go back to the
 /// thread, because each costs the writer as much as an append does.
@@ -93,13 +93,14 @@ struct Source {
 impl Source {
     /// Read in one transaction. A log that stops short of the marker's head is
     /// refused, as every load of the note refuses it: a fold would prune the
-    /// evidence.
+    /// evidence. One folded up to its head has no rows.
     fn read(conn: &Connection, key: &DocKey) -> Result<Self, CollabError> {
         let marker = read_marker_in(conn, key)?.ok_or(CollabError::NoMarker)?;
         let snapshot = latest_snapshot(conn, key)?;
         let from = snapshot.as_ref().map_or(0, |(seq, _)| *seq);
         let rows = updates_after(conn, key, from)?;
-        if rows.last().map(|(seq, _)| *seq) != Some(marker.head_update_seq) {
+        let last = rows.last().or(snapshot.as_ref());
+        if last.map(|(seq, _)| *seq) != Some(marker.head_update_seq) {
             return Err(CollabError::Corrupt {
                 reason: "a fold's updates stop short of the marker head".to_owned(),
             });
@@ -138,6 +139,8 @@ struct Prepared {
     /// The note as the snapshot and the rows taken since rebuild it.
     note: QueuedNote,
     catch_ups: u32,
+    /// Bytes of the rows those took.
+    caught_up: usize,
 }
 
 enum Outcome {
@@ -155,13 +158,11 @@ enum State {
 struct Fold {
     key: DocKey,
     state: State,
-    /// The cache's tick when it was seen to be done.
-    last_used: u64,
 }
 
 impl Fold {
     /// Whether it is done.
-    fn poll(&mut self, tick: u64) -> bool {
+    fn poll(&mut self) -> bool {
         if let State::Running(outcome) = &self.state {
             let outcome = match outcome.try_recv() {
                 Err(TryRecvError::Empty) => return false,
@@ -169,7 +170,6 @@ impl Fold {
                 Ok(outcome) => outcome,
             };
             self.state = State::Done(outcome);
-            self.last_used = tick;
         }
         true
     }
@@ -192,29 +192,17 @@ impl Folds {
         }
     }
 
-    pub(crate) fn poll(&mut self, tick: u64) {
-        for fold in &mut self.0 {
-            fold.poll(tick);
+    pub(crate) fn retain_done(&mut self, keep: impl Fn(&DocKey) -> bool) {
+        let mut dropped = |fold: &mut Fold| fold.poll() && !keep(&fold.key);
+        while let Some(at) = self.0.iter_mut().position(&mut dropped) {
+            free_elsewhere(self.0.remove(at));
         }
-    }
-
-    /// The folds that wait for their note's next append: key, tick and encoded
-    /// bytes of the snapshot and the two documents built from it.
-    pub(crate) fn waiting(&self) -> impl Iterator<Item = (&DocKey, u64, usize)> {
-        self.0.iter().filter_map(|fold| match &fold.state {
-            State::Running(_) => None,
-            State::Done(Outcome::Ready(prepared)) => {
-                Some((&fold.key, fold.last_used, 3 * prepared.snapshot.len()))
-            }
-            State::Done(_) => Some((&fold.key, fold.last_used, 0)),
-        })
     }
 
     fn keep(&mut self, key: &DocKey, state: State) {
         self.0.push(Fold {
             key: key.clone(),
             state,
-            last_used: 0,
         });
     }
 
@@ -249,6 +237,7 @@ pub(crate) fn step(
     faults: &dyn FaultInjector,
     now_ms: i64,
 ) -> Result<bool, OnWriter> {
+    cache.drop_stale_folds(key);
     let marker = read_marker(store, key)?.ok_or(CollabError::NoMarker)?;
     let unfolded = marker.head_update_seq - marker.head_snapshot_seq;
     if unfolded < i64::from(DEFAULT_COMPACTION_THRESHOLD) {
@@ -258,7 +247,7 @@ pub(crate) fn step(
     let folds = cache.folds.get_or_insert_with(Folds::default);
     let mut prepared = None;
     if let Some(at) = folds.0.iter().position(|fold| fold.key == *key) {
-        if !folds.0[at].poll(0) && !at_bound {
+        if !folds.0[at].poll() && !at_bound {
             return Ok(true);
         }
         match folds.0.remove(at).state {
@@ -287,6 +276,10 @@ pub(crate) fn step(
             Ok(true)
         };
     }
+    if now.rows.is_empty() {
+        // Another process folded it since its marker was read above.
+        return Ok(true);
+    }
     let replayed: Vec<Row> = now.snapshot.iter().chain(&now.rows).cloned().collect();
     let bytes = store.read_with(|conn| stored_bytes(conn, &replayed))?;
     if bytes < MIN_BACKGROUND_FOLD_BYTES {
@@ -311,13 +304,16 @@ fn stored_bytes(conn: &Connection, rows: &[Row]) -> Result<usize, CollabError> {
     let mut size = conn
         .prepare_cached("SELECT byte_length FROM binary_blobs WHERE sha256 = ?1")
         .map_err(map_sql)?;
-    let mut bytes = 0;
+    let mut bytes = 0usize;
     for (_, sha) in rows {
         let length: Option<i64> = size
             .query_row([sha], |row| row.get(0))
             .optional()
             .map_err(map_sql)?;
-        bytes += length.unwrap_or(0) as usize;
+        let length = usize::try_from(length.unwrap_or(0)).map_err(|_| CollabError::Corrupt {
+            reason: format!("blob {sha} has a negative length"),
+        })?;
+        bytes = length.saturating_add(bytes);
     }
     Ok(bytes)
 }
@@ -371,6 +367,7 @@ fn prepare(key: DocKey, source: Source, blobs: Vec<Vec<u8>>) -> Outcome {
         state_vector,
         note,
         catch_ups: 0,
+        caught_up: 0,
     }))
 }
 
@@ -392,7 +389,8 @@ fn finish(
         return Err(OnWriter("its edits outran its fold"));
     }
     let bytes = store.read_with(|conn| stored_bytes(conn, &rows))?;
-    if prepared.snapshot.len() + bytes > MAX_BACKGROUND_FOLD_BYTES {
+    let caught_up = prepared.caught_up.saturating_add(bytes);
+    if prepared.snapshot.len().saturating_add(caught_up) > MAX_BACKGROUND_FOLD_BYTES {
         return Err(OnWriter("it is over the byte budget"));
     }
     if catch_up {
@@ -403,6 +401,7 @@ fn finish(
         };
         let blobs = store.read_with(|conn| read_blobs(conn, &rows))?;
         prepared.catch_ups += 1;
+        prepared.caught_up = caught_up;
         return folds.start(key, permit, move || {
             if take_rows(&mut prepared.note, &blobs) {
                 Outcome::Ready(prepared)
@@ -458,6 +457,10 @@ mod tests {
     use crate::ydoc::ContentKind;
     use dohc_engine_storage::{FaultAction, FaultPoint, NoFaults};
     use dohc_test_scratch::ScratchDir;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    /// Fold threads share one limit, so one test at a time may run them.
+    static ALONE: Mutex<()> = Mutex::new(());
 
     /// A note large enough to fold off the writer, and its writer.
     struct Note {
@@ -467,10 +470,16 @@ mod tests {
         key: DocKey,
         /// The editor's own copy, which every edit reaches first.
         doc: Ydoc,
+        _alone: MutexGuard<'static, ()>,
     }
 
     impl Note {
         fn new(tag: &str) -> Self {
+            let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+            // The test before may have left a thread that nobody waits for.
+            while RUNNING.load(Ordering::Acquire) > 0 {
+                std::thread::yield_now();
+            }
             let (_scratch, mut store, key) = opened_note(tag, 1);
             let (kind, regime) = (ContentKind::Plaintext, Regime::LocalOnly);
             ensure_marker(&mut store, &key, kind, regime, &NoFaults, 2).expect("marker");
@@ -482,6 +491,7 @@ mod tests {
                 cache,
                 key,
                 doc: Ydoc::wire(),
+                _alone,
             };
             note.write(&"x".repeat(MIN_BACKGROUND_FOLD_BYTES), &NoFaults);
             note
@@ -633,32 +643,46 @@ mod tests {
     }
 
     #[test]
-    fn several_notes_edited_in_turn_each_commit_their_fold() {
-        let mut note = Note::new("fold-several");
-        let mut others = Vec::new();
-        for object in ["second", "third"] {
-            note.write_until_folding();
-            note.wait_for_fold();
-            let key = DocKey::new("ws", "main", object).expect("key");
-            note.execute(&format!(
-                "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                 VALUES ('ws', '{object}', 1)"
-            ));
-            let (kind, regime) = (ContentKind::Plaintext, Regime::LocalOnly);
-            ensure_marker(&mut note.store, &key, kind, regime, &NoFaults, 2).expect("marker");
-            others.push((
-                std::mem::replace(&mut note.key, key),
-                std::mem::replace(&mut note.doc, Ydoc::wire()),
-            ));
-            note.write(&"x".repeat(MIN_BACKGROUND_FOLD_BYTES), &NoFaults);
+    fn many_notes_edited_in_turn_each_commit_their_fold_and_stay_cached() {
+        let mut misses = Vec::new();
+        for off_writer in [false, true] {
+            let mut note = Note::new("fold-many");
+            if !off_writer {
+                note.cache.folds = None;
+            }
+            let mut others = Vec::new();
+            for object in 0..10 {
+                if off_writer {
+                    note.write_until_folding();
+                    note.wait_for_fold();
+                } else {
+                    for _ in 0..DEFAULT_COMPACTION_THRESHOLD {
+                        note.write("a", &NoFaults);
+                    }
+                }
+                note.execute(&format!(
+                    "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+                     VALUES ('ws', 'other-{object}', 1)"
+                ));
+                let key = DocKey::new("ws", "main", &format!("other-{object}")).expect("key");
+                let (kind, regime) = (ContentKind::Plaintext, Regime::LocalOnly);
+                ensure_marker(&mut note.store, &key, kind, regime, &NoFaults, 2).expect("marker");
+                others.push((
+                    std::mem::replace(&mut note.key, key),
+                    std::mem::replace(&mut note.doc, Ydoc::wire()),
+                ));
+                note.write(&"x".repeat(MIN_BACKGROUND_FOLD_BYTES), &NoFaults);
+            }
+            for (key, doc) in others {
+                (note.key, note.doc) = (key, doc);
+                note.write("h", &NoFaults);
+                assert!(note.sequences().1 > 0, "a finished fold was dropped");
+                note.write("i", &NoFaults);
+                note.assert_nothing_lost();
+            }
+            misses.push(note.cache.stats().misses);
         }
-        note.write_until_folding();
-        for (key, doc) in others {
-            (note.key, note.doc) = (key, doc);
-            note.write("h", &NoFaults);
-            assert!(note.sequences().1 > 0, "another note's fold replaced it");
-            note.assert_nothing_lost();
-        }
+        assert!(misses[1] <= misses[0], "folds pushed notes out: {misses:?}");
     }
 
     #[test]
@@ -689,6 +713,7 @@ mod tests {
     fn the_writer_folds_a_note_whose_log_reaches_its_bound() {
         let mut note = Note::new("fold-bound");
         note.write_until_folding();
+        note.wait_for_fold();
         // A fold that never ends.
         let (_running, outcome) = std::sync::mpsc::sync_channel(1);
         note.swap_state(State::Running(outcome));
@@ -699,5 +724,9 @@ mod tests {
         }
         assert!(note.sequences().1 > 0);
         note.assert_nothing_lost();
+        // Another process may fold it whole between two of the writer's reads.
+        maybe_compact(&mut note.store, &note.key, 1, &NoFaults, 4).expect("folded");
+        let source = note.store.read_with(|conn| Source::read(conn, &note.key));
+        assert!(source.expect("nothing is missing").rows.is_empty());
     }
 }
