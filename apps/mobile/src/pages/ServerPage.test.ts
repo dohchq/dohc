@@ -500,10 +500,18 @@ describe("reconnecting by itself", () => {
     world.page = world.read({ kind: "page", markdown: "Earlier file", objectId: "original" });
     const root = createRoot(screen);
     unmount = () => act(async () => root.unmount());
-    await act(async () => root.render(h(ServerPage)));
+    draw = () => act(async () => root.render(h(ServerPage)));
+    await draw();
     const page = world.pages.at(-1) as Page;
     await act(async () => page.say({ kind: "started" }));
     expect(screen.textContent).toBe("readOnlyPaused");
+    // The feed can replace the file without changing the text or remounting the editor.
+    world.page = world.read({ kind: "page", markdown: "Earlier file", objectId: "replacement" });
+    await draw();
+    expect(screen.textContent).toBe("readOnlyRefused");
+    expect(world.tryAgain).toBeUndefined();
+    world.page = world.read({ kind: "page", markdown: "Earlier file", objectId: "original" });
+    await draw();
     const sockets = server.sockets.length;
     await act(async () => world.tryAgain!());
     expect(server.server.calls.at(-1)?.body).toMatchObject({ expectedObjectId: "original" });

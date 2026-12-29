@@ -38,6 +38,8 @@ export interface PageLiveState {
   readonly quarantined?: boolean;
   /** The object identity of the live document opened by `openPage`, once bound. */
   readonly objectId?: string;
+  /** The file the server confirmed was paused. Keep retries on it even before the first live connection. */
+  readonly pausedObjectId?: string;
 }
 
 export interface PageLive {
@@ -94,6 +96,7 @@ const sameState = (a: PageLiveState, b: PageLiveState) =>
   a.confirming === b.confirming &&
   a.quarantined === b.quarantined &&
   a.objectId === b.objectId &&
+  a.pausedObjectId === b.pausedObjectId &&
   sameFacts(a.facts, b.facts);
 
 export function createPageLive(options: {
@@ -119,7 +122,6 @@ export function createPageLive(options: {
     shown: false,
   };
   let gen = 0;
-  let expectedObjectId = options.expectedObjectId;
   let stopping = false;
   let open: {
     readonly controller: AbortController;
@@ -184,11 +186,11 @@ export function createPageLive(options: {
     set({ phase: "lost", reason, confirming });
   }
 
-  function refuse(reason: string) {
+  function refuse(reason: string, pausedObjectId = state.pausedObjectId) {
     const confirming =
       Boolean(state.confirming) || (Boolean(open?.connected) && !isSettled(state.facts));
     void close();
-    set({ phase: "refused", reason, confirming });
+    set({ phase: "refused", reason, confirming, pausedObjectId });
   }
 
   async function begin() {
@@ -201,6 +203,7 @@ export function createPageLive(options: {
     stream = null;
     set({ phase: "opening", reason: null, facts: null });
     const current = () => open === held;
+    const expectedObjectId = options.expectedObjectId ?? state.pausedObjectId;
     const expected = expectedObjectId ?? state.objectId;
     let delay = FIRST_RETRY_MS;
     try {
@@ -218,7 +221,7 @@ export function createPageLive(options: {
             // A different file may have taken this path. Older relays don't identify the paused file.
             if (!answer.objectId || answer.objectId !== (expected ?? options.readObjectId))
               return refuse("document-unavailable");
-            expectedObjectId = answer.objectId;
+            return refuse("paused", answer.objectId);
           }
           return refuse(answer.reason);
         }

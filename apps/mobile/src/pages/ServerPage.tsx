@@ -429,7 +429,7 @@ function PageScreen(props: {
     visible && deciding === null && !mutating,
     feedState.reach,
   );
-  const shownLive = reconnect.state ?? liveState;
+  const connection = reconnect.state ?? liveState;
   const tryAgain = () => {
     if (mutatingRef.current) return;
     setDeciding(null);
@@ -445,6 +445,11 @@ function PageScreen(props: {
   const displayedReadObjectId = holding ? (sentObjectIdTo(mount) ?? readObjectId) : readObjectId;
   const objectId =
     live !== null && liveState.shown ? (liveState.objectId ?? null) : displayedReadObjectId;
+  // A feed refresh can replace a file with identical Markdown without remounting the editor.
+  const shownLive =
+    connection.reason === "paused" && (deleted || connection.pausedObjectId !== objectId)
+      ? { ...connection, reason: "document-unavailable" }
+      : connection;
   const canEditFiles =
     canWriteFiles(data, currentWorkspace) &&
     isLifecycleManagedPath(path) &&
