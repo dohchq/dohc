@@ -1421,8 +1421,8 @@ export function createWorkspaceData(options: {
       target.prefetched = cached.prefetched;
       shown(target);
       noteCursor(cached.cursor);
-      if (cached.view.id === views.chats.id)
-        chatsChanged = stale || cached.cursor === null ? null : new Set();
+      // A saved list may predate post lanes. Refresh all threads once before applying feed deltas.
+      if (cached.view.id === views.chats.id) chatsChanged = null;
     }
     for (const meta of lazy) {
       if (meta.stale && meta.prefetched) continue;

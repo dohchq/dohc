@@ -661,7 +661,7 @@ describe("what the feed says changed", () => {
 
 describe("the chat list as the feed names threads", () => {
   const path = "/sync/ws-a/ops/groupsFull";
-  type Row = { id: string; title: string; lane: string; messageCount: number; unreadCount: number };
+  type Row = { id: string; title: string; lane?: string; messageCount: number; unreadCount: number };
   const row = (id: string, unreadCount = 0, lane = "chat"): Row => ({
     id,
     title: `Title ${id}`,
@@ -841,6 +841,33 @@ describe("the chat list as the feed names threads", () => {
     chat.change("c");
     await showsAll(chat, data);
     expect(chat.asks().slice(3)).toEqual([["a"], "all"]);
+    data.stop();
+  });
+
+  it("refreshes post lanes missing from an older saved list before merging thread changes", async () => {
+    const chat = chatServer();
+    const cache = createReadCache();
+    const plans = chat.lists.get("g1")!;
+    const post = plans[1]!;
+    // Without a lane the older server's post looks like a chat in the saved list.
+    plans[1] = { ...post };
+    delete plans[1]!.lane;
+    const first = open(chat.server, "ws-a", cache);
+    first.data.subscribe(views.chats, () => {});
+    await showsAll(chat, first.data);
+    first.data.stop();
+
+    plans[1] = post;
+    const { data } = open(chat.server, "ws-a", cache);
+    data.subscribe(views.chats, () => {});
+    expect(data.state(views.chats).fromCache).toBe(true);
+    plans[0] = row("a", 3);
+    chat.change("a");
+    await showsAll(chat, data);
+    plans[2] = row("c", 1);
+    chat.change("c");
+    await showsAll(chat, data);
+    expect(chat.asks()).toEqual(["all", "all", ["c"]]);
     data.stop();
   });
 
