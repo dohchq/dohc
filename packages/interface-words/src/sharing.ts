@@ -99,6 +99,8 @@ export const sharingWords = {
     "Unsent draft. You can edit it when you can post again. Copy it before quitting or you’ll lose it.",
   pendingPost:
     "This message may already be posted. Retrying here won’t post it twice. Quitting clears the text and the retry option, so copy it first. Check older messages before retyping.",
+  pendingPostNoAccess:
+    "This message may already be posted. Quitting clears the text below, so copy it first. Check older messages before retyping.",
   retryPost: "Check access and retry send",
   roomReadOnly: "You can read this Room, but you can’t post in it from here.",
   roomAuthor: (

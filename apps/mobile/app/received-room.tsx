@@ -56,22 +56,65 @@ function Room({ shareId }: { shareId: string }) {
     check.current = null;
     setChecking(false);
   }, [requests]);
+  const cancelRetry = useCallback(() => {
+    if (check.current !== null) stopReading();
+  }, [stopReading]);
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const showing = useShowing(visible && !leaving);
-  function discard() {
-    if (check.current !== null) stopReading();
-    return confirm({
+  const discarding = useRef<object | null>(null);
+  // After confirmation, keep queued presses out until the cleared draft or departure commits.
+  useLayoutEffect(() => {
+    discarding.current = null;
+  }, [draft, visible, leaving]);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    // A blur and return can both arrive before React commits a hidden screen.
+    const interrupt = () => {
+      discarding.current = null;
+      cancelRetry();
+    };
+    const unlisten = navigation.addListener("blur", interrupt);
+    const app = AppState.addEventListener("change", (state) => {
+      if (state !== "active") interrupt();
+    });
+    // An Android dialog can take window focus without hiding the Room.
+    const blur = Platform.OS === "android" ? AppState.addEventListener("blur", cancelRetry) : null;
+    return () => {
+      unlisten();
+      app.remove();
+      blur?.remove();
+    };
+  }, [navigation, visible, cancelRetry]);
+  function watchDraft() {
+    const shown = showing();
+    return () =>
+      shown() &&
+      navigation.isFocused() &&
+      AppState.currentState === "active" &&
+      signIn.isCurrent() &&
+      currentDraft.current === draft;
+  }
+  async function discard(repeat?: () => void) {
+    const current = watchDraft();
+    if (discarding.current || !current()) return;
+    const question = {};
+    discarding.current = question;
+    cancelRetry();
+    const yes = await confirm({
       title: chat.discardTitle,
       message: sending.current ? chat.mayStillSend : pending ? chat.maySend : undefined,
       confirm: chat.discard,
       destructive: true,
     });
+    if (discarding.current !== question) return;
+    if (!yes || !current()) {
+      discarding.current = null;
+      return;
+    }
+    if (repeat) setLeaving(() => repeat);
+    else setDraft("");
   }
-  usePreventRemove(!!text && !leaving, ({ repeat }) => {
-    void discard().then((yes) => {
-      if (yes) setLeaving(() => repeat);
-    });
-  });
+  usePreventRemove(!!text && !leaving, ({ repeat }) => void discard(repeat));
   useEffect(() => leaving?.(), [leaving]);
   function refresh(cursor = before) {
     stopReading();
@@ -122,30 +165,12 @@ function Room({ shareId }: { shareId: string }) {
   }, [page, checking, load]);
 
   async function send() {
-    const shown = showing();
-    const current = () =>
-      shown() &&
-      navigation.isFocused() &&
-      AppState.currentState === "active" &&
-      signIn.isCurrent() &&
-      currentDraft.current === draft;
-    if (sending.current || check.current !== null || tooLong || !text.trim() || !current()) return;
+    const current = watchDraft();
+    const allowed = () => !discarding.current && current();
+    if (sending.current || check.current !== null || tooLong || !text.trim() || !allowed()) return;
     if (pending) {
-      // A blur and return can both arrive before React commits a hidden screen.
-      const unlisten = navigation.addListener("blur", stopReading);
-      const app = AppState.addEventListener("change", (state) => {
-        if (state !== "active") stopReading();
-      });
-      const blur =
-        Platform.OS === "android" ? AppState.addEventListener("blur", stopReading) : null;
-      try {
-        const writable = await load("retry");
-        if (writable === undefined || !requests.isLatest(writable) || !current()) return;
-      } finally {
-        unlisten();
-        app.remove();
-        blur?.remove();
-      }
+      const writable = await load("retry");
+      if (writable === undefined || !requests.isLatest(writable) || !allowed()) return;
     }
     const post = pending ? draft : { id: newFileRequestId(), body: text };
     sending.current = true;
@@ -166,31 +191,21 @@ function Room({ shareId }: { shareId: string }) {
   }
   if (!visible) return null;
   if (page === null) return <HoldScreen />;
-  const discardButton = (
-    <ActionPill
-      destructive
-      label={chat.discard}
-      onPress={() =>
-        void discard().then((yes) => {
-          if (yes && currentDraft.current === draft) setDraft("");
-        })
-      }
-    />
-  );
   // Access can end while someone types or waits for a receipt. Keep their words selectable.
+  const canRetry = pending && (page === "failed" || (typeof page === "object" && page.canPost));
   const held = !!text && (
     <>
-      <ScrollView style={{ maxHeight: 220 }} contentContainerStyle={{ gap: 8 }}>
+      <ScrollView nestedScrollEnabled style={{ maxHeight: 220 }} contentContainerStyle={{ gap: 8 }}>
         <Text style={{ color: theme.muted, fontSize: 17 }}>
-          {pending ? words.pendingPost : words.unsentPost}
+          {!pending ? words.unsentPost : canRetry ? words.pendingPost : words.pendingPostNoAccess}
         </Text>
         <Text selectable style={{ color: theme.ink, fontSize: 17 }}>
           {text}
         </Text>
       </ScrollView>
       <View style={{ flexDirection: "row", justifyContent: "flex-end", flexWrap: "wrap", gap: 16 }}>
-        {discardButton}
-        {pending && (page === "failed" || (typeof page === "object" && page.canPost)) && (
+        <ActionPill destructive label={chat.discard} onPress={() => void discard()} />
+        {canRetry && (
           <ActionPill label={words.retryPost} busy={checking} onPress={() => void send()} />
         )}
       </View>
@@ -199,15 +214,18 @@ function Room({ shareId }: { shareId: string }) {
   if (typeof page === "string") {
     const problem = page === "gone" ? canvasWords.changedRoom : words.roomReadFailed;
     return (
-      <View style={{ flex: 1, backgroundColor: theme.bg }}>
-        <ScreenFailure text={sent ? `${words.postSent} ${problem}` : problem} />
-        <View style={{ gap: 12, padding: 12, paddingBottom: bottom + 12 }}>
-          <View style={{ alignItems: "center" }}>
-            <ActionPill label={canvasWords.refresh} onPress={() => refresh()} />
-          </View>
-          {held}
-        </View>
-      </View>
+      <ScrollView
+        style={{ flex: 1, backgroundColor: theme.bg }}
+        contentContainerStyle={{ flexGrow: 1, paddingBottom: bottom + 12 }}
+      >
+        <ScreenFailure
+          status={page}
+          text={sent ? `${words.postSent} ${problem}` : problem}
+          retryLabel={canvasWords.refresh}
+          onRetry={() => refresh()}
+        />
+        {held && <View style={{ gap: 12, paddingHorizontal: 12 }}>{held}</View>}
+      </ScrollView>
     );
   }
   return (

@@ -8,6 +8,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ReceivedLists from "../../app/received-lists";
 import ReceivedRoom from "../../app/received-room";
+import * as confirmations from "../confirm";
 import { createServerClient } from "../server/client";
 import { deferred, testServer, type Answer, type Call } from "../server/testServer";
 
@@ -18,6 +19,7 @@ const world = vi.hoisted(() => ({
   active: "active",
   listeners: new Set<(state: string) => void>(),
   params: {} as Record<string, string>,
+  back: null as null | ((event: { repeat(): void }) => void),
 }));
 
 vi.mock("react-native", () => {
@@ -48,7 +50,9 @@ vi.mock("react-native", () => {
       h("button", { onClick: onPress }, children),
     ScrollView: Box,
     StyleSheet: { create: (styles: unknown) => styles },
-    Text: Box,
+    ActivityIndicator: () => null,
+    Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) =>
+      h("span", { role: accessibilityRole }, children),
     TextInput: (props: { value: string; onChangeText(text: string): void }) =>
       h("input", { value: props.value, onChange: (e) => props.onChangeText(e.target.value) }),
     View: Box,
@@ -58,7 +62,9 @@ vi.mock("expo-router", () => ({
   useIsFocused: () => true,
   useNavigation: () => ({ isFocused: () => true, addListener: () => () => {} }),
   useLocalSearchParams: () => world.params,
-  usePreventRemove: () => {},
+  usePreventRemove: (enabled: boolean, handler: typeof world.back) => {
+    world.back = enabled ? handler : null;
+  },
   useRouter: () => ({}),
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => crypto.randomUUID() }));
@@ -84,11 +90,8 @@ vi.mock("../notices/ActionPill", () => ({
 vi.mock("../sampleOnly", () => ({ signedInOnly: (screen: unknown) => screen }));
 vi.mock("../theme", () => ({ useTheme: () => ({}) }));
 vi.mock("../touch", () => ({ TOUCH: 44, ripple: () => null, pressFill: () => null }));
-vi.mock("../workspace/ListStates", () => ({
-  EmptyLine: () => null,
-  HoldScreen: () => null,
-  ScreenFailure: ({ text }: { text: string }) => h("p", null, text),
-}));
+vi.mock("../icons", () => ({ TriangleAlert: () => h("i") }));
+vi.mock("../DohcMark", () => ({ DohcMark: () => null }));
 
 const SHARE = "/sync/account/received-canvases/share-1";
 const ok = (body: object): Answer => ({ status: 200, body: { ok: true, ...body } });
@@ -128,16 +131,16 @@ async function mount(Screen: ComponentType) {
     await act(async () => root.unmount());
     screen.remove();
   };
-  await act(async () => root.render(h(Screen)));
-  await settle();
+  const render = async () => {
+    await act(async () => root.render(h(Screen)));
+    await settle();
+  };
+  await render();
+  return render;
 }
 
-beforeEach(() => {
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  server = testServer();
-  world.active = "active";
-  world.params = { shareId: "share-1", datasetId: "fair" };
-  world.signIn = {
+function signIn(userId: string) {
+  return {
     client: createServerClient({
       ...server,
       token: "phone",
@@ -145,11 +148,19 @@ beforeEach(() => {
     }),
     isCurrent: () => true,
     origin: server.origin,
-    userId: "someone",
+    userId,
   };
+}
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  server = testServer();
+  world.active = "active";
+  world.params = { shareId: "share-1", datasetId: "fair" };
+  world.signIn = signIn("someone");
 });
 afterEach(async () => {
   await unmount();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -159,21 +170,26 @@ describe("a message to a shared Room", () => {
   async function sendThenLock(...answers: (Answer | (() => Promise<Answer>))[]) {
     server.on("GET", `${SHARE}/room`, writable);
     server.on("POST", `${SHARE}/room`, ...answers);
-    await mount(ReceivedRoom);
+    const render = await mount(ReceivedRoom);
     await type("On my way");
     await press(chatWords.send);
     await show("inactive");
+    return render;
   }
 
   it("confirms a send that finished while locked even if the next read fails", async () => {
     const answer = deferred<Answer>();
     await sendThenLock(() => answer.promise);
     expect(posts()[0]!.signal.aborted).toBe(false);
-    server.on("GET", `${SHARE}/room`, "offline", writable);
+    server.on("GET", `${SHARE}/room`, "offline", { status: 404 }, writable);
     answer.resolve(ok({ messageId: "m-1" }));
     await settle();
     await show("active");
-    expect(screen.textContent).toContain(sharingWords.postSent);
+    expect(screen.querySelector('[role="alert"]')?.textContent).toContain(sharingWords.postSent);
+    expect(screen.querySelectorAll("button")).toHaveLength(1);
+    await press(canvasWords.refresh);
+    expect(screen.textContent).toContain(canvasWords.changedRoom);
+    expect(screen.querySelector('[role="alert"]')).toBeNull();
     expect(button(sharingWords.retryPost)).toBeUndefined();
     await press(canvasWords.refresh);
     expect(screen.textContent).not.toContain(sharingWords.pendingPost);
@@ -248,6 +264,61 @@ describe("a message to a shared Room", () => {
     await press(canvasWords.refresh);
     expect(screen.textContent).toContain(sharingWords.pendingPost);
     expect(posts()).toHaveLength(1);
+  });
+
+  it("blocks queued presses during Discard and through a confirmed Back, but allows a fresh tap after Cancel", async () => {
+    await sendThenLock("offline");
+    await show("active");
+    const cancel = deferred<boolean>();
+    const leave = deferred<boolean>();
+    const confirm = vi
+      .spyOn(confirmations, "confirm")
+      .mockReturnValueOnce(cancel.promise)
+      .mockReturnValue(leave.promise);
+    const repeat = vi.fn();
+    const count = server.calls.length;
+    await act(async () => {
+      button(chatWords.discard)!.click();
+      button(sharingWords.retryPost)!.click();
+    });
+    expect(posts()).toHaveLength(1);
+    expect(server.calls).toHaveLength(count);
+    await act(async () => world.back!({ repeat }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await act(async () => cancel.resolve(false));
+    expect(posts()).toHaveLength(1);
+    await press(sharingWords.retryPost);
+    expect(posts()).toHaveLength(2);
+    const retry = button(sharingWords.retryPost)!;
+    const beforeBack = server.calls.length;
+    await act(async () => {
+      world.back!({ repeat });
+      leave.resolve(true);
+      await leave.promise;
+      retry.click();
+    });
+    expect(repeat).toHaveBeenCalledTimes(1);
+    expect(server.calls).toHaveLength(beforeBack);
+  });
+
+  it.each(["Room", "account"])("ignores a late retry check after switching %s", async (target) => {
+    const render = await sendThenLock("offline");
+    const check = deferred<Answer>();
+    await show("active");
+    server.on("GET", `${SHARE}/room`, () => check.promise, writable);
+    await press(sharingWords.retryPost);
+    const request = server.calls.at(-1)!;
+    expect(request.signal.aborted).toBe(false);
+    if (target === "Room") {
+      world.params = { shareId: "share-2" };
+      server.on("GET", "/sync/account/received-canvases/share-2/room", writable);
+    } else world.signIn = signIn("another");
+    await render();
+    expect(request.signal.aborted).toBe(true);
+    await type("A different draft");
+    await act(async () => check.resolve(writable));
+    expect(posts()).toHaveLength(1);
+    expect(screen.querySelector("input")!.value).toBe("A different draft");
   });
 });
 
