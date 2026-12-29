@@ -625,10 +625,11 @@ export function renderGeneratedPage(
       slug === "fundraiser"
         ? "3. [Approve the fundraiser Collection](/docs/app-backend#write-custom-rules) first. The app checks that you approved this version of its rules.\n"
         : "";
-    const open = example.firstWidget
-      ? `3. Choose **New canvas**, then **Add**. Search the Library for **${example.firstWidget}** and add it.
-4. Open **… → App access** on the widget. Review the new list and the actions the app requests. Choose **Approve and open** if you agree.`
-      : `${prepare}${prepare ? 4 : 3}. Open \`${folder}\` in dohc. Choose **Review app**, check the code and the data it can access, then select **Approve and open**.`;
+    const addStep = prepare ? 4 : 3;
+    const widget = example.firstWidget ? `**${example.firstWidget}**` : `\`${folder}\``;
+    const legacy = example.firstWidget
+      ? ""
+      : `\n\n**Using v0.4.0?** Start with **Open folder**. Instead of adding a widget, open \`${folder}\` and choose **Review app** to check access before approving.`;
     assembled = `# ${name}
 
 ${description}
@@ -637,9 +638,12 @@ ${description}
 
 ## Open in dohc
 
-1. [Install dohc](/#downloads) and open an empty folder as your workspace.
-2. Unzip the download. Move the \`${slug}\` folder directly into your workspace. Keep its name so the app can find its data.
-${open}
+The v0.4.0 download predates the canvas. [Build dohc from source](${GITHUB_REPO}#build-from-source) to follow these steps.
+
+1. Choose **Open an existing folder** and select an empty folder.
+2. Unzip the download and move the whole \`${slug}\` folder there. Keep its name so the app can find its data.
+${prepare}${addStep}. Choose **New canvas**, then **Add**. Search the Library for ${widget} and add it.
+${addStep + 1}. Open **… → App access** on the widget. Check the app’s code, the data it can access and the actions it requests. Choose **Approve and open** if you agree.${legacy}
 
 ${assembled}
 [Read the full technical notes](${GITHUB_REPO}/blob/main/examples/${slug}/README.md)

@@ -30,6 +30,17 @@ it("finds exact commands before pages mentioning them, including in long referen
   expect(matches(index, "nonsense2040999")).toEqual([]);
 });
 
+it("directs canvas setup to the source build in both guide formats", () => {
+  const build = "https://github.com/dohchq/dohc#build-from-source";
+  for (const { def, html, markdown } of all) {
+    if (def.section !== "examples" && def.route !== "/docs") continue;
+    expect(markdown, def.route).not.toContain("](https://dohc.computer/#downloads)");
+    expect(markdown, def.route).toContain(`](${build})`);
+    expect(html, def.route).toContain(`href="${build}"`);
+    expect(markdown, def.route).toContain("v0.4.0");
+  }
+});
+
 it("starts each canvas with the widget that creates its list", () => {
   for (const [slug, widget] of [
     ["my-corner", "Nightstand"],
@@ -40,7 +51,6 @@ it("starts each canvas with the widget that creates its list", () => {
   ]) {
     const page = routes.get(`/examples/${slug}`)!;
     expect(page.markdown).toContain(`Search the Library for **${widget}**`);
-    expect(page.markdown).toContain("App access");
   }
 });
 
@@ -52,5 +62,6 @@ it("pairs every example with its own archive and local setup steps", () => {
     expect(page.html).toContain(`download href="${path}"`);
     expect(page.markdown).toContain(`https://dohc.computer${path}`);
     expect(page.headingIds.has("open-in-dohc")).toBe(true);
+    expect(page.markdown, route).toContain("App access");
   }
 });

@@ -4,11 +4,11 @@ dohc keeps your notes, data, and apps in a folder on your computer. You can use 
 
 ## Open a folder
 
-1. [Download dohc](/#downloads) and open the desktop app.
-2. Choose **Open folder** and pick an empty folder. That's your **workspace**.
-3. Choose **New page**, name it **Trip plan**, and write down a few places to visit.
+1. [Build dohc from source](https://github.com/dohchq/dohc#build-from-source). The v0.4.0 download predates the canvas.
+2. Choose **Open an existing folder**, pick an empty folder, then choose **New canvas**.
+3. Choose **Add**, then **Note**. Write down a few places to visit.
 
-Look in that folder. Your new page is a Markdown file you can open in any text editor.
+Look inside the canvas folder. Your note is a Markdown file you can open in any text editor.
 
 > **Bringing your own notes?** Use a copy first. dohc is in alpha and may change the formatting when you save.
 
