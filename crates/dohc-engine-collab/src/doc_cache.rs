@@ -530,7 +530,7 @@ impl WriterDocCache {
         self.tick.set(self.tick.get() + 1);
         draft.last_used = self.tick.get();
         self.owner_drafts.insert(key, draft);
-        self.evict_to_budget();
+        self.evict_to_budget(None);
     }
 
     pub fn new() -> Self {
@@ -605,7 +605,7 @@ impl WriterDocCache {
         self.tick.set(self.tick.get() + 1);
         note.last_used = self.tick.get();
         self.queued_note = Some(note);
-        self.evict_to_budget();
+        self.evict_to_budget(None);
     }
 
     /// Its lineage moved on, so it can never be used again.
@@ -913,7 +913,7 @@ impl WriterDocCache {
         // Note, frontier, tuple and scratch now all stand at the commit.
         entry.unverified.set(false);
         self.touch(entry);
-        self.evict_to_budget();
+        self.evict_to_budget(Some(key));
     }
 
     /// Warm the cache from the note rebuilt inside the just-committed
@@ -957,7 +957,7 @@ impl WriterDocCache {
         self.touch(&entry);
         self.entries.insert(key.clone(), entry);
         self.installs += 1;
-        self.evict_to_budget();
+        self.evict_to_budget(Some(key));
     }
 
     /// Re-base the entry across a compaction: the freshly minted snapshot IS
@@ -1034,7 +1034,7 @@ impl WriterDocCache {
         };
         self.touch(&entry);
         self.entries.insert(key.clone(), entry);
-        self.evict_to_budget();
+        self.evict_to_budget(Some(key));
     }
 
     /// Serve `note`, which a fold off the writer built from the snapshot just
@@ -1072,7 +1072,7 @@ impl WriterDocCache {
         };
         self.touch(&entry);
         self.entries.insert(key.clone(), entry);
-        self.evict_to_budget();
+        self.evict_to_budget(Some(key));
     }
 
     /// Fold large notes on a thread of their own from here on, as a writer
@@ -1081,13 +1081,13 @@ impl WriterDocCache {
         self.folds.get_or_insert_with(crate::fold::Folds::default);
     }
 
-    /// Drop the finished folds of notes this cache no longer holds, so there is
-    /// at most one for each note it keeps. They never push a note out. `key` is
-    /// being appended to, which is when its own is used.
-    pub(crate) fn drop_stale_folds(&mut self, key: &DocKey) {
+    /// Free the finished folds of notes this cache no longer holds. They never
+    /// push a note out. `appended` is being appended to, which is when its own
+    /// is used.
+    fn free_stale_folds(&mut self, appended: Option<&DocKey>) {
         let entries = &self.entries;
         if let Some(folds) = &mut self.folds {
-            folds.retain_done(|held| held == key || entries.contains_key(held));
+            folds.retain_done(|held| Some(held) == appended || entries.contains_key(held));
         }
     }
 
@@ -1102,6 +1102,7 @@ impl WriterDocCache {
             self.removes += 1;
         }
         self.drop_queued_note(key);
+        self.free_stale_folds(None);
     }
 
     fn evict_gate_scratch(&mut self, key: &DocKey) {
@@ -1113,13 +1114,14 @@ impl WriterDocCache {
         }
     }
 
-    /// Drop every entry. Always safe. Folds under way stay: their commit checks
-    /// the stored log itself.
+    /// Drop every entry. Always safe. A fold still running stays, as its
+    /// commit checks the stored log itself.
     pub fn clear(&mut self) {
         self.removes += (self.entries.len() + self.owner_drafts.len()) as u64;
         self.entries.clear();
         self.owner_drafts.clear();
         self.queued_note = None;
+        self.free_stale_folds(None);
     }
 
     /// Mark `key` as an open live session: its entry is evicted last.
@@ -1230,7 +1232,7 @@ impl WriterDocCache {
 
     /// LRU eviction under the entry cap and byte budget; pinned (live-session)
     /// entries evict last, but the caps hold absolutely.
-    fn evict_to_budget(&mut self) {
+    fn evict_to_budget(&mut self, appended: Option<&DocKey>) {
         while self.resident() > MAX_ENTRIES || self.total_bytes() > self.max_total_bytes() {
             let victim = self
                 .entries
@@ -1249,7 +1251,7 @@ impl WriterDocCache {
                 .min_by_key(|(key, tick, _)| (self.pinned.contains(*key), *tick))
                 .map(|(key, _, kind)| (key.clone(), kind));
             let Some((victim, kind)) = victim else {
-                return;
+                break;
             };
             match kind {
                 Resident::Entry => drop(self.entries.remove(&victim)),
@@ -1258,5 +1260,6 @@ impl WriterDocCache {
             }
             self.removes += 1;
         }
+        self.free_stale_folds(appended);
     }
 }

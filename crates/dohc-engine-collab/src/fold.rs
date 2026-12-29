@@ -82,6 +82,38 @@ impl Drop for Permit {
     }
 }
 
+/// Stored bytes the process's folds hold, from the copy until they are freed.
+struct Held(usize);
+
+static HELD: AtomicUsize = AtomicUsize::new(0);
+
+impl Held {
+    /// `None` leaves the note to the writer, as an ended fold may wait long for
+    /// its note's next append.
+    fn take(bytes: usize) -> Option<Self> {
+        let more = |held: usize| {
+            held.checked_add(bytes)
+                .filter(|held| *held <= MAX_BACKGROUND_FOLD_BYTES)
+        };
+        match HELD.fetch_update(Ordering::AcqRel, Ordering::Acquire, more) {
+            Ok(_) => Some(Held(bytes)),
+            Err(held) => {
+                eprintln!(
+                    "engine: the writer folds a large note itself: its {bytes} stored bytes and \
+                     the {held} other folds hold exceed {MAX_BACKGROUND_FOLD_BYTES} bytes"
+                );
+                None
+            }
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.fetch_sub(self.0, Ordering::AcqRel);
+    }
+}
+
 /// Exactly what a fold replays.
 struct Source {
     lineage_claim_id: Option<String>,
@@ -93,14 +125,14 @@ struct Source {
 impl Source {
     /// Read in one transaction. A log that stops short of the marker's head is
     /// refused, as every load of the note refuses it: a fold would prune the
-    /// evidence. One folded up to its head has no rows.
+    /// evidence. One folded up to its head, or closed and emptied, has no rows.
     fn read(conn: &Connection, key: &DocKey) -> Result<Self, CollabError> {
         let marker = read_marker_in(conn, key)?.ok_or(CollabError::NoMarker)?;
         let snapshot = latest_snapshot(conn, key)?;
         let from = snapshot.as_ref().map_or(0, |(seq, _)| *seq);
         let rows = updates_after(conn, key, from)?;
         let last = rows.last().or(snapshot.as_ref());
-        if last.map(|(seq, _)| *seq) != Some(marker.head_update_seq) {
+        if last.map_or(0, |(seq, _)| *seq) != marker.head_update_seq {
             return Err(CollabError::Corrupt {
                 reason: "a fold's updates stop short of the marker head".to_owned(),
             });
@@ -139,8 +171,7 @@ struct Prepared {
     /// The note as the snapshot and the rows taken since rebuild it.
     note: QueuedNote,
     catch_ups: u32,
-    /// Bytes of the rows those took.
-    caught_up: usize,
+    held: Vec<Held>,
 }
 
 enum Outcome {
@@ -237,7 +268,6 @@ pub(crate) fn step(
     faults: &dyn FaultInjector,
     now_ms: i64,
 ) -> Result<bool, OnWriter> {
-    cache.drop_stale_folds(key);
     let marker = read_marker(store, key)?.ok_or(CollabError::NoMarker)?;
     let unfolded = marker.head_update_seq - marker.head_snapshot_seq;
     if unfolded < i64::from(DEFAULT_COMPACTION_THRESHOLD) {
@@ -277,7 +307,7 @@ pub(crate) fn step(
         };
     }
     if now.rows.is_empty() {
-        // Another process folded it since its marker was read above.
+        // Another process folded or closed it since its marker was read above.
         return Ok(true);
     }
     let replayed: Vec<Row> = now.snapshot.iter().chain(&now.rows).cloned().collect();
@@ -288,15 +318,15 @@ pub(crate) fn step(
     if at_bound {
         return Err(OnWriter("its log reached the bound"));
     }
-    if bytes > MAX_BACKGROUND_FOLD_BYTES {
-        return Err(OnWriter("it is over the byte budget"));
-    }
+    let Some(held) = Held::take(bytes) else {
+        return Ok(false);
+    };
     let Some(permit) = Permit::take() else {
         return Ok(true);
     };
     let blobs = store.read_with(|conn| read_blobs(conn, &replayed))?;
     let owned = key.clone();
-    folds.start(key, permit, move || prepare(owned, now, blobs))
+    folds.start(key, permit, move || prepare(owned, now, blobs, held))
 }
 
 /// What `rows` hold, before any of it is read.
@@ -329,7 +359,7 @@ fn read_blobs(conn: &Connection, rows: &[Row]) -> Result<Vec<Vec<u8>>, CollabErr
         .collect()
 }
 
-fn prepare(key: DocKey, source: Source, blobs: Vec<Vec<u8>>) -> Outcome {
+fn prepare(key: DocKey, source: Source, blobs: Vec<Vec<u8>>, held: Held) -> Outcome {
     let Some((up_to, _)) = source.rows.last().cloned() else {
         return Outcome::Failed;
     };
@@ -367,7 +397,7 @@ fn prepare(key: DocKey, source: Source, blobs: Vec<Vec<u8>>) -> Outcome {
         state_vector,
         note,
         catch_ups: 0,
-        caught_up: 0,
+        held: vec![held],
     }))
 }
 
@@ -388,20 +418,19 @@ fn finish(
     if catch_up && (at_bound || prepared.catch_ups >= MAX_CATCH_UPS) {
         return Err(OnWriter("its edits outran its fold"));
     }
-    let bytes = store.read_with(|conn| stored_bytes(conn, &rows))?;
-    let caught_up = prepared.caught_up.saturating_add(bytes);
-    if prepared.snapshot.len().saturating_add(caught_up) > MAX_BACKGROUND_FOLD_BYTES {
-        return Err(OnWriter("it is over the byte budget"));
-    }
     if catch_up {
         let folds = cache.folds.get_or_insert_with(Folds::default);
         let Some(permit) = Permit::take() else {
             folds.keep(key, State::Done(Outcome::Ready(prepared)));
             return Ok(true);
         };
+        let bytes = store.read_with(|conn| stored_bytes(conn, &rows))?;
+        let Some(held) = Held::take(bytes) else {
+            return Ok(false);
+        };
         let blobs = store.read_with(|conn| read_blobs(conn, &rows))?;
         prepared.catch_ups += 1;
-        prepared.caught_up = caught_up;
+        prepared.held.push(held);
         return folds.start(key, permit, move || {
             if take_rows(&mut prepared.note, &blobs) {
                 Outcome::Ready(prepared)
@@ -477,7 +506,9 @@ mod tests {
         fn new(tag: &str) -> Self {
             let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
             // The test before may have left a thread that nobody waits for.
-            while RUNNING.load(Ordering::Acquire) > 0 {
+            let started = std::time::Instant::now();
+            while RUNNING.load(Ordering::Acquire) + HELD.load(Ordering::Acquire) > 0 {
+                assert!(started.elapsed().as_secs() < 60, "a fold was never freed");
                 std::thread::yield_now();
             }
             let (_scratch, mut store, key) = opened_note(tag, 1);
@@ -515,10 +546,28 @@ mod tests {
         /// Append until a fold off the writer has begun.
         fn write_until_folding(&mut self) {
             let before = self.folding();
-            while self.folding() == before {
-                self.write("a", &NoFaults);
+            for _ in 0..MAX_UNFOLDED_UPDATES {
+                if self.folding() == before {
+                    self.write("a", &NoFaults);
+                }
             }
+            assert!(self.folding() > before, "no fold began");
             assert_eq!(self.sequences().1, 0, "the writer folded the note itself");
+        }
+
+        /// Turn to a new note, and return the one before.
+        fn turn_to(&mut self, object: &str) -> (DocKey, Ydoc) {
+            self.execute(&format!(
+                "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+                 VALUES ('ws', '{object}', 1)"
+            ));
+            let key = DocKey::new("ws", "main", object).expect("key");
+            let (kind, regime) = (ContentKind::Plaintext, Regime::LocalOnly);
+            ensure_marker(&mut self.store, &key, kind, regime, &NoFaults, 2).expect("marker");
+            (
+                std::mem::replace(&mut self.key, key),
+                std::mem::replace(&mut self.doc, Ydoc::wire()),
+            )
         }
 
         fn folding(&self) -> usize {
@@ -628,10 +677,13 @@ mod tests {
         note.write_until_folding();
         note.wait_for_fold();
         let (folded, _) = note.sequences();
+        let (_running, held) = std::sync::mpsc::sync_channel(1);
+        let done = note.swap_state(State::Running(held));
         // As a local note's close does: the same marker, back at sequence 0.
         note.execute("DELETE FROM ydoc_updates");
         note.execute("UPDATE ydoc_docs SET head_update_seq = 0");
         note.cache.remove(&note.key);
+        note.swap_state(done);
         note.doc = Ydoc::wire();
         note.write(&"y".repeat(MIN_BACKGROUND_FOLD_BYTES), &NoFaults);
         while note.sequences().0 < folded {
@@ -660,17 +712,7 @@ mod tests {
                         note.write("a", &NoFaults);
                     }
                 }
-                note.execute(&format!(
-                    "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                     VALUES ('ws', 'other-{object}', 1)"
-                ));
-                let key = DocKey::new("ws", "main", format!("other-{object}")).expect("key");
-                let (kind, regime) = (ContentKind::Plaintext, Regime::LocalOnly);
-                ensure_marker(&mut note.store, &key, kind, regime, &NoFaults, 2).expect("marker");
-                others.push((
-                    std::mem::replace(&mut note.key, key),
-                    std::mem::replace(&mut note.doc, Ydoc::wire()),
-                ));
+                others.push(note.turn_to(&format!("other-{object}")));
                 note.write(&"x".repeat(MIN_BACKGROUND_FOLD_BYTES), &NoFaults);
             }
             for (key, doc) in others {
@@ -683,6 +725,37 @@ mod tests {
             misses.push(note.cache.stats().misses);
         }
         assert!(misses[1] <= misses[0], "folds pushed notes out: {misses:?}");
+    }
+
+    #[test]
+    fn a_finished_fold_is_freed_when_its_note_leaves_the_cache() {
+        for evicted in [false, true] {
+            let mut note = Note::new("fold-stale");
+            note.write_until_folding();
+            note.wait_for_fold();
+            if evicted {
+                for object in 0..16 {
+                    note.turn_to(&format!("other-{object}"));
+                    note.write("j", &NoFaults);
+                }
+            } else {
+                note.cache.clear();
+            }
+            assert_eq!(note.folding(), 0, "evicted: {evicted}");
+        }
+    }
+
+    #[test]
+    fn the_writer_folds_a_note_when_other_folds_hold_the_limit() {
+        let mut note = Note::new("fold-held");
+        let held = Held::take(MAX_BACKGROUND_FOLD_BYTES - 1).expect("nothing is held");
+        for _ in 0..DEFAULT_COMPACTION_THRESHOLD {
+            note.write("k", &NoFaults);
+            assert_eq!(note.folding(), 0, "a fold began over the limit");
+        }
+        assert!(note.sequences().1 > 0);
+        note.assert_nothing_lost();
+        drop(held);
     }
 
     #[test]
