@@ -143,7 +143,7 @@ function parentLabel(parent: ChatMessage | undefined, question: ChatMessage | un
 
 /**
  * Index the full thread once for its rows and controls. A poll answer can sit beside its question.
- * A unique resolution can identify the question for a quoted “B” unless the answer is a shared root.
+ * A unique resolution identifies a quoted “B” unless another question may sit below that answer.
  */
 export function threadMessages(thread: ChatThread | null) {
   const byId = new Map<string, ChatMessage>();
@@ -165,18 +165,19 @@ export function threadMessages(thread: ChatThread | null) {
     !duplicates.has(entry.id)
       ? entry
       : undefined;
-  // The desktop composer sends under the thread root even when discussing a later question.
-  // Keep the root quote alone in that case. Visit each ancestor once across all question chains.
+  // A reply to an ancestor can discuss a nested poll. Deletion clears the poll fields, so
+  // tombstones count too. Keep just the quote for each ancestor, visiting it once across all chains.
   const visited = new Set<string>();
-  for (const question of byId.values()) {
-    if (!question.needsDecision || !visible(question)) continue;
-    let id = question.parentMessageId;
+  for (const entry of thread?.messages ?? []) {
+    if (entry.threadId !== thread?.id) continue;
+    if (!entry.needsDecision && entry.deletedAtMs === undefined) continue;
+    let id = entry.parentMessageId;
     while (id !== null && !visited.has(id)) {
       visited.add(id);
       const ancestor = byId.get(id);
-      if (!ancestor || ancestor.threadId !== question.threadId) break;
+      if (!ancestor || ancestor.threadId !== entry.threadId) break;
+      questions.delete(id);
       id = ancestor.parentMessageId;
-      if (id === null || !byId.has(id)) questions.delete(ancestor.id);
     }
   }
   const bases =

@@ -272,6 +272,17 @@ it("quotes a shared desktop root without assigning the comment to its earlier po
   // A poll choice sits beside its question. The desktop thread composer also sends under the root.
   expect(await label(cover!, first!, child!)).toBe("Cover? · Reply to “B” · Maya");
   expect(await label(cover!, first!, question, answer, child!)).toBe("Reply to “B” · Maya");
+  // Deleting the poll clears its body and decision fields but leaves its parent and both answers.
+  const deleted = chatMessage({
+    id: question.id,
+    parentMessageId: root,
+    createdAtMs: question.createdAtMs,
+    deletedAtMs: 5,
+  });
+  expect(await label(cover!, first!, deleted, answer, child!)).toBe("Reply to “B” · Maya");
+  expect(await label(cover!, first!, { ...deleted, threadId: "other" }, answer, child!)).toBe(
+    "Cover? · Reply to “B” · Maya",
+  );
   expect(
     await label(cover!, first!, question, answer, { ...child!, parentMessageId: answer.id }),
   ).toBe("Map? · Reply to “B” · Maya");
@@ -280,6 +291,30 @@ it("quotes a shared desktop root without assigning the comment to its earlier po
   expect(
     await label(cover!, first!, followUp, { ...question, parentMessageId: followUp.id }, child!),
   ).toBe("Reply to “B” · Maya");
+});
+
+it("keeps a poll qualifier for siblings and leaf answers but not an intermediate answer", async () => {
+  const { show } = mount();
+  const original = await reopened("b1");
+  const [cover, map, first, second, child] = original.messages;
+  const root = chatMessage({ id: "r0", body: "Trip", createdAtMs: 0 });
+  const label = async (pollParent: string, replyParent: string) => {
+    const row = await show({
+      ...original,
+      messages: [
+        root,
+        { ...cover!, parentMessageId: root.id },
+        { ...first!, parentMessageId: root.id },
+        { ...map!, parentMessageId: pollParent, createdAtMs: 3 },
+        { ...second!, parentMessageId: pollParent },
+        { ...child!, parentMessageId: replyParent },
+      ],
+    });
+    return row.querySelector("span[aria-label]")?.textContent;
+  };
+  expect(await label(root.id, "b1")).toBe("Cover? · Reply to “B” · Maya");
+  expect(await label("b1", "b2")).toBe("Map? · Reply to “B” · Maya");
+  expect(await label("b1", "b1")).toBe("Reply to “B” · Maya");
 });
 
 it("quotes only the direct parent unless a single visible question names that answer", async () => {
