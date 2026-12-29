@@ -1,11 +1,21 @@
 import { choiceReplyBody } from "@dohc/interface-words/notices";
 import { z } from "zod";
 import type { ThreadAnswerDrafts } from "../../workbench/AgentThreadAnswerDialog";
+import { chatQuestionId, type ChatQuestion } from "./needsYouStack";
 
 // Answers the person has begun, kept on this computer until they're sent, so a skip, a closed list or a restart
 // loses none. A draft holds the person's own words and marks, never the question.
 
 const ChatDraft = z.object({
+  // Enough to find the Room again if it stops asking while dohc is closed.
+  room: z
+    .object({
+      channelId: z.string(),
+      threadId: z.string(),
+      messageId: z.string(),
+      askedAtMs: z.number().refine((ms) => Number.isFinite(new Date(ms).getTime())),
+    })
+    .optional(),
   option: z.string().optional(),
   // Option labels are arbitrary strings. Keep them as map entries, separate from the custom answer.
   notes: z.array(z.tuple([z.string(), z.string()])).optional(),
@@ -85,8 +95,8 @@ export interface NeedsYouDrafts {
   written(id: string): boolean;
   releaseThread(id: string): void;
   clear(id: string): void;
-  /** Drops what was begun for questions that stopped waiting while dohc was closed. */
-  keepOnly(kind: "chats" | "threads", waits: (id: string) => boolean): void;
+  /** Return ended Room questions with words to recover. Drop other expired drafts. */
+  keepOnly(kind: "chats" | "threads", waits: (id: string) => boolean): ChatQuestion[];
   /** Takes in what another window saved, as this home may have been open there since. */
   refresh(): void;
   subscribe(listener: () => void): () => void;
@@ -95,10 +105,15 @@ export interface NeedsYouDrafts {
 export function createNeedsYouDrafts(options: {
   storageKey: string;
   storage: () => Pick<Storage, "getItem" | "setItem" | "removeItem">;
+  roomOf?(id: string): ChatDraft["room"];
   /** This computer couldn't keep the drafts, which stay until the window closes. */
   onUnsaved(cause: unknown): void;
 }): NeedsYouDrafts {
   const chats = new Map<string, ChatDraft>();
+  function saveChat(id: string, draft: ChatDraft) {
+    const room = !draft.room && (draft.text || draft.notes?.length) && options.roomOf?.(id);
+    chats.set(id, room ? { ...draft, room } : draft);
+  }
   const threads = new Map<string, ThreadAnswerDrafts>();
   // A thread widget can show a question before the home list hears about it.
   // An older complete read must not erase what someone is typing there.
@@ -169,7 +184,7 @@ export function createNeedsYouDrafts(options: {
         if (loaded) tell();
         return false;
       }
-      chats.set(id, draft);
+      saveChat(id, draft);
       return changed(() => chats.delete(id));
     },
     setChat(id, change) {
@@ -180,7 +195,7 @@ export function createNeedsYouDrafts(options: {
       const posted = draft.posted ?? current.posted;
       if (draft.option === undefined && !draft.text && !draft.notes?.length && !posted)
         chats.delete(id);
-      else chats.set(id, posted ? { ...draft, posted } : draft);
+      else saveChat(id, posted ? { ...draft, posted } : draft);
       changed();
     },
     setThread(id, change) {
@@ -208,15 +223,27 @@ export function createNeedsYouDrafts(options: {
     },
     keepOnly(kind, waits) {
       const loaded = load();
+      const recover: ChatQuestion[] = [];
       const drafts: Map<string, unknown> = kind === "chats" ? chats : threads;
-      const over = [...drafts.keys()].filter((id) => {
-        if (!waits(id)) return kind === "chats" || !awaitingList.has(id);
-        awaitingList.delete(id);
-        return false;
-      });
-      for (const id of over) drafts.delete(id);
-      if (over.length > 0) changed();
+      const before = drafts.size;
+      for (const id of drafts.keys()) {
+        if (waits(id)) {
+          awaitingList.delete(id);
+          continue;
+        }
+        if (kind === "threads" && awaitingList.has(id)) continue;
+        const draft = kind === "chats" ? chats.get(id) : undefined;
+        if (
+          draft?.room &&
+          id === chatQuestionId(draft.room.threadId, draft.room.messageId) &&
+          unsentChatAnswers(draft).length
+        ) {
+          recover.push({ ...draft.room, id, kind: "chat", post: false });
+        } else drafts.delete(id);
+      }
+      if (drafts.size !== before) changed();
       else if (loaded) tell();
+      return recover;
     },
     refresh() {
       if (load()) tell();

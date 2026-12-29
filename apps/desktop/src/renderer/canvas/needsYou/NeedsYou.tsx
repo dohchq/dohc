@@ -71,16 +71,26 @@ export function useNeedsYouStore(
     const drafts = createNeedsYouDrafts({
       storageKey: `dohc:needs-you:${workspaceId}`,
       storage: () => localStorage,
+      roomOf(id) {
+        const question = stack.view().pending.find((q) => q.id === id);
+        if (question?.kind !== "chat" || question.post || !question.channelId) return;
+        const { threadId, messageId, channelId, askedAtMs } = question;
+        return { threadId, messageId, channelId, askedAtMs };
+      },
       onUnsaved: (cause) =>
         latest.current(
           "Could not save your answer on this computer. Send it before you close dohc.",
           cause,
         ),
     });
+    const stack: NeedsYouStack = createNeedsYouStack({
+      begun: drafts.written,
+      dropped: drafts.clear,
+    });
     const made = {
       drafts,
       sends: createNeedsYouSends(),
-      stack: createNeedsYouStack({ begun: drafts.written, dropped: drafts.clear }),
+      stack,
       report: latest,
     };
     stores.set(workspaceId, made);
@@ -118,11 +128,11 @@ function useSources(workspaceId: string, { stack, drafts }: NeedsYouStore) {
   // A workspace change can also replace or revoke a linked record. Recheck only an expanded link.
   const [chatRevision, setChatRevision] = useState(0);
   const threadRead = threads.value;
-  // Drops drafts for questions that are over. One still on the list keeps its draft, though it may have ended since.
+  // The stack handles questions it has seen. Recover unsent Room answers it missed during a restart.
   const prune = useCallback(
     (kind: "chats" | "threads", questions: readonly { id: string }[]) => {
       const named = new Set(questions.map(({ id }) => id));
-      drafts.keepOnly(kind, (id) => named.has(id) || stack.holds(id));
+      return drafts.keepOnly(kind, (id) => named.has(id) || stack.holds(id));
     },
     [drafts, stack],
   );
@@ -138,8 +148,8 @@ function useSources(workspaceId: string, { stack, drafts }: NeedsYouStore) {
       askedAtMs: question.askedAtMs,
     }));
     const whole = !chatRead.truncated;
-    if (whole) prune("chats", questions);
-    stack.readChats({ questions, whole });
+    const recover = whole ? prune("chats", questions) : [];
+    stack.readChats({ questions, whole }, recover);
     setChatRevision((revision) => revision + 1);
   }, [chatRead, stack, prune]);
   useLayoutEffect(() => {
