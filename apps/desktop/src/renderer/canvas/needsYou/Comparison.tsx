@@ -98,7 +98,6 @@ export function Comparison(props: {
           event.repeat ||
           preview !== null ||
           event.target instanceof HTMLTextAreaElement ||
-          event.shiftKey ||
           event.metaKey ||
           event.altKey ||
           event.ctrlKey

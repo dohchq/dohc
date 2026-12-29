@@ -176,7 +176,7 @@ it("carries a Room choice and every note into a newly paired comparison", async 
       another: { choice: 0, notes: {}, other: "" },
     }),
   );
-  const { drafts, id } = comparison("launch", answers);
+  const { drafts, id, desktop } = comparison("launch", answers);
   const widget = within(await screen.findByTestId("comparison"));
   expect((widget.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep");
   expect(drafts.chat(id)).toEqual({
@@ -194,11 +194,21 @@ it("carries a Room choice and every note into a newly paired comparison", async 
   expect(document.activeElement).not.toBe(send);
   const day = widget.getByRole("button", { name: "Choose Daylight", description: "sun.png" });
   day.focus();
-  fireEvent.keyDown(day, { key: "2", shiftKey: true });
   fireEvent.keyDown(day, { key: "2", repeat: true });
+  fireEvent.keyDown(day, { key: "@", code: "Digit2", shiftKey: true });
   expect(document.activeElement).toBe(day);
-  await user.keyboard("2");
+  // On AZERTY the same physical key produces a digit with Shift.
+  fireEvent.keyDown(day, { key: "2", code: "Digit2", shiftKey: true });
   expect(document.activeElement).toBe(send);
+  expect(desktop.sendChatMessage).not.toHaveBeenCalled();
+  desktop.sendChatMessage.mockResolvedValueOnce({ message: { id: "reply" } });
+  await user.keyboard("{Enter}");
+  expect(desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      body: "Night\n\nKeep",
+      resolves: [{ messageId: "question", chosenOption: "Night" }],
+    }),
+  );
 });
 
 it("never reads the contents of a comparison from another Room", async () => {
