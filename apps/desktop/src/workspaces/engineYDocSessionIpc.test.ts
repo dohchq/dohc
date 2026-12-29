@@ -901,6 +901,7 @@ describe("engine Y.Doc IPC adapter", () => {
 
     const keepBlocksSeen: boolean[] = [];
     const edit = (documentEdit: DocumentEdit) => ({
+      append: documentEdit.find === undefined,
       workspaceId: "workspace-1",
       path: "notes/a.md",
       origin: agentOrigin,
@@ -987,6 +988,33 @@ describe("engine Y.Doc IPC adapter", () => {
         await h.ipc.shutdown();
       },
     );
+
+    it("appends after someone finishes the last line during projection", async () => {
+      const trace: string[] = [];
+      const session = editableSession(trace, "Before.");
+      const h = harness(session);
+      await h.ipc.open(new FakeSender(7), openPayload);
+      let projections = 0;
+      const editing = h.ipc.editDocument({
+        ...append,
+        change: async (state, options) => {
+          const projected = await append.change(state, options);
+          if (++projections === 1) {
+            const typed = documentEditUpdate(
+              state,
+              { find: "Before.", replacement: "Before. More" },
+              options,
+            );
+            Y.applyUpdate(session.doc, typed!);
+          }
+          return projected;
+        },
+      });
+      await expect(editing).resolves.toMatchObject({ changed: true });
+      expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe("Before. More\n\nAfter.\n");
+      expect(trace).toEqual(["apply", "settle"]);
+      await h.ipc.shutdown();
+    });
 
     it("lets an agent edit after a replacement retires a queued keystroke", async () => {
       const session = editableSession([], opening);

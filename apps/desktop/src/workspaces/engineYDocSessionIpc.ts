@@ -380,6 +380,8 @@ export interface LiveDocumentEditOrigin {
 
 export interface LiveDocumentEdit {
   allowLossySourceSha256?: string;
+  /** An append follows the new end of the note. It has no passage to relocate. */
+  append?: boolean;
   workspaceId: string;
   /** Validated and normalized; resolved again to the path sessions use. */
   path: string;
@@ -2226,7 +2228,7 @@ async function admitDocumentEdit(
       });
       session.assertSame();
       if (update === null) return null;
-      if (firstUpdate && !sameEditTarget(firstUpdate, update)) {
+      if (!input.append && firstUpdate && !sameEditTarget(firstUpdate, update)) {
         throw new Error(
           `The text to edit in ${path} is now in a different place. Nothing was applied. Read the document again.`,
         );

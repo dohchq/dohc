@@ -1135,6 +1135,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         edit: async ({ path, edit, origin, allowLossySourceSha256 }) => {
           refuseReceivedCopy("Editing a page");
           return await liveDocuments.editDocument({
+            append: edit.find === undefined,
             ...(allowLossySourceSha256 ? { allowLossySourceSha256 } : {}),
             workspaceId: workspace.workspaceId,
             path,
@@ -1178,6 +1179,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           await writeNewFile(path, "", origin, "documents");
           try {
             await liveDocuments.editDocument({
+              append: true,
               workspaceId: workspace.workspaceId,
               path,
               origin,
