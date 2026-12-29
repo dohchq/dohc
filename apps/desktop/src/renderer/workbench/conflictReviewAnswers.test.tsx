@@ -181,7 +181,7 @@ it("sends a combined copy for the copies it was started from until it is refused
   press("apply-combined");
   expect(finish.disabled).toBe(true);
   expect(await screen.findByText(CHANGED)).toBeTruthy();
-  expect(finish.disabled).toBe(false);
+  await waitFor(() => expect(finish.disabled).toBe(false));
 
   press("apply-combined");
   await waitFor(() => expect(sent()).toEqual(["first", "second"]));
