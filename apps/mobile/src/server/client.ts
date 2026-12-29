@@ -1,6 +1,6 @@
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { z } from "zod";
-import { createCopyTurns, type Turn } from "./readLane";
+import { COPY_REFUSES_WITHIN_MS, createCopyTurns, type Turn } from "./readLane";
 
 // Requests to the person's dohc server. Every request names the server's origin and carries the sign-in's Bearer
 // token, never a cookie, because the server refuses account requests that carry one. A request belongs to one
@@ -262,7 +262,7 @@ export async function exchange(
     readonly signal: AbortSignal;
     readonly timeoutMs?: number;
     readonly keepAnswer?: boolean;
-    readonly onHeaders?: () => void;
+    readonly onHeaders?: (status: number) => void;
   },
 ): Promise<{ readonly status: number; readonly body: unknown; readonly etag: string | null }> {
   const { signal } = request;
@@ -284,7 +284,7 @@ export async function exchange(
     headerTimeout,
     request.keepAnswer,
   );
-  request.onHeaders?.();
+  request.onHeaders?.(response.status);
   try {
     let body: unknown;
     if (response.status === 304 || response.status === 204) {
@@ -483,7 +483,9 @@ export function createServerClient(options: {
   readonly timeoutMs?: number;
   readonly openSocket?: OpenSocket;
 }): ServerClient {
-  const copyTurn = createCopyTurns();
+  const copies = createCopyTurns();
+  // When the server last began an answer, to tell a read it is slow with from a connection that died.
+  let heardAt = 0;
   let slow = false;
   let slowStreak = 0;
   let fastStreak = 0;
@@ -523,12 +525,15 @@ export function createServerClient(options: {
     read: (body: unknown) => T | null,
     body?: unknown,
     request?: SendOptions & { readonly ifNoneMatch?: string | null },
+    refusals = 0,
+    timedOut = false,
   ): Promise<ConditionalResult<T>> =>
     withScopedSignals([options.signal, request?.signal], async (signal) => {
-      const free = request?.turn && (await copyTurn(request.turn, signal));
-      if (free === null) throw new ServerError("cancelled");
+      const answered = request?.turn && (await copies.take(request.turn, signal));
+      if (answered === null) throw new ServerError("cancelled");
       const started = Date.now();
       let ttfbMs: number | null = null;
+      let full = false;
       let answer: { readonly status: number; readonly body: unknown; readonly etag: string | null };
       try {
         answer = await exchange(options.fetch, `${options.origin}${path}`, {
@@ -540,15 +545,21 @@ export function createServerClient(options: {
             authorization: `Bearer ${options.token}`,
             ...(request?.ifNoneMatch ? { "if-none-match": request.ifNoneMatch } : {}),
           },
-          onHeaders: () => {
-            ttfbMs = Date.now() - started;
-            free?.();
+          onHeaders: (status) => {
+            heardAt = Date.now();
+            ttfbMs = heardAt - started;
+            full = status === 503 && ttfbMs < COPY_REFUSES_WITHIN_MS;
+            answered?.(full);
           },
         });
       } catch (error) {
-        free?.();
+        answered?.();
         if (error instanceof ServerError && error.problem === "offline")
           observe(Date.now() - started, true, request?.held);
+        // The connection works, so the relay may still be opening its copy, which a chat's context waits up to 30 s for.
+        const mayAnswer = Date.now() - started >= REQUEST_TIMEOUT_MS && heardAt > started;
+        if (mayAnswer && !timedOut && request?.turn && !request.turn.alone && !signal.aborted)
+          return runJson(method, path, read, body, request, refusals, true);
         throw error;
       }
       observe(ttfbMs ?? Date.now() - started, false, request?.held);
@@ -557,6 +568,15 @@ export function createServerClient(options: {
       if (answer.status < 200 || answer.status > 299) {
         const problem = statusProblem(answer.status);
         if (problem === "signed-out") options.onSignedOut?.();
+        // The relay's places are full of this phone's own reads, as while it opens its copy, so this is no failure yet.
+        if (
+          full &&
+          request?.turn &&
+          !request.turn.alone &&
+          refusalCode(answer.body) === "server_busy" &&
+          (await copies.again(signal, refusals))
+        )
+          return runJson(method, path, read, body, request, refusals + 1, timedOut);
         throw refused(problem, answer.status, answer.body);
       }
       const value = read(answer.body);

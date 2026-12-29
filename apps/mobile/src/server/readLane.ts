@@ -14,6 +14,11 @@ export const COPY_READS_AT_ONCE = 4;
  * lasts only as long as its own work, usually well under this, so a long round trip doesn't make it too short.
  */
 export const COPY_READ_HOLDS_MS = 500;
+/**
+ * The relay refuses a read it has no place for at once. A later 503 is its own limit on how long one read may take, 12 s
+ * (ACCOUNT_READ_DEADLINE_MS), and frees the place that read had.
+ */
+export const COPY_REFUSES_WITHIN_MS = 10_000;
 
 /** Whose turn a copy read takes. The highest `order` goes first, as it stands when a place frees. */
 export interface Turn {
@@ -40,6 +45,12 @@ export const asked = (): Turn => ({ order: nextOrder() });
  */
 export function createCopyTurns() {
   const held = new Set<{ readonly turn: Turn }>();
+  // When each read with no answer yet was sent, whether or not it still has its place here.
+  const out = new Map<object, number>();
+  const refused = new Set<(again: boolean) => void>();
+  /** Whether a read has been out long enough that the relay must be working on it, as while it opens its copy. */
+  const working = () =>
+    [...out.values()].some((sentAt) => performance.now() - sentAt >= COPY_READ_HOLDS_MS);
   const waiting: { readonly turn: Turn; readonly since: number; start(): void; free(): void }[] =
     [];
   let starts = 0;
@@ -66,8 +77,8 @@ export function createCopyTurns() {
     draining = true;
     void Promise.resolve().then(drain);
   }
-  return (turn: Turn, signal: AbortSignal) =>
-    new Promise<(() => void) | null>((resolve) => {
+  const take = (turn: Turn, signal: AbortSignal) =>
+    new Promise<((full?: boolean) => void) | null>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const free = () => {
         clearTimeout(timer);
@@ -78,14 +89,21 @@ export function createCopyTurns() {
         resolve(null);
         drainSoon();
       };
+      const answered = (full = false) => {
+        free();
+        if (!out.delete(own)) return;
+        if (!full) for (const go of [...refused]) go(true);
+        else if (!working()) for (const go of [...refused]) go(false);
+      };
       const own = {
         turn,
         free,
         since: performance.now(),
         start() {
           held.add(own);
+          out.set(own, performance.now());
           if (!turn.alone) timer = setTimeout(free, COPY_READ_HOLDS_MS);
-          resolve(free);
+          resolve(answered);
         },
       };
       waiting.push(own);
@@ -93,6 +111,27 @@ export function createCopyTurns() {
       if (signal.aborted) free();
       drainSoon();
     });
+  /**
+   * Whether a read the relay had no place for goes again: once one of this phone's reads frees a place, or after as long
+   * as a busy read waits (BUSY_RETRY_MS). False once none is working, when something else holds the places or the relay
+   * is down.
+   */
+  const again = (signal: AbortSignal, refusals: number) =>
+    new Promise<boolean>((resolve) => {
+      if (!working()) return resolve(false);
+      const go = (value: boolean) => {
+        clearTimeout(timer);
+        refused.delete(go);
+        signal.removeEventListener("abort", stop);
+        resolve(value);
+      };
+      const stop = () => go(true);
+      const timer = setTimeout(stop, refusals === 0 ? 1000 : 3000);
+      refused.add(go);
+      signal.addEventListener("abort", stop);
+      if (signal.aborted) stop();
+    });
+  return { take, again };
 }
 
 export interface ReadLane {
