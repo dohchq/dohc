@@ -1028,6 +1028,42 @@ describe("ChatLane", () => {
       },
     );
 
+    it.each(["decline", "send", "custom"])(
+      "keeps a saved single-poll reply after %s if marking failed",
+      async (action) => {
+        const { messages, decisions } = threePolls();
+        const question = messages[0]!;
+        bridgeMock.listChatMessages.mockResolvedValue({ messages: [question] });
+        bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decisions[0]!] });
+        bridgeMock.sendChatMessage.mockImplementationOnce(async (input: SendChatMessagePayload) => {
+          const reply = message({ id: input.messageId, body: input.body, createdAtMs: 20 });
+          bridgeMock.listChatMessages.mockResolvedValue({ messages: [question, reply] });
+          return { message: reply, resolveFailures: [{ messageId: question.id, failure: "busy" }] };
+        });
+        const answers = createTextDraft();
+        const first = open(answers);
+        if (action === "custom") {
+          fireEvent.click(await screen.findByTestId("chats-lane-poll-other"));
+          fireEvent.change(screen.getByTestId("chats-lane-poll-other-input"), {
+            target: { value: "Only the total" },
+          });
+        } else if (action === "send") {
+          fireEvent.click((await screen.findAllByTestId("chats-lane-poll-option"))[0]!);
+        }
+        fireEvent.click(
+          await screen.findByTestId(
+            action === "decline" ? "chats-lane-poll-decline" : "chats-lane-poll-send",
+          ),
+        );
+        await waitFor(() => expect(onError).toHaveBeenCalled());
+        first.unmount();
+        open(createTextDraft(answers.get()));
+        expect(await screen.findByTestId("chats-lane-mark-again")).toBeTruthy();
+        expect(screen.queryByTestId("chats-lane-poll-decline")).toBeNull();
+        expect(bridgeMock.sendChatMessage).toHaveBeenCalledOnce();
+      },
+    );
+
     it("finishes a saved batch after restart without posting it again", async () => {
       const { messages, decisions } = threePolls();
       bridgeMock.listChatMessages.mockResolvedValue({ messages });

@@ -136,9 +136,9 @@ function textblockWikilinkRanges(block: ProseMirrorNode, start: number): Wikilin
       ranges.push({
         from: start + pos + m.index,
         to: start + pos + m.index + m[0].length,
-        // Bare links historically resolve by stem across folders. Heading
-        // links instead need their explicit filename to disambiguate stems.
-        target: target.includes("#") ? target : target.replace(/\.md$/i, ""),
+        // Bare names resolve by stem. Explicit paths and headings may
+        // need the extension to distinguish the selected file.
+        target: /[/#]/.test(target) ? target : target.replace(/\.md$/i, ""),
         alias: label && unescape(label),
       });
     }

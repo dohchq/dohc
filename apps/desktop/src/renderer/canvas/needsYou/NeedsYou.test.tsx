@@ -323,13 +323,24 @@ it("visits a placed question, leaving the home list closed and the questions wai
 it("carries a saved Room answer into review and blocks a second post", async () => {
   const { desktop } = stubHome([STOCK]);
   show();
-  await count();
+  const draft = await openList();
+  fireEvent.click(await draft.findByText("50"));
+  fireEvent.click(draft.getByText("Add a note"));
+  fireEvent.change(draft.getByLabelText("Note for this choice"), {
+    target: { value: "Hold the rest for Friday" },
+  });
+  closeList();
   const store = stores.get("home")!;
   const question = store.stack.view().pending[0]!;
   if (question.kind !== "chat") throw new Error("Expected Room question");
   const { id, threadId, messageId } = question;
   const track = trackRoomAnswer(store, vi.fn());
-  const send = { threadId, body: "20", resolves: [{ messageId, chosenOption: "20" }] };
+  const send = {
+    threadId,
+    messageId: "saved",
+    body: "20",
+    resolves: [{ messageId, chosenOption: "20" }],
+  };
   const finish = track(send)!;
   expect(store.sends.of(id).sending).toBe(true);
   expect(track(send)).toBeNull();
@@ -348,6 +359,9 @@ it("carries a saved Room answer into review and blocks a second post", async () 
     expect(desktop.resolveChatDecision).toHaveBeenCalledWith(
       expect.objectContaining({ resolvedByMessageId: "saved", chosenOption: "20" }),
     ),
+  );
+  expect((await list.findByTestId("needs-you-ended")).textContent).toContain(
+    "Hold the rest for Friday",
   );
   expect(desktop.sendChatMessage).not.toHaveBeenCalled();
 });

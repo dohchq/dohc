@@ -199,7 +199,9 @@ function useChatAnswer(
       resolvedByMessageId: posted.messageId,
       ...(posted.chosenOption !== undefined ? { chosenOption: posted.chosenOption } : {}),
     });
-    stack.answered(id, sentTo(who, posted.body));
+    // A retry can finish a Room reply while a different draft is still here.
+    if (drafts.written(id)) stack.ended(id, true);
+    else stack.answered(id, sentTo(who, posted.body));
     return null;
   }
   const NOT_MARKED = "Sent your answer. dohc could not mark the question answered.";
