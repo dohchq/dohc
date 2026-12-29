@@ -690,7 +690,80 @@ describe("ChatLane", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
-  function picturePoll(authorKind: "human" | "agent") {
+  it("shows a clipped day only once and restores its divider on scroll back", async ({
+    onTestFinished,
+  }) => {
+    const list = vi.spyOn(await import("@legendapp/list/react"), "LegendList");
+    onTestFinished(() => list.mockRestore());
+    type Entry = Pick<IntersectionObserverEntry, "target" | "rootBounds" | "boundingClientRect">;
+    let notify: (entries: Entry[]) => void;
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private callback: typeof notify) {}
+        observe(target: HTMLElement) {
+          if (target.hasAttribute("data-day-divider")) notify = this.callback;
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const start = new Date(2026, 0, 1, 12).getTime();
+    const messages = [
+      message({ id: "earlier", createdAtMs: start }),
+      message({ id: "continued", createdAtMs: start + 1000 }),
+      message({ id: "later", createdAtMs: start + 86_400_000 }),
+    ];
+    bridgeMock.listChatMessages.mockResolvedValue({ messages });
+    render(lane());
+    const days = await screen.findAllByTestId("chats-lane-day");
+    const earlier = days[0]!;
+    const later = days[1]!;
+    const moveDivider = (target: HTMLElement, top: number) =>
+      act(() =>
+        notify([
+          {
+            target,
+            rootBounds: new DOMRect(0, 0, 360, 110),
+            boundingClientRect: new DOMRect(12, top, 336, 18),
+          },
+        ]),
+      );
+    const view = list.mock.calls.at(-1)![0].onViewableItemsChanged!;
+    const showTop = (index: number) => {
+      const item = messages[index]!;
+      const row = { item, index, containerId: index, key: item.id, isViewable: true };
+      act(() =>
+        view({
+          start: index,
+          end: index,
+          startBuffered: 0,
+          endBuffered: 2,
+          viewableItems: [row],
+          changed: [row],
+        }),
+      );
+    };
+    const pinned = () => screen.queryByTestId("chats-lane-sticky-day")?.textContent;
+    showTop(0);
+    moveDivider(earlier, -7);
+    expect(pinned()).toBe(earlier.textContent);
+    expect(getComputedStyle(earlier).opacity).toBe("0");
+    expect(getComputedStyle(later).opacity).not.toBe("0");
+    showTop(1);
+    expect(pinned()).toBe(earlier.textContent);
+    showTop(2);
+    expect(pinned()).toBeUndefined();
+    moveDivider(later, -7);
+    expect(pinned()).toBe(later.textContent);
+    moveDivider(later, 12);
+    expect(pinned()).toBeUndefined();
+    showTop(0);
+    moveDivider(earlier, 12);
+    expect(getComputedStyle(earlier).opacity).not.toBe("0");
+  });
+
+  function picturePoll(authorKind: "human" | "agent", compare = vi.fn()) {
     const poll = message({ id: "poll", body: "Which frame?", authorKind });
     poll.attachments = ["one", "two"].map((attachmentId) => ({
       attachmentId,
@@ -737,7 +810,7 @@ describe("ChatLane", () => {
               mentionCandidates={[]}
               onError={onError}
               revision={0}
-              compare={vi.fn()}
+              compare={compare}
               comparisons={paired ? [card] : []}
               canCompare={() => authorKind === "agent"}
             />
@@ -746,6 +819,22 @@ describe("ChatLane", () => {
       </WorkspaceSessionProvider>
     );
   }
+  it("keeps both linked comparison actions together and keyboard reachable in order", async () => {
+    const user = userEvent.setup();
+    const compare = vi.fn();
+    render(picturePoll("agent", compare)(true));
+    const canvas = await screen.findByRole("button", { name: "Compare on canvas" });
+    const actions = screen.getByRole("group", { name: "Comparison actions" });
+    expect(actions.contains(canvas)).toBe(true);
+    const here = within(actions).getByRole("button", { name: "Answer here" });
+    canvas.focus();
+    await user.keyboard("{Enter}");
+    await user.tab();
+    expect(document.activeElement).toBe(here);
+    await user.keyboard("{Enter}");
+    const decision = expect.objectContaining({ threadId: "thread-1", messageId: "poll" });
+    expect(compare.mock.calls).toEqual([[decision], [decision, true]]);
+  });
   it("keeps a personal poll answerable when it is outside Needs You", async () => {
     const view = picturePoll("human");
     const { rerender } = render(view(false));

@@ -670,13 +670,6 @@ export type ChatDensity = "stream" | "thread" | "narrow";
 // A day's line across the pane, with the day's name in the middle.
 const DAY_DIVIDER =
   "mb-1.5 mt-2.5 flex items-center gap-3 text-[12px] font-medium text-subtle before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line";
-// The divider's top margin. A divider becomes the pinned copy once it rises
-// past this line, where the copy sits, so the swap moves nothing.
-const DAY_DIVIDER_TOP = 10;
-// A mark above each divider by the divider's height and bottom margin. It
-// rises past the pinned copy's line as the divider reaches the copy's bottom
-// edge, so the copy steps aside while the next day's divider passes under it.
-const DAY_DIVIDER_MARK = "pointer-events-none absolute inset-x-0 top-[calc(-100%_-_6px)] h-0";
 
 // A conversation keeps one column in the middle of a wide pane: the text's
 // 720px, its face and the insets. Rows, day lines, the working row and the
@@ -731,20 +724,6 @@ const runOf = (message: ChatMessageRecord): RunMessage => ({
   authorGroup: message.presentation.group,
   authorUserId: message.authorUserId,
 });
-
-// The day pinned at the top of the list for its topmost visible row, or null.
-// A row that starts its day carries that day's divider; any other row's
-// divider is further up, out of view. The day is pinned only once its divider
-// has risen to the pinned copy's place, so the two never show at once. While
-// another day's divider is passing under the copy's place, nothing is pinned,
-// so the copy never hides that day.
-export function pinnedChatDay(
-  topRow: { day: string; startsDay: boolean; dividerFullyVisible: boolean } | null,
-  dividerUnderPin = false,
-): string | null {
-  if (!topRow || dividerUnderPin || (topRow.startsDay && topRow.dividerFullyVisible)) return null;
-  return topRow.day;
-}
 
 const EMPTY_MENTION_CANDIDATES: readonly MentionCandidate[] = [];
 const messageKeyExtractor = (message: ChatMessageRecord) => message.id;
@@ -815,8 +794,6 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
   anchor?: "end" | "start";
   // A stream at full width, a thread in its side panel, or a narrow pane.
   density?: ChatDensity;
-  // The pane's background, which the pinned day covers messages with.
-  surface?: "bg" | "panel";
   // Keeps the rows in the middle column of a wide pane. The host puts its
   // composer in the same column.
   column?: boolean;
@@ -860,42 +837,26 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
     }),
     [indexes],
   );
-  // The day of the topmost visible message, pinned at the top of the list
-  // once its day's divider has risen there. Legend reports the visible set,
-  // and an IntersectionObserver on the mounted day dividers reports each
-  // divider that crosses the pinned copy's line. Nothing reads layout while
-  // scrolling, and state changes only with the day.
+  // Legend tells us which message is first in view. Only the first message
+  // of a day can still have its divider on screen. Watch that edge without
+  // reading layout on scroll.
   const [topDay, setTopDay] = useState<string | null>(null);
   const messagesRef = useRef(props.messages);
   messagesRef.current = props.messages;
   const indexesRef = useRef(indexes);
   indexesRef.current = indexes;
   const topMessageId = useRef<string | null>(null);
-  const clippedDividers = useRef(new Set<string>());
-  // Dividers whose mark has risen past the line: under the pinned copy or above.
-  const risenMarks = useRef(new Set<string>());
-  const dividers = useRef(new Map<string, HTMLElement>());
-  const marks = useRef(new Map<string, HTMLElement>());
+  const dividers = useRef(new Map<string, { node: HTMLElement; clipped: boolean }>());
   const dividerObserver = useRef<IntersectionObserver | null>(null);
   const updateTopDay = useCallback(() => {
     const messages = messagesRef.current;
     const at =
       topMessageId.current === null ? undefined : indexesRef.current.get(topMessageId.current);
     const message = at === undefined ? undefined : messages[at];
-    const underPin = [...risenMarks.current].some((id) => !clippedDividers.current.has(id));
-    const label =
-      at === undefined || !message
-        ? null
-        : pinnedChatDay(
-            {
-              day: formatChatDay(message.createdAtMs),
-              startsDay:
-                at === 0 || !sameChatDay(messages[at - 1]!.createdAtMs, message.createdAtMs),
-              dividerFullyVisible: !clippedDividers.current.has(message.id),
-            },
-            underPin,
-          );
-    setTopDay((current) => (current === label ? current : label));
+    if (at === undefined || !message) return setTopDay(null);
+    const startsDay = at === 0 || !sameChatDay(messages[at - 1]!.createdAtMs, message.createdAtMs);
+    const inline = startsDay && !dividers.current.get(message.id)?.clipped;
+    setTopDay(inline ? null : formatChatDay(message.createdAtMs));
   }, []);
   const onViewableItemsChanged = useCallback<
     NonNullable<OnViewableItemsChanged<ChatMessageRecord>>
@@ -904,83 +865,57 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
       const id = info.viewableItems[0]?.item.id ?? null;
       if (id === topMessageId.current) return;
       topMessageId.current = id;
-      // A jump can carry a divider or its mark past the line with no threshold
-      // crossed, so the visible rows' dividers and marks are observed afresh, and
-      // so is every risen mark, wherever its row now is. Each first entry says
-      // which side of the line it is on.
+      // A jump can carry a divider from below the viewport to above it
+      // without crossing an intersection threshold. Ask for a fresh entry.
       const observer = dividerObserver.current;
-      if (observer) {
-        for (const viewable of info.viewableItems) {
-          for (const edge of [
-            dividers.current.get(viewable.item.id),
-            marks.current.get(viewable.item.id),
-          ]) {
-            if (!edge) continue;
-            observer.unobserve(edge);
-            observer.observe(edge);
-          }
-        }
-        for (const risen of risenMarks.current) {
-          const mark = marks.current.get(risen);
-          if (!mark) continue;
-          observer.unobserve(mark);
-          observer.observe(mark);
-        }
+      const divider = id === null ? undefined : dividers.current.get(id)?.node;
+      if (observer && divider) {
+        observer.unobserve(divider);
+        observer.observe(divider);
       }
       updateTopDay();
     },
     [updateTopDay],
   );
-  // Rows mount and unmount as Legend virtualizes, so each divider and its
-  // mark join and leave the observer through their refs.
-  const observeDayEdge = useCallback((edge: HTMLElement | null) => {
-    if (!edge) return;
-    const mark = edge.dataset.dayMark;
-    const id = mark ?? edge.dataset.dayDivider!;
-    const edges = mark === undefined ? dividers.current : marks.current;
-    edges.set(id, edge);
-    dividerObserver.current?.observe(edge);
+  const observeDivider = useCallback((divider: HTMLElement | null) => {
+    if (!divider) return;
+    const id = divider.dataset.dayDivider!;
+    dividers.current.set(id, { node: divider, clipped: false });
+    dividerObserver.current?.observe(divider);
     return () => {
-      if (edges.get(id) === edge) edges.delete(id);
-      dividerObserver.current?.unobserve(edge);
-      (mark === undefined ? clippedDividers : risenMarks).current.delete(id);
+      dividerObserver.current?.unobserve(divider);
+      if (dividers.current.get(id)?.node === divider) dividers.current.delete(id);
     };
   }, []);
-  const listShown = !props.loading && props.messages.length > 0;
+  const listShown = anchor === "end" && !props.loading && props.messages.length > 0;
   useEffect(() => {
     const scroller = listShown ? list.current?.getScrollableNode() : null;
     if (!scroller || typeof IntersectionObserver === "undefined") return;
     // Thresholds 0 and 1 report a divider leaving full view or leaving the pane.
     const observer = new IntersectionObserver(
       (entries) => {
-        let changed = false;
         for (const entry of entries) {
           const target = entry.target as HTMLElement;
-          const mark = target.dataset.dayMark;
-          const id = mark ?? target.dataset.dayDivider!;
-          // An entry queued before its row unmounted describes a detached edge.
-          if ((mark === undefined ? dividers : marks).current.get(id) !== target) continue;
-          const above = (mark === undefined ? clippedDividers : risenMarks).current;
-          // Crossing or above the pinned copy's line.
-          const risen =
+          const id = target.dataset.dayDivider!;
+          const divider = dividers.current.get(id);
+          if (divider?.node !== target) continue;
+          const clipped =
             entry.rootBounds !== null && entry.boundingClientRect.top < entry.rootBounds.top;
-          if (risen === above.has(id)) continue;
-          changed = true;
-          if (risen) above.add(id);
-          else above.delete(id);
+          if (clipped === divider.clipped) continue;
+          // Keep its measured height and accessible date when only a
+          // fragment would be visible beside the pinned copy.
+          divider.clipped = clipped;
+          target.style.opacity = clipped ? "0" : "";
+          if (id === topMessageId.current) updateTopDay();
         }
-        if (changed) updateTopDay();
       },
-      { root: scroller, rootMargin: `-${DAY_DIVIDER_TOP}px 0px 0px 0px`, threshold: [0, 1] },
+      { root: scroller, threshold: [0, 1] },
     );
     dividerObserver.current = observer;
-    for (const edge of [...dividers.current.values(), ...marks.current.values()])
-      observer.observe(edge);
+    for (const divider of dividers.current.values()) observer.observe(divider.node);
     return () => {
       observer.disconnect();
       dividerObserver.current = null;
-      clippedDividers.current.clear();
-      risenMarks.current.clear();
       // A list shown again reports its top row afresh.
       topMessageId.current = null;
       setTopDay(null);
@@ -1110,16 +1045,10 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
             <span
               data-testid={`${props.testIdPrefix}-day`}
               data-day-divider={message.id}
-              ref={observeDayEdge}
-              className={`relative ${sizes.divider} ${DAY_DIVIDER}`}
+              ref={observeDivider}
+              className={`${sizes.divider} ${DAY_DIVIDER}`}
             >
               {formatChatDay(message.createdAtMs)}
-              <span
-                aria-hidden
-                data-day-mark={message.id}
-                ref={observeDayEdge}
-                className={DAY_DIVIDER_MARK}
-              />
             </span>
           ) : null}
           {props.dividerAfterFirst && at === 1 ? (
@@ -1242,7 +1171,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
         </li>
       );
     },
-    [props, candidates, reactionsByMessage, density, anchor, observeDayEdge, personalNames],
+    [props, candidates, reactionsByMessage, density, anchor, observeDivider, personalNames],
   );
   // The list draws a row again only when this changes, so a rename shows on rows already drawn.
   const listExtraData = useMemo(() => ({ props, personalNames }), [props, personalNames]);
@@ -1278,19 +1207,27 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
     );
   }
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      {topDay ? (
+    <div
+      data-chat-stream={anchor === "end" || undefined}
+      className="relative flex min-h-0 flex-1 flex-col"
+    >
+      {/* Keep the day outside the scroller. Its space stays put as dividers
+          pass the top, so the view never jumps or covers a line of text. */}
+      {anchor === "end" ? (
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-x-0 top-2 z-10 flex justify-center"
-          style={{ right: scrollbarWidth }}
+          data-chat-day-header
+          className="flex h-[30px] shrink-0 select-none items-center justify-center"
+          style={{ paddingRight: scrollbarWidth }}
         >
-          <span
-            data-testid={`${props.testIdPrefix}-sticky-day`}
-            className="dohc-popover rounded-full border border-line bg-panel px-3 py-0.5 text-[12px] font-medium text-muted"
-          >
-            {topDay}
-          </span>
+          {topDay ? (
+            <span
+              data-testid={`${props.testIdPrefix}-sticky-day`}
+              className="truncate rounded-full border border-line bg-panel px-3 py-0.5 text-[12px] font-medium leading-4 text-muted"
+            >
+              {topDay}
+            </span>
+          ) : null}
         </div>
       ) : null}
       <LegendList
@@ -1299,7 +1236,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
         extraData={listExtraData}
         keyExtractor={messageKeyExtractor}
         renderItem={renderMessage}
-        onViewableItemsChanged={onViewableItemsChanged}
+        onViewableItemsChanged={anchor === "end" ? onViewableItemsChanged : undefined}
         // Legend initially measures transformed rectangles. Room rows must
         // be positioned in layout pixels, before the canvas applies its zoom.
         onItemSizeChanged={({ itemKey, size }) => {
@@ -1333,9 +1270,12 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
         alwaysRender={pinned}
         // The column keeps its place when a scrollbar appears.
         className={`min-h-0 flex-1 overflow-y-auto ${props.column ? "[scrollbar-gutter:stable]" : ""}`}
-        // A narrow row's hover bar rises above it, and stream/thread toolbars
-        // hang above the top row, so give them clearance.
-        style={{ paddingTop: density === "narrow" ? 30 : 16, paddingBottom: 8 }}
+        // The first day divider clears the first row's toolbar. A reply
+        // thread has no day lines, so it still needs its own inset.
+        style={{
+          paddingTop: anchor === "end" ? 0 : density === "narrow" ? 30 : 16,
+          paddingBottom: 8,
+        }}
         role="list"
         data-chat-virtualized="true"
         onKeyDown={(event) => {

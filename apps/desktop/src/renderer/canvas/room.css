@@ -20,6 +20,21 @@
     scrollbar-color: var(--cv-line) transparent;
   }
 
+  /* The composer and notices can leave just a few lines for messages.
+     Measure that space, even when the Room itself is tall. */
+  & [data-chat-stream] {container: room-stream / size}
+  @container room-stream (height < 150px) {
+    & [data-chat-day-header] {height: 20px}
+    & [data-chat-day-header] > span {
+      padding-block: 0;
+      border: 0;
+      background: transparent;
+    }
+  }
+  @container room-stream (height < 96px) {
+    & [data-chat-day-header] {display: none}
+  }
+
   & [data-message-id] > .group {
     padding-block: 5px;
     border-radius: 10px;

@@ -932,6 +932,20 @@ export function ChatLane(props: {
       // adopted it, keep the Room controls that can reveal it again.
       const linked =
         comparison && !Object.hasOwn(batch.stored, message.id) && decision?.state === "open";
+      const retryMark = !readOnly && decision?.state === "open" && batch.posted.has(message.id);
+      const compareOnCanvas = props.compare &&
+        (comparison || props.canCompare?.(message)) &&
+        !postThreadIds.includes(message.threadId) &&
+        decision?.options?.length === 2 &&
+        changeFile === undefined && (
+          <CompareOnCanvas
+            key={message.id}
+            message={message}
+            poll={decision}
+            placed={comparison?.decision}
+            compare={props.compare}
+          />
+        );
       const localNotes =
         decision?.state === "resolved" &&
         !sending &&
@@ -952,19 +966,7 @@ export function ChatLane(props: {
               onOpenPath={props.onOpenPath}
             />
           ) : null}
-          {props.compare &&
-            (comparison || props.canCompare?.(message)) &&
-            !postThreadIds.includes(message.threadId) &&
-            decision?.options?.length === 2 &&
-            changeFile === undefined && (
-              <CompareOnCanvas
-                key={message.id}
-                message={message}
-                poll={decision}
-                placed={comparison?.decision}
-                compare={props.compare}
-              />
-            )}
+          {!linked || retryMark ? compareOnCanvas : null}
           {changeFile !== undefined ? (
             <CollectionChangeCard
               key={`${workspaceId}:${message.id}:${asked}`}
@@ -981,7 +983,7 @@ export function ChatLane(props: {
               chatName={room.title}
               testIdPrefix="chats-lane"
             />
-          ) : !readOnly && decision?.state === "open" && batch.posted.has(message.id) ? (
+          ) : retryMark ? (
             <RetryRow
               testId="chats-lane-mark-again"
               disabled={sending}
@@ -990,13 +992,16 @@ export function ChatLane(props: {
               Sent your answer. The question is still open.
             </RetryRow>
           ) : linked ? (
-            <button
-              type="button"
-              className="min-h-6 text-xs text-muted hover:text-ink"
-              onClick={() => props.compare?.(comparison.decision, true)}
+            <div
+              role="group"
+              aria-label="Comparison actions"
+              className="mt-1 flex flex-wrap items-center gap-2"
             >
-              Answer here
-            </button>
+              {compareOnCanvas}
+              <GhostButton onClick={() => props.compare?.(comparison.decision, true)}>
+                Answer here
+              </GhostButton>
+            </div>
           ) : decision ? (
             <DecisionStatus
               decision={decision}
