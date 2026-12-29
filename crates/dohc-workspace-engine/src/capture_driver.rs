@@ -41,9 +41,10 @@ use dohc_engine_domain::{
 };
 use dohc_engine_files::{
     CancellationToken, CaptureApplyResult, CaptureOp, FileIdentity, FilesActor, FilesError,
-    FilesHandle, ImportPriority, IngestReason, MAX_CAPTURE_BINARY_BYTES, ManifestEntry, PoolGauge,
-    ReconcilePlan, ReconcileRun, RespelledFolder, ScanBounds, ScanGeneration, ScanManifest,
-    apply_reconcile_plan_cancellable, outgrows_history, take_history_name,
+    FilesHandle, ImportPriority, IngestReason, MAX_CAPTURE_BINARY_BYTES, MAX_QUARANTINED_PATHS,
+    ManifestEntry, PoolGauge, ReconcilePlan, ReconcileRun, RespelledFolder, ScanBounds,
+    ScanGeneration, ScanManifest, apply_reconcile_plan_cancellable, outgrows_history,
+    take_history_name,
 };
 use dohc_engine_runtime::actor::{
     CapturePassSettlement, CapturePlacementPath, FolderNames, RespelledFolders,
@@ -200,6 +201,7 @@ struct CaptureApplyProbeInner {
     import_commit: WorkerPause,
     version_scan_count: std::sync::atomic::AtomicU64,
     second_look_count: std::sync::atomic::AtomicU64,
+    baseline_retry_count: std::sync::atomic::AtomicU64,
     manifest_refresh_count: std::sync::atomic::AtomicU64,
     layer_start_hashed: std::sync::atomic::AtomicU64,
 }
@@ -331,6 +333,12 @@ impl CaptureApplyProbe {
         self.inner.second_look_count.load(Ordering::Acquire)
     }
 
+    /// How often a layer start waited to retry its baseline before it
+    /// released `workspace.open`.
+    pub fn baseline_retry_count(&self) -> u64 {
+        self.inner.baseline_retry_count.load(Ordering::Acquire)
+    }
+
     pub fn manifest_refresh_count(&self) -> u64 {
         self.inner.manifest_refresh_count.load(Ordering::Acquire)
     }
@@ -428,6 +436,15 @@ impl CaptureApplyProbe {
         #[cfg(feature = "harness")]
         {
             self.inner.second_look_count.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn record_baseline_retry(&self) {
+        #[cfg(feature = "harness")]
+        {
+            self.inner
+                .baseline_retry_count
+                .fetch_add(1, Ordering::AcqRel);
         }
     }
 
@@ -1170,6 +1187,8 @@ impl CaptureDriver {
                 carried: None,
                 rules: None,
                 quarantine_retry_at: None,
+                unread_new: Vec::new(),
+                ready_once_converged: false,
                 stat_hints: StatHintsState::default(),
                 names: LayerNames::default(),
                 disk_names: None,
@@ -2206,6 +2225,18 @@ fn retry_quarantine(
     };
 }
 
+/// Whether the scanner can try this path again. Opening a directory as a
+/// regular file fails on Windows, and opening a special file can block.
+fn readable_or_gone(path: &Path) -> bool {
+    let readable = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::read_dir(path).map(drop),
+        Ok(meta) if meta.is_file() => std::fs::File::open(path).map(drop),
+        Ok(_) => return true,
+        Err(error) => Err(error),
+    };
+    readable.is_ok() || readable.is_err_and(|error| absent_error(&error))
+}
+
 /// The real filesystem-backed environment.
 struct RealEnv {
     initial_links_hold: Option<dohc_engine_runtime::actor::LinkDrainHold>,
@@ -2246,6 +2277,12 @@ struct RealEnv {
     rules: Option<Arc<PolicyState>>,
     /// When the driver next rescans for quarantined paths, while any remain.
     quarantine_retry_at: Option<tokio::time::Instant>,
+    /// The new files the baseline could not read, until one opens. Closing a
+    /// file another program held raises no file event.
+    unread_new: Vec<String>,
+    /// The baseline released the open with only `unread_new` left. The startup
+    /// phase ends when the rescans of those files converge, read or not.
+    ready_once_converged: bool,
     /// What the driver knows of `.dohc/engine/capture-stat-hints`.
     stat_hints: StatHintsState,
     /// The folder names the current layer lists files under.
@@ -2379,6 +2416,25 @@ async fn last_look(
 }
 
 impl RealEnv {
+    /// Ask for a rescan once a new file the baseline could not read opens, so
+    /// it doesn't wait out [`QUARANTINE_RETRY_INTERVAL`].
+    async fn rescan_once_readable(&mut self, files: &FilesHandle) {
+        if self.unread_new.is_empty() {
+            return;
+        }
+        let root = self.root.clone();
+        let mut unread = std::mem::take(&mut self.unread_new);
+        let before = unread.len();
+        let checked = tokio::task::spawn_blocking(move || {
+            unread.retain(|path| !readable_or_gone(&root.join(path)));
+            unread
+        });
+        self.unread_new = checked.await.unwrap_or_default();
+        if self.unread_new.len() < before {
+            files.request_rescan();
+        }
+    }
+
     fn set_live_files(&self, files: Option<FilesHandle>) {
         *crate::lock(&self.live_files) = files;
     }
@@ -2543,6 +2599,7 @@ impl RealEnv {
             events: self.events.clone(),
             apply_probe: self.apply_probe.clone(),
             import_priority: None,
+            seeded_baseline: false,
             layer_rules: None,
         }
     }
@@ -2553,9 +2610,11 @@ impl RealEnv {
         &self,
         provenance: &CaptureProvenance,
         early_import: bool,
+        seed_loaded: bool,
     ) -> ApplyRunContext<'_> {
         ApplyRunContext {
             import_priority: early_import.then(|| Arc::clone(&self.import_priority)),
+            seeded_baseline: seed_loaded,
             ..self.apply_context_with(provenance.clone())
         }
     }
@@ -2889,13 +2948,13 @@ impl DriverEnv for RealEnv {
                     .or(provenance.correlation_id.as_deref())
             ),
         );
-        let ((mut settled, left), initial_settle_timed_out) = {
+        let ((mut settled, left, unread_new), initial_settle_timed_out) = {
             let initial_cancel = cancel.child_token();
             let initial_settle = async {
                 let mut left = BTreeSet::new();
                 note_found(&mut left, &initial.run);
                 let applied = apply_run(
-                    self.initial_apply_context(&provenance, early_import),
+                    self.initial_apply_context(&provenance, early_import, seed_loaded),
                     &fresh.files.handle(),
                     initial,
                     &initial_cancel,
@@ -2903,15 +2962,20 @@ impl DriverEnv for RealEnv {
                 .await;
                 note_recorded(&mut left, &applied.recorded);
                 let mut settled = applied.clean;
+                let mut unread_new = applied.unread_new;
                 // The open barrier must not release on a failed baseline: a
                 // caller whose first write lands before the retry could have
                 // it overwritten by the retry's capture of stale closed-period
                 // disk bytes. Retry a bounded number of times so a persistently
                 // failing path degrades the workspace instead of blocking open
-                // forever.
+                // forever. New files the scan could not read don't hold it:
+                // their later capture never replaces a caller's write.
                 let mut attempts = 0;
-                while !settled && attempts < BASELINE_SETTLE_ATTEMPTS {
+                while !settled && unread_new.is_empty() && attempts < BASELINE_SETTLE_ATTEMPTS {
                     attempts += 1;
+                    if let Some(probe) = &self.apply_probe {
+                        probe.record_baseline_retry();
+                    }
                     #[cfg(feature = "harness")]
                     let mut rescan_phase = dohc_engine_storage::capture_phase::Phase::new(
                         "baseline_500ms_rescan",
@@ -2940,19 +3004,23 @@ impl DriverEnv for RealEnv {
                         Ok(run) => {
                             note_found(&mut left, &run.run);
                             let applied = apply_run(
-                                self.initial_apply_context(&provenance, early_import),
+                                self.initial_apply_context(&provenance, early_import, seed_loaded),
                                 &fresh.files.handle(),
                                 run,
                                 &initial_cancel,
                             )
                             .await;
                             note_recorded(&mut left, &applied.recorded);
+                            unread_new = applied.unread_new;
                             applied.clean
                         }
-                        Err(_) => false,
+                        Err(_) => {
+                            unread_new.clear();
+                            false
+                        }
                     };
                 }
-                (settled, left)
+                (settled, left, unread_new)
             };
             tokio::pin!(initial_settle);
             tokio::select! {
@@ -2975,6 +3043,8 @@ impl DriverEnv for RealEnv {
         // Later passes record what this baseline found and left with its
         // label.
         self.carried = carry(&provenance, left);
+        self.unread_new = unread_new;
+        self.unread_new.truncate(MAX_QUARANTINED_PATHS);
         if settled && !cancel.is_cancelled() {
             finish_first_import(
                 &self.actor,
@@ -2985,8 +3055,9 @@ impl DriverEnv for RealEnv {
             .await;
         }
         let fingerprint_after_apply = policy_fingerprint(&self.root);
-        let initial_ready = !initial_settle_timed_out
-            && settled
+        let unread_only = !settled && !self.unread_new.is_empty();
+        let baseline_done = !initial_settle_timed_out
+            && (settled || unread_only)
             && seed_loaded
             && !cancel.is_cancelled()
             && fingerprint_before_seed.is_some()
@@ -2994,6 +3065,8 @@ impl DriverEnv for RealEnv {
             && self.refresh_epoch.load(Ordering::Acquire) == refresh_epoch
             && !fresh.watcher.is_unavailable()
             && fresh.watcher.disruption_count() == 0;
+        let initial_ready = baseline_done && settled;
+        self.ready_once_converged = baseline_done && unread_only;
         #[cfg(feature = "harness")]
         {
             let actor_after = self
@@ -3042,7 +3115,7 @@ impl DriverEnv for RealEnv {
         // them even if this session ends before a throttled write.
         drop(_apply_guard);
         drop(_links_hold);
-        if renamed || settled && !cancel.is_cancelled() {
+        if renamed || (settled || unread_only) && !cancel.is_cancelled() {
             self.persist_stat_hints(&fresh.files.handle(), false).await;
         }
         Ok(fresh)
@@ -3052,6 +3125,7 @@ impl DriverEnv for RealEnv {
         // A write, or a recovery at open, fell back since the last tick; its
         // own rename is what woke this tick.
         self.announce_no_atomic_placement();
+        self.rescan_once_readable(&layer.files.handle()).await;
         #[cfg(feature = "harness")]
         let gate_wait = self
             .apply_probe
@@ -3139,6 +3213,9 @@ impl DriverEnv for RealEnv {
                 let outcome = if completed {
                     TickIo::Applied { clean }
                 } else {
+                    if std::mem::take(&mut self.ready_once_converged) {
+                        self.status.mark_initial_ready();
+                    }
                     TickIo::Converged
                 };
                 // Quarantined paths wait for a rescan even when nothing is
@@ -3327,6 +3404,7 @@ pub(crate) async fn reconcile_full_for_switch(
                 events,
                 apply_probe: None,
                 import_priority: None,
+                seeded_baseline: false,
                 layer_rules: None,
             };
             let applied = apply_bound_run_with_handle(
@@ -3588,6 +3666,8 @@ struct ApplyRunContext<'a> {
     apply_probe: Option<CaptureApplyProbe>,
     /// Set only for a fresh import's baseline.
     import_priority: Option<Arc<ImportPriority>>,
+    /// Only a baseline with a loaded manifest can prove unread paths are new.
+    seeded_baseline: bool,
     /// For a live pass, the rules the last pass captured under.
     layer_rules: Option<Arc<PolicyState>>,
 }
@@ -3613,6 +3693,7 @@ fn test_apply_context<'a>(
         events: EngineEvents::default(),
         apply_probe: None,
         import_priority: None,
+        seeded_baseline: false,
         layer_rules: None,
     }
 }
@@ -3837,6 +3918,11 @@ struct ApplyOutcome {
     rules: Option<Arc<PolicyState>>,
     /// What a live pass that recorded as a rescan found and did not record.
     left: Option<Arc<CarriedPass>>,
+    /// The paths the scan could not read, when they are the pass's only
+    /// failure and capture tracks no file at or below any of them. Such a file
+    /// is later captured as `Added`, which never replaces what a caller wrote
+    /// there first.
+    unread_new: Vec<String>,
 }
 
 impl ApplyOutcome {
@@ -3848,6 +3934,7 @@ impl ApplyOutcome {
         recorded: Vec::new(),
         rules: None,
         left: None,
+        unread_new: Vec::new(),
     };
     const FAILED: Self = Self {
         clean: false,
@@ -3857,6 +3944,7 @@ impl ApplyOutcome {
         recorded: Vec::new(),
         rules: None,
         left: None,
+        unread_new: Vec::new(),
     };
 }
 
@@ -3952,6 +4040,7 @@ async fn apply_bound_run_with_handle(
         events,
         apply_probe,
         import_priority,
+        seeded_baseline,
         layer_rules,
     } = context;
     let live = layer_rules.is_some();
@@ -4144,6 +4233,17 @@ async fn apply_bound_run_with_handle(
     let params = sink_params(version_id.clone(), provenance);
     let written_collection_paths = written_collection_record_paths(root, &plan);
     let writes_collection_records = !written_collection_paths.is_empty();
+    // A failed path at or above a tracked file leaves an unconfirmed removal.
+    // An apparently new path can be a renamed record. Reconciling without
+    // it could retire the record and remove relations to it. A directory
+    // or a path we cannot classify can hide records too.
+    let unread_baseline = seeded_baseline
+        && !plan.degraded_paths.is_empty()
+        && plan.unconfirmed_removed.is_empty()
+        && plan.degraded_paths.iter().all(|path| {
+            std::fs::symlink_metadata(root.join(path)).is_ok_and(|meta| meta.is_file())
+                && !collection_reconcile_required(root, path, true)
+        });
     // Each accepted operation finishes before the worker checks cancellation.
     // The unapplied suffix remains dirty for the next reconcile.
     let apply_plan = plan.clone();
@@ -4215,32 +4315,37 @@ async fn apply_bound_run_with_handle(
                 .cloned(),
         );
         let mut collection_release_generation = 0;
-        let collections =
-            if result.failed_applies.is_empty() && !result.degraded && result.completed() {
-                let reconcile = if collection_reconcile_requested {
-                    Ok(true)
-                } else if written_collection_paths.is_empty() {
-                    Ok(false)
-                } else {
-                    sink.collection_record_id_mismatch(written_collection_paths)
-                };
-                match reconcile {
-                    Ok(true) => {
-                        collection_release_generation =
-                            apply_leases.release_generation(&apply_workspace);
-                        Some(reconcile_collections_after_backfill(
-                            &sink,
-                            &apply_cancel,
-                            &apply_events,
-                            &apply_workspace,
-                        ))
-                    }
-                    Ok(false) => None,
-                    Err(_) => Some(Err(CollectionReconcileFailure::Failed)),
-                }
+        // The open can finish with new files still unread. Reconcile the
+        // readable Collections before releasing it, just as on a clean pass.
+        let unread_baseline = unread_baseline && !sink.policy_held();
+        let collections = if result.failed_applies.is_empty()
+            && result.completed()
+            && (!result.degraded || unread_baseline)
+        {
+            let reconcile = if collection_reconcile_requested {
+                Ok(true)
+            } else if written_collection_paths.is_empty() {
+                Ok(false)
             } else {
-                None
+                sink.collection_record_id_mismatch(written_collection_paths)
             };
+            match reconcile {
+                Ok(true) => {
+                    collection_release_generation =
+                        apply_leases.release_generation(&apply_workspace);
+                    Some(reconcile_collections_after_backfill(
+                        &sink,
+                        &apply_cancel,
+                        &apply_events,
+                        &apply_workspace,
+                    ))
+                }
+                Ok(false) => None,
+                Err(_) => Some(Err(CollectionReconcileFailure::Failed)),
+            }
+        } else {
+            None
+        };
         CaptureThreadOutcome {
             plan: apply_plan,
             result,
@@ -4292,6 +4397,7 @@ async fn apply_bound_run_with_handle(
         collection_result,
         Some(Err(CollectionReconcileFailure::BusyBudgetExhausted))
     );
+    let collection_failed = matches!(collection_result, Some(Err(_)));
     match collection_result {
         Some(Ok(lease_held)) => {
             status.record_collection_reconciliation(lease_held, collection_release_generation);
@@ -4385,6 +4491,7 @@ async fn apply_bound_run_with_handle(
             }
         }
     }
+    let mut recoveries_failed = false;
     if result.completed() {
         let settled_paths = if pending_placement_paths.is_empty() {
             Vec::new()
@@ -4415,6 +4522,7 @@ async fn apply_bound_run_with_handle(
         {
             Ok(recovered_paths) => result.applied_paths.extend(recovered_paths),
             Err(_) => {
+                recoveries_failed = true;
                 result.degraded = true;
                 status.mark_degraded();
             }
@@ -4494,6 +4602,17 @@ async fn apply_bound_run_with_handle(
     } else {
         None
     };
+    let unread_new = if unread_baseline
+        && completed
+        && result.failed_applies.is_empty()
+        && !collection_failed
+        && !recoveries_failed
+        && !sink_policy_held
+    {
+        plan.degraded_paths.clone()
+    } else {
+        Vec::new()
+    };
     let ack_failed = completed && files.acknowledge_capture(plan, result).await.is_err();
     if ack_failed {
         status.mark_degraded();
@@ -4506,6 +4625,7 @@ async fn apply_bound_run_with_handle(
         recorded,
         rules,
         left,
+        unread_new: if ack_failed { Vec::new() } else { unread_new },
     }
 }
 

@@ -1,6 +1,12 @@
 use super::*;
 
 #[test]
+fn a_readable_directory_can_leave_the_unread_list() {
+    let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
+    assert!(readable_or_gone(scratch.path()));
+}
+
+#[test]
 fn ready_is_a_one_way_startup_barrier() {
     let status = DriverStatus::default();
     status.set_initial_phase(CapturePhase::Importing);
@@ -140,6 +146,8 @@ async fn failed_first_layer_start_releases_link_drain_in_the_open_workspace() {
         carried: None,
         rules: None,
         quarantine_retry_at: None,
+        unread_new: Vec::new(),
+        ready_once_converged: false,
         stat_hints: StatHintsState::default(),
         names: LayerNames::default(),
         disk_names: None,
