@@ -267,22 +267,34 @@ fn parked_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(PendingChatOperation
     ))
 }
 
+// CROSS JOIN reads the few parked rows first. Otherwise SQLite walks the whole
+// log to satisfy the ORDER BY.
+pub(super) const PARKED_IN_WORKSPACE_SQL: &str = "SELECT log.origin_id,log.origin_seq,log.op_kind,log.payload_json, \
+       pending.dependency_id,pending.relay_seq \
+     FROM chat_pending_replication pending \
+     CROSS JOIN replication_log log \
+       ON log.workspace_id=pending.workspace_id \
+      AND log.origin_id=pending.origin_id \
+      AND log.origin_seq=pending.origin_seq \
+     WHERE pending.workspace_id=?1 \
+     ORDER BY log.recorded_at_ms,log.origin_id,log.origin_seq";
+pub(super) const PARKED_ON_DEPENDENCY_SQL: &str = "SELECT log.origin_id,log.origin_seq,log.op_kind,log.payload_json, \
+       pending.dependency_id,pending.relay_seq \
+     FROM chat_pending_replication pending \
+     CROSS JOIN replication_log log \
+       ON log.workspace_id=pending.workspace_id \
+      AND log.origin_id=pending.origin_id \
+      AND log.origin_seq=pending.origin_seq \
+     WHERE pending.workspace_id=?1 \
+       AND pending.dependency_kind=?2 AND pending.dependency_id=?3 \
+     ORDER BY log.recorded_at_ms,log.origin_id,log.origin_seq";
+
 fn pending_chat_operations_for_workspace(
     tx: &Transaction<'_>,
     workspace_id: &str,
 ) -> Result<Vec<PendingChatOperation>, DomainError> {
     let mut stmt = tx
-        .prepare(
-            "SELECT log.origin_id,log.origin_seq,log.op_kind,log.payload_json, \
-               pending.dependency_id,pending.relay_seq \
-             FROM chat_pending_replication pending \
-             JOIN replication_log log \
-               ON log.workspace_id=pending.workspace_id \
-              AND log.origin_id=pending.origin_id \
-              AND log.origin_seq=pending.origin_seq \
-             WHERE pending.workspace_id=?1 \
-             ORDER BY log.recorded_at_ms,log.origin_id,log.origin_seq",
-        )
+        .prepare(PARKED_IN_WORKSPACE_SQL)
         .map_err(DomainError::sql_corrupt)?;
     let rows = stmt
         .query_map([workspace_id], parked_row)
@@ -319,18 +331,7 @@ fn pending_chat_operations(
     dependency: &PendingChatDependency,
 ) -> Result<Vec<PendingChatOperation>, DomainError> {
     let mut stmt = tx
-        .prepare(
-            "SELECT log.origin_id,log.origin_seq,log.op_kind,log.payload_json, \
-               pending.dependency_id,pending.relay_seq \
-             FROM chat_pending_replication pending \
-             JOIN replication_log log \
-               ON log.workspace_id=pending.workspace_id \
-              AND log.origin_id=pending.origin_id \
-              AND log.origin_seq=pending.origin_seq \
-             WHERE pending.workspace_id=?1 \
-               AND pending.dependency_kind=?2 AND pending.dependency_id=?3 \
-             ORDER BY log.recorded_at_ms,log.origin_id,log.origin_seq",
-        )
+        .prepare(PARKED_ON_DEPENDENCY_SQL)
         .map_err(DomainError::sql_corrupt)?;
     let rows = stmt
         .query_map(
