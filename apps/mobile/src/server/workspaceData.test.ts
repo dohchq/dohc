@@ -154,9 +154,11 @@ describe("a workspace's reads", () => {
     const server = testServer();
     const path = "/sync/ws-a/ops/listFiles";
     server.on("POST", path, BUSY);
-    const { data } = open(server, "ws-a", createReadCache(), async () => {});
+    const waits: number[] = [];
+    const { data } = open(server, "ws-a", createReadCache(), async (ms) => void waits.push(ms));
     data.subscribe(views.files, () => {});
     await vi.waitFor(() => expect(data.state(views.files).problem).toBe("server-busy"));
+    expect(waits).toEqual([1000, 3000, 6000, 6000]);
     expect(data.state(views.files)).toMatchObject({ loading: false, failures: 1 });
     await settled();
     const sends = 1 + BUSY_WAITS_MS.length;
@@ -186,14 +188,16 @@ describe("a workspace's reads", () => {
     data.stop();
   });
 
-  it.each<[string, Answer, number]>([
-    ["a 502", { status: 502 }, 1 + BUSY_RETRIES],
-    ["a 503 without the relay's code", { status: 503, body: { ok: false } }, 1 + BUSY_RETRIES],
-    ["no answer", "offline", 1],
-  ])("show the failure of %s without the relay's longer waits", async (_, answer, sends) => {
+  it.each<[string, Answer[], number]>([
+    ["a 502", [{ status: 502 }], 1 + BUSY_RETRIES],
+    ["a 503 without the relay's code", [{ status: 503, body: { ok: false } }], 1 + BUSY_RETRIES],
+    ["a 502 after two refusals", [BUSY, BUSY, { status: 502 }], 1 + BUSY_RETRIES],
+    ["a 429 with the relay's code", [{ ...BUSY, status: 429 }], 1],
+    ["no answer", ["offline"], 1],
+  ])("show the failure of %s without the relay's longer waits", async (_, answers, sends) => {
     const server = testServer();
     const path = "/sync/ws-a/ops/listFiles";
-    server.on("POST", path, answer);
+    server.on("POST", path, ...answers);
     const { data } = open(server, "ws-a", createReadCache(), async () => {});
     data.subscribe(views.files, () => {});
     await vi.waitFor(() => expect(data.state(views.files).failures).toBe(1));
@@ -235,6 +239,89 @@ describe("a workspace's reads", () => {
       data.stop();
     },
   );
+
+  /** The store's waits, each running until something ends it. */
+  function waiting() {
+    const waits: number[] = [];
+    const sleep = (ms: number, signal: AbortSignal) => {
+      waits.push(ms);
+      return new Promise<void>((_, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    };
+    return { waits, sleep };
+  }
+
+  it.each<[string, (data: WorkspaceData, screen: { close(): void; open(): void }) => void]>([
+    ["a tap on Try again", (data) => data.retry(views.files)],
+    ["Try again for all that failed", (data) => data.retryFailed()],
+    [
+      "a return to the screen",
+      (_, screen) => {
+        screen.close();
+        screen.open();
+      },
+    ],
+    [
+      "an unlock",
+      (data) => {
+        data.pause();
+        data.resume();
+      },
+    ],
+  ])("go at once, and only once, at %s during a wait", async (_, act) => {
+    const server = testServer();
+    const path = "/sync/ws-a/ops/listFiles";
+    const second = deferred<Answer>();
+    const loaded = ops(files(["a.md", "object-a"]), "0.1.1");
+    server.on("POST", path, BUSY, () => second.promise, loaded);
+    server.on("GET", feedPath("ws-a", "0.1.1"), held);
+    const { waits, sleep } = waiting();
+    const { data } = open(server, "ws-a", createReadCache(), sleep);
+    let close = () => {};
+    const screen = {
+      open: () => void (close = data.subscribe(views.files, () => {})),
+      close: () => close(),
+    };
+    screen.open();
+    await vi.waitFor(() => expect(waits).toEqual([1000]));
+    act(data, screen);
+    act(data, screen);
+    await settled();
+    expect(count(server, path)).toBe(2);
+    // Now the read is on its way.
+    act(data, screen);
+    await settled();
+    expect(count(server, path)).toBe(2);
+    expect(server.calls.at(-1)!.signal.aborted).toBe(false);
+    second.resolve(BUSY);
+    await vi.waitFor(() => expect(waits).toEqual([1000, 1000]));
+    act(data, screen);
+    await vi.waitFor(() => expect(data.state(views.files).value).not.toBeNull());
+    expect(count(server, path)).toBe(3);
+    expect(data.state(views.files)).toMatchObject({ problem: null, failures: 0 });
+    data.stop();
+  });
+
+  it("end a refresh that waits with the read that replaces its own", async () => {
+    const server = testServer();
+    const answer = deferred<Answer>();
+    server.on("POST", "/sync/ws-a/ops/listFiles", BUSY, () => answer.promise);
+    server.on("GET", feedPath("ws-a", "0.1.1"), held);
+    const { waits, sleep } = waiting();
+    const { data } = open(server, "ws-a", createReadCache(), sleep);
+    data.subscribe(views.files, () => {});
+    const pulled = vi.fn();
+    void data.refresh(views.files).then(pulled);
+    await vi.waitFor(() => expect(waits).toEqual([1000]));
+    void data.refresh(views.files);
+    await settled();
+    expect(pulled).not.toHaveBeenCalled();
+    answer.resolve(ops(files(["a.md", "object-a"]), "0.1.1"));
+    await vi.waitFor(() => expect(pulled).toHaveBeenCalled());
+    expect(data.state(views.files).value).not.toBeNull();
+    data.stop();
+  });
 
   it("ask the relay for no more at once than it serves, the screen on top first", async () => {
     const server = testServer();
