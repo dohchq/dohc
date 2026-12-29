@@ -1185,13 +1185,14 @@ export interface WorkspaceData {
   resume(): void;
   /** Stops the feed until `resume`, as when the app goes to the background. */
   pause(): void;
-  /** Ends everything this store started. */
+  /** Ends everything this store started, but tries each read mark still owed once more while the sign-in lasts. */
   stop(): void;
   /**
-   * Marks the account's place in a thread at a message a screen shows. A mark the server took, or one on its way, is
-   * not sent again; one that failed, including the server's "Couldn't send", says nothing, and the next showing sends
-   * it again. A 404 that still counts means the workspace may be gone, as for a read. Resolves once the mark settles,
-   * at once for one it doesn't send; it never rejects.
+   * Marks the account's place in a thread at a message a screen shows. A mark the server took, or one still owed, is not
+   * sent again. Marks go one at a time, after the reads that wait, whether or not their screen still shows; one that
+   * failed, including the server's "Couldn't send", says nothing and goes again a while later. One the server refuses
+   * waits for its next showing. A 404 that still counts means the workspace may be gone, as for a read. Resolves once the
+   * mark settles, at once for one it doesn't send; it never rejects.
    *
    * `clears`: the message is the thread's newest, from a screen the server has answered. The chats view then shows
    * the thread's unread count gone at once, once per mark. Once the server takes the mark, a chats read corrects it;
@@ -1612,11 +1613,19 @@ export function createWorkspaceData(options: {
   }
 
   const live = () => !stopped && signIn.isCurrent();
-  // The message each thread's mark is on its way at, and the one the server last took, each with the messages shown up
-  // to it and whether it cleared.
-  type SentMark = { messageId: string; shown: Set<string>; cleared: boolean };
-  const sending = new Map<string, SentMark>();
-  const marked = new Map<string, SentMark>();
+  // The marks to send, oldest first, and the one the server last took in each thread, each with the messages shown up to
+  // it and whether it cleared.
+  type Mark = {
+    readonly threadId: string;
+    readonly messageId: string;
+    readonly shown: ReadonlySet<string>;
+    cleared: boolean;
+    failures: number;
+    settle(): void;
+  };
+  const owed: Mark[] = [];
+  const marked = new Map<string, Mark>();
+  let marking = false;
   const isGone = (error: unknown) => error instanceof ServerError && error.problem === "not-found";
 
   /**
@@ -2335,6 +2344,49 @@ export function createWorkspaceData(options: {
     }
   }
 
+  /**
+   * Sends the marks owed one at a time. The relay holds one of its few places through two syncs of its copy for each, so a
+   * Room's worth of them at once has it refuse most, and the reads beside them.
+   */
+  async function sendMarks() {
+    if (marking) return;
+    marking = true;
+    for (let mark = owed[0]; mark && signIn.isCurrent() && !hasGone; mark = owed[0]) {
+      const { threadId, messageId } = mark;
+      try {
+        await markThreadRead(signIn.client, workspaceId, threadId, messageId);
+        owed.shift();
+        marked.set(threadId, mark);
+        if (mark.cleared && live()) correct(threadId, messageId);
+      } catch (error) {
+        owed.shift();
+        // As a read's 404 does, one that still counts says the workspace may be gone from this phone.
+        if (isGone(error)) {
+          mark.settle();
+          if (live()) gone();
+          break;
+        }
+        if (live()) {
+          mark.cleared = false;
+          if (clearing.get(threadId)?.messageId === messageId) {
+            clearing.delete(threadId);
+            showChats();
+          }
+          if (shownProblem(error) !== "refused") {
+            owed.push(mark);
+            const delay = Math.min(FEED_RETRY_MS * 2 ** mark.failures, FEED_RETRY_MAX_MS);
+            mark.failures += 1;
+            await wait(delay, everything.signal).catch(() => {});
+            continue;
+          }
+        }
+      }
+      mark.settle();
+    }
+    marking = false;
+    for (const mark of owed.splice(0)) mark.settle();
+  }
+
   const store: WorkspaceData = {
     workspaceId,
     isOpen: () => !stopped,
@@ -2535,8 +2587,11 @@ export function createWorkspaceData(options: {
     },
     markRead(threadId, messageId, clears, shown = []) {
       if (!live()) return Promise.resolve();
-      const known = [marked.get(threadId), sending.get(threadId)].find(
-        (mark) => mark?.messageId === messageId && shown.every((id) => mark.shown.has(id)),
+      const known = [marked.get(threadId), ...owed].find(
+        (mark) =>
+          mark?.threadId === threadId &&
+          mark.messageId === messageId &&
+          shown.every((id) => mark.shown.has(id)),
       );
       if (known) {
         if (clears && !known.cleared) {
@@ -2546,26 +2601,18 @@ export function createWorkspaceData(options: {
         }
         return Promise.resolve();
       }
-      const own = { messageId, shown: new Set(shown), cleared: clears };
-      sending.set(threadId, own);
       if (clears) clear(threadId, messageId);
-      return markThreadRead(signIn.client, workspaceId, threadId, messageId, everything.signal)
-        .then(
-          () => {
-            marked.set(threadId, own);
-            if (own.cleared) correct(threadId, messageId);
-          },
-          (error: unknown) => {
-            // As a read's 404 does, one that still counts says the workspace may be gone from this phone.
-            if (live() && isGone(error)) return gone();
-            if (!live() || clearing.get(threadId)?.messageId !== messageId) return;
-            clearing.delete(threadId);
-            showChats();
-          },
-        )
-        .finally(() => {
-          if (sending.get(threadId) === own) sending.delete(threadId);
+      return new Promise((settle) => {
+        owed.push({
+          threadId,
+          messageId,
+          shown: new Set(shown),
+          cleared: clears,
+          failures: 0,
+          settle,
         });
+        void sendMarks();
+      });
     },
   };
   return store;

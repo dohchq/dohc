@@ -342,7 +342,7 @@ export interface SendOptions {
   readonly held?: boolean;
   /**
    * For a read of the relay's copy of a workspace, which serves only a few at once: it waits its turn before it is sent,
-   * and the wait counts toward neither its timeout nor the link's latency. A write or a long-poll never has one.
+   * and the wait counts toward neither its timeout nor the link's latency. A long-poll never has one, nor any write but a read mark.
    */
   readonly turn?: Turn;
 }

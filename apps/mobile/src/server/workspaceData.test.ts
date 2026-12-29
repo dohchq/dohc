@@ -17,6 +17,7 @@ import {
   type View,
   type WorkspaceData,
 } from "./workspaceData";
+import { COPY_READ_HOLDS_MS, COPY_READS_AT_ONCE } from "./readLane";
 import { FEED_HOLD_MS } from "./workspaceReads";
 
 type Server = ReturnType<typeof testServer>;
@@ -1104,6 +1105,30 @@ describe("the chat list as the feed names threads", () => {
     data.stop();
   });
 
+  it("shows a thread's count again when its mark fails, until the mark goes again", async () => {
+    const chat = chatServer();
+    const mark = "/sync/ws-a/ops/markRead";
+    chat.server.on("POST", mark, { status: 503, body: { ok: false } }, () => {
+      chat.lists.get("g1")![0] = row("a");
+      return ops({ ok: true }, "0.1.0");
+    });
+    const again = deferred<void>();
+    const { data } = open(chat.server, "ws-a", createReadCache(), () => again.promise);
+    data.subscribe(views.chats, () => {});
+    await showsAll(chat, data);
+    const unread = () => data.state(views.chats).value?.[0]?.unreadCount;
+    const marked = data.markRead("a", "message-1", true);
+    expect(unread()).toBe(0);
+    await vi.waitFor(() => expect(unread()).toBe(2));
+    again.resolve();
+    await marked;
+    expect(count(chat.server, mark)).toBe(2);
+    chat.change("a");
+    await showsAll(chat, data);
+    expect(unread()).toBe(0);
+    data.stop();
+  });
+
   it("asks for a thread whose read mark the server took, so its count stays gone", async () => {
     const chat = chatServer();
     chat.server.on("POST", "/sync/ws-a/ops/markRead", () => {
@@ -1532,6 +1557,73 @@ describe("a workspace's read marks", () => {
     await data.markRead("thread-1", "message-2", false, ["late", "message-2"]);
     expect(count(server, path)).toBe(2);
     data.stop();
+  });
+});
+
+describe("the read marks of a Room full of unread posts", () => {
+  const path = "/sync/ws-a/ops/markRead";
+  const DONE = ops({ ok: true }, "0.1.1");
+  const BUSY: Answer = { status: 503, body: { ok: false, code: "server_busy" } };
+
+  it("go one at a time, again after a failure, and still go once their workspace closes", async () => {
+    const server = testServer();
+    const answers: ReturnType<typeof deferred<Answer>>[] = [];
+    server.on("POST", path, () => {
+      answers.push(deferred<Answer>());
+      return answers.at(-1)!.promise;
+    });
+    const sent = () =>
+      server.calls
+        .filter((call) => call.path === path)
+        .map(({ body }) => (body as { threadId: string }).threadId);
+    const { data } = open(server, "ws-a", createReadCache(), async () => {});
+    const posts = ["post-1", "post-2", "post-3", "post-4"];
+    const show = () => posts.map((id) => data.markRead(id, `${id}-message`, false));
+    const settledMarks = Promise.all(show());
+    // The screen shows them again each time one lands.
+    show();
+    for (const [answer, now] of [
+      [BUSY, ["post-1"]],
+      [DONE, ["post-1", "post-2"]],
+      [DONE, ["post-1", "post-2", "post-3"]],
+    ] as const) {
+      await vi.waitFor(() => expect(sent()).toEqual(now));
+      await settled();
+      expect(sent()).toEqual(now);
+      answers.at(-1)!.resolve(answer);
+    }
+    await vi.waitFor(() => expect(sent()).toHaveLength(4));
+    data.stop();
+    answers.at(-1)!.resolve(DONE);
+    await vi.waitFor(() => expect(sent()).toEqual([...posts, "post-1"]));
+    answers.at(-1)!.resolve(DONE);
+    await settledMarks;
+    expect(sent()).toHaveLength(5);
+  });
+
+  it("wait behind reads, and leave the relay a place it still holds for a mark", async () => {
+    const server = testServer();
+    server.on("POST", path, held);
+    server.on("POST", "/sync/ws-a/ops/documentRead", held);
+    const { data } = open(server);
+    const pages = () => count(server, "/sync/ws-a/ops/documentRead");
+    void data.markRead("post", "message", false);
+    await vi.waitFor(() => expect(count(server, path)).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, COPY_READ_HOLDS_MS + 50));
+    for (let n = 0; n < 6; n += 1) data.subscribe(views.page(`${n}.md`), () => {});
+    await settled();
+    expect(pages()).toBe(COPY_READS_AT_ONCE - 1);
+    data.stop();
+
+    const busy = testServer();
+    busy.on("POST", path, held);
+    busy.on("POST", "/sync/ws-a/ops/documentRead", held);
+    const { data: next } = open(busy);
+    for (let n = 0; n < 6; n += 1) next.subscribe(views.page(`${n}.md`), () => {});
+    void next.markRead("post", "message", false);
+    await vi.waitFor(() => expect(busy.calls).toHaveLength(7));
+    expect(busy.calls.at(-1)!.path).toBe(path);
+    next.stop();
   });
 });
 

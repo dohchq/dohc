@@ -18,6 +18,8 @@ export const COPY_READ_HOLDS_MS = 500;
 /** Whose turn a copy read takes. The highest `order` goes first, as it stands when a place frees. */
 export interface Turn {
   readonly order: number;
+  /** It keeps its place until it is answered, however long: the relay's place for a write can outlast a read's. */
+  readonly untilAnswered?: true;
   /** Asked while it waits: once it answers false, the read is cancelled and never sent. */
   stillWanted?(): boolean;
 }
@@ -76,7 +78,7 @@ export function createCopyTurns() {
         since: performance.now(),
         start() {
           held.add(own);
-          timer = setTimeout(free, COPY_READ_HOLDS_MS);
+          if (!turn.untilAnswered) timer = setTimeout(free, COPY_READ_HOLDS_MS);
           resolve(free);
         },
       };
