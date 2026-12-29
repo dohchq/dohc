@@ -385,7 +385,10 @@ it("lets saved changes go, even when the page posts them late", async () => {
   const first = await launch();
   await draw(first, "stroke");
   const before = { turn: first.handed!.turn, strokes: first.strokes };
+  const lists = vi.spyOn(views.files, "read");
   await save();
+  // The feed says when a Save adds a file. No other Save changes the list.
+  expect(lists).not.toHaveBeenCalled();
   expect(kept()).toEqual([]);
   first.strokes = before.strokes;
   await act(async () => first.postDraft(before.turn));
