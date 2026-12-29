@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { PHONE_READS, type PhoneReadName } from "@dohc/workspace-contracts/phone-reads";
 import { isCompressibleRelayRead } from "./accountOperationRoutes";
+import { filesForPhone } from "./fileBlocks";
 import { streamsRequestBody } from "./relayRoutes";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
@@ -1115,6 +1116,25 @@ describe("whether the server's copy lists every file where the log puts it", () 
           authorize: async () => undefined,
         },
       );
+    // A list cut into more blocks than a phone may name goes whole, without tags. These paths each start a block.
+    const starts = Array.from({ length: 40 }, (_, part) => {
+      const files = Array.from({ length: 2000 }, (_, n) => ({
+        path: `${part}/${n}`,
+        objectId: "o",
+      }));
+      const cut = PHONE_READS.listFiles.parse(
+        filesForPhone({ ok: true, files, folders: [] } as never, undefined),
+      );
+      if (!cut.ok || !cut.blocks) throw new Error("No tags");
+      let at = 0;
+      return cut.blocks.counts.flatMap((count) => ((at += count) < 2000 ? [files[at]!] : []));
+    }).flat();
+    const list = (length: number) =>
+      ({ ok: true, files: starts.slice(0, length), folders: [] }) as never;
+    expect(filesForPhone(list(2048), undefined)).toHaveProperty("blocks.tags.length", 2048);
+    const over = list(2049);
+    expect(filesForPhone(over, undefined)).toBe(over);
+
     await expect(notPhone({ known: second.known })).rejects.toMatchObject({ code: "bad_request" });
     expect((await notPhone({})).result).not.toHaveProperty("blocks");
   });

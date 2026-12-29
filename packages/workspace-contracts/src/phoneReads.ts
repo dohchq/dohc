@@ -140,8 +140,10 @@ const ChatMessage = z
 /** The most blocks of a thread's messages a phone may say it holds. */
 export const PHONE_THREAD_BLOCKS_MAX = 512;
 const BlockTag = z.string().regex(/^[A-Za-z0-9_-]{22}$/);
+/** Tags a phone sends. Their number is checked first, so a request with too many costs no more than that. */
+const knownTags = (max: number) => z.array(z.unknown()).min(1).max(max).pipe(z.array(BlockTag));
 /** The blocks a phone holds, by the tags the server gave them, oldest first. */
-export const PhoneThreadKnown = z.array(BlockTag).min(1).max(PHONE_THREAD_BLOCKS_MAX);
+export const PhoneThreadKnown = knownTags(PHONE_THREAD_BLOCKS_MAX);
 /** A thread's messages in blocks of `size`, oldest first with the last one short, each tagged by its content. */
 export const ThreadBlocks = z.object({
   size: z.int().min(1),
@@ -154,7 +156,7 @@ const BlockSize = z.int().min(1);
 /** The blocks of the file list a phone holds, by the size and the tags the server gave them, in the list's order. */
 export const PhoneFilesKnown = z.strictObject({
   size: BlockSize,
-  tags: z.array(BlockTag).min(1).max(PHONE_FILE_BLOCKS_MAX),
+  tags: knownTags(PHONE_FILE_BLOCKS_MAX),
 });
 export type PhoneFilesKnown = z.output<typeof PhoneFilesKnown>;
 const ListedFile = z.object({ path: text(), objectId: text(256) });

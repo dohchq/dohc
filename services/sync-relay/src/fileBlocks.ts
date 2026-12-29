@@ -11,12 +11,12 @@ type File = FileList["files"][number];
 
 /**
  * The files a block has on average: about the square root of the list, so naming the blocks a phone holds and sending
- * one of them cost about the same. A list that grows or shrinks keeps the size the phone has until it's far off.
+ * one of them cost about the same. A list that grows or shrinks keeps the size the phone has until that is over twice too large or small.
  */
 function blockSize(files: number, held: number | undefined) {
   let size = 16;
   while (size * size * 4 <= files) size *= 2;
-  return held && Number.isInteger(Math.log2(held)) && held >= size / 4 && held <= size * 4
+  return held && Number.isInteger(Math.log2(held)) && held >= size / 2 && held <= size * 2
     ? held
     : size;
 }
@@ -40,10 +40,12 @@ export function filesForPhone(list: FileList, known: PhoneFilesKnown | undefined
   const size = blockSize(files.length, known?.size);
   const cut: File[][] = [];
   for (const file of files) {
-    if (cut.length === 0 || startsBlock(file.path, size)) cut.push([]);
+    if (cut.length === 0 || startsBlock(file.path, size)) {
+      if (cut.length === PHONE_FILE_BLOCKS_MAX) return phoneWire("listFiles", list);
+      cut.push([]);
+    }
     cut.at(-1)!.push(file);
   }
-  if (cut.length > PHONE_FILE_BLOCKS_MAX) return phoneWire("listFiles", list);
   const blocks = cut.map((block) => {
     const kept = block.map(({ path, objectId }) => ({ path, objectId }));
     // 132 bits of the SHA-256.

@@ -84,6 +84,10 @@ const NOT_FOUND: Answer = {
   body: { ok: false, error: "not found", code: "not_found" },
 };
 const held = () => new Promise<Answer>(() => {});
+const cutOff: Answer = {
+  status: 200,
+  bytes: new TextEncoder().encode('{"ok":true,"cursor":"0.5.'),
+};
 
 /** Lets every answer already given reach the store: no timer, only the macrotask after the answers' callbacks. */
 const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -1391,8 +1395,8 @@ describe("the file list this phone holds", () => {
     expect(names(moved.value)).toBe("cdz");
     expect(cache.get(JSON.stringify([server.origin, "u-1", "ws-a"]), "fileList")?.stale).toBe(true);
 
-    // A block it doesn't hold, or another count than the server's, makes no list.
-    for (const wrong of [changed(3, [0, 7]), changed(9, [0, 1])]) {
+    // A block it doesn't hold, another count than the server's, or one block twice makes no list.
+    for (const wrong of [changed(3, [0, 7]), changed(9, [0, 1]), changed(4, [0, 0])]) {
       const read = await next(ops(wrong, "0.5.2"), ops(tagged, "0.5.2"));
       expect(read.known).toEqual([expect.any(Array), undefined]);
       expect(names(read.value)).toBe("abc");
@@ -1408,10 +1412,11 @@ describe("the file list this phone holds", () => {
     expect(names(old.value)).toBe("ab");
     expect((await next(ops(tagged, "0.5.2"))).known).toEqual([undefined]);
 
-    // A busy server keeps the tags, and the next read uses them.
-    server.on("POST", path, { status: 503, body: { ok: false, code: "server_busy" } });
-    await data.refresh(views.files).catch(() => {});
-    expect((await next(ops(changed(3, [0, 1]), "0.5.2"))).known.at(-1)).toEqual([tag(1), tag(2)]);
+    // An answer cut off partway isn't followed by a longer one. The tags stay, and the next read uses them.
+    expect((await next(cutOff)).known).toEqual([[tag(1), tag(2)]]);
+    const after = await next(ops(changed(3, [0, 1]), "0.5.2"));
+    expect(after.known).toEqual([[tag(1), tag(2)]]);
+    expect(names(after.value)).toBe("abc");
     data.stop();
   });
 });
@@ -1469,11 +1474,17 @@ describe("a thread this phone holds", () => {
       changed(4, 0, 7),
       changed(3, { tag: tag(4), messages: [said(1)] }, 1),
       changed(4, 0, 1),
+      changed(4, 0, 0),
     ]) {
       const read = await next(ops(wrong, "0.5.2"), ops(tagged, "0.5.2"));
       expect(read.known).toEqual([expect.any(Array), undefined]);
       expect(bodies(read.value)).toEqual(["m1", "m2", "m3"]);
     }
+
+    // An answer cut off partway isn't followed by a longer one, and the thread stays as it was.
+    const cut = await next(cutOff);
+    expect(cut.known).toEqual([[tag(1), tag(2)]]);
+    expect(bodies(cut.value)).toEqual(["m1", "m2", "m3"]);
 
     // A server put back to an older build refuses the tags once, then never sees them.
     const refusal: Answer = { status: 400, body: { ok: false, code: "bad_request" } };

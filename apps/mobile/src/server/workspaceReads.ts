@@ -57,6 +57,34 @@ export function operation<T>(
   );
 }
 
+/**
+ * Asks with `known`, what this phone holds, and reads whole when the server refuses it, as one put back to an older
+ * build does, or when its answer doesn't fit. A whole answer from that build has no tags, so this asks it only once. An
+ * answer that was cut off fails like any other: the whole one is far longer, and what the phone holds is still right.
+ */
+async function askKnown<T>(
+  ask: (args: object, read: (result: unknown) => T | null) => Promise<Read<T>>,
+  known: unknown,
+  changed: (result: unknown) => T | null,
+  whole: (result: unknown) => T | null,
+): Promise<Read<T>> {
+  let unfit = false;
+  try {
+    return await ask({ known }, (result) => {
+      const value = isFields(result) && "changed" in result ? changed(result) : whole(result);
+      unfit = value === null;
+      return value;
+    });
+  } catch (error) {
+    if (
+      !(error instanceof ServerError) ||
+      (error.status !== 400 && !(unfit && error.problem === "invalid"))
+    )
+      throw error;
+  }
+  return ask({}, whole);
+}
+
 export const WorkspaceFile = z.object({
   path: z.string(),
   objectId: z.string(),
@@ -124,10 +152,11 @@ function changedFiles(held: readonly WorkspaceFile[], blocks: FileBlocks, result
       ? held.slice(starts[block], starts[block]! + blocks.counts[block]!)
       : block.files.map(workspaceFile);
     for (const file of found) files.push(file);
+    if (files.length > answer.total) return null;
     tags.push(tag);
     counts.push(found.length);
   }
-  if (files.length !== answer.total) return null;
+  if (files.length !== answer.total || new Set(tags).size !== tags.length) return null;
   fileBlocks.set(files, { size: answer.size, tags, counts });
   return { settled: answer.settled === true, files };
 }
@@ -148,16 +177,12 @@ export async function readFiles(
   const blocks = held ? fileBlocks.get(held) : undefined;
   const read =
     held && blocks?.tags.length
-      ? await ask({ known: { size: blocks.size, tags: blocks.tags } }, (result) =>
-          isFields(result) && "changed" in result
-            ? changedFiles(held, blocks, result)
-            : wholeFiles(result),
-        ).catch((error: unknown) => {
-          // A server put back to an older build refuses `known`. Its whole answer has no tags, so this asks it only once.
-          if (error instanceof ServerError && (error.status === 400 || error.problem === "invalid"))
-            return ask({}, wholeFiles);
-          throw error;
-        })
+      ? await askKnown(
+          ask,
+          { size: blocks.size, tags: blocks.tags },
+          (result) => changedFiles(held, blocks, result),
+          wholeFiles,
+        )
       : await ask({}, wholeFiles);
   return {
     value: read.value.files,
@@ -698,10 +723,11 @@ function changedThread(
     )
       return null;
     for (const message of found) messages.push(message);
+    if (messages.length > total) return null;
     tags.push(tag);
   }
   // With every block full but the last, this also proves the size `held` was cut by.
-  if (messages.length !== total) return null;
+  if (messages.length !== total || new Set(tags).size !== tags.length) return null;
   return {
     kind: "thread",
     id: thread.id,
@@ -727,18 +753,12 @@ export async function readThread(
     operation(client, workspaceId, "chat", { threadId, ...args }, answer, signal, turn);
   if (held?.kind === "thread" && held.blocks?.tags.length && tagsFit(held.messages, held.blocks)) {
     const { blocks } = held;
-    try {
-      return await read({ known: blocks.tags }, (result) =>
-        isFields(result) && "changed" in result
-          ? changedThread({ ...held, blocks }, result)
-          : wholeThread(result),
-      );
-    } catch (error) {
-      // A server put back to an older build refuses `known`. Its whole answer has no tags, so this asks it only once.
-      const whole =
-        error instanceof ServerError && (error.status === 400 || error.problem === "invalid");
-      if (!whole) throw error;
-    }
+    return askKnown(
+      read,
+      blocks.tags,
+      (result) => changedThread({ ...held, blocks }, result),
+      wholeThread,
+    );
   }
   return read({}, wholeThread);
 }
