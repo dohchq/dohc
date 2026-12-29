@@ -38,6 +38,7 @@ import {
   type FeedChanges,
   type PageRead,
   type WorkDestination,
+  type WorkspaceFile,
 } from "../../server/workspaceReads";
 import { sketchTitle } from "../../sketches/sketchList";
 import type { WidgetChange, WidgetChanges } from "./changes";
@@ -176,6 +177,8 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   let checkRecords: ReturnType<typeof setTimeout> | undefined;
   /** When each record was last read, since the last refresh that had to read them all began. */
   const readAt = new Map<string, number>();
+  /** The Collections' files in the list last taken, and whether the server answered then. */
+  let listing: string | undefined;
   const read = (refs: string[], signal: AbortSignal) =>
     readWorkReferences(signIn.client, workspaceId, refs, signal, "canvas").catch(() => null);
 
@@ -288,6 +291,20 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
         refresh,
         Math.min(readsAgainMs, Math.max(0, oldest + readsAgainMs - performance.now())),
       );
+  }
+
+  /**
+   * Takes a file list or connection that changed. A record can show a label from another Collection, which the server
+   * stops giving once that one's dataset.json goes or is hidden, so a record is kept only while those files stay put.
+   */
+  function listed(files: readonly WorkspaceFile[] | null, reach: string) {
+    const owners = files?.filter(
+      ({ path }) => path === "dataset.json" || path.endsWith("/dataset.json"),
+    );
+    const next = JSON.stringify([reach, owners?.map(({ path, objectId }) => [path, objectId])]);
+    const same = files !== null && next === listing;
+    listing = next;
+    return refresh(same);
   }
 
   /** Placed files whose last answer may predate what the feed said of them. */
@@ -496,7 +513,8 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     return found ?? { kind: "loading" };
   }
   return {
-    refresh,
+    refresh: () => refresh(),
+    listed,
     follow,
     open,
     openChange,
@@ -573,7 +591,8 @@ const inactive = {
   source: (_id: string): Source => ({ kind: "unavailable" }),
   open: (_id: string) => {},
   openChange: (_id: string) => {},
-  refresh: (_keepRecent?: boolean) => {},
+  refresh: () => {},
+  listed: (_files: readonly WorkspaceFile[] | null, _reach: string) => {},
   change: (_id: string): WidgetChange | null => null,
   saw: (_ids: readonly string[]) => {},
 };

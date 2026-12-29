@@ -468,6 +468,66 @@ it.each([
   close();
 });
 
+it.each(["goes", "moves", "is replaced", "may have changed while offline"])(
+  "drops a label from another Collection at once when its dataset.json %s, though the record stays",
+  async (change) => {
+    const s = setup();
+    s.server.on("POST", path, reply({ [ref(1)]: decision }));
+    const field = { editable: true, reversible: true };
+    s.server.on(
+      "POST",
+      describePath,
+      result({
+        datasetId: decision.datasetId,
+        name: "Design",
+        revision: 3,
+        revisionSha256: "a".repeat(64),
+        tables: [
+          {
+            tableId: "decisions",
+            name: "Decisions",
+            primaryFieldId: "title",
+            fields: [
+              { ...field, fieldId: "title", name: "Decision", type: "text" },
+              {
+                ...field,
+                fieldId: "account",
+                name: "Account",
+                type: "relation",
+                relation: { many: false },
+              },
+            ],
+            createFields: [],
+            canRead: true,
+            canCreate: false,
+            canDelete: false,
+          },
+        ],
+      }),
+    );
+    // The server gives the label only while it shows the other Collection.
+    let relations: object = { account: { '"b1"': "Globex" } };
+    const rows = [{ id: 0, version: 1, values: { title: "Keep it", account: "b1" } }];
+    s.server.on("POST", rowsPath, () =>
+      result({ status: "ready", rows, nextCursor: null, files: {}, relations }),
+    );
+    const own = { path: "design/dataset.json", objectId: "design-file", page: false };
+    const other = { path: "accounts/dataset.json", objectId: "accounts-file", page: false };
+    const close = s.actionsStart();
+    await s.listed([other, own], "answering");
+    expect(JSON.stringify(s.source("one"))).toContain("Globex");
+    relations = {};
+    if (change === "goes") await s.listed([own], "answering");
+    if (change === "moves")
+      await s.listed([{ ...other, path: "old/dataset.json" }, own], "answering");
+    if (change === "is replaced") await s.listed([{ ...other, objectId: "new" }, own], "answering");
+    if (change === "may have changed while offline") await s.listed([other, own], "offline");
+    expect(s.source("one")).toMatchObject({ kind: "record", name: "Keep it" });
+    expect(JSON.stringify(s.source("one"))).not.toContain("Globex");
+    close();
+  },
+);
+
 it("keeps records read in the last 30 s when a file is added, and reads one refused or cut short, then all when due", async () => {
   const s = setup([1, 2].map((n) => ({ id: String(n), reference: ref(n) })));
   const lookup = reply({
@@ -491,15 +551,21 @@ it("keeps records read in the last 30 s when a file is added, and reads one refu
     const source = s.source(id);
     return source.kind === "record" ? source.details?.[0]?.value : source.kind;
   };
+  // Each file added elsewhere, beside a Collection's own.
+  const files = [{ path: "design/dataset.json", objectId: "design-file", page: false }];
+  const added = () => {
+    files.push({ path: `New/${files.length}.md`, objectId: `new-${files.length}`, page: true });
+    return s.listed([...files], "answering");
+  };
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   try {
     const close = s.actionsStart();
-    await s.refresh(true);
+    await added();
     expect(asked()).toEqual([1, 2]);
     expect([shows("1"), shows("2")]).toEqual(["Proposed", "unavailable"]);
     refused = null;
     await vi.advanceTimersByTimeAsync(20_000);
-    await s.refresh(true);
+    await added();
     expect(asked()).toEqual([2]);
     status = "Approved";
     await vi.advanceTimersByTimeAsync(9_999);
@@ -510,18 +576,18 @@ it("keeps records read in the last 30 s when a file is added, and reads one refu
     // A feed that can't say what changed reads rows again, even when the file list it brings cuts that short.
     status = "Proposed";
     s.follow(null, "0.2.0");
-    await s.refresh(true);
+    await added();
     expect([shows("1"), shows("2")]).toEqual(["Proposed", "Proposed"]);
     asked();
     // Hidden while the server can't be asked, a record is read again once it can.
     s.server.on("POST", path, "offline", lookup);
-    await s.refresh(true);
+    await added();
     expect([shows("1"), shows("2")]).toEqual(["unavailable", "unavailable"]);
-    await s.refresh(true);
+    await added();
     expect(asked()).toEqual([1, 2]);
     // A record no longer found goes at once, however lately it was read.
     s.server.on("POST", path, reply({ [ref(1)]: null, [ref(2)]: { ...decision, recordId: 1 } }));
-    await s.refresh(true);
+    await added();
     expect([shows("1"), shows("2")]).toEqual(["unavailable", "unavailable"]);
     expect(asked()).toEqual([]);
     close();
