@@ -168,6 +168,7 @@ function commandLines(message: ReplyTarget, body = ""): string[] {
     ...(refs.length
       ? [
           `Look up ${refs.length > 64 ? "the first 64" : "these"} work links with ${program} links work ${scope} --json -- ${refs.slice(0, 64).join(" ")}`,
+          "In a home, only apps, Data Collections and their records resolve. Even an existing Markdown page returns open: null. Never guess its path or create links to find a match. Use the exact path supplied separately for that page only if authorized. Otherwise ask for the source in the original dohc chat thread before making changes that depend on it.",
           "For a record, read the current row by its exact recordId and type before editing. Keep the other fields and check for changes if the edit conflicts.",
         ]
       : []),

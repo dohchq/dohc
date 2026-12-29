@@ -395,7 +395,9 @@ function buildInstructions(exposes: (name: McpToolName) => boolean, ctx: ToolCon
     "Use dohc_query_database only for standalone SQLite.",
     inWorkspace.length > 0 &&
       `Omit workspaceId for this workspace in ${new Intl.ListFormat("en").format(inWorkspace)}.`,
-    "Resolve selected work with dohc_links_work. For @[work:REF] pass only REF in references, without the surrounding markup.",
+    owner
+      ? "For @[work:REF], pass only REF in references to dohc_links_work. In a home this resolves only apps, Data Collections and their records. Even an existing Markdown page returns open: null. Never guess or create links to match it. Use a separately supplied exact path if authorized, or ask in the original thread before editing."
+      : "For @[work:REF], pass only REF in references to dohc_links_work. It resolves only available file widgets and granted list widgets on this received canvas.",
     "Inspect the layout with dohc_read_canvas.",
     owner &&
       !ctx.runId &&
@@ -1418,7 +1420,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_link",
     {
       description:
-        "Make a link to a chat, thread, message, file, app, or Collection. Pass exactly one of `group` (a Group, DM, or agent chat, by name, #slug, or id), `thread`, `message` (ids), or `path` (a file, or an app or a Collection by its folder). With path, supply recordId for a Data Collection record, retaining the primary key's JSON type. Supply tableId for a folder with several tables. Use dohc_links_work to resolve a link and read the current record separately. Put the returned `link` text, `@[work:...]`, in a chat message: it shows as a chip that opens what it names, and keeps working after a rename or move.",
+        "Make a link to a chat, thread, message, file, app, or Collection. Pass exactly one of `group` (a Group, DM, or agent chat, by name, #slug, or id), `thread`, `message` (ids), or `path` (a file, or an app or a Collection by its folder). With path, supply recordId for a Data Collection record, retaining the primary key's JSON type. Supply tableId for a folder with several tables. Use dohc_links_work to resolve a record link and read the current row separately. Never create links to test possible paths. Put the returned `link` text, `@[work:...]`, in a chat message: it shows as a chip that opens what it names, and keeps working after a rename or move.",
       inputSchema: {
         group: z.string().min(1).max(500).optional(),
         thread: z.string().min(1).max(200).optional(),

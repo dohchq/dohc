@@ -115,6 +115,23 @@ afterEach(() => {
 });
 
 describe("forwarding", () => {
+  it("explains a null lookup only when forwarding a work link", async () => {
+    const ref = "-" + "a".repeat(42);
+    const link = `@[work:${ref}]`;
+    const { forwarding, sent } = setup([
+      request("m1", 10, { body: `Update ${link}` }),
+      request("m2", 20, { body: `Explain \`${link}\`` }),
+    ]);
+
+    await forwarding.wake(WORKSPACE);
+
+    expect(sent[0]!.message).toContain(
+      `links work --workspace ws-1 --agent-id chief --json -- ${ref}`,
+    );
+    expect(sent[0]!.message).toMatch(/\bopen\b.*\bnull\b/i);
+    expect(sent[1]!.message).not.toMatch(/links work|\bopen\b.*\bnull\b/i);
+  });
+
   it("distinguishes identical poll answers by their chat handles in the original thread", async () => {
     const body = "B\n\nKeep the typography from A.";
     const { forwarding, sent, marks } = setup([

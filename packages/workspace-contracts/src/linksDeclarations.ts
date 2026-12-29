@@ -13,6 +13,10 @@ import {
 import { CURSOR_FLAG, EVERY_MCP_LEVEL, type OperationFamily } from "./operationDeclaration";
 
 const unavailable = "Workspace links are unavailable.";
+const workLinkScope =
+  "In a home, only apps, Data Collections and their records resolve. On a received canvas, lookup covers only available file widgets and granted list widgets.";
+const pageLinks =
+  "Unavailable links return open: null. So do existing Markdown pages in a home because lookup hides their paths. Never guess a path or create links to find a match. Use a separately supplied exact path for the page only if authorized. Otherwise ask for the source in the original thread before dependent edits.";
 
 export const LINKS_DECLARATIONS = {
   linksEdges: {
@@ -134,8 +138,13 @@ export const LINKS_DECLARATIONS = {
     cli: {
       verb: "linksWork",
       command: ["links", "work"],
-      summary: "Resolve work links in a home or received canvas.",
+      summary: "Look up app, list and record links or shared canvas widgets.",
       operands: "<reference>...",
+      notes: [
+        "Pass up to 64 bare REF strings from @[work:REF] after --. Read links in request order.",
+        workLinkScope,
+        pageLinks,
+      ],
       unavailable,
       example: ["A".repeat(43)],
     },
@@ -143,8 +152,7 @@ export const LINKS_DECLARATIONS = {
       tool: "dohc_links_work",
       levels: ["owner", "view", "comment", "edit"],
       group: "files-and-links",
-      description:
-        "In a shared canvas, resolve available file and granted list widgets by reference. In a home, find the current app, Data Collection or record behind each @[work:REF] link. Pass the REF strings. Read the links array in request order. For a shared list use dohc_collection_access with datasetId. In a home use dohc_dataset with datasetPath. Describe first, then invoke a granted operation. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists. Unavailable links have open set to null.",
+      description: `Pass only the REF strings from @[work:REF] in references. Read links in request order. ${workLinkScope} ${pageLinks} For a shared list use dohc_collection_access with datasetId. In a home use dohc_dataset with datasetPath. Describe first, then invoke a granted operation. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists.`,
     },
   },
 } as const satisfies OperationFamily;

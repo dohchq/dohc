@@ -123,7 +123,11 @@ globalThis.operations = {
 
 In a received canvas, resolve widget references with `dohc_links_work`. For a list, use `dohc_collection_access` with `action: "describe"` and its `datasetId`, then `action: "invoke"` with the same ID, a granted operation, revision, revisionSha256, input and a stable idempotencyKey. The CLI takes the same fields with `workspaceId` for `dohc dataset describe` and `dohc dataset invoke`. Only Edit can change records, and only through granted operations. The relay records the recipient account.
 
-In the owning workspace, pass the 43 characters inside `@[work:REF]` to `dohc_links_work` as `{ "references": ["REF"] }`, or run `dohc links work --json -- REF`. Read each `links[].open` in order. An app opens by folder. A Data Collection opens by `datasetPath`, `datasetId` and `tableId`. A record also has a `recordId`. If `open` is null, ask the sender to check the link and your access.
+In a home, pass the 43 characters inside `@[work:REF]` to `dohc_links_work` as `{ "references": ["REF"] }`, or run `dohc links work --json -- REF`. Read each `links[].open` in order. Only apps, Data Collections and their records resolve. An app opens by folder. A Data Collection opens by `datasetPath`, `datasetId` and `tableId`. A record also has a `recordId`.
+
+`open: null` means the lookup has no target to show. It hides paths even for existing Markdown pages. Never guess a path or use `dohc_link` or `dohc chat link` to test candidates. Both can create links. Use a separately supplied exact path for that page only if authorized. If the source is unclear, ask in the original thread before changing anything that depends on it.
+
+To edit a linked Data Collection record, verify the row first.
 
 1. Use `describe` with that path and `expectedDatasetId` set to the returned `datasetId`. Carry both into each invocation.
 2. Find the matching table and its approved read operation. Filter on the primary key with the exact `recordId`. The text `"007"` and the number `7` identify different records. Check that exactly one row matches and its ID has the same type and value. Stop if you can't verify it.
