@@ -13,12 +13,20 @@ import { useWorkspaceSession, type WorkspaceSession } from "../workspace/workspa
 // binds the selection, account, current access and available agents.
 const questions = new WeakMap<WorkspaceSession, Map<string, string>>();
 
+export type ReceivedQuestionCheck = {
+  // Null holds the next selection read until the foreground refresh settles.
+  revision: number | null;
+  // Edit can be lost and restored while the selection read is on hold.
+  hasEdit: boolean;
+};
+
 type Props = {
   hidden?: boolean;
   source: PrivateAskSource;
   close: () => void;
   addToDraft?: (answer: string) => void;
   roomShareId?: string;
+  questionCheck?: ReceivedQuestionCheck;
   setup?: () => void;
 };
 
@@ -26,11 +34,13 @@ export function PrivateAsk(props: Props) {
   return <Question key={JSON.stringify(props.source)} {...props} />;
 }
 
-function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Props) {
+function Question({ hidden, source, close, addToDraft, roomShareId, questionCheck, setup }: Props) {
   const { workspaceId } = source;
+  const questionRevision = questionCheck?.revision;
   const session = useWorkspaceSession();
   const draft = useWorkspaceQuery(session, {
     key: JSON.stringify(source),
+    manual: questionRevision === null,
     load: () => bridge().preparePrivateAsk(source),
   });
   const [choice, choose] = useState<string>();
@@ -62,13 +72,33 @@ function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Pro
       : agents.find((item) => item.id === choice);
   const editor = useRef<HTMLTextAreaElement>(null);
 
+  // A run and its answer belong to the selection sent. Catch up if Stop or a
+  // refusal returns to the question. A newer retry retires any older read.
+  const checked = useRef(questionRevision);
+  const refresh = draft.retry;
   useLayoutEffect(() => {
-    if (!draft.value) return;
-    setQuestion(questions.get(session)?.get(draft.value.draftKey) ?? "");
-  }, [session, draft.value]);
+    if (running || answer || checked.current === questionRevision) return;
+    checked.current = questionRevision;
+    // A superseded check could have seen a downgrade even if Edit returns.
+    if (draft.pending) setAllowEdits(false);
+    if (questionRevision !== null) void refresh();
+  }, [questionRevision, running, answer, draft.pending, refresh]);
+  const receivedRoom = questionCheck !== undefined;
   useLayoutEffect(() => {
-    if (!hidden && draft.value) editor.current?.focus();
-  }, [hidden, draft.value]);
+    // While running, the disabled checkbox describes the request already sent.
+    if (receivedRoom && !running) setAllowEdits(false);
+  }, [receivedRoom, running, questionCheck?.hasEdit, draft.value?.revision, draft.error]);
+
+  const draftKey = draft.value?.draftKey;
+  useLayoutEffect(() => {
+    if (draftKey) setQuestion(questions.get(session)?.get(draftKey) ?? "");
+  }, [session, draftKey]);
+  const checking = draft.pending || (questionRevision === null && !running && !answer);
+  // Only the person's own text stays editable when a received selection can't be confirmed.
+  const editing = !answer && agents.length > 0 && (receivedRoom || (!checking && !draft.error));
+  useLayoutEffect(() => {
+    if (!hidden && editing) editor.current?.focus();
+  }, [hidden, editing]);
 
   useLayoutEffect(
     () =>
@@ -105,7 +135,8 @@ function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Pro
       !agent ||
       agent.reason ||
       !draft.value ||
-      draft.pending ||
+      checking ||
+      draft.error ||
       !question.trim() ||
       active.current
     )
@@ -176,16 +207,12 @@ function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Pro
         <LockKeyhole size={14} className="shrink-0" aria-hidden />
         Your question and answer stay out of the Room.
       </p>
-      {draft.pending ? (
+      {checking ? (
         <p role="status" className="mt-4">
           Loading context…
         </p>
-      ) : draft.error ? (
-        <div className="mt-4">
-          <p role="alert">{withErrorWords("Couldn’t load this selection.", draft.error)}</p>
-          <SecondaryButton onClick={draft.retry}>Try again</SecondaryButton>
-        </div>
       ) : (
+        !draft.error &&
         draft.value && (
           <>
             <blockquote className="mt-3 max-h-24 overflow-auto whitespace-pre-wrap wrap-anywhere border-l-2 border-line px-3 text-sm select-text">
@@ -221,6 +248,33 @@ function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Pro
                 </ul>
               </details>
             )}
+          </>
+        )
+      )}
+      {editing && (
+        <textarea
+          aria-label="Question"
+          data-unsaved={!!question || undefined}
+          ref={editor}
+          value={question}
+          readOnly={running}
+          rows={2}
+          placeholder="What would you like to ask?"
+          onChange={(event) => editQuestion(event.target.value)}
+          className="w-full resize-y rounded-lg border border-line bg-bg p-3 text-sm"
+        />
+      )}
+      {draft.error ? (
+        <div className="mt-4">
+          <p role="alert">{withErrorWords("Couldn’t load this selection.", draft.error)}</p>
+          <SecondaryButton disabled={checking} onClick={draft.retry}>
+            Try again
+          </SecondaryButton>
+        </div>
+      ) : (
+        (receivedRoom || !checking) &&
+        draft.value && (
+          <>
             {answer ? (
               <>
                 <p className="mb-3 whitespace-pre-wrap break-words text-sm text-muted">
@@ -263,18 +317,7 @@ function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Pro
               </>
             ) : (
               <>
-                <textarea
-                  aria-label="Question"
-                  data-unsaved={!!question || undefined}
-                  ref={editor}
-                  value={question}
-                  readOnly={running}
-                  rows={2}
-                  placeholder="What would you like to ask?"
-                  onChange={(event) => editQuestion(event.target.value)}
-                  className="w-full resize-y rounded-lg border border-line bg-bg p-3 text-sm"
-                />
-                {draft.value.canEdit && (
+                {draft.value.canEdit && !checking && (
                   <label className="mt-2 flex items-start gap-2 text-sm">
                     <input
                       className="mt-1"
@@ -302,6 +345,7 @@ function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Pro
                     <button
                       type="button"
                       className="underline"
+                      disabled={checking}
                       onClick={() => {
                         setFailure("");
                         void draft.retry();
@@ -338,7 +382,7 @@ function Question({ hidden, source, close, addToDraft, roomShareId, setup }: Pro
                     </>
                   ) : (
                     <PrimaryButton
-                      disabled={!agent || !!agent.reason || !question.trim()}
+                      disabled={checking || !agent || !!agent.reason || !question.trim()}
                       onClick={ask}
                     >
                       Ask {agent?.name ?? "my agent"}

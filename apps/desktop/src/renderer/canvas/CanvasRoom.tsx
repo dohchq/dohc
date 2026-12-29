@@ -62,7 +62,7 @@ import { withWorkLinks, type TextDraft } from "../workbench/textDraft";
 import type { CanvasContext, Report } from "./types";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 
-import { PrivateAsk } from "./PrivateAsk";
+import { PrivateAsk, type ReceivedQuestionCheck } from "./PrivateAsk";
 import { RoomMark } from "./RoomMark";
 import "./room.css";
 
@@ -308,6 +308,7 @@ export function useRoomQuestion({
   folder,
   draft,
   roomShareId,
+  questionCheck,
   setup,
   focusComposer,
 }: {
@@ -315,6 +316,7 @@ export function useRoomQuestion({
   folder: string;
   draft: TextDraft | null;
   roomShareId?: string;
+  questionCheck?: ReceivedQuestionCheck;
   setup?: () => void;
   focusComposer?: () => void;
 }) {
@@ -360,6 +362,7 @@ export function useRoomQuestion({
       }
       close={close}
       roomShareId={roomShareId}
+      questionCheck={questionCheck}
       addToDraft={
         draft && draft === ask.draft
           ? (answer) => {
