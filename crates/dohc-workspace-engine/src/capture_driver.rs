@@ -536,9 +536,36 @@ const BASELINE_SETTLE_ATTEMPTS: u32 = 3;
 
 /// A fresh workspace may open while its initial import continues, but that
 /// background work must not leave the observable phase stuck at `Importing`
-/// forever. The apply is cancelled at this edge and still drained in place so
-/// its worker, apply gate, and mandatory reconcile acknowledgment stay owned.
-const EARLY_IMPORT_APPLY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+/// forever. An import that has committed and hashed nothing for this long is
+/// cancelled and still drained in place so its worker, apply gate, and
+/// mandatory reconcile acknowledgment stay owned. One that keeps going has no
+/// limit: its plan is finite and its rescans are bounded.
+const EARLY_IMPORT_STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+/// How often the import's progress is read.
+const EARLY_IMPORT_STALL_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Resolves once `progress` has not moved for [`EARLY_IMPORT_STALL_LIMIT`]. It
+/// adds up its own polls, so a computer that slept through them counts one.
+async fn import_stalled(progress: impl Fn() -> (u64, u64), wake: impl Fn()) {
+    let mut seen = progress();
+    let mut idle = std::time::Duration::ZERO;
+    while idle < EARLY_IMPORT_STALL_LIMIT {
+        tokio::time::sleep(EARLY_IMPORT_STALL_POLL).await;
+        let now = progress();
+        // Commits already wake waiting reads. During a retry scan, tell
+        // them hashing is advancing at most once per poll.
+        if now.1 != seen.1 && now.0 == seen.0 {
+            wake();
+        }
+        idle = if now == seen {
+            idle + EARLY_IMPORT_STALL_POLL
+        } else {
+            std::time::Duration::ZERO
+        };
+        seen = now;
+    }
+}
+
 /// How long a plan that found files moved waits before it applies. A save
 /// that renames the old file aside and then writes the new one has written
 /// it by then, so the sink finds the old path back and records no move.
@@ -674,6 +701,8 @@ impl ScanGauge {
 #[derive(Default)]
 pub(crate) struct DriverStatus {
     bits: std::sync::atomic::AtomicU8,
+    /// Durable units the fresh import has committed.
+    import_commits: std::sync::atomic::AtomicU64,
     deferred_writes: std::sync::Mutex<DeferredWrites>,
     /// Files past the size History keeps, whose older version it had when
     /// capture last looked. Every start finds them again.
@@ -732,9 +761,9 @@ const STATUS_POLICY_HOLD: u8 = 1 << 3;
 const STATUS_COLLECTION_RECONCILE_PENDING: u8 = 1 << 4;
 const STATUS_PHASE_SHIFT: u8 = 5;
 const STATUS_PHASE_MASK: u8 = 0b11 << STATUS_PHASE_SHIFT;
-/// The early-import apply deadline elapsed while `start_layer` was still
-/// draining. Bare starts cannot claim running while this bit is set; the next
-/// healthy tick clears it while making that claim.
+/// The early import stalled while `start_layer` was still draining. Bare
+/// starts cannot claim running while this bit is set; the next healthy tick
+/// clears it while making that claim.
 const STATUS_INITIAL_APPLY_TIMED_OUT: u8 = 1 << 7;
 
 /// Truth about the one-time startup capture barrier. Once `Ready`, ordinary
@@ -889,7 +918,7 @@ impl DriverStatus {
             ((bits | STATUS_DEGRADED) & !STATUS_PHASE_MASK) | CapturePhase::Degraded.bits()
         });
     }
-    /// The early import exceeded its bounded apply window. The worker is
+    /// The early import stopped making progress. The worker is
     /// still draining under the apply gate, so this is degraded rather than a
     /// terminal supervision failure, and capture cannot claim to be running.
     fn mark_initial_apply_timed_out(&self) {
@@ -1102,7 +1131,9 @@ impl CaptureDriver {
             let events = events.clone();
             let workspace_id = workspace_id.clone();
             let probe = apply_probe.clone();
+            let status = Arc::clone(&status);
             move || {
+                status.import_commits.fetch_add(1, Ordering::Relaxed);
                 events.emit_import_progress(&workspace_id);
                 if let Some(probe) = &probe {
                     probe.pause_after_import_commit_if_armed();
@@ -2927,7 +2958,10 @@ impl DriverEnv for RealEnv {
             tokio::select! {
                 biased;
                 result = &mut initial_settle => (result, false),
-                () = async { tokio::time::sleep(EARLY_IMPORT_APPLY_DEADLINE).await }, if early_import => {
+                () = import_stalled(
+                    || (self.status.import_commits.load(Ordering::Relaxed), self.scan.hashed()),
+                    || self.events.emit_import_progress(&self.workspace_id),
+                ), if early_import => {
                     initial_cancel.cancel();
                     self.status.mark_initial_apply_timed_out();
                     self.events.emit_initial_settled(&self.workspace_id);
