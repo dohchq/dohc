@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { stubDesktopBridge } from "../../desktopBridge.fixture";
 import { WorkspaceSessionProvider } from "../../workspace/workspaceSession";
@@ -23,6 +24,12 @@ function comparison(channel = "launch", answers = createTextDraft()) {
     { option: "Daylight", attachmentId: "sun" },
     { option: "Night", attachmentId: "moon" },
   ];
+  const poll = {
+    threadId,
+    messageId,
+    options: images.map((image) => image.option),
+    optionDetails: [null, "After sunset"],
+  };
   const original = {
     id: messageId,
     threadId,
@@ -50,7 +57,7 @@ function comparison(channel = "launch", answers = createTextDraft()) {
       messages: [original, reply, { ...reply, id: "later", body: "Got it." }],
     })),
     listChatThreadDecisions: vi.fn(async () => ({
-      decisions: [{ threadId, messageId, state: "open", options: images.map((i) => i.option) }],
+      decisions: [{ ...poll, state: "open" }],
     })),
     sendChatMessage: vi.fn(),
     resolveChatDecision: vi.fn(),
@@ -116,10 +123,8 @@ function comparison(channel = "launch", answers = createTextDraft()) {
       desktop.listChatThreadDecisions.mockResolvedValue({
         decisions: [
           {
-            threadId,
-            messageId,
+            ...poll,
             state: "resolved",
-            options: ["Daylight", "Night"],
             ...{ chosenOption: "Night", resolvedByMessageId: reply.id },
           },
         ],
@@ -129,7 +134,41 @@ function comparison(channel = "launch", answers = createTextDraft()) {
   };
 }
 
+it("sends the numbered image and its own note on Enter", async () => {
+  const user = userEvent.setup();
+  const { desktop } = comparison();
+  const widget = within(await screen.findByTestId("comparison"));
+  for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+  const day = widget.getByRole("button", { name: "Choose Daylight" });
+  const send = widget.getByRole("button", { name: "Send answer" });
+  day.focus();
+  await user.keyboard("2");
+  expect(document.activeElement).toBe(send);
+  const night = widget.getByRole("button", {
+    name: "Choose Night",
+    description: "After sunset moon.png",
+  });
+  const note = widget.getByRole("textbox", { name: "Note for this choice", description: "Night" });
+  await user.type(note, "Hold for 1 second.");
+  await user.click(day);
+  expect(document.activeElement).toBe(day);
+  expect(widget.getByRole("button", { name: "Send answer", description: "Daylight" })).toBe(send);
+  await user.keyboard("2");
+  expect(night.getAttribute("aria-pressed")).toBe("true");
+  expect(document.activeElement).toBe(send);
+  expect(desktop.sendChatMessage).not.toHaveBeenCalled();
+  desktop.sendChatMessage.mockResolvedValueOnce({ message: { id: "reply" } });
+  await user.keyboard("{Enter}");
+  expect(desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      body: "Night\n\nHold for 1 second.",
+      resolves: [{ messageId: "question", chosenOption: "Night" }],
+    }),
+  );
+});
+
 it("carries a Room choice and every note into a newly paired comparison", async () => {
+  const user = userEvent.setup();
   const answers = createTextDraft();
   answers.set(
     JSON.stringify({
@@ -137,7 +176,7 @@ it("carries a Room choice and every note into a newly paired comparison", async 
       another: { choice: 0, notes: {}, other: "" },
     }),
   );
-  const { drafts, id } = comparison("launch", answers);
+  const { drafts, id, desktop } = comparison("launch", answers);
   const widget = within(await screen.findByTestId("comparison"));
   expect((widget.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep");
   expect(drafts.chat(id)).toEqual({
@@ -150,6 +189,26 @@ it("carries a Room choice and every note into a newly paired comparison", async 
     text: "Alternative",
   });
   expect(Object.keys(JSON.parse(answers.get()))).toEqual(["another"]);
+  const send = widget.getByRole("button", { name: "Send answer" });
+  for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+  expect(document.activeElement).not.toBe(send);
+  const day = widget.getByRole("button", { name: "Choose Daylight", description: "sun.png" });
+  day.focus();
+  fireEvent.keyDown(day, { key: "2", repeat: true });
+  fireEvent.keyDown(day, { key: "@", code: "Digit2", shiftKey: true });
+  expect(document.activeElement).toBe(day);
+  // On AZERTY the same physical key produces a digit with Shift.
+  fireEvent.keyDown(day, { key: "2", code: "Digit2", shiftKey: true });
+  expect(document.activeElement).toBe(send);
+  expect(desktop.sendChatMessage).not.toHaveBeenCalled();
+  desktop.sendChatMessage.mockResolvedValueOnce({ message: { id: "reply" } });
+  await user.keyboard("{Enter}");
+  expect(desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      body: "Night\n\nKeep",
+      resolves: [{ messageId: "question", chosenOption: "Night" }],
+    }),
+  );
 });
 
 it("never reads the contents of a comparison from another Room", async () => {
