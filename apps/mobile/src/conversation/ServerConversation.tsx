@@ -805,7 +805,6 @@ function WritableThread({
   const { state: chatsState, retry: retryChats } = useView(views.chats);
   const chats = chatsState.value;
   const group = chats?.find((each) => each.threadIds.includes(threadId)) ?? null;
-  const files = useChatFiles(useFileFolder(group));
   const phase = useEnsureThreadListed(
     threadId,
     chats,
@@ -821,6 +820,7 @@ function WritableThread({
   // The message a reply goes under, or the question it answers, never both.
   const [chosen, setChosen] = useState<string | null>(answerId === null ? replyId : null);
   const [answering, setAnswering] = useState<string | null>(answerId);
+  const files = useChatFiles(useFileFolder(group), answering);
   const drafts = useDraftLanes(threadId);
   const picked = chosen !== null || answering !== null;
   // Only a message the read shows is named and replied under: one it doesn't is never guessed at. A chosen message the

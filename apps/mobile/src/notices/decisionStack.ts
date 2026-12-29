@@ -115,14 +115,14 @@ export type StackView = {
 
 /** Open continues a text draft in its thread. The route carries only the verified target. */
 export function questionRoute(
-  view: Extract<StackView, { kind: "question" }>,
+  target: MessageTarget,
+  open: VerifiedQuestion | null,
   drafts: AnswerDrafts,
 ) {
-  const { id, workspaceId, threadId, messageId } = view.question;
+  const { workspaceId, threadId, messageId } = target;
+  const id = questionId(target);
   const resume =
-    view.standing === "open" &&
-    view.verified?.question.options.length === 0 &&
-    drafts.get(id)?.otherText;
+    open?.question.options.length === 0 && questionId(open.target) === id && drafts.text(id);
   return threadRoute(workspaceId, threadId, {
     message: messageId,
     ...(resume ? { answer: messageId } : {}),
@@ -352,7 +352,7 @@ export function createDecisionStack(options: {
     const checkingDrafts =
       held === "loading" || (!now.confirmed && now.problem === null && !now.unsupported);
     const recovery = drafts.keys().filter((id) => {
-      if (drafts.damaged(id)) return true;
+      if (drafts.damaged(id) || drafts.copyOnly(id)) return true;
       if (checkingDrafts) return false;
       const target = met.get(id);
       if (!listed.has(id) || done.has(id) || held === "failed") return true;

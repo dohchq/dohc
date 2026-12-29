@@ -262,8 +262,8 @@ function Card({
   const flying = useRef(false);
   const open = useCallback(() => {
     chooseWorkspace(workspaceId);
-    router.push(questionRoute(view, drafts));
-  }, [chooseWorkspace, router, workspaceId, view, drafts]);
+    router.push(questionRoute(question, view.standing === "open" ? view.verified : null, drafts));
+  }, [chooseWorkspace, router, workspaceId, question, view, drafts]);
   const base = answerView({
     noticeId: id,
     shown: view.shown,

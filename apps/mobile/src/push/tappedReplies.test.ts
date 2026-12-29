@@ -249,7 +249,7 @@ it("warns about a staged answer, a recovered reply and a share together at Sign 
   );
 });
 
-it.each(["draft only", "withheld", "separate draft", "failed discard"])(
+it.each(["draft only", "withheld", "separate draft", "failed discard", "conflicting answer"])(
   "counts a reply once when tapped while Sign out counts shared files (%s)",
   async (scenario) => {
     const f = await launch();
@@ -275,6 +275,13 @@ it.each(["draft only", "withheld", "separate draft", "failed discard"])(
       f.tapped.hold(alert("r2", "t2", "Tuesday"));
       await vi.waitFor(() => expect(f.tapped.words("r2", signIn)).toBe("Tuesday"));
     }
+    const conflict = scenario === "conflicting answer";
+    if (conflict) {
+      const answers = f.drafts.answersFor(signIn);
+      await answers.load();
+      answers.set(JSON.stringify(["w1", "t1", "q1"]), { selection: null, otherText: "Wednesday" });
+      await answers.save();
+    }
     let finish!: (count: number) => void;
     const files = new Promise<number>((resolve) => (finish = resolve));
     const empty = { count: async () => 0 };
@@ -290,7 +297,7 @@ it.each(["draft only", "withheld", "separate draft", "failed discard"])(
       unsentCaptures: createUnsentCaptures(),
     };
     const warning = signOutBody(signIn, stores);
-    const separate = scenario === "separate draft";
+    const separate = scenario === "separate draft" || conflict;
     const expected = separate ? "2 messages haven't been sent" : "1 message hasn't been sent";
     expect((await f.drafts.signOutCounts(signIn)).unsent).toBe(separate ? 1 : 0);
     const release = f.disk.holdCommits();
@@ -310,8 +317,11 @@ it.each(["draft only", "withheld", "separate draft", "failed discard"])(
     } finally {
       release();
     }
-    await vi.waitFor(() => expect(f.tapped.words("r1", signIn)).toBe("Tuesday"));
+    await vi.waitFor(() =>
+      expect(f.tapped.words("r1", signIn)).toEqual(conflict ? { copy: "Tuesday" } : "Tuesday"),
+    );
     f.tapped.release("r1");
+    expect(f.tapped.hold(alert("r1", "t1", "Tuesday"))).toBe(false);
     expect(f.outbox.state().records).toHaveLength(scenario === "failed discard" ? 1 : 0);
     expect(await signOutBody(signIn, stores)).toContain(expected);
   },

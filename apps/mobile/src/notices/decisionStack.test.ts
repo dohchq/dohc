@@ -415,7 +415,7 @@ it("keeps a skipped question and its draft, and isn't clear until it's answered"
   expect(h.drafts.get(id(2))?.otherText).toBe("Half a thought");
   const view = h.stack.state();
   if (view.kind !== "question") throw new Error("Expected the skipped question");
-  expect(questionRoute(view, h.drafts).params).toEqual({
+  expect(questionRoute(view.question, view.verified, h.drafts).params).toEqual({
     workspace: "w1",
     thread: "1",
     id: "t2",
@@ -430,6 +430,34 @@ it("keeps a skipped question and its draft, and isn't clear until it's answered"
   expect(h.stack.state()).toMatchObject({ kind: "rest", skipped: 0, recovery: [id(2)] });
   h.stack.discard(id(2), h.drafts.get(id(2)));
   expect(h.clear()).toBe(true);
+});
+
+it("keeps a conflicting alert copy-only across restart, even when its question opens again", async () => {
+  const disk = keptDisk();
+  const first = await launch(disk);
+  first.set(id(1), { selection: null, otherText: "Wednesday" });
+  const copy = first.recover(id(1), "Tuesday", "r1")!;
+  await first.save();
+  disk.crash();
+  expect((await launch(disk, "another")).keys()).toEqual([]);
+  const h = harness([1], [], await launch(disk));
+  expect(h.stack.state().recovery).toEqual([copy]);
+  expect(h.drafts.get(copy)?.otherText).toBe("Tuesday");
+  await h.lists([1]);
+  expect(h.drafts.get(id(1))?.otherText).toBe("Wednesday");
+  expect(h.stack.state().recovery).toEqual([copy]);
+  expect(h.stack.verify(copy)).toBeNull();
+  h.drafts.clear(copy);
+  const send = vi.fn();
+  expect(await h.drafts.submit(copy, send, "Tuesday")).toEqual({ kind: "blocked" });
+  expect(send).not.toHaveBeenCalled();
+  h.drafts.clear(id(1));
+  expect(h.drafts.get(copy)?.otherText).toBe("Tuesday");
+  h.stack.discard(copy, h.drafts.get(copy));
+  await h.drafts.save();
+  h.stop();
+  disk.crash();
+  expect((await launch(disk)).keys()).toEqual([]);
 });
 
 it("recovers unlisted drafts after a SQLite restart without reading their targets or sending", async () => {

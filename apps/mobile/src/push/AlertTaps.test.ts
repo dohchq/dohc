@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { accountWords } from "@dohc/interface-words/account";
-import { chatWords } from "@dohc/interface-words/notices";
+import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { act, createElement as h } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -23,7 +23,7 @@ const world = vi.hoisted(() => ({
   toasts: [] as {
     title: string;
     body?: string;
-    action?: { onPress(): void };
+    action?: { label: string; onPress(): void };
     onClose?: () => void;
   }[],
 }));
@@ -47,7 +47,7 @@ vi.mock("../notices/Toast", () => ({
     };
     world.toasts.push({
       ...message,
-      ...(action ? { action: { onPress } } : {}),
+      ...(action ? { action: { label: action.label, onPress } } : {}),
       onClose: props.onClose,
     });
 
@@ -158,7 +158,18 @@ async function openFrom(
     return draw();
   };
   const again = () => act(async () => world.toasts.at(-1)!.action!.onPress());
-  return { disk, alerts, outbox, server, kept, settle, draw, tap, again };
+  return {
+    disk,
+    alerts,
+    outbox,
+    server,
+    kept,
+    settle,
+    draw,
+    tap,
+    again,
+    drafts: drafts.answersFor(signIn),
+  };
 }
 
 it.each<[string, object]>([
@@ -226,6 +237,58 @@ const opens = () => {
   server.on("GET", "/sync/account/workspaces", listedTrip);
   return server;
 };
+
+it.each([false, true])(
+  "never promotes a conflicting alert after dismissal and clearing the answer (save blocked: %s)",
+  async (blocked) => {
+    const key = JSON.stringify(["w1", "t1", "q1"]);
+    const f = await openFrom(
+      {},
+      opens(),
+      (disk) => {
+        disk.sql(
+          "INSERT INTO answer_drafts VALUES (?, ?, ?, ?)",
+          OWNER.origin,
+          OWNER.userId,
+          key,
+          JSON.stringify({ selection: null, otherText: "Wednesday" }),
+        );
+        if (blocked) disk.failCommits = { match: /answer_drafts/, lands: false };
+      },
+      20,
+    );
+    await f.settle();
+    const toast = world.toasts.at(-1)!;
+    expect(toast).toMatchObject({
+      title: blocked ? chatWords.replyNotKept : chatWords.replyNotSent,
+      body: "Tuesday",
+      action: { label: blocked ? noticesWords.tryAgain : noticesWords.needsYou },
+    });
+    expect(
+      f
+        .kept()
+        .map((row) => row.text)
+        .sort(),
+    ).toEqual(blocked ? ["Wednesday"] : ["Tuesday", "Wednesday"]);
+    await act(async () => toast.onClose!());
+    const shown = world.toasts.length;
+    f.drafts.clear(key);
+    f.disk.failCommits = null;
+    await f.settle();
+    expect(world.toasts).toHaveLength(shown);
+    expect(f.kept().map((row) => row.text)).toEqual(["Tuesday"]);
+    expect(f.drafts.get(key)).toBeUndefined();
+    expect(world.router.push).not.toHaveBeenCalled();
+    expect(f.outbox.state().records).toEqual([]);
+    const [copy] = f.drafts.keys();
+    expect(f.drafts.get(copy!)?.otherText).toBe("Tuesday");
+    f.drafts.discard(copy!, f.drafts.get(copy!));
+    await f.tap("reply-1", {});
+    await f.settle();
+    expect(f.kept()).toEqual([]);
+    expect(world.router.push).not.toHaveBeenCalled();
+  },
+);
 
 it.each([{}, { reply: undefined, replyId: undefined, replyWaiting: true }])(
   "ignores another account's reply even if this registration and chat have the same IDs (%j)",

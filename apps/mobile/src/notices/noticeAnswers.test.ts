@@ -8,6 +8,9 @@ import {
   type WriteOutbox,
 } from "../conversation/conversationWrites";
 import { OutboxError } from "../server/outbox";
+import { keptDisk } from "../server/testKeptDisk";
+import { createAnswerDrafts } from "./answerDrafts";
+import { questionId } from "./decisionStack";
 import type { ChatMessage, ChatThread } from "../server/workspaceReads";
 import { answerLookup, createNoticeEditor, type NoticeEditor } from "./noticeAnswers";
 import { verifiedQuestion, type MessageTarget, type TargetRead } from "./noticeWrites";
@@ -96,12 +99,13 @@ function fakeOutbox() {
   };
 }
 
-function harness(read: TargetRead = readOf([question()])) {
+function harness(read: TargetRead = readOf([question()]), drafts = createAnswerDrafts(null)) {
   let signedIn = true;
   let current: TargetRead = read;
   let showing = true;
   const box = fakeOutbox();
   const editor = createNoticeEditor({
+    drafts,
     signIn: { isCurrent: () => signedIn },
     outbox: box.outbox,
     // As the Notices screen verifies: the Notice's workspace still shows on the phone and the latest read shows the
@@ -127,6 +131,47 @@ const visitOf = (editor: NoticeEditor) => {
 };
 
 describe("answering a Notice's question in its row", () => {
+  it("resumes the exact question draft on Answer and Open after restart, only while verified", async () => {
+    const disk = keptDisk();
+    const launch = async () => {
+      const drafts = createAnswerDrafts({
+        store: disk.launch(),
+        signIn: { origin: SCOPE.origin, userId: SCOPE.accountId, isCurrent: () => true },
+        held: () => false,
+      });
+      await drafts.load();
+      return drafts;
+    };
+    const before = await launch();
+    before.set(questionId(TARGET), { selection: null, otherText: "The 19:52" });
+    await before.save();
+    disk.crash();
+    const drafts = await launch();
+    const { editor, box, read } = harness(undefined, drafts);
+    editor.open("relay:n1");
+    const visit = visitOf(editor);
+    expect(editor.draft(visit)).toBe("The 19:52");
+    editor.keepDraft(visit, "The 20:15");
+    expect(editor.route(visit)?.params).toEqual({
+      workspace: "wB",
+      thread: "1",
+      id: "t1",
+      message: "q1",
+      answer: "q1",
+    });
+    expect(drafts.get(questionId(TARGET))?.otherText).toBe("The 20:15");
+    read(readOf([question({ decisionState: "resolved" })]));
+    expect(editor.route(visit)).toBeNull();
+    read(readOf([question({ deletedAtMs: 42 })]));
+    expect(editor.route(visit)).toBeNull();
+    expect(await editor.submit(visit, "The 20:15")).toEqual({ kind: "blocked" });
+    editor.close();
+    editor.keepDraft(visit, "");
+    expect(drafts.get(questionId(TARGET))?.otherText).toBe("The 20:15");
+    await drafts.save();
+    expect(box.enqueued).toEqual([]);
+  });
+
   it("sends only to the Notice's own workspace, under the question's place, with resolves", async () => {
     const { editor, box } = harness();
     expect(editor.open("relay:n1")).toBe(true);

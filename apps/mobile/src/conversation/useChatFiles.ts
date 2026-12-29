@@ -31,8 +31,6 @@ export interface ChatFiles {
   /** A selection is still being read, so Send waits for the rest of it. */
   readonly adding: boolean;
   add(): void;
-  /** A paste of pictures started, so Send waits for them. */
-  pasteStarted(): void;
   /** Pictures the message box pasted, as the field's copies of them. */
   paste(uris: readonly string[], failed: number, tooLarge?: readonly PictureOverLimit[]): void;
   remove(id: string): void;
@@ -43,7 +41,8 @@ export interface ChatFiles {
 type Failure = { problem: ReadProblem | null; failures: number; body?: string; title: string };
 const NO_FAILURE: Failure = { problem: null, failures: 0, title: "" };
 /** A file to save: its picker copy, read again for each try, and the attempt it last sent. */
-type Pending = { file: PickedChatFile; path: string; requestId: string };
+type Pending = { file: PickedChatFile; path: string; requestId: string; answer: string | null };
+type Batch = readonly Pending["answer"][];
 
 /** Deletes the picker's copy of a file, which only this box uses. */
 function discard(uri: string) {
@@ -63,14 +62,22 @@ const failedTitle = (names: readonly string[]) =>
  * file the server refused is reported on its own, without Try again. The picker's copy of a file stays until the file
  * is sent, removed or refused, or the box goes.
  */
-export function useChatFiles(folder: string | null): ChatFiles | null {
+export function useChatFiles(
+  folder: string | null,
+  answer: string | null = null,
+): ChatFiles | null {
   const { signIn, data } = useAccountStores();
-  const [items, setItems] = useState<readonly AddedFile[]>([]);
-  const [adding, setAdding] = useState(0);
+  // A thread keeps its ordinary reply and each answer across composer switches. Late uploads
+  // and retries still belong to the field that picked the file.
+  const [items, setItems] = useState<readonly (AddedFile & { answer: string | null })[]>([]);
+  const [adding, setAdding] = useState<readonly Batch[]>([]);
+  const begin = useCallback((batch: Batch) => {
+    setAdding((current) => [...current, batch]);
+    return () => setAdding((current) => current.filter((each) => each !== batch));
+  }, []);
   const [failure, setFailure] = useState<Failure>(NO_FAILURE);
   const [refusal, setRefusal] = useState<Failure>(NO_FAILURE);
   const [pasteFailure, setPasteFailure] = useState<Failure>(NO_FAILURE);
-  const pending = useRef(0);
   const failed = useRef(new Map<string, Pending>());
   const copies = useRef(new Map<string, string>());
   const removed = useRef(new Set<string>());
@@ -133,7 +140,13 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
         return refuse(workspaceWords.fileOverLimit(file.name, size, MAX_WORKSPACE_UPLOAD_BYTES));
       setItems((current) => [
         ...current,
-        { id, name: file.name, picture: file.picture ? file.uri : null, path: null },
+        {
+          id,
+          answer: pending.answer,
+          name: file.name,
+          picture: file.picture ? file.uri : null,
+          path: null,
+        },
       ]);
       const drop = () => setItems((current) => current.filter((item) => item.id !== id));
       const operations = fileWriteOperations(signIn.client, data.workspaceId);
@@ -144,7 +157,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
           { path: pending.path, requestId: pending.requestId, bytesBase64 },
           newFileRequestId,
           (attempt) => {
-            last = { file, path: attempt.path, requestId: attempt.requestId };
+            last = { ...pending, path: attempt.path, requestId: attempt.requestId };
           },
         );
         if (signal.aborted || !signIn.isCurrent() || !data.isOpen() || removed.current.has(id))
@@ -180,7 +193,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
   const addFiles = useCallback(
     async (files: readonly PickedChatFile[]) => {
       if (folder === null) return;
-      setAdding((count) => count + 1);
+      const finish = begin([answer]);
       try {
         for (const file of files) {
           const name = sanitizeUploadFileName(file.name);
@@ -191,6 +204,7 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
           } else {
             const requestId = newFileRequestId();
             await save(requestId, {
+              answer,
               file: { ...file, name },
               path: chatFilePath(folder, name),
               requestId,
@@ -198,10 +212,10 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
           }
         }
       } finally {
-        setAdding((count) => count - 1);
+        finish();
       }
     },
-    [folder, refused, save],
+    [folder, answer, begin, refused, save],
   );
 
   const add = useCallback(() => {
@@ -225,16 +239,8 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
     });
   }, [addFiles]);
 
-  const pasteStarted = useCallback(() => {
-    pending.current += 1;
-    setAdding((count) => count + 1);
-  }, []);
   const paste = useCallback(
     (uris: readonly string[], failed: number, tooLarge: readonly PictureOverLimit[] = []) => {
-      if (pending.current > 0) {
-        pending.current -= 1;
-        setAdding((count) => count - 1);
-      }
       if (failed > 0)
         setPasteFailure((previous) => ({
           problem: "refused",
@@ -268,14 +274,14 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
     const waiting = [...failed.current.entries()];
     failed.current.clear();
     setFailure((previous) => ({ ...previous, problem: null }));
-    setAdding((count) => count + 1);
+    const finish = begin(waiting.map(([, pending]) => pending.answer));
     try {
       for (const [id, pending] of waiting) await save(id, pending);
     } finally {
       retrying.current = false;
-      setAdding((count) => count - 1);
+      finish();
     }
-  }, [save]);
+  }, [begin, save]);
 
   const scope = `chat-file:${data?.workspaceId ?? "none"}:${box}`;
   useFailureNotice(scope, failure.title, failure, () => void retry());
@@ -302,7 +308,14 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
     () =>
       folder === null
         ? null
-        : { items, adding: adding > 0, add, pasteStarted, paste, remove, sent: forget },
-    [folder, items, adding, add, pasteStarted, paste, remove, forget],
+        : {
+            items: items.filter((item) => item.answer === answer),
+            adding: adding.some((batch) => batch.includes(answer)),
+            add,
+            paste,
+            remove,
+            sent: forget,
+          },
+    [folder, answer, items, adding, add, paste, remove, forget],
   );
 }

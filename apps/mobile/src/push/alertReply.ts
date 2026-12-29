@@ -137,10 +137,11 @@ async function verifiedAnswer(
   return write && { workspaceId, write, stillOpen };
 }
 
-/** An unsent reply's words, held until its question's draft is on disk. */
+/** An unsent reply's words, held until its draft or read-only copy is on disk. */
 export interface RecoveredReply {
-  readonly text: string;
-  placed(): boolean;
+  /** A confirmed discard during a slow save must not bring the words back on screen. */
+  readonly text: string | null;
+  placement(): "question" | "copy" | null;
   /** Whether they are on disk, after another try when they weren't. It never adds them again. */
   save(): Promise<boolean>;
 }
@@ -176,22 +177,25 @@ export async function recoverReply(options: {
   if (!own || !signIn.isCurrent()) return null;
   // An alert that names no question has no draft to hold its words.
   if (!text(workspaceId, 256) || !text(threadId, 256) || !text(messageId, 256))
-    return { text: reply.text, placed: () => false, save: async () => true };
+    return { text: reply.text, placement: () => null, save: async () => true };
   const answers = drafts.answersFor(signIn);
   const key = questionId({ workspaceId, threadId, messageId });
-  let placed = false;
+  // Retry the same write after a storage failure, even if the other draft has since gone.
+  let placed: string | null = null;
   return {
-    text: reply.text,
-    placed: () => placed,
+    get text() {
+      return placed && !answers.get(placed) ? null : reply.text;
+    },
+    placement: () => (placed === null ? null : placed === key ? "question" : "copy"),
     async save() {
       if (!signIn.isCurrent()) return false;
       if (!placed) {
         await answers.load();
-        placed = answers.recover(key, reply.text, withheld() ? reply.id : undefined);
+        placed = answers.recover(key, reply.text, reply.id);
         if (!placed) return false;
       }
       await answers.save();
-      if (!answers.saved(key)) return false;
+      if (!answers.saved(placed)) return false;
       // Kept in both places when this fails, or when the person has just sent it from its chat, which is better than in
       // neither.
       if (withheld())

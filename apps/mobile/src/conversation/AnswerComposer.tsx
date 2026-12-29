@@ -29,13 +29,13 @@ export function AnswerComposer({
   }, [drafts]);
   // A second screen for this question can edit its draft while this one is covered.
   if (!focused || status === "loading") return null;
-  const draft = drafts.get(draftKey);
+  const text = drafts.text(draftKey);
   const problem =
     status === "read-failed"
       ? noticesWords.draftsUnavailable
       : drafts.damaged(draftKey)
         ? noticesWords.draftDamaged
-        : draft?.selection || draft?.notes?.length
+        : text === null
           ? chatWords.answerClosed
           : null;
   if (problem) {
@@ -52,7 +52,7 @@ export function AnswerComposer({
   return (
     <Composer
       {...props}
-      initialText={draft?.otherText ?? ""}
+      initialText={text ?? ""}
       onText={(otherText) => {
         if (mounted.current) drafts.set(draftKey, { selection: null, otherText });
       }}

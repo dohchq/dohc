@@ -69,16 +69,21 @@ describe("a draft", () => {
     const answers = drafts.answersFor(me);
     await answers.load();
     const key = questionId({ workspaceId: "home", threadId: "chat", messageId: "q1" });
-    expect(answers.recover(key, "Tuesday", "r1")).toBe(true);
+    expect(answers.recover(key, "Tuesday", "r1")).toBe(key);
     answers.set(key, { selection: null, otherText: "Tuesday" });
     expect(await drafts.signOutCounts(me)).toEqual({ unsent: 1, replies: new Set(["r1"]) });
     expect(await drafts.signOutCounts(account("b"))).toEqual({ unsent: 0, replies: new Set() });
     answers.set(key, { selection: null, otherText: "Wednesday" });
     expect(await drafts.signOutCounts(me)).toEqual({ unsent: 1, replies: new Set() });
-    expect(answers.recover(key, "Friday", "r2")).toBe(false);
+    const copy = answers.recover(key, "Friday", "r2");
+    expect(answers.get(copy!)?.otherText).toBe("Friday");
     expect(answers.get(key)?.otherText).toBe("Wednesday");
-    expect(await drafts.signOutCounts(me)).toEqual({ unsent: 1, replies: new Set() });
+    expect(await drafts.signOutCounts(me)).toEqual({ unsent: 2, replies: new Set(["r2"]) });
     await saved();
+    expect(await (await relaunch()).signOutCounts(me)).toEqual({
+      unsent: 2,
+      replies: new Set(["r2"]),
+    });
   });
 
   it("is saved while someone goes on typing, and at once when the app leaves the front", async () => {

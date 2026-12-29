@@ -139,7 +139,8 @@ export function verifiedQuestion(
   read: TargetRead | undefined,
 ): VerifiedQuestion | null {
   const shown = shownQuestion(target, read);
-  if (!shown || shown.question.decisionState !== "open") return null;
+  if (!shown || shown.question.decisionState !== "open" || shown.question.deletedAtMs !== undefined)
+    return null;
   if (read?.kind !== "read" || read.post === undefined) return null;
   return { ...shown, post: read.post };
 }
