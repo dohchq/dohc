@@ -3,8 +3,9 @@
 // when something changes.
 
 import { appHtml } from "./apps.ts";
-import { threadHtml, webHtml } from "./garden.ts";
+import { choicesHtml, threadHtml, webHtml } from "./garden.ts";
 import {
+  ROOM_AGENTS,
   words,
   type Ask,
   type Canvas,
@@ -14,6 +15,7 @@ import {
   type Lists,
   type ListView,
   type Message,
+  type RoomAgent,
   type Seed,
   type Widget,
 } from "./content.ts";
@@ -44,6 +46,9 @@ const PATHS = {
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   agent:
     '<path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>',
+  claude: '<path d="M12 6v12M17.2 9 6.8 15M6.8 9l10.4 6"/>',
+  codex: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m7 11 2-2-2-2M11 13h4"/>',
+  opencode: '<path d="m18 16 4-4-4-4M6 8l-4 4 4 4M14.5 4l-5 16"/>',
 } as const;
 export type IconName = keyof typeof PATHS;
 export const icon = (name: IconName, size = 17) =>
@@ -160,8 +165,14 @@ function calendar(list: List) {
     .join("")}</ol></div>`;
 }
 
-export function messageHtml({ who, text, time }: Message) {
-  return `<li>${face(who)}<p><b>${esc(who)}</b> <time>${esc(time)}</time><br>${esc(text)}</p></li>`;
+/** An agent gets the symbol the app shows for its tool. */
+const sender = (who: string) => {
+  const tool = Object.hasOwn(ROOM_AGENTS, who) && ROOM_AGENTS[who as RoomAgent];
+  return tool ? `<i class="cx-face" data-agent="${tool}">${icon(tool)}</i>` : face(who);
+};
+
+export function messageHtml({ who, text, time }: Message, choices = "") {
+  return `<li>${sender(who)}<div><p><b>${esc(who)}</b> <time>${esc(time)}</time><br>${esc(text)}</p>${choices}</div></li>`;
 }
 
 /** The part of the agent's card that changes: the button, then the answer. */
@@ -172,8 +183,19 @@ export function askHtml(ask: Ask, place: string) {
     : `<small>${esc(ask.scope)}</small><button type="button" data-ask ${key}${ask.working ? ' aria-disabled="true"' : ""}>${esc(ask.working ? words.askWorking : words.askButton)}</button>`;
 }
 
-function room({ room: messages, ask }: Canvas, place: string) {
-  return `<div class="cx-room"><ul tabindex="0" aria-label="Messages">${messages.map(messageHtml).join("")}</ul>${ask ? `<section class="cx-ask" aria-label="${esc(words.ask)}"><h3>${icon("agent", 16)}${esc(words.ask)}</h3><p>${esc(ask.question)}</p><div aria-live="polite" data-place="${place}">${askHtml(ask, place)}</div></section>` : ""}<form data-room><input data-key="${place}-say" autocomplete="off" aria-label="${esc(words.roomPlaceholder)}" placeholder="${esc(words.roomPlaceholder)}"><button aria-label="Send">${icon("send", 15)}</button></form></div>`;
+function room({ room: messages, ask, threads = {} }: Canvas, place: string) {
+  const said = messages.map((message) => {
+    const thread = message.asks && threads[message.asks];
+    return messageHtml(
+      message,
+      thread && thread.state === "asks" ? choicesHtml(message.asks!, thread, place) : "",
+    );
+  });
+  const talk = Object.entries(threads).find(([, { by }]) => by);
+  const state = talk?.[1].state;
+  if (talk && state === "working")
+    said.push(`<li class="cx-busy">${sender(talk[1].by!)}<p>${words.askWorking}</p></li>`);
+  return `<div class="cx-room"${state ? ` data-state="${state}"` : ""}><ul tabindex="0" aria-label="Messages">${said.join("")}</ul>${ask ? `<section class="cx-ask" aria-label="${esc(words.ask)}"><h3>${icon("agent", 16)}${esc(words.ask)}</h3><p>${esc(ask.question)}</p><div aria-live="polite" data-place="${place}">${askHtml(ask, place)}</div></section>` : ""}${talk && state === "ready" ? choicesHtml(...talk, place) : `<form data-room><input data-key="${place}-say" autocomplete="off" aria-label="${esc(words.roomPlaceholder)}" placeholder="${esc(words.roomPlaceholder)}"><button aria-label="Send">${icon("send", 15)}</button></form>`}</div>`;
 }
 
 function note(widget: Widget) {

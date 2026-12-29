@@ -1,5 +1,5 @@
-// Pocket Garden: an app that coding agents are building, and the T3 Code threads
-// that show their work. The page plays both from a script.
+// Pocket Garden: an app that coding agents are building, and the threads that
+// show their work: T3 Code widgets, or questions in the canvas's Room. The page plays both from a script.
 
 import type { Canvas, Thread, Widget } from "./content.ts";
 import { esc } from "./view.ts";
@@ -12,20 +12,20 @@ const STATES = {
 } as const;
 
 /** The answers to a question, or a new thread's first message with its Send button. */
-function choicesHtml(id: string, { state, question, choices }: Thread, place: string) {
+export function choicesHtml(id: string, { state, choices }: Thread, place: string) {
   const button = (i: number, label: string) =>
     `<button type="button" data-answer="${id}/${i}" data-key="${place}-${i}">${label}</button>`;
   return state === "ready"
     ? `<div class="cx-draft"><p>${esc(choices![0]!.label)}</p>${button(0, "Send")}</div>`
-    : `<p class="cx-question">${esc(question!)}</p><div class="cx-choices">${choices!.map(({ label }, i) => button(i, esc(label))).join("")}</div>`;
+    : `<div class="cx-choices">${choices!.map(({ label }, i) => button(i, esc(label))).join("")}</div>`;
 }
 
 export function threadHtml(widget: Widget, { threads }: Canvas, place: string) {
   const id = widget.thread!;
   const thread = threads![id]!;
-  const said = thread.said.map((text) => `<p>${esc(text)}</p>`).join("");
-  const waits = thread.state === "asks" || thread.state === "ready";
-  return `<div class="cx-thread" data-state="${thread.state}"><p class="cx-thread-top">T3 Code<b>${STATES[thread.state]}</b></p>${said}${waits ? choicesHtml(id, thread, place) : ""}${thread.answer ? `<p class="cx-yours">${esc(thread.answer)}</p>` : ""}${thread.reply ? `<p>${esc(thread.reply)}</p>` : ""}</div>`;
+  const said = (thread.said ?? []).map((text) => `<p>${esc(text)}</p>`).join("");
+  const asks = thread.state === "asks";
+  return `<div class="cx-thread" data-state="${thread.state}"><p class="cx-thread-top">T3 Code<b>${STATES[thread.state]}</b></p>${said}${asks ? `<p class="cx-question">${esc(thread.question!)}</p>${choicesHtml(id, thread, place)}` : ""}${thread.answer ? `<p class="cx-yours">${esc(thread.answer)}</p>` : ""}${thread.reply ? `<p>${esc(thread.reply)}</p>` : ""}</div>`;
 }
 
 const PLANTS = [
@@ -57,8 +57,8 @@ const list = () =>
 /** The page for a new version. It follows the note beside it. */
 function release({ threads, lines = [] }: Canvas) {
   const [title = "", ...news] = lines;
-  const { answer, reply } = threads!.draft!;
-  return `<div class="garden" data-page="release" data-time="6 pm"><h3>Pocket Garden${reply ? ` ${esc(answer!)}` : ""}</h3><i class="garden-sky" aria-hidden="true"></i><p class="garden-row" aria-hidden="true">${PLANTS.map((_, i) => `<i data-plant="${i}" data-well></i>`).join("")}</p><h4>${esc(title)}</h4><ul>${news.map((line) => `<li>${esc(line)}</li>`).join("")}</ul></div>`;
+  const { answer, state } = threads!.draft!;
+  return `<div class="garden" data-page="release" data-time="6 pm"><h3>Pocket Garden${state === "done" ? ` ${esc(answer!)}` : ""}</h3><i class="garden-sky" aria-hidden="true"></i><p class="garden-row" aria-hidden="true">${PLANTS.map((_, i) => `<i data-plant="${i}" data-well></i>`).join("")}</p><h4>${esc(title)}</h4><ul>${news.map((line) => `<li>${esc(line)}</li>`).join("")}</ul></div>`;
 }
 
 /** What a browser widget shows. */

@@ -24,10 +24,20 @@ export interface List {
 }
 export type Lists = Record<string, List>;
 
+/** The coding agents that can answer in a Room, with the symbol the app gives each. */
+export const ROOM_AGENTS = {
+  "Claude Code": "claude",
+  Codex: "codex",
+  OpenCode: "opencode",
+} as const;
+export type RoomAgent = keyof typeof ROOM_AGENTS;
+
 export interface Message {
   who: string;
   text: string;
   time: string;
+  /** The thread whose question it asks. Its choices go below the message. */
+  asks?: string;
 }
 
 /** x, y, width and height in canvas pixels. */
@@ -62,11 +72,14 @@ export interface Widget {
   time?: string;
 }
 
-/** A coding agent's thread in T3 Code. The page plays it from a script. */
+/** A coding agent's thread. The page plays it from a script. */
 export interface Thread {
+  /** The agent, when it talks in the canvas's Room. Any other thread is a T3 Code widget. */
+  by?: RoomAgent;
   /** A ready thread has a first message to send. */
   state: "ready" | "working" | "asks" | "done";
-  said: string[];
+  /** What a T3 Code widget shows it said. A Room keeps its own messages. */
+  said?: string[];
   question?: string;
   /** The answers to its question. One can name the browser widget to keep. */
   choices?: readonly { label: string; reply: string; keeps?: string }[];
@@ -193,7 +206,6 @@ const canvases: Canvas[] = [
       },
       reminders: {
         state: "asks",
-        said: [],
         question: "When should watering reminders arrive?",
         choices: [
           { label: "8 am", reply: "Reminders are set for 8 am." },
@@ -414,7 +426,7 @@ export const words = {
   newNote: "Start writing…",
   roomPlaceholder: "Message the Room…",
   ask: "Ask my agent",
-  askButton: "Ask",
+  askButton: "Ask Claude Code",
   askWorking: "Working…",
   answerAgent: "Answer your <span>T3 Code </span>agent",
   library: "Library",

@@ -317,7 +317,7 @@ it("stops the agent when the demo is reset", () => {
   vi.runAllTimers();
   expect(get(card("planner")).textContent).toContain("2 of 4");
   expect(get(card("plan")).textContent).not.toContain(trip.ask!.line);
-  expect(get("[data-ask]").textContent).toBe("Ask");
+  expect(get("[data-ask]").textContent).toBe("Ask Claude Code");
 });
 
 const app = () => get(card("app")).textContent;

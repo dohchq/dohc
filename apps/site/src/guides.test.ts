@@ -68,9 +68,13 @@ it("starts each canvas with the widget that creates its list", () => {
 
 it("pairs every example with its own download and setup steps", () => {
   const gallery = routes.get("/examples")!.html;
-  for (const { slug } of labs) {
+  expect(labs.map(({ tool }) => tool)).toEqual(["T3 Code", "Claude Code", "Codex", "OpenCode"]);
+  for (const { slug, tool } of labs) {
     expect(gallery).toContain(`href="/examples/${slug}"`);
     const page = routes.get(`/examples/${slug}`)!;
+    expect(page.def.title).toContain(tool);
+    expect(page.markdown).toContain(`${tool} runs`);
+    expect(page.markdown).not.toContain("{{tool}}");
     expect(page.headingIds.has("set-it-up")).toBe(true);
     expect(page.html).not.toContain(`/downloads/${slug}.zip`);
   }

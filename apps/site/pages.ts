@@ -98,7 +98,7 @@ const apps = [
 
 const guidedExamples = [...projects, ...apps];
 const exampleSections: [string, ...string[]][] = [
-  ["With T3 Code", ...labs.map(({ slug }) => `/examples/${slug}`)],
+  ["Coding agents", ...labs.map(({ slug }) => `/examples/${slug}`)],
   ["Projects", "/examples", ...projects.map(({ slug }) => `/examples/${slug}`)],
   ["In your browser", ...kits.map(({ slug }) => `/examples/${slug}`)],
   ["Apps", ...apps.map(({ slug }) => `/examples/${slug}`)],
@@ -340,12 +340,12 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "Example canvases | dohc",
     "Plan a trip with friends, run a print shop or keep a reading journal. Download a project for dohc or try a canvas in your browser.",
   ],
-  ...labs.map(({ slug, title, lead }): PageSpec => [
+  ...labs.map(({ slug, tool, title, lead }): PageSpec => [
     `/examples/${slug}`,
-    "apps/site/content/examples/t3-code.md",
+    `apps/site/content/examples/${tool === "T3 Code" ? "t3-code" : "room-agent"}.md`,
     "examples",
     title,
-    `${title} with T3 Code | dohc examples`,
+    `${title} with ${tool} | dohc examples`,
     lead,
   ]),
   ...kits.map(({ slug, title, lead }): PageSpec => [
@@ -767,7 +767,8 @@ export function renderGeneratedPage(
   const gallery = page.route === "/examples";
   const kit = kits.find((item) => page.route === `/examples/${item.slug}`);
   const lab = labs.find((item) => page.route === `/examples/${item.slug}`);
-  if (lab) assembled = `# ${lab.title}\n\n${lab.lead}\n\n${assembled}`;
+  if (lab)
+    assembled = `# ${lab.title}\n\n${lab.lead}\n\n${assembled.replaceAll("{{tool}}", lab.tool)}`;
   const app = guidedExamples.find((item) => page.route === `/examples/${item.slug}`);
   const project = app && "firstWidget" in app ? app : undefined;
   if (gallery) {

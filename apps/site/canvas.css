@@ -281,6 +281,13 @@
 .cx-room li .cx-face { flex: none; width: 27px; height: 27px; margin-top: 2px; }
 .cx-room time { font-size: 11.5px; color: var(--cx-muted); margin-left: 3px; }
 .cx-room b { font-weight: 620; }
+.cx-room li > div { flex: 1; min-width: 0; }
+.cx-room .cx-choices { margin-top: 10px; }
+.cx-room .cx-draft { flex: none; margin: 4px 10px 10px; }
+.cx-room .cx-busy { align-items: center; color: var(--cx-muted); }
+.cx-face[data-agent] { color: light-dark(#bc542c, #ff986c); background: color-mix(in srgb, currentColor 13%, transparent); border-radius: 8px; }
+.cx-face[data-agent='codex'] { color: light-dark(#1669bd, #81baff); }
+.cx-face[data-agent='opencode'] { color: var(--cx-ink); }
 .cx-room form { display: flex; margin: 4px 10px 10px; padding: 4px 4px 4px 12px; border: 1px solid var(--cx-line); border-radius: 14px; background: color-mix(in srgb, var(--cx-ink) 3%, transparent); }
 .cx-room form:focus-within { border-color: var(--cx-accent); }
 .cx-room input { flex: 1; min-width: 0; border: 0; background: none; outline: none !important; }
@@ -389,7 +396,7 @@
   .cx-library { grid-template-columns: repeat(3, minmax(0, 82px)); }
 }
 
-/* ---------- T3 Code threads, and the app they build ---------- */
+/* ---------- Coding agents, and the app they build ---------- */
 
 .cx-thread { padding: 13px 16px 16px; }
 .cx-thread p + p { margin-top: 8px; }
@@ -448,9 +455,9 @@
 }
 @keyframes upright { from { rotate: 180deg; } }
 @keyframes at-work { 50% { opacity: 1; } }
-.cx .cx-draft { margin-top: 11px; }
-.cx-draft { display: grid; gap: 14px; padding: 13px 14px; border-radius: 14px; background: var(--cx-hover); }
-.cx .cx-draft button { justify-content: center; justify-self: end; gap: 7px; min-height: 38px; padding: 0 15px; border: 0; border-radius: 11px; color: var(--cx-card); background: var(--cx-accent); font-weight: 620; }
+.cx-draft { display: flex; align-items: end; gap: 12px; padding: 8px 8px 8px 14px; border-radius: 14px; background: var(--cx-hover); }
+.cx-draft p { flex: 1; align-self: center; }
+.cx .cx-draft button { justify-content: center; min-height: 38px; padding: 0 15px; border: 0; border-radius: 11px; color: var(--cx-card); background: var(--cx-accent); font-weight: 620; }
 .cx .cx-draft button:hover { background: color-mix(in srgb, var(--cx-accent) 86%, var(--cx-ink)); }
 .cx-body:has([data-state='ready']) { box-shadow: 0 0 0 2.5px var(--cx-accent), 0 12px 26px -15px var(--cx-depth); }
 .cx-card[data-dropped] .garden { opacity: .4; }
@@ -484,7 +491,7 @@
     .garden li button { margin-top: 3px; padding: 0 8px; font-size: 12px; }
     .garden-reminder { margin: 5px 7px 7px; padding: 3px 10px; font-size: 12px; }
     .cx-thread { padding-block: 10px 8px; }
-    .cx-draft { padding: 10px 12px; gap: 8px; }
+    .cx-card[data-spot] { scale: 1.02; }
     .garden[data-page='list'] h3 { padding-bottom: 8px; }
     .garden[data-page='list'] li { padding: 7px 0; }
     .garden[data-page='list'] ul { padding: 0 13px; }

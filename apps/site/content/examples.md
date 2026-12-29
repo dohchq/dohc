@@ -1,8 +1,8 @@
 # Canvas examples
 
-## Build an app with T3 Code
+## Build an app with your coding agent
 
-Try four ways to work on Pocket Garden, a plant-watering app. Agent replies are scripted.
+Try four coding tools on Pocket Garden, a plant-watering app. Agent replies are scripted.
 
 {{labs}}
 

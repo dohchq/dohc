@@ -41,6 +41,7 @@ const PAPERS: readonly PaperStyle[] = ["Paper", "Mint", "Dusk", "Lakeside"];
 const viewName = (view: ListView) => view[0]!.toUpperCase() + view.slice(1);
 const SVG = "http://www.w3.org/2000/svg";
 const STEP = 19;
+const now = () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 export function startCanvas(shell: HTMLElement, seed: Seed) {
   loadLists(seed.lists);
@@ -345,7 +346,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     });
   }
 
-  // The T3 Code threads -----------------------------------------------------
+  // The coding agents -------------------------------------------------------
 
   const garden = () => canvases.find((c) => c.threads);
   const hint = shell.querySelector<HTMLElement>('[data-hint="garden"]');
@@ -360,10 +361,15 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const home = garden()!;
     const waits = Object.values(home.threads!).some(({ state }) => state === "asks");
     for (const widget of home.widgets) {
-      if (widget.kind !== "thread" && widget.kind !== "web") continue;
+      if (!["thread", "web", "room"].includes(widget.kind)) continue;
       const body = planes.get(home.id)?.querySelector(`[data-widget="${widget.id}"] .cx-body`);
       const html = bodyHtml(widget, home, lists);
-      if (body && body.innerHTML !== html) repaint(body, html);
+      if (!body || body.innerHTML === html) continue;
+      const unsent = body.querySelector("input")?.value;
+      repaint(body, html);
+      if (widget.kind !== "room") continue;
+      if (unsent) body.querySelector("input")!.value = unsent;
+      latest(planes.get(home.id)!);
     }
     if (!waits) tabs.querySelector(".cx-needs")?.remove();
     if (hint) hint.innerHTML = waits ? words.answerAgent : "Try the print fair";
@@ -378,7 +384,8 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
   function finish(id: string, reply: string, keeps?: string) {
     const thread = garden()!.threads![id]!;
     thread.state = "done";
-    thread.reply = reply;
+    if (thread.by) garden()!.room.push({ who: thread.by, text: reply, time: now() });
+    else thread.reply = reply;
     drawGarden();
     progress(thread, 2);
     const pages = [
@@ -401,9 +408,10 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const thread = garden()!.threads![id]!;
     if (thread.state !== "asks" && thread.state !== "ready") return;
     const { label, reply, keeps } = thread.choices![Number(choice)]!;
-    if (thread.question) thread.said.push(thread.question);
     thread.state = "working";
     thread.answer = label;
+    if (thread.by) garden()!.room.push({ who: "You", text: label, time: now() });
+    else (thread.said ??= []).push(thread.question!);
     drawGarden();
     progress(thread, 1);
     later(1500, () => finish(id, reply, keeps));
@@ -883,8 +891,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const input = form.querySelector("input")!;
     const text = input.value.trim();
     if (!text) return;
-    const time = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    const message = { who: "You", text, time };
+    const message = { who: "You", text, time: now() };
     canvas().room.push(message);
     for (const list of plane().querySelectorAll('[data-kind="room"] ul')) {
       list.insertAdjacentHTML("beforeend", messageHtml(message));

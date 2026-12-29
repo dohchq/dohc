@@ -4,8 +4,8 @@ import { startCanvas } from "./canvas.ts";
 import { labs } from "./lab.ts";
 import { shellHtml } from "./view.ts";
 
-const get = (selector: string) => {
-  const found = document.querySelector<HTMLElement>(selector);
+const get = <T extends HTMLElement = HTMLElement>(selector: string) => {
+  const found = document.querySelector<T>(selector);
   if (!found) throw new Error(`Nothing matches ${selector}`);
   return found;
 };
@@ -35,9 +35,16 @@ it("fixes the cactus in the app and on the board once you send the message", () 
   const column = (name: string) => get(`${card("bugs")} [data-column="${name}"]`).textContent;
   expect(column("To do")).toContain("Cactus");
   expect(get("[data-turned]").dataset.turned).toBe("down");
-  get(`${card("cactus")} [data-answer]`).click();
+  const room = () => get(card("room")).textContent;
+  expect(document.querySelector("[data-room]")).toBeNull();
+  get(`${card("room")} [data-answer]`).click();
   expect(column("Working")).toContain("Cactus");
+  expect(room()).toContain("Working…");
+  get<HTMLInputElement>("[data-room] input").value = "Thanks";
   vi.advanceTimersByTime(1500);
+  expect(room()).toContain("Fixed. The cactus is upright again.");
+  expect(room()).not.toContain("Working…");
+  expect(get<HTMLInputElement>("[data-room] input").value).toBe("Thanks");
   expect(column("Fixed")).toContain("Cactus");
   expect(get("[data-turned]").dataset.turned).toBe("up");
   get('[data-do="reset"]').click();
@@ -53,6 +60,9 @@ it("keeps the design you pick and fades the other", () => {
   expect(get(card("before")).hasAttribute("data-dropped")).toBe(true);
   expect(get(card("after")).hasAttribute("data-dropped")).toBe(false);
   expect(document.querySelector(".cx-needs")).toBeNull();
+  const said = [...document.querySelectorAll(`${card("room")} li`)].map((li) => li.textContent);
+  expect(said.at(-2)).toContain("After");
+  expect(said.at(-1)).toContain("I’ll keep the new shelf.");
 });
 
 it("shows your edits and version on the release page", () => {
