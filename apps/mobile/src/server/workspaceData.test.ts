@@ -14,6 +14,7 @@ import {
   PREFETCH_MAX,
   views,
   type ReadCache,
+  type WorkspaceData,
 } from "./workspaceData";
 import { FEED_HOLD_MS } from "./workspaceReads";
 
@@ -39,12 +40,24 @@ const groups = (...entries: [string, string[]][]) => ({
     threads: threads.map((thread) => ({
       id: thread,
       title: "",
+      lane: "chat",
       messageCount: 1,
       unreadCount: 0,
       updatedAtMs: 1,
     })),
   })),
 });
+/** `result` as a server answers it for a request's arguments: with only the threads it asks for, when it names any. */
+const asked = (result: { ok: boolean; groups: { threads: { id: string }[] }[] }, body: unknown) => {
+  const { threads } = body as { threads?: string[] };
+  return {
+    ...result,
+    groups: result.groups.map((group) => ({
+      ...group,
+      threads: group.threads.filter(({ id }) => !threads || threads.includes(id)),
+    })),
+  };
+};
 const message = (id: string, threadId: string, body: string) => ({
   id,
   threadId,
@@ -417,8 +430,8 @@ describe("the change feed", () => {
     server.on("POST", "/sync/ws-a/ops/listFiles", () =>
       ops(files(["notes/a.md", "object-a"], ["b.md", "object-b"]), now),
     );
-    server.on("POST", "/sync/ws-a/ops/groupsFull", () =>
-      ops(groups(["channel-1", ["thread-1"]], ["channel-2", ["thread-2"]]), now),
+    server.on("POST", "/sync/ws-a/ops/groupsFull", ({ body }) =>
+      ops(asked(groups(["channel-1", ["thread-1"]], ["channel-2", ["thread-2"]]), body), now),
     );
     server.on("POST", "/sync/ws-a/ops/chat", ({ body }) => {
       const args = body as { threadId?: string; group?: string };
@@ -469,7 +482,7 @@ describe("the change feed", () => {
     await vi.waitFor(() =>
       expect(reads().slice(before).sort()).toEqual([
         JSON.stringify(["chat", { threadId: "thread-1" }]),
-        JSON.stringify(["groupsFull", {}]),
+        JSON.stringify(["groupsFull", { threads: ["thread-1"] }]),
       ]),
     );
 
@@ -643,6 +656,272 @@ describe("what the feed says changed", () => {
       expect(heard).toEqual([{ files: ["object-a"] }, { files: ["object-a"] }, null]),
     );
     stop();
+    data.stop();
+  });
+});
+
+describe("the chat list as the feed names threads", () => {
+  const path = "/sync/ws-a/ops/groupsFull";
+  type Row = {
+    id: string;
+    title: string;
+    lane?: string;
+    messageCount: number;
+    unreadCount: number;
+  };
+  const row = (id: string, unreadCount = 0, lane = "chat"): Row => ({
+    id,
+    title: `Title ${id}`,
+    lane,
+    messageCount: 3 + unreadCount,
+    unreadCount,
+  });
+
+  /** A server that answers what its list holds as each request arrives, and wakes the feed on each `change`. */
+  function chatServer(old = false) {
+    const server = testServer();
+    const names = new Map([
+      ["g1", "Plans"],
+      ["g2", "Trips"],
+    ]);
+    const lists = new Map<string, Row[]>([
+      ["g1", [row("a", 2), row("b", 0, "posts"), row("c")]],
+      ["g2", [row("d", 1, "posts"), row("e")]],
+    ]);
+    let seq = 1;
+    let waiting = deferred<Answer>();
+    const cursor = () => `0.${seq}.0`;
+    const now = (body: unknown) => {
+      if (old && Object.hasOwn(body as object, "threads"))
+        return { status: 400, body: { ok: false, code: "bad_request" } };
+      const all = [...lists].map(([id, threads]) => ({
+        ...groups([id, []]).groups[0]!,
+        name: names.get(id)!,
+        threadCount: threads.length,
+        threads: threads.map((each) => ({ ...each, updatedAtMs: 1 })),
+      }));
+      return ops(asked({ ok: true, groups: all }, body), cursor());
+    };
+    server.on("POST", path, ({ body }) => now(body));
+    server.on("GET", feedPath("ws-a", cursor()), () => waiting.promise);
+    return {
+      server,
+      names,
+      lists,
+      now,
+      change(...chats: string[]) {
+        seq += 1;
+        const last = waiting;
+        waiting = deferred();
+        const next = waiting;
+        server.on("GET", feedPath("ws-a", cursor()), () => next.promise);
+        last.resolve(feed({ cursor: cursor(), changed: { chats } }));
+      },
+      asks: () =>
+        server.calls
+          .filter((call) => call.path === path)
+          .map((call) => (call.body as { threads?: string[] }).threads?.slice().sort() ?? "all"),
+    };
+  }
+  /** Each chat without the order of its threads, which nothing shows. */
+  const shown = (value: readonly { threadIds: readonly string[] }[] | null | undefined) =>
+    value?.map((group) =>
+      Object.fromEntries(
+        Object.entries(group).map(([key, each]) => [
+          key,
+          Array.isArray(each) ? [...each].sort() : each,
+        ]),
+      ),
+    );
+  /** Waits for the store to show what a whole read answers now. */
+  async function showsAll({ server }: ReturnType<typeof chatServer>, data: WorkspaceData) {
+    await vi.waitFor(async () => {
+      expect(data.state(views.chats)).toMatchObject({ loading: false, problem: null });
+      // Asked of the route itself, so it isn't one of the phone's reads.
+      const whole = await views.chats.read(
+        testSignIn({ ...server, fetch: wholeFetch(server) }).client,
+        "ws-a",
+        new AbortController().signal,
+      );
+      expect(shown(data.state(views.chats).value)).toEqual(shown(whole.value));
+    });
+  }
+  const wholeFetch =
+    (server: Server): Server["fetch"] =>
+    async (url, init) => {
+      const before = server.calls.length;
+      const answer = server.fetch(url, init);
+      server.calls.splice(before, 1);
+      return answer;
+    };
+
+  it("asks only for those threads, and shows what a whole read would", async () => {
+    const chat = chatServer();
+    const { data } = open(chat.server);
+    data.subscribe(views.chats, () => {});
+    await showsAll(chat, data);
+
+    // A message, a thread read elsewhere, and a new thread.
+    const [plans, trips] = [chat.lists.get("g1")!, chat.lists.get("g2")!];
+    plans[2] = row("c", 1);
+    chat.change("c");
+    await showsAll(chat, data);
+    plans[0] = row("a");
+    chat.change("a");
+    await showsAll(chat, data);
+    trips.unshift(row("f", 1, "posts"));
+    chat.change("f");
+    await showsAll(chat, data);
+    // A move, a delete, and a rename that the feed left unnamed beside a named thread.
+    trips.push(plans.splice(1, 1)[0]!);
+    chat.change("b");
+    await showsAll(chat, data);
+    trips.splice(1, 1);
+    chat.names.set("g1", "Launch");
+    chat.change("d");
+    await showsAll(chat, data);
+    // A deleted chat, with a comment on a file, which is in no chat.
+    chat.lists.delete("g1");
+    chat.change("a", "c", "file-comment");
+    await showsAll(chat, data);
+    expect(chat.asks()).toEqual([
+      "all",
+      ["c"],
+      ["a"],
+      ["f"],
+      ["b"],
+      ["d"],
+      ["a", "c", "file-comment"],
+    ]);
+    data.stop();
+  });
+
+  it("reads the whole list when the feed names no thread, a chat is new, or the count is off", async () => {
+    const chat = chatServer();
+    const { data } = open(chat.server);
+    data.subscribe(views.chats, () => {});
+    await showsAll(chat, data);
+    chat.names.set("g2", "Journeys");
+    chat.change();
+    await showsAll(chat, data);
+    chat.names.set("g3", "Food");
+    chat.lists.set("g3", [row("x", 1), row("y", 1)]);
+    chat.change("x");
+    await showsAll(chat, data);
+    chat.lists.get("g3")!.pop();
+    chat.change("a");
+    await showsAll(chat, data);
+    expect(chat.asks()).toEqual(["all", "all", ["x"], "all", ["a"], "all"]);
+    data.stop();
+  });
+
+  it("keeps every thread named while a read is on its way, and after one fails", async () => {
+    const chat = chatServer();
+    const { data } = open(chat.server);
+    data.subscribe(views.chats, () => {});
+    await showsAll(chat, data);
+    const plans = chat.lists.get("g1")!;
+
+    // The first answer holds only `a`, though its cursor says the server had reached `c` and `e` too.
+    const slow = deferred<Answer>();
+    chat.server.on("POST", path, () => slow.promise);
+    plans[0] = row("a", 5);
+    chat.change("a");
+    await vi.waitFor(() => expect(chat.asks()).toHaveLength(2));
+    plans[2] = row("c", 1);
+    chat.change("c");
+    chat.lists.get("g2")![1] = row("e", 4);
+    chat.change("e");
+    await settled();
+    chat.server.on("POST", path, ({ body }) => chat.now(body));
+    slow.resolve(chat.now({ threads: ["a"] }));
+    await vi.waitFor(() => expect(chat.asks()).toHaveLength(3));
+    await showsAll(chat, data);
+    expect(chat.asks()).toEqual(["all", ["a"], ["c", "e"]]);
+
+    chat.server.on("POST", path, "offline");
+    plans[0] = row("a", 6);
+    chat.change("a");
+    await vi.waitFor(() => expect(data.state(views.chats).problem).toBe("offline"));
+    chat.server.on("POST", path, ({ body }) => chat.now(body));
+    plans[2] = row("c", 2);
+    chat.change("c");
+    await showsAll(chat, data);
+    expect(chat.asks().slice(3)).toEqual([["a"], "all"]);
+    data.stop();
+  });
+
+  it.each([false, true])(
+    "refreshes missing post lanes before merging thread changes (reopen %s)",
+    async (reopen) => {
+      const chat = chatServer();
+      const cache = createReadCache();
+      const plans = chat.lists.get("g1")!;
+      const post = plans[1]!;
+      // Without a lane the older server's post looks like a chat in the saved list.
+      plans[1] = { ...post };
+      delete plans[1]!.lane;
+      let { data } = open(chat.server, "ws-a", cache);
+      data.subscribe(views.chats, () => {});
+      await showsAll(chat, data);
+      if (reopen) {
+        data.stop();
+        data = open(chat.server, "ws-a", cache).data;
+        data.subscribe(views.chats, () => {});
+        expect(data.state(views.chats).fromCache).toBe(true);
+      }
+
+      plans[1] = post;
+      plans[0] = row("a", 3);
+      chat.change("a");
+      await showsAll(chat, data);
+      plans[2] = row("c", 1);
+      chat.change("c");
+      await showsAll(chat, data);
+      expect(chat.asks()).toEqual(["all", "all", ["c"]]);
+      data.stop();
+    },
+  );
+
+  it("asks a server without the argument once, then reads the whole list each time", async () => {
+    const chat = chatServer(true);
+    const { data } = open(chat.server);
+    data.subscribe(views.chats, () => {});
+    await showsAll(chat, data);
+    for (const unread of [1, 2]) {
+      chat.lists.get("g1")![2] = row("c", unread);
+      chat.change("c");
+      await showsAll(chat, data);
+    }
+    expect(chat.asks()).toEqual(["all", ["c"], "all", "all"]);
+    data.stop();
+  });
+
+  it("asks for a thread whose read mark the server took, so its count stays gone", async () => {
+    const chat = chatServer();
+    chat.server.on("POST", "/sync/ws-a/ops/markRead", () => {
+      chat.lists.get("g1")![0] = row("a");
+      return ops({ ok: true }, "0.1.0");
+    });
+    const { data } = open(chat.server);
+    data.subscribe(views.chats, () => {});
+    await showsAll(chat, data);
+    // A read is on its way as the mark lands, and the feed names another thread before the mark's own row.
+    const slow = deferred<Answer>();
+    chat.server.on("POST", path, () => slow.promise);
+    chat.change("e");
+    await vi.waitFor(() => expect(chat.asks()).toHaveLength(2));
+    const before = chat.now({ threads: ["e"] });
+    const seen: (number | undefined)[] = [];
+    data.subscribe(views.chats, () => seen.push(data.state(views.chats).value?.[0]?.unreadCount));
+    await data.markRead("a", "message-1", true);
+    chat.change("d");
+    await settled();
+    chat.server.on("POST", path, ({ body }) => chat.now(body));
+    slow.resolve(before);
+    await vi.waitFor(() => expect(chat.asks().length).toBeGreaterThan(2));
+    await showsAll(chat, data);
+    expect(seen.every((unread) => unread === 0)).toBe(true);
     data.stop();
   });
 });

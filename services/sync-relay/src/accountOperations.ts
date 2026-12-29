@@ -94,6 +94,19 @@ type PhoneGroupsResult =
       >;
     });
 
+/** The whole list's answer, already filtered for the caller, with only the asked threads in it. `threadCount` stays whole. */
+function onlyThreads(result: GroupsResult, asked: readonly string[] | undefined): GroupsResult {
+  if (!asked || !result.ok) return result;
+  const wanted = new Set(asked);
+  return {
+    ...result,
+    groups: result.groups.map((group) => ({
+      ...group,
+      threads: group.threads.filter((thread) => wanted.has(thread.id)),
+    })),
+  };
+}
+
 function phoneGroups(names: Map<string, string> | null, result: GroupsResult): PhoneGroupsResult {
   if (names === null || !result.ok) return result;
   return phoneWire("groupsFull", {
@@ -363,7 +376,10 @@ async function answer(
       case "threads":
         return await listGroupThreads(chats, { group: request.args.group, reader: null });
       case "groupsFull":
-        return phoneWire("groupsFull", await listGroupsWithThreads(chats));
+        return phoneWire(
+          "groupsFull",
+          onlyThreads(await listGroupsWithThreads(chats), request.args.threads),
+        );
       case "fileChats":
         return phoneWire("fileChats", await listFileChats(chats, request.args.path, PLATFORM));
       case "chat": {

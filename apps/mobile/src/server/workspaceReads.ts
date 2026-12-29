@@ -12,6 +12,8 @@ import { createSharedFlights, REQUEST_TIMEOUT_MS, ServerError, type ServerClient
 export interface Read<T> {
   readonly value: T;
   readonly cursor: string;
+  /** An older server left out thread lanes. The next chat refresh must read all of them. */
+  readonly missingChatLanes?: true;
 }
 
 /** A cursor as the server writes one: the log floor, the log and the live-edit journal. */
@@ -127,23 +129,101 @@ export const ChatGroup = z.object({
 export type ChatGroup = Model<typeof ChatGroup>;
 
 /** The workspace's groups, person chats and agent chats, with the account's unread counts. A phone's read never creates General. */
-export function readChats(
+export async function readChats(
   client: ServerClient,
   workspaceId: string,
   signal: AbortSignal,
 ): Promise<Read<readonly ChatGroup[]>> {
-  return operation(
+  const read = await operation(
     client,
     workspaceId,
     "groupsFull",
     {},
     (result) => {
       const answer = parse(PHONE_READS.groupsFull, result);
-      const groups = answer?.ok ? answer.groups.map(chatGroup) : null;
-      return groups?.every((group) => group !== null) ? groups : null;
+      if (!answer?.ok) return null;
+      const groups = answer.groups.map(chatGroup);
+      if (!groups.every((group) => group !== null)) return null;
+      return { groups, missingChatLanes: missingLanes(answer.groups) };
     },
     signal,
   );
+  return {
+    value: read.value.groups,
+    cursor: read.cursor,
+    ...(read.value.missingChatLanes ? { missingChatLanes: true } : {}),
+  };
+}
+
+const missingLanes = (groups: readonly GroupAnswer[]) =>
+  groups.some((group) => group.threads.some((thread) => thread.lane === undefined));
+
+/**
+ * `previous` with only the threads in `changed` read again. The server answers every Group, so a rename, a new order or
+ * a deleted Group shows too. Rejects as `invalid` when the answer doesn't add up to a whole list: a Group `previous`
+ * lacks, or one whose thread count says something else changed. A server too old for the argument refuses with a 400.
+ */
+export function readChangedChats(
+  client: ServerClient,
+  workspaceId: string,
+  previous: readonly ChatGroup[],
+  changed: ReadonlySet<string>,
+  signal: AbortSignal,
+): Promise<Read<readonly ChatGroup[]>> {
+  return operation(
+    client,
+    workspaceId,
+    "groupsFull",
+    { threads: [...changed] },
+    (result) => {
+      const answer = parse(PHONE_READS.groupsFull, result);
+      if (!answer?.ok || missingLanes(answer.groups)) return null;
+      const before = new Map(previous.map((group) => [group.id, group]));
+      const groups = answer.groups.map((group) => {
+        const last = before.get(group.id);
+        const next = chatGroup(group);
+        const merged = last && next && mergeThreads(last, next, changed);
+        return merged && merged.threadIds.length === group.threadCount ? merged : null;
+      });
+      return groups.every((group) => group !== null) ? groups : null;
+    },
+    signal,
+  );
+}
+
+/** `next`, which lists only the threads in `changed`, with every other thread of `last`. */
+function mergeThreads(
+  last: ChatGroup,
+  next: ChatGroup,
+  changed: ReadonlySet<string>,
+): ChatGroup | null {
+  const ids = (from: readonly string[] = [], to: readonly string[] = []) => [
+    ...to,
+    ...from.filter((id) => !changed.has(id)),
+  ];
+  const byThread = <V>(
+    from: Readonly<Record<string, V>> = {},
+    to: Readonly<Record<string, V>> = {},
+  ) =>
+    Object.fromEntries([
+      ...Object.entries(to),
+      ...Object.entries(from).filter(([id]) => !changed.has(id)),
+    ]);
+  const postThreadIds = ids(last.postThreadIds, next.postThreadIds);
+  const unreadByThread = byThread(last.unreadByThread, next.unreadByThread);
+  const unreadCount = Object.values(unreadByThread).reduce((sum, count) => sum + count, 0);
+  if (!Number.isSafeInteger(unreadCount)) return null;
+  return {
+    ...next,
+    threadIds: ids(last.threadIds, next.threadIds),
+    ...(postThreadIds.length > 0
+      ? { postThreadIds, postTitles: byThread(last.postTitles, next.postTitles) }
+      : {}),
+    unreadCount,
+    unreadThreadIds: ids(last.unreadThreadIds, next.unreadThreadIds),
+    unreadByThread,
+    messagesByThread: byThread(last.messagesByThread, next.messagesByThread),
+  };
 }
 
 type GroupAnswer = Extract<z.output<typeof PHONE_READS.groupsFull>, { ok: true }>["groups"][number];

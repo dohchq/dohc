@@ -257,6 +257,9 @@ export {
 /** How many people a page people read names, few enough to show whole on a small screen in large text. */
 export const PHONE_PAGE_PEOPLE_MAX = 5;
 
+/** How many threads one `groupsFull` may ask for by ID. A phone behind by more reads them all. */
+export const PHONE_CHAT_THREADS_MAX = 100;
+
 export const PHONE_READS = {
   listFiles: z.discriminatedUnion("ok", [
     z.object({
@@ -304,6 +307,8 @@ export const PHONE_READS = {
           type: z.optional(z.enum(["posts", "chat", "both"])).catch(undefined),
           fileFolder: z.optional(z.nullable(z.string())).catch(undefined),
           archived: z.optional(z.literal(true)).catch(undefined),
+          /** Every thread the Group has, though a read that asks for some by ID lists only those in `threads`. */
+          threadCount: z.optional(count).catch(undefined),
           threads: z.array(
             z.object({
               id,

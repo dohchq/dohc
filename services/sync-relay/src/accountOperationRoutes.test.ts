@@ -669,6 +669,25 @@ describe("secret files through the server's copy", () => {
       JSON.stringify(await answer(await h(op("trip", "groupsFull")), "groupsFull")),
     ).not.toContain(onSecret.id);
 
+    // Asked for by ID, it reads as a missing thread does, beside the Group's whole count.
+    const [group] = (await answer(await h(op("trip", "groupsFull")), "groupsFull"))
+      .groups as Array<{ id: string }>;
+    await new ChatsLiveAdapter(engine, "trip", { workspaceId: "trip" }).startChannelThread({
+      workspaceId: "trip",
+      channelId: group!.id,
+      threadId: "thread-food",
+      messageId: "message-food",
+      author: { kind: "human", displayName: "Ana" },
+      authorActorKey: null,
+      body: "Where do we eat?",
+    });
+    const threads = ["thread-food", onSecret.id, "thread-nowhere"];
+    const named = await answer(await h(op("trip", "groupsFull", { threads })), "groupsFull");
+    expect(named).toMatchObject({
+      ok: true,
+      groups: [{ id: group!.id, threadCount: 2, threads: [{ id: "thread-food" }] }],
+    });
+
     const shown = await answer(await h(op("trip", "show", { target: "th_stay", peek: true })));
     expect(shown.messages).toMatchObject([
       { attachments: [{ objectId: "object-plan", pathHint: "docs/plan.md" }] },
