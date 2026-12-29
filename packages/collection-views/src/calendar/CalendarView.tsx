@@ -55,7 +55,7 @@ export interface CalendarViewProps {
    * applies it through its own write path; the package never writes.
    */
   onCellChange?: (change: CollectionCellChange) => void;
-  /** Receives the event's record when the event is clicked, not dragged. */
+  /** Receives the record on click or keyboard activation. Dragging never opens it. */
   onOpenRecord?: (record: CollectionRecord) => void;
   /** The record the host shows open, as in a panel beside the calendar. Its entry is marked. */
   openRecordId?: string | null;
@@ -109,7 +109,7 @@ const textButtonClass =
   "rounded-md border border-line bg-transparent px-3 py-1.5 text-xs text-muted transition-colors duration-75 hover:bg-hover hover:text-ink";
 const DAY_FORMATS = { dateFormat: "d", dayFormat: "d eee" };
 const CALENDAR_VIEWS: CalendarViewMode[] = ["month", "week"];
-const OPEN_EVENT_PROPS = { className: "ring-2 ring-accent ring-offset-1 ring-offset-bg" };
+const OPEN_EVENT_PROPS = { className: "dohc-calendar-open" };
 const EMPTY_EVENT_PROPS = {};
 const ALWAYS_TRUE = () => true;
 const ALWAYS_FALSE = () => false;
@@ -123,18 +123,21 @@ const iconButtonClass =
 // A leading or trailing week can include days outside the stored four-digit years.
 const storableDay = (day: Date) => day.getFullYear() >= 1 && day.getFullYear() <= 9999;
 
-function CalendarEventPill({ event }: EventProps<CalendarRecordEvent>) {
+function CalendarEventPill({ event, canOpen }: { event: CalendarRecordEvent; canOpen: boolean }) {
+  // The calendar's all-day wrapper handles clicks and dragging, but has no keyboard stop.
+  const Pill = canOpen ? "button" : "span";
   return (
-    <span
+    <Pill
+      type={canOpen ? "button" : undefined}
       data-record-id={event.record.id}
-      className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] text-ink transition-colors duration-75 hover:bg-hover"
+      className="flex w-full min-w-0 cursor-inherit items-center gap-1.5 rounded-md border-0 bg-transparent px-1.5 py-0.5 text-left text-[12px] text-ink transition-colors duration-75 hover:bg-hover"
     >
       {event.dotClass ? (
         <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${event.dotClass}`} />
       ) : null}
       <span className="truncate">{event.title}</span>
       {event.status ? <StatusMark status={event.status} still /> : null}
-    </span>
+    </Pill>
   );
 }
 
@@ -174,9 +177,12 @@ export function CalendarView({
   const addRecord = useRef(onNewRecord);
   addRecord.current = onNewRecord;
   const offersNew = onNewRecord !== undefined;
+  const canOpen = onOpenRecord !== undefined;
   const components = useMemo(
     () => ({
-      event: CalendarEventPill,
+      event: ({ event }: EventProps<CalendarRecordEvent>) => (
+        <CalendarEventPill event={event} canOpen={canOpen} />
+      ),
       month: {
         dateHeader: ({ date: day, label }: DateHeaderProps) =>
           offersNew && storableDay(day) ? (
@@ -197,7 +203,7 @@ export function CalendarView({
           ),
       },
     }),
-    [offersNew],
+    [offersNew, canOpen],
   );
   const [ownView, setOwnView] = useState<CalendarViewMode>("month");
   const view = viewMode ?? ownView;
@@ -216,16 +222,21 @@ export function CalendarView({
   );
   const [undatedOpen, setUndatedOpen] = useState(false);
   const undatedRef = useRef<HTMLDivElement>(null);
+  const undatedTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!undatedOpen) return;
+    // The website demo's shadow root retargets document events to its host.
+    const inside = (event: Event) =>
+      undatedRef.current !== null && event.composedPath().includes(undatedRef.current);
     const onPointerDown = (event: PointerEvent) => {
-      if (!undatedRef.current?.contains(event.target as Node)) setUndatedOpen(false);
+      if (!inside(event)) setUndatedOpen(false);
     };
     // Capture, so this Escape closes only the list and no ancestor, such as an expanded canvas card, sees it.
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
+      if (inside(event)) undatedTrigger.current?.focus();
       setUndatedOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
@@ -410,6 +421,7 @@ export function CalendarView({
         {undated.length > 0 ? (
           <div ref={undatedRef} className="relative">
             <button
+              ref={undatedTrigger}
               type="button"
               aria-expanded={undatedOpen}
               aria-haspopup="dialog"
@@ -447,12 +459,27 @@ export function CalendarView({
           aria-label="Calendar view"
           className="flex rounded-lg border border-line bg-panel-2 p-0.5 dark:bg-bg"
         >
-          {(["month", "week"] as const).map((mode) => (
+          {CALENDAR_VIEWS.map((mode) => (
             <button
               key={mode}
               type="button"
               role="radio"
               aria-checked={view === mode}
+              tabIndex={view === mode ? 0 : -1}
+              onKeyDown={(event) => {
+                if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey)
+                  return;
+                if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key))
+                  return;
+                event.preventDefault();
+                // With two choices both directions wrap to the other view.
+                const button = event.currentTarget;
+                const next = button.nextElementSibling ?? button.previousElementSibling;
+                if (next instanceof HTMLButtonElement) {
+                  next.focus();
+                  setView(mode === "month" ? "week" : "month");
+                }
+              }}
               onClick={() => setView(mode)}
               className={`rounded-md px-2.5 py-1 text-xs transition-colors duration-75 ${
                 view === mode
@@ -467,6 +494,10 @@ export function CalendarView({
       </div>
       <div
         className="min-h-0 flex-1"
+        onKeyDown={(event) => {
+          // A refused drag only suppresses its trailing pointer click.
+          if (event.key === "Enter" || event.key === " ") dragged.current = false;
+        }}
         onPointerDown={(event) => {
           dragged.current = false;
           if (onCellChange) return;

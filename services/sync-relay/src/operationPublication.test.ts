@@ -346,9 +346,8 @@ describe("a phone write's publication", () => {
     // A crash after both engine stages, before the write host recorded either: their receipts show they committed.
     let current = record(storage);
     accepted(1, "chat.message.append", messagePayload());
-    [current] = (await publishOnce(storage, engine.replica, [current], () => 1)) as [
-      OperationRecord,
-    ];
+    const { inspected } = await publishOnce(storage, engine.replica, [current], () => 1);
+    current = inspected![0]!;
     expect(current).toMatchObject({ stage: "recorded", messageState: "published" });
     // A crash after the relay accepted the decision, before the verdict was recorded.
     receipts.set("reply-1:decision", written("reply-1:decision", [[2, "pushed"]]));

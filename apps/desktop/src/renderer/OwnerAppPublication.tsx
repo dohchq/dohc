@@ -2876,7 +2876,7 @@ export function OwnerAppReviewDialog(
                       disabled={loading || !!busy || responsesBusy}
                       value={selected}
                       onChange={(event) => setSelected(event.target.value)}
-                      className="mt-2 w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink focus:border-ink"
+                      className="mt-2 w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink disabled:opacity-50"
                     >
                       {links.length === 0 ? (
                         <option value="">No share links yet</option>

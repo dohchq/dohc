@@ -16,6 +16,15 @@ export class DatasetChangedError extends Error {
   }
 }
 
+/** A host stopped serving a Collection. Only an approved read can follow it to another host. */
+export class DatasetInactiveError extends DatasetChangedError {
+  constructor(readonly readOnly = false) {
+    super(
+      "This host stopped accepting changes to this Collection. Its owner can publish its app again to finish moving it, or finish restoring it from its recovery file.",
+    );
+  }
+}
+
 export class DatasetNotArchivedError extends DatasetHostError {
   constructor() {
     super(

@@ -360,9 +360,10 @@ A phone sign-in reaches a page for editing in two steps. Each one checks the
 sign-in, its account fence, the workspace's owner, and Show on phone.
 
 1. **Open.** The phone sends `POST /sync/:workspaceId/ops/openPage` with
-   `{path}` and its Bearer. Only a phone sign-in can open, and it has its own
-   pace and its account's. A secret file's path and a path with no page answer
-   the same `missing`. The relay checks the path before it enrolls anything.
+   `{path}` and its Bearer. A widget or a retry after a pause also sends
+   `expectedObjectId` to keep the editor on the original file. A different file
+   at that path, a secret path and a missing page all answer `missing` before
+   enrollment. The phone has its own pace and its account's.
    - **A page with no live history.** If no computer has opened the page live,
      the relay checks for a bounded, valid Markdown source on `main`
      (`hostedSeedSource`). When present, a phone or browser `owner-open` marks
@@ -372,8 +373,14 @@ sign-in, its account fence, the workspace's owner, and Show on phone.
      `live-document-too-large`. Desktop `owner-open` and personal agents do not
      request server seeding.
    - **A page with history.** The open enrolls it as the owner's open. It never
-     resumes a Pause or Stop. A page enrolled before at another path answers
-     `document-unavailable`. An account keeps at most 16 owner-demand pages
+     resumes a Pause or Stop. When the owner stopped editing and can resume
+     it, the phone gets `paused` with the file's `objectId`. After a rename
+     this requires the same file at its new path and a fully drained enrollment
+     at the old path. Other moves answer `document-unavailable`. The phone
+     suggests Resume only when the ID matches the page on screen. A mismatch
+     or an older server's reply without an ID keeps the generic read-only message.
+     **Try again** checks for an explicit Resume. It cannot clear the stop.
+     An account keeps at most 16 owner-demand pages
      concurrently; when at capacity, the enrollment transaction atomically frees
      a slot in tiered order (clearing `owner_demand` on an Edit-share-covered
      page, reclaiming a `seed-fidelity`-blocked starting page, reclaiming the
@@ -964,6 +971,22 @@ other accounts and received canvases don't.
 - The phone keeps the last change ID it showed for each reference in its cache,
   which sign-out deletes. It decides only what is marked, never what opens.
 
+`POST /sync/:workspaceId/ops/collectionRecordsById` reads up to 50 records of one
+Collection table by ID, for the canvas's record cards.
+
+- Each record goes through the table's own read, as a single one does. The sign-in,
+  the owner, Show on phone, the rules and the list's history are checked again
+  before the answer, and a change to any of them refuses the whole answer.
+- A record that is missing, refused or unreadable is left out, and the answer
+  doesn't say which it was. When every record asked for is refused or fails, the
+  request fails instead, as a single read of one does.
+- Only the owner's phone sign-in can use it, through the account route. Other
+  sign-ins, received canvases and lists shared by name answer as if it weren't
+  there.
+- Every 10 lookups take one request from the sign-in's allowance. The answer names
+  the records it had no allowance, room (256 KiB) or time (2 s) left for, or that
+  the Collection stopped answering for.
+
 `POST /sync/:workspaceId/ops/fileChanges` tells the same phone what changed in
 one file since a change it names: who, when, and the file's text then and now.
 Only a phone sign-in of the workspace's owner reads it, while the workspace shows
@@ -1195,8 +1218,20 @@ drops a Room message whose share began while it held, and a new post there, in a
 reply, is refused with `personal_agent_room_shared`. A retry of a post that landed before the share
 answers with that post and writes nothing. Once no one else can read the Room, the chat read pages
 only messages by the agent's own account, so neither its pages nor their cursors show what other
-people posted while the Room was shared. See the
-[personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
+people posted while the Room was shared.
+
+In a private Room, `dohc_read_channel` can link a question to the human owner's answer. The relay
+orders decisions across all writers before checking the winning writer and thread. It withholds a
+choice unless the exact reply is still visible in the same thread after the last restore. Match
+`resolvedByMessageId` and `resolvedByRelaySeq` to the reply and keep its full conditions. If the
+question or reply is unavailable, leave work that depends on it alone. A decision grants no access.
+
+The question's optional `currentFiles` lists readable attachments by current Main path and digest.
+The relay follows the tracked object, never a saved path hint. It can omit files, including when a
+lookup or response reaches its limit. The list says nothing about the contents at decision time.
+Read with `dohc_read_file` by `blobSha256`, then reread the same question and verify the path and
+digest still match. A copy can keep an old digest readable after the attached file changes.
+See the [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
 
 ## An agent stays out of a shared Room on this computer
 

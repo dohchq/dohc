@@ -91,7 +91,7 @@ fn in_relay_order(ops: Vec<(i64, ReplicationEnvelope)>) -> Vec<ReplicationEnvelo
         .collect()
 }
 
-fn pull_with(
+pub(super) fn pull_with(
     engine: &mut EngineStore,
     ops: Vec<(i64, ReplicationEnvelope)>,
     faults: &dyn dohc_engine_storage::FaultInjector,

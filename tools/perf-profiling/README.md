@@ -518,7 +518,7 @@ Without engineBinary it proves storage/worker/client plumbing, not native or GUI
 
 ## Run the full profiles
 
-Use Node 24.16 or newer and pnpm 11.20.0.
+Use Node 24.16 or newer and pnpm 11.20.0. Choose a new `--output` path for each run, including smoke runs. The runner refuses existing directories to preserve previous results and unrelated files.
 
 1. Schedule an otherwise idle machine and exclusive access to the desktop display.
 2. Run `node tools/perf-profiling/run-profiles.mjs --output test-results/perf-profiling`.
@@ -532,7 +532,7 @@ The runner performs these actions:
 
 1. Prepares and verifies the engine and desktop for this checkout, then stages the engine for E2E.
 2. Seeds deterministic workspaces under `<output>/fixtures`.
-3. Runs each profiling spec in a separate Electron profile.
+3. Gives each profiling spec a temporary workspace and a separate Electron profile.
 4. Runs the three scenarios serially.
 5. Writes an attributable `run.json` before launching the scenarios.
 6. Writes each raw artifact and `summary.json` under the output directory.
@@ -566,7 +566,7 @@ Run this command:
 Pass `--seed <uint32>` to select another deterministic corpus.
 Pass `--tiny` to generate the smoke-scale corpus.
 
-The seeder replaces its output directory. It writes `seed-manifest.json` with actual counts and byte sizes.
+The seeder requires a new output directory. It writes `seed-manifest.json` with actual counts and byte sizes.
 
 Full scale contains these workspaces:
 
@@ -618,10 +618,17 @@ Run `pnpm qa:prepare`. Then run this from `apps/desktop`:
 
 ```powershell
 $env:DOHC_PROFILE_OUTPUT = '<new directory>'
-node scripts/run-playwright.mjs --config e2e/profiling/playwright.config.ts e2e/profiling/large-note-typing-profile.spec.ts --workers=1 --output <new directory>/playwright
+node scripts/run-playwright.mjs --config e2e/profiling/playwright.config.ts e2e/profiling/large-note-typing-profile.spec.ts --workers=1 --output "$env:DOHC_PROFILE_OUTPUT/playwright"
 ```
 
-Read `large-note-typing.json` in the output directory.
+Read `large-note-typing.json` in the output directory. Reports, CPU profiles and traces use
+the exact directory you set. If a file already exists, the run fails and leaves that file
+and any earlier results in place. Set `DOHC_PROFILE_OUTPUT` to a fresh directory and rerun.
+Keep Playwright's `--output` in its own subdirectory because Playwright clears it on startup.
+To recover files overwritten by an older run, restore them from a backup or file history.
+
+Without `DOHC_PROFILE_OUTPUT`, reports and CPU profiles are only attached to the test.
+The `open` and `timeline` trace modes require an output directory.
 
 | Variable | Default | Effect |
 | --- | --- | --- |

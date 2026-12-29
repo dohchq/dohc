@@ -244,7 +244,6 @@ export function AgentColorSwatches(props: {
       <div className="p-1">
         <HueControl
           label={props.label}
-          shape="agent"
           value={props.value ?? "olive"}
           arrowsMoveFocus
           onChange={(hue) => props.onChange(hue === "olive" ? null : hue)}

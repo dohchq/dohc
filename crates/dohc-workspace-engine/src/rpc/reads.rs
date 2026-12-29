@@ -364,6 +364,7 @@ impl EngineService {
             &cancellation,
             "versionedText.read",
             open.actor.read_text_inband(
+                open.root.clone(),
                 open.workspace_id.clone(),
                 params.version_id,
                 params.path,
@@ -499,6 +500,7 @@ impl EngineService {
                 return Err(cancellation.interruption("versionedBinary.read"));
             }
             result = open.actor.read_binary_inband(
+                open.root.clone(),
                 open.workspace_id.clone(),
                 params.version_id,
                 params.path,

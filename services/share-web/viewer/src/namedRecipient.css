@@ -4,7 +4,8 @@
   line-height: 1.5;
 }
 
-.named-recipient > header { gap: 16px; }
+.named-recipient > header { gap: 16px; overflow-wrap: anywhere; }
+.named-recipient > header > div { min-width: 0; }
 .named-brand { display: flex; align-items: center; gap: 6px; color: var(--viewer-ink); }
 .named-brand .icon { display: block; flex: none; }
 .named-recipient .header-actions { align-items: center; flex-wrap: wrap; }
@@ -19,7 +20,7 @@
 .invitation-account { display: grid; justify-items: start; gap: 10px; margin-top: 20px; border-top: 1px solid var(--viewer-line); padding-top: 16px; }
 .invitation-account p { margin: 0; font-size: 13px; line-height: 1.5; }
 .named-recipient button:disabled { opacity: .55; cursor: default; }
-.named-recipient :is(button, input, a, select):focus-visible { outline: 2px solid var(--viewer-accent); outline-offset: 3px; }
+.named-recipient :is(button, a, select):focus-visible { outline: 2px solid var(--viewer-accent); outline-offset: 3px; }
 .named-recipient .named-document { padding: 32px clamp(24px, 5vw, 72px) 48px; }
 .named-document > h1, .named-document-status, .named-body-editor, .named-document .editor-toolbar, .named-recipient .properties { width: 100%; max-width: 820px; margin-inline: auto; }
 .named-recipient .properties { margin-bottom: 12px; font-size: 12px; }
@@ -36,12 +37,8 @@
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  outline: 2px solid transparent;
-  outline-offset: 8px;
-  border-radius: 4px;
   caret-color: var(--viewer-accent);
 }
-.named-recipient .named-body-editor .ProseMirror:focus-visible { outline-color: var(--viewer-accent); }
 .named-body-editor .ProseMirror > :first-child { margin-top: 0; }
 .named-body-editor .ProseMirror > :last-child { margin-bottom: 0; }
 .named-body-editor .ProseMirror :is(pre, table) { max-width: 100%; overflow-x: auto; }

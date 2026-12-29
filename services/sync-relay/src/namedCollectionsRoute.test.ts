@@ -623,6 +623,10 @@ it("uses only the phone canvas list grant even when another invitation allows mo
     (await call("collectionRecords", { ...tableArgs, search: "secret" })).status,
   ).toBeGreaterThanOrEqual(400);
   expect((await call("collectionAttachmentRead", tableArgs)).status).toBe(404);
+  // Only the owner's own route reads several records at once, so a shared list doesn't offer it.
+  expect(described.result).not.toHaveProperty("readsRecordsById");
+  const recordIds = rows.result.rows.map((row: { id: string }) => row.id);
+  expect((await call("collectionRecordsById", { ...tableArgs, recordIds })).status).toBe(404);
   remove();
   expect((await (await call("collections")).json()).result.collections).toEqual([]);
   expect((await call("collectionRecords", tableArgs)).status).toBe(404);
@@ -765,7 +769,13 @@ it("lets a person invited by name read the table and change one field, and nothi
       values: { [KEY]: hotel.id, [ITEM]: "Hotel", [AMOUNT]: 1010 },
     },
   ]);
-  for (const operation of ["invoke", "changes", "collectionAction", "collectionAttachmentUpload"])
+  for (const operation of [
+    "invoke",
+    "changes",
+    "collectionAction",
+    "collectionAttachmentUpload",
+    "collectionRecordsById",
+  ])
     expect(
       await f.call(operation, { datasetId: DATASET, tableId: TABLE }),
       operation,

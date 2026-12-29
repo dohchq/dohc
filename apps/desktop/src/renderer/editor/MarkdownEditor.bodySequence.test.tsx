@@ -107,6 +107,25 @@ afterEach(() => {
 });
 
 describe("MarkdownEditor on a format-2 note", () => {
+  it("describes a rejected link on its field until the address changes", async () => {
+    render(<LiveEditor ydoc={note("Plan")} />);
+    const editor = await editorIn();
+    act(() => {
+      editor.commands.setTextSelection({ from: 1, to: 5 });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Link" }));
+    const address = screen.getByRole("textbox", { name: "Link address" });
+    fireEvent.change(address, { target: { value: "https://" } });
+    fireEvent.keyDown(address, { key: "Enter" });
+    expect(address.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByRole("textbox", { description: "Enter a valid web or email link." })).toBe(
+      address,
+    );
+    fireEvent.change(address, { target: { value: "https://example.com" } });
+    expect(address.hasAttribute("aria-invalid")).toBe(false);
+    expect(address.hasAttribute("aria-describedby")).toBe(false);
+  });
+
   it("keeps hard breaks when quoting a passage into Room", async () => {
     const ask = vi.fn();
     render(

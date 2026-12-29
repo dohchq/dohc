@@ -95,6 +95,9 @@ export type CloudSettings = {
   onSignInAgain?: () => void;
   // The same guard as onChanged applies.
   onError: (error: ConnectionErrorReport) => void;
+  // Retires the previous setup notice and returns this attempt's failure
+  // reporter. The shell keeps track even if Settings closes and opens again.
+  beginEnableSync: () => (error: ConnectionErrorReport) => void;
   // A failure that reaches every workspace, such as Disconnect's. It goes to
   // whichever workspace is open when it arrives, with no workspace guard.
   onAccountError: (error: ConnectionErrorReport) => void;
@@ -148,6 +151,7 @@ export function CloudSyncSettings(props: {
   // Why turning sync on failed. Other failures can take the place of its toast,
   // so the row keeps the reason until the next try.
   const [stopped, setStopped] = useState<string | null>(null);
+  const [lastFailedEnable, setLastFailedEnable] = useState(0);
   const passphrasePurpose = prompt?.purpose ?? null;
   const [passphrase, setPassphrase] = useState("");
   const [drive, setDrive] = useState<DriveSignIn>({ kind: "idle" });
@@ -252,6 +256,7 @@ export function CloudSyncSettings(props: {
     // before main answers, and the result still matters: the shell's status
     // and its notices hear it, for this workspace only.
     const cloud = props.cloud;
+    const reportEnableFailure = cloud.beginEnableSync();
     const here = () => requests.isCurrent(request) && signOuts.current === signOutsAtStart;
     const purpose = passphrasePurpose;
     setSyncBusy("enable");
@@ -313,8 +318,12 @@ export function CloudSyncSettings(props: {
       // uses. So does any failure that arrives after the page closed. Its
       // retry then opens the page again.
       const words = ipcErrorMessage(cause, "dohc could not enable sync for this workspace.");
-      if (here() && !sync.workspaceSynced) setStopped(words);
-      cloud.onError({
+      if (here() && !sync.workspaceSynced) {
+        setStopped(words);
+        // Some Collections may already be on the server even though sync stayed off.
+        setLastFailedEnable(request);
+      }
+      reportEnableFailure({
         message: words,
         cause,
         serverUrl: null,
@@ -644,11 +653,12 @@ export function CloudSyncSettings(props: {
       {status.connected ? (
         <CloudUsageRow
           sessionKey={
-            // Read again once this home is on the server, when the figures count
-            // it, and once a limit stops sync or there is room again.
+            // Read again after setup succeeds or stops, and when a limit
+            // stops sync or there is room again.
             status.sessionKey
               ? [
                   status.sessionKey,
+                  lastFailedEnable,
                   sync.workspaceSynced,
                   !!syncStatus?.lastSyncedAtMs,
                   syncStatus?.syncFailure?.cause === "limit-reached",
@@ -997,7 +1007,7 @@ export function ProtectedFilesRow(props: {
               setRefused(null);
               props.onPassphrase(event.currentTarget.value);
             }}
-            className="h-8 w-40 rounded-md border border-line bg-bg px-2 text-[13px] text-ink focus:border-ink"
+            className="h-8 w-40 rounded-md border border-line bg-bg px-2 text-[13px] text-ink aria-invalid:border-danger"
           />
           <PrimaryButton
             type="submit"

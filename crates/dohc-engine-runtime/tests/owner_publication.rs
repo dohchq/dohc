@@ -1988,19 +1988,7 @@ impl Desktop {
     async fn fold(&self, text: &str) -> (dohc_engine_sync::ReplicationEnvelope, Vec<u8>) {
         self.actor
             .capture_ingest(
-                dohc_engine_runtime::CaptureIngest {
-                    workspace_id: "workspace".into(),
-                    version_id: "main".into(),
-                    path: WINDOW_PATH.into(),
-                    text: text.into(),
-                    metadata_origin: "capture".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 60,
-                    request_id: None,
-                    claim_foreign_head: true,
-                },
+                support::capture::ingest("workspace", "main", WINDOW_PATH, text, 60, true),
                 dohc_engine_collab::LeaseRegistry::new(),
                 Arc::new(NoFaults),
                 CancellationToken::new(),

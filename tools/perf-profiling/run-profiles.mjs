@@ -4,12 +4,13 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { cpus, hostname, totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { prepare, assertPrepared } from "../../scripts/verification/build.mjs";
+import { createOutputDirectory } from "./seed-workspaces.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, "../..");
@@ -24,7 +25,7 @@ function usage() {
   return [
     "Usage: node tools/perf-profiling/run-profiles.mjs --output <directory> [--seed <uint32>] [--tiny] [--headed]",
     "",
-    "--tiny seeds smaller fixtures and shortens timed interactions for one plumbing smoke run.",
+    "Choose a new output directory. --tiny seeds smaller fixtures and shortens timed interactions for one plumbing smoke run.",
   ].join("\n");
 }
 
@@ -108,38 +109,34 @@ export async function runProfilingScenarios({
   desktopRootPath = desktopRoot,
 }) {
   const failures = [];
-  try {
-    for (const scenario of scenarios) {
-      const artifactPath = join(output, `${scenario.artifact}.json`);
-      await rm(artifactPath, { force: true });
-      const args = [
-        "scripts/run-playwright.mjs",
-        "--config",
-        "e2e/profiling/playwright.config.ts",
-        `e2e/profiling/${scenario.spec}`,
-        "--workers=1",
-        "--output",
-        join(output, "playwright", scenario.artifact),
-      ];
-      if (headed) args.push("--headed");
-      try {
-        await execute(process.execPath, args, { cwd: desktopRootPath, env });
-        if (!existsSync(artifactPath)) {
-          throw new Error(
-            `Playwright succeeded but did not produce the expected artifact ${artifactPath}.`,
-          );
-        }
-      } catch (error) {
-        failures.push({
-          scenario: scenario.artifact,
-          error: error instanceof Error ? error.message : String(error),
-        });
+  for (const scenario of scenarios) {
+    const artifactPath = join(output, `${scenario.artifact}.json`);
+    if (existsSync(artifactPath)) throw new Error(`Profile already exists: ${artifactPath}`);
+    const args = [
+      "scripts/run-playwright.mjs",
+      "--config",
+      "e2e/profiling/playwright.config.ts",
+      `e2e/profiling/${scenario.spec}`,
+      "--workers=1",
+      "--output",
+      join(output, "playwright", scenario.artifact),
+    ];
+    if (headed) args.push("--headed");
+    try {
+      await execute(process.execPath, args, { cwd: desktopRootPath, env });
+      if (!existsSync(artifactPath)) {
+        throw new Error(
+          `Playwright succeeded but did not produce the expected artifact ${artifactPath}.`,
+        );
       }
+    } catch (error) {
+      failures.push({
+        scenario: scenario.artifact,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
-    return failures;
-  } finally {
-    await rm(join(output, "workspaces"), { recursive: true, force: true });
   }
+  return failures;
 }
 
 async function sha256File(path) {
@@ -272,7 +269,7 @@ export function createSummary(runEnvelope, failures, artifacts, scenarios = SCEN
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const fixtures = join(options.output, "fixtures");
-  await mkdir(options.output, { recursive: true });
+  await createOutputDirectory(options.output);
 
   await prepare();
   const preparedBuild = assertPrepared();

@@ -3,6 +3,7 @@ import type { StorageContext } from "./storage/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import { agentChannelWireId } from "@dohc/security-contract/chat-wire-ids";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 
 import type {
   ConsentCredentials,
@@ -1137,6 +1138,123 @@ describe("a post in a received canvas's Room", () => {
 });
 
 describe("a personal agent in a canvas Room", () => {
+  it("follows the question's file through a rename and never substitutes the old path's new occupant", async () => {
+    const f = await fixture();
+    const { read, agent } = await canvasRoom(f);
+    const threadId = "thread-room";
+    const messageId = "proofs";
+    const pathHint = "Draft.md";
+    const path = "Final.md";
+    const blobSha256 = await putBlob(f.h, OWNER, WS_A, "# Proof");
+    await putBlob(f.h, OWNER, WS_A, "# Replacement");
+    const attach = (objectId: string, hint: string): ChatOp => ({
+      opKind: "chat.attachment.add",
+      payload: {
+        threadId,
+        messageId,
+        targetKind: "file",
+        createdAtMs: 3,
+        objectId,
+        pathHint: hint,
+        attachmentId: sha256Hex(messageId + "file" + objectId),
+      },
+    });
+    fromComputer(f, WS_A, [
+      moment(pathHint, "# Proof", { objectId: "original" }),
+      moment(".env", "# Replacement", { objectId: "hidden" }),
+      chatMessageAppend(messageId, threadId, "Approve?", {
+        authorKind: "agent",
+        authorUserId: OWNER,
+      }),
+      { opKind: "chat.decision.set", payload: { threadId, messageId, state: "open", atMs: 3 } },
+      attach("original", pathHint),
+      attach("hidden", "Former.md"),
+    ]);
+    const files = async () => ((await ok(await read())) as ChatPage).messages[0]!.currentFiles;
+    expect(await files()).toEqual([{ path: pathHint, blobSha256 }]);
+    fromComputer(f, WS_A, [
+      moment(path, "# Proof", {
+        objectId: "original",
+        operation: "rename",
+        beforePath: pathHint,
+        beforeContent: "# Proof",
+      }),
+      moment(pathHint, "# Replacement", { objectId: "other" }),
+    ]);
+    // An attachment from another writer cannot add the replacement to this question.
+    await appendLog(f.h, OWNER, WS_A, sequenced([attach("other", pathHint)]), {
+      originId: "another-computer",
+    });
+    expect(await files()).toEqual([{ path, blobSha256 }]);
+    expect(
+      await (await tool(f, agent, "blob", { workspaceId: WS_A, sha256: blobSha256 })).text(),
+    ).toBe("# Proof");
+    fromComputer(f, WS_A, [
+      moment(path, "", {
+        objectId: "original",
+        operation: "delete",
+        beforePath: path,
+        beforeContent: "# Proof",
+        afterPath: null,
+        afterContent: null,
+      }),
+    ]);
+    expect(await files()).toBeUndefined();
+  });
+
+  it("links a decision to the owner's exact reply across pages, even after another suggestion", async () => {
+    const f = await fixture();
+    const { agent } = await canvasRoom(f);
+    const threadId = "thread-room";
+    const poll = { threadId, messageId: "question", options: ["A", "B"] };
+    const resolved = { state: "resolved", chosenOption: "B", resolvedByMessageId: "answer" };
+    fromComputer(f, WS_A, [
+      chatMessageAppend("question", threadId, "Which layout?", {
+        authorKind: "agent",
+        authorUserId: OWNER,
+      }),
+      ownerSays("answer", threadId, "B\n\nKeep the newer photos"),
+      { opKind: "chat.decision.set", payload: { ...poll, ...resolved, atMs: 5 } },
+      { opKind: "chat.decision.set", payload: { ...poll, state: "open", atMs: 4 } },
+      ownerSays("later", threadId, "For another draft I prefer A"),
+    ]);
+    const page = async (before?: number | null) =>
+      (await ok(
+        await tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM, limit: 2, before }),
+      )) as ChatPage;
+    const recent = await page();
+    const [question] = (await page(recent.olderCursor)).messages;
+    expect(question).toMatchObject({
+      ...poll,
+      decisionState: "resolved",
+      chosenOption: "B",
+      resolvedByMessageId: "answer",
+    });
+    const reply = recent.messages.find((m) => m.messageId === question!.resolvedByMessageId);
+    expect(reply).toMatchObject({
+      relaySeq: question!.resolvedByRelaySeq,
+      body: "B\n\nKeep the newer photos",
+    });
+
+    expect(
+      f.storage.deleteWorkspaceMessage({
+        workspaceId: WS_A,
+        threadId,
+        messageId: "answer",
+        actor: { kind: "account", userId: OWNER },
+        nowMs: 10,
+      }).ok,
+    ).toBe(true);
+    const after = (await ok(
+      await tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM }),
+    )) as ChatPage;
+    const remaining = after.messages.find((m) => m.messageId === "question");
+    expect(remaining).toMatchObject({ decisionState: "resolved" });
+    expect(remaining).not.toHaveProperty("resolvedByMessageId");
+    expect(remaining).not.toHaveProperty("resolvedByRelaySeq");
+    expect(remaining).not.toHaveProperty("chosenOption");
+  });
+
   it("learns nothing of where other people posted in it", async () => {
     const f = await fixture();
     const { agent } = await canvasRoom(f);
@@ -1169,7 +1287,21 @@ describe("a personal agent in a canvas Room", () => {
         ]),
       }),
     );
-    fromComputer(f, WS_A, [ownerSays("shared", "thread-room", "@Helper while shared")]);
+    fromComputer(f, WS_A, [
+      ownerSays("shared", "thread-room", "@Helper while shared"),
+      {
+        opKind: "chat.decision.set",
+        payload: {
+          threadId: "thread-room",
+          messageId: "private",
+          state: "resolved",
+          atMs: 5,
+          options: ["A", "B"],
+          chosenOption: "B",
+          resolvedByMessageId: "from-ben",
+        },
+      },
+    ]);
     answer = await waitOnce(f, agent, { cursor: answer.cursor });
     expect(ids(answer)).toEqual([]);
     await expectRefused(await read());
@@ -1177,6 +1309,9 @@ describe("a personal agent in a canvas Room", () => {
     // Once the share ends, the Room shows the agent its person's messages alone, and a new mention wakes it.
     await ok(await f.h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" })));
     expect(await roomChat()).toEqual(["shared", "private"]);
+    const history = await ok(await read());
+    expect(JSON.stringify(history)).not.toContain("from-ben");
+    expect(JSON.stringify(history)).not.toContain("chosenOption");
     fromComputer(f, WS_A, [ownerSays("after", "thread-room", "@Helper after")]);
     expect(ids(await waitOnce(f, agent, { cursor: answer.cursor }))).toEqual(["after"]);
   });

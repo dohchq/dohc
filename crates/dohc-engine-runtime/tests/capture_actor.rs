@@ -1,4 +1,4 @@
-use crate::support::capture::initialize_replicating_workspace;
+use crate::support::capture::{ingest, initialize_replicating_workspace};
 use dohc_engine_runtime::{
     CancellationToken, CaptureIngest, CaptureRetire, NoFaults, RuntimeError, WorkspaceSupervisor,
 };
@@ -18,17 +18,9 @@ fn capture_batch_inputs() -> Vec<CaptureIngest> {
     ]
     .into_iter()
     .map(|(path, text)| CaptureIngest {
-        workspace_id: BATCH_WORKSPACE_ID.to_owned(),
-        version_id: "main".to_owned(),
-        path: path.to_owned(),
-        text: text.to_owned(),
-        metadata_origin: "capture".to_owned(),
         metadata_summary: Some("Reconciled offline edits".to_owned()),
         metadata_correlation_id: Some("batch-fault".to_owned()),
-        author_json: None,
-        now_ms: 10,
-        request_id: None,
-        claim_foreign_head: false,
+        ..ingest(BATCH_WORKSPACE_ID, "main", path, text, 10, false)
     })
     .collect()
 }
@@ -268,17 +260,8 @@ async fn live_lease_blocks_text_and_binary_capture_without_mutation_until_retry(
             .expect("exact capture state")
     };
     let text_input = |request_id: &str| CaptureIngest {
-        workspace_id: workspace_id.to_owned(),
-        version_id: "main".to_owned(),
-        path: path.to_owned(),
-        text: "captured text".to_owned(),
-        metadata_origin: "capture".to_owned(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms: 10,
         request_id: Some(request_id.to_owned()),
-        claim_foreign_head: true,
+        ..ingest(workspace_id, "main", path, "captured text", 10, true)
     };
     let binary_input = |request_id: &str| CaptureIngestBinary {
         workspace_id: workspace_id.to_owned(),
@@ -475,19 +458,7 @@ fn an_absence_retire_is_refused_while_the_file_is_on_disk_or_displaced() {
     let handle = supervisor.open(&db, 1).expect("open actor").actor;
     handle
         .capture_ingest_with_search_policy_blocking(
-            &CaptureIngest {
-                workspace_id: WORKSPACE_ID.to_owned(),
-                version_id: "main".to_owned(),
-                path: "notes/a.md".to_owned(),
-                text: "captured".to_owned(),
-                metadata_origin: "capture".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 10,
-                request_id: None,
-                claim_foreign_head: true,
-            },
+            &ingest(WORKSPACE_ID, "main", "notes/a.md", "captured", 10, true),
             scratch.path().to_owned(),
             Arc::new(dohc_engine_runtime::search::read_engine_search_policy(
                 scratch.path(),

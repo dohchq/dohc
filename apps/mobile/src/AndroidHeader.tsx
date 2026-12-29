@@ -4,6 +4,7 @@ import { ArrowLeft, type LucideIcon } from "./icons";
 import { StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SpringPressable } from "./SpringPressable";
+import { useAccessibilityTextSize } from "./textScale";
 import { useTheme } from "./theme";
 import { ripple, TOUCH } from "./touch";
 
@@ -13,20 +14,28 @@ export function AndroidHeader({ options, back, navigation }: NativeStackHeaderPr
   const insets = useSafeAreaInsets();
   const props = { tintColor: theme.ink, canGoBack: back !== undefined };
   const title = typeof options.title === "string" ? options.title : "";
+  const right = options.headerRight?.(props);
+  const separate = useAccessibilityTextSize() && !!right && !!title;
+  const heading = (
+    <Text
+      style={[styles.title, !separate && styles.inline, { color: theme.ink }]}
+      numberOfLines={1}
+      accessibilityRole="header"
+    >
+      {title}
+    </Text>
+  );
   return (
     <View style={[styles.bar, { paddingTop: insets.top + 6, backgroundColor: theme.bg }]}>
-      {back ? (
-        <HeaderButton icon={ArrowLeft} label={workspaceWords.back} onPress={navigation.goBack} />
-      ) : null}
-      {options.headerLeft?.(props)}
-      <Text
-        style={[styles.title, { color: theme.ink }]}
-        numberOfLines={1}
-        accessibilityRole="header"
-      >
-        {title}
-      </Text>
-      {options.headerRight?.(props)}
+      <View style={styles.actions}>
+        {back ? (
+          <HeaderButton icon={ArrowLeft} label={workspaceWords.back} onPress={navigation.goBack} />
+        ) : null}
+        {options.headerLeft?.(props)}
+        {separate ? <View style={styles.inline} /> : heading}
+        {right ? <View style={styles.right}>{right}</View> : null}
+      </View>
+      {separate ? heading : null}
     </View>
   );
 }
@@ -53,9 +62,7 @@ export function HeaderButton({
       {Icon ? (
         <Icon size={24} color={theme.ink} strokeWidth={2} />
       ) : (
-        <Text style={[styles.label, { color: theme.accent }]} numberOfLines={1}>
-          {label}
-        </Text>
+        <Text style={[styles.label, { color: theme.accent }]}>{label}</Text>
       )}
     </SpringPressable>
   );
@@ -63,14 +70,14 @@ export function HeaderButton({
 
 const styles = StyleSheet.create({
   bar: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
     paddingLeft: 16,
     paddingRight: 6,
     paddingBottom: 8,
   },
-  title: { flex: 1, fontSize: 22, lineHeight: 28, fontWeight: "500" },
+  actions: { flexDirection: "row", alignItems: "center", gap: 4 },
+  inline: { flex: 1 },
+  right: { flexShrink: 1 },
+  title: { fontSize: 22, lineHeight: 28, fontWeight: "500" },
   button: {
     minWidth: TOUCH,
     minHeight: TOUCH,
@@ -79,6 +86,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
   },
   textButton: {
+    flexShrink: 1,
     borderRadius: 8,
     overflow: "hidden",
   },

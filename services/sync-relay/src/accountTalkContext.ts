@@ -292,7 +292,7 @@ export async function runAccountChatContext(
     };
     for (let attempt = 1; ; attempt += 1) {
       const head = logHead();
-      if (attempt > 1 || !copyIsCurrent(storage, copy)) await copy.sync(signal);
+      if (attempt > 1 || !copyIsCurrent(storage, copy)) await copy.sync(signal, "phone-read");
       await input.authorize();
       let read: Conversation | MissingResult;
       try {

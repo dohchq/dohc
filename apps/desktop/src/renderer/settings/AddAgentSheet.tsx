@@ -518,7 +518,7 @@ export function AddAgentSheet(props: {
                   setTyped(event.currentTarget.value);
                   setShownError(false);
                 }}
-                className={`h-9 min-w-0 flex-1 rounded-[10px] border bg-bg px-2.5 text-[13px] text-ink ${error ? "border-danger" : "border-line focus:border-ink"}`}
+                className="h-9 min-w-0 flex-1 rounded-[10px] border border-line bg-bg px-2.5 text-[13px] text-ink aria-invalid:border-danger"
               />
             </div>
             <p
@@ -543,7 +543,7 @@ export function AddAgentSheet(props: {
           </div>
           <div className="flex flex-col gap-3.5">
             <span className="text-[13px] font-medium text-ink">Color</span>
-            <HueControl label="Agent color" shape="agent" value={hue} onChange={setHue} />
+            <HueControl label="Agent color" value={hue} onChange={setHue} />
           </div>
         </div>
       )}

@@ -714,7 +714,7 @@ function NewThreadModel(props: { newThread: T3CodeNewThread; checkAccess: () => 
           const [instanceId, chosen] = JSON.parse(value) as [string, string];
           onModel({ instanceId, model: chosen });
         }}
-        className="h-8 w-full rounded-md border border-line bg-bg px-2 text-[13px] text-ink focus:border-ink"
+        className="h-8 w-full rounded-md border border-line bg-bg px-2 text-[13px] text-ink"
       >
         <option value="">Project default</option>
         {read.value.providers.map((provider) => (
@@ -849,7 +849,7 @@ function T3CodeThreadPicker(props: {
             if (newThread?.picked) newThread.onPick(next);
             else onPick(null);
           }}
-          className="h-8 w-full rounded-md border border-line bg-bg px-2 text-[13px] text-ink focus:border-ink"
+          className="h-8 w-full rounded-md border border-line bg-bg px-2 text-[13px] text-ink"
         >
           {all.map((project) => (
             <option key={project.id} value={project.id}>
@@ -910,7 +910,7 @@ function T3CodeThreadPicker(props: {
               onKeyDown={(event) => {
                 if (event.key === "Enter") event.preventDefault();
               }}
-              className="h-8 w-full rounded-md border border-line bg-bg pl-8 pr-2.5 text-[13px] text-ink focus:border-ink"
+              className="h-8 w-full rounded-md border border-line bg-bg pl-8 pr-2.5 text-[13px] text-ink"
             />
           </div>
           <div

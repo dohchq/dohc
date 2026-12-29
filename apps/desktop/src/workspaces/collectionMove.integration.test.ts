@@ -2,6 +2,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { nodeLauncher } from "../../../../packages/app-backend-runtime/src/node-launcher";
+import type { PersistentCommand } from "../../../../packages/app-backend-runtime/src/persistent-protocol";
+import type { AppRuntimeLauncher } from "@dohc/app-backend-runtime";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import {
@@ -11,6 +14,7 @@ import {
 import { compileDatasetOperations } from "../../../../services/sync-relay/src/datasetCompiler";
 import { createSyncRelayHandler } from "../../../../services/sync-relay/src/server";
 import { createDatasetHandler } from "../ipc/datasetIpc";
+import { ipcWireError, namingCollectionMove, waitedForCollectionMove } from "../ipc/errorWords";
 import { unguardedCollections } from "../testing/collectionsHolder";
 import { id, itemsDefinition } from "../testing/itemsDataset";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
@@ -47,6 +51,7 @@ afterEach(async () => {
  */
 async function collectionOnThisComputer(
   options: {
+    launch?: AppRuntimeLauncher;
     relay?(
       path: string,
       init: RequestInit,
@@ -64,6 +69,7 @@ async function collectionOnThisComputer(
       capacityBytes: 1024 * 1024,
       localPersonId: () => "person-local",
       compile: createDatasetFixtureCompiler(),
+      persistentRuntime: { launch: options.launch },
       holder: unguardedCollections,
     });
     hosts.push(host);
@@ -172,10 +178,11 @@ async function collectionOnThisComputer(
     currentCredentialGeneration: () => 1,
     relayStream,
   };
-  const finished = (datasetId: string) =>
+  const finished = (datasetId: string, resume = true) =>
     finishedTransfer({
       local,
       datasetId,
+      resume,
       ...move,
       server: async () => move,
       signal: controller.signal,
@@ -441,6 +448,62 @@ describe("sync setup's send", () => {
   const importing = (path: string, init: RequestInit) =>
     init.method === "POST" && path.includes("/imports/");
   const refused = (status: number) => Object.assign(Error(`refused ${status}`), { status });
+  it.each(["refused", "finished", "write"])(
+    "handles a local call overtaken by a move (%s)",
+    async (move) => {
+      const held = Promise.withResolvers<() => void>();
+      let uploads = 0;
+      let hold = false;
+      const { ownerInvoke, sendUp, controller } = await collectionOnThisComputer({
+        launch(options) {
+          const worker = nodeLauncher(options);
+          return {
+            ...worker,
+            postMessage(message) {
+              const { command } = message as { command: PersistentCommand };
+              if (hold && command.kind === "prepare")
+                held.resolve(() => worker.postMessage(message));
+              else worker.postMessage(message);
+            },
+          };
+        },
+        async relay(path, init, send) {
+          if (importing(path, init) && ++uploads === 1 && move === "refused") throw refused(413);
+          return send(init);
+        },
+      });
+      hold = true;
+      const call =
+        move === "write"
+          ? ownerInvoke(id(6), "overlap", { name: "Stale" })
+          : ownerInvoke(id(5), "overlap");
+      const release = await held.promise;
+      hold = false;
+      const unsent = await sendUp();
+      release();
+      if (move === "refused") {
+        expect(String(unsent.get(id(1)))).toContain("refused 413");
+        const error = await call.catch((cause: unknown) => cause);
+        const notice = namingCollectionMove(String(ipcWireError(error)), "Items");
+        expect(waitedForCollectionMove(notice)).toBe(true);
+        expect(uploads).toBe(1);
+        expect(await sendUp()).toEqual(new Map());
+      } else {
+        expect(unsent).toEqual(new Map());
+        if (move === "write") await expect(call).rejects.toThrow("stopped accepting changes");
+        else
+          expect(await call).toMatchObject({
+            place: { kind: "server" },
+            result: [{ name: "Owner" }],
+          });
+      }
+      await ownerInvoke(id(6), "after", { name: "Saved" });
+      expect(await ownerInvoke(id(5), "read-after")).toMatchObject({
+        result: [{ name: "Owner" }, { name: "Saved" }],
+      });
+      controller.abort();
+    },
+  );
   /** The tries of sync setup without their waits. */
   const retry = (tries = 3) => ({
     assertCurrent: async () => {},

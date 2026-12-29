@@ -553,7 +553,8 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
             json!({ "threadId": "thread-big", "limit": 500 }),
         )
         .await;
-        let first_rows = cut["messages"].as_array().expect("messages").len();
+        let messages = cut["messages"].as_array().expect("messages");
+        let first_rows = messages.len();
         assert!(
             (2..=5).contains(&first_rows),
             "63 KiB bodies must cut the page by BYTES — the tiny seed plus              ~4 big rows fit the 256 KiB budget (got {first_rows} rows)"
@@ -568,8 +569,18 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
             json!({ "threadId": "thread-big", "limit": 500, "afterMessageOrder": cursor }),
         )
         .await;
-        let rest_rows = rest["messages"].as_array().expect("messages").len();
-        assert_eq!(first_rows + rest_rows, 7, "the pages must cover all rows");
+        let ids = messages
+            .iter()
+            .chain(rest["messages"].as_array().expect("remaining messages"))
+            .map(|message| message["id"].as_str().expect("message id"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            [
+                "big-0", "big-1", "big-2", "big-3", "big-4", "big-5", "big-6"
+            ]
+        );
+        assert!(rest["nextAfterMessageOrder"].is_null());
     }
     assert_eq!(first_page["nextAfterMessageOrder"], json!(499));
     let second_page = call(
@@ -866,24 +877,46 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         )
         .await;
     }
-    let budget_page = call(
+    let mut budget_page = call(
         &transport,
         &first_handle,
         "chats.feed.listPersonal",
         json!({ "ownerUserId": "feed-budget-owner", "limit": 100 }),
     )
     .await;
+    // A channel follow includes each thread's opening message, newest first.
+    let expected = [
+        "big-0",
+        "feed-budget-message-5",
+        "feed-budget-message-4",
+        "feed-budget-message-3",
+        "feed-budget-message-2",
+        "feed-budget-message-1",
+        "feed-budget-message-0",
+        "message-0",
+    ];
     let budget_first_count = budget_page["items"].as_array().expect("budget feed").len();
     // The exact count depends on serialization. Check that the byte budget
     // cuts the page and that following the cursors still reaches every item.
     assert!(
-        (1..8).contains(&budget_first_count),
+        (1..expected.len()).contains(&budget_first_count),
         "large message bodies must cut the feed page by serialized bytes"
     );
-    let mut budget_total = budget_first_count;
-    let mut budget_cursor = budget_page["nextCursor"].as_str().map(str::to_owned);
-    while let Some(cursor) = budget_cursor {
-        let page = call(
+    let mut remaining = expected.into_iter();
+    loop {
+        let items = budget_page["items"].as_array().expect("budget page");
+        assert!(
+            !items.is_empty(),
+            "every byte-cut page carries at least one item"
+        );
+        for item in items {
+            let id = item["message"]["id"].as_str().expect("feed message id");
+            assert_eq!(Some(id), remaining.next(), "unexpected feed message");
+        }
+        let Some(cursor) = budget_page["nextCursor"].as_str() else {
+            break;
+        };
+        budget_page = call(
             &transport,
             &first_handle,
             "chats.feed.listPersonal",
@@ -894,14 +927,11 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
             }),
         )
         .await;
-        let count = page["items"].as_array().expect("budget page").len();
-        assert!(count >= 1, "every byte-cut page carries at least one item");
-        budget_total += count;
-        budget_cursor = page["nextCursor"].as_str().map(str::to_owned);
     }
     assert_eq!(
-        budget_total, 8,
-        "the byte-cut cursor pages must walk the full feed exactly once"
+        remaining.next(),
+        None,
+        "the feed stopped before this message"
     );
 
     let caller_supplied_bookmark_id = call_error(
@@ -1368,54 +1398,32 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
 
     // The second handle derives a different workspace id server-side and sees
     // none of the first workspace's state across every list family.
-    let second_channels = call(&transport, &second_handle, "chats.channels.list", json!({})).await;
-    assert!(
-        second_channels["channels"]
-            .as_array()
-            .expect("channels")
-            .is_empty()
-    );
-    let second_threads = call(&transport, &second_handle, "chats.threads.list", json!({})).await;
-    assert!(
-        second_threads["threads"]
-            .as_array()
-            .expect("threads")
-            .is_empty()
-    );
-    let second_follows = call(
-        &transport,
-        &second_handle,
-        "chats.follows.list",
-        json!({ "ownerUserId": "owner-1" }),
-    )
-    .await;
-    assert!(
-        second_follows["follows"]
-            .as_array()
-            .expect("follows")
-            .is_empty()
-    );
-    let second_feed = call(
-        &transport,
-        &second_handle,
-        "chats.feed.listPersonal",
-        json!({ "ownerUserId": "owner-1", "limit": 20 }),
-    )
-    .await;
-    assert!(second_feed["items"].as_array().expect("feed").is_empty());
-    let second_bookmarks = call(
-        &transport,
-        &second_handle,
-        "chats.bookmarks.list",
-        json!({ "ownerUserId": "owner-1" }),
-    )
-    .await;
-    assert!(
-        second_bookmarks["bookmarks"]
-            .as_array()
-            .expect("bookmarks")
-            .is_empty()
-    );
+    for (method, params, field) in [
+        ("chats.channels.list", json!({}), "channels"),
+        ("chats.threads.list", json!({}), "threads"),
+        (
+            "chats.follows.list",
+            json!({ "ownerUserId": "owner-1" }),
+            "follows",
+        ),
+        (
+            "chats.feed.listPersonal",
+            json!({ "ownerUserId": "owner-1", "limit": 20 }),
+            "items",
+        ),
+        (
+            "chats.bookmarks.list",
+            json!({ "ownerUserId": "owner-1" }),
+            "bookmarks",
+        ),
+    ] {
+        let result = call(&transport, &second_handle, method, params).await;
+        assert_eq!(
+            result[field],
+            json!([]),
+            "{method} returned unexpected {field}"
+        );
+    }
 
     call(&transport, &first_handle, "workspace.close", json!({})).await;
     call(&transport, &second_handle, "workspace.close", json!({})).await;

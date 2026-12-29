@@ -36,17 +36,18 @@ export function RetryRow({ label, onRetry }: { label: string; onRetry(): void })
 }
 
 /**
- * A list still being read: one row's height, blank, so nothing claims to be empty too soon. Past 150 ms it says so to a
- * screen reader, as the desktop does.
+ * Reserve one row while reading. After 150 ms announce the wait and, for lists without other feedback, show it.
  */
-export function HoldRow() {
+export function HoldRow({ indicator = false }: { indicator?: boolean }) {
   const shown = useHeld();
   return (
     <View
       style={styles.hold}
       accessible={shown}
       accessibilityLabel={shown ? documentWords.loading : undefined}
-    />
+    >
+      {shown && indicator ? <ActivityIndicator size="small" accessible={false} /> : null}
+    </View>
   );
 }
 
@@ -164,7 +165,7 @@ const styles = StyleSheet.create({
     minHeight: TOUCH,
     paddingHorizontal: 16,
   },
-  hold: { height: 44 },
+  hold: { height: 44, justifyContent: "center" },
   screen: { flex: 1, alignItems: "center", justifyContent: "center" },
   empty: { fontSize: 15, lineHeight: 20, paddingHorizontal: 16, paddingVertical: 12 },
   message: { paddingHorizontal: 16, paddingTop: 24 },

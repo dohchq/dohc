@@ -180,22 +180,22 @@ export function listRequests(root, finished = new Map()) {
     });
 }
 
-/** The identity two submissions share when one can stand in for the other. */
+/** The branch and scope within which a newer commit replaces a waiting one. */
 export const lineKey = (request) =>
   `${(request.branch ?? request.checkout).toLowerCase()}\n${request.scope}${request.nightly ? "\nnightly" : ""}`;
 const sameWork = (a, b) =>
   a.head === b.head &&
   a.scope === b.scope &&
   Boolean(a.full) === Boolean(b.full) &&
+  (a.full || a.base === b.base) &&
   Boolean(a.nightly) === Boolean(b.nightly) &&
   a.gates?.rust === b.gates?.rust &&
   a.gates?.js === b.gates?.js;
 
 /**
- * Where a submission goes. A live request on the same branch for the same
- * work takes it, so does a pass of the same commit with the same gates. A
- * newer commit replaces a queued request on its branch and keeps its place;
- * a running one finishes, because someone may already rely on it.
+ * Reuse a live request on the same branch or a pass covering the same work.
+ * A newer commit takes the place of waiting requests on its branch.
+ * A running request finishes because someone may already rely on it.
  */
 export function placeSubmission(requests, submission) {
   // A preparation timeout can still retry under the same request ID.
@@ -212,7 +212,10 @@ export function placeSubmission(requests, submission) {
     );
   if (attach) return { attach: attach.id };
   const replaced = live.filter(
-    (entry) => entry.status.state === "queued" && lineKey(entry.request) === lineKey(submission),
+    (entry) =>
+      entry.status.state === "queued" &&
+      entry.request.head !== submission.head &&
+      lineKey(entry.request) === lineKey(submission),
   );
   return { supersede: replaced.map((entry) => entry.id) };
 }
@@ -860,12 +863,19 @@ export function sharedFailures(root, failed, { branch, now = Date.now() } = {}) 
  */
 export async function verifyThroughQueue({
   root,
-  submission,
+  submission: requested,
   detach = false,
   checkpoint = async () => {},
   log = (line) => console.log(`[queue] ${line}`),
   pollMs = 3000,
 }) {
+  // Test selection uses base...head. A moving base ref can leave that diff unchanged.
+  const submission = requested.full
+    ? requested
+    : {
+        ...requested,
+        base: git(["merge-base", requested.base, requested.head], requested.checkout),
+      };
   ensureService(root);
   const key = await submit(root, submission);
   const path = join(queuePaths(root).keys, key);
@@ -884,6 +894,14 @@ export async function verifyThroughQueue({
     await sleep(pollMs);
   }
   const { id } = answer;
+  // Older services can attach a partial run selected against a different base.
+  const accepted = await withFileRetry(() =>
+    JSON.parse(readFileSync(join(queuePaths(root).request(id), "request.json"), "utf8")),
+  );
+  if (!sameWork(accepted, submission))
+    throw new Error(
+      `Request ${id} covers different work (base ${accepted.base}, requested ${submission.base}). Run pnpm verify:queue upgrade from a checkout of origin/main and resubmit.`,
+    );
   log(
     `request ${id}. Follow it with pnpm verify:queue status, stop it with pnpm verify:queue cancel ${id}.`,
   );

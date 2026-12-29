@@ -4,14 +4,15 @@ import { SymbolView } from "expo-symbols";
 import type { LucideIcon } from "lucide-react-native";
 import { Children, Fragment, isValidElement, type ReactNode } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { ScrollView, Platform, Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { ScrollView, Platform, StyleSheet, Switch, Text, View } from "react-native";
 import { ProblemLine } from "../account/ProblemLine";
 import { countText } from "../chats/chatLabels";
 import { ActionPill } from "../notices/ActionPill";
 import { symbolFallback } from "../symbolFallback";
 import { useAccessibilityTextSize } from "../textScale";
 import { markColor, useTheme } from "../theme";
-import { pressFill, ripple, TOUCH } from "../touch";
+import { pressFill, ripple, slopTo, TOUCH } from "../touch";
+import { RowPressable } from "../useRowPress";
 import { HoldRow } from "../workspace/ListStates";
 import { WorkspaceMark } from "../WorkspaceMark";
 import type { ServerLoad } from "./useServerList";
@@ -99,7 +100,7 @@ export function SettingsLoaded<T>({ load, server, onRetry, children }: LoadedPro
     return (
       <SettingsGroup>
         <View style={settingsStyles.holdSlot}>
-          <HoldRow />
+          <HoldRow indicator />
         </View>
       </SettingsGroup>
     );
@@ -140,6 +141,7 @@ export function SettingsSwitch(props: SwitchProps) {
   const theme = useTheme();
   return (
     <Switch
+      hitSlop={slopTo(31)}
       value={props.value}
       disabled={props.disabled}
       onValueChange={(next) => {
@@ -188,7 +190,7 @@ export function SettingsRow(props: RowProps) {
   return (
     <View style={[styles.row, roomy && styles.roomyRow]}>
       {props.onPress ? (
-        <Pressable
+        <RowPressable
           onPress={props.onPress}
           accessibilityRole="button"
           accessibilityState={{ expanded: props.expanded }}
@@ -205,7 +207,7 @@ export function SettingsRow(props: RowProps) {
               fallback={symbolFallback(chevron, 13, theme.subtle)}
             />
           </View>
-        </Pressable>
+        </RowPressable>
       ) : (
         <View style={main}>{words}</View>
       )}
@@ -250,7 +252,7 @@ export function SettingsLinkRow(props: LinkRowProps) {
   const label = [props.title, props.value, shownBadge].filter(Boolean).join(", ");
   const valueColor = props.disabled ? theme.subtle : props.valueDanger ? theme.danger : theme.muted;
   return (
-    <Pressable
+    <RowPressable
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ disabled: props.disabled }}
@@ -264,7 +266,7 @@ export function SettingsLinkRow(props: LinkRowProps) {
         <Text
           style={[
             styles.title,
-            roomy ? null : styles.fill,
+            roomy ? null : styles.linkTitle,
             { color: props.disabled ? theme.subtle : theme.ink },
           ]}
         >
@@ -288,7 +290,7 @@ export function SettingsLinkRow(props: LinkRowProps) {
           fallback={symbolFallback("chevron.right", 13, theme.subtle)}
         />
       </View>
-    </Pressable>
+    </RowPressable>
   );
 }
 
@@ -332,6 +334,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   fill: { flex: 1 },
+  linkTitle: { flexGrow: 1, flexShrink: 1 },
   stretch: { alignSelf: "stretch" },
   rowText: { flex: 1, gap: 2 },
   title: { fontSize: 17, lineHeight: 22 },

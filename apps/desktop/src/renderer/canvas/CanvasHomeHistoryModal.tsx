@@ -1,4 +1,3 @@
-import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { ArrowLeft, X } from "lucide-react";
 import { type ComponentProps, useCallback, useEffect, useRef, useState } from "react";
@@ -124,7 +123,7 @@ export function CanvasHomeHistoryModal(props: {
   callbacksRef.current = props;
 
   const onHistoryAnswer = useCallback(() => setHistoryAnswer({}), []);
-  const history = useHistoryPage(issueRef, workspaceId, onHistoryAnswer, false, filePath);
+  const history = useHistoryPage(issueRef, workspaceId, onHistoryAnswer, filePath);
   const historyRefresh = history.refresh;
 
   const refresh = useCallback(() => {
@@ -297,7 +296,6 @@ export function CanvasHomeHistoryModal(props: {
             onReopenRestore={handleReopenRestore}
             restoreRequested={selected.restoreRequested === true}
             onRestoreRequestTaken={handleRestoreRequestTaken}
-            onOpenMoment={handleOpenMoment}
             onUndoAgentRun={props.onUndoAgentRun}
             onUndoRestoreBatch={props.onUndoRestoreBatch}
           />
@@ -315,11 +313,7 @@ export function CanvasHomeHistoryModal(props: {
             workspaceId={workspaceId}
             openCollection={props.onOpenCollectionHistory}
             entries={history.page.entries}
-            scope={
-              filePath === null
-                ? null
-                : { pathPrefix: filePath, label: fileDisplayName(filePath), file: true }
-            }
+            filePath={filePath}
             hasMore={history.page.nextCursor !== null}
             loadingMore={history.loadingMore}
             onLoadMore={() => {

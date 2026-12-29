@@ -4,7 +4,7 @@
 .cv-thread-picker fieldset>label {gap:5px;font-size:12px;color:var(--cv-muted)}
 .cv-thread-picker fieldset>label textarea {
   border:1px solid var(--cv-line);padding:9px 11px;border-radius:9px;font-size:13px;
-  background:var(--cv-card);color:var(--cv-ink);resize:vertical;
+  background:var(--cv-card);color:var(--cv-ink);caret-color:var(--cv-accent);resize:vertical;
 }
 .cv-thread-picker>p,.cv-thread-notice,.cv-thread-guest,.cv-thread>[role=alert] {
   font-size:12px;line-height:1.55;color:var(--cv-muted);overflow-wrap:anywhere;
@@ -41,8 +41,8 @@
 }
 .cv-thread-guest p {margin:5px 0}
 .cv-thread-send {border:1px solid var(--cv-line);border-radius:14px;padding:8px;align-items:flex-end}
-.cv-thread-send:focus-within {border-color:var(--cv-accent)}
-.cv-thread-send textarea {flex:1;resize:none;min-width:0;padding:3px 4px;outline:none;line-height:1.45}
+.cv-thread-send textarea {flex:1;resize:none;min-width:0;padding:3px 4px;line-height:1.45}
+.cv-thread-send textarea::placeholder {color:var(--cv-muted)}
 .cv-thread-send .cv-primary {padding:7px;border-radius:50%}
 .cv-thread [role=alert],.cv-thread-picker [role=alert] {color:var(--dohc-danger)}
 

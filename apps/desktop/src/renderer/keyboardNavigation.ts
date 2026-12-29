@@ -59,7 +59,19 @@ export function initKeyboardNavigation(root: Element = document.documentElement)
     mark(true);
   };
   resumeMark = resume;
+  // The same arrow may move the caret or hand focus to another control.
+  // Only the latter needs a navigation mark. A click cancels either case.
+  let caret = false;
+  const clearCaret = () => {
+    caret = false;
+  };
+  const onFocusIn = () => {
+    if (!caret) return;
+    caret = false;
+    mark(true);
+  };
   const onKeyDown = (event: KeyboardEvent) => {
+    clearCaret();
     if (UNCHANGED_KEYS.has(event.key)) {
       if (event.key === "Escape") resume();
       return;
@@ -70,19 +82,36 @@ export function initKeyboardNavigation(root: Element = document.documentElement)
       !navigating &&
       (event.key === "Enter" || event.key === " ") &&
       (restore || root.hasAttribute(KEYBOARD_NAV_ATTRIBUTE));
-    mark(navigating);
+    const target = event.composedPath()[0];
+    caret =
+      navigating &&
+      event.key !== "Tab" &&
+      event.key !== "F6" &&
+      target instanceof HTMLElement &&
+      (target.isContentEditable ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLInputElement &&
+          (target.selectionStart !== null || target.type === "email" || target.type === "number")));
+    mark(navigating && !caret);
   };
   const onPointerDown = () => {
+    caret = false;
     restore = false;
     mark(false);
   };
   // Capture on the window runs before any handler can stop the event or
   // move focus.
+  window.addEventListener("focusin", onFocusIn, true);
   window.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("keyup", clearCaret, true);
+  window.addEventListener("blur", clearCaret);
   window.addEventListener("pointerdown", onPointerDown, true);
   return () => {
     if (resumeMark === resume) resumeMark = null;
+    window.removeEventListener("focusin", onFocusIn, true);
     window.removeEventListener("keydown", onKeyDown, true);
+    window.removeEventListener("keyup", clearCaret, true);
+    window.removeEventListener("blur", clearCaret);
     window.removeEventListener("pointerdown", onPointerDown, true);
   };
 }

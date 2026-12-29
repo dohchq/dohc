@@ -1512,6 +1512,31 @@ it("enforces the worker SQLite memory ceiling and serves the next call cleanly",
   expect((await f.invoke({}, { readOnly: true })).result).toEqual([{ id: "one", value: "saved" }]);
 });
 
+it("still reports a rules change when the new revision is also fenced", async () => {
+  const hold = holdFirstAction();
+  let changed = false;
+  const f = await fixture({
+    launch: hold.launch,
+    transform: (journal) => ({
+      ...journal,
+      head(scope, authorize) {
+        const current = journal.head(scope, authorize);
+        if (!changed) return current;
+        return {
+          ...current,
+          active: false,
+          cursor: { ...current.cursor, approvedRevisionHash: hash("new") },
+        };
+      },
+    }),
+  });
+  const read = f.invoke({}, { readOnly: true });
+  await hold.holding;
+  changed = true;
+  hold.release();
+  await expect(read).rejects.toThrow("The Collection's rules changed.");
+});
+
 it("refuses a SQL read whose Collection changed while running on a warm worker", async () => {
   let change: ((cursor: DatasetCursor) => DatasetCursor) | undefined;
   const f = await fixture({

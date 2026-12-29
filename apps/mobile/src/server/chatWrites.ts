@@ -72,6 +72,7 @@ export type WriteAnswer =
   | { readonly kind: "saved"; readonly threadId: string | null; readonly messageId: string | null }
   | {
       readonly kind: "pending";
+      readonly code?: "quota_exceeded";
       readonly threadId: string | null;
       readonly messageId: string | null;
     }
@@ -101,7 +102,9 @@ export function readWriteAnswer(body: unknown): WriteAnswer | null {
     const messageId = optionalId(result.messageId);
     return threadId === undefined || messageId === undefined
       ? null
-      : { kind: result.state, threadId, messageId };
+      : result.state === "pending" && result.code === "quota_exceeded"
+        ? { kind: "pending", threadId, messageId, code: result.code }
+        : { kind: result.state, threadId, messageId };
   }
   if (result.ok === false && result.refusal === "refused" && isRefusalReason(result.reason)) {
     const winnerMessageId = optionalId(result.winnerMessageId);

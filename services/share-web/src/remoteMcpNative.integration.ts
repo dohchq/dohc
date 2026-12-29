@@ -10,13 +10,18 @@ import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
 import { createLiveMarkdownRegistrationValidator } from "../../../packages/ydoc-projection/src/liveDocumentValidation.js";
-import { createEngineClient } from "../../../packages/workspace-engine-client/src/daemon/engineClient.js";
 import { closeServer, serveFetchHandler } from "@dohc/service-http";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import {
-  initializeRelayDeployment,
-  openRelayDeployment,
-} from "../../sync-relay/src/relayDeployment.js";
+  createProofDeployment,
+  frames,
+  initializeProofRelay,
+  openProofRelay,
+  proofLiveConfig,
+  provisionProofWorkspace,
+  seedProofWorkspace,
+  validationPolicy,
+} from "./testing/namedProof.js";
 import { startServiceLiveHost } from "../../sync-relay/src/serviceLiveHost.js";
 import { createSyncRelayHandler } from "../../sync-relay/src/server.js";
 import { startRelay } from "../../sync-relay/src/relay.js";
@@ -38,28 +43,6 @@ import {
 import { createShareWebApplication } from "./server.js";
 
 // Small test bounds, not a production capacity or release admission.
-const validationPolicy = {
-  maxStructVisits: 1_000_000,
-  maxValueNodeVisits: 5_000_000,
-  maxDecodedPayloadByteVisits: 100_000_000,
-  maxStructClientGroupVisits: 1_000_000,
-  maxDeleteClientGroupVisits: 1_000_000,
-  maxDeleteIntervalVisits: 1_000_000,
-  maxIndexOperations: 10_000_000,
-};
-const frames = {
-  receive: {
-    maxFrameBytes: 65536,
-    maxStateVectorBytes: 100000,
-    maxUpdateBytes: 1000000,
-    maxSyncBytes: 2000000,
-  },
-  maxQueuedBytes: 2000000,
-  maxQueuedFrames: 64,
-  maxControlBytes: 131072,
-  maxControlFrames: 8,
-  maxAssemblyBytes: 2000000,
-};
 const requests = {
   maxPendingRequests: 4,
   maxRequestBytes: 32768,
@@ -120,79 +103,8 @@ it("uses shared links over MCP with native durable edits, View restrictions, rev
   const root = mkdtempSync(join(resolve(output), "mcp-native-")),
     workspace = join(root, "workspace");
   mkdirSync(workspace);
-  const seed = await createEngineClient({
-    command: executable,
-    authToken: "mcp-proof-seed",
-    protocolVersion: 2,
-    capabilities: ["core"],
-    connectTimeoutMs: 30000,
-  });
-  let mainVersionId: string;
-  try {
-    const opened = await seed.sendRequest({
-      id: 1,
-      method: "workspace.open",
-      params: { rootDir: workspace, workspaceId: "workspace", captureMode: "none" },
-      deadlineMs: 30000,
-    });
-    const main = await seed.sendRequest({
-      id: 2,
-      method: "versions.ensureMain",
-      workspace: (opened.result as { workspace: string }).workspace,
-      params: {},
-      deadlineMs: 30000,
-    });
-    mainVersionId = (main.result as { id: string }).id;
-  } finally {
-    seed.close();
-    await seed.waitForExit();
-  }
-  const configPath = join(root, "deployment.json");
-  initializeRelayDeployment({
-    configPath,
-    relayPath: join(root, "relay", "relay.sqlite"),
-    continuityDirectory: join(root, "continuity"),
-  });
-  const deployment = openRelayDeployment(configPath, {
-    liveTickets: {
-      retainedTicketsPerPrincipalGrant: 4,
-      expiredTicketCleanupBatchSize: 2,
-      now: Date.now,
-    },
-  });
-  const serviceConfig = join(root, "service.json");
-  writeFileSync(
-    serviceConfig,
-    JSON.stringify({
-      version: 1,
-      engineExecutable: executable,
-      hostId: "service",
-      instanceId: "instance",
-      workspaces: [{ root: workspace, workspaceId: "workspace", maxRegistrations: 8 }],
-      settlement: { maxApplicationsPerSettlement: 8 },
-      sync: {
-        policy: {
-          maxClientVectorBytes: 100000,
-          maxHostVectorBytes: 100000,
-          maxOutputBytes: 1000000,
-          maxReadBytes: 4000000,
-        },
-        workingReserveBytes: 4000000,
-      },
-      ingress: {
-        aggregateBytes: 512 * 1024 * 1024,
-        applicationWorkingReserveBytes: 8 * 1024 * 1024,
-        maxUploads: 4,
-        uploadDeadlineMs: 30000,
-      },
-      client: {
-        aggregateBytes: 200000000,
-        maxUploads: 4,
-        connectTimeoutMs: 30000,
-        requestDeadlineMs: 30000,
-      },
-    }),
-  );
+  const mainVersionId = await seedProofWorkspace(executable, workspace, "mcp");
+  const { deployment, serviceConfig } = createProofDeployment(root, workspace, executable);
   const ownerDoc = markdownToYDoc("Hello **world**."),
     frameChanges = createNamedFrameChanges(16);
   const clients: Client[] = [],
@@ -204,17 +116,7 @@ it("uses shared links over MCP with native durable edits, View restrictions, rev
     closes.push(() => validationExecutor.close());
     const validate = validationExecutor.validator(validationPolicy);
     const { storage } = deployment;
-    expect(
-      storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 }),
-    ).toBe("created");
-    expect(
-      storage.provisionLiveHostControl({
-        mode: "service",
-        hostId: "service",
-        updatedAtMs: 1,
-        guard: storage.captureStanding(),
-      }).ok,
-    ).toBe(true);
+    provisionProofWorkspace(storage, "owner");
     active = await startServiceLiveHost({
       trustedAccount: (accountId: string) => ({ accountId, name: accountId }),
       configPath: serviceConfig,
@@ -224,7 +126,7 @@ it("uses shared links over MCP with native durable edits, View restrictions, rev
     const baseline = Y.encodeStateAsUpdate(ownerDoc),
       document = {
         workspaceId: "workspace",
-        mainVersionId: mainVersionId!,
+        mainVersionId,
         objectId: "object",
         lineageClaimId: hash(baseline),
       };
@@ -254,7 +156,7 @@ it("uses shared links over MCP with native durable edits, View restrictions, rev
           payloadJson: JSON.stringify({
             objectId: "object",
             momentId: "baseline",
-            versionId: mainVersionId!,
+            versionId: mainVersionId,
             recordedAtMs: 2,
             operation: "write",
             path: "docs/a.md",
@@ -295,21 +197,7 @@ it("uses shared links over MCP with native durable edits, View restrictions, rev
       },
       publicEditRelease: { version: 1 },
       live: {
-        config: {
-          tickets: { retainedTicketsPerPrincipalGrant: 4, expiredTicketCleanupBatchSize: 2 },
-          transport: routeLimits,
-          frames,
-          host: {
-            maxClientVectorBytes: 100000,
-            maxSyncOutputBytes: 1000000,
-            maxAppliedUpdateBytes: 1000000,
-            maxSubmissionBytes: 1000000,
-            maxAdmissionBytes: 4000000,
-          },
-          validation: validationPolicy,
-          validate,
-          maxListeners: 16,
-        },
+        config: proofLiveConfig(routeLimits, validate),
         frameChanges,
         link: true,
       },
@@ -513,19 +401,8 @@ it("signs a personal agent in over HTTP, and it posts, waits and refreshes acros
   if (!output) throw new Error("An output directory is required.");
   mkdirSync(output, { recursive: true });
   const root = mkdtempSync(join(resolve(output), "mcp-personal-"));
-  const configPath = join(root, "deployment.json");
-  initializeRelayDeployment({
-    configPath,
-    relayPath: join(root, "relay", "relay.sqlite"),
-    continuityDirectory: join(root, "continuity"),
-  });
-  const deployment = openRelayDeployment(configPath, {
-    liveTickets: {
-      retainedTicketsPerPrincipalGrant: 4,
-      expiredTicketCleanupBatchSize: 2,
-      now: Date.now,
-    },
-  });
+  const configPath = initializeProofRelay(root);
+  const deployment = openProofRelay(configPath);
   // The account server is a test fixture; the relay, share-web, and the HTTP between them are real.
   const owner: TestAccount = {
     userId: "owner",

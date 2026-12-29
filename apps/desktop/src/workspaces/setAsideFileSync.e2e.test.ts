@@ -54,6 +54,130 @@ const picture = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]);
 afterEach(() => readLocalStateFrom(null));
 
 describe.skipIf(engine.missing)("a file from another computer that this one can't hold", () => {
+  it("keeps files on the other computer when a rule starts leaving them out", async () => {
+    const note = "renders/note.md";
+    const photo = "renders/picture.png";
+    const missing = "renders/missing.md";
+    await twoDevices({
+      seed: async (here) => {
+        await write(here, note, "shared\n");
+        await write(here, photo, picture);
+        await write(here, missing, "also shared\n");
+      },
+      work: async (here, there) => {
+        await pull(there);
+        expect(await text(there, note)).toBe("shared\n");
+        expect(await readFile(join(there.root, photo))).toEqual(picture);
+        await there.reopen(async (root) => {
+          await leaveOutRenders(root);
+          await rm(join(root, missing));
+        });
+        await writeFile(join(there.root, note), "private\n");
+        await restartLookAndSend(there, here);
+        expect([note, photo, missing].filter((path) => !has(here, path))).toEqual([]);
+        expect(await deletedPaths(there)).toEqual([]);
+        expect(await text(here, note)).toBe("shared\n");
+        expect(await readFile(join(here.root, photo))).toEqual(picture);
+        const { sessions, workspace } = there.daemon;
+        await sessions.run(workspace, async (binding) => {
+          const { workspaceId } = workspace;
+          const adapter = new VersionedLiveAdapter(binding.client, binding.workspace, {
+            workspaceId,
+          });
+          const version = { workspaceId, versionId: "main" };
+          expect(await adapter.readTextFile({ ...version, path: note })).toBeNull();
+          expect(await adapter.readBinaryFile({ ...version, path: photo })).toBeNull();
+          expect(await adapter.listTextFileMetadata({ ...version, under: "renders" })).toEqual([]);
+          expect(
+            (await adapter.resolveFiles({ ...version, targets: [{ path: note }] })).results,
+          ).toEqual([{ status: "absent" }]);
+        });
+        for (const path of [note, missing]) {
+          await expect(openEditor(there.daemon, path)).rejects.toThrow("ydoc-file-excluded");
+        }
+
+        await write(here, note, "new shared text\n");
+        await push(here);
+        await pull(there);
+        expect(await text(there, note)).toBe("private\n");
+        await rm(join(there.root, ".dohc/files.toml"));
+        await there.daemon.reconcileCapture();
+        await pull(there);
+        expect(await text(there, note)).toBe("new shared text\n");
+        expect(await text(there, missing)).toBe("also shared\n");
+        await expectPullOriginal(there, note, Buffer.from("private\n"));
+
+        // Change the rules again while running. A real deletion on the other
+        // computer must leave this computer's own file alone.
+        const refusals: string[] = [];
+        const editor = await openEditor(there.daemon, note, (_, message) => refusals.push(message));
+        await leaveOutRenders(there.root);
+        await there.daemon.reconcileCapture();
+        await typeAtEnd(editor, "private typing");
+        expect(refusals).toEqual([expect.stringContaining("file rules exclude this file")]);
+        await editor.session.close();
+        const own = Buffer.from([0, 3, 2, 1]);
+        await writeFile(join(there.root, photo), own);
+        await there.daemon.reconcileCapture();
+        await push(there);
+        await pull(here);
+        expect(await text(here, note)).toBe("new shared text\n");
+        expect(await readFile(join(here.root, photo))).toEqual(picture);
+        await rm(join(here.root, photo));
+        await here.daemon.reconcileCapture();
+        await push(here);
+        await pull(there);
+        expect(await readFile(join(there.root, photo))).toEqual(own);
+        expect(await deletedPaths(there)).toEqual([photo]);
+      },
+    });
+  }, 120_000);
+
+  it("keeps the shared Collection across a version switch under a local rule", async () => {
+    const path = "renders/record.md";
+    const id = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const original = `---\nid: ${id}\n---\nRecord\n`;
+    const records = ({ daemon: { workspace, sessions } }: Device) =>
+      sessions.run(workspace, async (binding) => {
+        const adapter = new VersionedLiveAdapter(binding.client, binding.workspace, {
+          workspaceId: workspace.workspaceId,
+        });
+        if (!(await adapter.listCollections()).collections.length) return [];
+        return (await adapter.queryCollectionRecords({ collectionPath: "renders" })).records.map(
+          (record) => record.id,
+        );
+      });
+    await twoDevices({
+      seed: async (here) => {
+        await write(here, "renders/collection.yaml", "fields: {}\n");
+        await write(here, path, original);
+      },
+      work: async (here, there) => {
+        await pull(there);
+        await expect.poll(() => records(there)).toEqual([id]);
+        await here.daemon.capture.createVersion("Draft");
+        await leaveOutRenders(here.root);
+        await here.daemon.reconcileCapture();
+        await here.daemon.capture.switchVersion("main");
+        await here.daemon.reconcileCapture();
+        await expect.poll(() => records(here)).toEqual([]);
+        await push(here);
+        await pull(there);
+        expect(await records(there)).toEqual([id]);
+        await rm(join(here.root, ".dohc/files.toml"));
+        await here.daemon.reconcileCapture();
+        await pull(here);
+        await expect.poll(() => records(here)).toEqual([id]);
+        await rm(join(here.root, path));
+        await here.daemon.reconcileCapture();
+        await push(here);
+        await pull(there);
+        expect(has(there, path)).toBe(false);
+        expect(await deletedPaths(there)).toContain(path);
+      },
+    });
+  }, 120_000);
+
   for (const { why, folder, prepare, skip } of [
     {
       why: "this computer's rules leave out",

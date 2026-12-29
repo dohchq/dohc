@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runLaunchEntry } from "./launchEntry";
 import { openLaunchMarker, type MarkerFileSystem } from "./launchMarker";
 
 const PATH = "/profile/dohc-launch.json";
@@ -64,6 +65,37 @@ describe("launch marker", () => {
   it("treats an unreadable marker as no unfinished launches", () => {
     expect(open(memoryFs("not json").fs).unfinished).toBe(0);
   });
+
+  it.each(["all writes", "only the pass"])(
+    "loads main without a relaunch loop when the marker refuses %s",
+    async (failure) => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const { fs } = memoryFs(JSON.stringify({ version: "1.0.0", unfinished: 2 }));
+      const write = fs.writeFileSync;
+      fs.writeFileSync = (path, data) => {
+        if (failure === "all writes" || JSON.parse(data).checked) throw new Error("read-only");
+        write(path, data);
+      };
+      const loadMain = vi.fn(async () => {});
+      const checkForUpdate = vi.fn(async () => false);
+      const relaunchChecked = vi.fn();
+      const { recovery } = await runLaunchEntry({
+        argv: ["dohc.exe"],
+        acquireLock: () => true,
+        markerPath: PATH,
+        beginLaunch: (_, pass) => open(fs, pass),
+        loadMain,
+        checkForUpdate,
+        relaunchChecked,
+        reportFailure: async () => {},
+        quit: vi.fn(),
+      });
+      await recovery;
+      expect(loadMain).toHaveBeenCalledTimes(1);
+      expect(checkForUpdate).not.toHaveBeenCalled();
+      expect(relaunchChecked).not.toHaveBeenCalled();
+    },
+  );
 
   it("never stops a launch when the profile cannot be written", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);

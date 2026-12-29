@@ -19,6 +19,7 @@ import { useTheme } from "../theme";
 import type { NoticeAnswerView } from "./phoneNotice";
 import type { EvidenceScope } from "./decisionStack";
 import { linkedQuestion, QuestionEvidence } from "./QuestionEvidence";
+import { QuestionPages } from "./QuestionPages";
 import { QuestionPictures } from "./QuestionPictures";
 import type { ChatAttachment } from "../server/workspaceReads";
 import { symbolFallback } from "../symbolFallback";
@@ -60,6 +61,8 @@ export function NoticeAnswer({
   stackedAs,
   landing = false,
   questionRef,
+  inspecting,
+  onInspect,
   evidence,
   attachments,
 }: {
@@ -69,6 +72,8 @@ export function NoticeAnswer({
   landing?: boolean;
   /** The question's own element, for VoiceOver's focus. */
   questionRef?: Ref<ViewInstance>;
+  inspecting?: boolean;
+  onInspect?(open: boolean): void;
   evidence?: EvidenceScope | null;
   attachments?: readonly ChatAttachment[] | undefined;
 }) {
@@ -142,11 +147,15 @@ export function NoticeAnswer({
       ) : null}
       {linked && evidence ? <QuestionEvidence scope={evidence} links={linked.links} /> : null}
       {stacked && evidence && attachments?.length ? (
-        <QuestionPictures
-          scope={evidence}
-          attachments={attachments}
-          compare={decision.options.length === 2}
-        />
+        <>
+          <QuestionPages key={stackedAs} scope={evidence} attachments={attachments} />
+          <QuestionPictures
+            scope={evidence}
+            attachments={attachments}
+            compare={decision.options.length === 2}
+            onInspect={onInspect}
+          />
+        </>
       ) : null}
       {open && polls && !stacked ? <ReplyContext to={to} onCancel={cancelPoll} /> : null}
       <DecisionCard
@@ -154,6 +163,7 @@ export function NoticeAnswer({
         decision={decision}
         {...(pollDraftKey ? { draftKey: pollDraftKey } : {})}
         keepsDraft={stacked}
+        noticePreviewOpen={inspecting}
         {...(open && polls ? { answers: choices } : {})}
       />
       {left ? (

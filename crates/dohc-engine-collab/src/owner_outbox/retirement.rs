@@ -283,9 +283,10 @@ mod tests {
         let dir = dohc_test_scratch::ScratchDir::new_named("retired-taken").unwrap();
         let mut store = EngineStore::open(&dir.join("engine.db"), 0).unwrap();
         let base = b"base";
-        store
+        let outboxes = store
             .write_with(&NoFaults, |tx| {
                 put_binary_blob_with_sha(tx, base, &hex_sha256(base))?;
+                let mut outboxes = Vec::new();
                 for object in ["first", "second"] {
                     let binding = LiveObjectBinding {
                         workspace_id: "workspace".into(),
@@ -299,9 +300,20 @@ mod tests {
                     let parent = open_closed_outbox_in_tx(tx, &binding, 1)?;
                     close_generation_in_tx(tx, &binding, &hex_sha256(base))?;
                     retain_in(tx, parent.as_ref(), 1, b"taken", 1)?;
+                    outboxes.push((object, parent.expect("retired queue").outbox_id));
                 }
-                Ok::<_, OwnerOutboxError>(())
+                Ok(outboxes)
             })
+            .and_then(committed)
             .unwrap();
+
+        assert_eq!(outboxes.len(), 2);
+        for (object, outbox_id) in outboxes {
+            let pending = read_pending(&store, "workspace", &outbox_id).unwrap();
+            assert_eq!(pending.binding.object_id, object);
+            assert_eq!(pending.quarantine_reason.as_deref(), Some(RETIRED_REASON));
+            assert_eq!(pending.entries.len(), 1, "{object}");
+            assert_eq!(pending.entries[0].update, b"taken", "{object}");
+        }
     }
 }

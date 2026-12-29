@@ -25,7 +25,7 @@ public final class ChatComposerModule: Module {
   public func definition() -> ModuleDefinition {
     Name("ChatComposer")
     View(ChatComposerView.self) {
-      Events("onChangeText", "onContentHeight", "onPastePictures")
+      Events("onChangeText", "onContentHeight", "onPasteStarted", "onPastePictures")
       Prop("placeholder") { (view: ChatComposerView, value: String) in view.setPlaceholder(value) }
       Prop("fieldLabel") { (view: ChatComposerView, value: String) in view.textView.accessibilityLabel = value }
       Prop("editable") { (view: ChatComposerView, value: Bool) in view.textView.isEditable = value }
@@ -62,7 +62,8 @@ final class ComposerTextView: UITextView {
   var onMarkedText: (() -> Void)?
   /// Paste takes pictures as files, for a chat that takes them, and hands their copies to `onPastePictures`.
   var acceptsPictures = false
-  var onPastePictures: (([String], Int) -> Void)?
+  var onPastePictures: (([String], Int, [PictureFile.OverLimit]) -> Void)?
+  var onPasteStarted: (() -> Void)?
 
   /// Only asks whether the pasteboard has pictures: reading them here would show iOS's paste prompt on every menu.
   override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -70,21 +71,18 @@ final class ComposerTextView: UITextView {
     return super.canPerformAction(action, withSender: sender)
   }
 
+  /// Reads the pasteboard here, inside the person's Paste, as iOS expects, and copies the pictures off the main thread.
   override func paste(_ sender: Any?) {
-    guard acceptsPictures, UIPasteboard.general.hasImages, let images = UIPasteboard.general.images else {
+    guard acceptsPictures, UIPasteboard.general.hasImages, let pictures = PastedPicture.read(.general) else {
       super.paste(sender)
       return
     }
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("dohc-paste", isDirectory: true)
-    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    var uris: [String] = []
-    for image in images {
-      guard let data = image.pngData() else { continue }
-      let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(14)
-      let file = folder.appendingPathComponent("image-\(id).png")
-      if (try? data.write(to: file)) != nil { uris.append(file.absoluteString) }
+    onPasteStarted?()
+    // React Native takes the composer out of its parent when the chat closes, and UIKit can keep either view a while.
+    let shown = { [weak self] in self?.superview?.superview != nil }
+    PastedPicture.save(pictures, wanted: shown) { [weak self] files, failed, tooLarge in
+      self?.onPastePictures?(files.map(\.absoluteString), failed, tooLarge)
     }
-    onPastePictures?(uris, images.count - uris.count)
   }
 
   override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
@@ -130,6 +128,7 @@ final class ChatComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizerD
   let onChangeText = EventDispatcher()
   let onContentHeight = EventDispatcher()
   let onPastePictures = EventDispatcher()
+  let onPasteStarted = EventDispatcher()
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -143,9 +142,11 @@ final class ChatComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizerD
     // A status-bar tap scrolls the conversation, as React Native's own text view leaves it to.
     textView.scrollsToTop = false
     textView.delegate = self
-    textView.onPastePictures = { [weak self] uris, failed in
-      self?.onPastePictures(["uris": uris, "failed": failed])
+    textView.onPastePictures = { [weak self] uris, failed, tooLarge in
+      let sizes = tooLarge.map { ["unit": $0.unit, "actual": $0.actual, "limit": $0.limit] as [String: Any] }
+      self?.onPastePictures(["uris": uris, "failed": failed, "tooLarge": sizes])
     }
+    textView.onPasteStarted = { [weak self] in self?.onPasteStarted() }
     textView.onMarkedText = { [weak self] in
       guard let self = self, !self.quiet else { return }
       self.report()

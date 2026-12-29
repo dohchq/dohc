@@ -16,7 +16,7 @@ import {
 } from "react";
 import { CommentsPanel } from "./CommentsPanel";
 import { LinkChannelPanel } from "./LinkChannelPanel";
-import { CopyShareLink, LinkAbout, LinkAgent } from "./LinkEntry";
+import { CopyShareLink, LinkAbout, linkAccessSummary, LinkAgent } from "./LinkEntry";
 import { DohcMark, Icon, fileIcon } from "./icons";
 import { RETRY_INITIAL_MS, RETRY_MAX_MS } from "./retry";
 import {
@@ -1329,6 +1329,14 @@ export function App() {
               tabIndex={-1}
               hidden={surface !== "more"}
             >
+              <div className="link-access">
+                <p id="link-access-summary">{linkAccessSummary(ready.meta)}</p>
+                {!agentLink.current.secret && (
+                  <p className="link-fact-detail">
+                    To share, use the original link. This page’s address works only in this browser.
+                  </p>
+                )}
+              </div>
               {narrow ? (
                 <button className="menu-item" type="button" onClick={() => setSurface("agent")}>
                   <Icon name="bot" />
@@ -1336,7 +1344,7 @@ export function App() {
                 </button>
               ) : null}
               {agentLink.current.secret ? (
-                <CopyShareLink secret={agentLink.current.secret} menu />
+                <CopyShareLink secret={agentLink.current.secret} />
               ) : null}
               <button className="menu-item" type="button" onClick={() => setSurface("about")}>
                 <Icon name="info" />

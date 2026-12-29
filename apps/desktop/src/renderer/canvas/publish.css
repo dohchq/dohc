@@ -12,7 +12,12 @@
   & ul {margin:8px 0;padding:0}
   & li {padding:5px 0;border-top:1px solid var(--cv-line)}
   & small {margin-left:auto;color:var(--cv-muted)}
-  & summary {cursor:pointer;color:var(--cv-accent)}
+  & summary {
+    cursor:pointer;color:var(--cv-ink);border-radius:6px;
+    &:hover {background:var(--cv-hover)}
+    &:active {background:var(--dohc-selected)}
+  }
+  & details[open] summary::marker {color:var(--cv-accent)}
   & details code {display:block;user-select:text}
   & .cv-publish-private {align-items:baseline}
   & footer {justify-content:flex-end}

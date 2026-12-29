@@ -40,10 +40,7 @@ import {
   createSessionActorResolver,
 } from "@dohc/workspace-auth/session";
 import { createPhonePages } from "../../sync-relay/src/phonePages.js";
-import {
-  initializeRelayDeployment,
-  openRelayDeployment,
-} from "../../sync-relay/src/relayDeployment.js";
+import { initializeProofRelay, openProofRelay } from "./testing/namedProof.js";
 import { startServiceLiveHost } from "../../sync-relay/src/serviceLiveHost.js";
 import { startSelfHostedLiveHost } from "../../sync-relay/src/selfHostedLiveHost.js";
 import { authorizeServiceHostReplication } from "../../sync-relay/src/serviceHostCredential.js";
@@ -474,28 +471,8 @@ async function submitFrontmatter(
   return submitted.ack;
 }
 
-function initializeProofRelay(root: string) {
-  const configPath = join(root, "deployment.json");
-  initializeRelayDeployment({
-    configPath,
-    relayPath: join(root, "relay/relay.sqlite"),
-    continuityDirectory: join(root, "continuity"),
-  });
-  return configPath;
-}
-
-function openProofRelay(configPath: string) {
-  return openRelayDeployment(configPath, {
-    liveTickets: {
-      retainedTicketsPerPrincipalGrant: 4,
-      expiredTicketCleanupBatchSize: 2,
-      now: Date.now,
-    },
-  });
-}
-
 function shareProofFolder(
-  storage: ReturnType<typeof openRelayDeployment>["storage"],
+  storage: ReturnType<typeof openProofRelay>["storage"],
   ownerUserId: string,
   namedUserId: string,
   folder?: string,
@@ -526,7 +503,7 @@ function shareProofFolder(
   });
 }
 
-function proofReplication({ storage, history }: ReturnType<typeof openRelayDeployment>) {
+function proofReplication({ storage, history }: ReturnType<typeof openProofRelay>) {
   return createServiceHostReplication({
     activity: { followLog() {} },
     storage,
@@ -635,7 +612,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
   let enrollment: ReturnType<typeof createServiceHostEnrollmentRoutes> | undefined;
   let owner: ProofClient | undefined;
   let peer: ProofClient | undefined;
-  let deployment: ReturnType<typeof openRelayDeployment> | undefined;
+  let deployment: ReturnType<typeof openProofRelay> | undefined;
   const closes: (() => Promise<void>)[] = [],
     sockets: WebSocket[] = [],
     providers: Provider[] = [],
@@ -1655,7 +1632,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
   const closes: (() => Promise<void>)[] = [];
   let publicHttps: ReturnType<typeof createHttpsServer> | undefined;
   let browserOrigin = audience;
-  let deployment: ReturnType<typeof openRelayDeployment> | undefined;
+  let deployment: ReturnType<typeof openProofRelay> | undefined;
   let supervisor: Awaited<ReturnType<typeof startSelfHostedLiveHost>> | undefined,
     owner: ProofClient | undefined;
   async function close() {
@@ -1706,8 +1683,8 @@ async function openSelfHostProof(name: string, useBrowser = false) {
     const validate = validation.validator(profile.validation),
       resolveActor = createSessionActorResolver(auth);
     // The relay's storage and handlers, as one relay process opens them from its durable files.
-    let storage!: ReturnType<typeof openRelayDeployment>["storage"],
-      history!: ReturnType<typeof openRelayDeployment>["history"];
+    let storage!: ReturnType<typeof openProofRelay>["storage"],
+      history!: ReturnType<typeof openProofRelay>["history"];
     let frameChanges!: ReturnType<typeof createNamedFrameChanges>,
       serviceReplication!: ReturnType<typeof createServiceHostReplication>;
     let relayApp!: ReturnType<typeof createSyncRelayHandler>,

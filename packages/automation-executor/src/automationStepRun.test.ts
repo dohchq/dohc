@@ -1,5 +1,5 @@
 import type { ReachRoster } from "./automationReach";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
 import type { RunContext } from "./automationPlan";
 import { newRun, type CollectionAutomationRunDependencies } from "./collectionAutomationRun";
@@ -243,13 +243,14 @@ describe("durable replay boundaries", () => {
         ],
       },
     ];
-    const apply = f.backend.apply;
-    f.backend.apply = async (...args) => {
-      expect(args[1].kind === "set" && args[1].fields.map((field) => field.field)).toEqual(["A"]);
-      return apply(...args);
-    };
-    await f.execute();
-    expect(f.run.applied[0]?.writes.filter((write) => write.kind === "kept")).toHaveLength(1);
+    const apply = vi.spyOn(f.backend, "apply");
+    await expect(f.execute()).resolves.toEqual({ kind: "done" });
+    expect(apply.mock.calls.map(([, applied]) => applied)).toMatchObject([
+      { kind: "set", fields: [{ field: "A", before: 0, after: 1 }] },
+    ]);
+    expect(f.run.applied[0]?.writes.filter((write) => write.kind === "kept")).toMatchObject([
+      { field: "B", current: 2 },
+    ]);
   });
 
   it("waits after a failed periodic barrier without retrying or publishing progress", async () => {

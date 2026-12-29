@@ -1,20 +1,12 @@
 use crate::common;
 
-#[path = "rpc_relay/artifact_recovery.rs"]
 mod artifact_recovery;
-#[path = "rpc_relay/folder_case.rs"]
 mod folder_case;
-#[path = "rpc_relay/joined_notes.rs"]
 mod joined_notes;
-#[path = "rpc_relay/large_files.rs"]
 mod large_files;
-#[path = "rpc_relay/offline_typing.rs"]
 mod offline_typing;
-#[path = "rpc_relay/pulled_removals.rs"]
 mod pulled_removals;
-#[path = "rpc_relay/rebuild.rs"]
 pub(crate) mod rebuild;
-#[path = "rpc_relay/scene_images.rs"]
 mod scene_images;
 
 use common::http::{TestRequest, TestResponse, read_request, write_response};

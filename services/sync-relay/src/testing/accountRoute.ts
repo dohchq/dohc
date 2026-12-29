@@ -9,12 +9,14 @@ import { hashRelayExchangeKey, verifyRelayExchangeKey } from "../linkSecurity";
 type RouteOptions = Parameters<typeof createAccountOperationRoute>[0];
 
 export function testAccountRoute(
-  options: Omit<RouteOptions, "limiter" | "feedWaits" | "wakeWaits" | "runs">,
+  options: Omit<RouteOptions, "limiter" | "feedWaits" | "wakeWaits" | "runs"> & {
+    limiter?: TokenBucketLimiter;
+  },
 ) {
   const hub = new DiscussionActivityHub();
   return createAccountOperationRoute({
-    ...options,
     limiter: new TokenBucketLimiter(1_000, 1_000, 4_096),
+    ...options,
     feedWaits: createAccountFeedWaits(options.storage, hub),
     wakeWaits: createChatWakeWaits(options.storage, hub),
     runs: { read: () => ({ digest: "0".repeat(32), active: [] }) },

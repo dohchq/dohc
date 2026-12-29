@@ -534,17 +534,24 @@ it("ticks once when a guide engages and sounds every drop of a dragged widget", 
   expect(played.mock.calls).toEqual([["drop"]]);
 });
 
-it("ticks once while a widget stays lined up with one just as wide, whichever edge is nearer", () => {
-  const { stage, grip } = setup(true, 0.9);
+it("keeps one guide and ticks once across the full snap range at fractional zoom", () => {
+  const { stage, grip, stageCommits } = setup(true, 0.9);
   const played = vi.mocked(playSound);
   played.mockClear();
   fireEvent.pointerDown(grip, press);
-  for (let x = 335; x <= 349; x += 1)
+  stageCommits.mockClear();
+  const guide = stage.querySelector<HTMLElement>("[data-cv-guide=x]")!;
+  // Equal widths. Both edges line up at 380 * 0.9 = 342 screen pixels.
+  for (let x = 333; x <= 351; x += 1) {
     fireEvent.pointerMove(stage, {
       ...press,
       clientX: press.clientX + x,
       clientY: press.clientY + 40,
     });
+    expect(guide.hidden).toBe(Math.abs(x - 342) > 8);
+    if (!guide.hidden) expect(guide.style.transform).toMatch(/^translate\(350px,/);
+  }
+  expect(stageCommits).not.toHaveBeenCalled();
   expect(played.mock.calls).toEqual([["snap"]]);
 });
 

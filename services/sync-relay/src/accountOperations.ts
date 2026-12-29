@@ -13,7 +13,7 @@ import { isChatRunnerAgentId } from "@dohc/workspace-contracts/chat-wakes";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import type { ChatChannelType, ChatMessage, ChatThread } from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
-import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
+import { PhoneThreadKnown, phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import {
   ChatsLiveAdapter,
   DaemonRefusalError,
@@ -52,9 +52,11 @@ import { currentAccountFeedCursor, pathShown } from "./accountFeed";
 import { replicaChatStore } from "./automationChatWrites";
 import type { AutomationReplica } from "./automationReplicas";
 import { badRequest, notFound, RelayError } from "./errors";
+import { commandStages, judgeOperation, readStages, receiptReader } from "./operationPublication";
 import { untilAborted } from "./namedLiveFrameHost";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
+import { threadForPhone } from "./threadBlocks";
 
 // The reads an account makes through this server's copy of a workspace it
 // owns. The caller authenticates the account and decides what it can reach;
@@ -67,6 +69,7 @@ export type AccountOperationResult =
   | (Extract<CliResultByVerb["documentRead"], { ok: true }> & { objectId: string })
   | Extract<CliResultByVerb["fileChats"], { ok: true }>
   | ChatThreadResult
+  | ReturnType<typeof threadForPhone>
   | PhoneGroupsResult
   | (Extract<FileListResult, { ok: true }> & { settled?: true })
   | Extract<FileListResult, { ok: false }>
@@ -186,7 +189,10 @@ type ParsedOperation = {
     operation: Operation;
     args: ReturnType<(typeof serverOperationArgsSchemas)[Operation]["parse"]>;
   };
-}[ServerOperation];
+}[ServerOperation] & {
+  /** The blocks of the thread the phone says it holds (threadBlocks.ts). */
+  known?: readonly string[];
+};
 
 export const ACCOUNT_READ_DEADLINE_MS = 12_000;
 
@@ -219,7 +225,7 @@ export async function runAccountOperation(
   server: { storage: SyncRelayStorage; copies: ServerCopies },
   input: AccountOperationInput,
 ): Promise<{ result: AccountOperationResult; cursor: string }> {
-  const request = parseOperation(input.operation, input.args);
+  const request = parseOperation(input.operation, input.args, input.visitor.phone);
   const signal = input.visitor.signal;
   const authorize = () => untilAborted(input.authorize(), signal);
   const spent: string[] = [];
@@ -245,7 +251,13 @@ export async function runAccountOperation(
         // The sync brings the copy at least this far.
         const cursor = currentAccountFeedCursor(server.storage, input.workspaceId);
         const stale = !copyIsCurrent(server.storage, replica);
-        await timed("sync", stale ? replica.sync(signal) : Promise.resolve());
+        const room =
+          input.visitor.phone &&
+          (request.operation === "chat" || request.operation === "groupsFull");
+        await timed(
+          "sync",
+          stale ? replica.sync(signal, room ? "phone-read" : undefined) : Promise.resolve(),
+        );
         await authorize();
         const read = await timed(
           "read",
@@ -310,11 +322,21 @@ export function copyIsCurrent(storage: SyncRelayStorage, replica: AutomationRepl
   );
 }
 
-function parseOperation(operation: string, args: unknown): ParsedOperation {
+function parseOperation(operation: string, args: unknown, phone: boolean): ParsedOperation {
   if (!isAccountOperation(operation)) throw notFound();
-  const parsed = serverOperationArgsSchemas[operation].safeParse(args);
-  if (!parsed.success) throw badRequest(`the arguments do not fit ${operation}`);
-  return { operation, args: parsed.data } as ParsedOperation;
+  const misfit = () => badRequest(`the arguments do not fit ${operation}`);
+  let asked = args;
+  let known: readonly string[] | undefined;
+  // Only a phone's thread read says what it holds. The operation itself takes no such argument.
+  if (phone && operation === "chat" && typeof args === "object" && args && "known" in args) {
+    const { known: held, ...rest } = args;
+    known = PhoneThreadKnown.safeParse(held).data;
+    if (!known || !("threadId" in rest)) throw misfit();
+    asked = rest;
+  }
+  const parsed = serverOperationArgsSchemas[operation].safeParse(asked);
+  if (!parsed.success) throw misfit();
+  return { operation, args: parsed.data, known } as ParsedOperation;
 }
 
 async function answer(
@@ -346,7 +368,10 @@ async function answer(
         return phoneWire("fileChats", await listFileChats(chats, request.args.path, PLATFORM));
       case "chat": {
         const read = await readChat(chats, request.args, visitor.phone ? "phone" : "cli");
+        if (visitor.phone && read.ok)
+          await hideUnpublishedAnswers(storage, replica, read, visitor.signal);
         if ("stream" in read) return phoneWire("chatStream", read);
+        if (visitor.phone && read.ok) return threadForPhone(read, request.known);
         return phoneWire(
           "chatThread",
           read.ok || !(await chatMissing(chats, request.args))
@@ -387,6 +412,70 @@ async function answer(
       );
     if (error instanceof OperationError) throw badRequest(error.message);
     throw error;
+  }
+}
+
+// The copy can already show its own reply and decision while the relay is still waiting
+// for them. Let the outbox show that answer until each part actually publishes.
+async function hideUnpublishedAnswers(
+  storage: SyncRelayStorage,
+  replica: AutomationReplica,
+  read: Extract<CliResultByVerb["chat"], { ok: true }>,
+  signal: AbortSignal,
+) {
+  const unfinished = storage.listUnfinishedAccountOperations({
+    workspaceId: replica.workspaceId,
+    incarnation: replica.incarnation,
+  });
+  if (!unfinished.length) return;
+  const threads = new Set(
+    "thread" in read ? [read.thread.id] : read.stream.items.map((item) => item.threadId),
+  );
+  const answers = unfinished.flatMap((record) => {
+    const decision = commandStages(record.command)?.find((stage) => stage.role === "decision");
+    const { threadId, resolvedByMessageId: id } = decision?.records[0]?.fields ?? {};
+    return typeof threadId === "string" && threads.has(threadId) && typeof id === "string"
+      ? [{ id, record }]
+      : [];
+  });
+  if (!answers.length) return;
+  // A sync can publish an answer before the next publication pass updates its row.
+  // Check the receipts without settling operations or waking agents from a read.
+  const receipts = await readStages(
+    receiptReader(replica, replica.workspace, signal),
+    answers.map(({ record }) => record),
+  );
+  const pending = new Map<string, boolean>();
+  for (const { id, record } of answers) {
+    const verdict = judgeOperation(storage, record, receipts, null);
+    if (verdict.stage !== "saved")
+      pending.set(id, verdict.messagePublished || record.messageState === "published");
+  }
+  if (!pending.size) return;
+  const visible = (message: ChatThreadResult["messages"][number]) => {
+    if (message.resolvedByMessageId && pending.has(message.resolvedByMessageId)) {
+      message.decisionState = "open";
+      delete message.resolvedByMessageId;
+      delete message.chosenOption;
+    }
+    return pending.get(message.id) !== false;
+  };
+  if ("stream" in read) {
+    read.stream.items = read.stream.items.filter(({ message, post }) => {
+      if (
+        post &&
+        message.resolvedByMessageId &&
+        pending.get(message.resolvedByMessageId) === false
+      ) {
+        post.replyCount = Math.max(0, post.replyCount - 1);
+        delete post.lastReplyAtMs;
+      }
+      return visible(message);
+    });
+  } else {
+    read.messages = read.messages.filter(visible);
+    // The phone uses structured messages. The engine's Markdown includes local decisions.
+    read.projection.text = "";
   }
 }
 

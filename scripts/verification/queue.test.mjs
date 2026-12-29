@@ -5,7 +5,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { attemptOutcome, queuePaths, readJson } from "./queue.mjs";
+import {
+  attemptOutcome,
+  placeSubmission,
+  queuePaths,
+  readJson,
+  verifyThroughQueue,
+  writeJson,
+} from "./queue.mjs";
 import { defaultMemoryFloorGb, loneRunWait, runService, sampleMemory } from "./queue-service.mjs";
 
 test("only a receipt for this exact attempt counts", () => {
@@ -47,6 +54,66 @@ test("only a receipt for this exact attempt counts", () => {
     "error",
     "a run cut short by the shared budget gets no verdict",
   );
+});
+
+test("partial verification can only reuse the same comparison base", () => {
+  const request = {
+    branch: "topic",
+    head: "h",
+    base: "mobile-only",
+    scope: "js",
+    gates: { js: true },
+  };
+  const wider = { ...request, base: "includes-tooling" };
+  for (const state of ["running", "passed", "queued"]) {
+    const entries = [{ id: "narrow", request, status: { state } }];
+    assert.deepEqual(placeSubmission(entries, wider), { supersede: [] }, state);
+    assert.deepEqual(placeSubmission(entries, request), { attach: "narrow" });
+  }
+  const nightly = { ...request, full: true, nightly: true };
+  assert.deepEqual(
+    placeSubmission([{ id: "full", request: nightly, status: { state: "passed" } }], {
+      ...nightly,
+      base: nightly.head,
+    }),
+    { attach: "full" },
+  );
+});
+
+test("the client follows an unchanged diff but refuses a narrower pass", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "dohc-queue-base-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
+  const git = (...args) =>
+    execFileSync("git", [...identity, "-c", "commit.gpgsign=false", ...args], {
+      cwd: root,
+      encoding: "utf8",
+      windowsHide: true,
+    }).trim();
+  git("init", "-q");
+  const tree = git("write-tree");
+  const older = git("commit-tree", tree, "-m", "older");
+  const base = git("commit-tree", tree, "-p", older, "-m", "base");
+  const head = git("commit-tree", tree, "-p", base, "-m", "topic");
+  const advanced = git("commit-tree", tree, "-p", base, "-m", "main");
+
+  const paths = queuePaths(root);
+  const request = { head, base, checkout: root, scope: "js", gates: { js: true } };
+  await writeJson(paths.service, { heartbeatAt: new Date().toISOString() });
+  await writeJson(join(paths.request("old"), "request.json"), request);
+  await writeJson(join(paths.request("old"), "status.json"), { state: "passed", attempts: [] });
+  const follow = async (comparison, detach) => {
+    const key = `${comparison}-${detach}`;
+    await writeJson(join(paths.keys, key), { id: "old" });
+    return verifyThroughQueue({
+      root,
+      submission: { ...request, key, base: comparison },
+      detach,
+      log() {},
+    });
+  };
+  assert.equal((await follow(advanced, false)).state, "passed");
+  for (const detach of [false, true]) await assert.rejects(follow(older, detach), /upgrade/);
 });
 
 const minute = 60_000;

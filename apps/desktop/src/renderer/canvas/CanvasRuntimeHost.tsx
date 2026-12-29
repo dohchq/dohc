@@ -66,6 +66,8 @@ import type { RelayShareTarget } from "../RelayShareDialog";
 import { addedShareNotice, editCopyAt } from "../shell/shareCopyEdit";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
 import { useCloudPresence } from "../shell/useCloudPresence";
+import type { ConnectionErrorReport } from "../shell/connectionNotices";
+import { useRequestSequence } from "../useRequestSequence";
 import type { SentNotices } from "../shell/useSentNotices";
 import { useShareAfterSetup } from "../shell/useShareAfterSetup";
 import { useShellDialogs, type ShellDialog } from "../shell/useShellDialogs";
@@ -1291,6 +1293,21 @@ export function CanvasRuntimeHost(props: {
     [notices.reportFailure],
   );
 
+  const reportCloudError = useCallback(
+    (error: ConnectionErrorReport, identity?: string) => {
+      notices.reportFailure({
+        identity,
+        message: error.message,
+        cause: error.cause,
+        retry: () => {
+          if (props.accountDeletion.reviewing()) return false;
+          if (!error.retry?.()) openSyncSheet("sync");
+        },
+      });
+    },
+    [notices.reportFailure, props.accountDeletion, openSyncSheet],
+  );
+  const enableAttempts = useRequestSequence([workspaceId]);
   const cloudSettings = useMemo(
     () => ({
       homeName: workspaceName(workspace),
@@ -1310,15 +1327,14 @@ export function CanvasRuntimeHost(props: {
       onSignedInToSyncTaken: () => setSignedInToSync(null),
       syncStatus,
       onSignInAgain: openSignInAgain,
-      onError: (error: import("../shell/connectionNotices").ConnectionErrorReport) => {
-        notices.reportFailure({
-          message: error.message,
-          cause: error.cause,
-          retry: () => {
-            if (props.accountDeletion.reviewing()) return false;
-            if (!error.retry?.()) openSyncSheet("sync");
-          },
-        });
+      onError: reportCloudError,
+      beginEnableSync: () => {
+        const attempt = enableAttempts.next();
+        const identity = `cloud-enable-sync:${workspaceId}`;
+        notices.clearIdentity(identity);
+        return (error: ConnectionErrorReport) => {
+          if (enableAttempts.isCurrent(attempt)) reportCloudError(error, identity);
+        };
       },
       onAccountError: reportInstallationFailure,
       hasReceivedShares: mountCount > 0,
@@ -1334,8 +1350,10 @@ export function CanvasRuntimeHost(props: {
       signedInToSync,
       syncStatus,
       openSignInAgain,
-      notices.reportFailure,
-      openSyncSheet,
+      reportCloudError,
+      enableAttempts,
+      workspaceId,
+      notices.clearIdentity,
       mountCount,
       props.accountDeletion,
     ],

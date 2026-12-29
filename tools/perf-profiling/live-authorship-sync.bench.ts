@@ -38,21 +38,8 @@ interface Settings {
   updates: number;
   warmupUpdates: number;
   pairs: number;
-  profile?: boolean;
   resultPath: string;
   sources: Record<string, string>;
-}
-interface ProfileScope {
-  name: string;
-  start: number;
-  children: number;
-}
-interface AdmissionProfile {
-  begin(name: string): ProfileScope | undefined;
-  end(scope?: ProfileScope): void;
-}
-declare global {
-  var __liveAdmissionProfile: AdmissionProfile | undefined;
 }
 const sha = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const quantile = (samples: number[], fraction: number) =>
@@ -89,65 +76,6 @@ export async function runAdmissionBenchmark(
     let transactionDuration = 0,
       transactionCalls = 0,
       checkpointCount = 0;
-    let profiling = false;
-    const profileStack: ProfileScope[] = [],
-      profileTotals: Record<string, number> = {},
-      profileSamples: Record<string, number[]> = {},
-      cutReadProfileSamples: Record<string, number[]> = {};
-    const profiler: AdmissionProfile = {
-      begin(name) {
-        if (!profiling) return;
-        const scope = { name, start: performance.now(), children: 0 };
-        profileStack.push(scope);
-        return scope;
-      },
-      end(scope) {
-        if (!scope) return;
-        if (profileStack.pop() !== scope) throw Error("Unbalanced admission profile");
-        const elapsed = performance.now() - scope.start;
-        profileTotals[scope.name] = (profileTotals[scope.name] ?? 0) + elapsed - scope.children;
-        const parent = profileStack.at(-1);
-        if (parent) parent.children += elapsed;
-      },
-    };
-    const originalPrepare = context.db.prepare.bind(context.db),
-      originalExec = context.db.exec.bind(context.db);
-    if (settings.profile) {
-      globalThis.__liveAdmissionProfile = profiler;
-      context.db.prepare = ((sql: string) => {
-        const scope = profiler.begin("SQLite prepare");
-        let statement: ReturnType<typeof context.db.prepare>;
-        try {
-          statement = originalPrepare(sql);
-        } finally {
-          profiler.end(scope);
-        }
-        return new Proxy(statement, {
-          get(target, key) {
-            const value = Reflect.get(target, key);
-            if (typeof value !== "function") return value;
-            return (...args: unknown[]) => {
-              const scope = profiler.begin(key === "run" ? "SQLite writes" : "SQLite reads");
-              try {
-                return Reflect.apply(value, target, args);
-              } finally {
-                profiler.end(scope);
-              }
-            };
-          },
-        });
-      }) as typeof context.db.prepare;
-      context.db.exec = ((sql: string) => {
-        const scope = profiler.begin(
-          sql === "COMMIT" ? "SQLite commit and fsync" : "SQLite transaction control",
-        );
-        try {
-          return originalExec(sql);
-        } finally {
-          profiler.end(scope);
-        }
-      }) as typeof context.db.exec;
-    }
     const originalTx = context.tx.bind(context);
     try {
       f.write((db) => {
@@ -206,18 +134,9 @@ export async function runAdmissionBenchmark(
         });
         if (current.kind !== "current")
           throw Error("Current binding refused: " + JSON.stringify(current));
-        for (const key of Object.keys(profileTotals)) profileTotals[key] = 0;
-        profiling = settings.profile === true;
         const readStart = performance.now();
         const cut = adapter.read(context, { document: f.input.evidence.document });
         const readElapsed = performance.now() - readStart;
-        profiling = false;
-        if (settings.profile) {
-          profileTotals.other =
-            readElapsed - Object.values(profileTotals).reduce((a, b) => a + b, 0);
-          for (const [key, value] of Object.entries(profileTotals))
-            (cutReadProfileSamples[key] ??= []).push(value);
-        }
         if (cut.kind !== "cut") throw Error("Cut refused: " + JSON.stringify(cut));
         if (checkpoint?.digest !== cut.cut.checkpoint.digest) {
           const registeredCheckpoint = validateCheckpoint({
@@ -317,7 +236,12 @@ export async function runAdmissionBenchmark(
                 trustedAccount: { accountId, name: "Account " + account },
                 validation: {
                   kind: "accepted" as const,
-                  evidence: { ...ownedEvidence, candidate: v2Candidate },
+                  evidence: {
+                    ...ownedEvidence,
+                    projectedMarkdownSha256: evidence.projectedMarkdownSha256,
+                    projectedMarkdownByteLength: evidence.projectedMarkdownByteLength,
+                    candidate: v2Candidate,
+                  },
                 },
               }
             : {
@@ -338,17 +262,9 @@ export async function runAdmissionBenchmark(
         fixtureHash.update(JSON.stringify({ index, actor, authorContext })).update(updateBytes);
         transactionDuration = 0;
         transactionCalls = 0;
-        for (const key of Object.keys(profileTotals)) profileTotals[key] = 0;
-        profiling = settings.profile === true;
         const start = performance.now();
         const result = adapter.commit(context, input as LiveUpdateJournalCommitInput);
         const elapsed = performance.now() - start;
-        profiling = false;
-        if (settings.profile) {
-          profileTotals.other = elapsed - Object.values(profileTotals).reduce((a, b) => a + b, 0);
-          for (const [key, value] of Object.entries(profileTotals))
-            (profileSamples[key] ??= []).push(value);
-        }
         if (result.result.kind !== "accepted" || result.result.replayed || transactionCalls !== 1)
           throw Error("Admission refused: " + JSON.stringify(result.result));
         if (
@@ -399,25 +315,9 @@ export async function runAdmissionBenchmark(
         checkpointAdmission: summary(checkpointAdmissionMs),
         admissionMs,
         transactionMs,
-        ...(settings.profile
-          ? {
-              profile: Object.fromEntries(
-                Object.entries(profileSamples).map(([name, values]) => [name, summary(values)]),
-              ),
-              cutReadProfile: Object.fromEntries(
-                Object.entries(cutReadProfileSamples).map(([name, values]) => [
-                  name,
-                  summary(values),
-                ]),
-              ),
-            }
-          : {}),
       };
     } finally {
       context.tx = originalTx;
-      context.db.prepare = originalPrepare;
-      context.db.exec = originalExec;
-      globalThis.__liveAdmissionProfile = undefined;
       f.close();
       cleanupLiveDeliveryFixtures();
     }

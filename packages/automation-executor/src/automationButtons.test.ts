@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { DatasetDefinition, DatasetDescription } from "@dohc/security-contract/dataset";
+import type { DatasetDescription, DatasetOperation } from "@dohc/security-contract/dataset";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
 import { datasetButtonAccess, resolveButton } from "./automationButtons";
 
@@ -36,54 +36,28 @@ describe("resolveButton", () => {
 });
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const definition: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: id(1),
-  name: "Billing",
-  schemaPath: "billing/schema.sql",
-  operationsPath: "billing/operations.js",
-  tables: [
-    {
-      tableId: id(2),
-      name: "Invoices",
-      sqlName: "invoices",
-      primaryKey: "id",
-      fields: [
-        { fieldId: id(3), name: "ID", sqlColumn: "id", type: "text", required: true, unique: true },
-        {
-          fieldId: id(4),
-          name: "Paid",
-          sqlColumn: "paid",
-          type: "checkbox",
-          required: false,
-          unique: false,
-        },
-      ],
-    },
-  ],
-  operations: [
-    {
-      operationId: id(5),
-      name: "list",
-      label: "List",
-      tableId: id(2),
-      kind: "read",
-      access: "helper",
-      readOnly: true,
-      fieldIds: [id(3), id(4)],
-    },
-    {
-      operationId: id(6),
-      name: "markPaid",
-      label: "Mark paid",
-      tableId: id(2),
-      kind: "edit",
-      access: "helper",
-      readOnly: false,
-      fieldIds: [id(4)],
-    },
-  ],
-};
+const operations: DatasetOperation[] = [
+  {
+    operationId: id(5),
+    name: "list",
+    label: "List",
+    tableId: id(2),
+    kind: "read",
+    access: "helper",
+    readOnly: true,
+    fieldIds: [id(3), id(4)],
+  },
+  {
+    operationId: id(6),
+    name: "markPaid",
+    label: "Mark paid",
+    tableId: id(2),
+    kind: "edit",
+    access: "helper",
+    readOnly: false,
+    fieldIds: [id(4)],
+  },
+];
 const describedAs = (operationNames: string[]): DatasetDescription => ({
   datasetId: id(1),
   name: "Billing",
@@ -99,7 +73,7 @@ const describedAs = (operationNames: string[]): DatasetDescription => ({
       ],
     },
   ],
-  operations: definition.operations.filter((operation) => operationNames.includes(operation.name)),
+  operations: operations.filter((operation) => operationNames.includes(operation.name)),
 });
 
 describe("datasetButtonAccess", () => {

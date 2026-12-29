@@ -241,14 +241,14 @@ it("selects the widgets a Shift drag on the paper touches, adding to the selecti
   expect(selected()).toEqual([]);
 });
 
-it("moves the selection together, lining up only the grabbed widget with the others", () => {
+it("moves the selection together without snapping to itself or dropping into a tab", () => {
   const { stage, drag, grip, place, props, selected } = setup();
   for (const id of ["a", "b"]) fireEvent.keyDown(grip(id), { key: "Enter", shiftKey: true });
   const tab = document.createElement("button");
   tab.dataset.cvTab = "fair";
   Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => tab });
   try {
-    // Four pixels short of level with c. b would line up with nothing, and a not with b.
+    // Four pixels short of level with c.
     const { drop } = drag(grip("a"), [150, 110], [150 + 10, 110 + 396]);
     expect(place("a")).toBe("translate(110px, 500px)");
     expect(place("b")).toBe("translate(410px, 500px)");
@@ -270,6 +270,69 @@ it("moves the selection together, lining up only the grabbed widget with the oth
   drag(grip("a"), [150, 110], [150, 110]).drop();
   expect(selected()).toEqual([]);
   expect(stage.contains(document.activeElement)).toBe(true);
+});
+
+it("aligns the far edge of a selection at half zoom and commits one drag from either grip", () => {
+  const { stage, drag, grip, place, props } = setup({ camera: { x: 0, y: 0, zoom: 0.5 } });
+  for (const id of ["a", "b"]) fireEvent.keyDown(grip(id), { key: "Enter", shiftKey: true });
+  const line = stage.querySelector<HTMLElement>("[data-cv-guide=x]")!;
+  // Eight screen pixels short of lining b's right edge up with c's.
+  const { to, drop } = drag(grip("a"), [75, 55], [217, 130]);
+  expect(place("a")).toBe("translate(400px, 250px)");
+  expect(place("b")).toBe("translate(700px, 250px)");
+  expect(line.hidden).toBe(false);
+  expect(line.style.transform).toBe("translate(450px, 125px) scaleY(175)");
+  fireEvent.keyDown(stage, { key: "Control", ctrlKey: true });
+  expect(line.hidden).toBe(true);
+  expect(place("b")).toBe("translate(684px, 250px)");
+  fireEvent.keyUp(stage, { key: "Control" });
+  expect(line.hidden).toBe(false);
+  fireEvent.pointerCancel(stage, to);
+  expect(line.hidden).toBe(true);
+  expect(place("a")).toBe("translate(100px, 100px)");
+  expect(place("b")).toBe("translate(400px, 100px)");
+  drop();
+  expect(props.onMove).not.toHaveBeenCalled();
+
+  drag(grip("b"), [225, 55], [367, 130]).drop();
+  expect(props.onMove).toHaveBeenCalledExactlyOnceWith(
+    [
+      { id: "b", from: b.bounds, to: at(700, 250) },
+      { id: "a", from: a.bounds, to: at(400, 250) },
+    ],
+    "drag",
+  );
+  expect(line.hidden).toBe(true);
+});
+
+it("cancels the alignment on Escape and leaves precise arrow nudges to the selection", () => {
+  const { stage, drag, grip, props } = setup();
+  for (const id of ["a", "b"]) fireEvent.keyDown(grip(id), { key: "Enter", shiftKey: true });
+  const { drop } = drag(grip("a"), [150, 110], [445, 260]);
+  fireEvent.keyDown(grip("a"), { key: "Escape" });
+  drop();
+  expect(stage.querySelector("[data-cv-guide]:not([hidden])")).toBeNull();
+  fireEvent.keyDown(grip("a"), { key: "ArrowRight", shiftKey: true });
+  expect(props.onMove).toHaveBeenCalledExactlyOnceWith(
+    [
+      { id: "a", from: a.bounds, to: at(101, 100) },
+      { id: "b", from: b.bounds, to: at(401, 100) },
+    ],
+    "key",
+  );
+});
+
+it("leaves a widget out of a group drag as soon as it stops being movable", () => {
+  const { drag, grip, props, place, show } = setup();
+  for (const id of ["a", "b"]) fireEvent.keyDown(grip(id), { key: "Enter", shiftKey: true });
+  const { drop } = drag(grip("a"), [150, 110], [445, 260]);
+  show({ canMove: (id) => id !== "b" });
+  expect(place("b")).toBe("translate(400px, 100px)");
+  drop();
+  expect(props.onMove).toHaveBeenCalledExactlyOnceWith(
+    [{ id: "a", from: a.bounds, to: at(400, 250) }],
+    "drag",
+  );
 });
 
 it("goes on without a widget someone else moves during the drag, and ends when it is the grabbed one", () => {

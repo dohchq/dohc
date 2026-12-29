@@ -78,6 +78,9 @@ impl VersionedTextStore<'_> {
             let mut files = Vec::with_capacity(selected.len());
             let mut total_bytes = 0u64;
             for path in selected {
+                if super::excluded_by_rules_in(&tx, workspace_id, version_id, path)? {
+                    return Err(invalid("selected source is missing"));
+                }
                 // Size strings before materializing them. The same transaction
                 // holds both this preflight and the subsequent identity read.
                 let size: Option<i64> = tx.query_row(

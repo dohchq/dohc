@@ -61,7 +61,10 @@ export function AgentEditor(props: {
   const pickLevel = (workspace: RosterWorkspace) => {
     void choose({
       title: accountWords.agentLevelIn(agent.name, shownName(workspace)),
-      options: LEVELS.map((level) => ({ label: accountWords.agentReachLevels[level] })),
+      options: LEVELS.map((level) => ({
+        label: accountWords.agentReachLevels[level],
+        selected: level === form.chosen(workspace),
+      })),
     }).then((index) => {
       if (index !== null && mounted.current) setLevel(workspace, LEVELS[index]!);
     });

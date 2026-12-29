@@ -507,11 +507,13 @@ export function LocalFooter({
         : mark.maySendOnReopen
           ? chatWords.notSentMaySendOnReopen
           : chatWords.notSent
-      : state.kind === "refused"
-        ? chatWords.refused(state.reason)
-        : state.kind === "missing"
-          ? chatWords.missing
-          : null;
+      : discardsPending && mark.storageFull
+        ? chatWords.storageFull
+        : state.kind === "refused"
+          ? chatWords.refused(state.reason)
+          : state.kind === "missing"
+            ? chatWords.missing
+            : null;
   const offers = localOffers(mark, { sendable, discardsPending });
   if (!offers.discard && problem === undefined) return null;
   return (

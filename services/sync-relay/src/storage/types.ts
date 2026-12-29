@@ -7,6 +7,8 @@ import type { ServiceHostEnrollment } from "./serviceHostEnrollment";
 import type { LiveCommittedDeliveryStore } from "./liveCommittedDelivery";
 import type { LiveJournalHistoryAuthority } from "./liveJournalHistory";
 import type { Workspaces } from "./workspaces";
+import type { PutBlobInput } from "./blobs";
+import type { ChatPageInput } from "./log";
 import type { IncomingWebhooks } from "./incomingWebhooks";
 import type {
   AdmittedLiveUpdate,
@@ -881,12 +883,7 @@ export interface SyncRelayStorage {
     targetPath: string,
   ): boolean;
   /** Stores blob bytes the service host uploaded, with its proof of holding them. */
-  putServiceHostBlob(input: {
-    workspaceId: string;
-    sha256: string;
-    content: Uint8Array;
-    createdAtMs: number;
-  }): PutBlobResult;
+  putServiceHostBlob(input: PutBlobInput): PutBlobResult;
   serviceHostUploaded(workspaceId: string, sha256: string): boolean;
   /** Proves a settling document's settlement audits before the append's writer. */
   prepareSettlementAudits(
@@ -902,15 +899,9 @@ export interface SyncRelayStorage {
   /** After confirmation: whether what that row's admission waited on was confirmed. */
   retirementPublicationConfirmed(op: SyncRelayLogInput): boolean;
   /** Owner queues the service host keeps refused, until they are delivered or the host no longer holds them. */
-  recordServiceKeptEdits(input: {
-    identity: import("./serviceKeptEdits").ServiceKeptEditsIdentity;
-    outboxId: string;
-    binding: import("@dohc/live-session-contract/live-object-binding").LiveObjectBinding;
-    reason: string;
-    headDeliveryId: string;
-    refusalKey: string;
-    nowMs: number;
-  }): void;
+  recordServiceKeptEdits(
+    input: Parameters<typeof import("./serviceKeptEdits").recordServiceKeptEdits>[1],
+  ): void;
   forgetServiceKeptEdits(queue: import("./serviceKeptEdits").ServiceKeptEditsQueue): void;
   releaseServiceKeptEdits(document: { workspaceId: string; objectId: string }): void;
   listServiceKeptEdits(
@@ -1195,6 +1186,10 @@ export interface SyncRelayStorage {
   endCopyReason(workspaceId: string, reason: import("./automationWorkspaces").CopyReason): void;
   listAccountWorkspaces(userId: string): import("./accountWorkspaces").AccountWorkspace[];
   listOpenQuestions(userId: string): import("@dohc/workspace-contracts/phone-reads").OpenQuestions;
+  roomDecision(
+    message: Parameters<typeof import("./openQuestions").roomDecision>[1],
+    budget: Parameters<typeof import("./openQuestions").roomDecision>[2],
+  ): ReturnType<typeof import("./openQuestions").roomDecision>;
   showsOnPhone(userId: string, workspaceId: string): boolean;
   phoneRole(userId: string, workspaceId: string): import("./accountWorkspaces").PhoneRole | null;
   setShowOnPhone(input: { userId: string; workspaceId: string; showOnPhone: boolean }): boolean;
@@ -1557,50 +1552,26 @@ export interface SyncRelayStorage {
   getWorkspaceBootstrap(workspaceId: string): WorkspaceBootstrap;
   getWorkspaceIdentity(workspaceId: string): WorkspaceSyncIdentity | null;
   getEpochLogFloor(workspaceId: string): number;
-  verifyWorkspaceIdentity(input: {
-    workspaceId: string;
-    replicationEpoch: string;
-    streamIdentity: string;
-  }): VerifyWorkspaceIdentityResult;
-  claimWorkspaceIdentity(input: {
-    workspaceId: string;
-    replicationEpoch: string;
-    streamIdentity: string;
-  }): ClaimWorkspaceIdentityResult;
-  inspectWorkspaceIdentityRotation(input: {
-    workspaceId: string;
-    ownerUserId: string;
-    replicationEpoch: string;
-    streamIdentity: string;
-  }): InspectWorkspaceIdentityRotationResult;
-  rotateWorkspaceIdentity(input: {
-    workspaceId: string;
-    ownerUserId: string;
-    replicationEpoch: string;
-    streamIdentity: string;
-    rotatedAtMs: number;
-    expectedPreviousIdentity?: WorkspaceSyncIdentity | null;
-    expectedMaxRelaySeq?: number;
-  }): RotateWorkspaceIdentityResult;
+  verifyWorkspaceIdentity(
+    input: Parameters<typeof import("./workspaces").verifyWorkspaceIdentity>[1],
+  ): VerifyWorkspaceIdentityResult;
+  claimWorkspaceIdentity(
+    input: Parameters<typeof import("./workspaces").claimWorkspaceIdentity>[1],
+  ): ClaimWorkspaceIdentityResult;
+  inspectWorkspaceIdentityRotation(
+    input: Parameters<typeof import("./workspaces").inspectWorkspaceIdentityRotation>[1],
+  ): InspectWorkspaceIdentityRotationResult;
+  rotateWorkspaceIdentity(
+    input: Parameters<typeof import("./workspaces").rotateWorkspaceIdentity>[1],
+  ): RotateWorkspaceIdentityResult;
   listWorkspaceLiveEnrollmentsForDrain(workspaceId: string): readonly ServiceHostEnrollment[];
   workspaceHasLiveNote(workspaceId: string): boolean;
   workspaceHasUnwrittenLivePause(workspaceId: string): boolean;
   listWorkspaceLiveRoomObjectsForDrain(workspaceId: string): readonly string[];
   liveRoomLineageIsCurrent(document: LiveDocumentKey): boolean;
-  putBlob(input: {
-    workspaceId: string;
-    sha256: string;
-    content: Uint8Array;
-    createdAtMs: number;
-  }): PutBlobResult;
+  putBlob(input: PutBlobInput): PutBlobResult;
   /** A person's upload through a share, recorded as theirs. */
-  putShareBlob(input: {
-    workspaceId: string;
-    sha256: string;
-    content: Uint8Array;
-    createdAtMs: number;
-    userId: string;
-  }): PutBlobResult;
+  putShareBlob(input: PutBlobInput & { userId: string }): PutBlobResult;
   /** Refuses, as `blob_missing`, any hash this person has not uploaded through a share. */
   assertUploadedBy(workspaceId: string, userId: string, sha256s: Iterable<string>): void;
   // Async + chunked so a large sweep never monopolizes the event loop on the
@@ -1659,7 +1630,11 @@ export interface SyncRelayStorage {
       references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];
       datasetAccess?: import("./workReferences").DatasetReferenceAccess;
     };
-    // Whether the owner's own engine reads files in parts. Absent for every other writer.
+    /**
+     * Whether the owner's own engine reads files in parts. Only one that does may
+     * name a file stored in parts, or write to a home that has one. Absent for
+     * every other writer, which can do neither.
+     */
     fileParts?: boolean;
   }): AppendLogBatchResult;
   fetchLogPage(input: {
@@ -1675,35 +1650,14 @@ export interface SyncRelayStorage {
     beforeRelaySeq: number | null;
     limit: number;
   }): SyncRelayLogRow[];
-  fetchChatMessages(input: {
-    workspaceId: string;
-    channelWireId: string;
-    authorUserId?: string;
-    cursor: number | null;
-    direction: "older" | "newer";
-    limit: number;
-  }): FetchChatPageResult;
-  fetchChannelMessages(input: {
-    workspaceId: string;
-    cursor: number | null;
-    direction: "older" | "newer";
-    limit: number;
-  }): FetchChatPageResult;
-  fetchCommentMessages(input: {
-    workspaceId: string;
-    objectId: string;
-    path: string;
-    cursor: number | null;
-    direction: "older" | "newer";
-    limit: number;
-  }): FetchChatPageResult;
-  fetchThreadMessages(input: {
-    workspaceId: string;
-    threadId: string;
-    cursor: number | null;
-    direction: "older" | "newer";
-    limit: number;
-  }): FetchChatPageResult;
+  fetchChatMessages(
+    input: ChatPageInput & { channelWireId: string; authorUserId?: string },
+  ): FetchChatPageResult;
+  fetchChannelMessages(input: ChatPageInput): FetchChatPageResult;
+  fetchCommentMessages(
+    input: ChatPageInput & { objectId: string; path: string },
+  ): FetchChatPageResult;
+  fetchThreadMessages(input: ChatPageInput & { threadId: string }): FetchChatPageResult;
   fetchChatMessage(input: {
     workspaceId: string;
     originId: string;
@@ -1944,129 +1898,61 @@ export interface SyncRelayStorage {
     operationId: string,
     ownerUserId: string,
   ): { shareId: string; grantId: string; requestJson: string } | null;
-  createFileLinkShare(input: {
-    operation?: { operationId: string; requestJson: string };
-    share: SyncRelayShareRow;
-    grant: SyncRelayShareGrantRow;
-    credential: SyncRelayLinkCredentialRow;
-    guard: () => void;
-  }): boolean;
-  createLinkGrant(input: {
-    grant: SyncRelayShareGrantRow;
-    credential: SyncRelayLinkCredentialRow;
-  }): boolean;
+  createFileLinkShare(input: Parameters<typeof import("./shares").createFileLinkShare>[1]): boolean;
+  createLinkGrant(input: Parameters<typeof import("./shares").createLinkGrant>[1]): boolean;
   getShareGrant(grantId: string): SyncRelayShareGrantRow | null;
   getCurrentLinkCredential(grantId: string): SyncRelayLinkCredentialRow | null;
   findLinkGrantByCredentialHash(secretHash: string): SyncRelayLinkCredentialGrantRow | null;
-  rotateLinkGrant(input: {
-    shareId: string;
-    grantId: string;
-    rotatedAtMs: number;
-    expectedDependentGrantIds: readonly string[];
-    guard: () => void;
-    mintCredential: () => SyncRelayLinkCredentialMint;
-  }): LinkGrantTransitionResult;
-  retuneShareGrant(input: {
-    shareId: string;
-    grantId: string;
-    access: string;
-    changedAtMs: number;
-    expectedDependentGrantIds: readonly string[];
-    guard: () => void;
-    preserveUrl?: boolean;
-    mintCredential?: () => SyncRelayLinkCredentialMint;
-  }): RetuneLinkGrantResult;
-  retuneNamedShareGrant(input: {
-    shareId: string;
-    grantId: string;
-    access: string;
-    changedAtMs: number;
-    guard: () => void;
-  }): ShareGrantTransitionResult;
-  revokeShareGrant(input: {
-    shareId: string;
-    grantId: string;
-    revokedAtMs: number;
-    expectedDependentGrantIds?: readonly string[];
-    guard?: () => void;
-  }): LinkGrantTransitionResult;
-  promoteShareGrant(input: {
-    shareId: string;
-    grantId: string;
-    expectedParentGrantId: string;
-    expectedParentGeneration: number;
-    guard: () => void;
-  }): ShareGrantTransitionResult;
-  mintLinkSession(input: {
-    session: Omit<SyncRelayLinkSessionRow, "principalId">;
-    guard?: () => void;
-  }): boolean;
-  replaceLinkSession(input: {
-    currentSession: SyncRelayLinkSessionRow;
-    session: Omit<SyncRelayLinkSessionRow, "principalId">;
-    guard: () => void;
-  }): boolean;
+  rotateLinkGrant(
+    input: Parameters<typeof import("./shares").rotateLinkGrant>[1],
+  ): LinkGrantTransitionResult;
+  retuneShareGrant(
+    input: Parameters<typeof import("./shares").retuneShareGrant>[1],
+  ): RetuneLinkGrantResult;
+  retuneNamedShareGrant(
+    input: Parameters<typeof import("./shares").retuneNamedShareGrant>[1],
+  ): ShareGrantTransitionResult;
+  revokeShareGrant(
+    input: Parameters<typeof import("./shares").revokeShareGrant>[1],
+  ): LinkGrantTransitionResult;
+  promoteShareGrant(
+    input: Parameters<typeof import("./shares").promoteShareGrant>[1],
+  ): ShareGrantTransitionResult;
+  mintLinkSession(input: Parameters<typeof import("./shares").mintLinkSession>[1]): boolean;
+  replaceLinkSession(input: Parameters<typeof import("./shares").replaceLinkSession>[1]): boolean;
   findLinkSessionByCapabilityHash(capabilityHash: string): SyncRelayLinkSessionRow | null;
   appendLinkDiscussionMessage(
     input: import("./discussion").AppendLinkDiscussionMessageInput,
   ): AppendLinkDiscussionMessageResult;
-  appendAuthenticatedDiscussionMessage(input: {
-    shareId: string;
-    authorUserId: string;
-    displayName: string;
-    body: string;
-    idempotencyKey: string;
-    createdAtMs: number;
-    readGuard: () => "owner" | "recipient";
-    appendGuard: () => "owner" | "recipient";
-  }): AppendAuthenticatedDiscussionMessageResult;
-  listShareDiscussionMessages(input: {
-    shareId: string;
-    after?: SyncRelayShareDiscussionCursor | null;
-    before?: SyncRelayShareDiscussionCursor | null;
-    direction?: SyncRelayShareDiscussionPageDirection;
-    limit: number;
-  }): SyncRelayShareDiscussionPage;
+  appendAuthenticatedDiscussionMessage(
+    input: Parameters<typeof import("./discussion").appendAuthenticatedDiscussionMessage>[1],
+  ): AppendAuthenticatedDiscussionMessageResult;
+  listShareDiscussionMessages(
+    input: Parameters<typeof import("./discussion").listShareDiscussionMessages>[1],
+  ): SyncRelayShareDiscussionPage;
   getShareDiscussionRevision(shareId: string): number | null;
-  listShareDiscussionActivity(input: {
-    shareId: string;
-    sinceRevision: number;
-    limit: number;
-  }): SyncRelayShareDiscussionActivityPage;
+  listShareDiscussionActivity(
+    input: Parameters<typeof import("./discussion").listShareDiscussionActivity>[1],
+  ): SyncRelayShareDiscussionActivityPage;
   getLinkPrincipal(principalId: string): SyncRelayLinkPrincipalRow | null;
   getLinkPrincipalForGrantProfile(
     grantId: string,
     profileTokenHash: string,
   ): SyncRelayLinkPrincipalRow | null;
-  setLinkPrincipalBlocked(input: {
-    shareId: string;
-    workspaceId: string;
-    principalId: string;
-    actorUserId: string;
-    blockedAtMs: number | null;
-  }): boolean;
-  setShareLinkWritesPaused(input: {
-    shareId: string;
-    workspaceId: string;
-    actorUserId: string;
-    pausedAtMs: number | null;
-  }): boolean;
-  deleteShareDiscussionMessage(input: {
-    shareId: string;
-    workspaceId: string;
-    messageId: string;
-    deletedAtMs: number;
-    actorUserId: string;
-  }): SyncRelayDeletedDiscussionMessage | null;
+  setLinkPrincipalBlocked(
+    input: Parameters<typeof import("./discussion").setLinkPrincipalBlocked>[1],
+  ): boolean;
+  setShareLinkWritesPaused(
+    input: Parameters<typeof import("./discussion").setShareLinkWritesPaused>[1],
+  ): boolean;
+  deleteShareDiscussionMessage(
+    input: Parameters<typeof import("./discussion").deleteShareDiscussionMessage>[1],
+  ): SyncRelayDeletedDiscussionMessage | null;
   mintLinkHandoffCode(input: { code: SyncRelayLinkHandoffCodeRow; guard: () => boolean }): boolean;
   hasLinkHandoffCode(codeHash: string): boolean;
-  redeemLinkHandoffCode(input: {
-    codeHash: string;
-    principalUserId: string;
-    redeemedAtMs: number;
-    mintGrantId: () => string;
-    guard: (code: SyncRelayLinkHandoffCodeRow) => boolean;
-  }): LinkHandoffRedeemResult;
+  redeemLinkHandoffCode(
+    input: Parameters<typeof import("./handoff").redeemLinkHandoffCode>[1],
+  ): LinkHandoffRedeemResult;
   // Claims any pending email invites addressed to `email` for `userId`,
   // changing the grant principal from email to user. Idempotent; the email
   // match is exact on the normalized (lowercased) address. Returns the number

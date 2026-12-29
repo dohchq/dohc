@@ -111,6 +111,18 @@ it.each([
   },
 );
 
+it("says which limit a pasted picture went over and what it had", async () => {
+  const over = { unit: "pixels", actual: 108_000_000, limit: 104_857_600 } as const;
+  await act(async () => files.paste([], 0, [over]));
+  expect(refusal).toBe(
+    "The picture has 108.0 megapixels. Pictures like it can have up to 104.8. Choose a smaller picture.",
+  );
+  await act(async () => files.paste([], 0, [{ unit: "bytes", actual: limit + 1, limit }]));
+  expect(refusal).toBe(
+    "The pictures being pasted are 10.1 MiB together. They can be up to 10 MiB. Paste fewer or smaller pictures.",
+  );
+});
+
 it("rereads the copy and retries the renamed attempt after a dropped response", async () => {
   base64.mockResolvedValue("/w==");
   upload

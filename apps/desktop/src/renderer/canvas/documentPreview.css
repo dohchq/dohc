@@ -25,8 +25,9 @@
     background: transparent;
   }
   & :is(button, select):enabled:hover { background: var(--cv-hover); }
+  & button:enabled:active { background: var(--dohc-selected); }
   & button:disabled { opacity: 0.32; cursor: default; }
-  & :focus-visible { outline: 2px solid var(--cv-accent); outline-offset: -2px; }
+  & :focus-visible { outline-offset: -2px; }
   & select { min-width: 0; max-width: 100%; background: var(--cv-hover); }
   & option { background: var(--cv-card); }
   & table {

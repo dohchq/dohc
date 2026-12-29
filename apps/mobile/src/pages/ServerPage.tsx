@@ -74,6 +74,7 @@ import type { KeptPage } from "./pageDrafts";
 import { createPageHost, pageMountKey, type HeldPageMount } from "./pageHost";
 import { createPageImages } from "./pageImages";
 import {
+  canRetryRefusal,
   createPageLive,
   holdsForMutation,
   holdsMount,
@@ -428,7 +429,7 @@ function PageScreen(props: {
     visible && deciding === null && !mutating,
     feedState.reach,
   );
-  const shownLive = reconnect.state ?? liveState;
+  const connection = reconnect.state ?? liveState;
   const tryAgain = () => {
     if (mutatingRef.current) return;
     setDeciding(null);
@@ -444,6 +445,11 @@ function PageScreen(props: {
   const displayedReadObjectId = holding ? (sentObjectIdTo(mount) ?? readObjectId) : readObjectId;
   const objectId =
     live !== null && liveState.shown ? (liveState.objectId ?? null) : displayedReadObjectId;
+  // A feed refresh can replace a file with identical Markdown without remounting the editor.
+  const shownLive =
+    connection.reason === "paused" && (deleted || connection.pausedObjectId !== objectId)
+      ? { ...connection, reason: "document-unavailable" }
+      : connection;
   const canEditFiles =
     canWriteFiles(data, currentWorkspace) &&
     isLifecycleManagedPath(path) &&
@@ -1064,7 +1070,7 @@ function PageScreen(props: {
       if (keptEdits.current === own) keptEdits.current = null;
     };
   }, [live, pageDrafts, signIn, workspaceId, path, askDiscard]);
-  // A page that won't open again can't take them back.
+  // Even on a paused page, offer to copy earlier drafts while the owner has editing stopped.
   const stuck =
     needsNewer ||
     state.value?.kind === "missing" ||
@@ -1196,9 +1202,10 @@ function PageScreen(props: {
         path,
         post,
         expectedObjectId,
+        readObjectId: displayedReadObjectId,
       }),
     );
-  }, [editsLive, webShown, live, data, signIn, path, expectedObjectId]);
+  }, [editsLive, webShown, live, data, signIn, path, expectedObjectId, displayedReadObjectId]);
 
   const canShareLink = data !== null && !deleted;
   const shareLink = () => {
@@ -1224,7 +1231,7 @@ function PageScreen(props: {
         theme={theme}
         icon="lock"
         text={explanationOf(markKey)}
-        {...(shownLive.reason === "live_host_full"
+        {...(canRetryRefusal(shownLive)
           ? { action: documentWords.tryAgain, onAction: tryAgain }
           : {})}
       />

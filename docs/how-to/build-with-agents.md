@@ -69,6 +69,17 @@ Select the number on **All canvases** to review questions across your home, incl
 
 When a Room question in **Needs you** contains a record link, select it to check the details before answering. On a phone, unfinished answers stay on that device. Reopening a draft never sends it. If someone else answers first, you can still copy your text or discard the draft.
 
+## Answer on your phone and pick up with another agent
+
+Use a private Room in a workspace you own that syncs with dohc Drive or a compatible self-hosted server. Try this with two seating plans for the same dinner.
+
+1. Ask your desktop agent in the Room, “Save two seating plans as `A.md` and `B.md`. Seat Ada by the window in A and by the door in B. Attach both files to one poll asking which plan to use. Label each choice with its filename. Leave Guests alone.”
+2. On your phone, open **Needs you**. Tap each filename to read the plan. Once the question and files have synced, you can do this with your computer off.
+3. Choose **B.md**, tap **Add a note**, and write “Keep Ada by the window as in A.” Tap **Send answer**. Wait for the answer to sync.
+4. Ask another personal agent connected to the server, “Find my answer in the dinner Room. Read both plans and tell me what you'd change. Leave Guests alone.” **View** access to this workspace is enough. The agent should report both your choice of B and the exception for Ada.
+
+The files show their current contents. If a plan has changed or is missing, check it again before using the answer. Your answer doesn't start the second agent or give it permission to edit.
+
 ## Let an agent work on a copy
 
 For a change that touches many files, give your agent a private copy. It's a folder of its own with your workspace's files and records. Your workspace stays as it is until you approve a merge. Several agents can work at the same time, each in its own copy.

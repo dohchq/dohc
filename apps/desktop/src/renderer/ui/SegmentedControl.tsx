@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 import { useRef, type KeyboardEvent } from "react";
+import { PRESS } from "./controls";
 
 export type SegmentedOption<T extends string> = {
   value: T;
@@ -81,10 +82,10 @@ export function useRadioGroup<T extends string>(props: {
 // more than a label. In dark the chosen option is raised above a darker track.
 export const SEGMENT_TRACK = "rounded-lg border border-line bg-panel-2 p-0.5 dark:bg-bg";
 export function segmentOption(chosen: boolean) {
-  return `rounded-md border transition-colors disabled:opacity-50 ${
+  return `rounded-md border transition-colors ${PRESS} disabled:opacity-50 ${
     chosen
-      ? "border-transparent bg-bg text-ink shadow-sm dark:border-line/70 dark:bg-panel-2"
-      : "border-transparent text-muted enabled:hover:bg-hover enabled:hover:text-ink"
+      ? "border-transparent bg-bg text-ink shadow-xs enabled:active:shadow-none dark:border-line/70 dark:bg-panel-2"
+      : "border-transparent text-muted enabled:hover:bg-hover enabled:hover:text-ink enabled:active:bg-selected enabled:active:text-ink"
   }`;
 }
 

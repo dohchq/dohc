@@ -52,15 +52,16 @@ export function AlertTaps() {
     const { request, date } = response.notification;
     const key = `${request.identifier} ${date}`;
     if (seen.current === key) return;
-    seen.current = key;
     const last = wanted.current && replyOf(wanted.current);
+    if (last && last.id === replyOf(request)?.id) return;
+    if (!tappedReplies.hold(request, signIn)) return;
+    seen.current = key;
     if (last) tappedReplies.release(last.id);
-    tappedReplies.hold(request);
     wanted.current = request;
     setTap(request);
     setFailed(null);
     setLost(null);
-  }, [response, tappedReplies]);
+  }, [response, tappedReplies, signIn]);
 
   useEffect(() => {
     if (!tap || wanted.current !== tap || !signIn) return;

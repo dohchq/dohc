@@ -96,8 +96,17 @@ export type Verdict =
 
 export type PublicationAnswer = {
   state: "saved" | "refused" | "pending";
+  code?: "quota_exceeded";
   record: OperationRecord | null;
 };
+
+export function pushQuotaExceeded(error: unknown): error is EngineRequestError {
+  return (
+    error instanceof EngineRequestError &&
+    error.method === "sync.push" &&
+    error.wireError?.code === "QUOTA_EXCEEDED"
+  );
+}
 
 /** Reads the receipts of these stage keys, in one engine snapshot. */
 export type ReceiptReader = (stageKeys: readonly string[]) => Promise<OrdinaryPublicationState>;
@@ -432,7 +441,7 @@ export function receiptReader(
 }
 
 // Every stage the records name, at most MAX_PUBLICATION_STAGE_KEYS a request.
-async function readStages(
+export async function readStages(
   read: ReceiptReader,
   records: readonly OperationRecord[],
 ): Promise<Map<string, StageState>> {
@@ -501,14 +510,17 @@ export async function publishOnce(
   nowMs: () => number,
   signal?: AbortSignal,
   authorize?: () => Promise<void>,
-): Promise<Array<OperationRecord | null> | null> {
-  let syncError: unknown;
-  try {
-    await copy.step(signal);
-  } catch (error) {
-    signal?.throwIfAborted();
-    if (copy.signal.aborted) return null;
-    syncError = error;
+  priorQuota?: EngineRequestError,
+) {
+  let syncError: unknown = priorQuota;
+  if (!priorQuota) {
+    try {
+      await copy.step(signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (copy.signal.aborted) return { inspected: null, quota: false };
+      syncError = error;
+    }
   }
   await authorize?.();
   const inspected = await inspectOperations(
@@ -520,7 +532,7 @@ export async function publishOnce(
     syncError,
   );
   signal?.throwIfAborted();
-  return inspected;
+  return { inspected, quota: pushQuotaExceeded(syncError) };
 }
 
 const answerOf = (record: OperationRecord | null): PublicationAnswer => ({
@@ -551,6 +563,8 @@ export async function publishOperation(input: {
   storage: PublicationStorage;
   copy: PublicationCopy;
   record: OperationRecord;
+  /** The request already attempted this push before looking up the write's receipts. */
+  priorQuota?: EngineRequestError;
   signal?: AbortSignal;
   /** Checks the caller's credential, ownership, and "Show on phone" again: after each wait, and right before the answer. */
   authorize?(): Promise<void>;
@@ -584,15 +598,26 @@ export async function publishOperation(input: {
   );
   timer.unref?.();
   const attempt = signal === undefined ? expired.signal : AbortSignal.any([expired.signal, signal]);
+  let quota = false;
   try {
     for (
       let wait = FIRST_POLL_MS;
       record !== null && record.stage !== "saved" && record.stage !== "refused";
       wait = Math.min(wait * 2, MAX_POLL_MS)
     ) {
-      const after = await publishOnce(storage, copy, [record], nowMs, attempt, authorize);
-      if (after !== null) record = after[0] ?? null;
+      const after = await publishOnce(
+        storage,
+        copy,
+        [record],
+        nowMs,
+        attempt,
+        authorize,
+        input.priorQuota,
+      );
+      if (after.inspected !== null) record = after.inspected[0] ?? null;
+      quota = after.quota;
       if (
+        quota ||
         record === null ||
         record.stage === "saved" ||
         record.stage === "refused" ||
@@ -611,7 +636,8 @@ export async function publishOperation(input: {
     clearTimeout(timer);
   }
   await authorize?.();
-  return answerOf(record);
+  const answer = answerOf(record);
+  return quota && answer.state === "pending" ? { ...answer, code: "quota_exceeded" } : answer;
 }
 
 /**

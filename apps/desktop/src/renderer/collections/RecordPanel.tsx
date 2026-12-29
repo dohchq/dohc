@@ -206,6 +206,7 @@ function PanelName(
           autoFocus
           type="text"
           data-record-name-editor=""
+          data-framed-input=""
           aria-label={props.nameLabel ?? "Name"}
           // What the heading says of a record with no name, in the same place.
           placeholder="Untitled"
@@ -226,7 +227,7 @@ function PanelName(
             }
           }}
           onBlur={(event) => save(event.currentTarget.value, false)}
-          className="-mx-1 w-[calc(100%+0.5rem)] rounded border border-line bg-bg px-1 text-xl font-semibold leading-tight tracking-tight text-ink placeholder:text-subtle focus:border-ink"
+          className="-mx-1 w-[calc(100%+0.5rem)] rounded border border-transparent bg-hover px-1 text-xl font-semibold leading-tight tracking-tight text-ink placeholder:text-muted"
         />
       ) : (
         <button
@@ -356,7 +357,7 @@ export function RecordPanel(props: RecordPanelProps) {
         onPointerUp={(event) => resize.commit(event.pointerId)}
         onPointerCancel={(event) => resize.commit(event.pointerId)}
         onLostPointerCapture={(event) => resize.commit(event.pointerId)}
-        className="absolute -left-1 top-0 z-10 h-full w-2 cursor-col-resize bg-transparent transition-colors hover:bg-line/80 keyboard:focus-visible:bg-focus"
+        className="dohc-record-resize absolute -left-1 top-0 z-10 h-full w-2 cursor-col-resize"
       />
       <div className="flex h-9 shrink-0 items-center gap-1 px-2">
         <IconButton aria-label="Close record" title="Close record" onClick={onClose}>

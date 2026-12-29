@@ -141,8 +141,11 @@ it("offers Copy your version on a recovery change only, and copies the kept file
         payload: { before: { ...text, text: "# Plan\n\nKept typing.\n" }, after: text },
       },
     });
+    writeText.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Copy your version" }));
-    await vi.waitFor(() => expect(writeText).toHaveBeenLastCalledWith("# Plan\n\nKept typing.\n"));
+    await vi.waitFor(() =>
+      expect(writeText).toHaveBeenCalledExactlyOnceWith("# Plan\n\nKept typing.\n"),
+    );
     cleanup();
   }
 });

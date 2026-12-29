@@ -184,6 +184,9 @@ export function choiceReplyBody(option: string, note?: string): string {
   return text ? `${option}\n\n${text}` : option;
 }
 
+const storageFull =
+  "There isn’t enough server storage. Ask whoever runs your server to raise the limit. This phone keeps your messages and tries again automatically.";
+
 export const chatWords = {
   /** A message written while the server can't be reached, queued on this device. */
   waitingToSend: "Waiting to send",
@@ -233,14 +236,19 @@ export const chatWords = {
    * Why the phone's messages to a workspace wait, above its composer and in Messages on this phone. The phone keeps
    * asking, except after `not-found`, until Try again or a read of the workspace answers.
    */
-  waitingReason: (pause: "offline" | "busy" | "not-found" | "failing", server: string): string =>
+  waitingReason: (
+    pause: "offline" | "busy" | "not-found" | "failing" | "quota",
+    server: string,
+  ): string =>
     ({
+      quota: storageFull,
       offline: `dohc could not reach ${server}. Messages wait on this phone and send when it answers.`,
       busy: `${server} is busy. Messages wait on this phone and send when it answers.`,
       "not-found": `${server} could not find this workspace for your account. Messages wait on this phone.`,
       failing: `dohc could not send to ${server}. Messages wait on this phone, and dohc keeps trying.`,
     })[pause],
   unsentInChat: "message not sent",
+  storageFull,
   /** Kept on the phone, withheld: nothing sends it until Send, unless `notSentMaySendOnReopen` says otherwise. */
   notSent: "This message has not been sent.",
   /** The title of the alert about a reply typed in an alert that wasn't sent. A tap shows the reply. */
@@ -329,6 +337,8 @@ export const chatWords = {
   workLink: "Link",
   /** A work link to something this account can't open: missing, deleted, or not shared with them. */
   workLinkUnavailable: "Unavailable",
+  currentPage: "Current server copy",
+  emptyPage: "This page is empty.",
   workLinkThread: "Thread",
   workLinkChat: "Chat",
   workLinkCollection: "Collection",
@@ -377,6 +387,10 @@ export const chatWords = {
   addAnswerNote: "Add a note",
   answerNote: "Note for this choice",
   comparePictures: "Compare pictures",
+  swipeToCompare: "Swipe to compare",
+  fullScreen: "Full screen",
+  previousPicture: "Previous picture",
+  nextPicture: "Next picture",
   previewPicture: (name: string) => `Preview ${name}`,
   closePicturePreview: (name: string) => `Close preview of ${name}`,
   /** Placeholder for the free-form poll answer field. */

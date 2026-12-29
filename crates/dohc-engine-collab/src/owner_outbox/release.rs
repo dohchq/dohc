@@ -255,19 +255,23 @@ pub fn retired_in_tx(
 
 /// Returns the Stop it cleared in any state, including a finished one that
 /// [`list_requested_in`] no longer shows, so the caller can end what that Stop
-/// held. A Stop that cannot be read is still cleared and names nothing.
+/// held. An undecodable Stop can be cleared only if it holds no copy.
 pub fn clear_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
 ) -> Result<Option<OwnerLiveStop>, OwnerOutboxError> {
-    let cleared = read_in(tx, key).ok().flatten();
+    let cleared = match read_in(tx, key) {
+        Ok(stop) => stop,
+        Err(OwnerOutboxError::Corrupt) => None,
+        Err(error) => return Err(error),
+    };
     let copy = copy_digest_in(tx, key)?;
     // Until the copy is on disk, its blob is the only place that text lives.
     if copy.is_some()
         && cleared
             .as_ref()
             .and_then(|stop| stop.paused.as_ref())
-            .is_some_and(|paused| !paused.copy_written)
+            .is_none_or(|paused| !paused.copy_written)
     {
         return Err(OwnerOutboxError::StopConflict);
     }

@@ -54,7 +54,7 @@ import {
   type FrozenWakes,
   type WakeSources,
 } from "./chatWakes";
-import { badRequest, notFound, RelayError } from "./errors";
+import { badRequest, notFound, relayError, RelayError } from "./errors";
 import {
   COULD_NOT_SEND,
   FILE_CHANGED,
@@ -64,6 +64,7 @@ import {
   commandStages,
   isRefusalReason,
   publishOperation,
+  pushQuotaExceeded,
   receiptReader,
   type ExpectedRecord,
   type PublicationAnswer,
@@ -195,7 +196,13 @@ export type StoredWrite = {
 
 /** The answer a phone write gives. A missing or hidden target answers exactly as reads answer one. */
 export type PhoneWriteAnswer =
-  | { ok: true; state: "saved" | "pending"; threadId?: string; messageId?: string }
+  | {
+      ok: true;
+      state: "saved" | "pending";
+      code?: "quota_exceeded";
+      threadId?: string;
+      messageId?: string;
+    }
   | {
       ok: false;
       refusal: "refused";
@@ -1491,6 +1498,7 @@ function phoneAnswer(
   return {
     ok: true,
     state: published.state,
+    ...(published.code ? { code: published.code } : {}),
     ...threadId,
     ...(messageId === undefined ? {} : { messageId }),
   };
@@ -1572,12 +1580,18 @@ export async function runPhoneWrite(input: PhoneWriteInput): Promise<PhoneWriteA
       );
     }
     let synced = true;
+    let priorQuota: EngineRequestError | undefined;
     try {
       await copy.sync(signal);
     } catch (error) {
       if (error instanceof RelayError || signal?.aborted) throw error;
       // Nothing is written yet, so the write wasn't sent; a recorded one's publication answers.
-      if (found.kind === "absent") return await failedBeforeRecord(error);
+      if (found.kind === "absent") {
+        if (!pushQuotaExceeded(error)) return await failedBeforeRecord(error);
+        await authorize();
+        throw relayError("quota_exceeded");
+      }
+      if (pushQuotaExceeded(error)) priorQuota = error;
       synced = false;
     }
     await input.authorize();
@@ -1660,6 +1674,7 @@ export async function runPhoneWrite(input: PhoneWriteInput): Promise<PhoneWriteA
       storage,
       copy,
       record,
+      ...(priorQuota ? { priorQuota } : {}),
       authorize,
       ...(signal ? { signal } : {}),
       ...(input.deadlineMs === undefined ? {} : { deadlineMs: input.deadlineMs }),

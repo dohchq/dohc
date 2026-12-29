@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import type { ChangeAttributionWire } from "@dohc/workspace-engine-client";
 import {
   AutomationCreationSkipped,
   createCollectionRecord,
@@ -11,6 +10,7 @@ import {
   setCollectionRecordFields,
   type CollectionRecordEditContext,
   type RecordEditSession,
+  type RecordUpdateOptions,
 } from "./collectionRecordEdits";
 import { DaemonRefusalError, YdocOwnerDraftPendingError } from "@dohc/workspace-engine-client";
 import { derivedRecordId } from "./recordIds";
@@ -174,11 +174,7 @@ it("recovers Undo receipts through production record writes after receipt persis
 interface FakeSessionLog {
   doc: Y.Doc;
   order: string[];
-  journaled: Array<{
-    actorOriginId?: string;
-    attribution?: ChangeAttributionWire;
-    idempotencyKey?: string;
-  }>;
+  journaled: RecordUpdateOptions[];
   updates: Uint8Array[];
 }
 
@@ -206,11 +202,7 @@ function fakeSession(
     applyDecidedLocalUpdate(
       decide: (current: Y.Doc) => Uint8Array | null,
       onArmed?: () => void,
-      applyOptions?: {
-        actorOriginId?: string;
-        attribution?: ChangeAttributionWire;
-        idempotencyKey?: string;
-      },
+      applyOptions?: RecordUpdateOptions,
     ): Promise<boolean> {
       const turn = chain.then(() => {
         const update = decide(doc);
@@ -221,15 +213,7 @@ function fakeSession(
       chain = turn.catch(() => undefined);
       return turn;
     },
-    applyLocalUpdate(
-      update: Uint8Array,
-      onArmed?: () => void,
-      applyOptions?: {
-        actorOriginId?: string;
-        attribution?: ChangeAttributionWire;
-        idempotencyKey?: string;
-      },
-    ) {
+    applyLocalUpdate(update: Uint8Array, onArmed?: () => void, applyOptions?: RecordUpdateOptions) {
       const key = applyOptions?.idempotencyKey;
       const bytes = Buffer.from(update).toString("base64");
       if (key !== undefined && journaledKeys.has(key)) {
@@ -820,23 +804,26 @@ describe("partial record retry", () => {
     expect(await readdir(join(root, "tasks"))).toEqual(["retry.md"]);
   });
 
-  it("refuses a retry ID belonging to a different path for humans and agents", async () => {
-    const root = await createTestScratch("dohc-record-path-");
-    const { session, log } = fakeSession();
-    const engine = fakeEngine();
-    const recordId = derivedRecordId("other");
-    engine.records.set(recordId, "tasks/other.md");
-    await expect(
-      createCollectionRecord(contextFor(root, session, engine.overrides), {
-        collectionPath: "tasks",
-        name: "new",
-        fields: { status: "open" },
-        recordId,
-        author: AGENT,
-      }),
-    ).rejects.toThrow("belongs to another path");
-    expect(log.updates).toEqual([]);
-  });
+  it.each([AGENT, { kind: "user", userId: "owner" } as const])(
+    "refuses a retry ID belonging to a different path ($kind)",
+    async (author) => {
+      const root = await createTestScratch("dohc-record-path-");
+      const { session, log } = fakeSession();
+      const engine = fakeEngine();
+      const recordId = derivedRecordId("other");
+      engine.records.set(recordId, "tasks/other.md");
+      await expect(
+        createCollectionRecord(contextFor(root, session, engine.overrides), {
+          collectionPath: "tasks",
+          name: "new",
+          fields: { status: "open" },
+          recordId,
+          author,
+        }),
+      ).rejects.toThrow("belongs to another path");
+      expect(log.updates).toEqual([]);
+    },
+  );
 });
 
 it.each(

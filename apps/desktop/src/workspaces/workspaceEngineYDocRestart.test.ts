@@ -1895,7 +1895,7 @@ it.each(["definitive", "frozen", "uncertain", "uncertain-after-busy"])(
     expect((await session.settleNow())?.content).toBe("Saved independent");
     expect(notices).toHaveLength(1);
     expect(notices[0]).toContain('could not save edits to "note.md"');
-    expect(notices[0]).toContain("Open Notices. Use Save copy on this file's recovery row.");
+    expect(notices[0]).toContain("Open Notices and choose Copy edits beside this file.");
     expect(notices[0]).toContain(
       kind === "definitive"
         ? "dohc refused this edit."
@@ -1922,7 +1922,7 @@ it("names the pending queue limit and releases its byte budget after draining", 
   expect(notices).toHaveLength(1);
   expect(notices[0]).toContain("Too many edits are waiting to save.");
   expect(notices[0]).not.toContain("too large");
-  expect(notices[0]).toContain("Open Notices. Use Save copy on this file's recovery row.");
+  expect(notices[0]).toContain("Open Notices and choose Copy edits beside this file.");
   await session.applyDecidedLocalUpdate((doc) => keyedUpdate(doc, "later"), undefined, {
     idempotencyKey: "after-drain",
   });

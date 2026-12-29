@@ -13,6 +13,7 @@ import { type StorageContext } from "./context";
 import { assertAccountStorageQuota } from "./accountPlans";
 import { enforceWorkspaceIdentityInTransaction, assertWorkspaceQuota } from "./workspaces";
 import {
+  type SyncRelayStorage,
   type SyncRelayLogInput,
   type AppendLogBatchGuardContext,
   type AppendLogBatchResult,
@@ -141,23 +142,11 @@ function ydocRecovery(payloadJson: string) {
   };
 }
 
+type AppendLogBatchInput = Parameters<SyncRelayStorage["appendLogBatch"]>[0];
+
 export function appendLogBatch(
   storage: StorageContext,
-  input: {
-    workspaceId: string;
-    originId: string;
-    ops: SyncRelayLogInput[];
-    guard?: (context: AppendLogBatchGuardContext) => void;
-    admit?: (ops: SyncRelayLogInput[]) => void;
-    confirm?: (ops: SyncRelayLogInput[]) => void;
-    fileParts?: boolean;
-    workReferences?: {
-      pendingLargeFiles?: boolean;
-      userId: string;
-      references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];
-      datasetAccess?: import("./workReferences").DatasetReferenceAccess;
-    };
-  },
+  input: AppendLogBatchInput,
 ): AppendLogBatchResult {
   const resolved: string[] = [];
   const result = storage.tx(
@@ -183,30 +172,12 @@ const chatAppend = (ops: readonly SyncRelayLogInput[]) =>
 /** Internal append for callers already holding the relay write transaction. */
 export function appendLogBatchInTransaction(
   storage: StorageContext,
-  input: {
-    workspaceId: string;
-    originId: string;
-    ops: SyncRelayLogInput[];
-    guard?: (context: AppendLogBatchGuardContext) => void;
-    admit?: (ops: SyncRelayLogInput[]) => void;
-    confirm?: (ops: SyncRelayLogInput[]) => void;
-    workReferences?: {
-      pendingLargeFiles?: boolean;
-      userId: string;
-      references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];
-      datasetAccess?: import("./workReferences").DatasetReferenceAccess;
-    };
+  input: AppendLogBatchInput & {
     /**
      * Only a message delete skips the quota. Its tombstone can free less than
      * its delete op adds, and a full workspace must still let a message go.
      */
     quotaExempt?: "message-delete";
-    /**
-     * Whether the owner's own engine reads files in parts. Only one that does may
-     * name a file stored in parts, or write to a home that has one. Absent for
-     * every other writer, which can do neither.
-     */
-    fileParts?: boolean;
   },
   resolved?: string[],
 ): AppendLogBatchResult {
@@ -824,12 +795,12 @@ export function hasRefusedSettlement(
 export const CHAT_HISTORY_SCAN_WINDOW = 2_000;
 export const CHAT_HISTORY_SCAN_BYTES = 4 * 1024 * 1024;
 
-export interface ChatPageInput {
+export type ChatPageInput = {
   workspaceId: string;
   cursor: number | null;
   direction: "older" | "newer";
   limit: number;
-}
+};
 
 /**
  * A page of the messages in a channel's threads: those whose first create

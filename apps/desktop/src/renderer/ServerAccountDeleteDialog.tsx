@@ -9,7 +9,7 @@ import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
 import { openLinkExternally } from "./linkActivation";
 import { Overlay } from "./Overlay";
-import { DangerButton, SecondaryButton } from "./ui/controls";
+import { DangerButton, FieldError, SecondaryButton } from "./ui/controls";
 import {
   ConfirmActions,
   ConfirmationCard,
@@ -283,18 +283,16 @@ function Delete(props: ServerAccountDeleteDialogProps) {
                         setPassword(event.currentTarget.value);
                         setPasswordProblem(null);
                       }}
-                      className="mt-1 w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle focus:border-ink"
+                      className="mt-1 w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink placeholder:text-subtle aria-invalid:border-danger disabled:opacity-50"
                     />
                   </label>
                   {passwordProblem ? (
-                    <p
+                    <FieldError
                       id="server-account-delete-password-problem"
-                      role="alert"
-                      data-testid="server-account-delete-password-problem"
-                      className="m-0 text-xs text-danger"
+                      testId="server-account-delete-password-problem"
                     >
                       {passwordProblem}
-                    </p>
+                    </FieldError>
                   ) : null}
                 </div>
               )}

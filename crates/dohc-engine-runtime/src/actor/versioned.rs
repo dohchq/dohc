@@ -133,6 +133,30 @@ pub struct RollbackExecutionResult {
     pub automation_claims: Vec<dohc_engine_domain::AutomationClaim>,
 }
 
+/// A file set aside by this computer's rules is absent from local reads.
+/// Once the rules allow it, the desktop needs the shared head to bring it
+/// back. The row only ends after those bytes are on disk.
+fn hidden_by_file_rule(
+    store: &EngineStore,
+    root: &std::path::Path,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<bool, RuntimeError> {
+    let path = dohc_engine_domain::validate_addressable_plaintext_path(path)?;
+    if dohc_engine_files::is_access_marker(&path)
+        || !store.read_with(|conn| {
+            dohc_engine_domain::excluded_by_rules_in(conn, workspace_id, version_id, &path)
+        })?
+    {
+        return Ok(false);
+    }
+    let policy = dohc_engine_files::search_policy::read_engine_file_rules(root);
+    Ok(policy.holds_file_capture()
+        || !crate::search::resolve_effective_policy(&path, policy.files_policy.as_deref(), None)
+            .tracked)
+}
+
 impl ActorHandle {
     pub async fn ensure_no_adopted_owner_under_path(
         &self,
@@ -656,12 +680,16 @@ impl ActorHandle {
     /// Text head with the body hydrated only under `cap` — one actor turn.
     pub async fn read_text_inband(
         &self,
+        root: PathBuf,
         workspace_id: String,
         version_id: String,
         path: String,
         cap: usize,
     ) -> Result<Option<InbandText>, RuntimeError> {
         self.run(move |store, _| {
+            if hidden_by_file_rule(store, &root, &workspace_id, &version_id, &path)? {
+                return Ok(None);
+            }
             VersionedTextStore::new(store)
                 .read_text_inband(&workspace_id, &version_id, &path, cap)
                 .map_err(RuntimeError::from)
@@ -672,12 +700,16 @@ impl ActorHandle {
     /// Binary head with the bytes hydrated only under `cap` — one actor turn.
     pub async fn read_binary_inband(
         &self,
+        root: PathBuf,
         workspace_id: String,
         version_id: String,
         path: String,
         cap: usize,
     ) -> Result<Option<InbandBinary>, RuntimeError> {
         self.run(move |store, _| {
+            if hidden_by_file_rule(store, &root, &workspace_id, &version_id, &path)? {
+                return Ok(None);
+            }
             VersionedTextStore::new(store)
                 .read_binary_inband(&workspace_id, &version_id, &path, cap)
                 .map_err(RuntimeError::from)
