@@ -190,6 +190,19 @@
   isolation: isolate;
 }
 
+/* A file that opens once its card is near the screen. A page shows lines of text to come. */
+.cv-waiting {
+  flex: 1;
+  min-height: 0;
+  padding: 18px 24px;
+}
+.cv-waiting-text {
+  height: 100%;
+  background: repeating-linear-gradient(var(--cv-line) 0 8px, transparent 8px 24px) 0 0 / 100% 80px
+    no-repeat;
+  opacity: 0.6;
+}
+
 /* A file's own status, such as a failed save, takes a row under the file, so
    it never covers the text or a scrollbar. With nothing to say it takes no room. */
 .cv-status {

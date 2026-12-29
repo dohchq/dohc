@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useRef } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { SeenWidgetProvider } from "./ChangeGlow";
 import { SeenCanvas } from "./seen";
 import { NO_REFRESH_CAUSES } from "../refreshCauses";
 import { CanvasFile, FileWidget } from "./CanvasFile";
+import { CanvasReadable, useOpenNear } from "./openNear";
 import { WidgetFrame } from "./WidgetSettings";
 import { canvasContext } from "./canvasContext.testSupport";
 import type { LargeFileSync } from "../../ipc/bridgeContract";
@@ -198,11 +200,168 @@ it("says how far a file over 10 MB is until other computers have it", () => {
   const note = "Syncing… 40%";
   const widget = (sync?: LargeFileSync) => (
     <WidgetFrame title="Plans" actions={[]}>
-      <FileWidget ctx={context()} path="Plans.zip" revision={0} sync={sync} />
+      <FileWidget ctx={context()} path="Plans.zip" revision={0} inUse showing sync={sync} />
     </WidgetFrame>
   );
   const view = render(widget({ state: "moving", percent: 40 }));
   expect(screen.getByText(note)).toBeTruthy();
   view.rerender(widget());
   expect(screen.queryByText(note)).toBeNull();
+});
+
+/** Stands in for the browser telling where cards are, and when the window is idle. */
+function stubView() {
+  const cards = new Map<Element, (near: boolean, size?: number) => void>();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      seen = new Set<Element>();
+      constructor(private tell: (entries: object[]) => void) {}
+      observe(card: Element) {
+        this.seen.add(card);
+        cards.set(card, (near, size = 100) =>
+          this.tell([{ isIntersecting: near, rootBounds: { width: size, height: size } }]),
+        );
+      }
+      unobserve(card: Element) {
+        cards.delete(card);
+      }
+      disconnect() {
+        for (const card of this.seen) cards.delete(card);
+      }
+    },
+  );
+  const sizes: ((size: number) => void)[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(tell: (entries: object[]) => void) {
+        sizes.push((size) => tell([{ contentRect: { width: size, height: size } }]));
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const turns: (() => void)[] = [];
+  const ask = vi.fn((next: () => void, _: IdleRequestOptions) => turns.push(next));
+  vi.stubGlobal("requestIdleCallback", ask);
+  vi.stubGlobal("cancelIdleCallback", () => turns.splice(0));
+  const idle = () => act(async () => turns.splice(0).forEach((next) => next()));
+  return { cards, sizes, turns, ask, idle };
+}
+
+it("opens a file once its card is near, keeps it open, and notices changes before that", async () => {
+  const { cards, sizes, turns, ask, idle } = stubView();
+  let token = "first";
+  const fileTokens = vi.fn(async (_: { paths: string[] }) => ({ tokens: [token] }));
+  vi.stubGlobal("dohcDesktop", { fileTokens });
+  const ctx = context();
+  const seen = new SeenCanvas(ctx.workspaceId, "near");
+  const notes = Array.from({ length: 41 }, (_, i) => `${i}.md`);
+  const page = (revision: number, { used = "", showing = true, readable = true } = {}) => (
+    <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
+      <CanvasReadable value={readable}>
+        {[...notes, "plan.pdf"].map((path) => (
+          <SeenWidgetProvider key={path} seen={seen} id={path}>
+            <section aria-label={path}>
+              <FileWidget
+                ctx={ctx}
+                path={path}
+                revision={revision}
+                inUse={path === used}
+                showing={showing}
+              />
+            </section>
+          </SeenWidgetProvider>
+        ))}
+      </CanvasReadable>
+    </WorkspaceSessionProvider>
+  );
+  const open = () => screen.queryAllByRole("button").map((note) => note.textContent);
+  const reads = () => fileTokens.mock.calls.filter(([{ paths }]) => paths[0] === "40.md").length;
+
+  const view = render(page(1));
+  await act(async () => {});
+  expect(open()).toEqual([]);
+
+  // Changed elsewhere while out of view, so the canvas can point to it.
+  token = "second";
+  await act(async () => view.rerender(page(2)));
+  expect(seen.beat("40.md")).toBeGreaterThan(0);
+
+  // In use while out of view, then no longer. Opening asks for nothing again.
+  expect(reads()).toBe(2);
+  await act(async () => view.rerender(page(2, { used: "40.md" })));
+  await act(async () => view.rerender(page(2)));
+  expect(open()).toEqual(["40.md"]);
+  expect(reads()).toBe(2);
+
+  // While the canvas is hidden or covered by an expanded widget, or has no size yet, where a card
+  // lies says nothing. One observer waits for the size.
+  await act(async () => view.rerender(page(2, { showing: false })));
+  expect(cards.size).toBe(0);
+  await act(async () => view.rerender(page(2)));
+  act(() => [...cards.values()].forEach((tell) => tell(true, 0)));
+  expect(cards.size).toBe(0);
+  expect(sizes).toHaveLength(1);
+  act(() => sizes[0]!(0));
+  expect(cards.size).toBe(0);
+  act(() => sizes[0]!(100));
+  expect(cards.size).toBe(41);
+  expect(turns).toHaveLength(0);
+
+  // Zoomed out too far to read, only what is no page opens.
+  await act(async () => view.rerender(page(2, { readable: false })));
+  expect(cards.size).toBe(1);
+  act(() => [...cards.values()][0]!(true));
+  await idle();
+  expect(open()).toEqual(["40.md"]);
+  expect(screen.getByRole("article").textContent).toBe("plan.pdf");
+
+  // Zoomed in again on twenty: too many to open together, also when one leaves before its turn.
+  await act(async () => view.rerender(page(2)));
+  const near = [...cards.values()];
+  expect(near).toHaveLength(40);
+  act(() => near.forEach((tell, i) => tell(i < 20)));
+  act(() => near[19]!(false));
+  await idle();
+  expect(open()).toEqual([...notes.slice(0, 16), "40.md"]);
+  // A busy window doesn't hold them up for long.
+  expect(ask).toHaveBeenLastCalledWith(expect.anything(), { timeout: 1_000 });
+  await idle();
+  expect(open()).toEqual([...notes.slice(0, 19), "40.md"]);
+  act(() => near.forEach((tell) => tell(false)));
+  await idle();
+  expect(open()).toEqual([...notes.slice(0, 19), "40.md"]);
+
+  // Back on the canvas, all in view open together.
+  await act(async () => view.rerender(page(2, { showing: false })));
+  await act(async () => view.rerender(page(2)));
+  act(() => [...cards.values()].slice(0, 20).forEach((tell) => tell(true)));
+  await idle();
+  expect(open()).toEqual([...notes.slice(0, 39), "40.md"]);
+
+  // Something dragged over a file that is not open.
+  fireEvent.dragEnter(screen.getByLabelText("39.md").querySelector("[data-cv-waiting]")!);
+  expect(open()).toEqual(notes);
+});
+
+it("opens the other files once when one keeps failing to open", () => {
+  const { cards, turns } = stubView();
+  const opened: string[] = [];
+  const names = ["a", ...Array.from({ length: 20 }, (_, i) => `${i}`)];
+  function Card({ name }: { name: string }) {
+    const card = useRef<HTMLDivElement>(null);
+    useOpenNear(card, true, true, () => {
+      if (name === "a") throw new Error("Too many updates");
+      opened.push(name);
+    });
+    return <div ref={card} />;
+  }
+  render(names.map((name) => <Card key={name} name={name} />));
+  act(() => [...cards.values()].forEach((tell) => tell(true)));
+  expect(() => turns.shift()!()).toThrow("Too many updates");
+  turns.shift()!();
+  expect(opened).toEqual(names.slice(1));
+  expect(turns).toHaveLength(0);
 });

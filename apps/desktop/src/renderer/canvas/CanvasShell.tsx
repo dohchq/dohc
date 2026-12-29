@@ -4986,7 +4986,7 @@ const CanvasLayer = memo(function CanvasLayer({
         const unread = lookupError || (card && lookupUnread?.has(card.reference));
         const arriving = card && missingFiles.get(card.reference);
         return (
-          <div className="cv-empty">
+          <div className="cv-empty" data-cv-waiting={opening ? "" : undefined}>
             {opening ? (
               "Opening…"
             ) : (
@@ -5093,6 +5093,8 @@ const CanvasLayer = memo(function CanvasLayer({
               <FileWidget
                 ctx={contextForCard}
                 path={filePath}
+                inUse={activeId === p.id || expandedId === p.id}
+                showing={visible && !expandedId}
                 sync={largeFiles.get(filePath)}
                 revision={canvasChangedFiles[filePath] ?? 0}
                 {...(landingHere?.card === p.id && landingHere.heading
