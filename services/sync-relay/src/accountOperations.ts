@@ -13,7 +13,11 @@ import { isChatRunnerAgentId } from "@dohc/workspace-contracts/chat-wakes";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import type { ChatChannelType, ChatMessage, ChatThread } from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
-import { PhoneThreadKnown, phoneWire } from "@dohc/workspace-contracts/phone-reads";
+import {
+  PhoneFilesKnown,
+  PhoneThreadKnown,
+  phoneWire,
+} from "@dohc/workspace-contracts/phone-reads";
 import {
   ChatsLiveAdapter,
   DaemonRefusalError,
@@ -56,6 +60,7 @@ import { commandStages, judgeOperation, readStages, receiptReader } from "./oper
 import { untilAborted } from "./namedLiveFrameHost";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
+import { filesForPhone } from "./fileBlocks";
 import { threadForPhone } from "./threadBlocks";
 
 // The reads an account makes through this server's copy of a workspace it
@@ -72,6 +77,7 @@ export type AccountOperationResult =
   | ReturnType<typeof threadForPhone>
   | PhoneGroupsResult
   | (Extract<FileListResult, { ok: true }> & { settled?: true })
+  | ReturnType<typeof filesForPhone>
   | Extract<FileListResult, { ok: false }>
   | TextReadResult
   | PageTooLargeResult
@@ -205,6 +211,8 @@ type ParsedOperation = {
 }[ServerOperation] & {
   /** The blocks of the thread the phone says it holds (threadBlocks.ts). */
   known?: readonly string[];
+  /** The blocks of the file list the phone says it holds (fileBlocks.ts). */
+  knownFiles?: PhoneFilesKnown;
 };
 
 export const ACCOUNT_READ_DEADLINE_MS = 12_000;
@@ -347,9 +355,17 @@ function parseOperation(operation: string, args: unknown, phone: boolean): Parse
     if (!known || !("threadId" in rest)) throw misfit();
     asked = rest;
   }
+  let knownFiles: PhoneFilesKnown | undefined;
+  // Likewise its file list.
+  if (phone && operation === "listFiles" && typeof args === "object" && args && "known" in args) {
+    const { known: held, ...rest } = args;
+    knownFiles = PhoneFilesKnown.safeParse(held).data;
+    if (!knownFiles) throw misfit();
+    asked = rest;
+  }
   const parsed = serverOperationArgsSchemas[operation].safeParse(asked);
   if (!parsed.success) throw misfit();
-  return { operation, args: parsed.data, known } as ParsedOperation;
+  return { operation, args: parsed.data, known, knownFiles } as ParsedOperation;
 }
 
 async function answer(
@@ -362,13 +378,14 @@ async function answer(
   const files = () => serverFiles(replica, workspaceId);
   try {
     switch (request.operation) {
-      case "listFiles":
-        return phoneWire(
-          "listFiles",
-          await serverFileList(storage, replica, workspaceId, () =>
-            listFiles(files(), request.args, PLATFORM),
-          ),
+      case "listFiles": {
+        const list = await serverFileList(storage, replica, workspaceId, () =>
+          listFiles(files(), request.args, PLATFORM),
         );
+        return visitor.phone && list.ok
+          ? filesForPhone(list, request.knownFiles)
+          : phoneWire("listFiles", list);
+      }
       case "readText":
         return phoneWire("readText", await readText(files(), request.args.path, PLATFORM));
       case "groups":

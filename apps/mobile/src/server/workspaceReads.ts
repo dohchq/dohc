@@ -57,6 +57,34 @@ export function operation<T>(
   );
 }
 
+/**
+ * Asks with `known`, what this phone holds, and reads whole when the server refuses it, as one put back to an older
+ * build does, or when its answer doesn't fit. A whole answer from that build has no tags, so this asks it only once. An
+ * answer that was cut off fails like any other: the whole one is far longer, and what the phone holds is still right.
+ */
+async function askKnown<T>(
+  ask: (args: object, read: (result: unknown) => T | null) => Promise<Read<T>>,
+  known: unknown,
+  changed: (result: unknown) => T | null,
+  whole: (result: unknown) => T | null,
+): Promise<Read<T>> {
+  let unfit = false;
+  try {
+    return await ask({ known }, (result) => {
+      const value = isFields(result) && "changed" in result ? changed(result) : whole(result);
+      unfit = value === null;
+      return value;
+    });
+  } catch (error) {
+    if (
+      !(error instanceof ServerError) ||
+      (error.status !== 400 && !(unfit && error.problem === "invalid"))
+    )
+      throw error;
+  }
+  return ask({}, whole);
+}
+
 export const WorkspaceFile = z.object({
   path: z.string(),
   objectId: z.string(),
@@ -65,34 +93,97 @@ export const WorkspaceFile = z.object({
 });
 export type WorkspaceFile = Model<typeof WorkspaceFile>;
 
-/** Every file in the workspace, in lexical order, as the desktop lists them. */
+/**
+ * The server's tags for the blocks of a list it answered, by the list. They stay in memory, so a list restored from the
+ * cache, or made any other way than from an answer, has none and is read whole.
+ */
+const fileBlocks = new WeakMap<readonly WorkspaceFile[], FileBlocks>();
+interface FileBlocks {
+  readonly size: number;
+  readonly tags: readonly string[];
+  readonly counts: readonly number[];
+}
+/** `to`, which has the same files as `from`, with the tags of `from`. */
+export function withBlocksOf(from: readonly WorkspaceFile[], to: readonly WorkspaceFile[]) {
+  const blocks = fileBlocks.get(from);
+  if (blocks) fileBlocks.set(to, blocks);
+  else fileBlocks.delete(to);
+  return to;
+}
+
+const workspaceFile = ({ path, objectId }: { path: string; objectId: string }): WorkspaceFile => ({
+  path,
+  objectId,
+  page: fileKindForPath(path).displayKind === "markdown",
+});
+
+function wholeFiles(result: unknown) {
+  const answer = parse(PHONE_READS.listFiles, result);
+  if (!answer?.ok) return null;
+  const files = answer.files.map(workspaceFile);
+  const { blocks } = answer;
+  if (
+    blocks &&
+    blocks.counts.length === blocks.tags.length &&
+    blocks.counts.reduce((sum, each) => sum + each, 0) === files.length
+  )
+    fileBlocks.set(files, blocks);
+  return { settled: answer.settled === true, files };
+}
+
+/** The whole list from the blocks that changed and the ones `held` has, or null when they don't make one. */
+function changedFiles(held: readonly WorkspaceFile[], blocks: FileBlocks, result: unknown) {
+  const answer = parse(PHONE_READS.listFilesChanges, result);
+  if (!answer) return null;
+  const starts: number[] = [];
+  let start = 0;
+  for (const each of blocks.counts) {
+    starts.push(start);
+    start += each;
+  }
+  const files: WorkspaceFile[] = [];
+  const tags: string[] = [];
+  const counts: number[] = [];
+  for (const block of answer.changed) {
+    const kept = typeof block === "number";
+    const tag = kept ? blocks.tags[block] : block.tag;
+    if (tag === undefined) return null;
+    const found = kept
+      ? held.slice(starts[block], starts[block]! + blocks.counts[block]!)
+      : block.files.map(workspaceFile);
+    for (const file of found) files.push(file);
+    if (files.length > answer.total) return null;
+    tags.push(tag);
+    counts.push(found.length);
+  }
+  if (files.length !== answer.total || new Set(tags).size !== tags.length) return null;
+  fileBlocks.set(files, { size: answer.size, tags, counts });
+  return { settled: answer.settled === true, files };
+}
+
+/**
+ * Every file in the workspace, in lexical order, as the desktop lists them. Given the list this phone `held`, tagged by
+ * the server, it asks for only the blocks of files that changed and puts the rest from `held` with them.
+ */
 export async function readFiles(
   client: ServerClient,
   workspaceId: string,
   signal: AbortSignal,
   turn: Turn = asked(),
+  held?: readonly WorkspaceFile[] | null,
 ): Promise<Read<readonly WorkspaceFile[]> & { readonly unsettled?: true }> {
-  const read = await operation(
-    client,
-    workspaceId,
-    "listFiles",
-    {},
-    (result) => {
-      const answer = parse(PHONE_READS.listFiles, result);
-      return answer?.ok
-        ? {
-            settled: answer.settled === true,
-            files: answer.files.map(({ path, objectId }) => ({
-              path,
-              objectId,
-              page: fileKindForPath(path).displayKind === "markdown",
-            })),
-          }
-        : null;
-    },
-    signal,
-    turn,
-  );
+  const ask = (args: object, answer: (result: unknown) => ReturnType<typeof wholeFiles>) =>
+    operation(client, workspaceId, "listFiles", args, answer, signal, turn);
+  const blocks = held ? fileBlocks.get(held) : undefined;
+  const read =
+    held && blocks?.tags.length
+      ? await askKnown(
+          ask,
+          { size: blocks.size, tags: blocks.tags },
+          (result) => changedFiles(held, blocks, result),
+          wholeFiles,
+        )
+      : await ask({}, wholeFiles);
   return {
     value: read.value.files,
     cursor: read.cursor,
@@ -632,10 +723,11 @@ function changedThread(
     )
       return null;
     for (const message of found) messages.push(message);
+    if (messages.length > total) return null;
     tags.push(tag);
   }
   // With every block full but the last, this also proves the size `held` was cut by.
-  if (messages.length !== total) return null;
+  if (messages.length !== total || new Set(tags).size !== tags.length) return null;
   return {
     kind: "thread",
     id: thread.id,
@@ -661,18 +753,12 @@ export async function readThread(
     operation(client, workspaceId, "chat", { threadId, ...args }, answer, signal, turn);
   if (held?.kind === "thread" && held.blocks?.tags.length && tagsFit(held.messages, held.blocks)) {
     const { blocks } = held;
-    try {
-      return await read({ known: blocks.tags }, (result) =>
-        isFields(result) && "changed" in result
-          ? changedThread({ ...held, blocks }, result)
-          : wholeThread(result),
-      );
-    } catch (error) {
-      // A server put back to an older build refuses `known`. Its whole answer has no tags, so this asks it only once.
-      const whole =
-        error instanceof ServerError && (error.status === 400 || error.problem === "invalid");
-      if (!whole) throw error;
-    }
+    return askKnown(
+      read,
+      blocks.tags,
+      (result) => changedThread({ ...held, blocks }, result),
+      wholeThread,
+    );
   }
   return read({}, wholeThread);
 }

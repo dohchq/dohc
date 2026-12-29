@@ -84,6 +84,10 @@ const NOT_FOUND: Answer = {
   body: { ok: false, error: "not found", code: "not_found" },
 };
 const held = () => new Promise<Answer>(() => {});
+const cutOff: Answer = {
+  status: 200,
+  bytes: new TextEncoder().encode('{"ok":true,"cursor":"0.5.'),
+};
 
 /** Lets every answer already given reach the store: no timer, only the macrotask after the answers' callbacks. */
 const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -1330,6 +1334,93 @@ describe("a thread's deleted message", () => {
   });
 });
 
+describe("the file list this phone holds", () => {
+  it("asks for only the blocks that changed, keeps the rest as they were, and reads whole when in doubt", async () => {
+    const server = testServer();
+    const path = "/sync/ws-a/ops/listFiles";
+    const tag = (n: number) => String(n).padStart(22, "t");
+    const named = (...names: string[]) =>
+      names.map((name) => ({ path: `${name}.md`, objectId: `object-${name}` }));
+    const whole = (list: object[], blocks?: object) => ({
+      ok: true,
+      files: list,
+      folders: [],
+      settled: true,
+      ...(blocks ? { blocks } : {}),
+    });
+    const tagged = whole(named("a", "b", "c"), {
+      size: 16,
+      tags: [tag(1), tag(2)],
+      counts: [2, 1],
+    });
+    const changed = (total: number, blocks: unknown[], settled = true) => ({
+      ok: true,
+      size: 16,
+      total,
+      changed: blocks,
+      ...(settled ? { settled } : {}),
+    });
+    server.on("GET", feedPath("ws-a", "0.5.2"), held);
+    const cache = createReadCache();
+    const { data } = open(server, "ws-a", cache);
+    data.subscribe(views.files, () => {});
+    const next = async (...answers: Answer[]) => {
+      server.on("POST", path, ...answers);
+      const before = server.calls.length;
+      await data.refresh(views.files);
+      const asked = server.calls.slice(before).filter((call) => call.path === path);
+      const known = asked.map((call) => (call.body as { known?: { tags: string[] } }).known?.tags);
+      return { value: data.state(views.files).value!, known };
+    };
+    const names = (value: readonly { path: string }[]) =>
+      value.map((file) => file.path.slice(0, -3)).join("");
+
+    const first = await next(ops(tagged, "0.5.2"));
+    expect(names(first.value)).toBe("abc");
+
+    // The list the store shows, not only the one an answer made, still has its tags.
+    const added = { tag: tag(3), files: named("c", "d") };
+    const second = await next(ops(changed(4, [0, added]), "0.5.2"));
+    expect(second.known).toEqual([[tag(1), tag(2)]]);
+    expect(names(second.value)).toBe("abcd");
+    expect(second.value.slice(0, 3).every((file, n) => file === first.value[n])).toBe(true);
+    const same = await next(ops(changed(4, [0, 1]), "0.5.2"));
+    expect(same.known).toEqual([[tag(1), tag(3)]]);
+    expect(same.value).toBe(second.value);
+
+    // Blocks can go, move and shrink. A copy that may still change the list leaves it unsettled.
+    const moved = await next(
+      ops(changed(3, [1, { tag: tag(4), files: named("z") }], false), "0.5.2"),
+    );
+    expect(names(moved.value)).toBe("cdz");
+    expect(cache.get(JSON.stringify([server.origin, "u-1", "ws-a"]), "fileList")?.stale).toBe(true);
+
+    // A block it doesn't hold, another count than the server's, or one block twice makes no list.
+    for (const wrong of [changed(3, [0, 7]), changed(9, [0, 1]), changed(4, [0, 0])]) {
+      const read = await next(ops(wrong, "0.5.2"), ops(tagged, "0.5.2"));
+      expect(read.known).toEqual([expect.any(Array), undefined]);
+      expect(names(read.value)).toBe("abc");
+    }
+
+    // Tags whose counts don't come to the list are dropped, as are a server's that went back to an older build.
+    const miscounted = { size: 16, tags: [tag(1)], counts: [2] };
+    await next(ops(whole(named("a", "b", "c"), miscounted), "0.5.2"));
+    expect((await next(ops(tagged, "0.5.2"))).known).toEqual([undefined]);
+    const refusal: Answer = { status: 400, body: { ok: false, code: "bad_request" } };
+    const old = await next(refusal, ops(whole(named("a", "b")), "0.5.2"));
+    expect(old.known).toEqual([[tag(1), tag(2)], undefined]);
+    expect(names(old.value)).toBe("ab");
+    expect((await next(ops(tagged, "0.5.2"))).known).toEqual([undefined]);
+
+    // An answer cut off partway isn't followed by a longer one. The tags stay, and the next read uses them.
+    expect((await next(cutOff)).known).toEqual([[tag(1), tag(2)]]);
+    const after = await next(ops(changed(3, [0, 1]), "0.5.2"));
+    expect(after.known).toEqual([[tag(1), tag(2)]]);
+    expect(names(after.value)).toBe("abc");
+    data.stop();
+  });
+});
+
 describe("a thread this phone holds", () => {
   it("asks for only what changed, keeps the rest as it was, and reads whole when the server can't say or it doesn't fit", async () => {
     const server = testServer();
@@ -1383,11 +1474,17 @@ describe("a thread this phone holds", () => {
       changed(4, 0, 7),
       changed(3, { tag: tag(4), messages: [said(1)] }, 1),
       changed(4, 0, 1),
+      changed(4, 0, 0),
     ]) {
       const read = await next(ops(wrong, "0.5.2"), ops(tagged, "0.5.2"));
       expect(read.known).toEqual([expect.any(Array), undefined]);
       expect(bodies(read.value)).toEqual(["m1", "m2", "m3"]);
     }
+
+    // An answer cut off partway isn't followed by a longer one, and the thread stays as it was.
+    const cut = await next(cutOff);
+    expect(cut.known).toEqual([[tag(1), tag(2)]]);
+    expect(bodies(cut.value)).toEqual(["m1", "m2", "m3"]);
 
     // A server put back to an older build refuses the tags once, then never sees them.
     const refusal: Answer = { status: 400, body: { ok: false, code: "bad_request" } };

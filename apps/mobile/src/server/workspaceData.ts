@@ -48,6 +48,7 @@ import {
   type Read,
   type StreamItem,
   type StreamLanes,
+  withBlocksOf,
 } from "./workspaceReads";
 import type { SavedList } from "./workspaceList";
 
@@ -339,7 +340,12 @@ export const views = {
     codec: z.array(WorkspaceFile),
     read: readFiles,
     carry: (previous, next) =>
-      previous === null ? next : keep(previous, next, (file) => file.path, sameFile),
+      previous === null
+        ? next
+        : withBlocksOf(
+            next,
+            keep(previous, next, (file) => file.path, sameFile),
+          ),
     affectedBy: (changes, known) => changes.files !== undefined && !known.fileListKept,
   } satisfies View<readonly WorkspaceFile[]>,
   chats: {
