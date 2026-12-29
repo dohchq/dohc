@@ -20,7 +20,9 @@ const nearby = new IntersectionObserver(
   },
   { rootMargin: "100px" },
 );
-for (const part of document.querySelectorAll(".hero, .demo-section, .overnight, .folder"))
+for (const part of document.querySelectorAll(
+  ".hero, .demo-section, .under, .overnight, .folder, .nightfall",
+))
   nearby.observe(part);
 
 // The wall of examples slides with the page. Once the keyboard reaches a card,

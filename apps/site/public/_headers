@@ -18,22 +18,22 @@
 
 # Long enough to open a page the browser fetched while the pointer was on its link.
 /
-  Cache-Control: public, max-age=60, must-revalidate
+  Cache-Control: private, max-age=60, must-revalidate
 
 /privacy
-  Cache-Control: public, max-age=60, must-revalidate
+  Cache-Control: private, max-age=60, must-revalidate
 
 /docs
-  Cache-Control: public, max-age=60, must-revalidate
+  Cache-Control: private, max-age=60, must-revalidate
 
 /docs/*
-  Cache-Control: public, max-age=60, must-revalidate
+  Cache-Control: private, max-age=60, must-revalidate
 
 /examples
-  Cache-Control: public, max-age=60, must-revalidate
+  Cache-Control: private, max-age=60, must-revalidate
 
 /examples/*
-  Cache-Control: public, max-age=60, must-revalidate
+  Cache-Control: private, max-age=60, must-revalidate
 
 /engineering/*
-  Cache-Control: public, max-age=60, must-revalidate
+  Cache-Control: private, max-age=60, must-revalidate

@@ -21,9 +21,9 @@ const showTheme = () => {
   root.dataset.theme = dark ? "dark" : "light";
 };
 
-// A page can wait out of sight, loaded ahead or behind the Back button, while
-// another one changes the theme.
-function catchUpWithTheme() {
+// A page kept behind the Back button misses a theme change on the next one.
+addEventListener("pageshow", (event) => {
+  if (!event.persisted) return;
   let saved: string | null = null;
   try {
     saved = localStorage.getItem("dohc-theme");
@@ -34,10 +34,6 @@ function catchUpWithTheme() {
   dark = !dark;
   syncTheme();
   showTheme();
-}
-document.addEventListener("prerenderingchange", catchUpWithTheme);
-addEventListener("pageshow", (event) => {
-  if (event.persisted) catchUpWithTheme();
 });
 
 // When each wave left the button. Undefined while no theme is spreading.
@@ -183,8 +179,8 @@ if (guides) {
   });
 }
 
-// Chrome gets pages ready from the rules in the footer. Other browsers fetch the
-// page once the pointer rests on a link or a finger touches it, then open their copy.
+// Chrome fetches pages ahead from the rules in the footer. Other browsers do it here,
+// once the pointer or focus rests on a link or a finger touches it.
 // Safari says it supports the rules, then ignores these, so ask about the result instead.
 if (!("prerendering" in document)) {
   const fetched = new Set([location.pathname]);
@@ -192,7 +188,7 @@ if (!("prerendering" in document)) {
   const ahead = (event: Event) => {
     clearTimeout(resting);
     const link = event.target instanceof Element && event.target.closest("a");
-    if (!link || link.origin !== location.origin || link.download) return;
+    if (!link || link.origin !== location.origin || link.hasAttribute("download")) return;
     const path = link.pathname;
     if (fetched.has(path) || path.includes(".") || path === "/discord") return;
     resting = window.setTimeout(
@@ -202,7 +198,7 @@ if (!("prerendering" in document)) {
         const accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
         fetch(path, { headers: { accept } }).catch(() => fetched.delete(path));
       },
-      event.type === "pointerover" ? 60 : 0,
+      event.type === "touchstart" ? 0 : 60,
     );
   };
   for (const sign of ["pointerover", "touchstart", "focusin"])

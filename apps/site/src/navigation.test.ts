@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import { resolve } from "node:path";
 import { GENERATED_PAGES, renderGeneratedPage } from "../pages";
 
-it("opens the site and guide menus independently and returns focus on Escape", async () => {
+beforeAll(async () => {
   const page = GENERATED_PAGES.find((item) => item.route === "/examples/lightbox")!;
   const { html } = renderGeneratedPage(page, resolve(import.meta.dirname, "../../.."), {
     headTags: "",
@@ -17,7 +17,10 @@ it("opens the site and guide menus independently and returns focus on Escape", a
     configurable: true,
   });
   await import("./navigation");
+});
 
+it("opens the site and guide menus independently and returns focus on Escape", async () => {
+  const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')!;
   const menu = document.querySelector<HTMLButtonElement>(".menu-toggle")!;
   const guides = document.querySelector<HTMLButtonElement>(".guide-toggle")!;
   const current = document.querySelector<HTMLAnchorElement>("#site-links [aria-current]")!;
@@ -84,32 +87,36 @@ it("opens the site and guide menus independently and returns focus on Escape", a
   expect(localStorage.getItem("dohc-theme")).toBe("light");
 });
 
-it("shows the theme chosen on another page when this one was loaded ahead", () => {
-  const root = document.documentElement;
-  const theme = document.querySelector<HTMLButtonElement>(".theme-toggle")!;
-  expect(root.dataset.theme).toBe("light");
-  localStorage.setItem("dohc-theme", "dark");
-  document.dispatchEvent(new Event("prerenderingchange"));
-  expect(root.dataset.theme).toBe("dark");
-  expect(theme.title).toBe("Switch to light theme");
-  localStorage.setItem("dohc-theme", "light");
-  dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
-  expect(root.dataset.theme).toBe("light");
+it("shows the theme someone chose on the next page once they come back", () => {
+  const comeBack = (theme: string) => {
+    localStorage.setItem("dohc-theme", theme);
+    dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  };
+  comeBack("dark");
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  expect(document.querySelector<HTMLElement>(".theme-toggle")!.title).toBe("Switch to light theme");
+  comeBack("light");
+  expect(document.documentElement.dataset.theme).toBe("light");
 });
 
-it("fetches a page once when someone reaches for its link, but never a download", () => {
+it("fetches a page once when the pointer rests on its link, but never a download", () => {
   vi.useFakeTimers();
   const fetchPage = vi.fn(async (_path: string) => new Response());
   vi.stubGlobal("fetch", fetchPage);
-  const point = (link: Element) => {
+  const pass = (link: Element, ms: number) => {
     link.dispatchEvent(new Event("pointerover", { bubbles: true }));
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(ms);
   };
   const docs = document.querySelector('#site-links a[href="/docs"]')!;
-  point(docs);
-  point(docs);
-  const download = document.querySelector("a[download]")!;
-  point(download);
+  const file = document.createElement("a");
+  file.href = "/export";
+  file.setAttribute("download", "");
+  document.body.append(file);
+  pass(docs, 20);
+  pass(file, 100);
+  expect(fetchPage).not.toHaveBeenCalled();
+  pass(docs, 100);
+  pass(docs, 100);
   expect(fetchPage.mock.calls.map(([path]) => path)).toEqual(["/docs"]);
   vi.useRealTimers();
 });

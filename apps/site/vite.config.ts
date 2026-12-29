@@ -8,7 +8,6 @@ import {
   GENERATED_PAGES,
   renderAllGeneratedPages,
   renderGeneratedPage,
-  SEARCH_INDEX,
   siteHeader,
   siteFooter,
 } from "./pages.ts";
@@ -94,7 +93,7 @@ function dohcPagesPlugin(): Plugin {
           res.end(exampleZip(folders));
           return;
         }
-        if (pathname === SEARCH_INDEX) {
+        if (pathname === "/guide-index.json") {
           res.setHeader("content-type", "application/json");
           res.end(
             JSON.stringify(
@@ -203,19 +202,13 @@ function dohcPagesPlugin(): Plugin {
       for (const [path, folders] of exampleArchives) {
         this.emitFile({ type: "asset", fileName: path.slice(1), source: exampleZip(folders) });
       }
-      // With a hash in its name, the browser can keep the index until it changes.
-      const searchIndex = this.emitFile({
+      this.emitFile({
         type: "asset",
-        name: "search.json",
+        fileName: "guide-index.json",
         source: JSON.stringify(pages.flatMap((page) => page.search)),
       });
-      const indexUrl = `/${this.getFileName(searchIndex)}`;
       for (const page of pages) {
-        this.emitFile({
-          type: "asset",
-          fileName: page.def.outputPath,
-          source: page.html.replace(`data-index="${SEARCH_INDEX}"`, `data-index="${indexUrl}"`),
-        });
+        this.emitFile({ type: "asset", fileName: page.def.outputPath, source: page.html });
         this.emitFile({ type: "asset", fileName: page.def.markdownPath, source: page.markdown });
       }
       this.emitFile({ type: "asset", fileName: "sitemap.xml", source: buildSitemapXml() });

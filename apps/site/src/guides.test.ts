@@ -29,19 +29,6 @@ it("keeps every guide reachable through the navigation, search and Markdown", ()
   }
 });
 
-it("splits long pages only between whole sections", () => {
-  const start = '<div class="doc-prose doc-part"';
-  const long = all.filter(({ html }) => html.includes(start));
-  expect(long.map(({ def }) => def.route)).toContain("/docs/cli-mcp-sdk");
-  for (const { def, html } of long)
-    for (const part of html.split(start).slice(1, -1))
-      for (const tag of ["div", "section", "details", "ul", "ol"]) {
-        const opened = (start + part).match(new RegExp(`<${tag}\\b`, "g"))?.length;
-        const closed = part.match(new RegExp(`</${tag}>`, "g"))?.length;
-        expect(closed, `${def.route} ${tag} in ${part.slice(0, 120)}`).toBe(opened);
-      }
-});
-
 it("finds exact commands before pages mentioning them, including in long references", () => {
   expect(matches(index, "DOHC_test_app")[0]?.url).toBe("/docs/cli-mcp-sdk#dohc_test_app");
   expect(matches(index, "GOLD-HOUR-2026").map(({ url }) => url)).toEqual([

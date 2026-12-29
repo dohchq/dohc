@@ -109,7 +109,7 @@ export function setupGuides(dialog: HTMLDialogElement) {
   let index: Index | undefined;
   let loading: Promise<Index> | undefined;
   const load = () =>
-    (loading ??= fetch(dialog.dataset.index!)
+    (loading ??= fetch("/guide-index.json")
       .then((response) => {
         if (!response.ok) throw new Error();
         return response.json() as Promise<Index>;
@@ -227,11 +227,9 @@ export function setupGuides(dialog: HTMLDialogElement) {
     orient();
     narrow.addEventListener("change", orient);
     const links = Array.from(details.querySelectorAll("a"));
-    // Measuring inside a part the browser skipped would make it lay that part out.
-    const headings = links.map((link) => {
-      const heading = document.getElementById(decodeURIComponent(link.hash.slice(1)))!;
-      return heading.closest(".doc-part") ?? heading;
-    });
+    const headings = links.map((link) =>
+      document.getElementById(decodeURIComponent(link.hash.slice(1)))!,
+    );
     let active = -1;
     const updateSection = () => {
       const top = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + 24;

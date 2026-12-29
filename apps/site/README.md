@@ -116,10 +116,9 @@ the home, privacy, and 404 pages. The generated pages use the same markup.
 The docs and examples use the route list in `pages.ts`. The site builds each guide as HTML
 and Markdown. Vite inlines `guides.css` only on these pages. The overview uses the same sample guests as the home page.
 Search loads a local index of the rendered sections when someone reaches for it.
-Long pages come in parts, so the browser lays out only the ones near the screen.
 
-Chrome gets a page ready while the pointer rests on its link. Other browsers fetch it ahead.
-A prepared page must not send reports or change anything until `prerenderingchange`.
+Browsers download a page while the pointer rests on its link, and run none of its scripts until
+someone opens it.
 Animate `opacity` and transforms, which stay smooth while the page is busy. `src/main.ts` marks
 scenes off screen with `data-away`, and `home.css` pauses their endless animations.
 The examples gallery and the setup steps share the app names, folder names and descriptions
