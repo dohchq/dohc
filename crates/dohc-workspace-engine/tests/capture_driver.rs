@@ -1647,6 +1647,94 @@ async fn new_unreadable_files_open_at_once_and_never_replace_a_callers_write() {
     close_workspace(&transport, handle, 900).await;
 }
 
+/// Treating the locked target as missing during reconciliation would edit
+/// the source record on disk and permanently drop its relation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_renamed_record_does_not_erase_a_relation_to_it() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    write_settled_file(
+        scratch.path(),
+        "tasks/collection.yaml",
+        b"name: Tasks\nfields:\n  related:\n    type: relation\n    collection: tasks\n    many: false\n",
+    );
+    let source =
+        "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\nrelated: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb\n---\n";
+    write_settled_file(scratch.path(), "tasks/source.md", source.as_bytes());
+    write_settled_file(
+        scratch.path(),
+        "tasks/original.md",
+        b"---\nid: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb\n---\n",
+    );
+    let first = InProcessTransport::new(Arc::new(EngineService::default()));
+    let handle = open_workspace(&first, &scratch, 1).await;
+    settle(&first, &handle, 100).await;
+    assert_eq!(
+        read_text(&first, &handle, 150, "tasks/source.md")
+            .await
+            .as_deref(),
+        Some(source)
+    );
+    close_workspace(&first, handle, 200).await;
+    std::fs::rename(
+        scratch.path().join("tasks/original.md"),
+        scratch.path().join("tasks/target.md"),
+    )
+    .expect("rename target");
+    let held = HeldFile::hold(scratch.path(), "tasks/target.md");
+    let probe = CaptureApplyProbe::default();
+    let transport = InProcessTransport::new(Arc::new(
+        EngineService::with_capture_apply_probe_for_harness(probe.clone()),
+    ));
+    let opening = open_workspace(&transport, &scratch, 300);
+    tokio::pin!(opening);
+    let early = tokio::select! {
+        handle = &mut opening => Some(handle),
+        () = async {
+            while probe.baseline_retry_count() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        } => None,
+    };
+    drop(held);
+    let handle = match early {
+        Some(handle) => handle,
+        None => opening.await,
+    };
+    assert_eq!(
+        read_text(&transport, &handle, 301, "tasks/source.md")
+            .await
+            .as_deref(),
+        Some(source),
+        "the relation still points to a present record"
+    );
+    let listed = call(
+        &transport,
+        &handle,
+        302,
+        "collections.query",
+        json!({ "collectionPath": "tasks", "resolveRelations": true }),
+    )
+    .await;
+    let records = listed["records"].as_array().expect("records");
+    assert!(
+        records.iter().any(|r| r["path"] == "tasks/target.md"),
+        "the renamed target must be visible at open: {listed}"
+    );
+    let source = records
+        .iter()
+        .find(|r| r["path"] == "tasks/source.md")
+        .expect("source");
+    assert_eq!(
+        source["values"][0]["resolvedRelations"]
+            .as_array()
+            .expect("relations")
+            .len(),
+        1
+    );
+    close_workspace(&transport, handle, 400).await;
+}
+
 /// Capture claims the head of a tracked file that changed, so a retry after
 /// the open could replace a caller's first write. The open waits for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

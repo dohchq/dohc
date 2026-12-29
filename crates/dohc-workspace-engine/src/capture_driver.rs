@@ -4200,8 +4200,16 @@ async fn apply_bound_run_with_handle(
     let written_collection_paths = written_collection_record_paths(root, &plan);
     let writes_collection_records = !written_collection_paths.is_empty();
     // A failed path at or above a tracked file leaves an unconfirmed removal.
-    let unread_baseline =
-        seeded_baseline && !plan.degraded_paths.is_empty() && plan.unconfirmed_removed.is_empty();
+    // An apparently new path can be a renamed record. Reconciling without
+    // it could retire the record and remove relations to it. A directory
+    // or a path we cannot classify can hide records too.
+    let unread_baseline = seeded_baseline
+        && !plan.degraded_paths.is_empty()
+        && plan.unconfirmed_removed.is_empty()
+        && plan.degraded_paths.iter().all(|path| {
+            std::fs::symlink_metadata(root.join(path)).is_ok_and(|meta| meta.is_file())
+                && !collection_reconcile_required(root, path, true)
+        });
     // Each accepted operation finishes before the worker checks cancellation.
     // The unapplied suffix remains dirty for the next reconcile.
     let apply_plan = plan.clone();
