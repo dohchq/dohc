@@ -213,6 +213,11 @@ let server: {
   lost: string[];
   saved: string[][];
   saving?: Promise<void>;
+  /** Holds up a Save's answer once it is saved, and the feed says so. */
+  answering?: Promise<void>;
+  /** Changes published, which the feed answers once the app runs in front. */
+  log: number;
+  wake: () => void;
   /** A server from before scenes had revisions. */
   older?: boolean;
   /** Takes the next Save, but its answer never arrives. */
@@ -257,6 +262,8 @@ beforeEach(() => {
     lost: [],
     saved: [],
     scenes: 0,
+    log: 1,
+    wake() {},
     sent: [],
     meanwhile: [],
   };
@@ -273,6 +280,12 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+/** The server has a change, and its feed says so. */
+function publish() {
+  server.log += 1;
+  server.wake();
+}
+
 /** One run of the app, open at the sketch, with its web view loaded unless `load` is false. */
 async function launch(load = true): Promise<Page> {
   await unmount?.();
@@ -281,11 +294,17 @@ async function launch(load = true): Promise<Page> {
   listeners = new Set();
   const client = {
     async send(_method: string, url: string, read: (body: unknown) => unknown, body: unknown) {
+      if (url.includes("/ops/changes?")) {
+        if (url.includes(`since=0.${server.log}.0`))
+          await new Promise<void>((resolve) => (server.wake = resolve));
+        const changed = { files: [server.objectId], fileListUnchanged: true };
+        return read({ ok: true, cursor: `0.${server.log}.0`, changed });
+      }
       const { revision: held } = body as { revision?: string };
       if (server.older && held !== undefined) throw new ServerError("refused", 400, "bad_request");
-      const revision = () =>
+      const revision = (elements = server.scene) =>
         createHash("sha256")
-          .update(JSON.stringify([server.objectId, server.scene]))
+          .update(JSON.stringify([server.objectId, elements]))
           .digest("base64url");
       const scene = () => {
         server.scenes += 1;
@@ -314,19 +333,22 @@ async function launch(load = true): Promise<Page> {
         const took = elements.filter((each) => !server.lost.includes(each.id));
         const ids = new Set(took.map((each) => each.id));
         server.scene = [...server.scene.filter((each) => !ids.has(each.id)), ...took];
+        const saved = server.scene;
+        publish();
+        await server.answering;
         if (server.drops) {
           server.drops = false;
           throw new ServerError("offline");
         }
-        const after = new Set(server.scene.map((each) => each.id));
+        const after = new Set(saved.map((each) => each.id));
         const now =
           held === undefined
             ? scene()
             : {
                 ok: true,
                 base: held,
-                revision: revision(),
-                changed: server.scene.filter((each) => !took.includes(each)),
+                revision: revision(saved),
+                changed: saved.filter((each) => !took.includes(each)),
                 removed: before.map((each) => each.id).filter((id) => !after.has(id)),
                 appState: {},
               };
@@ -334,6 +356,7 @@ async function launch(load = true): Promise<Page> {
       }
       if (!url.endsWith("/readSketch")) throw new Error(`Not in this test: ${url}`);
       server.reads += 1;
+      const cursor = `0.${server.log}.0`;
       await server.slow;
       if (server.down) throw new ServerError("offline");
       const result = server.refusal
@@ -341,7 +364,7 @@ async function launch(load = true): Promise<Page> {
         : held !== undefined && held === revision()
           ? { ok: true, unchanged: true, revision: held }
           : scene();
-      return read({ ok: true, cursor: "0.1.0", result });
+      return read({ ok: true, cursor, result });
     },
   } as unknown as ServerClient;
   const signIn = {
@@ -663,6 +686,57 @@ it("gets no whole scene for a Save unless the sketch changed elsewhere, and then
   expect(open.handed?.elements).toHaveLength(3);
   expect(open.handed?.elements).toEqual(expect.arrayContaining(server.scene));
 });
+
+/** A Save that the server has taken and the feed has reported, with its answer still on the way. */
+async function saveAheadOfAnswer() {
+  const open = await launch();
+  await act(async () => openWorkspace().resume());
+  await draw(open, "mine");
+  let answer = () => {};
+  server.answering = new Promise((resolve) => (answer = resolve));
+  server.reads = server.scenes = 0;
+  await save();
+  expect(server.saved).toEqual([["mine"]]);
+  return { open, answer };
+}
+
+it("doesn't download the sketch again when the feed reports a Save before its answer comes", async () => {
+  const { open, answer } = await saveAheadOfAnswer();
+  expect(server.reads).toBe(0);
+  answer();
+  await settle();
+  expect(open.handed?.elements.map((e) => e.id)).toEqual(["mine"]);
+  expect([server.reads, server.scenes]).toEqual([1, 0]);
+  // The next change is read as soon as the feed reports it.
+  server.scene = [...server.scene, theirs("theirs", 1)];
+  publish();
+  await settle();
+  expect(open.refreshed?.elements.map((e) => e.id)).toEqual(["mine", "theirs"]);
+  expect([server.reads, server.scenes]).toEqual([2, 1]);
+});
+
+it.each(["answers", "fails", "is left"])(
+  "still takes an edit from elsewhere that the feed reports during a Save that %s",
+  async (how) => {
+    const { open, answer } = await saveAheadOfAnswer();
+    server.scene = [...server.scene, theirs("theirs", 1)];
+    publish();
+    await settle();
+    expect(server.reads).toBe(0);
+    if (how === "is left") {
+      await unmount?.();
+      answer();
+      await settle();
+      await mount();
+      expect((await page()).handed?.elements.map((e) => e.id)).toEqual(["mine", "theirs"]);
+      return;
+    }
+    server.drops = how === "fails";
+    answer();
+    await settle();
+    expect(open.refreshed?.elements.map((e) => e.id)).toEqual(["mine", "theirs"]);
+  },
+);
 
 it("saves as before on a server that went back to an older version", async () => {
   const open = await launch();

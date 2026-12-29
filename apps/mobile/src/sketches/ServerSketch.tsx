@@ -460,6 +460,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     setEdit((prev) => ({ ...prev, saving: true, error: null }));
     const controller = new AbortController();
     saveAbortRef.current = controller;
+    // The feed reports a Save before its answer comes. A read then would download all of what the answer says in short.
+    const releaseFeedReads = data.holdFeedReads(sketchView);
     try {
       const ended = () => controller.signal.aborted || !signIn.isCurrent() || !data.isOpen();
       const { elements, base } = await collectFromWeb();
@@ -583,6 +585,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       }));
       return false;
     } finally {
+      releaseFeedReads();
       // Aborted, it may have made way for another, which is still saving.
       if (saveAbortRef.current === controller) {
         saveAbortRef.current = null;
