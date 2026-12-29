@@ -246,6 +246,7 @@ export function createNoticeEditor(options: {
     readonly writes: ConversationWrites;
     draft: string;
     textKey: string | null;
+    readonly release: (() => void) | undefined;
   } | null = null;
   let visits = 0;
   let stopped = false;
@@ -258,6 +259,7 @@ export function createNoticeEditor(options: {
   };
   const close = (noticeId?: string) => {
     if (!shown || (noticeId !== undefined && shown.visit.noticeId !== noticeId)) return;
+    shown.release?.();
     shown = null;
     notify();
   };
@@ -288,7 +290,13 @@ export function createNoticeEditor(options: {
         isCurrent: () =>
           !stopped && signIn.isCurrent() && shown?.visit === visit && stillVerified(visit) !== null,
       });
-      shown = { visit, writes, draft: "", textKey };
+      shown = {
+        visit,
+        writes,
+        draft: "",
+        textKey,
+        release: textKey ? drafts?.openField(textKey) : undefined,
+      };
       notify();
       return true;
     },

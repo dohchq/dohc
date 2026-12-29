@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { AccountState, SignIn } from "../server/account";
 import { createDraftStore } from "../conversation/drafts";
+import { questionId } from "../notices/decisionStack";
 import { createServerClient } from "../server/client";
 import { createOutbox } from "../server/outbox";
 import { appleDevices } from "../server/pushDevices";
@@ -34,7 +35,17 @@ vi.mock("expo-notifications", () => ({
     world.response = null;
   },
 }));
-vi.mock("expo-router", () => ({ useRouter: () => world.router }));
+vi.mock("expo-router", () => ({ useRouter: () => world.router, useIsFocused: () => true }));
+vi.mock("../account/ProblemLine", () => ({ ProblemLine: () => null }));
+vi.mock("../conversation/ReplyContext", () => ({ ReplyContext: () => null }));
+vi.mock("../conversation/Composer", () => ({
+  // Like the phone's field, an edited input doesn't accept a new seed, even when empty.
+  Composer: ({ initialText, onText }: { initialText: string; onText(text: string): void }) =>
+    h("input", {
+      defaultValue: initialText,
+      onInput: (event) => onText(event.currentTarget.value),
+    }),
+}));
 vi.mock("../account/AccountProvider", () => ({ useAccountStores: () => world.stores }));
 vi.mock("../notices/useKeyboardCover", () => ({ useKeyboardCover: () => 0 }));
 vi.mock("../notices/Toast", () => ({
@@ -57,6 +68,7 @@ vi.mock("../notices/Toast", () => ({
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const { AlertTaps } = await import("./AlertTaps.ios");
+const { AnswerComposer } = await import("../conversation/AnswerComposer");
 
 const OWNER = { origin: "https://dohc.example.com", userId: "u-1" };
 const NAMED = { generation: 4, workspaceId: "w1", threadId: "t1", messageId: "q1" };
@@ -78,7 +90,7 @@ function offlineServer() {
 }
 
 async function openFrom(
-  data: object,
+  data: object | null,
   server = testServer(),
   before?: (disk: KeptDisk) => void,
   againMs?: number,
@@ -127,6 +139,7 @@ async function openFrom(
     workspaceList: null,
     chooseWorkspace: vi.fn(),
     tappedReplies,
+    answerDrafts: drafts.answersFor(signIn),
   };
   const respond = (replyId: string, extra: object) => {
     world.response = {
@@ -141,7 +154,8 @@ async function openFrom(
       },
     };
   };
-  respond("reply-1", data);
+  if (data) respond("reply-1", data);
+  else world.response = null;
   const root = createRoot(document.createElement("div"));
   onTestFinished(() => act(() => root.unmount()));
   await act(async () => root.render(h(AlertTaps, { key: "taps" })));
@@ -160,6 +174,7 @@ async function openFrom(
   const again = () => act(async () => world.toasts.at(-1)!.action!.onPress());
   return {
     disk,
+    signIn,
     alerts,
     outbox,
     server,
@@ -171,6 +186,72 @@ async function openFrom(
     drafts: drafts.answersFor(signIn),
   };
 }
+
+it("keeps an offline alert through restart when typing resumes in an open answer", async () => {
+  const f = await openFrom(null, offlineServer());
+  await f.settle();
+  const key = questionId(NAMED);
+  const screen = document.createElement("div");
+  const root = createRoot(screen);
+  onTestFinished(() => act(() => root.unmount()));
+  await act(async () =>
+    root.render(
+      h(AnswerComposer, {
+        draftKey: key,
+        placeholder: "",
+        replyTo: { name: "Nova", excerpt: "When?", answers: true },
+        lanes: { post: false, send: true },
+        blocked: null,
+        problem: null,
+        onCancelReply: vi.fn(),
+        onLayoutHeight: vi.fn(),
+        onSubmit: vi.fn(),
+      }),
+    ),
+  );
+  const field = screen.querySelector("input")!;
+  const type = (text: string) =>
+    act(async () => {
+      field.value = text;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  await type("x");
+  await type("");
+  await f.drafts.save();
+  expect(f.kept()).toEqual([]);
+  // The only other copy is an unattempted write from an indeterminate commit.
+  f.disk.failCommits = { match: /RETURNING/, lands: true };
+  await expect(
+    f.outbox.enqueue({
+      operationId: "r1",
+      workspaceId: "w1",
+      write: {
+        operation: "reply",
+        args: { threadId: "t1", body: "Tuesday", resolves: { messageId: "q1" } },
+      },
+    }),
+  ).rejects.toMatchObject({ kind: "indeterminate" });
+  f.disk.failCommits = null;
+  expect(f.outbox.signOutCounts()).toEqual({ unsent: 1, maySend: 0 });
+  await f.tap("r1", {});
+  await f.settle();
+  expect(f.outbox.state().records).toEqual([]);
+  expect(screen.querySelector("input")).toBe(field);
+  await type("W");
+  await f.drafts.save();
+  f.disk.crash();
+  const cold = createDraftStore({ store: f.disk.launch(), held: () => false }).answersFor(f.signIn);
+  await cold.load();
+  expect(cold.text(key)).toBe("W");
+  expect(
+    cold
+      .keys()
+      .filter(cold.copyOnly)
+      .map((id) => cold.get(id)?.otherText),
+  ).toEqual(["Tuesday"]);
+  expect(f.disk.rows()).toEqual([]);
+  expect(world.router.push).not.toHaveBeenCalled();
+});
 
 it.each<[string, object]>([
   ["names its account", { owner: ownerOf(OWNER) }],

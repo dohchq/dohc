@@ -5,7 +5,15 @@ import {
   spokenRelativeTime,
 } from "@dohc/interface-words/notices";
 import { Stack, useIsFocused, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   AccessibilityInfo,
   AppState,
@@ -277,6 +285,7 @@ function Card({
   });
   // The draft outlives the visit, so a skipped question shows it again.
   // A late native edit or clear from a previous card must never replace the new visit's work.
+  useLayoutEffect(() => (editing ? drafts.openField(id) : undefined), [drafts, editing, id]);
   const field = useMemo<PollDraftStore>(() => {
     const current = (key: string) =>
       key === id && editing !== null && editor.state() === editing && view.placed;

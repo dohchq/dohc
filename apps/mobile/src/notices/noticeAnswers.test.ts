@@ -131,6 +131,26 @@ const visitOf = (editor: NoticeEditor) => {
 };
 
 describe("answering a Notice's question in its row", () => {
+  it("keeps a failed alert apart from edits in a field that was emptied but is still open", () => {
+    const drafts = createAnswerDrafts(null);
+    const { editor, box } = harness(undefined, drafts);
+    const key = questionId(TARGET);
+    editor.open("relay:n1");
+    const visit = visitOf(editor);
+    const other = questionId({ ...TARGET, messageId: "q2" });
+    expect(drafts.recover(other, "April", "r0")).toBe(other);
+    editor.keepDraft(visit, "x");
+    editor.keepDraft(visit, "");
+    const copy = drafts.recover(key, "Tuesday", "r1")!;
+    editor.keepDraft(visit, "W");
+    expect(drafts.get(copy)?.otherText).toBe("Tuesday");
+    expect(editor.draft(visit)).toBe("W");
+    expect(box.enqueued).toEqual([]);
+    editor.keepDraft(visit, "");
+    editor.close();
+    expect(drafts.recover(key, "Friday", "r2")).toBe(key);
+  });
+
   it("resumes the exact question draft on Answer and Open after restart, only while verified", async () => {
     const disk = keptDisk();
     const launch = async () => {

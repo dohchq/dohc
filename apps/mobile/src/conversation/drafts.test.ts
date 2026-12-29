@@ -165,25 +165,39 @@ describe("a sent draft", () => {
     const drafts = run();
     await drafts.load(me);
     let answer!: (outcome: SubmitOutcome) => void;
-    const field = composer(chat(drafts), new Promise((resolve) => (answer = resolve)));
+    const lanes = chat(drafts);
+    const field = composer(lanes, new Promise((resolve) => (answer = resolve)), "reply");
     field.onText?.("One");
     await saved();
-    const sending = field.onSubmit("send", "One", "");
+    const sending = field.onSubmit("reply", "One", "");
+    const returning = lanes.pending("reply");
+    expect(returning).not.toBeNull();
+    expect(lanes.pending("chat")).toBeNull();
     await saved();
     expect(rows()).toHaveLength(1);
     answer(kept);
+    await returning;
+    // Visiting Answer and cancelling can replace the reply field before its native clear.
+    expect(composer(lanes, kept, "reply").initialText).toBe("");
+    expect(lanes.pending("reply")).toBeNull();
     await sending;
     // At once, so the app closing now doesn't show it as unsent.
     await vi.advanceTimersByTimeAsync(0);
     expect(rows()).toEqual([]);
 
-    const next = composer(chat(drafts));
+    const next = composer(lanes, kept, "reply");
     next.onText?.("Two");
-    const second = next.onSubmit("send", "Two", "");
+    const second = next.onSubmit("reply", "Two", "");
     next.onText?.("Two and three");
     await second;
+    expect(composer(lanes, kept, "reply").initialText).toBe("Two and three");
+    const retry = composer(lanes, { kind: "not-kept" }, "reply");
+    const failed = retry.onSubmit("reply", "Two and three", "");
+    await lanes.pending("reply");
+    expect(composer(lanes, kept, "reply").initialText).toBe("Two and three");
+    await failed;
     await saved();
-    expect(shown(await relaunch())).toBe("Two and three");
+    expect(composer(chat(await relaunch()), kept, "reply").initialText).toBe("Two and three");
   });
 
   it("isn't shown again after leaving mid-send, unless the outbox kept nothing", async () => {

@@ -56,7 +56,7 @@ import {
 } from "../workspace/ListStates";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import { Composer, ComposerProblem, dockOffset, outboxProblem } from "./Composer";
-import { AnswerComposer } from "./AnswerComposer";
+import { AnswerComposer, ThreadReply } from "./AnswerComposer";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
 import {
   answerRecords,
@@ -962,11 +962,12 @@ function WritableThread({
             onSubmit={submit}
           />
         ) : (
-          <Composer
+          <ThreadReply
             {...props}
             blocked={blocked ?? (replyTarget === null ? "loading" : null)}
             replyTo={parent}
-            {...drafts.composer("reply", submit)}
+            drafts={drafts}
+            onSubmit={submit}
           />
         );
       },

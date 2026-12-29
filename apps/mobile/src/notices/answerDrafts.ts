@@ -46,6 +46,7 @@ export function createAnswerDrafts(
   const drafts = new Map<string, PollDraft | null>();
   const dirty = new Set<string>();
   const submitting = new Set<string>();
+  const fields = new Set<{ key: string }>();
   // A tap can move an answer here before the outbox lets go of its withheld copy.
   const recovered = new Map<string, string>();
   const listeners = new Set<() => void>();
@@ -171,6 +172,13 @@ export function createAnswerDrafts(
     },
     set,
     clear: (key: string) => set(key, null),
+    // An empty native field can already have edits in flight and can't reliably take a
+    // second seed. Each visit holds its own place, even when two screens overlap.
+    openField(key: string) {
+      const field = { key };
+      fields.add(field);
+      return () => void fields.delete(field);
+    },
     /** Return the actual draft key, or null only while the store is unavailable. */
     recover(key: string, text: string, alert: string) {
       if (!available() || !loaded()) return null;
@@ -179,6 +187,7 @@ export function createAnswerDrafts(
       let place = key;
       if (
         drafts.has(copyKey(0)) ||
+        [...fields].some((field) => field.key === key) ||
         submitting.has(key) ||
         prior === null ||
         (prior && plainText(prior) !== text)

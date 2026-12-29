@@ -219,7 +219,7 @@ export function createDraftStore(
 export type DraftStore = ReturnType<typeof createDraftStore>;
 
 /** A lane's field: its text, its edits, and the Sends the outbox hasn't answered. */
-type Lane = Holder & { text: string; edits: number; sending: number };
+type Lane = Holder & { text: string; edits: number; sending: Set<Promise<SubmitOutcome>> };
 type Submit = (...args: ["send" | "post" | "reply", string, string]) => Promise<SubmitOutcome>;
 
 /** Whether the outbox keeps the text, or may. */
@@ -237,6 +237,11 @@ export function createDraftLanes(store: DraftStore, placeOf: (lane: string) => s
   const lanes = new Map<string, Lane>();
   let left = false;
   return {
+    // A replacement field must wait for the old one's Sends before taking its draft.
+    pending(lane: string) {
+      const sending = lanes.get(lane)?.sending;
+      return sending?.size ? Promise.allSettled(sending) : null;
+    },
     composer(lane: string | null, onSubmit: Submit) {
       if (lane === null) return { onSubmit };
       const own = lanes.get(lane) ?? {
@@ -244,20 +249,26 @@ export function createDraftLanes(store: DraftStore, placeOf: (lane: string) => s
         epoch,
         text: "",
         edits: 0,
-        sending: 0,
+        sending: new Set<Promise<SubmitOutcome>>(),
       };
       lanes.set(lane, own);
       const submit: Submit = async (...args) => {
         const at = own.edits;
-        own.sending += 1;
-        const outcome = await onSubmit(...args).finally(() => void (own.sending -= 1));
-        // The outbox has the text now, so it's no draft. An edit made meanwhile is one.
-        if (tookText(outcome) && own.edits === at) {
-          store.edit(own, "");
-          void store.save();
+        const sending = onSubmit(...args);
+        own.sending.add(sending);
+        try {
+          const outcome = await sending;
+          // A replacement field can ask for this draft before the original field reports its clear.
+          if (tookText(outcome) && own.edits === at) {
+            own.text = "";
+            store.edit(own, "");
+            void store.save();
+          }
+          return outcome;
+        } finally {
+          own.sending.delete(sending);
+          if (left && !own.sending.size) store.leave(own);
         }
-        if (left && own.sending === 0) store.leave(own);
-        return outcome;
       };
       return {
         // An untouched field is given its draft, even one the phone reads after the field first showed.
@@ -275,7 +286,7 @@ export function createDraftLanes(store: DraftStore, placeOf: (lane: string) => s
     leave() {
       left = true;
       // One the outbox hasn't answered waits, so its text is neither lost nor shown again as unsent.
-      for (const own of lanes.values()) if (own.sending === 0) store.leave(own);
+      for (const own of lanes.values()) if (!own.sending.size) store.leave(own);
     },
   };
 }
