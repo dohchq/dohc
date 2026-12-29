@@ -1894,7 +1894,7 @@ function CanvasStageInner(props: Props) {
   return (
     <PortalOverlays.Provider value>
       <CanvasVisible.Provider value={props.visible !== false}>
-        <CanvasReadableProvider camera={cameraLink} zoom={zoomToRead}>
+        <CanvasReadableProvider camera={cameraLink} zoom={zoomToRead} cards={placements.length}>
           {surface}
         </CanvasReadableProvider>
       </CanvasVisible.Provider>

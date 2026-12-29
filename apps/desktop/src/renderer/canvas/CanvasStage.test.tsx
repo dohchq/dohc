@@ -1029,6 +1029,27 @@ it("glides to a zoom, saving the goal at once and moving on the first frame", ()
   expect(container.hasAttribute("data-cv-moving")).toBe(false);
 });
 
+const many = (count: number) =>
+  Array.from({ length: count }, (_, i) => ({ ...placements[0]!, id: `${i}`, z: 0 }));
+
+it("counts as too far out to read only on a canvas of more than 100 widgets", () => {
+  const Note = () => (useContext(CanvasReadable) ? "opens" : "waits");
+  const at = (count: number) => (
+    <CanvasStage
+      {...stageDefaults}
+      placements={many(count)}
+      camera={{ x: 0, y: 0, zoom: 0.1 }}
+      renderBody={(p) => p.id === "0" && <Note />}
+    />
+  );
+  const view = render(at(100));
+  expect(screen.getByText("opens")).toBeTruthy();
+  view.rerender(at(101));
+  expect(screen.getByText("waits")).toBeTruthy();
+  view.rerender(at(100));
+  expect(screen.getByText("opens")).toBeTruthy();
+});
+
 it("opens the very tall note a peek ends on, and nothing on the way out or back", () => {
   vi.useFakeTimers();
   let looks = 0;
@@ -1056,10 +1077,10 @@ it("opens the very tall note a peek ends on, and nothing on the way out or back"
   render(
     <CanvasStage
       {...stageDefaults}
-      placements={[tall]}
+      placements={[tall, ...many(100)]}
       camera={camera}
       onFocus={onFocus}
-      renderBody={() => <Note />}
+      renderBody={(p) => p.id === "stock" && <Note />}
     />,
   );
   const stage = screen.getByRole("region", { name: "Canvas" });

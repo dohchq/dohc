@@ -1862,11 +1862,23 @@ it("says an app placed while a new home is recorded is opening, then shows it by
   expect(screen.queryByText(/^Couldn’t refresh the widgets/)).toBeNull();
   expect(screen.queryByText("Unavailable")).toBeNull();
   expect(screen.getAllByText("Opening…").length).toBeGreaterThan(0);
+  // Its change light waits for it.
+  expect(document.querySelectorAll(".cv-card [data-cv-waiting]")).toHaveLength(1);
   // The end of the recording reaches the window as activity without paths.
   home.open.recorded = true;
   await home.after(() => home.notifyRenderer());
   expect(screen.queryByText("Opening…")).toBeNull();
   expect(screen.queryByText("Unavailable")).toBeNull();
+});
+
+it("does not say an unavailable widget is still opening", async () => {
+  const bounds = { x: 0, y: 0, width: 400, height: 300 };
+  const home = await openHome([
+    { id: crypto.randomUUID(), reference: "0".repeat(43), z: 1, bounds },
+  ]);
+  await home.settle();
+  expect(screen.getAllByText("Unavailable").length).toBeGreaterThan(0);
+  expect(document.querySelector("[data-cv-waiting]")).toBeNull();
 });
 
 it.each([

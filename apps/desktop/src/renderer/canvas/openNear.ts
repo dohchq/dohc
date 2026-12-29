@@ -4,6 +4,7 @@ import {
   useEffect,
   useRef,
   useSyncExternalStore,
+  useLayoutEffect,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -17,16 +18,22 @@ const TOGETHER = 16;
 const WAIT_MS = 1_000;
 // Below this zoom a page's text, 15px at full size, is under 4px on screen.
 const READABLE_ZOOM = 0.25;
+// A canvas with this many cards or fewer opens its pages at any zoom.
+const FEW_CARDS = 100;
 
-/** Whether the canvas is zoomed in far enough to read a page on it. */
+/** Whether the canvas opens pages at this zoom. */
 export const CanvasReadable = createContext(true);
 export function CanvasReadableProvider(props: {
   camera: CameraLink;
   zoom: () => number;
+  cards: number;
   children: ReactNode;
 }) {
-  const { camera, zoom, children } = props;
-  const value = useSyncExternalStore(camera.subscribe, () => zoom() >= READABLE_ZOOM);
+  const { camera, zoom, cards, children } = props;
+  const value = useSyncExternalStore(
+    camera.subscribe,
+    () => cards <= FEW_CARDS || zoom() >= READABLE_ZOOM,
+  );
   return createElement(CanvasReadable, { value }, children);
 }
 
@@ -124,7 +131,7 @@ export function useOpenNear(
   readable: boolean,
   onOpen: () => void,
 ) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (card.current) openers.set(card.current, onOpen);
   }, [card, onOpen]);
   // Whether the canvas has only just appeared, so whatever is in view opens together.

@@ -4986,7 +4986,7 @@ const CanvasLayer = memo(function CanvasLayer({
         const unread = lookupError || (card && lookupUnread?.has(card.reference));
         const arriving = card && missingFiles.get(card.reference);
         return (
-          <div className="cv-empty">
+          <div className="cv-empty" data-cv-waiting={opening ? "" : undefined}>
             {opening ? (
               "Opening…"
             ) : (
