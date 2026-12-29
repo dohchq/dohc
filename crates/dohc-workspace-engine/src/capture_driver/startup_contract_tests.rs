@@ -44,10 +44,15 @@ fn only_a_look_the_open_waits_for_uses_the_opening_bounds() {
 #[tokio::test(start_paused = true)]
 async fn an_import_ends_early_only_after_it_stops_making_progress() {
     let status = DriverStatus::default();
-    let stalled = import_stalled(|| status.import_commits.load(Ordering::Relaxed));
+    let hashes = std::cell::Cell::new(0);
+    let wakes = std::cell::Cell::new(0);
+    let stalled = import_stalled(
+        || (status.import_commits.load(Ordering::Relaxed), hashes.get()),
+        || wakes.set(wakes.get() + 1),
+    );
     tokio::pin!(stalled);
     let just_under = EARLY_IMPORT_STALL_LIMIT - 2 * EARLY_IMPORT_STALL_POLL;
-    for _ in 0..5 {
+    for _ in 0..3 {
         assert!(
             tokio::time::timeout(just_under, &mut stalled)
                 .await
@@ -55,6 +60,17 @@ async fn an_import_ends_early_only_after_it_stops_making_progress() {
             "an import that still commits is not cut off"
         );
         status.import_commits.fetch_add(1, Ordering::Relaxed);
+    }
+    // Commits already wake fenced reads. A retry scan can keep hashing
+    // for longer than the client's silence limit before its next commit.
+    for count in 0..=2 {
+        hashes.set(count * 100);
+        assert!(
+            tokio::time::timeout(just_under, &mut stalled)
+                .await
+                .is_err()
+        );
+        assert_eq!(wakes.get(), count, "wake once per change in hash count");
     }
     tokio::time::timeout(
         EARLY_IMPORT_STALL_LIMIT + 2 * EARLY_IMPORT_STALL_POLL,

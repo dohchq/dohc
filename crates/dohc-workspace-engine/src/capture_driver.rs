@@ -546,12 +546,17 @@ const EARLY_IMPORT_STALL_POLL: std::time::Duration = std::time::Duration::from_s
 
 /// Resolves once `progress` has not moved for [`EARLY_IMPORT_STALL_LIMIT`]. It
 /// adds up its own polls, so a computer that slept through them counts one.
-async fn import_stalled(progress: impl Fn() -> u64) {
+async fn import_stalled(progress: impl Fn() -> (u64, u64), wake: impl Fn()) {
     let mut seen = progress();
     let mut idle = std::time::Duration::ZERO;
     while idle < EARLY_IMPORT_STALL_LIMIT {
         tokio::time::sleep(EARLY_IMPORT_STALL_POLL).await;
         let now = progress();
+        // Commits already wake waiting reads. During a retry scan, tell
+        // them hashing is advancing at most once per poll.
+        if now.1 != seen.1 && now.0 == seen.0 {
+            wake();
+        }
         idle = if now == seen {
             idle + EARLY_IMPORT_STALL_POLL
         } else {
@@ -2953,10 +2958,10 @@ impl DriverEnv for RealEnv {
             tokio::select! {
                 biased;
                 result = &mut initial_settle => (result, false),
-                () = import_stalled(|| {
-                    let commits = self.status.import_commits.load(Ordering::Relaxed);
-                    commits.wrapping_add(self.scan.hashed())
-                }), if early_import => {
+                () = import_stalled(
+                    || (self.status.import_commits.load(Ordering::Relaxed), self.scan.hashed()),
+                    || self.events.emit_import_progress(&self.workspace_id),
+                ), if early_import => {
                     initial_cancel.cancel();
                     self.status.mark_initial_apply_timed_out();
                     self.events.emit_initial_settled(&self.workspace_id);
