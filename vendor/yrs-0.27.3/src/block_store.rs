@@ -310,7 +310,7 @@ impl BlockStore {
     }
 
     /// dohc: a clock may no longer name one item, because an item's length is not its content's or
-    /// a block was stored over another. Changes are not noted in this document again, so
+    /// a block was stored without room for it. Changes are not noted in this document again, so
     /// `stored_items` always reads every item.
     pub(crate) fn lose_clocks(&mut self) {
         self.clocks_lost = true;

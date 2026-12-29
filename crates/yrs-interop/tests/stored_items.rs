@@ -383,8 +383,7 @@ fn reading_only_what_changed_finds_what_reading_every_item_finds() {
                 3 | 4 => any(&mut rng),
                 _ => sent[sent.len() - 1].clone(),
             };
-            // yrs may refuse a forged update, or unwind on it. The engine
-            // drops the note then.
+            // The engine drops a note whose update does not apply.
             let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 note.transact_mut()
                     .apply_update(Update::decode_v1(&update).ok()?)

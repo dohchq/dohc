@@ -25,9 +25,10 @@
 //! - **Collecting** deleted items (`GCCollector`) stops the notes until every
 //!   item has been read again.
 //!
-//! **Exact.** Storing an inexact item, cutting an item into inexact halves,
-//! or storing a block over another ends the notes for good
-//! ([`BlockStore::lose_clocks`]), and every call then reads every item.
+//! **Exact.** Storing an inexact item, cutting an item into inexact halves, or
+//! storing a block that neither follows its client's last block nor fits a gap
+//! ends the notes for good ([`BlockStore::lose_clocks`]), and every call then
+//! reads every item.
 //! Joining sets the length to the content's. So while notes are kept every
 //! stored item is exact, each client's blocks follow one another without
 //! overlap, and a noted clock finds one item.
@@ -37,10 +38,10 @@
 //! item finds it. Storing notes the last clock before the item, its first
 //! clock, and the first clock after it. Each link it writes is right beside
 //! one of them and stays there however the items are cut, and the link a cut
-//! adds joins two halves of one collection and key. A joined item holds the clocks of both its parts. If
-//! neither part held a noted clock, they agreed with each other, so the item
-//! after them disagrees with the joined item only if it disagreed with the
-//! second part.
+//! adds joins two halves of one collection and key. A joined item holds the
+//! clocks of both its parts. If neither part held a noted clock, they agreed
+//! with each other, so the item after them disagrees with the joined item only
+//! if it disagreed with the second part.
 //!
 //! Joins run when a transaction commits. The notes are clocks rather than
 //! pointers, so they are looked up in what the commit left. Waiting items are
@@ -103,8 +104,7 @@ fn check_touched(blocks: &BlockStore, ids: &mut [ID]) -> Option<ItemChecks> {
         if read.is_some_and(|(client, end)| client == id.client && id.clock <= end) {
             continue;
         }
-        // `find_index` panics past the list's end. A clock there came from a
-        // neighbour the store no longer holds.
+        // `find_index` takes only clocks before the list's end.
         let list = blocks.get_client(&id.client)?;
         if id.clock >= list.clock() {
             return None;
