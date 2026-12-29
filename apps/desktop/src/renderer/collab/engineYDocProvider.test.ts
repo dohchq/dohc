@@ -210,6 +210,24 @@ function bodyText(doc: Y.Doc): string {
 }
 
 describe("engine Y.Doc provider — renderer bridge", () => {
+  it("ships one batch of typing before a competing edit on the next turn", async () => {
+    const { mainDoc, transport, shippedSequences } = mockTransport(["18 April"]);
+    const binding = await bindEngineYDoc(transport);
+    try {
+      const nextEdit = new Promise<string>((resolve) => {
+        setTimeout(() => resolve(bodyText(mainDoc)), 0);
+      });
+      const text = binding.doc!.getText(BODY_SEQUENCE_FIELD);
+      text.delete(2, 1);
+      text.insert(2, "9");
+      expect(await nextEdit).toBe("19 April");
+      expect(shippedSequences).toEqual([2]);
+    } finally {
+      await binding.destroy();
+      mainDoc.destroy();
+    }
+  });
+
   it("retries a rejected batch before later dependent updates and converges exactly", async () => {
     const { mainDoc, transport, staged } = mockTransport([]);
     mainDoc.getText("plainText").insert(0, "seed");

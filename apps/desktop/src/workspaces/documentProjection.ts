@@ -236,7 +236,7 @@ export const directDocumentProjection: DocumentProjection = {
 
 // Generous against the measured cost of the largest live document (2 MB), and
 // short of the CLI socket's 15 s request deadline, so the caller hears why.
-const DOCUMENT_PROJECTION_DEADLINE_MS = 12_000;
+export const DOCUMENT_PROJECTION_DEADLINE_MS = 12_000;
 
 /**
  * Runs projections one at a time in a worker thread started on first use.
