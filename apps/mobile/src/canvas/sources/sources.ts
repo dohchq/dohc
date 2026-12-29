@@ -174,7 +174,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   // An opaque reference may stop resolving, but it can't turn into another row or the whole table.
   const pins = new Map<string, RecordTarget>();
   let checkRecords: ReturnType<typeof setTimeout> | undefined;
-  /** When each record was last read, since the last refresh that had to read them all began. */
+  /** When each record's preview on screen was read, if it may be kept, since the last refresh to read them all began. */
   const readAt = new Map<string, number>();
   const read = (refs: string[], signal: AbortSignal) =>
     readWorkReferences(signIn.client, workspaceId, refs, signal, "canvas").catch(() => null);
@@ -274,6 +274,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
           shown.set(ref, source ?? { kind: "unavailable" });
           // The lookup says whether the record's own Collection still shows, but nothing of one its label is from.
           if (source && !source.linked) readAt.set(ref, performance.now());
+          else readAt.delete(ref);
           changed();
         },
       );

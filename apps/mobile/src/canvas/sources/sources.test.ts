@@ -508,16 +508,17 @@ it("never keeps a card that shows another Collection's label, which can go while
   );
   // The server gives the label only while the other Collection's dataset.json is there.
   let relations: object = {};
+  const linked = new Set([1]);
   const asked: unknown[] = [];
   s.server.on("POST", rowsPath, ({ body }) => {
     const { recordId: id } = body as { recordId: number };
     asked.push(id);
-    const values = id === 1 ? { title: "Linked", account: "b1" } : { title: "Plain" };
+    const values = linked.has(id) ? { title: "Linked", account: "b1" } : { title: "Plain" };
     const rows = [{ id, version: 1, values }];
     return result({ status: "ready", rows, nextCursor: null, files: {}, relations });
   });
-  const account = () => {
-    const source = s.source("1");
+  const account = (id = "1") => {
+    const source = s.source(id);
     return source.kind === "record" ? source.details?.[0]?.value : source.kind;
   };
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
@@ -535,6 +536,21 @@ it("never keeps a card that shows another Collection's label, which can go while
     await s.refresh(true);
     expect(account()).toBe("b1");
     expect(asked).toEqual([1]);
+    // The plain card is hidden by a failed lookup, and has a relation once it can be read again.
+    const lookup = reply({
+      [ref(1)]: { ...decision, recordId: 1 },
+      [ref(2)]: { ...decision, recordId: 2 },
+    });
+    s.server.on("POST", path, "offline", lookup);
+    await s.refresh(true);
+    expect(account("2")).toBe("unavailable");
+    linked.add(2);
+    relations = { account: { '"b1"': "Globex" } };
+    await s.refresh(true);
+    expect(account("2")).toBe("Globex");
+    relations = {};
+    await s.refresh(true);
+    expect(account("2")).toBe("b1");
     close();
   } finally {
     vi.useRealTimers();
