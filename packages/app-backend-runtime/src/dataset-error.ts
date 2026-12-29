@@ -1,3 +1,13 @@
+export class JournalError extends Error {
+  constructor(
+    readonly code: "conflict" | "invalid" | "inactive" | "corrupt",
+    message: string,
+  ) {
+    super(message);
+    this.name = "JournalError";
+  }
+}
+
 export class DatasetHostError extends Error {
   constructor(
     readonly code: "not_authorized" | "conflict" | "invalid",
