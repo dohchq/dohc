@@ -603,15 +603,17 @@ function View(props: SharedWorkspaceViewProps) {
 
   const granter = shareSenderLabel(view.sharerName, view.granterEmail);
   // The level this person last saw. Its Room and lists read their grants again under a new one.
-  const seenAccess = useRef(access);
+  const seenAccess = useRef({ access, refreshed });
   useEffect(() => {
-    const before = seenAccess.current;
+    const { access: before, refreshed: lastRefresh } = seenAccess.current;
+    seenAccess.current.refreshed = refreshed;
     if (!access || access === before || membership || ended || damaged || editingNotReady) return;
-    seenAccess.current = access;
+    seenAccess.current.access = access;
     if (!before) return;
     listSince.current = Date.now();
-    // A Refresh the person pressed reads them when it ends.
-    if (pressedRefresh.current === 0) setRefreshed((n) => n + 1);
+    // A manual Refresh covers the new level, including when its completion and
+    // the registry's access update land in the same commit.
+    if (pressedRefresh.current === 0 && lastRefresh === refreshed) setRefreshed((n) => n + 1);
     const words = `${view.sharerName || granter} changed your access to ${LEVEL_WORDS[access]}.`;
     if (shareAccessRank(access) < shareAccessRank(before))
       showWarningNotice(words, { change: true, identity: "share-level-lowered" });
@@ -621,6 +623,7 @@ function View(props: SharedWorkspaceViewProps) {
     }
   }, [
     access,
+    refreshed,
     membership,
     ended,
     damaged,

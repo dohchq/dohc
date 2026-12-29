@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { cloneElement, useContext, useState } from "react";
+import { cloneElement, useContext, useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { bridgeMock } from "./workbench/chatBridgeMock.testHarness";
 import type {
@@ -1472,7 +1472,7 @@ it("says a shared app stopped working in place of its blank frame, and opens it 
 });
 
 // A received canvas with a Room card, and this device's copy of its Room.
-function receivedRoomCanvas(access: "view" | "comment" | "edit") {
+function receivedRoomCanvas(access: "view" | "comment" | "edit", renderView = show) {
   const canvasId = crypto.randomUUID();
   const folder = `canvas-${canvasId}`;
   const layout = canvasLayout(canvasId, [
@@ -1495,7 +1495,7 @@ function receivedRoomCanvas(access: "view" | "comment" | "edit") {
   // As the desktop holds every view.
   const held = (share: Parameters<typeof withShare>[0]) => (
     <ReactionStoreProvider workspaceId={ID}>
-      <PendingSendsProvider workspaceId={ID}>{show(withShare(share))}</PendingSendsProvider>
+      <PendingSendsProvider workspaceId={ID}>{renderView(withShare(share))}</PendingSendsProvider>
     </ReactionStoreProvider>
   );
   const view = render(held({ access }));
@@ -1537,9 +1537,9 @@ it("shows a received canvas's Room from this device's copy, read-only at View", 
   await waitFor(() => expect(widget.textContent).toContain("This Room isn't open to you now."));
 });
 
-async function openPrivateQuestion() {
+async function openPrivateQuestion(renderView = show) {
   fake("sharedRoom").mockResolvedValue({ room: { ...linkedRoom, access: "read-write" } });
-  const { chat, rerender } = receivedRoomCanvas("edit");
+  const { chat, rerender } = receivedRoomCanvas("edit", renderView);
   const plan = {
     preview: "Stock is low on prints",
     evidence: "> Stock is low on prints",
@@ -1568,8 +1568,42 @@ async function openPrivateQuestion() {
 }
 
 it("keeps the private question but drops edit consent when the received canvas changes level", async () => {
-  const { prepare, plan, question, allow, open, rerender, refresh } = await openPrivateQuestion();
-  await refresh();
+  // DesktopRoot publishes the new workspace from the registry callback as it resolves.
+  let registry: PromiseWithResolvers<WorkspaceSummary>;
+  let refreshingAtPublication: boolean | undefined;
+  function Registry({ initial }: { initial: WorkspaceSummary }) {
+    const [workspace, publish] = useState(initial);
+    useLayoutEffect(() => {
+      if (workspace !== initial)
+        refreshingAtPublication = screen.getByRole<HTMLButtonElement>("button", {
+          name: "Refresh",
+        }).disabled;
+    }, [workspace, initial]);
+    return cloneElement(show(workspace), {
+      refreshWorkspaceRegistry: async () => {
+        const next = await registry.promise;
+        publish(next);
+        return [next];
+      },
+    });
+  }
+  const { prepare, plan, question, allow, open, refresh } = await openPrivateQuestion((initial) => (
+    <Registry initial={initial} />
+  ));
+  const refreshAt = async (access: "comment" | "edit") => {
+    registry = Promise.withResolvers<WorkspaceSummary>();
+    refreshingAtPublication = undefined;
+    prepare.mockClear();
+    await refresh();
+    await act(async () => {
+      registry.resolve(withShare({ access }));
+      // Let the registry and the waiting Refresh finish in the same turn.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    expect(refreshingAtPublication).toBe(false);
+    expect(prepare).toHaveBeenCalledTimes(1);
+  };
+  await refreshAt("edit");
   expect(allow()?.checked).toBe(true);
   // Both levels can post to the very same Room.
   prepare.mockResolvedValue({
@@ -1578,21 +1612,13 @@ it("keeps the private question but drops edit consent when the received canvas c
     canEdit: false,
     work: [{ kind: "page", name: "Plan.md", canEdit: false }],
   });
-  await act(async () => rerender({ access: "comment" }));
+  await refreshAt("comment");
   expect(allow()).toBeNull();
   expect(screen.getByText("Page · Plan.md").parentElement?.textContent).toContain("Read only");
   expect(screen.getByDisplayValue("Check the draft.")).toBe(question);
 
-  // The registry can report the new level as the foreground Refresh finishes.
-  prepare.mockClear().mockResolvedValue(plan);
-  const pull = Promise.withResolvers<RefreshSharedViewResult>();
-  fake("refreshSharedView").mockReturnValueOnce(pull.promise);
-  await refresh();
-  await act(async () => {
-    pull.resolve(UNCHANGED({ workspaceId: ID }));
-    rerender({ access: "edit" });
-  });
-  expect(prepare).toHaveBeenCalledTimes(1);
+  prepare.mockResolvedValue(plan);
+  await refreshAt("edit");
   expect(allow()?.checked).toBe(false);
   fireEvent.click(allow()!);
   fireEvent.click(screen.getByRole("button", { name: "Close private question" }));
@@ -1603,6 +1629,8 @@ it("keeps the private question but drops edit consent when the received canvas c
 it("keeps typing in a private question when an access check fails and hides unverified work", async () => {
   const { prepare, plan, question, allow, rerender, refresh } = await openPrivateQuestion();
   const panel = within(screen.getByRole("region", { name: "Ask my agent" }));
+  // An earlier Refresh must not suppress a later background level change.
+  await refresh();
   question.focus();
   question.setSelectionRange(5, 5);
   prepare.mockRejectedValueOnce(new Error("Check your access."));
