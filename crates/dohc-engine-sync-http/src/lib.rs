@@ -6,7 +6,7 @@ mod quiet_limit;
 #[cfg(unix)]
 mod unix_socket;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -85,16 +85,15 @@ const MAX_IDLE_CONNECTIONS_PER_HOST: usize = MAX_SHARE_BLOB_BATCH;
 const MAX_SHARE_BLOB_BATCH_BYTES: usize = 1024 * 1024;
 const REQUEST_GZIP_MIN_BYTES: usize = 1024;
 /// How many files upload at once. A small file waits one round trip, whatever
-/// its size. After a failure only `MAX_BLOB_UPLOAD_BATCH` do.
+/// its size.
 const UPLOADS_AT_ONCE: usize = 8;
-/// How many files must arrive after a failure before more upload at once again:
-/// the fewest, and the most. Each failure of so many multiplies it.
-const UPLOADS_AFTER_FAILURE: (usize, usize) = (128, 2048);
+/// How many files upload `MAX_BLOB_UPLOAD_BATCH` at once after more failed.
+const FILES_AFTER_FAILURE: usize = 512;
 
-/// The files that arrived since uploads failed, and how many must, by relay and
-/// account. It outlives a transport, which serves one push.
-static FAILED_UPLOADS: std::sync::Mutex<BTreeMap<u64, (usize, usize)>> =
-    std::sync::Mutex::new(BTreeMap::new());
+/// How many of those files are left, by relay and token. A transport serves
+/// only one push, so it cannot remember this.
+static FAILED_UPLOADS: std::sync::Mutex<VecDeque<(u64, usize)>> =
+    std::sync::Mutex::new(VecDeque::new());
 const MAX_GZIP_CAPABILITY_ENTRIES: usize = 64;
 
 type GzipCapabilityCache =
@@ -116,8 +115,8 @@ fn normalize_http_endpoint_key(base_url: &str) -> String {
     format!("{scheme}://{authority}{path}")
 }
 
-fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
+fn failed_uploads() -> std::sync::MutexGuard<'static, VecDeque<(u64, usize)>> {
+    FAILED_UPLOADS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -873,20 +872,14 @@ impl HttpRelayTransport {
         }
         // They share one link.
         let limit = file_limit(files.iter().map(|file| file.bytes.len()).sum());
-        let left = std::sync::Mutex::new(files.iter().collect());
-        let at_once = self.uploads_at_once();
-        let mut sent = self.send_files(&left, at_once, limit, &cancelled);
-        if cancelled() {
-            return sent;
-        }
-        self.uploads_ended(files.len(), sent.is_ok());
-        let is_busy = matches!(
-            sent,
-            Err(RelayError::ServerBusy | RelayError::HttpStatus(408 | 429))
-        );
-        if is_busy && at_once > MAX_BLOB_UPLOAD_BATCH && files.len() > MAX_BLOB_UPLOAD_BATCH {
-            // It may take only so many at once. Only what it refused goes again.
-            sent = self.send_files(&left, MAX_BLOB_UPLOAD_BATCH, limit, &cancelled);
+        let at_once = self.uploads_at_once(files.len());
+        let sent = self.send_files(files, at_once, limit, &cancelled);
+        if sent.is_err() && at_once > MAX_BLOB_UPLOAD_BATCH && !cancelled() {
+            let account = self.upload_account();
+            let mut failed = failed_uploads();
+            failed.retain(|(other, _)| *other != account);
+            failed.truncate(63);
+            failed.push_front((account, FILES_AFTER_FAILURE));
         }
         sent
     }
@@ -898,71 +891,65 @@ impl HttpRelayTransport {
         hasher.finish()
     }
 
-    fn uploads_at_once(&self) -> usize {
-        match lock(&FAILED_UPLOADS).get(&self.upload_account()) {
-            Some((arrived, needed)) if arrived < needed => MAX_BLOB_UPLOAD_BATCH,
-            _ => UPLOADS_AT_ONCE,
+    fn uploads_at_once(&self, files: usize) -> usize {
+        if files <= MAX_BLOB_UPLOAD_BATCH {
+            return files;
         }
-    }
-
-    fn uploads_ended(&self, files: usize, arrived: bool) {
-        let mut failed = lock(&FAILED_UPLOADS);
         let account = self.upload_account();
-        if arrived {
-            if let Some((arrived, _)) = failed.get_mut(&account) {
-                *arrived += files;
+        match failed_uploads().iter_mut().find(|(to, _)| *to == account) {
+            Some((_, left)) if *left > 0 => {
+                *left = left.saturating_sub(files);
+                MAX_BLOB_UPLOAD_BATCH
             }
-            return;
+            _ => files.min(UPLOADS_AT_ONCE),
         }
-        if failed.len() >= 64 && !failed.contains_key(&account) {
-            failed.clear();
-        }
-        let (arrived, needed) = failed.entry(account).or_default();
-        if *arrived >= *needed {
-            let (fewest, most) = UPLOADS_AFTER_FAILURE;
-            *needed = (*needed * 16).clamp(fewest, most);
-        }
-        *arrived = 0;
     }
 
-    /// Sends the files of `left`, and stops at the first failure. What has not
-    /// arrived then is still in `left`.
+    /// Starts no file after one failed.
     fn send_files(
         &self,
-        left: &std::sync::Mutex<VecDeque<&BlobUploadRequest>>,
+        files: &[BlobUploadRequest],
         at_once: usize,
         limit: Duration,
         cancelled: &(impl Fn() -> bool + Sync),
     ) -> Result<(), RelayError> {
-        let failed = AtomicBool::new(false);
-        let next = || lock(left).pop_front();
+        let (next, failed) = (AtomicUsize::new(0), AtomicBool::new(false));
         let send = || {
             while !failed.load(Ordering::Relaxed)
-                && let Some(file) = next()
+                && let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed))
             {
-                if let Err(error) = self.put_file(file, limit, cancelled) {
+                let sent = if cancelled() {
+                    Err(RelayError::Partitioned)
+                } else {
+                    self.put_file(file, limit, cancelled)
+                };
+                if sent.is_err() {
                     failed.store(true, Ordering::Relaxed);
-                    lock(left).push_back(file);
-                    return Err(error);
+                    return sent;
                 }
             }
             Ok(())
         };
-        let threads = lock(left).len().min(at_once);
-        if threads == 1 {
+        if at_once == 1 {
             return send();
         }
         std::thread::scope(|scope| {
-            let jobs = (0..threads).map(|_| scope.spawn(send)).collect::<Vec<_>>();
+            let jobs = (0..at_once).map(|_| scope.spawn(send)).collect::<Vec<_>>();
             // Join every owned PUT before returning an error or allowing append.
             let results = jobs
                 .into_iter()
                 .map(|job| job.join().unwrap_or(Err(RelayError::InvalidResponse)))
                 .collect::<Vec<_>>();
-            if results.contains(&Err(RelayError::Unauthorized)) {
-                return Err(RelayError::Unauthorized);
-            }
-            results.into_iter().collect()
+            let worst =
+                results
+                    .into_iter()
+                    .filter_map(Result::err)
+                    .min_by_key(|error| match error {
+                        RelayError::Unauthorized => 0,
+                        RelayError::ServerBusy | RelayError::HttpStatus(408 | 429) => 2,
+                        _ => 1,
+                    });
+            worst.map_or(Ok(()), Err)
         })
     }
 
