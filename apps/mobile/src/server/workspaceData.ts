@@ -1148,8 +1148,8 @@ export interface WorkspaceData {
   retry(view: View<unknown>): void;
   /**
    * Reads the view now, in place of any read on its way, as a pull to refresh asks. Settles once this read answers,
-   * whatever a later read does. After a write, pass `invalidate` to keep the
-   * old value marked stale until a read succeeds.
+   * whatever a later read does. If a later read replaces it during a wait after a busy answer, it settles with that
+   * one. After a write, pass `invalidate` to keep the old value marked stale until a read succeeds.
    */
   refresh(view: View<unknown>, options?: { invalidate: true }): Promise<void>;
   /**
@@ -1210,12 +1210,14 @@ export const FEED_RETRY_MS = 1000;
 export const FEED_RETRY_MAX_MS = 30_000;
 export const FEED_FAILURES_SHOWN = 3;
 /**
- * A busy server (5xx) often answers a moment later, as a relay does while it warms up after a sign-in. An open view's
- * read that fails busy reads again this many times, after BUSY_RETRY_MS and then three times as long, still loading.
- * Only when those fail too does the view show the failure, and Try again. A 429 names its own wait, so it shows at once.
+ * A busy server (5xx) often answers a moment later. An open view's read that fails busy reads again after each of these
+ * waits, still loading: all of them while the relay says `server_busy`, as it does while it opens its copy of a
+ * workspace, and the first BUSY_RETRIES after any other 5xx. The view shows the failure, and Try again, once no wait is
+ * left or a read fails another way. A tap on Try again, a screen that opens a view no other screen shows, or a return
+ * to the app ends a wait, and the read goes at once. A 429 names its own wait, so it shows at once.
  */
+export const BUSY_WAITS_MS = [1000, 3000, 6000, 6000];
 export const BUSY_RETRIES = 2;
-export const BUSY_RETRY_MS = 1000;
 /** The shortest time between the background reads of a page while it is live. */
 export const LIVE_READ_MS = 5000;
 /**
@@ -1251,6 +1253,8 @@ interface Entry {
   readonly reads: ReturnType<typeof requestGenerations>;
   /** The latest screen or feed read, still on its way. */
   inFlight?: Promise<unknown> | null;
+  /** Ends the wait of a read that was refused as busy, so it goes again now. */
+  endWait?: (() => void) | null;
   /** A change came while `inFlight` was on its way: it reads again unless `inFlight` already covers it. */
   feedAgain?: boolean;
   /** Latest affecting feed cursor received while `inFlight` was on its way, or "mismatch" if incompatible. */
@@ -1341,6 +1345,10 @@ export function createWorkspaceData(options: {
     if (feedState.reach !== "offline") setReach("probing");
     startFeed(true);
   }
+  const endWaits = () => {
+    for (const target of entries.values())
+      if (stopped || target.listeners.size > 0) target.endWait?.();
+  };
   const failing = () =>
     [...entries.values()].filter(
       (t) => t.listeners.size > 0 && t.state.problem && !t.state.loading,
@@ -1751,9 +1759,10 @@ export function createWorkspaceData(options: {
       | "person"
       | "feed"
       | { readonly signal: AbortSignal; readonly promote: () => boolean } = "person",
-    /** How many busy failures in a row this read follows (BUSY_RETRIES). */
+    /** How many busy failures in a row this read follows (BUSY_WAITS_MS). */
     attempt = 0,
   ): Promise<unknown> {
+    target.endWait?.();
     target.ahead = null;
     target.liveWait = null;
     target.closing = false;
@@ -1921,7 +1930,7 @@ export function createWorkspaceData(options: {
           error.status !== null &&
           error.status >= 500 &&
           problem === "server-busy" &&
-          attempt < BUSY_RETRIES &&
+          attempt < (error.code === "server_busy" ? BUSY_WAITS_MS.length : BUSY_RETRIES) &&
           target.listeners.size > 0
         ) {
           // Still loading, showing the value read before or else the one kept on disk. The read, and so a refresh, ends
@@ -1929,19 +1938,26 @@ export function createWorkspaceData(options: {
           const kept =
             target.state.value === null && target.onDisk ? cache.get(scope, target.view.id) : null;
           if (kept) applyCached(target, kept, { loading: true }, true);
-          return wait(BUSY_RETRY_MS * 3 ** attempt, everything.signal).then(
-            () => {
-              if (!live() || !target.reads.isLatest(request)) return;
-              if (target.listeners.size > 0)
-                return read(target, typeof by === "string" ? by : "person", attempt + 1);
-              set(target, {
-                ...target.state,
-                loading: false,
-                problem,
-                failures: target.state.failures + 1,
-              });
-            },
-            () => {},
+          const goAgain = (next: number) => () => {
+            if (!live()) return;
+            // Whoever waits for this read gets the one that replaced it.
+            if (!target.reads.isLatest(request)) return target.inFlight;
+            target.endWait = null;
+            if (target.listeners.size > 0)
+              return read(target, typeof by === "string" ? by : "person", next);
+            set(target, {
+              ...target.state,
+              loading: false,
+              problem,
+              failures: target.state.failures + 1,
+            });
+          };
+          const waiting = new AbortController();
+          target.endWait = () => waiting.abort();
+          // A wait that is cut short isn't used up: refused again, the read waits as long again.
+          return wait(BUSY_WAITS_MS[attempt]!, waiting.signal).then(
+            goAgain(attempt + 1),
+            goAgain(attempt),
           );
         }
         const fallback =
@@ -2164,6 +2180,8 @@ export function createWorkspaceData(options: {
 
   /** Drops the answer of a read in flight for a view no screen has open: it may predate the change. */
   function forget(target: Entry) {
+    target.endWait?.();
+    target.endWait = null;
     target.ahead = null;
     target.liveWait = null;
     target.closing = false;
@@ -2366,6 +2384,7 @@ export function createWorkspaceData(options: {
         }
         if (!(target.onDisk && hydrateTarget(target)) && !target.ahead?.promote() && due(target))
           void read(target);
+        else target.endWait?.();
       }
       shown(target);
       return () => {
@@ -2416,6 +2435,7 @@ export function createWorkspaceData(options: {
       target.order = nextOrder();
       target.left = false;
       if (live() && !target.state.loading) void read(target);
+      else target.endWait?.();
     },
     refresh(view, refreshOptions) {
       if (hasGone) {
@@ -2512,6 +2532,7 @@ export function createWorkspaceData(options: {
     retryFailed() {
       if (!live()) return;
       for (const target of failing()) void read(target);
+      endWaits();
       if (feedFailing) store.retryFeed();
     },
     resume() {
@@ -2524,6 +2545,7 @@ export function createWorkspaceData(options: {
       for (const target of failed) void read(target);
       for (const target of entries.values())
         if (target.listeners.size > 0 && aged(target) && due(target)) void read(target);
+      endWaits();
       drain();
     },
     pause() {
@@ -2543,6 +2565,7 @@ export function createWorkspaceData(options: {
       leaveLane();
       stopFeed();
       everything.abort();
+      endWaits();
     },
     markRead(threadId, messageId, clears, shown = []) {
       if (!live()) return Promise.resolve();
