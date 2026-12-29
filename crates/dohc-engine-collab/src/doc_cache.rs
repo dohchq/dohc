@@ -171,6 +171,41 @@ pub struct QueuedNote {
 }
 
 impl QueuedNote {
+    /// The note a fold's snapshot at `up_to` rebuilds, from `doc`, the snapshot
+    /// read back, and `frontier`, its scan.
+    pub(crate) fn from_snapshot(
+        key: DocKey,
+        doc: Ydoc,
+        frontier: IntegratedFrontier,
+        snapshot: &[u8],
+        up_to: i64,
+        lineage_claim_id: Option<String>,
+        lineage_epoch_tag: Option<String>,
+    ) -> Result<Self, CollabError> {
+        let gate_scratch = crate::replay_parity::rebuild_persistent_gate_scratch(snapshot, None)?;
+        Ok(QueuedNote {
+            key,
+            approx_bytes: 2 * snapshot.len() + frontier.approx_bytes(),
+            doc,
+            frontier: Some(frontier),
+            gate_scratch: Some(gate_scratch),
+            tuple: Some(CacheTuple {
+                head_update_seq: up_to,
+                head_snapshot_seq: up_to,
+                lineage_claim_id,
+                lineage_epoch_tag,
+                head_row_sha: None,
+            }),
+            applied: Vec::new(),
+            last_used: 0,
+        })
+    }
+
+    /// The hashes of the updates taken, in order.
+    pub(crate) fn applied(&self) -> &[String] {
+        &self.applied
+    }
+
     pub(crate) fn build(
         conn: &Connection,
         key: &DocKey,
@@ -416,6 +451,8 @@ pub struct WriterDocCache {
     advances: u64,
     removes: u64,
     max_total_bytes: Option<usize>,
+    /// Folds under way off the writer. `None` folds every note on it.
+    pub(crate) folds: Option<crate::fold::Folds>,
     /// Kept by the store's own generations, so [`Self::clear`] leaves it.
     released_tails: crate::live_update_application::ReleasedTails,
     /// Not cached state: [`Self::clear`] leaves it too.
@@ -1000,6 +1037,52 @@ impl WriterDocCache {
         self.evict_to_budget();
     }
 
+    /// Serve `note`, which a fold off the writer built from the snapshot just
+    /// committed and the rows past it. The entry it replaces was built on the
+    /// snapshot before.
+    pub(crate) fn install_folded(&mut self, store: &EngineStore, key: &DocKey, note: QueuedNote) {
+        if let Some(replaced) = self.entries.remove(key) {
+            self.removes += 1;
+            // Freeing two copies of a large note is slow too. Without a
+            // thread they are freed here.
+            let _ = std::thread::Builder::new().spawn(move || drop(replaced));
+        }
+        self.remove(key);
+        let Ok(Some(current)) = store.read_with(|conn| CacheTuple::read_current(conn, key)) else {
+            return;
+        };
+        let (Some(mut tuple), Some(frontier)) = (note.tuple, note.frontier) else {
+            return;
+        };
+        tuple.head_update_seq += note.applied.len() as i64;
+        tuple.head_row_sha = note.applied.last().cloned();
+        if tuple != current || note.approx_bytes > self.max_total_bytes() {
+            return;
+        }
+        let entry = CacheEntry {
+            doc: note.doc,
+            // Sized as half the two copies: encoding it to measure it is slow.
+            gate_scratch: note.gate_scratch.map(|doc| PersistentGateScratch {
+                doc,
+                approx_bytes: note.approx_bytes.saturating_sub(frontier.approx_bytes()) / 2,
+            }),
+            frontier,
+            tuple,
+            approx_bytes: note.approx_bytes,
+            last_used: Cell::new(0),
+            unverified: Cell::new(false),
+        };
+        self.touch(&entry);
+        self.entries.insert(key.clone(), entry);
+        self.evict_to_budget();
+    }
+
+    /// Fold large notes on a thread of their own from here on, as a writer
+    /// that others wait for should.
+    pub fn fold_large_notes_off_writer(&mut self) {
+        self.folds.get_or_insert_with(crate::fold::Folds::default);
+    }
+
     /// Drop the entry for `key`. The mandatory hook for every lineage reset
     /// the tuple cannot see. Always safe: the next append misses and
     /// reconstructs.
@@ -1028,6 +1111,9 @@ impl WriterDocCache {
         self.entries.clear();
         self.owner_drafts.clear();
         self.queued_note = None;
+        if let Some(folds) = &mut self.folds {
+            folds.clear();
+        }
     }
 
     /// Mark `key` as an open live session: its entry is evicted last.
@@ -1046,6 +1132,10 @@ impl WriterDocCache {
     /// Clear the live-session mark for `key`.
     pub fn unpin(&mut self, key: &DocKey) {
         self.pinned.remove(key);
+        // Its result would wait for an append that may never come.
+        if let Some(folds) = &mut self.folds {
+            folds.forget(key);
+        }
     }
 
     pub fn stats(&self) -> CacheStats {

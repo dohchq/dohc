@@ -30,6 +30,7 @@ pub mod canonical_json;
 mod doc_cache;
 pub mod durable;
 pub mod error;
+mod fold;
 pub mod lease;
 pub mod limits;
 pub mod live_object_binding;
