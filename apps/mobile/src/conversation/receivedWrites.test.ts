@@ -2,6 +2,7 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { collectionWords } from "@dohc/interface-words/collections";
 import { sharingWords } from "@dohc/interface-words/sharing";
+import { canvasWords } from "@dohc/interface-words/workspace";
 import { act, createElement as h, type ComponentType, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,7 +16,7 @@ import { deferred, testServer, type Answer, type Call } from "../server/testServ
 const world = vi.hoisted(() => ({
   signIn: null as unknown,
   active: "active",
-  listeners: new Set<() => void>(),
+  listeners: new Set<(state: string) => void>(),
   params: {} as Record<string, string>,
 }));
 
@@ -26,7 +27,7 @@ vi.mock("react-native", () => {
       get currentState() {
         return world.active;
       },
-      addEventListener: (_: string, run: () => void) => {
+      addEventListener: (_: string, run: (state: string) => void) => {
         world.listeners.add(run);
         return { remove: () => world.listeners.delete(run) };
       },
@@ -55,6 +56,7 @@ vi.mock("react-native", () => {
 });
 vi.mock("expo-router", () => ({
   useIsFocused: () => true,
+  useNavigation: () => ({ isFocused: () => true, addListener: () => () => {} }),
   useLocalSearchParams: () => world.params,
   usePreventRemove: () => {},
   useRouter: () => ({}),
@@ -95,9 +97,12 @@ let screen: HTMLElement;
 let unmount: () => Promise<void>;
 
 const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 5))));
-const show = async (state: "active" | "inactive") => {
+const changeState = (state: "active" | "inactive") => {
   world.active = state;
-  await act(async () => world.listeners.forEach((run) => run()));
+  world.listeners.forEach((run) => run(state));
+};
+const show = async (state: "active" | "inactive") => {
+  await act(async () => changeState(state));
   await settle();
 };
 const button = (label: string) =>
@@ -148,10 +153,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe("a message to a shared Room, when the phone locks right after Send", () => {
+describe("a message to a shared Room", () => {
+  const writable = ok({ olderCursor: null, canPost: true, messages: [] });
   const posts = () => server.calls.filter((call) => call.method === "POST");
   async function sendThenLock(...answers: (Answer | (() => Promise<Answer>))[]) {
-    server.on("GET", `${SHARE}/room`, ok({ olderCursor: null, canPost: true, messages: [] }));
+    server.on("GET", `${SHARE}/room`, writable);
     server.on("POST", `${SHARE}/room`, ...answers);
     await mount(ReceivedRoom);
     await type("On my way");
@@ -159,28 +165,89 @@ describe("a message to a shared Room, when the phone locks right after Send", ()
     await show("inactive");
   }
 
-  it("still sends it, and says nothing of it on return", async () => {
+  it("confirms a send that finished while locked even if the next read fails", async () => {
     const answer = deferred<Answer>();
     await sendThenLock(() => answer.promise);
     expect(posts()[0]!.signal.aborted).toBe(false);
+    server.on("GET", `${SHARE}/room`, "offline", writable);
     answer.resolve(ok({ messageId: "m-1" }));
     await settle();
     await show("active");
+    expect(screen.textContent).toContain(sharingWords.postSent);
+    expect(button(sharingWords.retryPost)).toBeUndefined();
+    await press(canvasWords.refresh);
     expect(screen.textContent).not.toContain(sharingWords.pendingPost);
     expect(screen.querySelector("input")!.value).toBe("");
     expect(posts()).toHaveLength(1);
   });
 
-  it("offers to try again, with the same ID, when no answer came", async () => {
+  it("checks access once and retries the exact send when both the reply and the Room read failed", async () => {
     const answer = deferred<Answer>();
+    const check = deferred<Answer>();
     await sendThenLock(() => answer.promise, ok({ messageId: "m-1" }));
+    server.on("GET", `${SHARE}/room`, "offline", () => check.promise, writable);
     answer.resolve("offline");
     await settle();
     await show("active");
     expect(screen.textContent).toContain(sharingWords.pendingPost);
-    await press("Try again");
+    expect(screen.textContent).toContain("On my way");
+    const retry = button(sharingWords.retryPost)!;
+    const count = server.calls.length;
+    await act(async () => {
+      retry.click();
+      retry.click();
+    });
+    expect(server.paths().slice(count)).toEqual([`GET ${SHARE}/room`]);
+    await act(async () => check.resolve(writable));
     expect(posts().map((call) => call.body)).toEqual([posts()[0]!.body, posts()[0]!.body]);
     expect(screen.textContent).not.toContain(sharingWords.pendingPost);
+    expect(screen.querySelector("input")!.value).toBe("");
+  });
+
+  it("refreshes an unsent draft for editing without posting it", async () => {
+    server.on("GET", `${SHARE}/room`, writable, "offline", writable);
+    server.on("POST", `${SHARE}/room`, ok({ messageId: "m-1" }));
+    await mount(ReceivedRoom);
+    await type("On my way");
+    await press(canvasWords.refresh);
+    expect(screen.textContent).toContain(sharingWords.unsentPost);
+    expect(screen.textContent).not.toContain(sharingWords.pendingPost);
+    expect(button(sharingWords.retryPost)).toBeUndefined();
+    await press(canvasWords.refresh);
+    expect(screen.querySelector("input")!.value).toBe("On my way");
+    await type("Arriving soon");
+    expect(posts()).toHaveLength(0);
+    await press(chatWords.send);
+    expect(posts().map((call) => call.body)).toEqual([
+      { id: expect.any(String), body: "Arriving soon" },
+    ]);
+  });
+
+  it("drops a retry when the screen hides or access changes, even if posting later returns", async () => {
+    const check = deferred<Answer>();
+    await sendThenLock("offline");
+    server.on("GET", `${SHARE}/room`, "offline", () => check.promise, writable);
+    await show("active");
+    await press(sharingWords.retryPost);
+    // Both events can arrive before the Room renders again.
+    await act(async () => {
+      changeState("inactive");
+      changeState("active");
+    });
+    await act(async () => check.resolve(writable));
+    expect(posts()).toHaveLength(1);
+    server.on(
+      "GET",
+      `${SHARE}/room`,
+      ok({ olderCursor: null, canPost: false, messages: [] }),
+      writable,
+    );
+    await press(sharingWords.retryPost);
+    expect(screen.textContent).toContain(sharingWords.roomReadOnly);
+    expect(button(sharingWords.retryPost)).toBeUndefined();
+    await press(canvasWords.refresh);
+    expect(screen.textContent).toContain(sharingWords.pendingPost);
+    expect(posts()).toHaveLength(1);
   });
 });
 
