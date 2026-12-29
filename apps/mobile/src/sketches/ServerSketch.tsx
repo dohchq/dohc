@@ -520,7 +520,6 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
           missingAssets: answer.missingAssets,
         });
         sendScene(answer, "__dohcSketchApplySaved", true, { draft, keeps: keepsDraft });
-        void data.refresh(views.files);
         return !hasConflicts;
       }
       setEdit((prev) => ({
