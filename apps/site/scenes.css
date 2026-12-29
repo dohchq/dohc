@@ -146,7 +146,7 @@
 .folder[data-before] small { visibility: hidden; }
 .folder[data-before] .files li { background: none; }
 .type-hint { margin-top: 30px; font-size: 15px; color: #ffe9d3; text-align: center; }
-.type-hint a { margin-left: 6px; color: #ffd08a; font-weight: 600; text-underline-offset: 4px; }
+.type-hint a { color: #ffd08a; font-weight: 600; text-underline-offset: 4px; }
 @media (min-width: 1200px) { .router { --px: 4px; } }
 @media (min-width: 1800px) { .router { --px: 5px; } }
 @media (max-width: 1000px) {
@@ -161,7 +161,6 @@
   .work-note > div { height: 176px; }
   .work textarea, .work-caret { padding: 15px 17px; }
   .files li { min-height: 50px; padding: 4px 10px; }
-  .type-hint a { display: block; margin: 6px 0 0; }
 }
 @media (max-width: 360px) {
   .files { width: 100%; }

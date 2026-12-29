@@ -343,6 +343,76 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     });
   }
 
+  // The T3 Code threads -----------------------------------------------------
+
+  const garden = () => canvases.find((c) => c.threads);
+  const hint = shell.querySelector<HTMLElement>('[data-hint="garden"]');
+  const announce = (text: string) => {
+    shell.querySelector("[data-status]")!.textContent = text;
+  };
+  let turns: number[] = [];
+  const later = (wait: number, run: () => void) => void turns.push(window.setTimeout(run, wait));
+
+  /** Redraws the threads and the app they are building. */
+  function drawGarden() {
+    const home = garden()!;
+    const waits = home.threads!.reminders!.state === "asks";
+    for (const widget of home.widgets) {
+      if (widget.kind !== "thread" && widget.kind !== "web") continue;
+      const body = planes.get(home.id)?.querySelector(`[data-widget="${widget.id}"] .cx-body`);
+      const html = bodyHtml(widget, home, lists);
+      if (body && body.innerHTML !== html) repaint(body, html);
+    }
+    if (!waits) tabs.querySelector(".cx-needs")?.remove();
+    hint!.innerHTML = waits ? words.answerAgent : "Try the print fair";
+  }
+  /** An agent finishes: the app changes, and so does its row in the list. */
+  function finish(id: string, reply: string) {
+    const thread = garden()!.threads![id]!;
+    thread.state = "done";
+    thread.reply = reply;
+    drawGarden();
+    cellAt(`To do/${thread.task}/1`).set("Done");
+    const app = planes.get(garden()!.id)?.querySelector('[data-kind="web"]');
+    if (app) mark(app);
+    announce(reply);
+  }
+  function answer(path: string) {
+    const [id, choice] = path.split("/") as [string, string];
+    const thread = garden()!.threads![id]!;
+    if (thread.state !== "asks") return;
+    const { label, reply } = thread.choices![Number(choice)]!;
+    thread.said.push(thread.question!);
+    thread.state = "working";
+    thread.answer = label;
+    drawGarden();
+    cellAt(`To do/${thread.task}/1`).set("Working");
+    later(1500, () => finish(id, reply));
+  }
+  /** Goes to the question that waits, from any canvas. */
+  function needsYou() {
+    const home = garden()!;
+    if (open !== home.id) show(home.id);
+    const choice = plane().querySelector<HTMLElement>("[data-answer]");
+    if (!choice) return;
+    reveal(choice, cardOf(choice)!);
+    choice.focus({ preventScroll: true });
+  }
+  /** The other agent finishes by itself, a while after someone reaches the canvas. */
+  const carryOn = () =>
+    later(7000, () => finish("history", "Each plant now has a Watered button."));
+  if (hint) {
+    const arrival = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry!.isIntersecting) return;
+        arrival.disconnect();
+        carryOn();
+      },
+      { threshold: 0.5 },
+    );
+    arrival.observe(shell);
+  }
+
   // Canvases ---------------------------------------------------------------
 
   /** Opens each Room at its newest message. */
@@ -408,6 +478,8 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
   function reset() {
     closePop();
     clearTimeout(script);
+    turns.forEach(clearTimeout);
+    turns = [];
     canvases = structuredClone(seed.canvases);
     for (const element of planes.values()) element.remove();
     planes.clear();
@@ -418,9 +490,13 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     toast.replaceChildren();
     stopDrawing();
     show(open);
-    const status = shell.querySelector("[data-sale-status]");
+    const status = shell.querySelector("[data-status]");
     if (status) status.textContent = "";
     resetLists();
+    if (hint) {
+      drawGarden();
+      carryOn();
+    }
   }
 
   // Popover ----------------------------------------------------------------
@@ -686,7 +762,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
   function sell(index: number) {
     const sale = sellPrint(index);
     if (sale)
-      shell.querySelector("[data-sale-status]")!.textContent =
+      shell.querySelector("[data-status]")!.textContent =
         `${sale[0]} sold for $${sale[1]}. See the sale in Shop.`;
   }
 
@@ -695,7 +771,20 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     if (!button) return;
     const { tab, do: action, view, add, look: paper, cell, by } = button.dataset;
     if (tab) show(tab);
-    else if (button.classList.contains("fair-hint")) {
+    else if (button.dataset.hint === "garden") {
+      if (garden()!.threads!.reminders!.state === "asks") needsYou();
+      else {
+        show("fair");
+        tabs.querySelector<HTMLElement>('[data-tab="fair"]')!.focus({ preventScroll: true });
+      }
+    } else if (button.dataset.answer) answer(button.dataset.answer);
+    else if (button.dataset.water) {
+      const home = garden()!;
+      const plant = Number(button.dataset.water);
+      const wet = home.watered ?? [];
+      home.watered = wet.includes(plant) ? wet.filter((p) => p !== plant) : [...wet, plant];
+      drawGarden();
+    } else if (button.classList.contains("fair-hint")) {
       if (button.hasAttribute("data-shop")) {
         show("shop");
         tabs.querySelector<HTMLElement>('[data-tab="shop"]')!.focus({ preventScroll: true });
@@ -703,8 +792,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     } else if (button.dataset.sell !== undefined) sell(Number(button.dataset.sell));
     else if (button.hasAttribute("data-undo-sale")) {
       const sale = undoSale();
-      if (sale)
-        shell.querySelector("[data-sale-status]")!.textContent = `${sale[0]} sale cancelled.`;
+      if (sale) shell.querySelector("[data-status]")!.textContent = `${sale[0]} sale cancelled.`;
     } else if (cell) step(cell, Number(by));
     else if ("ask" in button.dataset) askAgent();
     else if ("more" in button.dataset) widgetMenu(button);
@@ -730,6 +818,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       for (const each of pop.querySelectorAll("[data-look]"))
         each.setAttribute("aria-pressed", String(each === button));
     } else if (action === "new") newCanvas();
+    else if (action === "needs") needsYou();
     else if (action === "add") library(button);
     else if (action === "look") looks(button);
     else if (action === "reset") reset();

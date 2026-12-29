@@ -3,6 +3,7 @@
 // when something changes.
 
 import { appHtml } from "./apps.ts";
+import { gardenHtml, threadHtml } from "./garden.ts";
 import {
   words,
   type Ask,
@@ -29,6 +30,9 @@ const PATHS = {
   app: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
   photo:
     '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="9" cy="10" r="1.7"/><path d="m4 18 5-4 3 2 4-4 5 5"/>',
+  thread:
+    '<circle cx="12" cy="12" r="9"/><path d="m14 8.5 5 8.8M10 8.5h10M8 12l5-8.8M10 15.5 5 6.7M14 15.5H4M16 12l-5 8.8"/>',
+  web: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3.6 4 3.6 14 0 18M12 3c-3.6 4-3.6 14 0 18"/>',
   more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   minus: '<path d="M5 12h14"/>',
@@ -169,7 +173,7 @@ export function askHtml(ask: Ask, place: string) {
 }
 
 function room({ room: messages, ask }: Canvas, place: string) {
-  return `<div class="cx-room"><ul tabindex="0" aria-label="Messages">${messages.map(messageHtml).join("")}</ul>${ask ? `<section class="cx-ask" aria-label="${esc(words.ask)}"><h3>${icon("agent", 16)}${esc(words.ask)}</h3><p>${esc(ask.question)}</p><div aria-live="polite" data-place="${place}">${askHtml(ask, place)}</div><small>${esc(words.askScripted)}</small></section>` : ""}<form data-room><input data-key="${place}-say" autocomplete="off" aria-label="${esc(words.roomPlaceholder)}" placeholder="${esc(words.roomPlaceholder)}"><button aria-label="Send">${icon("send", 15)}</button></form></div>`;
+  return `<div class="cx-room"><ul tabindex="0" aria-label="Messages">${messages.map(messageHtml).join("")}</ul>${ask ? `<section class="cx-ask" aria-label="${esc(words.ask)}"><h3>${icon("agent", 16)}${esc(words.ask)}</h3><p>${esc(ask.question)}</p><div aria-live="polite" data-place="${place}">${askHtml(ask, place)}</div></section>` : ""}<form data-room><input data-key="${place}-say" autocomplete="off" aria-label="${esc(words.roomPlaceholder)}" placeholder="${esc(words.roomPlaceholder)}"><button aria-label="Send">${icon("send", 15)}</button></form></div>`;
 }
 
 function note(widget: Widget) {
@@ -203,6 +207,10 @@ export function bodyHtml(widget: Widget, canvas: Canvas, lists: Lists): string {
       return widget.app ? appHtml(widget.app, lists, place) : shot(widget);
     case "room":
       return room(canvas, place);
+    case "thread":
+      return threadHtml(widget, canvas, place);
+    case "web":
+      return gardenHtml(canvas, place);
     case "note":
       return note(widget);
     case "photo":
@@ -251,7 +259,8 @@ export function arrowPath([ax, ay, aw, ah]: Rect, [bx, by, bw, bh]: Rect): strin
 }
 
 export function tabHtml(canvas: Canvas, current: boolean): string {
-  return `<button type="button" data-tab="${canvas.id}"${current ? ' aria-current="true"' : ""}><i data-swatch="${canvas.paper}"></i><span>${esc(canvas.name)}</span></button>`;
+  const waits = Object.values(canvas.threads ?? {}).filter(({ state }) => state === "asks").length;
+  return `<button type="button" data-tab="${canvas.id}"${current ? ' aria-current="true"' : ""}><i data-swatch="${canvas.paper}"></i><span>${esc(canvas.name)}</span></button>${waits ? `<button type="button" class="cx-needs" data-do="needs" aria-label="${waits} question waiting in ${esc(canvas.name)}">${waits}</button>` : ""}`;
 }
 
 export function shellHtml({ canvases, lists }: Seed): string {
@@ -260,7 +269,7 @@ export function shellHtml({ canvases, lists }: Seed): string {
     `<button type="button" class="cx-icon" data-do="${action}" aria-label="${label}" title="${label}">${icon(name)}</button>`;
   return `<div class="cx" data-paper="${first.paper}" data-open="${first.id}">
 <div class="cx-stage">${planeHtml(first, lists)}<div class="cx-empty"><strong>${esc(words.emptyTitle)}</strong><span>${esc(words.emptyBody)}</span></div></div>
-<div class="cx-top"><span class="cx-brand"><svg viewBox="0 0 96 104" aria-hidden="true"><use href="#dohc-mark"/></svg>dohc</span>${first.id === "fair" ? '<span class="visually-hidden" role="status" data-sale-status></span><button type="button" class="fair-hint">Sell the last ferry print</button>' : ""}<div class="cx-glass cx-tools">${tool("look", "Canvas style", "look")}${tool("reset", words.reset, "reset")}</div></div>
+<div class="cx-top"><span class="cx-brand"><svg viewBox="0 0 96 104" aria-hidden="true"><use href="#dohc-mark"/></svg>dohc</span>${first.threads ? `<span class="visually-hidden" role="status" data-status></span><button type="button" class="cx-hint" data-hint="garden">${words.answerAgent}</button><button type="button" class="cx-hint fair-hint" data-hint="fair">Sell the last ferry print</button>` : ""}<div class="cx-glass cx-tools">${tool("look", "Canvas style", "look")}${tool("reset", words.reset, "reset")}</div></div>
 <div class="cx-foot"><div class="cx-glass cx-strip"><div class="cx-tabs" role="group" aria-label="Canvases">${canvases.map((c, i) => tabHtml(c, i === 0)).join("")}</div><button type="button" class="cx-icon" data-do="new" aria-label="New canvas" title="New canvas">${icon("plus")}</button></div>
 <div class="cx-actions"><div class="cx-glass cx-dock">${tool("draw", "Draw on canvas", "pen")}<span class="cx-zoom">${tool("out", "Zoom out", "minus")}<output>100%</output>${tool("in", "Zoom in", "plus")}${tool("fit", "Fit to canvas", "fit")}</span></div><button type="button" class="cx-add" data-do="add" aria-expanded="false" aria-label="${esc(words.library)}" title="${esc(words.library)}">${icon("plus", 21)}</button></div></div>
 <div class="cx-pop cx-glass" hidden></div><p class="cx-toast" role="status"></p></div>`;

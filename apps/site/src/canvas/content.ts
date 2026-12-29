@@ -33,7 +33,7 @@ export interface Message {
 /** x, y, width and height in canvas pixels. */
 export type Box = readonly [x: number, y: number, w: number, h: number];
 
-export type WidgetKind = "note" | "list" | "app" | "room" | "photo";
+export type WidgetKind = "note" | "list" | "app" | "room" | "photo" | "thread" | "web";
 
 export interface Widget {
   id: string;
@@ -53,6 +53,21 @@ export interface Widget {
   image?: { src: string; dark?: string; alt: string };
   /** The page about a pictured app. */
   href?: string;
+  /** The T3 Code thread it shows. */
+  thread?: string;
+}
+
+/** A coding agent's thread in T3 Code. The page plays it from a script. */
+export interface Thread {
+  state: "working" | "asks" | "done";
+  said: string[];
+  question?: string;
+  choices?: readonly { label: string; reply: string }[];
+  /** What the visitor chose, and what the agent said once it had made the change. */
+  answer?: string;
+  reply?: string;
+  /** Its row in the to-do list. */
+  task: number;
 }
 
 /** A question for the agent, below the Room's messages. The page answers it from a script. */
@@ -83,6 +98,9 @@ export interface Canvas {
   arrows: readonly (readonly [from: string, to: string])[];
   room: Message[];
   ask?: Ask;
+  threads?: Record<string, Thread>;
+  /** The plants watered in Pocket Garden. */
+  watered?: number[];
 }
 
 export interface Seed {
@@ -91,6 +109,18 @@ export interface Seed {
 }
 
 const lists: Lists = {
+  "To do": {
+    fields: [
+      { name: "Task", type: "text" },
+      { name: "Status", type: "select", options: ["To do", "Working", "Done"] },
+    ],
+    rows: [
+      ["Add the plants", "Done"],
+      ["Show watering dates", "Done"],
+      ["Record each watering", "Working"],
+      ["Set reminder time", "To do"],
+    ],
+  },
   Guests: {
     fields: [
       { name: "Name", type: "text" },
@@ -132,6 +162,77 @@ const lists: Lists = {
 };
 
 const canvases: Canvas[] = [
+  {
+    id: "garden",
+    name: "Pocket Garden",
+    paper: "Paper",
+    arrows: [],
+    room: [],
+    threads: {
+      history: {
+        state: "working",
+        said: ["I’m adding a Watered button to each plant."],
+        task: 2,
+      },
+      plants: {
+        state: "done",
+        said: ["Added the plant list.", "Each plant shows when it needs water."],
+        task: 1,
+      },
+      reminders: {
+        state: "asks",
+        said: [],
+        question: "When should watering reminders arrive?",
+        choices: [
+          { label: "8 am", reply: "Reminders are set for 8 am." },
+          { label: "6 pm", reply: "Reminders are set for 6 pm." },
+        ],
+        task: 3,
+      },
+    },
+    widgets: [
+      {
+        id: "history",
+        kind: "thread",
+        thread: "history",
+        title: "Watering history",
+        box: [0, 0, 284, 212],
+        phone: [294, 0, 264, 224],
+      },
+      {
+        id: "plants",
+        kind: "thread",
+        thread: "plants",
+        title: "Plant list",
+        box: [0, 234, 284, 248],
+        phone: [294, 240, 264, 222],
+      },
+      {
+        id: "app",
+        kind: "web",
+        title: "Pocket Garden",
+        box: [320, 0, 492, 482],
+        phone: [0, 0, 272, 276],
+      },
+      {
+        id: "reminders",
+        kind: "thread",
+        thread: "reminders",
+        title: "Watering reminders",
+        box: [848, 0, 292, 212],
+        phone: [0, 284, 272, 194],
+      },
+      {
+        id: "todo",
+        kind: "list",
+        list: "To do",
+        title: "To do",
+        view: "table",
+        box: [848, 234, 292, 248],
+        phone: [580, 0, 290, 252],
+      },
+    ],
+  },
   {
     id: "fair",
     name: "Print fair",
@@ -302,7 +403,7 @@ export const words = {
   ask: "Ask my agent",
   askButton: "Ask",
   askWorking: "Working…",
-  askScripted: "Scripted demo. Nothing is sent.",
+  answerAgent: "Answer your <span>T3 Code </span>agent",
   library: "Library",
   reset: "Reset demo",
 };

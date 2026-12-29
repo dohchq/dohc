@@ -137,13 +137,14 @@ it("keeps focus on the widget when a change removes its own button", () => {
 });
 
 it("sells the last print, shares stock across canvases and reverses the sale", () => {
+  click('[data-tab="fair"]');
   const shelf = card("shelf");
   const first = () => get<HTMLButtonElement>(shelf + ' [data-sell="0"]');
   first().focus();
   first().click();
   expect(first().disabled).toBe(true);
   expect(first().getAttribute("aria-label")).toContain("Sold out");
-  expect(get("[data-sale-status]").textContent).toContain("Last Ferry sold for $28");
+  expect(get("[data-status]").textContent).toContain("Last Ferry sold for $28");
   expect(get(card("catalogue")).textContent).toContain("Sold out");
   expect(get(shelf).textContent).toContain("$28");
   expect(document.activeElement).toBe(get(shelf + " [data-undo-sale]"));
@@ -153,7 +154,7 @@ it("sells the last print, shares stock across canvases and reverses the sale", (
   click('[data-tab="fair"]');
   click(shelf + " [data-undo-sale]");
   expect(first().disabled).toBe(false);
-  expect(get("[data-sale-status]").textContent).toContain("Last Ferry sale cancelled");
+  expect(get("[data-status]").textContent).toContain("Last Ferry sale cancelled");
   expect(get(card("catalogue")).textContent).not.toContain("Sold out");
   expect(get(card("sales")).textContent).toContain("Cancelled");
   expect(get(card("stock") + " output").textContent).toBe(String(stock.rows[0]![2]));
@@ -303,4 +304,43 @@ it("stops the agent when the demo is reset", () => {
   expect(get(card("planner")).textContent).toContain("2 of 4");
   expect(get(card("plan")).textContent).not.toContain(trip.ask!.line);
   expect(get("[data-ask]").textContent).toBe("Ask");
+});
+
+const app = () => get(card("app")).textContent;
+const task = (row: number) => lists["To do"]!.rows[row]![0] as string;
+const taskStatus = (row: number) =>
+  get<HTMLSelectElement>(`${card("todo")} [data-cell="To do/${row}/1"]`).value;
+
+it("changes the app and the to-do list once you answer the coding agent", () => {
+  vi.useFakeTimers();
+  expect(app()).toContain("Not set");
+  click(`${card("reminders")} [data-answer="reminders/1"]`);
+  expect(app()).toContain("Not set");
+  expect(document.querySelector(".cx-needs")).toBeNull();
+  vi.advanceTimersByTime(1500);
+  expect(app()).toContain("Every day at 6 pm");
+  expect(get(card("reminders")).textContent).toContain("Reminders are set for 6 pm.");
+  expect(task(3)).toBe("Set reminder time");
+  expect(taskStatus(3)).toBe("Done");
+});
+
+it("takes you to the waiting question from another canvas", () => {
+  click('[data-tab="shop"]');
+  click(".cx-needs");
+  expect(get(".cx").dataset.open).toBe("garden");
+  expect(document.activeElement).toBe(get(`${card("reminders")} [data-answer]`));
+});
+
+it("asks again after a reset, without the earlier answer arriving late", () => {
+  vi.useFakeTimers();
+  click(`${card("reminders")} [data-answer="reminders/0"]`);
+  click('[data-do="reset"]');
+  vi.advanceTimersByTime(3000);
+  expect(app()).toContain("Not set");
+  expect(taskStatus(3)).toBe("To do");
+  expect(get(".cx-needs").textContent).toBe("1");
+  // The other agent starts over too, and its button works.
+  vi.advanceTimersByTime(5000);
+  click('[data-water="0"]');
+  expect(app()).toContain("Watered today");
 });

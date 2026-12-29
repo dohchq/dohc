@@ -211,7 +211,7 @@
 .overnight[data-playing] .steps button[aria-pressed='true']::before { animation: fill var(--takes) linear forwards; }
 @keyframes fill { to { background-size: 100% 100%; } }
 .overnight-foot { width: min(92%, 1200px); margin: 26px auto 0; font-size: 15px; text-align: left; color: #e9ddeb; }
-.overnight-foot a { margin-left: 8px; font-weight: 600; color: #fffaf0; text-underline-offset: 4px; }
+.overnight-foot a { font-weight: 600; color: #fffaf0; text-underline-offset: 4px; }
 
 /* The Room's questions take more lines in a narrow column. */
 @media (max-width: 1240px) { .launch-grid { height: 542px; } }
@@ -241,5 +241,4 @@
   .card-post p { min-height: 77px; padding: 8px 11px; font-size: 13px; }
   .room-choices img { height: 92px; }
   .steps { gap: 8px; }
-  .overnight-foot a { display: block; width: fit-content; margin: 6px 0 0; }
 }

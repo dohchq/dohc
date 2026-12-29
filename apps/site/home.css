@@ -299,9 +299,9 @@ main img { image-rendering: pixelated; }
 /* Little Shop. The same three prints appear on the counter and the customer page. */
 .demo-foot { position: relative; margin: 27px 20px 0; font-size: 15px; line-height: 1.6; text-align: center; color: var(--muted); }
 .demo-foot a { margin-left: 6px; }
-.cx:not([data-open="fair"]) .fair-hint { display: none; }
-.cx .fair-hint { border: none; font-size: 15px; padding: 7px 16px; border-radius: 18px; font-weight: 520; background: var(--cx-card); box-shadow: 0 0 0 1px var(--cx-line), 0 5px 14px -6px var(--cx-depth); }
-.cx .fair-hint:hover { color: var(--cx-accent); }
+.cx:not([data-open="fair"]) [data-hint="fair"], .cx:not([data-open="garden"]) [data-hint="garden"] { display: none; }
+.cx .cx-hint { border: none; font-size: 15px; padding: 7px 16px; border-radius: 18px; font-weight: 520; background: var(--cx-card); box-shadow: 0 0 0 1px var(--cx-line), 0 5px 14px -6px var(--cx-depth); }
+.cx .cx-hint:hover { color: var(--cx-accent); }
 .cx-no-rows { padding: 18px; color: var(--cx-muted); }
 .cx-body:has(> [data-app="print-shelf"], > [data-app="catalogue"]) { container-type: inline-size; }
 .cx-app[data-app="print-shelf"] { padding: 22px; }
@@ -375,7 +375,7 @@ main img { image-rendering: pixelated; }
 }
 @media (max-width: 720px) {
   .cx[data-open="fair"] .cx-top .cx-brand { display: none; }
-  .cx .fair-hint { font-size: 13px; min-height: 38px; padding: 2px 10px; max-width: calc(100% - 89px); }
+  .cx .cx-hint { font-size: 13px; min-height: 38px; padding: 2px 10px; max-width: calc(100% - 89px); }
   .demo-foot a { display: block; }
   .cx[data-open="fair"] .cx-card:is([data-widget="shelf"], [data-widget="catalogue"]) { width: clamp(264px,calc(94vw - 32px),320px); }
   .cx[data-open="fair"] .cx-card[data-widget="shelf"], .cx[data-open="fair"] .cx-card[data-widget="catalogue"] { max-width: calc(100vw - 56px); }
