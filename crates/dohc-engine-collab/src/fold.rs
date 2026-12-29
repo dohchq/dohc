@@ -664,7 +664,7 @@ mod tests {
                     "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
                      VALUES ('ws', 'other-{object}', 1)"
                 ));
-                let key = DocKey::new("ws", "main", &format!("other-{object}")).expect("key");
+                let key = DocKey::new("ws", "main", format!("other-{object}")).expect("key");
                 let (kind, regime) = (ContentKind::Plaintext, Regime::LocalOnly);
                 ensure_marker(&mut note.store, &key, kind, regime, &NoFaults, 2).expect("marker");
                 others.push((
