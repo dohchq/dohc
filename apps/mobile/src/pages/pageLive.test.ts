@@ -100,7 +100,7 @@ describe("opening", () => {
       ["live-seed-fidelity-refused", "readOnlyLossy"],
       ["live-document-too-large", "tooLarge"],
       ["document-unavailable", "readOnlyRefused"],
-      ["paused", "readOnlyPausedReopen"], // No read or live identity to pin on a retry.
+      ["paused", "readOnlyRefused"], // An older relay doesn't identify the paused file.
     ] as const) {
       const refused = setup(answer({ status: "refused", reason }));
       refused.live.start();
@@ -155,10 +155,30 @@ describe("the save mark", () => {
 });
 
 describe("drops", () => {
+  it("does not suggest resuming another file that took the live page's path", async () => {
+    const t = await connected(
+      ready(),
+      answer({ status: "refused", reason: "paused", objectId: "replacement" }),
+    );
+    const page = t.fromPage(1);
+    page({ type: "state", facts: facts("live") });
+    t.latest().close();
+    page({ type: "state", facts: facts("disconnected") });
+    t.live.retry();
+    await vi.waitFor(() => expect(t.live.state().phase).toBe("refused"));
+    expect(liveMark(t.live.state())).toBe("readOnlyRefused");
+    t.live.retry();
+    expect(t.server.paths()).toEqual([OPEN, OPEN]);
+  });
+
   it.each([facts("disconnected", 1), facts("quarantined")])(
     "only retries a paused page after a clean disconnect (received $status)",
     async (final) => {
-      const t = await connected(ready(), answer({ status: "refused", reason: "paused" }), ready());
+      const t = await connected(
+        ready(),
+        answer({ status: "refused", reason: "paused", objectId: "obj-1" }),
+        ready(),
+      );
       const page = t.fromPage(1);
       page({ type: "state", facts: facts("live") });
       t.latest().close();
@@ -178,7 +198,11 @@ describe("drops", () => {
   );
 
   it("can open a fresh editor after a clean lineage change followed by a pause", async () => {
-    const t = await connected(ready(), answer({ status: "refused", reason: "paused" }), ready());
+    const t = await connected(
+      ready(),
+      answer({ status: "refused", reason: "paused", objectId: "obj-1" }),
+      ready(),
+    );
     const page = t.fromPage(1);
     page({ type: "state", facts: facts("live") });
     t.latest().close();

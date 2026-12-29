@@ -189,7 +189,8 @@ it("explains a stopped page at its new name without resuming it from the phone",
     retire: true,
     nowMs: 2001,
   });
-  expect(await f.open(path)).toEqual(refused("paused"));
+  const paused = answer({ status: "refused", reason: "paused", objectId });
+  expect(await f.open(path)).toEqual(paused);
   f.host.diverged.mockReturnValue(true);
   expect(await f.open(path)).toEqual(refused("document-unavailable"));
   expect(await f.browserOpen(path)).toEqual(refused("paused"));
@@ -211,7 +212,7 @@ it("explains a stopped page at its new name without resuming it from the phone",
   const finishDrain = liveEditors(f.storage).beginWorkspaceDrain(scope.workspaceId);
   expect(await f.open(target)).toEqual(refused("document-unavailable"));
   finishDrain();
-  expect(await f.open(target, undefined, objectId)).toEqual(refused("paused"));
+  expect(await f.open(target, undefined, objectId)).toEqual(paused);
   expect(f.storage.readServiceHostEnrollment(scope.workspaceId, path)).toEqual(stopped);
   expect(f.mint).not.toHaveBeenCalled();
 

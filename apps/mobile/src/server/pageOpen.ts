@@ -15,12 +15,14 @@ export type PageOpen =
       readonly limits: NamedLiveBrowserLimits;
     }
   | { readonly status: "preparing" }
-  | { readonly status: "refused"; readonly reason: string };
+  | { readonly status: "refused"; readonly reason: string; readonly objectId?: string };
 
 function readOpen(result: unknown): PageOpen | null {
   if (!isFields(result)) return null;
   if (result.status === "preparing") return { status: "preparing" };
   if (result.status === "refused") {
+    if (result.reason === "paused" && text(result.objectId, 256))
+      return { status: "refused", reason: "paused", objectId: result.objectId };
     return text(result.reason, 128) ? { status: "refused", reason: result.reason } : null;
   }
   const limits = readLimits(result.editorLimits);

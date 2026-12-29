@@ -40,7 +40,7 @@ export type PhonePageAnswer =
     }
   | { status: "preparing" }
   /** A hidden page and a missing one both answer `missing`. */
-  | { status: "refused"; reason: string };
+  | { status: "refused"; reason: string; objectId?: string };
 
 const preparing = { status: "preparing" } as const;
 const refused = (reason: string) => ({ status: "refused", reason }) as const;
@@ -79,7 +79,7 @@ export function createPhonePages(options: {
 
   function phonePause(row: ServiceHostEnrollment | null, userId: string, path: string) {
     return row && row.ownerUserId === userId && row.ownerStop !== null && canResume(row, path)
-      ? refused("paused")
+      ? ({ status: "refused", reason: "paused", objectId: row.objectId } as const)
       : refused("document-unavailable");
   }
 

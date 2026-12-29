@@ -215,9 +215,10 @@ export function createPageLive(options: {
         if (!current()) return;
         if (answer.status === "refused") {
           if (answer.reason === "paused") {
-            // Keep every retry of this pause on the original file, including after another drop.
-            expectedObjectId ??= state.objectId ?? options.readObjectId ?? undefined;
-            if (!expectedObjectId) return refuse("paused-reopen");
+            // A different file may have taken this path. Older relays don't identify the paused file.
+            if (!answer.objectId || answer.objectId !== (expected ?? options.readObjectId))
+              return refuse("document-unavailable");
+            expectedObjectId = answer.objectId;
           }
           return refuse(answer.reason);
         }
@@ -429,9 +430,8 @@ export function liveMark(state: PageLiveState): MarkKey {
     case "refused":
       if (state.reason === "capacity-refused") return "readOnlyFull";
       if (state.unsent) return "readOnlySetAside";
-      if (state.reason === "paused-reopen" || (state.reason === "paused" && state.quarantined))
-        return "readOnlyPausedReopen";
-      if (state.reason === "paused") return "readOnlyPaused";
+      if (state.reason === "paused")
+        return state.quarantined ? "readOnlyPausedReopen" : "readOnlyPaused";
       return state.reason === "live-document-without-lineage"
         ? "readOnlyNeedsComputer"
         : state.reason === "live-seed-fidelity-refused"

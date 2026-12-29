@@ -374,10 +374,13 @@ sign-in, its account fence, the workspace's owner, and Show on phone.
      request server seeding.
    - **A page with history.** The open enrolls it as the owner's open. It never
      resumes a Pause or Stop. When the owner stopped editing and can resume
-     it, the phone gets `paused`. After a rename this requires the same file
-     at its new path and a fully drained enrollment at the old path. Other
-     moves answer `document-unavailable`. **Try again** checks for an explicit
-     Resume. It cannot clear the stop. An account keeps at most 16 owner-demand pages
+     it, the phone gets `paused` with the file's `objectId`. After a rename
+     this requires the same file at its new path and a fully drained enrollment
+     at the old path. Other moves answer `document-unavailable`. The phone
+     suggests Resume only when the ID matches the page on screen. A mismatch
+     or an older server's reply without an ID keeps the generic read-only message.
+     **Try again** checks for an explicit Resume. It cannot clear the stop.
+     An account keeps at most 16 owner-demand pages
      concurrently; when at capacity, the enrollment transaction atomically frees
      a slot in tiered order (clearing `owner_demand` on an Edit-share-covered
      page, reclaiming a `seed-fidelity`-blocked starting page, reclaiming the

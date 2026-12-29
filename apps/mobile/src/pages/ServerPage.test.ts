@@ -495,7 +495,7 @@ describe("reconnecting by itself", () => {
 
   it("keeps the page's identity when checking a pause before the first connection", async () => {
     await unmount();
-    const paused = answer({ status: "refused", reason: "paused" });
+    const paused = answer({ status: "refused", reason: "paused", objectId: "original" });
     server.server.on("POST", "/sync/ws-1/ops/openPage", paused, ready());
     world.page = world.read({ kind: "page", markdown: "Earlier file", objectId: "original" });
     const root = createRoot(screen);
@@ -513,7 +513,7 @@ describe("reconnecting by itself", () => {
 
   it("explains a paused page and checks again only when asked", async () => {
     const page = await steady();
-    const paused = answer({ status: "refused", reason: "paused" });
+    const paused = answer({ status: "refused", reason: "paused", objectId: "obj-1" });
     server.server.on("POST", "/sync/ws-1/ops/openPage", paused, paused, ready());
     await drop();
     await act(async () => page.report(facts("disconnected")));
