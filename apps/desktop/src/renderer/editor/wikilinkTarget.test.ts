@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { linkResolver } from "@dohc/workspace-contracts/link-resolution";
 import { wikilinkTargets } from "./wikilinkTarget";
 
 const wikilinkTarget = (source: string, target: string, paths: string[]) =>
@@ -12,6 +13,19 @@ describe("wikilinkTargets", () => {
     const paths = [`${canvas}/Notes.md`, `${other}/Packing.md`, "trips/Packing.md"];
     expect(wikilinkTarget(`${canvas}/Notes.md`, `${other}/Packing.md`, paths)).toBe(
       `${other}/Packing`,
+    );
+  });
+
+  it("opens the chosen page when its name contains link delimiters or escapes", () => {
+    const source = `${canvas}/Notes.md`;
+    const targets = ["Packing #2", "Packing?2", "Packing %232"].map(
+      (name) => `${other}/${name}.md`,
+    );
+    const paths = [source, `${canvas}/Packing #2.md`, `${other}/Packing.md`, ...targets];
+    const link = wikilinkTargets(paths);
+    const resolver = linkResolver(paths);
+    expect(targets.map((path) => resolver.resolve(source, link(source, path), "wikilink"))).toEqual(
+      targets,
     );
   });
 
