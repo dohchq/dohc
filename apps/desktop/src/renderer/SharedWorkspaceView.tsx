@@ -1350,6 +1350,7 @@ function View(props: SharedWorkspaceViewProps) {
                 folders={files.value?.folders ?? NO_FOLDERS}
                 revision={reopenKey + epoch}
                 refreshing={refreshing}
+                hasEdit={levelWritable}
                 checks={reopenKey + refreshed + signIns + looked}
                 listRevision={refreshed + signIns}
                 listSince={listSince.current}

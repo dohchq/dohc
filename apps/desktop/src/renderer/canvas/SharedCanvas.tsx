@@ -74,6 +74,7 @@ type Props = {
   // Moves when a pull or a version change may have changed what the canvas shows.
   revision: number;
   refreshing: boolean;
+  hasEdit: boolean;
   // The Room and apps check access after a foreground refresh, sign-in or changed level,
   // and soon after files change.
   checks: number;
@@ -131,7 +132,7 @@ export function SharedCanvas(props: Props) {
   const { refreshing, checks, listRevision, listSince, looked, signedIn, listGrants, roomChecks } =
     props;
   const { refreshCauses, accessEnded, report, notice, onSwitchAccount } = props;
-  const { canArrange, pull, viewer } = props;
+  const { canArrange, pull, viewer, hasEdit } = props;
   const { collectionFolders, renderCollection } = props;
   const collectionAt = useCallback(
     (path: string) => {
@@ -422,7 +423,7 @@ export function SharedCanvas(props: Props) {
               viewWorkspaceId={workspaceId}
               folder={canvasFolder(canvasId)}
               room={linked}
-              questionRevision={refreshing ? null : checks}
+              questionCheck={{ revision: refreshing ? null : checks, hasEdit }}
               {...(roomUnchecked ? { unchecked: roomUnchecked } : {})}
               onError={report}
             />
@@ -475,6 +476,7 @@ export function SharedCanvas(props: Props) {
       ctx,
       revision,
       refreshing,
+      hasEdit,
       checks,
       listRevision,
       listSince,

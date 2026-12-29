@@ -1657,6 +1657,47 @@ it("keeps the private question but drops edit consent when the received canvas c
   expect(allow()?.checked).toBe(false);
 });
 
+it("drops private edit consent if Edit is lost and restored during one Refresh", async () => {
+  const { prepare, plan, question, allow, refresh, ask, rerender } = await openPrivateQuestion();
+  const pull = Promise.withResolvers<RefreshSharedViewResult>();
+  fake("refreshSharedView").mockReturnValueOnce(pull.promise);
+  const checked = Promise.withResolvers<typeof plan>();
+  prepare.mockClear().mockReturnValueOnce(checked.promise);
+  expect(allow()?.checked).toBe(true);
+  await refresh();
+  question.focus();
+  question.setSelectionRange(5, 5);
+  const banner = screen.getByTestId("shared-view-banner");
+  // An independent check lowers access. The registry restores Edit before the pull returns.
+  fake("checkSharedViewAccess").mockResolvedValueOnce({ status: "current", access: "comment" });
+  await act(async () => {
+    window.dispatchEvent(new Event("online"));
+  });
+  expect(banner.dataset.access).toBe("comment");
+  expect(allow()).toBeNull();
+  await act(async () => rerender({ access: "edit" }));
+  expect(banner.dataset.access).toBe("edit");
+  expect(ask().disabled).toBe(true);
+  expect(allow()).toBeNull();
+  expect(prepare).not.toHaveBeenCalled();
+  await act(async () => pull.resolve(UNCHANGED({ workspaceId: ID })));
+  expect(allow()).toBeNull();
+  await act(async () => checked.resolve(plan));
+  expect(prepare).toHaveBeenCalledTimes(1);
+  expect(screen.getByDisplayValue("Check the draft.")).toBe(question);
+  expect(document.activeElement).toBe(question);
+  expect(question.selectionStart).toBe(5);
+  expect(allow()?.checked).toBe(false);
+  fake("askPrivately").mockResolvedValueOnce({ answer: "Ready." });
+  await act(async () => {
+    fireEvent.click(ask());
+  });
+  expect(called("askPrivately")[0]?.[0]).toMatchObject({
+    revision: plan.revision,
+    allowEdits: false,
+  });
+});
+
 it("keeps typing in a private question when an access check fails and hides unverified work", async () => {
   const { prepare, plan, question, allow, rerender, refresh } = await openPrivateQuestion();
   const panel = within(screen.getByRole("region", { name: "Ask my agent" }));

@@ -9,6 +9,7 @@ import { createTextDraft, type TextDraft } from "../workbench/textDraft";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { roomDraft, useRoomQuestion, useRoomReplyDraft } from "./CanvasRoom";
+import type { ReceivedQuestionCheck } from "./PrivateAsk";
 import { RoomMark } from "./RoomMark";
 
 const READ_ONLY = "You can read this Room. Posting needs Comment or Edit on the canvas.";
@@ -59,8 +60,7 @@ export function SharedRoomPanel(props: {
   viewWorkspaceId: string;
   room: SharedRoom;
   folder: string;
-  // Follow the paced canvas checks. Null holds the question until a foreground pull settles.
-  questionRevision?: number | null;
+  questionCheck?: ReceivedQuestionCheck;
   // Why the Room couldn't be checked just now, shown in place of the composer.
   unchecked?: ReactNode;
   onError: (message: string, cause?: unknown, retry?: () => void) => void;
@@ -160,7 +160,7 @@ export function SharedRoomPanel(props: {
     folder,
     draft,
     roomShareId: room.roomShareId,
-    questionRevision: props.questionRevision,
+    questionCheck: props.questionCheck,
   });
   const { onAskAgent } = question;
   const canAskAgent = useCallback(

@@ -13,13 +13,20 @@ import { useWorkspaceSession, type WorkspaceSession } from "../workspace/workspa
 // binds the selection, account, current access and available agents.
 const questions = new WeakMap<WorkspaceSession, Map<string, string>>();
 
+export type ReceivedQuestionCheck = {
+  // Null holds the next selection read until the foreground refresh settles.
+  revision: number | null;
+  // Edit can be lost and restored while the selection read is on hold.
+  hasEdit: boolean;
+};
+
 type Props = {
   hidden?: boolean;
   source: PrivateAskSource;
   close: () => void;
   addToDraft?: (answer: string) => void;
   roomShareId?: string;
-  questionRevision?: number | null;
+  questionCheck?: ReceivedQuestionCheck;
   setup?: () => void;
 };
 
@@ -27,16 +34,9 @@ export function PrivateAsk(props: Props) {
   return <Question key={JSON.stringify(props.source)} {...props} />;
 }
 
-function Question({
-  hidden,
-  source,
-  close,
-  addToDraft,
-  roomShareId,
-  questionRevision,
-  setup,
-}: Props) {
+function Question({ hidden, source, close, addToDraft, roomShareId, questionCheck, setup }: Props) {
   const { workspaceId } = source;
+  const questionRevision = questionCheck?.revision;
   const session = useWorkspaceSession();
   const draft = useWorkspaceQuery(session, {
     key: JSON.stringify(source),
@@ -83,10 +83,10 @@ function Question({
     if (draft.pending) setAllowEdits(false);
     if (questionRevision !== null) void refresh();
   }, [questionRevision, running, answer, draft.pending, refresh]);
-  const receivedRoom = questionRevision !== undefined;
+  const receivedRoom = questionCheck !== undefined;
   useLayoutEffect(() => {
     if (receivedRoom) setAllowEdits(false);
-  }, [receivedRoom, draft.value?.revision, draft.error]);
+  }, [receivedRoom, questionCheck?.hasEdit, draft.value?.revision, draft.error]);
 
   const draftKey = draft.value?.draftKey;
   useLayoutEffect(() => {
