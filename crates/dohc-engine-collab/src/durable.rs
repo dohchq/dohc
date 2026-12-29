@@ -1242,9 +1242,8 @@ pub fn compact_cached_after_commit(
         match crate::fold::step(store, cache, key, faults, now_ms) {
             Ok(true) => return,
             Ok(false) => {}
-            Err(error) => {
-                eprintln!("engine: Y.Doc compaction deferred: {}", error.code());
-                return;
+            Err(crate::fold::OnWriter(reason)) => {
+                eprintln!("engine: the writer folds a large note itself: {reason}");
             }
         }
     }

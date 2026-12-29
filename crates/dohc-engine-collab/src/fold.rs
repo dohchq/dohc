@@ -11,15 +11,19 @@
 //! note's head and snapshot sequences between two steps, and an unedited
 //! note's must not move under it.
 //!
+//! When the thread cannot do it, the writer folds the note as it does a small
+//! one, and [`OnWriter`] says why.
+//!
 //! Nothing here is trusted across the gap. The commit reads the snapshot and
 //! rows again, and writes only if they are, hash for hash, the ones the
 //! thread replayed. Rows appended meanwhile stay in the log past the new
 //! snapshot, as they do after any fold. Until that commit the log is
 //! untouched, so a crash loses only the work.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use dohc_engine_storage::{EngineStore, FaultInjector, TxnOutcome};
+use dohc_engine_storage::{get_binary_blob, EngineStore, FaultInjector, TxnOutcome};
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::doc_cache::{QueuedNote, WriterDocCache};
@@ -29,21 +33,54 @@ use crate::durable::{
 };
 use crate::error::CollabError;
 use crate::limits::{
-    DEFAULT_COMPACTION_THRESHOLD, MAX_UNFOLDED_UPDATES, MIN_BACKGROUND_FOLD_BYTES,
+    DEFAULT_COMPACTION_THRESHOLD, MAX_BACKGROUND_FOLD_BYTES, MAX_UNFOLDED_UPDATES,
+    MIN_BACKGROUND_FOLD_BYTES,
 };
 use crate::ydoc::Ydoc;
 use crate::DocKey;
 
-/// Folds kept at once, running or waiting for their note's next append.
+/// Folds one writer keeps, running or waiting for their note's next append,
+/// and fold threads the process runs at once, whichever writers began them.
 const MAX_FOLDS: usize = 2;
 /// Rows the writer applies to the rebuilt note itself. More go back to the
 /// thread, because each costs the writer as much as an append does.
 const WRITER_ROWS: usize = 2;
-/// How often rows go back to the thread before the writer takes them all.
+/// How often rows go back to the thread before the writer folds instead.
 const MAX_CATCH_UPS: u32 = 4;
 
 /// A stored row, by its sequence and the hash of its bytes.
 type Row = (i64, String);
+
+/// Why the writer must fold a large note itself.
+pub(crate) struct OnWriter(pub(crate) &'static str);
+
+impl From<CollabError> for OnWriter {
+    fn from(error: CollabError) -> Self {
+        OnWriter(error.code())
+    }
+}
+
+/// Leave to run one fold thread, held until that thread ends.
+struct Permit;
+
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+impl Permit {
+    fn take() -> Option<Self> {
+        RUNNING
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |running| {
+                (running < MAX_FOLDS).then_some(running + 1)
+            })
+            .ok()
+            .map(|_| Permit)
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Exactly what a fold replays.
 struct Source {
@@ -54,14 +91,23 @@ struct Source {
 }
 
 impl Source {
+    /// Read in one transaction. A log that stops short of the marker's head is
+    /// refused, as every load of the note refuses it: a fold would prune the
+    /// evidence.
     fn read(conn: &Connection, key: &DocKey) -> Result<Self, CollabError> {
         let marker = read_marker_in(conn, key)?.ok_or(CollabError::NoMarker)?;
         let snapshot = latest_snapshot(conn, key)?;
         let from = snapshot.as_ref().map_or(0, |(seq, _)| *seq);
+        let rows = updates_after(conn, key, from)?;
+        if rows.last().map(|(seq, _)| *seq) != Some(marker.head_update_seq) {
+            return Err(CollabError::Corrupt {
+                reason: "a fold's updates stop short of the marker head".to_owned(),
+            });
+        }
         Ok(Source {
             lineage_claim_id: marker.lineage_claim_id,
             lineage_epoch_tag: marker.lineage_epoch_tag,
-            rows: updates_after(conn, key, from)?,
+            rows,
             snapshot,
         })
     }
@@ -101,9 +147,38 @@ enum Outcome {
     Failed,
 }
 
-pub(crate) struct Fold {
+enum State {
+    Running(Receiver<Outcome>),
+    Done(Outcome),
+}
+
+struct Fold {
     key: DocKey,
-    outcome: Receiver<Outcome>,
+    state: State,
+    /// The cache's tick when it was seen to be done.
+    last_used: u64,
+}
+
+impl Fold {
+    /// Whether it is done.
+    fn poll(&mut self, tick: u64) -> bool {
+        if let State::Running(outcome) = &self.state {
+            let outcome = match outcome.try_recv() {
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Outcome::Failed,
+                Ok(outcome) => outcome,
+            };
+            self.state = State::Done(outcome);
+            self.last_used = tick;
+        }
+        true
+    }
+}
+
+/// Free `value` on another thread, as a large note's copies are slow to free.
+/// Without a thread they are freed here.
+pub(crate) fn free_elsewhere(value: impl Send + 'static) {
+    let _ = std::thread::Builder::new().spawn(move || drop(value));
 }
 
 /// The folds of one writer.
@@ -112,152 +187,162 @@ pub(crate) struct Folds(Vec<Fold>);
 
 impl Folds {
     pub(crate) fn forget(&mut self, key: &DocKey) {
-        self.0.retain(|fold| fold.key != *key);
+        if let Some(at) = self.0.iter().position(|fold| fold.key == *key) {
+            free_elsewhere(self.0.remove(at));
+        }
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.0.clear();
+    pub(crate) fn poll(&mut self, tick: u64) {
+        for fold in &mut self.0 {
+            fold.poll(tick);
+        }
     }
 
-    fn start(&mut self, key: &DocKey, work: impl FnOnce() -> Outcome + Send + 'static) -> bool {
+    /// The rebuilt notes that wait for an append: key, tick and encoded bytes
+    /// of the snapshot and the two documents built from it.
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = (&DocKey, u64, usize)> {
+        self.0.iter().filter_map(|fold| match &fold.state {
+            State::Done(Outcome::Ready(prepared)) => {
+                Some((&fold.key, fold.last_used, 3 * prepared.snapshot.len()))
+            }
+            _ => None,
+        })
+    }
+
+    fn keep(&mut self, key: &DocKey, state: State) {
+        self.0.push(Fold {
+            key: key.clone(),
+            state,
+            last_used: 0,
+        });
+    }
+
+    fn start(
+        &mut self,
+        key: &DocKey,
+        permit: Permit,
+        work: impl FnOnce() -> Outcome + Send + 'static,
+    ) -> Result<bool, OnWriter> {
         let (send, outcome) = std::sync::mpsc::sync_channel(1);
-        let spawned = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("dohc-note-fold".to_owned())
             .spawn(move || {
+                let _permit = permit;
                 let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
                 // Nobody receives it once the note was closed or reset.
                 let _ = send.send(done.unwrap_or(Outcome::Failed));
-            });
-        if spawned.is_ok() {
-            self.0.push(Fold {
-                key: key.clone(),
-                outcome,
-            });
-        }
-        spawned.is_ok()
+            })
+            .map_err(|_| OnWriter("the fold's thread did not start"))?;
+        self.keep(key, State::Running(outcome));
+        Ok(true)
     }
 }
 
-/// Move `key`'s fold on after an append. Whether that is all this append
-/// needs: `false` asks the caller to fold here and now, as it does for a
-/// small note, after a failure, and once the log reaches its bound.
+/// Move `key`'s fold on after an append. `true` when that is all this append
+/// needs. Otherwise the caller folds here and now: `false` for a note that
+/// needs no thread, and an error for one the thread could not fold.
 pub(crate) fn step(
     store: &mut EngineStore,
     cache: &mut WriterDocCache,
     key: &DocKey,
     faults: &dyn FaultInjector,
     now_ms: i64,
-) -> Result<bool, CollabError> {
+) -> Result<bool, OnWriter> {
     let marker = read_marker(store, key)?.ok_or(CollabError::NoMarker)?;
-    if marker.head_update_seq - marker.head_snapshot_seq < i64::from(DEFAULT_COMPACTION_THRESHOLD) {
+    let unfolded = marker.head_update_seq - marker.head_snapshot_seq;
+    if unfolded < i64::from(DEFAULT_COMPACTION_THRESHOLD) {
         return Ok(true);
     }
-    let now = store.read_with(|conn| Source::read(conn, key))?;
-    let at_bound = now.rows.len() >= MAX_UNFOLDED_UPDATES as usize;
+    let at_bound = unfolded >= i64::from(MAX_UNFOLDED_UPDATES);
     let folds = cache.folds.get_or_insert_with(Folds::default);
+    let mut prepared = None;
     if let Some(at) = folds.0.iter().position(|fold| fold.key == *key) {
-        let outcome = match folds.0[at].outcome.try_recv() {
-            Err(TryRecvError::Empty) if !at_bound => return Ok(true),
-            Err(_) => Outcome::Failed,
-            Ok(outcome) => outcome,
-        };
-        folds.0.remove(at);
-        match outcome {
-            Outcome::Failed => return Ok(false),
-            Outcome::Waiting => return Ok(!at_bound),
-            Outcome::Ready(prepared) => {
-                if let Some(rows) = prepared.source.rows_since(now, prepared.note.applied()) {
-                    return finish(store, cache, key, *prepared, rows, at_bound, faults, now_ms);
-                }
-                // The note was folded or reset meanwhile. Its next append
-                // starts over.
-                return Ok(!at_bound);
+        if !folds.0[at].poll(0) && !at_bound {
+            return Ok(true);
+        }
+        match folds.0.remove(at).state {
+            State::Running(_) => return Err(OnWriter("its fold still ran at the bound")),
+            State::Done(Outcome::Failed) => return Err(OnWriter("its fold failed")),
+            State::Done(Outcome::Waiting) if at_bound => {
+                return Err(OnWriter("it waits for an update at the bound"));
             }
+            State::Done(Outcome::Waiting) => return Ok(true),
+            State::Done(Outcome::Ready(ready)) => prepared = Some(ready),
         }
     }
-    if at_bound {
+    let now = store.read_with(|conn| {
+        let read = conn.unchecked_transaction().map_err(map_sql)?;
+        Source::read(&read, key)
+    })?;
+    if let Some(prepared) = prepared {
+        if let Some(rows) = prepared.source.rows_since(now, prepared.note.applied()) {
+            return finish(store, cache, key, prepared, rows, at_bound, faults, now_ms);
+        }
+        // The note was folded or reset meanwhile. Start over.
+        free_elsewhere(prepared);
+        return if at_bound {
+            Err(OnWriter("its log changed during its fold"))
+        } else {
+            Ok(true)
+        };
+    }
+    let replayed: Vec<Row> = now.snapshot.iter().chain(&now.rows).cloned().collect();
+    let bytes = store.read_with(|conn| stored_bytes(conn, &replayed))?;
+    if bytes < MIN_BACKGROUND_FOLD_BYTES {
         return Ok(false);
+    }
+    if at_bound {
+        return Err(OnWriter("its log reached the bound"));
+    }
+    if bytes > MAX_BACKGROUND_FOLD_BYTES {
+        return Err(OnWriter("it is over the byte budget"));
     }
     if folds.0.len() >= MAX_FOLDS {
         // One that ended waits for an append its note may never get.
-        let Some(ended) = folds
-            .0
-            .iter()
-            .position(|fold| !matches!(fold.outcome.try_recv(), Err(TryRecvError::Empty)))
-        else {
+        let Some(ended) = folds.0.iter_mut().position(|fold| fold.poll(0)) else {
             return Ok(true);
         };
-        folds.0.remove(ended);
+        free_elsewhere(folds.0.remove(ended));
     }
-    let Some(blobs) = store.read_with(|conn| large_note_blobs(conn, &now))? else {
-        return Ok(false);
+    let Some(permit) = Permit::take() else {
+        return Ok(true);
     };
+    let blobs = store.read_with(|conn| read_blobs(conn, &replayed))?;
     let owned = key.clone();
-    Ok(folds.start(key, move || prepare(owned, now, blobs)))
+    folds.start(key, permit, move || prepare(owned, now, blobs))
 }
 
-/// The bytes `source` names, in replay order, or `None` for a note small
-/// enough to fold on the writer.
-fn large_note_blobs(
-    conn: &Connection,
-    source: &Source,
-) -> Result<Option<Vec<Vec<u8>>>, CollabError> {
-    let shas: Vec<&str> = source
-        .snapshot
-        .iter()
-        .chain(&source.rows)
-        .map(|(_, sha)| sha.as_str())
-        .collect();
-    let mut bytes = 0;
+/// What `rows` hold, before any of it is read.
+fn stored_bytes(conn: &Connection, rows: &[Row]) -> Result<usize, CollabError> {
     let mut size = conn
-        .prepare_cached("SELECT length(bytes) FROM binary_blobs WHERE sha256 = ?1")
+        .prepare_cached("SELECT byte_length FROM binary_blobs WHERE sha256 = ?1")
         .map_err(map_sql)?;
-    for sha in &shas {
+    let mut bytes = 0;
+    for (_, sha) in rows {
         let length: Option<i64> = size
             .query_row([sha], |row| row.get(0))
             .optional()
             .map_err(map_sql)?;
         bytes += length.unwrap_or(0) as usize;
     }
-    if bytes < MIN_BACKGROUND_FOLD_BYTES {
-        return Ok(None);
-    }
-    read_blobs(conn, shas.into_iter()).map(Some)
+    Ok(bytes)
 }
 
-/// Stored bytes, not yet checked against their hashes.
-fn read_blobs<'a>(
-    conn: &Connection,
-    shas: impl Iterator<Item = &'a str>,
-) -> Result<Vec<Vec<u8>>, CollabError> {
-    let mut read = conn
-        .prepare_cached("SELECT bytes FROM binary_blobs WHERE sha256 = ?1")
-        .map_err(map_sql)?;
-    shas.map(|sha| read.query_row([sha], |row| row.get(0)).map_err(map_sql))
+/// The bytes of `rows`, checked against their stored lengths and hashes.
+fn read_blobs(conn: &Connection, rows: &[Row]) -> Result<Vec<Vec<u8>>, CollabError> {
+    rows.iter()
+        .map(|(seq, sha)| {
+            get_binary_blob(conn, sha)?.ok_or_else(|| CollabError::Corrupt {
+                reason: format!("blob {sha} missing at seq {seq}"),
+            })
+        })
         .collect()
 }
 
-fn hashes_match(rows: &[Row], blobs: &[Vec<u8>]) -> bool {
-    rows.len() == blobs.len()
-        && rows
-            .iter()
-            .zip(blobs)
-            .all(|((_, sha), bytes)| crate::hex_sha256(bytes) == *sha)
-}
-
 fn prepare(key: DocKey, source: Source, blobs: Vec<Vec<u8>>) -> Outcome {
-    let replayed: Vec<Row> = source
-        .snapshot
-        .iter()
-        .chain(&source.rows)
-        .cloned()
-        .collect();
-    let Some((up_to, _)) = replayed.last().cloned() else {
+    let Some((up_to, _)) = source.rows.last().cloned() else {
         return Outcome::Failed;
     };
-    if !hashes_match(&replayed, &blobs) {
-        return Outcome::Failed;
-    }
     let doc = Ydoc::wire();
     for bytes in &blobs {
         if doc.apply(bytes).is_err() {
@@ -302,27 +387,39 @@ fn finish(
     store: &mut EngineStore,
     cache: &mut WriterDocCache,
     key: &DocKey,
-    mut prepared: Prepared,
+    mut prepared: Box<Prepared>,
     rows: Vec<Row>,
     at_bound: bool,
     faults: &dyn FaultInjector,
     now_ms: i64,
-) -> Result<bool, CollabError> {
-    let blobs =
-        store.read_with(|conn| read_blobs(conn, rows.iter().map(|(_, sha)| sha.as_str())))?;
-    if rows.len() > WRITER_ROWS && prepared.catch_ups < MAX_CATCH_UPS && !at_bound {
-        prepared.catch_ups += 1;
+) -> Result<bool, OnWriter> {
+    let catch_up = rows.len() > WRITER_ROWS;
+    if catch_up && (at_bound || prepared.catch_ups >= MAX_CATCH_UPS) {
+        return Err(OnWriter("its edits outran its fold"));
+    }
+    let bytes = store.read_with(|conn| stored_bytes(conn, &rows))?;
+    if prepared.snapshot.len() + bytes > MAX_BACKGROUND_FOLD_BYTES {
+        return Err(OnWriter("it is over the byte budget"));
+    }
+    if catch_up {
         let folds = cache.folds.get_or_insert_with(Folds::default);
-        return Ok(folds.start(key, move || {
-            if take_rows(&mut prepared.note, &rows, &blobs) {
-                Outcome::Ready(Box::new(prepared))
+        let Some(permit) = Permit::take() else {
+            folds.keep(key, State::Done(Outcome::Ready(prepared)));
+            return Ok(true);
+        };
+        let blobs = store.read_with(|conn| read_blobs(conn, &rows))?;
+        prepared.catch_ups += 1;
+        return folds.start(key, permit, move || {
+            if take_rows(&mut prepared.note, &blobs) {
+                Outcome::Ready(prepared)
             } else {
                 Outcome::Failed
             }
-        }));
+        });
     }
-    if !take_rows(&mut prepared.note, &rows, &blobs) {
-        return Ok(false);
+    let blobs = store.read_with(|conn| read_blobs(conn, &rows))?;
+    if !take_rows(&mut prepared.note, &blobs) {
+        return Err(OnWriter("a later edit did not apply to its fold"));
     }
     let written = store.write_with(faults, |tx| -> Result<bool, CollabError> {
         let unchanged = prepared
@@ -343,19 +440,18 @@ fn finish(
     })?;
     match written {
         TxnOutcome::Committed(true) => cache.install_folded(store, key, prepared.note),
-        TxnOutcome::Committed(false) => return Ok(false),
+        TxnOutcome::Committed(false) => return Err(OnWriter("its log changed at the commit")),
         // The fold may or may not be durable.
         TxnOutcome::Crashed { .. } => cache.remove(key),
     }
     Ok(true)
 }
 
-/// Apply `rows` to `note` as their appends did.
-fn take_rows(note: &mut QueuedNote, rows: &[Row], blobs: &[Vec<u8>]) -> bool {
-    hashes_match(rows, blobs)
-        && blobs
-            .iter()
-            .all(|bytes| matches!(note.take_update(bytes), Ok(true)))
+/// Apply later updates to `note` as their appends did.
+fn take_rows(note: &mut QueuedNote, blobs: &[Vec<u8>]) -> bool {
+    blobs
+        .iter()
+        .all(|bytes| matches!(note.take_update(bytes), Ok(true)))
 }
 
 #[cfg(test)]
@@ -414,10 +510,9 @@ mod tests {
 
         /// Append until a fold off the writer has begun.
         fn write_until_folding(&mut self) {
-            while self.sequences().0 < i64::from(DEFAULT_COMPACTION_THRESHOLD) {
+            while self.folding() == 0 {
                 self.write("a", &NoFaults);
             }
-            assert_eq!(self.folding(), 1);
             assert_eq!(self.sequences().1, 0, "the writer folded the note itself");
         }
 
@@ -425,17 +520,36 @@ mod tests {
             self.cache.folds.as_ref().expect("folds").0.len()
         }
 
-        fn swap_outcome(&mut self, outcome: Receiver<Outcome>) -> Receiver<Outcome> {
+        fn swap_state(&mut self, state: State) -> State {
             let folds = self.cache.folds.as_mut().expect("folds");
-            std::mem::replace(&mut folds.0[0].outcome, outcome)
+            std::mem::replace(&mut folds.0[0].state, state)
         }
 
         /// Wait for the fold under way without taking its result.
         fn wait_for_fold(&mut self) {
-            let (send, receive) = std::sync::mpsc::sync_channel(1);
-            let running = self.swap_outcome(receive);
-            let outcome = running.recv().expect("the fold's thread answers");
-            send.send(outcome).expect("kept");
+            let done = match self.swap_state(State::Done(Outcome::Failed)) {
+                State::Running(running) => running.recv().expect("the fold's thread answers"),
+                State::Done(outcome) => outcome,
+            };
+            self.swap_state(State::Done(done));
+        }
+
+        /// Append `edits` while the fold under way has no result yet.
+        fn write_during_fold(&mut self, edits: usize) {
+            self.wait_for_fold();
+            let (_running, held) = std::sync::mpsc::sync_channel(1);
+            let done = self.swap_state(State::Running(held));
+            for _ in 0..edits {
+                self.write("b", &NoFaults);
+            }
+            self.swap_state(done);
+        }
+
+        fn execute(&mut self, sql: &str) {
+            let done = self
+                .store
+                .write_with(&NoFaults, |tx| tx.execute(sql, []).map_err(map_sql));
+            done.expect("sql");
         }
 
         fn sequences(&self) -> (i64, i64) {
@@ -468,17 +582,8 @@ mod tests {
             let mut note = Note::new("fold-during");
             note.write_until_folding();
             let folded = note.sequences().0;
-            // Hold the result back until every edit is in.
-            let (_running, held) = std::sync::mpsc::sync_channel(1);
-            let outcome = note.swap_outcome(held);
-            for _ in 0..during {
-                note.write("b", &NoFaults);
-            }
-            note.swap_outcome(outcome);
-            for _ in 0..=MAX_CATCH_UPS + 1 {
-                if note.sequences().1 > 0 {
-                    break;
-                }
+            note.write_during_fold(during);
+            while note.sequences().1 == 0 {
                 note.wait_for_fold();
                 note.write("c", &NoFaults);
             }
@@ -501,9 +606,11 @@ mod tests {
         ] {
             let mut note = Note::new("fold-kill");
             note.write_until_folding();
-            note.wait_for_fold();
+            note.write_during_fold(1);
             let (store, cache) = (&mut note.store, &mut note.cache);
-            step(store, cache, &note.key, &CrashAt(point), 4).expect("a kill is not an error");
+            step(store, cache, &note.key, &CrashAt(point), 4)
+                .ok()
+                .expect("a kill is not an error");
             note.assert_nothing_lost();
             note.write("e", &NoFaults);
             note.assert_nothing_lost();
@@ -515,15 +622,43 @@ mod tests {
         let mut note = Note::new("fold-replaced");
         note.write_until_folding();
         note.wait_for_fold();
-        // As a session's close does.
-        maybe_compact(&mut note.store, &note.key, 0, &NoFaults, 4).expect("fold");
+        let (folded, _) = note.sequences();
+        // As a local note's close does: the same marker, back at sequence 0.
+        note.execute("DELETE FROM ydoc_updates");
+        note.execute("UPDATE ydoc_docs SET head_update_seq = 0");
         note.cache.remove(&note.key);
-        let (_, snapshot) = note.sequences();
-        for _ in 0..DEFAULT_COMPACTION_THRESHOLD {
+        note.doc = Ydoc::wire();
+        note.write(&"y".repeat(MIN_BACKGROUND_FOLD_BYTES), &NoFaults);
+        while note.sequences().0 < folded {
             note.write("f", &NoFaults);
         }
-        assert_eq!(note.sequences().1, snapshot, "the stale fold was committed");
+        assert_eq!(note.folding(), 0, "the stale fold was kept");
+        assert_eq!(note.sequences().1, 0, "the stale fold was committed");
         note.assert_nothing_lost();
+    }
+
+    #[test]
+    fn a_log_that_lost_its_last_update_is_never_folded() {
+        for folded_before_the_loss in [false, true] {
+            let mut note = Note::new("fold-torn");
+            note.write_until_folding();
+            note.wait_for_fold();
+            if !folded_before_the_loss {
+                note.cache.folds = None;
+            }
+            note.execute(
+                "DELETE FROM ydoc_updates WHERE seq = \
+                 (SELECT head_update_seq FROM ydoc_docs)",
+            );
+            let refused = step(&mut note.store, &mut note.cache, &note.key, &NoFaults, 4);
+            let corrupt = CollabError::Corrupt {
+                reason: String::new(),
+            };
+            assert_eq!(refused.err().map(|on| on.0), Some(corrupt.code()));
+            // The writer's own fold then reports it, as it always has.
+            maybe_compact(&mut note.store, &note.key, 64, &NoFaults, 4).expect_err("torn");
+            assert_eq!(note.sequences().1, 0);
+        }
     }
 
     #[test]
@@ -532,7 +667,7 @@ mod tests {
         note.write_until_folding();
         // A fold that never ends.
         let (_running, outcome) = std::sync::mpsc::sync_channel(1);
-        note.swap_outcome(outcome);
+        note.swap_state(State::Running(outcome));
         for _ in 0..MAX_UNFOLDED_UPDATES {
             note.write("g", &NoFaults);
             let (head, snapshot) = note.sequences();

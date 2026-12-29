@@ -40,6 +40,11 @@ pub const DEFAULT_COMPACTION_THRESHOLD: u32 = 64;
 /// folded off the writer thread. A smaller one folds on it.
 pub(crate) const MIN_BACKGROUND_FOLD_BYTES: usize = 128 * 1024;
 
+/// The most stored bytes a fold off the writer copies out. A larger note folds
+/// on the writer, which reads one update at a time. A 460 KiB note with 50,000
+/// edits was measured to hold 1.4 MiB.
+pub(crate) const MAX_BACKGROUND_FOLD_BYTES: usize = 8 * 1024 * 1024;
+
 /// The most updates a note keeps unfolded while a fold off the writer runs.
 /// At this many the writer folds the note itself, however long that takes.
 /// Steady typing on one CPU was measured to leave 171. A 460 KiB note opens as

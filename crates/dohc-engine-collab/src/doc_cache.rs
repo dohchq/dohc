@@ -422,6 +422,7 @@ enum Resident {
     Entry,
     OwnerDraft,
     QueuedNote,
+    Fold,
 }
 
 /// The single-writer-thread cache. `!Send` on purpose (it caches `Ydoc`s); it
@@ -1043,9 +1044,7 @@ impl WriterDocCache {
     pub(crate) fn install_folded(&mut self, store: &EngineStore, key: &DocKey, note: QueuedNote) {
         if let Some(replaced) = self.entries.remove(key) {
             self.removes += 1;
-            // Freeing two copies of a large note is slow too. Without a
-            // thread they are freed here.
-            let _ = std::thread::Builder::new().spawn(move || drop(replaced));
+            crate::fold::free_elsewhere(replaced);
         }
         self.remove(key);
         let Ok(Some(current)) = store.read_with(|conn| CacheTuple::read_current(conn, key)) else {
@@ -1105,15 +1104,13 @@ impl WriterDocCache {
         }
     }
 
-    /// Drop every entry. Always safe.
+    /// Drop every entry. Always safe. Folds under way stay: their commit checks
+    /// the stored log itself.
     pub fn clear(&mut self) {
         self.removes += (self.entries.len() + self.owner_drafts.len()) as u64;
         self.entries.clear();
         self.owner_drafts.clear();
         self.queued_note = None;
-        if let Some(folds) = &mut self.folds {
-            folds.clear();
-        }
     }
 
     /// Mark `key` as an open live session: its entry is evicted last.
@@ -1215,7 +1212,12 @@ impl WriterDocCache {
             .map(|entry| entry.approx_bytes)
             .chain(self.owner_drafts.values().map(|entry| entry.approx_bytes))
             .chain(self.queued_note.iter().map(|note| note.approx_bytes))
+            .chain(self.waiting_folds().map(|(_, _, bytes)| bytes))
             .sum()
+    }
+
+    fn waiting_folds(&self) -> impl Iterator<Item = (&DocKey, u64, usize)> {
+        self.folds.iter().flat_map(|folds| folds.waiting())
     }
 
     fn resident(&self) -> usize {
@@ -1225,6 +1227,10 @@ impl WriterDocCache {
     /// LRU eviction under the entry cap and byte budget; pinned (live-session)
     /// entries evict last, but the caps hold absolutely.
     fn evict_to_budget(&mut self) {
+        let tick = self.tick.get();
+        if let Some(folds) = &mut self.folds {
+            folds.poll(tick);
+        }
         while self.resident() > MAX_ENTRIES || self.total_bytes() > self.max_total_bytes() {
             let victim = self
                 .entries
@@ -1240,6 +1246,10 @@ impl WriterDocCache {
                         .iter()
                         .map(|note| (&note.key, note.last_used, Resident::QueuedNote)),
                 )
+                .chain(
+                    self.waiting_folds()
+                        .map(|(key, tick, _)| (key, tick, Resident::Fold)),
+                )
                 .min_by_key(|(key, tick, _)| (self.pinned.contains(*key), *tick))
                 .map(|(key, _, kind)| (key.clone(), kind));
             let Some((victim, kind)) = victim else {
@@ -1249,6 +1259,11 @@ impl WriterDocCache {
                 Resident::Entry => drop(self.entries.remove(&victim)),
                 Resident::OwnerDraft => drop(self.owner_drafts.remove(&victim)),
                 Resident::QueuedNote => self.queued_note = None,
+                Resident::Fold => {
+                    if let Some(folds) = &mut self.folds {
+                        folds.forget(&victim);
+                    }
+                }
             }
             self.removes += 1;
         }
