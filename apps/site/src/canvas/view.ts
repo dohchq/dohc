@@ -259,7 +259,7 @@ export function widgetHtml(widget: Widget, canvas: Canvas, lists: Lists): string
   const [x, y, w, h] = widget.box;
   const [px, py, pw, ph] = widget.phone;
   const title = esc(widget.title);
-  return `<article class="cx-card" data-widget="${widget.id}" data-kind="${widget.kind}" aria-label="${title}" style="--x:${x};--y:${y};--w:${w};--h:${h};--px:${px};--py:${py};--pw:${pw};--ph:${ph}"><header class="cx-head"><button type="button" class="cx-grip" aria-label="${title}. Use arrow keys to move. Hold Alt and use arrow keys to resize">${icon(widgetIcon(widget))}<span>${title}</span></button><button type="button" class="cx-icon" data-more aria-expanded="false" aria-label="${title} options">${icon("more")}</button></header><div class="cx-body">${bodyHtml(widget, canvas, lists)}</div><i class="cx-resize" aria-hidden="true"></i></article>`;
+  return `<article class="cx-card" data-widget="${widget.id}" data-kind="${widget.kind}" aria-label="${title}" style="--x:${x};--y:${y};--w:${w};--h:${h};--px:${px};--py:${py};--pw:${pw};--ph:${ph}"><header class="cx-head"><button type="button" class="cx-grip" aria-label="${title}. Use arrow keys to move. Hold Alt and use arrow keys to resize">${icon(widgetIcon(widget))}<span>${title}</span>${widget.kind === "thread" ? "<small>T3 Code</small>" : ""}</button><button type="button" class="cx-icon" data-more aria-expanded="false" aria-label="${title} options">${icon("more")}</button></header><div class="cx-body">${bodyHtml(widget, canvas, lists)}</div><i class="cx-resize" aria-hidden="true"></i></article>`;
 }
 
 export function planeHtml(canvas: Canvas, lists: Lists): string {

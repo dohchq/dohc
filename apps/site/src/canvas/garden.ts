@@ -25,7 +25,7 @@ export function threadHtml(widget: Widget, { threads }: Canvas, place: string) {
   const thread = threads![id]!;
   const said = (thread.said ?? []).map((text) => `<p>${esc(text)}</p>`).join("");
   const asks = thread.state === "asks";
-  return `<div class="cx-thread" data-state="${thread.state}"><p class="cx-thread-top">T3 Code<b>${STATES[thread.state]}</b></p>${said}${asks ? `<p class="cx-question">${esc(thread.question!)}</p>${choicesHtml(id, thread, place)}` : ""}${thread.answer ? `<p class="cx-yours">${esc(thread.answer)}</p>` : ""}${thread.reply ? `<p>${esc(thread.reply)}</p>` : ""}</div>`;
+  return `<div class="cx-thread" data-state="${thread.state}"><p class="cx-thread-top">${STATES[thread.state]}</p>${said}${asks ? `<p class="cx-question">${esc(thread.question!)}</p>${choicesHtml(id, thread, place)}` : ""}${thread.answer ? `<p class="cx-yours">${esc(thread.answer)}</p>` : ""}${thread.reply ? `<p>${esc(thread.reply)}</p>` : ""}</div>`;
 }
 
 const PLANTS = [

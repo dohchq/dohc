@@ -428,7 +428,7 @@ export const words = {
   ask: "Ask my agent",
   askButton: "Ask Claude Code",
   askWorking: "Working…",
-  answerAgent: "Answer your <span>T3 Code </span>agent",
+  answerAgent: "Answer your agent",
   library: "Library",
   reset: "Reset demo",
 };

@@ -367,7 +367,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       if (body && body.innerHTML !== html) repaint(body, html);
     }
     if (!waits) tabs.querySelector(".cx-needs")?.remove();
-    if (hint) hint.innerHTML = waits ? words.answerAgent : "Try the print fair";
+    if (hint) hint.textContent = waits ? words.answerAgent : "Try the print fair";
   }
   /** Adds a message to a canvas's Room, without touching what someone is typing there. */
   function post(home: Canvas, who: string, text: string) {
@@ -445,10 +445,12 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     }
     const choice = find()!;
     const card = cardOf(choice)!;
-    const message = choice.closest("li");
-    if (message)
-      message.parentElement!.scrollTop =
-        message.offsetTop - card.querySelector("ul")!.offsetTop - 14;
+    const messages = choice.closest("ul");
+    if (messages) {
+      const { offsetTop, offsetHeight } = choice.parentElement!;
+      messages.scrollTop =
+        offsetTop + offsetHeight + 14 - messages.offsetTop - messages.clientHeight;
+    }
     reveal(choice, card);
     choice.focus({ preventScroll: true });
     raise(card);

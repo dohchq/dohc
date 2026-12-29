@@ -144,6 +144,7 @@
 .cx .cx-grip { font-size: 15px; font-weight: 610; letter-spacing: -.025em; }
 .cx-grip span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cx-grip svg { flex: none; }
+.cx-grip small { flex: none; font-size: 12.5px; font-weight: 500; letter-spacing: 0; color: var(--cx-muted); }
 .cx-card[data-lift] .cx-grip { cursor: grabbing; }
 .cx-icon {
   display: grid;
@@ -400,10 +401,9 @@
 
 .cx-thread { padding: 13px 16px 16px; }
 .cx-thread p + p { margin-top: 8px; }
-.cx-thread-top { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--cx-muted); }
-.cx-thread-top b { font-weight: 620; }
-.cx-thread[data-state='asks'] .cx-thread-top b { color: var(--cx-accent); }
-.cx-thread[data-state='done'] .cx-thread-top b { color: light-dark(#14654a, #96dcbd); }
+.cx-thread-top { font-size: 12.5px; font-weight: 620; color: var(--cx-muted); }
+.cx-thread[data-state='asks'] .cx-thread-top { color: var(--cx-accent); }
+.cx-thread[data-state='done'] .cx-thread-top { color: light-dark(#14654a, #96dcbd); }
 .cx-body:has([data-state='asks']) { box-shadow: 0 0 0 2.5px var(--cx-accent), 0 12px 26px -15px var(--cx-depth); }
 .cx-plane:has([data-spot]) .cx-card:not([data-spot]) { opacity: .28; }
 .cx-card[data-spot] { scale: 1.06; }
@@ -504,7 +504,6 @@
     .garden h4 { margin: 15px 13px 0; font-size: 14px; }
     .garden[data-page='release'] ul { padding: 0 13px 8px; }
     .garden[data-page='release'] li { padding: 1px 0; font-size: 12px; }
-    [data-hint='garden'] span { display: none; }
   }
 }
 @media (max-width: 350px) {
