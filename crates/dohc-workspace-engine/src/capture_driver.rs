@@ -2194,12 +2194,16 @@ fn retry_quarantine(
     };
 }
 
-/// Whether the file at `path` can be opened now, or is gone.
+/// Whether the scanner can try this path again. Opening a directory as a
+/// regular file fails on Windows, and opening a special file can block.
 fn readable_or_gone(path: &Path) -> bool {
-    match std::fs::File::open(path) {
-        Ok(_) => true,
-        Err(error) => absent_error(&error),
-    }
+    let readable = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::read_dir(path).map(drop),
+        Ok(meta) if meta.is_file() => std::fs::File::open(path).map(drop),
+        Ok(_) => return true,
+        Err(error) => Err(error),
+    };
+    readable.is_ok() || readable.is_err_and(|error| absent_error(&error))
 }
 
 /// The real filesystem-backed environment.
@@ -2564,6 +2568,7 @@ impl RealEnv {
             events: self.events.clone(),
             apply_probe: self.apply_probe.clone(),
             import_priority: None,
+            seeded_baseline: false,
             layer_rules: None,
         }
     }
@@ -2574,9 +2579,11 @@ impl RealEnv {
         &self,
         provenance: &CaptureProvenance,
         early_import: bool,
+        seed_loaded: bool,
     ) -> ApplyRunContext<'_> {
         ApplyRunContext {
             import_priority: early_import.then(|| Arc::clone(&self.import_priority)),
+            seeded_baseline: seed_loaded,
             ..self.apply_context_with(provenance.clone())
         }
     }
@@ -2916,7 +2923,7 @@ impl DriverEnv for RealEnv {
                 let mut left = BTreeSet::new();
                 note_found(&mut left, &initial.run);
                 let applied = apply_run(
-                    self.initial_apply_context(&provenance, early_import),
+                    self.initial_apply_context(&provenance, early_import, seed_loaded),
                     &fresh.files.handle(),
                     initial,
                     &initial_cancel,
@@ -2933,10 +2940,7 @@ impl DriverEnv for RealEnv {
                 // forever. New files the scan could not read don't hold it:
                 // their later capture never replaces a caller's write.
                 let mut attempts = 0;
-                while !settled
-                    && (unread_new.is_empty() || !seed_loaded)
-                    && attempts < BASELINE_SETTLE_ATTEMPTS
-                {
+                while !settled && unread_new.is_empty() && attempts < BASELINE_SETTLE_ATTEMPTS {
                     attempts += 1;
                     if let Some(probe) = &self.apply_probe {
                         probe.record_baseline_retry();
@@ -2969,7 +2973,7 @@ impl DriverEnv for RealEnv {
                         Ok(run) => {
                             note_found(&mut left, &run.run);
                             let applied = apply_run(
-                                self.initial_apply_context(&provenance, early_import),
+                                self.initial_apply_context(&provenance, early_import, seed_loaded),
                                 &fresh.files.handle(),
                                 run,
                                 &initial_cancel,
@@ -3366,6 +3370,7 @@ pub(crate) async fn reconcile_full_for_switch(
                 events,
                 apply_probe: None,
                 import_priority: None,
+                seeded_baseline: false,
                 layer_rules: None,
             };
             let applied = apply_bound_run_with_handle(
@@ -3627,6 +3632,8 @@ struct ApplyRunContext<'a> {
     apply_probe: Option<CaptureApplyProbe>,
     /// Set only for a fresh import's baseline.
     import_priority: Option<Arc<ImportPriority>>,
+    /// Only a baseline with a loaded manifest can prove unread paths are new.
+    seeded_baseline: bool,
     /// For a live pass, the rules the last pass captured under.
     layer_rules: Option<Arc<PolicyState>>,
 }
@@ -3652,6 +3659,7 @@ fn test_apply_context<'a>(
         events: EngineEvents::default(),
         apply_probe: None,
         import_priority: None,
+        seeded_baseline: false,
         layer_rules: None,
     }
 }
@@ -3998,6 +4006,7 @@ async fn apply_bound_run_with_handle(
         events,
         apply_probe,
         import_priority,
+        seeded_baseline,
         layer_rules,
     } = context;
     let live = layer_rules.is_some();
@@ -4190,6 +4199,9 @@ async fn apply_bound_run_with_handle(
     let params = sink_params(version_id.clone(), provenance);
     let written_collection_paths = written_collection_record_paths(root, &plan);
     let writes_collection_records = !written_collection_paths.is_empty();
+    // A failed path at or above a tracked file leaves an unconfirmed removal.
+    let unread_baseline =
+        seeded_baseline && !plan.degraded_paths.is_empty() && plan.unconfirmed_removed.is_empty();
     // Each accepted operation finishes before the worker checks cancellation.
     // The unapplied suffix remains dirty for the next reconcile.
     let apply_plan = plan.clone();
@@ -4261,32 +4273,37 @@ async fn apply_bound_run_with_handle(
                 .cloned(),
         );
         let mut collection_release_generation = 0;
-        let collections =
-            if result.failed_applies.is_empty() && !result.degraded && result.completed() {
-                let reconcile = if collection_reconcile_requested {
-                    Ok(true)
-                } else if written_collection_paths.is_empty() {
-                    Ok(false)
-                } else {
-                    sink.collection_record_id_mismatch(written_collection_paths)
-                };
-                match reconcile {
-                    Ok(true) => {
-                        collection_release_generation =
-                            apply_leases.release_generation(&apply_workspace);
-                        Some(reconcile_collections_after_backfill(
-                            &sink,
-                            &apply_cancel,
-                            &apply_events,
-                            &apply_workspace,
-                        ))
-                    }
-                    Ok(false) => None,
-                    Err(_) => Some(Err(CollectionReconcileFailure::Failed)),
-                }
+        // The open can finish with new files still unread. Reconcile the
+        // readable Collections before releasing it, just as on a clean pass.
+        let unread_baseline = unread_baseline && !sink.policy_held();
+        let collections = if result.failed_applies.is_empty()
+            && result.completed()
+            && (!result.degraded || unread_baseline)
+        {
+            let reconcile = if collection_reconcile_requested {
+                Ok(true)
+            } else if written_collection_paths.is_empty() {
+                Ok(false)
             } else {
-                None
+                sink.collection_record_id_mismatch(written_collection_paths)
             };
+            match reconcile {
+                Ok(true) => {
+                    collection_release_generation =
+                        apply_leases.release_generation(&apply_workspace);
+                    Some(reconcile_collections_after_backfill(
+                        &sink,
+                        &apply_cancel,
+                        &apply_events,
+                        &apply_workspace,
+                    ))
+                }
+                Ok(false) => None,
+                Err(_) => Some(Err(CollectionReconcileFailure::Failed)),
+            }
+        } else {
+            None
+        };
         CaptureThreadOutcome {
             plan: apply_plan,
             result,
@@ -4338,6 +4355,7 @@ async fn apply_bound_run_with_handle(
         collection_result,
         Some(Err(CollectionReconcileFailure::BusyBudgetExhausted))
     );
+    let collection_failed = matches!(collection_result, Some(Err(_)));
     match collection_result {
         Some(Ok(lease_held)) => {
             status.record_collection_reconciliation(lease_held, collection_release_generation);
@@ -4542,10 +4560,10 @@ async fn apply_bound_run_with_handle(
     } else {
         None
     };
-    // A failed path at or above a tracked file leaves an unconfirmed removal.
-    let unread_new = if completed
+    let unread_new = if unread_baseline
+        && completed
         && result.failed_applies.is_empty()
-        && plan.unconfirmed_removed.is_empty()
+        && !collection_failed
         && !recoveries_failed
         && !sink_policy_held
     {
