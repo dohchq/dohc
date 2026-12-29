@@ -39,6 +39,31 @@ fn only_a_look_the_open_waits_for_uses_the_opening_bounds() {
     }
 }
 
+/// A large import outlasts the limit many times over, so only silence may end
+/// it, and silence always does.
+#[tokio::test(start_paused = true)]
+async fn an_import_ends_early_only_after_it_stops_making_progress() {
+    let status = DriverStatus::default();
+    let stalled = import_stalled(|| status.import_commits.load(Ordering::Relaxed));
+    tokio::pin!(stalled);
+    let just_under = EARLY_IMPORT_STALL_LIMIT - 2 * EARLY_IMPORT_STALL_POLL;
+    for _ in 0..5 {
+        assert!(
+            tokio::time::timeout(just_under, &mut stalled)
+                .await
+                .is_err(),
+            "an import that still commits is not cut off"
+        );
+        status.import_commits.fetch_add(1, Ordering::Relaxed);
+    }
+    tokio::time::timeout(
+        EARLY_IMPORT_STALL_LIMIT + 2 * EARLY_IMPORT_STALL_POLL,
+        stalled,
+    )
+    .await
+    .expect("an import that stopped committing is cut off");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_first_layer_start_releases_link_drain_in_the_open_workspace() {
     use dohc_engine_storage::{EngineStore, NoFaults};
