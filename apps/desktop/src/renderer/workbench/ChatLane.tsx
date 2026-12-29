@@ -48,7 +48,13 @@ import { agentMentionId, type Agent } from "../../settings/userSettings";
 import { useAgentOffer } from "./AgentOffer";
 import { AgentThreadLines } from "./AgentThreadLines";
 import { changeFileOf, DecisionStatus } from "./ChatPosts";
-import { DECLINE_POLL_BODY, MultiPollDock, takeAnswers, useBatchPolls } from "./MultiPollDock";
+import {
+  DECLINE_POLL_BODY,
+  MultiPollDock,
+  takeAnswers,
+  useBatchPolls,
+  writtenPollAnswers,
+} from "./MultiPollDock";
 import { CollectionChangeCard } from "./CollectionChangeCard";
 import {
   DispatchAnnouncement,
@@ -311,6 +317,7 @@ export function ChatLane(props: {
   const conversation = `group:${channelId}`;
   const onLocalPost = room.onLocalPost;
   const send = useCallback(() => {
+    if (props.privateRoom && pending.sessionState !== "ready") return;
     const body = text.get().trim();
     if (body.length === 0) return;
     const asked = openPollChoices(poll);
@@ -337,6 +344,7 @@ export function ChatLane(props: {
     channelId,
     conversation,
     pending,
+    props.privateRoom,
     poll,
     setPoll,
     text,
@@ -872,6 +880,10 @@ export function ChatLane(props: {
       // adopted it, keep the Room controls that can reveal it again.
       const linked =
         comparison && !Object.hasOwn(batch.stored, message.id) && decision?.state === "open";
+      const localNotes =
+        decision?.state === "resolved" && !sending && Object.hasOwn(batch.stored, message.id)
+          ? writtenPollAnswers(batch.stored[message.id], decision.options)
+          : [];
       return (
         <>
           {props.privateRoom &&
@@ -942,6 +954,20 @@ export function ChatLane(props: {
               Show answer
             </button>
           ) : null}
+          {localNotes.length > 0 && (
+            <div className="mt-2 text-[13px]">
+              <p className="text-xs text-muted">Your draft on this computer</p>
+              {localNotes.map((note, index) => (
+                <blockquote
+                  key={index}
+                  className="my-1 whitespace-pre-wrap border-l-2 border-line pl-2 [overflow-wrap:anywhere]"
+                >
+                  {note}
+                </blockquote>
+              ))}
+              <GhostButton onClick={takeAnswers(answers, [message.id])}>Dismiss draft</GhostButton>
+            </div>
+          )}
           {message.work ? <WorkStatus testIdPrefix="chats-lane" work={message.work} /> : null}
           {saved && props.onOpenPath && (
             <RunFiles workspaceId={workspaceId} paths={saved} open={props.onOpenPath} />
@@ -992,6 +1018,7 @@ export function ChatLane(props: {
       props.onNotice,
       room.title,
       replyToChange,
+      answers,
       sending,
       batch.pollIds,
       batch.drafts,
@@ -1132,6 +1159,11 @@ export function ChatLane(props: {
               testIdPrefix="chats-lane"
               className="mx-5 mb-2"
             />
+            {props.privateRoom && pending.sessionState === "failed" && (
+              <RetryRow testId="chats-lane-session-retry" onRetry={pending.retrySession}>
+                dohc could not check who is signed in.
+              </RetryRow>
+            )}
             <TextDraftValue draft={text}>
               {(value) => (
                 <MentionComposer
@@ -1151,7 +1183,9 @@ export function ChatLane(props: {
                   }
                   // A private Room can post immediately. Starting the chat lane
                   // joins its oldest thread if history hasn't reached us yet.
-                  sendDisabled={Boolean(failed || (loading && !props.privateRoom))}
+                  sendDisabled={Boolean(
+                    failed || (props.privateRoom ? pending.sessionState !== "ready" : loading),
+                  )}
                   sendLabel="Send message"
                   candidates={props.mentionCandidates}
                   fileCandidates={props.fileCandidates}

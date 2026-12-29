@@ -478,7 +478,7 @@
 /* Keep the left gutter for block handles and list numbers. On narrow cards
    the right side only needs room for the table's add-column strip. */
 @container cv-markdown (width < 560px) {
-  .dohc-notion-editor, .dohc-page-header > :is(.dohc-page-identity,section) { padding-right:24px }
+  .dohc-notion-editor, .dohc-page-header > * { padding-right:24px }
   .dohc-page-identity { padding-top:8px }
   .dohc-page-header > section { padding-top:4px }
   .dohc-notion-editor > :is(h1,h2,h3):nth-child(1 of :not(.ProseMirror-widget)) { margin-top:0 }

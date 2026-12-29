@@ -231,7 +231,10 @@ export function createNeedsYouStack(options: {
     readChats(source, recover = []) {
       // Treat saved drafts as if their questions were here before this read.
       // The complete list ends them without ever offering another send.
-      for (const question of recover) cards.set(question.id, question);
+      if (source.whole) {
+        for (const question of recover)
+          if (!cards.has(question.id)) cards.set(question.id, question);
+      }
       read("chat", source);
     },
     readThreads: (source) => read("thread", source),

@@ -711,7 +711,10 @@ function ThreadQuestion(props: {
     void retry();
   };
   useLayoutEffect(() => {
-    if (listed) known.current = true;
+    // An approval replaces the question in the home list. On return the
+    // thread can show it again before the home has refreshed.
+    if (props.needsTool) known.current = false;
+    else if (listed) known.current = true;
     if (
       recover &&
       (document.activeElement === root.current || document.activeElement === document.body)
@@ -723,9 +726,18 @@ function ThreadQuestion(props: {
       props.answer();
       if (props.asked) void retry();
     }
-  }, [listed, retire, recover, retry, props.answer, props.asked, root, focus]);
+  }, [listed, retire, recover, retry, props.answer, props.asked, props.needsTool, root, focus]);
 
   const panel = useRef<HTMLDivElement>(null);
+  const recoveryPanel = useCallback(
+    (node: HTMLDivElement | null) => {
+      // The approval may finish in T3 while Close still has keyboard focus.
+      if (!node && panel.current?.contains(document.activeElement))
+        root.current?.focus({ preventScroll: true });
+      panel.current = node;
+    },
+    [root],
+  );
   const toggle = useRef<HTMLButtonElement>(null);
   const [view, setView] = useState<ThreadAnswerView>("loading");
   const holdsFocus = useCallback(
@@ -751,8 +763,9 @@ function ThreadQuestion(props: {
   if (recover)
     return (
       <div
+        key="recovery"
         className="cv-thread-answer"
-        ref={panel}
+        ref={recoveryPanel}
         onKeyDown={(event) => {
           if (event.key === "Escape" && !isComposingKey(event)) {
             event.stopPropagation();

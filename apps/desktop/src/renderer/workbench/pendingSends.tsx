@@ -268,6 +268,11 @@ function createStore(workspaceId: string) {
 
   return {
     workspaceId,
+    get sessionState() {
+      if (session.known && !session.changing) return "ready";
+      return session.readFailed ? "failed" : "checking";
+    },
+    retrySession: readSession,
     rows: (): readonly PendingSend[] => rows,
     visible: (row: PendingSend) =>
       row.state !== "lost" &&

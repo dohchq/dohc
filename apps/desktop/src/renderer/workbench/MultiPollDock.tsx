@@ -68,6 +68,23 @@ function readAnswers(saved: string): z.infer<typeof UnsentAnswers> {
 const saveAnswers = (answers: TextDraft, next: z.infer<typeof UnsentAnswers>) =>
   answers.set(Object.keys(next).length > 0 ? JSON.stringify(next) : "");
 
+// A phone can resolve the poll while this Room is closed. Keep the words
+// attached to their options, even those hidden by a later selection.
+export function writtenPollAnswers(
+  draft: UnsentAnswer | undefined,
+  options: readonly string[] = [],
+) {
+  if (!draft) return [];
+  const words: string[] = [];
+  for (const [index, note] of Object.entries(draft.notes)) {
+    if (!note.trim()) continue;
+    const label = options[Number(index)];
+    words.push(label ? choiceReplyBody(label, note) : note);
+  }
+  if (draft.other.trim()) words.push(draft.other);
+  return words;
+}
+
 // Once a poll has a comparison, both views use the same answer. Preserve
 // notes on the other options without ever adding them to the selected reply.
 export function roomPollAnswer(saved: string, messageId: string, options: readonly string[]) {
@@ -390,11 +407,13 @@ export function useBatchPolls(input: {
     [answers],
   );
   useEffect(() => {
-    const resolved = Object.keys(readAnswers(saved)).filter(
-      (id) => decisionsByMessage.get(id)?.state === "resolved",
+    if (answers.get() !== saved) return;
+    const resolved = Object.keys(stored).filter(
+      (id) =>
+        decisionsByMessage.get(id)?.state === "resolved" && !writtenPollAnswers(stored[id]).length,
     );
     if (resolved.length) takeAnswers(answers, resolved)();
-  }, [answers, decisionsByMessage, saved]);
+  }, [answers, decisionsByMessage, saved, stored]);
 
   useEffect(() => {
     setSticky(null);

@@ -20,6 +20,8 @@ const ChatDraft = z.object({
   // Option labels are arbitrary strings. Keep them as map entries, separate from the custom answer.
   notes: z.array(z.tuple([z.string(), z.string()])).optional(),
   text: z.string(),
+  // The window may close before we learn whether this message saved.
+  attempt: z.object({ messageId: z.string(), chosenOption: z.string().optional() }).optional(),
   // A reply that saved while its question stayed open. Trying again marks the question answered with this reply and
   // never posts another.
   posted: z

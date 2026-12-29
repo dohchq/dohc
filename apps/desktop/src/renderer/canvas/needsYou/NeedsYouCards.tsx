@@ -123,7 +123,14 @@ function useChatAnswer(
             m.id === decision.resolvedByMessageId &&
             m.deletedAtMs === undefined,
         )?.body;
-      return { message, decision, parents, reply };
+      const attempt = drafts.chat(id).attempt;
+      const saved =
+        attempt &&
+        messages.find(
+          (m) =>
+            m.threadId === threadId && m.id === attempt.messageId && m.deletedAtMs === undefined,
+        );
+      return { message, decision, parents, reply, saved };
     },
   });
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.chat(id));
@@ -147,7 +154,18 @@ function useChatAnswer(
   const answered = resolved || (ended && !sending);
   useEffect(() => {
     if (resolved) stack.ended(id, true);
-  }, [resolved, stack, id]);
+    // A saved reply can arrive before the renderer sees the send receipt.
+    // Compare IDs so an identical answer from another device can't erase ours.
+    const saved = asked?.saved;
+    if (sending || !saved || !draft.attempt || draft.posted || saved.id !== draft.attempt.messageId)
+      return;
+    drafts.setChat(id, (current) =>
+      current.attempt?.messageId === saved.id
+        ? { ...current, posted: { ...current.attempt, body: saved.body } }
+        : current,
+    );
+    if (resolved && !drafts.written(id)) stack.leave(id);
+  }, [resolved, sending, asked, draft, drafts, stack, id]);
   // The list let the question go, or asks it again: its card says how it stands.
   const { retry } = read;
   const wasEnded = useRef(ended);
@@ -193,9 +211,15 @@ function useChatAnswer(
     });
     const choice = chosenOption === undefined ? {} : { chosenOption };
     return hold(async () => {
+      const attempt =
+        drafts.chat(id).room && drafts.written(id)
+          ? { messageId: `message-${crypto.randomUUID()}`, ...choice }
+          : undefined;
+      if (attempt) drafts.setChat(id, (current) => ({ ...current, attempt }));
       const result = await bridge().sendChatMessage({
         workspaceId,
         threadId: place.threadId,
+        ...(attempt && { messageId: attempt.messageId }),
         body,
         ...(place.parentMessageId ? { parentMessageId: place.parentMessageId } : {}),
         ...(files.length > 0 ? { fileReferences: files } : {}),
@@ -242,7 +266,7 @@ function useChatAnswer(
     setText,
     setNote,
     sending,
-    failure,
+    unsure: failure !== null || (!!draft.attempt && !draft.posted),
     asked,
     answered,
     markAgain,
@@ -282,7 +306,7 @@ export function DecisionWidget({
         (q) => q.kind === "chat" && q.id === id && q.channelId === channelId && !q.post,
       ),
   );
-  const { read, asked, draft, setNote, sending, error, failure, markAgain, answerOption } =
+  const { read, asked, draft, setNote, sending, error, unsure, markAgain, answerOption } =
     useChatAnswer({ id, threadId, messageId, post: false }, store, home, !waiting, channelId);
   useRevisionChange(revision, read.retry);
   const frames = asked && decisionImages(decision, asked.message, asked.decision);
@@ -364,10 +388,10 @@ export function DecisionWidget({
             <Ended
               label="Close"
               written={recovery}
-              unsure={failure !== null}
+              unsure={unsure}
               next={() => (stack.holds(id) ? stack.leave(id) : drafts.clear(id))}
             >
-              This question was answered elsewhere.
+              {endedWords(asked.decision)}
             </Ended>
           )}
         </>
@@ -411,7 +435,7 @@ export function ChatQuestionCard({
     setText,
     setNote,
     sending,
-    failure,
+    unsure,
     asked,
     answered,
     markAgain,
@@ -466,11 +490,7 @@ export function ChatQuestionCard({
           />
           {asked.message.work && <WorkStatus testIdPrefix="needs-you" work={asked.message.work} />}
           {answered ? (
-            <Ended
-              written={unsentChatAnswers(draft)}
-              unsure={failure !== null}
-              next={() => stack.leave(id)}
-            >
+            <Ended written={unsentChatAnswers(draft)} unsure={unsure} next={() => stack.leave(id)}>
               {endedWords(asked.decision)}
             </Ended>
           ) : draft.posted ? (
@@ -525,11 +545,7 @@ export function ChatQuestionCard({
         </>
       ) : read.error !== null ? (
         ended ? (
-          <Ended
-            written={unsentChatAnswers(draft)}
-            unsure={failure !== null}
-            next={() => stack.leave(id)}
-          >
+          <Ended written={unsentChatAnswers(draft)} unsure={unsure} next={() => stack.leave(id)}>
             This question no longer needs an answer.
           </Ended>
         ) : (

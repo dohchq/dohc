@@ -576,6 +576,7 @@ it("checks only the chosen Room link in place, keeping the source out of the dra
   expect(desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith({
     workspaceId: "home",
     threadId: "t",
+    messageId: expect.stringMatching(/^message-[a-f0-9-]{36}$/u),
     parentMessageId: "name",
     body: "Keep tea",
     resolves: [{ messageId: "name" }],

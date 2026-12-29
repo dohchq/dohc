@@ -303,6 +303,57 @@ describe("ChatLane", () => {
     expect(await screen.findByText("New revision")).toBeTruthy();
   });
 
+  it.each(["read", "change"])("keeps the Room draft during the first account %s", async (kind) => {
+    const status = deferred<{ settled: true; connected: false }>();
+    const history = deferred<{ threads: ReturnType<typeof thread>[] }>();
+    bridgeMock.cloudStatus.mockReturnValueOnce(status.promise);
+    bridgeMock.listChannelThreads.mockReturnValueOnce(history.promise);
+    render(lane());
+    const composer = screen.getByTestId<HTMLTextAreaElement>("chats-lane-composer");
+    await userEvent.type(composer, "Check my order{Enter}");
+    if (kind === "change")
+      act(() =>
+        bridgeMock.onCloudSessionChanged.mock.calls[0]![0]({
+          phase: "ready",
+          settled: true,
+          sessionKey: "other",
+        }),
+      );
+    await act(async () => {
+      status.resolve({ settled: true, connected: false });
+      history.resolve({ threads: [] });
+    });
+    expect(composer.value).toBe("Check my order");
+    expect(bridgeMock.startChannelThread).not.toHaveBeenCalled();
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps a shared Room draft until history arrives", async () => {
+    const history = deferred<{ threads: ReturnType<typeof thread>[] }>();
+    bridgeMock.listChannelThreads.mockReturnValueOnce(history.promise);
+    render(picturePoll("human")(false));
+    const composer = screen.getByTestId<HTMLTextAreaElement>("chats-lane-composer");
+    await userEvent.type(composer, "Check the address{Enter}");
+    await act(async () => history.resolve({ threads: [thread()] }));
+    expect(composer.value).toBe("Check the address");
+    expect(bridgeMock.startChannelThread).not.toHaveBeenCalled();
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("can retry a failed account check without losing the private Room draft", async () => {
+    bridgeMock.cloudStatus.mockRejectedValueOnce(new Error("account unavailable"));
+    render(lane());
+    await screen.findByText("Old message");
+    const composer = screen.getByTestId<HTMLTextAreaElement>("chats-lane-composer");
+    await userEvent.type(composer, "Check the order{Enter}");
+    expect(composer.value).toBe("Check the order");
+    expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(composer.value).toBe("Check the order");
+    await userEvent.type(composer, "{Enter}");
+    expect(bridgeMock.sendChatMessage).toHaveBeenCalledOnce();
+  });
+
   it("takes the first Enter in a private Room while history is still arriving", async () => {
     const history = deferred<{ threads: ReturnType<typeof thread>[] }>();
     bridgeMock.listChannelThreads.mockReturnValueOnce(history.promise);
@@ -723,6 +774,32 @@ describe("ChatLane", () => {
       bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions: [decision] });
       return { poll, answer, later, decision };
     }
+
+    it("keeps a hidden note beside the resolved question until dismissed without posting it", async () => {
+      const { poll, decision } = resolvedPoll("B\n\nUse the new title", "B");
+      bridgeMock.listChatMessages.mockResolvedValueOnce({ messages: [poll] });
+      bridgeMock.listChatThreadDecisions.mockResolvedValueOnce({
+        decisions: [
+          { ...decision, state: "open", chosenOption: undefined, resolvedByMessageId: undefined },
+        ],
+      });
+      render(lane());
+      const first = (await screen.findAllByTestId("chats-lane-poll-option"))[0]!;
+      fireEvent.click(first);
+      fireEvent.click(screen.getByTestId("chats-lane-poll-add-note"));
+      fireEvent.change(screen.getByTestId("chats-lane-poll-note"), {
+        target: { value: "Keep the cover" },
+      });
+      fireEvent.click(first);
+      bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 1 });
+      await act(async () => activity({ workspaceId: "workspace-a" }));
+      await screen.findByTestId("chats-lane-decision-resolved");
+      expect(screen.getByText(/Keep the cover/u)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss draft" }));
+      expect(screen.queryByText(/Keep the cover/u)).toBeNull();
+      expect(screen.getByRole("button", { name: "Show answer" })).toBeTruthy();
+      expect(bridgeMock.sendChatMessage).not.toHaveBeenCalled();
+    });
 
     it("opens the thread and focuses the qualifying reply, even after a later reply", async () => {
       resolvedPoll("A\n\nKeep the newer photos", "A", "poll");

@@ -53,6 +53,7 @@ function comparison(channel = "launch", answers = createTextDraft()) {
       decisions: [{ threadId, messageId, state: "open", options: images.map((i) => i.option) }],
     })),
     sendChatMessage: vi.fn(),
+    resolveChatDecision: vi.fn(),
   };
   stubDesktopBridge(desktop);
   const home = {
@@ -104,7 +105,12 @@ function comparison(channel = "launch", answers = createTextDraft()) {
       rerender(<></>);
       stores.clear();
     },
-    answerFromPhone() {
+    reopenWithUnmarkedReply(savedId: string) {
+      reply.id = savedId;
+      rerender(widget(0));
+    },
+    answerFromPhone(savedId?: string) {
+      if (savedId) reply.id = savedId;
       answered = true;
       desktop.listChatThreadDecisions.mockResolvedValue({
         decisions: [
@@ -175,6 +181,45 @@ it("keeps the unsent words when a phone answers and shows the actual winning rep
   fireEvent.click(widget.getByRole("button", { name: "Close" }));
   expect(widget.queryByText(/Cut to wide/u)).toBeNull();
 });
+
+it.each(["this computer", "phone", "still open"])(
+  "reconciles an interrupted send by message ID (%s)",
+  async (outcome) => {
+    const desk = comparison();
+    const widget = within(await screen.findByTestId("comparison"));
+    for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+    fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+    fireEvent.change(widget.getByRole("textbox"), { target: { value: "Hold for 3 seconds." } });
+    desk.desktop.sendChatMessage.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.click(widget.getByRole("button", { name: "Send answer" }));
+    expect(desk.desktop.sendChatMessage).toHaveBeenCalledOnce();
+    const { messageId } = desk.desktop.sendChatMessage.mock.calls[0]![0];
+    expect(messageId).toMatch(/^message-/);
+    desk.closeDesktop();
+    if (outcome === "still open") {
+      desk.reopenWithUnmarkedReply(messageId);
+      await screen.findByText("Sent your answer. dohc could not mark the question answered.");
+      expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      expect(desk.desktop.resolveChatDecision).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: "home",
+        threadId: "studio",
+        messageId: "question",
+        chosenOption: "Night",
+        resolvedByMessageId: messageId,
+      });
+      expect(desk.desktop.sendChatMessage).toHaveBeenCalledOnce();
+      return;
+    }
+    desk.answerFromPhone(outcome === "this computer" ? messageId : undefined);
+    expect((await screen.findByTestId("comparison-reply")).textContent).toBe(
+      "Night\n\nHold for 3 seconds.",
+    );
+    if (outcome === "phone") expect(screen.getByText(/may not have been sent/u)).toBeTruthy();
+    else expect(screen.queryByTestId("needs-you-ended")).toBeNull();
+    expect(desk.desktop.sendChatMessage).toHaveBeenCalledOnce();
+  },
+);
 
 it("keeps a choice's exception when a phone answers while desktop is closed", async () => {
   const desk = comparison();
