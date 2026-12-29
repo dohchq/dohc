@@ -1581,6 +1581,11 @@ async fn new_unreadable_files_open_at_once_and_never_replace_a_callers_write() {
     settle(&first, &handle, 100).await;
     close_workspace(&first, handle, 200).await;
 
+    write_settled_file(
+        scratch.path(),
+        "tasks/collection.yaml",
+        b"name: Tasks\nfields:\n  title:\n    type: text\n",
+    );
     let paths = ["held.md", "written-held.md", "written-after.md"];
     let held = paths.map(|path| {
         write_file(scratch.path(), path, b"disk\n");
@@ -1592,6 +1597,12 @@ async fn new_unreadable_files_open_at_once_and_never_replace_a_callers_write() {
     ));
     let handle = open_workspace(&transport, &scratch, 300).await;
     assert_eq!(probe.baseline_retry_count(), 0, "the open did not wait");
+    let listed = call(&transport, &handle, 310, "collections.list", json!({})).await;
+    assert_eq!(
+        listed["collections"][0]["path"],
+        json!("tasks"),
+        "a locked file must not hide an unrelated Collection at open"
+    );
     let status = call(&transport, &handle, 301, "watcher.status", json!({})).await;
     assert_eq!(status["phase"], json!("degraded"));
     write_text(
