@@ -1210,12 +1210,13 @@ export const FEED_RETRY_MS = 1000;
 export const FEED_RETRY_MAX_MS = 30_000;
 export const FEED_FAILURES_SHOWN = 3;
 /**
- * A busy server (5xx) often answers a moment later, as a relay does while it warms up after a sign-in. An open view's
- * read that fails busy reads again this many times, after BUSY_RETRY_MS and then three times as long, still loading.
- * Only when those fail too does the view show the failure, and Try again. A 429 names its own wait, so it shows at once.
+ * A busy server (5xx) often answers a moment later. An open view's read that fails busy reads again after each of these
+ * waits, still loading: all of them while the relay says `server_busy`, as it does while it opens its copy of a
+ * workspace, and the first BUSY_RETRIES after any other 5xx. The view shows the failure, and Try again, once no wait is
+ * left or a read fails another way. A 429 names its own wait, so it shows at once.
  */
+export const BUSY_WAITS_MS = [1000, 3000, 6000, 6000];
 export const BUSY_RETRIES = 2;
-export const BUSY_RETRY_MS = 1000;
 /** The shortest time between the background reads of a page while it is live. */
 export const LIVE_READ_MS = 5000;
 /**
@@ -1751,7 +1752,7 @@ export function createWorkspaceData(options: {
       | "person"
       | "feed"
       | { readonly signal: AbortSignal; readonly promote: () => boolean } = "person",
-    /** How many busy failures in a row this read follows (BUSY_RETRIES). */
+    /** How many busy failures in a row this read follows (BUSY_WAITS_MS). */
     attempt = 0,
   ): Promise<unknown> {
     target.ahead = null;
@@ -1921,7 +1922,7 @@ export function createWorkspaceData(options: {
           error.status !== null &&
           error.status >= 500 &&
           problem === "server-busy" &&
-          attempt < BUSY_RETRIES &&
+          attempt < (error.code === "server_busy" ? BUSY_WAITS_MS.length : BUSY_RETRIES) &&
           target.listeners.size > 0
         ) {
           // Still loading, showing the value read before or else the one kept on disk. The read, and so a refresh, ends
@@ -1929,7 +1930,7 @@ export function createWorkspaceData(options: {
           const kept =
             target.state.value === null && target.onDisk ? cache.get(scope, target.view.id) : null;
           if (kept) applyCached(target, kept, { loading: true }, true);
-          return wait(BUSY_RETRY_MS * 3 ** attempt, everything.signal).then(
+          return wait(BUSY_WAITS_MS[attempt]!, everything.signal).then(
             () => {
               if (!live() || !target.reads.isLatest(request)) return;
               if (target.listeners.size > 0)

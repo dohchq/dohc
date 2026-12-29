@@ -10,6 +10,7 @@ import {
   createReadCache,
   createWorkspaceData,
   BUSY_RETRIES,
+  BUSY_WAITS_MS,
   LIVE_READ_MS,
   MARK_WAITS_MS,
   PREFETCH_MAX,
@@ -149,7 +150,7 @@ describe("a workspace's reads", () => {
     expect(view.carry?.(value, restored.data)).toEqual(restored.data);
   });
 
-  it("show a busy server's failure once its few reads again fail too, and wait for Try again", async () => {
+  it("show a busy server's failure once its reads again fail too, and wait for Try again", async () => {
     const server = testServer();
     const path = "/sync/ws-a/ops/listFiles";
     server.on("POST", path, BUSY);
@@ -158,11 +159,82 @@ describe("a workspace's reads", () => {
     await vi.waitFor(() => expect(data.state(views.files).problem).toBe("server-busy"));
     expect(data.state(views.files)).toMatchObject({ loading: false, failures: 1 });
     await settled();
-    expect(count(server, path)).toBe(1 + BUSY_RETRIES);
+    const sends = 1 + BUSY_WAITS_MS.length;
+    expect(count(server, path)).toBe(sends);
     data.retry(views.files);
-    await vi.waitFor(() => expect(count(server, path)).toBe(2 + 2 * BUSY_RETRIES));
+    await vi.waitFor(() => expect(count(server, path)).toBe(2 * sends));
     await vi.waitFor(() => expect(data.state(views.files).failures).toBe(2));
   });
+
+  it("load without a failure when the relay is busy for 10 s, as while it opens its copy", async () => {
+    const server = testServer();
+    let waited = 0;
+    server.on("POST", "/sync/ws-a/ops/listFiles", () =>
+      waited < 10_000 ? BUSY : ops(files(["a.md", "object-a"]), "0.1.1"),
+    );
+    server.on("GET", feedPath("ws-a", "0.1.1"), held);
+    const { data } = open(server, "ws-a", createReadCache(), async (ms) => {
+      waited += ms;
+    });
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(data.state(views.files).loading).toBe(false));
+    expect(data.state(views.files)).toMatchObject({
+      value: [{ path: "a.md" }],
+      problem: null,
+      failures: 0,
+    });
+    data.stop();
+  });
+
+  it.each<[string, Answer, number]>([
+    ["a 502", { status: 502 }, 1 + BUSY_RETRIES],
+    ["a 503 without the relay's code", { status: 503, body: { ok: false } }, 1 + BUSY_RETRIES],
+    ["no answer", "offline", 1],
+  ])("show the failure of %s without the relay's longer waits", async (_, answer, sends) => {
+    const server = testServer();
+    const path = "/sync/ws-a/ops/listFiles";
+    server.on("POST", path, answer);
+    const { data } = open(server, "ws-a", createReadCache(), async () => {});
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(data.state(views.files).failures).toBe(1));
+    await settled();
+    expect(count(server, path)).toBe(sends);
+    data.stop();
+  });
+
+  it.each(["the screen closes", "the workspace is switched"])(
+    "are not sent again once %s during a longer wait",
+    async (end) => {
+      const server = testServer();
+      const path = "/sync/ws-a/ops/listFiles";
+      server.on("POST", path, BUSY);
+      let over = () => {};
+      let ended = false;
+      const { data } = open(server, "ws-a", createReadCache(), async (ms, signal) => {
+        if (ms <= 3000) return;
+        await new Promise<void>((resolve, reject) => {
+          over = resolve;
+          signal.addEventListener("abort", () => {
+            ended = true;
+            reject(new Error("aborted"));
+          });
+        });
+      });
+      const close = data.subscribe(views.files, () => {});
+      await vi.waitFor(() => expect(count(server, path)).toBe(3));
+      await settled();
+      expect(data.state(views.files)).toMatchObject({ loading: true, problem: null });
+      if (end === "the screen closes") close();
+      else {
+        data.stop();
+        expect(ended).toBe(true);
+      }
+      over();
+      await settled();
+      expect(count(server, path)).toBe(3);
+      data.stop();
+    },
+  );
 
   it("ask the relay for no more at once than it serves, the screen on top first", async () => {
     const server = testServer();
