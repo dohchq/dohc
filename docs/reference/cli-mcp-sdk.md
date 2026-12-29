@@ -577,7 +577,7 @@ Returns `{ versionId, results: ({ path, fragment } | { path, create, fragment } 
 
 ### `dohc_links_work`
 
-Pass only the REF strings from @[work:REF] in references. Read links in request order. In a home, only apps, Data Collections and their records resolve. On a received canvas, lookup covers only available file widgets and granted list widgets. Unavailable links return open: null. So do existing Markdown pages in a home because lookup hides their paths. Never guess a path or create links to find a match. Use a separately supplied exact path for the page only if authorized. Otherwise ask for the source in the original thread before dependent edits. For a shared list use dohc_collection_access with datasetId. In a home use dohc_dataset with datasetPath. Describe first, then invoke a granted operation. Filter by the primary key using recordId exactly as returned. An address does not guarantee the record still exists.
+Pass only the REF strings from @[work:REF] in references. Read links in request order. Work links are opaque. In a home, only apps (folder in open.path), Data Collections and their records (open.datasetPath) resolve. On a received canvas, lookup covers only available file widgets and granted list widgets. Unavailable links return open: null. In a home this includes existing Markdown pages because lookup hides their paths. Never guess a path or create links to find a match. Use a separately supplied exact path only if authorized. Otherwise ask for the source in the original thread before dependent edits. For a home Data Collection, pass open.datasetPath to dohc_dataset to describe its schema or to dohc_call to run an approved operation by name. For a record, filter by primary key using open.recordId exactly as returned. The row may be gone. For a received list, use dohc_collection_access with open.datasetId to describe then invoke a granted operation.
 
 - `references`: `string[]`. Required.
 
@@ -1731,7 +1731,7 @@ dohc links work <reference>... [options]
 
 Look up app, list and record links or shared canvas widgets.
 
-Pass up to 64 bare REF strings from @[work:REF] after --. Read links in request order. In a home, only apps, Data Collections and their records resolve. On a received canvas, lookup covers only available file widgets and granted list widgets. Unavailable links return open: null. So do existing Markdown pages in a home because lookup hides their paths. Never guess a path or create links to find a match. Use a separately supplied exact path for the page only if authorized. Otherwise ask for the source in the original thread before dependent edits.
+Pass up to 64 bare REF strings from @[work:REF] after --. Read links in request order. Work links are opaque. In a home, only apps (folder in open.path), Data Collections and their records (open.datasetPath) resolve. On a received canvas, lookup covers only available file widgets and granted list widgets. Unavailable links return open: null. In a home this includes existing Markdown pages because lookup hides their paths. Never guess a path or create links to find a match. Use a separately supplied exact path only if authorized. Otherwise ask for the source in the original thread before dependent edits.
 
 With `--json`, prints `{ schemaVersion, links: { kind, reference, label, open, versionId? }[] }`.
 
@@ -2613,7 +2613,7 @@ dohc chat link [options]
 
 Make a link to put in a chat message.
 
-Give one of --group, --thread, --message and --path. Paste the returned @[work:...] link into a message. The link keeps working after a rename or a move. Someone who cannot see what it names sees it as unavailable.
+Give one of --group, --thread, --message and --path. Paste the returned @[work:...] link into a message. This command can create a link. Never use it to test which path matches an existing reference. The link keeps working after a rename or a move. Someone who cannot see what it names sees it as unavailable.
 
 - `--group <group>`: Link a Group, DM, or agent chat, by name, #slug, or id.
 - `--thread <id>`: Link a thread.

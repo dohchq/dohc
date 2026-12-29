@@ -396,8 +396,8 @@ function buildInstructions(exposes: (name: McpToolName) => boolean, ctx: ToolCon
     inWorkspace.length > 0 &&
       `Omit workspaceId for this workspace in ${new Intl.ListFormat("en").format(inWorkspace)}.`,
     owner
-      ? "For @[work:REF], pass only REF in references to dohc_links_work. In a home this resolves only apps, Data Collections and their records. Even an existing Markdown page returns open: null. Never guess or create links to match it. Use a separately supplied exact path if authorized, or ask in the original thread before editing."
-      : "For @[work:REF], pass only REF in references to dohc_links_work. It resolves only available file widgets and granted list widgets on this received canvas.",
+      ? "For @[work:REF], pass only the opaque REF in references to dohc_links_work. In a home this resolves only apps, Data Collections and their records. Even an existing Markdown page returns open: null. Never guess its path or create links to find a match. Use a separately supplied exact path if authorized, or ask for the source in the original thread before dependent edits."
+      : "For @[work:REF], pass only the opaque REF in references to dohc_links_work. It resolves only available file widgets and granted list widgets on this received canvas.",
     "Inspect the layout with dohc_read_canvas.",
     owner &&
       !ctx.runId &&

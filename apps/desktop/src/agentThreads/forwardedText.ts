@@ -1,4 +1,4 @@
-import { chatWork, chatDecision } from "../agents/chatInstructions";
+import { chatWork, chatDecision, homePageLinks } from "../agents/chatInstructions";
 import { extractChatWorkReferenceTokens } from "@dohc/workspace-contracts/chat-mentions";
 
 // The text dohc gives an agent thread (ADR 0016). Only dohc writes its lines.
@@ -168,7 +168,7 @@ function commandLines(message: ReplyTarget, body = ""): string[] {
     ...(refs.length
       ? [
           `Look up ${refs.length > 64 ? "the first 64" : "these"} work links with ${program} links work ${scope} --json -- ${refs.slice(0, 64).join(" ")}`,
-          "In a home, only apps, Data Collections and their records resolve. Even an existing Markdown page returns open: null. Never guess its path or create links to find a match. Use the exact path supplied separately for that page only if authorized. Otherwise ask for the source in the original dohc chat thread before making changes that depend on it.",
+          "In a home, only apps, Data Collections and their records resolve.",
           "For a record, read the current row by its exact recordId and type before editing. Keep the other fields and check for changes if the edit conflicts.",
         ]
       : []),
@@ -190,6 +190,8 @@ export function forwardedMessageText(message: ForwardedMessage): string {
     Array.from(marker).length <= MAX_QUOTED_CHARS
       ? `For an answer, match ${quoted(marker)} on each original question. Check its work links with the same workspace and agent. If the match is missing, leave dependent work untouched.`
       : "This message's ID is too long to match an answer. Leave dependent work untouched.",
+    // The work link may be on the original question alone, outside the forwarded body.
+    homePageLinks,
   );
   return [
     `From ${quoted(message.author)} in dohc. Workspace ${quoted(message.workspace.name)}, ${placeOf(message)}.`,

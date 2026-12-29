@@ -1123,6 +1123,7 @@ const CHAT_VERBS = {
     ],
     notes: [
       "Give one of --group, --thread, --message and --path. Paste the returned @[work:...] link into a message.",
+      "This command can create a link. Never use it to test which path matches an existing reference.",
       "The link keeps working after a rename or a move. Someone who cannot see what it names sees it as unavailable.",
     ],
     parse: (input) => {

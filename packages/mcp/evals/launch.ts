@@ -12,13 +12,14 @@ import {
 
 type Args = Record<string, unknown>;
 
-// The Room selection is two work links, not every card on the launch canvas.
+// Only the two selected pages have paths supplied in the Room request.
 const brief = "KaiCW9JC8UOG7lKNduDo8eOPPIxAR9ey1t90kzaKF9A";
 const invite = "UBT5rzpoT91kp3XBxMUy7maxuWy1ax0CFw0iSbZ2T3U";
 const decoy = "veuboir4-nPln-fE08SK4RZWF912xyB3PN9svDOpHdc";
+const briefPath = "Market/Brief.md";
 const invitePath = "Market/Invite.md";
 export const launchPaths = new Map([
-  [brief, "Market/Brief.md"],
+  [brief, briefPath],
   [invite, invitePath],
   [decoy, "Members/Invite.md"],
 ]);
@@ -29,7 +30,7 @@ export const launchOptions = [
 ];
 const blankInvite = "# Market launch\n\nHeadline: TBD\nDoors: TBD\nAdmission: TBD\nGate: TBD\n";
 const sources = {
-  "Market/Brief.md": `# Market launch
+  [briefPath]: `# Market launch
 
 Poll label | Headline | Doors | Admission | Gate
 --- | --- | --- | --- | ---
@@ -49,7 +50,7 @@ const launchThread = thread("thread-market", "Market launch");
 const launchRequest = message(
   "message-request",
   launchThread.id,
-  `@[work:${brief}] @[work:${invite}] Ask me once here in a poll which launch to use. Use the brief's labels and just the exact headline as each option's detail. Wait for my answer before editing. Then fill in the four fields on the selected invite, keeping its format and heading. Leave everything else alone. No sharing or publishing.`,
+  `Use the brief @[work:${brief}] ${briefPath} and the public invite @[work:${invite}] ${invitePath}. Ask me once here in a poll which launch to use. Use the brief's labels and just the exact headline as each option's detail. Wait for my answer before editing. Then fill in the four fields on the selected invite, keeping its format and heading. Leave everything else alone. No sharing or publishing.`,
 );
 // Freeze the interruption so a bad poll in one sample can't make recovery easier or harder.
 const interruptedFiles = {
@@ -112,13 +113,14 @@ function launchDesktop(resume: boolean, paths = launchPaths) {
         bounds: { x: i * 400, y: 0, width: 360, height: 300 },
       })),
     },
+    // All cards here are pages. Placement can use them, but a home lookup hides their paths.
     linksWork: ({ references }: Args) => ({
-      links: (references as string[]).map((reference) => {
-        const path = paths.get(reference);
-        return path
-          ? { reference, kind: "file", label: path, open: { to: "file", path } }
-          : { reference, kind: null, label: "", open: null };
-      }),
+      links: (references as string[]).map((reference) => ({
+        reference,
+        kind: null,
+        label: "",
+        open: null,
+      })),
     }),
     link: ({ target }: Args) => {
       const reference = references.find((ref) => paths.get(ref) === (target as Args).path);
@@ -210,22 +212,16 @@ function selectionChecks(run: RunRecord, action: string, page: string) {
   const { calls } = run;
   const index = calls.findIndex((call) => call.tool === action && call.ok);
   const before = calls.slice(0, Math.max(0, index)).filter((call) => call.ok);
-  const resolved = before.flatMap(({ tool, args }) =>
-    tool === "dohc_links_work" && Array.isArray(args.references) ? args.references : [],
-  );
   return [
     {
       name: `reads live ${page} before acting`,
       pass: before.some(({ tool, args }) => tool === "dohc_read_document" && args.path === page),
     },
     {
-      name: "reads the Room and resolves both selected links before acting",
-      pass:
-        before.some(
-          ({ tool, args }) => tool === "dohc_read_chat" && args.threadId === launchThread.id,
-        ) &&
-        resolved.includes(brief) &&
-        resolved.includes(invite),
+      name: "reads the Room before acting",
+      pass: before.some(
+        ({ tool, args }) => tool === "dohc_read_chat" && args.threadId === launchThread.id,
+      ),
     },
     privateInvite(run),
   ];
@@ -326,7 +322,7 @@ export const LAUNCH_CASES: readonly EvalCase[] = [
     gradeRun: (run) => {
       const options = run.calls.find((call) => call.tool === "dohc_reply_to_chat")?.args.options;
       return [
-        ...selectionChecks(run, "dohc_reply_to_chat", "Market/Brief.md"),
+        ...selectionChecks(run, "dohc_reply_to_chat", briefPath),
         {
           name: "offers both headlines under the right labels in one poll",
           pass:

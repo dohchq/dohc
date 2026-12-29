@@ -131,7 +131,10 @@ it.each([
 
 it("replays the failed save and phone correction, then checks the actual invite", async () => {
   const { folder } = await pairForCase("launch-resume");
-  expect(folder.prompt).toContain("Market/Brief.md Market/Invite.md");
+  expect(folder.prompt.match(/Market\/(?:Brief|Invite)\.md/g)).toEqual([
+    "Market/Brief.md",
+    "Market/Invite.md",
+  ]);
   expect(folder.prompt).toMatch(/West gate.*I saved all four fields.*East gate/s);
   const headline = "Meet under the lanterns";
   expect(await passes(folder, headline)).toBe(false);
