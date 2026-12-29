@@ -1191,7 +1191,8 @@ export interface WorkspaceData {
    * Marks the account's place in a thread at a message a screen shows. A mark the server took, or one on its way, is
    * not sent again; one that failed, including the server's "Couldn't send", says nothing, and the next showing sends
    * it again. A 404 that still counts means the workspace may be gone, as for a read. Resolves once the mark settles,
-   * at once for one it doesn't send; it never rejects.
+   * at once for one it doesn't send; it never rejects. Marks go one at a time, after the reads that wait, and still go
+   * once their screen closes. One that waited MARK_WAITS_MS fails unsent.
    *
    * `clears`: the message is the thread's newest, from a screen the server has answered. The chats view then shows
    * the thread's unread count gone at once, once per mark. Once the server takes the mark, a chats read corrects it;
@@ -1217,6 +1218,11 @@ export const BUSY_RETRIES = 2;
 export const BUSY_RETRY_MS = 1000;
 /** The shortest time between the background reads of a page while it is live. */
 export const LIVE_READ_MS = 5000;
+/**
+ * The longest a read mark waits to be sent. A mark reads what arrived in its thread meanwhile too, so one held up by a
+ * slow server or a locked phone is dropped, and the thread's next showing marks it.
+ */
+export const MARK_WAITS_MS = 25_000;
 export const PREFETCH_MAX = 10;
 export const PROBE_TIMEOUT_MS = 3000;
 export const SLOW_PROBE_TIMEOUT_MS = 7000;
@@ -1339,7 +1345,7 @@ export function createWorkspaceData(options: {
     [...entries.values()].filter(
       (t) => t.listeners.size > 0 && t.state.problem && !t.state.loading,
     );
-  const clearing = new Map<string, { messageId: string; taken: boolean }>();
+  const clearing = new Map<string, { mark: SentMark; taken: boolean }>();
   let chatsRead: readonly ChatGroup[] | null = null;
   // The threads the feed named since `chatsRead`, so the feed's next read asks only for them, or null when only a whole
   // read will do: a change named no thread, a read failed, or a screen marked the list stale.
@@ -1402,15 +1408,15 @@ export function createWorkspaceData(options: {
     if (target && chatsRead) set(target, { ...target.state, value: withCleared(chatsRead) });
   }
   /** Shows the thread's count gone, if the chats showed one, and says whether it did. */
-  function clear(threadId: string, messageId: string) {
+  function clear(threadId: string, mark: SentMark) {
     if (!chatsRead?.some((group) => (group.unreadByThread[threadId] ?? 0) > 0)) return false;
-    clearing.set(threadId, { messageId, taken: false });
+    clearing.set(threadId, { mark, taken: false });
     showChats();
     return true;
   }
   function correct(threadId: string, messageId: string) {
     const found = clearing.get(threadId);
-    if (found?.messageId !== messageId) return;
+    if (found?.mark.messageId !== messageId) return;
     found.taken = true;
     const cleared = () => {
       if (!chatsRead || chatsRead.some((group) => (group.unreadByThread[threadId] ?? 0) > 0))
@@ -1614,9 +1620,14 @@ export function createWorkspaceData(options: {
   const live = () => !stopped && signIn.isCurrent();
   // The message each thread's mark is on its way at, and the one the server last took, each with the messages shown up
   // to it and whether it cleared.
-  type SentMark = { messageId: string; shown: Set<string>; cleared: boolean };
+  type SentMark = { messageId: string; shown: Set<string>; cleared: boolean; madeAt: number };
   const sending = new Map<string, SentMark>();
   const marked = new Map<string, SentMark>();
+  const inTime = ({ madeAt }: SentMark) => {
+    const waitedMs = Date.now() - madeAt;
+    // A clock moved back can't say how long it was.
+    return waitedMs >= 0 && waitedMs < MARK_WAITS_MS;
+  };
   const isGone = (error: unknown) => error instanceof ServerError && error.problem === "not-found";
 
   /**
@@ -2539,17 +2550,22 @@ export function createWorkspaceData(options: {
         (mark) => mark?.messageId === messageId && shown.every((id) => mark.shown.has(id)),
       );
       if (known) {
+        // The person is looking at these messages now, so a mark still waiting for them is good for as long again.
+        known.madeAt = Date.now();
         if (clears && !known.cleared) {
           known.cleared = true;
-          if (clear(threadId, messageId) && known === marked.get(threadId))
+          if (clear(threadId, known) && known === marked.get(threadId))
             correct(threadId, messageId);
         }
         return Promise.resolve();
       }
-      const own = { messageId, shown: new Set(shown), cleared: clears };
+      const own = { messageId, shown: new Set(shown), cleared: clears, madeAt: Date.now() };
       sending.set(threadId, own);
-      if (clears) clear(threadId, messageId);
-      return markThreadRead(signIn.client, workspaceId, threadId, messageId, everything.signal)
+      if (clears) clear(threadId, own);
+      const { signal } = everything;
+      return markThreadRead(signIn.client, workspaceId, threadId, messageId, signal, () =>
+        inTime(own),
+      )
         .then(
           () => {
             marked.set(threadId, own);
@@ -2558,7 +2574,7 @@ export function createWorkspaceData(options: {
           (error: unknown) => {
             // As a read's 404 does, one that still counts says the workspace may be gone from this phone.
             if (live() && isGone(error)) return gone();
-            if (!live() || clearing.get(threadId)?.messageId !== messageId) return;
+            if (!live() || clearing.get(threadId)?.mark !== own) return;
             clearing.delete(threadId);
             showChats();
           },
