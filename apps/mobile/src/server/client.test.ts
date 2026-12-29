@@ -271,6 +271,7 @@ describe("reads of the relay's copy", () => {
   });
 
   const FULL: Answer = { status: 503, body: { ok: false, code: "server_busy" } };
+  const DONE: Answer = { status: 200, body: {} };
   const after = (ms: number, answer: () => Answer) => async () => {
     await new Promise((resolve) => setTimeout(resolve, ms));
     return answer();
@@ -286,7 +287,7 @@ describe("reads of the relay's copy", () => {
     const ended: string[] = [];
     const names = ["oldest", "older", "newer", "tapped"];
     names.forEach((name, order) => {
-      const answer = after(100, () => (places > 0 ? { status: 200, body: {} } : FULL));
+      const answer = after(100, () => (places > 0 ? DONE : FULL));
       void send(name, { turn: { order: order + 1 } }, answer).then(
         () => ended.push(name),
         () => ended.push(`${name} failed`),
@@ -346,7 +347,7 @@ describe("reads of the relay's copy", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(failed).toContain("retry");
 
-    await send("answered", { turn: asked() }, { status: 200, body: {} });
+    await send("answered", { turn: asked() }, DONE);
     refuse("after an answer");
     await vi.advanceTimersByTimeAsync(20_000);
     expect(failed).toHaveLength(3);
@@ -357,6 +358,33 @@ describe("reads of the relay's copy", () => {
     refuse("much later");
     await vi.advanceTimersByTimeAsync(20_000);
     expect(failed).toHaveLength(4);
+  });
+
+  it("each wait 30 s at most, though the relay goes on answering another read", async () => {
+    const { send } = setup();
+    // As while a large copy fills: a search asks again each time, and the lists meet the relay's own limit of 12 s.
+    let searching = true;
+    const search = async () => {
+      while (searching)
+        await send(
+          "search",
+          { turn: asked() },
+          after(5_000, () => DONE),
+        );
+    };
+    void search();
+    const failed: number[] = [];
+    for (const name of ["files", "chats"])
+      void send(
+        name,
+        { turn: asked() },
+        after(12_000, () => FULL),
+      ).catch(() => failed.push(performance.now() - started));
+    const started = performance.now();
+    await vi.advanceTimersByTimeAsync(12_000 + 30_000 + 3_000 + 12_000);
+    expect(failed).toHaveLength(2);
+    searching = false;
+    await vi.advanceTimersByTimeAsync(5_000);
   });
 
   it("leave no timer or listener behind when cancelled or unwanted while refused", async () => {
@@ -383,8 +411,12 @@ describe("reads of the relay's copy", () => {
     expect(listeners().get(signIn.signal)).toBe(2);
     expect(Math.max(...listeners().values())).toBe(2);
     shown = false;
-    await vi.advanceTimersByTimeAsync(3_000);
-    expect(await closed).toBe("cancelled");
+    // Newer refusals don't put off dropping it.
+    for (let order = 3; order < 7; order += 1) {
+      void refuse("newer", { turn: { order }, signal: workspace.signal });
+      await vi.advanceTimersByTimeAsync(800);
+    }
+    expect(await Promise.race([closed, "waits"])).toBe("cancelled");
     workspace.abort();
     expect(await switched).toBe("cancelled");
     expect(listeners().get(signIn.signal)).toBe(0);

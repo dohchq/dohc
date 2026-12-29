@@ -14,7 +14,7 @@ export const COPY_READS_AT_ONCE = 4;
  * lasts only as long as its own work, usually well under this, so a long round trip doesn't make it too short.
  */
 export const COPY_READ_HOLDS_MS = 500;
-/** How long refused reads wait for a place, all told: as long as the relay waits for its copy to open (COPY_OPEN_MS). */
+/** How long a refused read waits for a place, as long as the relay waits for its copy to open (COPY_OPEN_MS). */
 const COPY_WAITS_MS = 30_000;
 
 /** Whose turn a copy read takes. The highest `order` goes first, as it stands when a place frees. */
@@ -37,8 +37,8 @@ export const asked = (): Turn => ({ order: nextOrder() });
 
 /**
  * `take` waits for a place among one sign-in's copy reads, and resolves what frees it. The relay's own place ends as its
- * answer starts, so the read frees this one at the headers, with their status. An abort frees it too. Resolves null when the read is aborted, or no
- * longer wanted, before its place comes: it must not be sent.
+ * answer starts, so the read frees this one at the headers, with their status. An abort frees it too. Resolves null when
+ * the read is aborted, or no longer wanted, before its place comes: it must not be sent.
  */
 export function createCopyTurns() {
   const held = new Set<{ readonly turn: Turn }>();
@@ -46,25 +46,40 @@ export function createCopyTurns() {
   const out = new Map<object, number>();
   const working = () =>
     [...out.values()].some((sentAt) => performance.now() - sentAt >= COPY_READ_HOLDS_MS);
-  const refused = new Set<{ readonly turn: Turn; go(again: boolean): void }>();
+  const refused = new Set<{
+    readonly turn: Turn;
+    /** When it was first refused. No other read's answer renews its wait. */
+    readonly since: number;
+    go(again: boolean): void;
+  }>();
   let asking: ReturnType<typeof setTimeout> | undefined;
-  // Wall time, which goes on while the phone is locked. `firstRefusal` is 0 once the relay has answered a read since.
+  let askAt = Infinity;
+  // Refused reads share a wait too, so that new ones and the store's retries don't add up when nothing answers. In wall
+  // time, which goes on while the phone is locked. `firstRefusal` is 0 once the relay has answered a read since.
   let firstRefusal = 0;
   let lastRefusal = 0;
-  const waitedOut = () => firstRefusal > 0 && Date.now() - firstRefusal >= COPY_WAITS_MS;
-  /** Sends the newest refused read again. `take` drops one no longer wanted. */
+  const waitedOut = (since: number) =>
+    performance.now() - since >= COPY_WAITS_MS ||
+    (firstRefusal > 0 && Date.now() - firstRefusal >= COPY_WAITS_MS);
+  /**
+   * Sends the newest refused read again, and lets go those that waited too long. `take` drops one no longer wanted. If
+   * the newest is aborted before it is sent, the next waits for the timer.
+   */
   function wake() {
-    let next: { readonly turn: Turn; go(again: boolean): void } | undefined;
     for (const each of [...refused])
       if (each.turn.stillWanted?.() === false) each.go(true);
-      else if (!next || each.turn.order >= next.turn.order) next = each;
-    next?.go(true);
+      else if (waitedOut(each.since)) each.go(false);
+    const [newest] = [...refused].sort((a, b) => b.turn.order - a.turn.order);
+    newest?.go(true);
   }
   const letGo = (again: boolean) => [...refused].forEach((each) => each.go(again));
+  /** Asks after `ms`, or sooner if it was to already. */
   function askAfter(ms: number) {
+    if (performance.now() + ms >= askAt) return;
     clearTimeout(asking);
+    askAt = performance.now() + ms;
     asking = setTimeout(() => {
-      if (waitedOut()) return letGo(false);
+      askAt = Infinity;
       wake();
       if (refused.size > 0) askAfter(3000);
     }, ms);
@@ -120,8 +135,8 @@ export function createCopyTurns() {
             if (!out.delete(own)) return;
             const answered = status !== undefined && status < 500;
             if (answered) firstRefusal = 0;
-            if (status !== 503) wake();
             if (!working()) letGo(answered);
+            else if (answered || status === undefined) wake();
           });
         },
       };
@@ -132,30 +147,33 @@ export function createCopyTurns() {
     });
   /**
    * Whether a read the relay was too busy for goes again. While others of this phone's are out, as when they all wait for
-   * the relay to open its copy, it waits: each that ends sends one refused read again, and the newest also asks after 1 s
-   * and every 3 s. False once none is out, or COPY_WAITS_MS after the first refusal, whichever read got it.
+   * the relay to open its copy, it waits: each that ends sends one refused read again, unless the relay failed it, and the
+   * newest also asks after 1 s and every 3 s. False once none is out, or COPY_WAITS_MS after its own first refusal, `since`, or theirs.
    */
-  async function again(turn: Turn, signal: AbortSignal, tries: number) {
+  async function again(turn: Turn, signal: AbortSignal, tries: number, since: number) {
     const now = Date.now();
     // One long after the last belongs to another time, as does one before it, once the clock was set back.
     if (firstRefusal === 0 || now < lastRefusal || now - lastRefusal > COPY_WAITS_MS)
       firstRefusal = now;
     lastRefusal = now;
-    if (waitedOut() || !working()) return false;
+    if (waitedOut(since) || !working()) return false;
     return new Promise<boolean>((resolve) => {
       const own = {
         turn,
+        since,
         go(goes: boolean) {
           refused.delete(own);
-          if (refused.size === 0) clearTimeout(asking);
+          if (refused.size === 0) {
+            clearTimeout(asking);
+            askAt = Infinity;
+          }
           signal.removeEventListener("abort", stop);
           resolve(goes);
         },
       };
       const stop = () => own.go(true);
-      if ([...refused].every((each) => each.turn.order <= turn.order))
-        askAfter(tries === 0 ? 1000 : 3000);
       refused.add(own);
+      askAfter(tries === 0 ? 1000 : 3000);
       signal.addEventListener("abort", stop);
       if (signal.aborted) stop();
     });

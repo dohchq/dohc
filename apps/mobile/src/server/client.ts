@@ -526,6 +526,7 @@ export function createServerClient(options: {
   ): Promise<ConditionalResult<T>> =>
     withScopedSignals([options.signal, request?.signal], async (signal) => {
       let answer: { readonly status: number; readonly body: unknown; readonly etag: string | null };
+      let refusedAt = 0;
       for (let tries = 0; ; tries += 1) {
         const free = request?.turn && (await copies.take(request.turn, signal));
         if (free === null) throw new ServerError("cancelled");
@@ -554,7 +555,9 @@ export function createServerClient(options: {
         }
         observe(ttfbMs ?? Date.now() - started, false, request?.held);
         const turn = refusalCode(answer.body) === "server_busy" ? request?.turn : undefined;
-        if (!turn || turn.alone || !(await copies.again(turn, signal, tries))) break;
+        if (!turn || turn.alone) break;
+        if (tries === 0) refusedAt = performance.now();
+        if (!(await copies.again(turn, signal, tries, refusedAt))) break;
       }
       if (answer.status === 304 && request?.ifNoneMatch)
         return { notModified: true, etag: answer.etag ?? request.ifNoneMatch };
