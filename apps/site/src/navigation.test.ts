@@ -99,7 +99,7 @@ it("shows the theme someone chose on the next page once they come back", () => {
   expect(document.documentElement.dataset.theme).toBe("light");
 });
 
-it("fetches a page once when the pointer rests on its link, but never a download", () => {
+it("fetches a page once when the pointer reaches its link, but never a download", () => {
   vi.useFakeTimers();
   const fetchPage = vi.fn(async (_path: string, _options: RequestInit) => new Response());
   vi.stubGlobal("fetch", fetchPage);
@@ -112,10 +112,10 @@ it("fetches a page once when the pointer rests on its link, but never a download
   file.href = "/export";
   file.setAttribute("download", "");
   document.body.append(file);
-  pass(docs, 20);
+  pass(docs, 5);
   pass(file, 100);
   expect(fetchPage).not.toHaveBeenCalled();
-  pass(docs, 100);
+  pass(docs, 15);
   pass(docs, 100);
   expect(fetchPage.mock.calls.map(([path]) => path)).toEqual(["/docs"]);
   // Docs answer an agent with Markdown, so the request has to look like a visit.

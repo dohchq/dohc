@@ -180,7 +180,7 @@ if (guides) {
 }
 
 // Chrome fetches pages ahead from the rules in the footer. Other browsers do it here,
-// once the pointer or focus rests on a link or a finger touches it.
+// once the pointer or focus reaches a link or a finger touches it.
 // Safari says it supports the rules, then ignores these, so ask about the result instead.
 if (!("prerendering" in document)) {
   const fetched = new Set([location.pathname]);
@@ -203,7 +203,7 @@ if (!("prerendering" in document)) {
         // By then the copy is too old to open.
         setTimeout(() => fetched.delete(path), 10_000);
       },
-      event.type === "touchstart" ? 0 : 60,
+      event.type === "touchstart" ? 0 : 10,
     );
   };
   for (const sign of ["pointerover", "touchstart", "focusin"])

@@ -117,7 +117,7 @@ The docs and examples use the route list in `pages.ts`. The site builds each gui
 and Markdown. Vite inlines `guides.css` only on these pages. The overview uses the same sample guests as the home page.
 Search loads a local index of the rendered sections when someone reaches for it.
 
-Browsers download a page while the pointer rests on its link, and run none of its scripts until
+Browsers download a page as soon as the pointer reaches its link, and run none of its scripts until
 someone opens it.
 Animate `opacity` and transforms, which stay smooth while the page is busy. `src/main.ts` marks
 scenes off screen with `data-away`, and `home.css` pauses their endless animations.

@@ -551,7 +551,8 @@ export function siteHeader(section?: PageSection) {
 </header>`;
 }
 
-// Chrome downloads a page while the pointer rests on its link, so a click opens it at once.
+// Chrome downloads a page as soon as the pointer reaches its link, so even a quick click
+// opens it at once. On a phone it downloads the links on screen, six pages at most.
 // `src/navigation.ts` does the same in the other browsers. Don't change this to `prerender`:
 // the visit counter Cloudflare adds would report pages nobody opened.
 const LOAD_AHEAD = {
@@ -564,7 +565,7 @@ const LOAD_AHEAD = {
           { not: { selector_matches: "[download], [href^='#'], body:has(.hero) .nav-brand" } },
         ],
       },
-      eagerness: "moderate",
+      eagerness: "eager",
     },
   ],
 };
