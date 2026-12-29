@@ -28,7 +28,7 @@ export function startShop(root: HTMLElement) {
     row.dataset.new = "";
     delete rows.querySelector<HTMLElement>("[data-new]")?.dataset.new;
     root.dataset.played = "";
-    after(motion ? 450 : 0, () => rows.append(row));
+    rows.append(row);
     after(2600, () => (done.textContent = ""));
   };
   form.addEventListener("submit", (event) => {

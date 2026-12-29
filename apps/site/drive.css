@@ -35,7 +35,7 @@
 .card-orders tr + tr, .card-orders tbody tr { border-top: 1px solid var(--cx-line); }
 .card-orders td:first-child { font-weight: 620; }
 .card-orders [data-new] { background: color-mix(in srgb, var(--cx-accent) 11%, transparent); }
-.evening[data-played] [data-new] { animation: booked .5s cubic-bezier(.2, .8, .2, 1); }
+.evening[data-played] [data-new] { animation: booked .5s .45s cubic-bezier(.2, .8, .2, 1) backwards; }
 @keyframes booked { from { opacity: 0; transform: translateX(28px); } }
 
 .phone { position: relative; z-index: 1; display: flex; flex-direction: column; border: solid transparent; border-width: calc(var(--px) * 7) calc(var(--px) * 4) calc(var(--px) * 5); border-image: url('/phone.png') 7 4 5 / calc(var(--px) * 7) calc(var(--px) * 4) calc(var(--px) * 5) stretch; image-rendering: pixelated; color: #142e46; background: #fff1da; background-clip: padding-box; font-size: 15px; letter-spacing: -.015em; }

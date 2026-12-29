@@ -31,14 +31,21 @@ export function startComputers(root: HTMLElement) {
     write(finished);
     receive(desktop, finished);
   };
+  let send = () => {};
   for (const [from, to] of [
     [laptop, desktop],
     [desktop, laptop],
   ] as const) {
-    from.addEventListener("focus", takeOver);
+    from.addEventListener("focus", () => {
+      takeOver();
+      // The last edit may still be on its way.
+      stop();
+      send();
+    });
     from.addEventListener("input", () => {
       stop();
-      after(350, () => receive(to, from.value));
+      send = () => receive(to, from.value);
+      after(350, send);
     });
   }
   if (!motion) return;

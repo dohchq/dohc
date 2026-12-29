@@ -75,6 +75,14 @@ it("sends what you type on either computer to the other", () => {
   laptop.dispatchEvent(new Event("input"));
   vi.runAllTimers();
   expect(desktop.value).toBe("And back");
+  laptop.value = "And back again";
+  laptop.dispatchEvent(new Event("input"));
+  desktop.focus();
+  expect(desktop.value).toBe("And back again");
+  desktop.value = "Away for a moment";
+  desktop.dispatchEvent(new Event("input"));
+  desktop.dispatchEvent(new Event("focus"));
+  expect([desktop.value, laptop.value]).toEqual(["Away for a moment", "Away for a moment"]);
 });
 
 const names = () =>
@@ -94,7 +102,9 @@ it("adds a reservation from the phone to the list on the canvas until the print 
   vi.runAllTimers();
   expect(names()).toEqual(["Ana", "Theo", "Priya"]);
   expect(lefts()).toEqual(["3 left", "3 left"]);
-  reserve(" Sam ");
+  // The second one doesn't wait for the first to land.
+  get<HTMLInputElement>("input").value = " Sam ";
+  click(".phone button");
   reserve("");
   expect(names().slice(3)).toEqual(["Sam", "You"]);
   reserve("Lee");
