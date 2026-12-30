@@ -570,6 +570,7 @@
 .cv-related p {color:var(--cv-muted)}
 .cv-link {display:flex;gap:12px;align-items:center;justify-content:space-between}
 .cv-link span {padding:10px;background:var(--cv-card);border:1px solid var(--cv-line);border-radius:12px;display:grid;gap:6px;flex:1;overflow-wrap:anywhere}
+.cv-link button {text-align:left;white-space:normal;min-width:0;color:var(--cv-accent)}
 .cv-link small {position:relative;color:var(--cv-muted);padding-bottom:5px;border-bottom:2px dashed #d87742;text-align:center;max-width:90px}
 .cv-link svg {color:light-dark(#a24621,#f8bb89)}
 .cv-blue {color:light-dark(#326aa9,#98bff8)}

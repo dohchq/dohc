@@ -70,7 +70,7 @@ import { AgentLight } from "./AgentLight";
 import { roomLink, SelectionCanvas } from "./SelectionCanvas";
 import { isTypingAhead } from "./typeAhead";
 import { WidgetFrame } from "./WidgetSettings";
-import type { MenuEntry } from "../ui/Menu";
+import type { MenuEntry, MenuItem } from "../ui/Menu";
 import { CanvasInk, InkFailed, type InkProps } from "./CanvasInkLayer";
 import type { CameraLink } from "./types";
 import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
@@ -130,6 +130,8 @@ interface Props {
   canMove?(id: string): boolean;
   // Answers true once the canvas has it too.
   onReuse?(id: string, canvas: string): Promise<true | void>;
+  alsoOn?(id: string): MenuItem[];
+  onPeekJump?(): void;
   onTidy?(ids: readonly string[]): void;
   onNewCanvas?(ids: readonly string[]): void;
   onAskInRoom?(references: readonly string[]): void;
@@ -494,6 +496,7 @@ function CanvasStageInner(props: Props) {
     go(id) {
       const p = placements.find((item) => item.id === id);
       if (p && active()) {
+        props.onPeekJump?.();
         glideTo(fitCamera(rect(), [p], Math.max(1, live.current.zoom), props.tabs));
         const card = cardElements.current.get(id);
         // A tall note can land too far out to open by itself.
@@ -1774,6 +1777,7 @@ function CanvasStageInner(props: Props) {
             >
               <WidgetFrame
                 actions={actions}
+                alsoOn={props.alsoOn && (() => props.alsoOn!(p.id))}
                 title={
                   <>
                     {(p.privateThread || p.decision || p.source?.kind === "room") && (

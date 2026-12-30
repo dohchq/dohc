@@ -219,9 +219,12 @@ test("canvas lists share edits across canvases and keep the source after removal
     await expect(names.filter({ hasText: "Green print" })).toHaveCount(1);
     await editCell(table, names.filter({ hasText: "Green print" }), "Red print");
     await expect(button(table, "Undo last edit")).toBeEnabled();
-    await tab(page, firstTab).click();
+    await widgetMenu(table, "Also on");
+    await page.getByRole("menuitem", { name: firstTab + " · Calendar", exact: true }).click();
+    await expect(orders).toHaveAttribute("data-cv-active", "");
     await expect(orders.locator(".rbc-event")).toContainText("Red print");
-    await tab(page, secondTab).click();
+    await button(page, "Back to " + secondTab).click();
+    await expect(page.getByTestId("chats-lane-composer")).toHaveValue("Bring change");
     await expect(names.filter({ hasText: "Red print" })).toHaveCount(1);
     await widgetMenu(table, "Remove from canvas");
     await expect(table).toBeHidden();
@@ -251,8 +254,10 @@ test("canvas lists share edits across canvases and keep the source after removal
     const connections = page.getByRole("dialog", { name: "Connections" });
     await expect(connections.getByText("Also on")).toHaveCount(1);
     await expect(connections.getByText("Orders", { exact: true })).toBeVisible();
-    await expect(connections.getByText(secondTab + " (settled)")).toBeVisible();
-    await page.keyboard.press("Escape");
+    await button(connections, secondTab + " · Board (settled)").click();
+    await expect(page.getByLabel("Settled canvas", { exact: true })).toBeVisible();
+    await expect(widget(page, "Orders")).toHaveAttribute("data-cv-active", "");
+    await button(page, "Back to " + firstTab).click();
     await button(page, "Workspace menu").click();
     await page.getByRole("menuitem", { name: "Settled canvases" }).click();
     await button(page.locator(".cv-option"), secondTab).click();
