@@ -207,7 +207,9 @@ article > .doc-meta { display: none; }
 .cards[data-kind='apps'] > li > p { margin-inline: 9px; font-size: 14px; }
 .cards[data-kind='apps'] > li > p:first-of-type { margin-top: 12px; font-size: 17px; letter-spacing: -.015em; }
 .gallery h2 { margin-top: 64px; }
-.prompts { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 40px; align-items: start; margin-top: 32px; overflow-anchor: none; }
+/* Opening a prompt changes its height. Without this, the browser scrolls to hold what's below it. */
+html:has(.prompts) { overflow-anchor: none; }
+.prompts { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 40px; align-items: start; margin-top: 32px; }
 .prompts > nav { position: sticky; top: calc(var(--nav-size) + 20px); display: grid; gap: 2px; margin-left: -12px; }
 .prompts > nav a { padding: 9px 12px; border-radius: 8px; color: var(--muted); font-weight: 500; line-height: 1.35; text-decoration: none; }
 .prompts > nav a:hover { color: var(--ink); }

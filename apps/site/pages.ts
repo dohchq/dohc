@@ -625,7 +625,7 @@ function promptPicker(body: string) {
         ({ id, title, line, prompt, still }, i) =>
           `<section id="${id}" aria-labelledby="${id}-title"${i ? ' hidden="until-found"' : ""}><h3 id="${id}-title">${title}</h3>${line}${still}<div class="doc-prose prompt short">${prompt}<button type="button" class="prompt-more" aria-expanded="false">Show full prompt</button></div></section>`,
       );
-      return `${intro}</div><div class="prompts"><nav aria-label="Prompts">${links.join("")}</nav><div>${panels.join("")}</div></div><noscript><style>.prompts>div>section[hidden]{display:block;content-visibility:visible;margin-top:56px}.prompt.short pre code{max-height:none;mask:none}.prompts .prompt pre{border-bottom:1px solid var(--line);border-radius:0 0 10px 10px}.prompt button{display:none}.prompts>nav a[aria-current]{background:none;color:inherit;font-weight:500}</style></noscript><div class="doc-prose">`;
+      return `${intro}</div><div class="prompts"><nav aria-label="Prompts">${links.join("")}</nav><div>${panels.join("")}</div></div><noscript><style>.prompts>div>section[hidden]{display:block;content-visibility:visible;margin-top:56px}.prompt.short pre code{max-height:none;mask:none}.prompts .prompt pre{border-bottom:1px solid var(--line);border-radius:0 0 10px 10px}.prompt button{display:none}.prompts>nav a[aria-current]{background:none;color:var(--muted);font-weight:500}</style></noscript><div class="doc-prose">`;
     },
   );
 }
