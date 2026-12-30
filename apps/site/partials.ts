@@ -39,12 +39,10 @@ function computers(live: boolean) {
       <div class="desktop">
         <div class="case">${screen("desktop")}</div>
         <i class="foot"></i>
-        <span>Your desktop</span>
       </div>
       <div class="laptop">
         <div class="case">${screen("laptop")}</div>
         <i class="deck"></i>
-        <span>Your laptop</span>
       </div>${live ? '\n      <i class="car" aria-hidden="true"><i></i></i>' : ""}
     </div>`;
 }

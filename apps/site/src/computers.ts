@@ -4,7 +4,7 @@
 import { arrive, scene } from "./stage.ts";
 
 /** Matches the loaded car's transition in computers.css. */
-const DRIVE = 750;
+const DRIVE = 900;
 
 export function startComputers(root: HTMLElement) {
   const { motion, get, after, stop } = scene(root);
