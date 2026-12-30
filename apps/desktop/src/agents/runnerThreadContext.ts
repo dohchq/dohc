@@ -181,17 +181,22 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
   // Desktop replies may all name the thread root. In that case the answer
   // and its correction are siblings, even when the question is nested.
   const branchIds = branchRoot ? new Set(messages.map(({ id }) => id)) : null;
-  const questions = new Map<string, string>();
-  for (const { messageId, state, resolvedByMessageId } of decisions) {
-    if (state !== "resolved" || !resolvedByMessageId) continue;
-    if (readableIds && !readableIds.has(messageId)) continue;
-    if (
-      replyChain.has(resolvedByMessageId) ||
-      (branchIds?.has(messageId) && branchIds.has(resolvedByMessageId))
-    ) {
-      questions.set(messageId, resolvedByMessageId);
+  const answers = new Set(requests);
+  if (branchIds) {
+    // A correction can hang from either side of a poll. Find the answer
+    // first, since more than one question may have been resolved by it.
+    for (const { messageId, state, resolvedByMessageId: answer } of decisions) {
+      if (state !== "resolved" || !answer) continue;
+      if (branchIds.has(answer) || branchIds.has(messageId)) answers.add(answer);
     }
   }
+  const questions = new Map<string, string>();
+  for (const { messageId, state, resolvedByMessageId: answer } of decisions) {
+    if (state !== "resolved" || !answer || !answers.has(answer)) continue;
+    if (readableIds && (!readableIds.has(messageId) || !readableIds.has(answer))) continue;
+    questions.set(messageId, answer);
+  }
+  const pairIds = new Set([...questions.keys(), ...questions.values()]);
   // Without a visibility filter we normally read just the tail. An answer
   // can refer to a much older poll even when it has no parent message.
   if (
@@ -209,9 +214,18 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     );
     messages = [...missing, ...messages];
   }
+  let outsideReply = false;
   if (questions.size && history.length > messages.length) {
-    const included = new Set(messages.map((message) => message.id));
-    messages = history.filter((message) => included.has(message.id) || questions.has(message.id));
+    const included = branchIds ?? new Set(messages.map((message) => message.id));
+    messages = history.filter((message) => included.has(message.id) || pairIds.has(message.id));
+    // A linked question or answer outside this branch can have its own
+    // follow-ups. Keep branches separate but require a read before acting.
+    outsideReply =
+      !!branchIds &&
+      history.some(
+        ({ id, parentMessageId }) =>
+          parentMessageId && pairIds.has(parentMessageId) && !included.has(id) && !pairIds.has(id),
+      );
   }
   const decisionByMessage = new Map(
     decisions.map((decision) => [
@@ -264,7 +278,6 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     return markdown.replace("\n\n", `\n${note}\n\n`);
   };
   // Keep the root and the requests. Trim unrelated context before the reply chain.
-  const keep = new Set([...replyChain, ...questions.keys(), ...questions.values()]);
   const untrimmed = messages.length;
   const firstRequest = messages.findIndex((message) => requests.has(message.id));
   let before = firstRequest < 0 ? messages.length - 1 : firstRequest;
@@ -278,7 +291,7 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     let drop = -1;
     for (let i = 0; i < before; i++) {
       const { id, body } = messages[i]!;
-      if (id === branchRoot || keep.has(id)) continue;
+      if (id === branchRoot || pairIds.has(id) || replyChain.has(id)) continue;
       if (drop < 0 || body.length > messages[drop]!.body.length) drop = i;
       if (!branchRoot || !questions.size) break;
     }
@@ -293,7 +306,7 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     : "The request is unavailable. Do not act on other messages.";
   // Any trimmed reply could change the meaning of a vote. Require a
   // reread even if the question and original answer both still fit.
-  if (!branchRoot || messages.length === untrimmed) {
+  if (!branchRoot || (!outsideReply && messages.length === untrimmed)) {
     const shown = new Set(messages.map((message) => message.id));
     for (const [question, answer] of questions) {
       if (shown.has(question) && shown.has(answer)) questions.delete(question);

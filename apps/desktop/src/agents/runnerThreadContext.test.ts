@@ -131,6 +131,24 @@ describe("a run that may read only some of a thread", () => {
     expect(text).not.toMatch(/gate|Hidden|Ana|answer in m6/);
   });
 
+  it("recovers a separate answer for a follow-up on the question without exposing hidden replies", async () => {
+    const { messages, read } = thread(7, [
+      { messageId: "m0", resolvedByMessageId: "m2", chosenOption: "B", options: ["A", "B"] },
+    ]);
+    messages[0]!.body = "Which poster?";
+    messages[2]!.body = "B, keep the dates.";
+    messages[6]!.body = "Actually A.";
+    messages[6]!.parentMessageId = "m0";
+    const text = await read();
+    expect(text).toContain("B, keep the dates.");
+    expect(text).not.toContain("Before acting");
+    messages[4]!.parentMessageId = "m2";
+    messages[4]!.body = "Change the venue too.";
+    expect(await read()).toContain("Before acting");
+    messages[2]!.authorUserId = "ana";
+    expect(await read()).not.toMatch(/keep the dates|Change the venue|m2|Before acting|\[x\]/);
+  });
+
   it("keeps the original answer and qualifications through a long intervening discussion", async () => {
     const { messages, read } = thread(9, [
       { messageId: "m2", resolvedByMessageId: "m4", chosenOption: "B", options: ["A", "B"] },
