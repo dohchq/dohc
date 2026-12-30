@@ -30,11 +30,45 @@ import java.net.URLEncoder
 import java.util.Collections
 import java.util.WeakHashMap
 
+/** After the launch, whose work comes first. */
+private const val CLEARS_AFTER_MS = 5_000L
+
 class AppWebViewModule : Module() {
   private val activeViews = Collections.newSetFromMap(WeakHashMap<AppWebView, Boolean>())
 
+  /** `left`: an app's page may have left something. True until a first clear, for what earlier versions left. */
+  private fun leftovers(context: Context) = context.getSharedPreferences("app-web-view", Context.MODE_PRIVATE)
+
+  /**
+   * Clears what workspace apps' pages left in the cookies and cache that every web view here shares. As on iOS, none of
+   * it outlasts the app's view: each launch has an address of its own, so no later one could use it. An app still open
+   * needs its cookie, so this waits for the last one to close. The editors' pages are files, with no cookies.
+   */
+  private fun clearLeft(context: Context) {
+    if (activeViews.isNotEmpty() || !leftovers(context).getBoolean("left", true)) return
+    try {
+      WebView(context).apply {
+        clearCache(true)
+        destroy()
+      }
+      CookieManager.getInstance().apply {
+        removeAllCookies {
+          flush()
+          if (activeViews.isEmpty()) leftovers(context).edit().putBoolean("left", false).apply()
+        }
+      }
+    } catch (_: RuntimeException) {
+      // Android has no web view for now, as while it updates it. The next close or start tries again.
+    }
+  }
+
   override fun definition() = ModuleDefinition {
     Name("AppWebView")
+    // Android may have ended dohc with an app open.
+    OnCreate {
+      val context = appContext.reactContext?.applicationContext ?: return@OnCreate
+      Handler(Looper.getMainLooper()).postDelayed({ clearLeft(context) }, CLEARS_AFTER_MS)
+    }
     OnActivityEntersBackground {
       for (view in activeViews.toList()) view.pause()
     }
@@ -46,12 +80,13 @@ class AppWebViewModule : Module() {
       Prop("bootstrap") { view: AppWebView, value: String -> view.bootstrap = value }
       Prop("handoff") { view: AppWebView, value: String -> view.handoff = value }
       OnViewDidUpdateProps { view: AppWebView ->
-        activeViews.add(view)
+        if (activeViews.add(view)) leftovers(view.context).edit().putBoolean("left", true).apply()
         view.start()
       }
       OnViewDestroys { view: AppWebView ->
         activeViews.remove(view)
         view.end()
+        clearLeft(view.context)
       }
     }
   }

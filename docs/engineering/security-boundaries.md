@@ -792,7 +792,9 @@ doesn't take back an app the phone already has.
 - On Android, an app shares the web renderer process with dohc's page editor.
   Browser rules separate them, but a Chromium exploit would not be contained.
 - On Android, the launch cookie lives in the app's shared cookie jar until the
-  launch expires. Each launch has its own host and needs the launch's proof.
+  last open app closes, when dohc clears that jar and the web cache. If Android
+  ends dohc first, it clears them soon after the next start. Each launch has its
+  own host and needs the launch's proof.
 
 ## A phone opens a named canvas invitation
 
