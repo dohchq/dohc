@@ -283,12 +283,21 @@ export const CanvasReadResult = z.strictObject({
   references: z.array(WorkReference),
   widgets: z.array(
     WorkCard.pick({ id: true, bounds: true, view: true })
-      .extend({ reference: WorkReference, revision: WidgetRevision.optional() })
+      .extend({
+        reference: WorkReference,
+        revision: WidgetRevision.optional(),
+        filePath: z.string().min(1).optional(),
+      })
       .strict(),
   ),
   // Space taken by other widgets, without addresses or question content.
   occupied: z
-    .array(z.strictObject({ kind: z.enum(["room", "browser", "decision"]), bounds: WidgetBounds }))
+    .array(
+      z.union([
+        z.strictObject({ kind: z.literal("browser"), id: z.uuid(), bounds: WidgetBounds }),
+        z.strictObject({ kind: z.enum(["room", "decision"]), bounds: WidgetBounds }),
+      ]),
+    )
     .optional(),
   drawing: z.string().optional(),
 });

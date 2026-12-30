@@ -723,6 +723,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   moveReceivedWidgets?(
     moves: import("@dohc/workspace-contracts/canvas").MoveWidgets,
   ): Promise<boolean>;
+  canvasFiles?(references: string[]): Promise<Map<string, string>>;
   canvasLink?(
     reference: string,
   ): Promise<import("@dohc/workspace-contracts/links").WorkReferenceView | undefined>;

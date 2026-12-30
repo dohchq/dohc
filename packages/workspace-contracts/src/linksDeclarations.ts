@@ -16,7 +16,7 @@ const unavailable = "Workspace links are unavailable.";
 const workLinkScope =
   "Work links are opaque. In a home, only apps (folder in open.path), Data Collections and their records (open.datasetPath) resolve. On a received canvas, lookup covers only available file widgets and granted list widgets.";
 const pageLinks =
-  "Unavailable links return open: null. In a home this includes existing Markdown pages because lookup hides their paths. Never guess a path or create links to find a match. Use a separately supplied exact path only if authorized. Otherwise ask for the source in the original thread before dependent edits.";
+  "Unavailable links return open: null. In a home this includes existing Markdown pages because lookup hides their paths. Never guess a path or create links to find a match. For authorized work, use the exact path supplied separately or returned for that widget by an owner's canvas read. Otherwise ask for the source in the original thread before dependent edits.";
 
 export const LINKS_DECLARATIONS = {
   linksEdges: {

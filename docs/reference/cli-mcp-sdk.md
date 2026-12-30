@@ -577,7 +577,7 @@ Returns `{ versionId, results: ({ path, fragment } | { path, create, fragment } 
 
 ### `dohc_links_work`
 
-Pass only the REF strings from @[work:REF] in references. Read links in request order. Work links are opaque. In a home, only apps (folder in open.path), Data Collections and their records (open.datasetPath) resolve. On a received canvas, lookup covers only available file widgets and granted list widgets. Unavailable links return open: null. In a home this includes existing Markdown pages because lookup hides their paths. Never guess a path or create links to find a match. Use a separately supplied exact path only if authorized. Otherwise ask for the source in the original thread before dependent edits. For a home Data Collection, pass open.datasetPath to dohc_dataset to describe its schema or to dohc_call to run an approved operation by name. For a record, filter by primary key using open.recordId exactly as returned. The row may be gone. For a received list, use dohc_collection_access with open.datasetId to describe then invoke a granted operation.
+Pass only the REF strings from @[work:REF] in references. Read links in request order. Work links are opaque. In a home, only apps (folder in open.path), Data Collections and their records (open.datasetPath) resolve. On a received canvas, lookup covers only available file widgets and granted list widgets. Unavailable links return open: null. In a home this includes existing Markdown pages because lookup hides their paths. Never guess a path or create links to find a match. For authorized work, use the exact path supplied separately or returned for that widget by an owner's canvas read. Otherwise ask for the source in the original thread before dependent edits. For a home Data Collection, pass open.datasetPath to dohc_dataset to describe its schema or to dohc_call to run an approved operation by name. For a record, filter by primary key using open.recordId exactly as returned. The row may be gone. For a received list, use dohc_collection_access with open.datasetId to describe then invoke a granted operation.
 
 - `references`: `string[]`. Required.
 
@@ -593,11 +593,11 @@ Returns `{ canvases: { folder, title, widgetCount, drawing? }[] }`.
 
 ### `dohc_read_canvas`
 
-Inspect a canvas in this home or the canvas shared with you. A shared canvas includes only available files and granted lists, with no saved views or occupied bounds. A private Room run reads its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Returns title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. In this home, each widget also has its saved view and a revision for dohc_update_widget and dohc_remove_widget, and occupied gives the bounds of the Room and web pages. With Edit on a shared canvas, each widget has a revision for moving it with dohc_update_widget. For an arrow anchor, use x + u × width and y + v × height on its widget. Use dohc_links_work for apps, Data Collections and their records in a home or for file and list widgets on a received canvas. Use file tools for authorized files.
+Inspect a canvas in this home or the canvas shared with you. A shared canvas includes only available files and granted lists, with no saved views or occupied bounds. A private Room run reads its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Returns title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. In this home, revision identifies the placement for dohc_update_widget and dohc_remove_widget. It does not identify file contents. An owner's agent can also get filePath for visible Markdown pages and pictures in the active version, relative to the home. Match by reference and read the live page with dohc_read_document before editing. Room runs omit filePath. The occupied entries give bounds for the Room, comparisons and web pages. Match a web page by id to placementId from dohc_browser_status in a private Room. Saved browser addresses stay private. With Edit on a shared canvas, each widget has a revision for moving it with dohc_update_widget. For an arrow anchor, use x + u × width and y + v × height on its widget. Use dohc_links_work for apps, Data Collections and their records in a home or for file and list widgets on a received canvas. Use file tools for authorized files.
 
 - `canvas`: `string`
 
-Returns `{ title, folder, references, widgets: { id, bounds, view?, reference, revision? }[], occupied?: { kind, bounds }[], drawing? }`.
+Returns `{ title, folder, references, widgets: { id, bounds, view?, reference, revision?, filePath? }[], occupied?: ({ kind: "browser", id, bounds } | { kind, bounds })[], drawing? }`.
 
 ### `dohc_update_widget`
 
@@ -1588,7 +1588,7 @@ Show a canvas, its Sketch and widget placements.
 
 - `--canvas <folder>`: Target this canvas folder (defaults to the Room canvas or the only canvas).
 
-With `--json`, prints `{ schemaVersion, title, folder, references, widgets: { id, bounds, view?, reference, revision? }[], occupied?: { kind, bounds }[], drawing? }`.
+With `--json`, prints `{ schemaVersion, title, folder, references, widgets: { id, bounds, view?, reference, revision?, filePath? }[], occupied?: ({ kind: "browser", id, bounds } | { kind, bounds })[], drawing? }`.
 
 ### `dohc browser`
 
@@ -1731,7 +1731,7 @@ dohc links work <reference>... [options]
 
 Look up app, list and record links or shared canvas widgets.
 
-Pass up to 64 bare REF strings from @[work:REF] after --. Read links in request order. Work links are opaque. In a home, only apps (folder in open.path), Data Collections and their records (open.datasetPath) resolve. On a received canvas, lookup covers only available file widgets and granted list widgets. Unavailable links return open: null. In a home this includes existing Markdown pages because lookup hides their paths. Never guess a path or create links to find a match. Use a separately supplied exact path only if authorized. Otherwise ask for the source in the original thread before dependent edits.
+Pass up to 64 bare REF strings from @[work:REF] after --. Read links in request order. Work links are opaque. In a home, only apps (folder in open.path), Data Collections and their records (open.datasetPath) resolve. On a received canvas, lookup covers only available file widgets and granted list widgets. Unavailable links return open: null. In a home this includes existing Markdown pages because lookup hides their paths. Never guess a path or create links to find a match. For authorized work, use the exact path supplied separately or returned for that widget by an owner's canvas read. Otherwise ask for the source in the original thread before dependent edits.
 
 With `--json`, prints `{ schemaVersion, links: { kind, reference, label, open, versionId? }[] }`.
 

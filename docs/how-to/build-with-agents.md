@@ -69,6 +69,14 @@ Select the number on **All canvases** to review questions across your home, incl
 
 When a Room question in **Needs you** contains a record link, select it to check the details before answering. On a phone, unfinished answers stay on that device. Reopening a draft never sends it. If someone else answers first, you can still copy your text or discard the draft.
 
+## Hand a visual review to another agent
+
+Put the previous and proposed pictures side by side. Give each a distinct filename. On a page beside them, name the editable source and the build you reviewed. If a preview matters, include the address you want to pass on. A running preview can change at the same address. Use the Sketch to point to a detail you want to keep.
+
+Ask your own agent to read the canvas with `dohc canvas show --json` or `dohc_read_canvas`. Match each widget by its ID and work reference. A visible picture or Markdown page in the open version can have a home-relative `filePath`. Read the current page with `dohc_read_document` and the Sketch with `dohc_read_drawing`. Check the build and pictures again before editing. The widget revision tracks the placement. It cannot tell you which build you saw.
+
+Canvas reads leave out browser addresses. In a private Room, your agent can match a web widget's ID to an open page's `placementId` with `dohc_browser_status`. Give a Room agent the exact file paths it needs separately. If a source has moved or the version differs, confirm which one to use before making that change.
+
 ## Answer on your phone and pick up with another agent
 
 Use a private Room in a workspace you own that syncs with dohc Drive or a compatible self-hosted server. Try this with two seating plans for the same dinner.

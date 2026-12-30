@@ -88,6 +88,7 @@ import { atSyncedHead } from "../workspaces/phoneAppSender";
 import type { CloudSyncSnapshot } from "../workspaces/relaySyncEngine";
 import { syncFailureWords } from "../workspaces/syncFailureWords";
 import { assertOriginalWorkspace } from "../ipc/ownerRelayShareHandler";
+import { canvasFilePaths } from "./canvasFilePaths";
 import { createDescribeWorkReferencesHandler } from "../ipc/workLinksIpc";
 import type {
   OwnerLiveDocumentsResult,
@@ -929,6 +930,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             }),
           }
         : {}),
+      canvasFiles: (references) =>
+        withAttachment(async (operation) => {
+          assertOriginalWorkspace(operation.workspace);
+          const paths = await withEngineAdapter(operation.workspace, (adapter) =>
+            canvasFilePaths(adapter, operation.workspace, references, operation.signal),
+          );
+          operation.assertCurrent();
+          return paths ?? new Map<string, string>();
+        }),
       canvasLink: (reference) =>
         withAttachment(async (operation) => {
           assertOriginalWorkspace(operation.workspace);
