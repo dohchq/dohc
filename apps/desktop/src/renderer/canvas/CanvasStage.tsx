@@ -1654,8 +1654,17 @@ function CanvasStageInner(props: Props) {
         !gestureKind && (
           <SelectionCanvas
             key={selection.map((p) => p.id).join(",")}
-            onFit={fitSelection}
-            onTidy={props.onTidy}
+            onFit={() => {
+              stage.current?.focus({ preventScroll: true });
+              fitSelection();
+            }}
+            onTidy={
+              props.onTidy &&
+              ((ids) => {
+                stage.current?.focus({ preventScroll: true });
+                props.onTidy?.(ids);
+              })
+            }
             action={newCanvasAction}
             askAction={askAction}
             onAsk={props.onAskInRoom && askInRoom}

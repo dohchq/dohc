@@ -1015,6 +1015,15 @@ it("resumes an expanded private thread only while it still belongs to that tab",
   await tab("Shop");
   await tab("Fair");
   expect(widget()!.hasAttribute("data-cv-expanded")).toBe(true);
+  home.known.set(reference, "Notes/late.md");
+  await home.after(() => home.sync({ files: false }));
+  fireEvent.click(screen.getByRole("button", { name: "Show connections" }));
+  const connections = await screen.findByRole("dialog", { name: "Connections" });
+  fireEvent.click(await within(connections).findByRole("button", { name: "Shop" }));
+  await home.settle();
+  expect(shownCanvas()).toBe("Shop");
+  await tab("Back to Fair");
+  expect(widget()!.hasAttribute("data-cv-expanded")).toBe(true);
   await tab("Shop");
   home.named.listCanvasThreads = async () => [];
   await tab("Fair");

@@ -422,6 +422,7 @@ test("@canvas-cutover @canvas-cutover-home existing home with zero canvases open
     await expect(linked).toContainText("Updated in canvas.");
     await expect(reopened.locator(".cv-saving")).toBeEmpty();
     await reopened.getByRole("button", { name: "New canvas", exact: true }).click();
+    await expect(reopened.locator("[data-current-canvas] .cv-welcome")).toBeVisible();
     const addButton = reopened.getByRole("button", { name: "Add", exact: true });
     await expect(addButton).toBeVisible({ timeout: 15_000 });
     const independent = await openHomeFile(reopened, "notes/legacy.md");

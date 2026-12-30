@@ -230,6 +230,11 @@ test("@canvas-feel selected widgets move, tidy and go together, each with one Un
     expect(uneven[1]!.y).toBeGreaterThan(start[1]!.y);
     await bar.click({ modifiers: ["Shift"] });
     await expect(selected).toHaveCount(2);
+    await page.getByRole("button", { name: "Fit selection" }).click();
+    await cameraStill(page);
+    await expect(garden).toBeInViewport({ ratio: 0.99 });
+    await expect(shed).toBeInViewport({ ratio: 0.99 });
+    await page.screenshot({ path: test.info().outputPath("selected-widgets.png") });
     await page.getByRole("button", { name: "Tidy 2 widgets" }).click();
     await expect.poll(async () => (await places())[1]).not.toEqual(uneven[1]);
     expect((await places())[2]).toEqual(start[2]);
@@ -631,6 +636,10 @@ test("@canvas-feel holding Z shows the whole canvas over a running app, and lett
     const garden = await placeCanvasFile(page, "Garden.md");
     const demo = await placeCanvasApp(page, "demo");
     await expect(demo.getByTestId("app-view-webview")).toBeVisible();
+    const canvasName = await page.locator("[data-current-canvas]").getAttribute("aria-label");
+    await page.getByRole("button", { name: "Canvas style" }).click();
+    await page.getByRole("button", { name: "Dusk" }).click();
+    await expect(page.locator("[data-current-canvas]")).toHaveAttribute("data-paper", "Dusk");
     // Work close to the app, with the note out of view.
     const stage = page.locator("[data-current-canvas] .cv-stage");
     await demo.locator(".cv-grip").focus();
@@ -683,13 +692,17 @@ test("@canvas-feel holding Z shows the whole canvas over a running app, and lett
     const note = (await garden.boundingBox())!;
     await over(note.x + note.width / 2, note.y + note.height / 2);
     await expect(garden).toHaveCSS("outline-style", "solid");
+    await expect(stage.locator(".cv-peek-label")).toHaveText("Garden");
     await page.keyboard.up("z");
     await cameraStill(page);
     const arrived = (await garden.boundingBox())!;
     expect(Math.abs(arrived.x + arrived.width / 2 - middle.x)).toBeLessThan(2);
     expect(arrived.width).toBeGreaterThan(note.width);
+    const back = page.getByRole("button", { name: "Back to " + canvasName, exact: true });
+    await expect(back).toHaveCSS("color-scheme", "dark");
+    await back.click();
+    await expect.poll(view).toBe(saved);
     // The app works again under the pointer.
-    await page.keyboard.press("Shift+Digit2");
     await cameraStill(page);
     await expect.poll(nudge).toBeGreaterThan(before);
   } finally {

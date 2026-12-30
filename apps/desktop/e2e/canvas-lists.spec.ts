@@ -220,6 +220,10 @@ test("canvas lists share edits across canvases and keep the source after removal
     await editCell(table, names.filter({ hasText: "Green print" }), "Red print");
     await expect(button(table, "Undo last edit")).toBeEnabled();
     await widgetMenu(table, "Also on");
+    await expect(
+      page.getByRole("menuitem", { name: firstTab + " · Calendar", exact: true }),
+    ).toBeVisible();
+    await page.screenshot({ path: info.outputPath("also-on.png") });
     await page.getByRole("menuitem", { name: firstTab + " · Calendar", exact: true }).click();
     await expect(orders).toHaveAttribute("data-cv-active", "");
     await expect(orders.locator(".rbc-event")).toContainText("Red print");

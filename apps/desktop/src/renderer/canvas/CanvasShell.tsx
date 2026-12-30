@@ -1277,9 +1277,22 @@ function Desk({
   const [active, setActive] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const expandedTabs = useRef(
-    new Map<string, { id: string; reference: Card["reference"] | null }>(),
-  );
+  type SavedWidget = { id: string; reference: Card["reference"] | null };
+  const expandedTabs = useRef(new Map<string, SavedWidget>());
+  function saveWidget(key: string | null): SavedWidget | undefined {
+    if (!key) return;
+    const card = current?.layout.cards.find((c) => c.id === key);
+    if (card) return { id: key, reference: card.reference };
+    if (hasThread(key)) return { id: key, reference: null };
+  }
+  function resumeWidget(layout?: Layout, saved?: SavedWidget) {
+    // Private thread membership is checked after the destination's links load below.
+    if (!layout || !saved) return null;
+    return saved.reference === null ||
+      layout.cards.some((c) => c.id === saved.id && c.reference === saved.reference)
+      ? saved.id
+      : null;
+  }
   // Settling or deleting a tab can land on a canvas without going through selectTab.
   useLayoutEffect(() => {
     if (id) expandedTabs.current.delete(id);
@@ -1400,36 +1413,28 @@ function Desk({
     from: string;
     to: string;
     view: CanvasPosition | null;
-    active?: Pick<Card, "id" | "reference">;
-    expanded?: Pick<Card, "id" | "reference">;
+    active?: SavedWidget;
+    expanded?: SavedWidget;
   }>();
   const origin = returnTo && records.find((r) => r.layout.id === returnTo.from);
   if (returnTo && (returnTo.to !== id || !origin || unavailableIds.includes(returnTo.from)))
     setReturnTo(undefined);
   function rememberJump(to: string) {
     if (!id) return;
-    const saved = (key: string | null) => {
-      const card = current?.layout.cards.find((c) => c.id === key);
-      return card && { id: card.id, reference: card.reference };
-    };
     setReturnTo({
       from: id,
       to,
       view: position.current,
-      active: saved(active),
-      expanded: saved(expanded),
+      active: saveWidget(active),
+      expanded: saveWidget(expanded),
     });
   }
   function returnFromJump() {
     if (!returnTo || !origin || stage.current?.moving()) return;
     const { from, active, expanded, view } = returnTo;
-    const survives = (saved?: Pick<Card, "id" | "reference">) =>
-      saved && origin.layout.cards.some((c) => c.id === saved.id && c.reference === saved.reference)
-        ? saved.id
-        : null;
     flushSync(() => {
-      select(from, survives(expanded));
-      setActive(survives(active));
+      select(from, resumeWidget(origin.layout, expanded));
+      setActive(resumeWidget(origin.layout, active));
     });
     stage.current?.restore(view);
     stage.current?.focusStage();
@@ -2234,15 +2239,12 @@ function Desk({
     if (expanded !== "thread:" + link.id) stage.current?.reveal(link.bounds, "read");
   }, [threadReveal, id, localThreads, threads.pending, threads.error]);
 
-  // Only a tab switch resumes the expanded view. Links and search take you to their own target.
+  // Tab switches and Back resume the expanded view. Links and search take you to their own target.
   function selectTab(canvas: string) {
     const saved = expandedTabs.current.get(canvas);
     if (!saved || canvas === id) return select(canvas);
     const tab = tabs.find((t) => t.id === canvas);
-    const resume =
-      saved.reference === null ||
-      tab?.record.layout.cards.some((c) => c.id === saved.id && c.reference === saved.reference);
-    select(canvas, resume ? saved.id : null);
+    select(canvas, resumeWidget(tab?.record.layout, saved));
   }
   // Only `reopen` takes a canvas out of Settled. Looking at one, or editing it, leaves it there.
   function select(canvas: string, resume: string | null = null) {
@@ -2250,9 +2252,8 @@ function Desk({
     setReturnTo(undefined);
     if (selected.current && selected.current !== canvas) previous.current = selected.current;
     if (id && id === selected.current && id !== canvas && !lookingAtSettled && expanded) {
-      const card = current?.layout.cards.find((c) => c.id === expanded);
-      if (card) expandedTabs.current.set(id, { id: card.id, reference: card.reference });
-      else if (hasThread(expanded)) expandedTabs.current.set(id, { id: expanded, reference: null });
+      const saved = saveWidget(expanded);
+      if (saved) expandedTabs.current.set(id, saved);
     }
     setQuestionFocus(null);
     setRoomFocus(null);
@@ -2385,7 +2386,12 @@ function Desk({
         creatingPlan.current = null;
         setPending(undefined);
         localStorage.removeItem(pendingKey);
-        report("Couldn’t use this folder. Try New canvas again.", cause);
+        report(
+          file
+            ? "Couldn’t use this folder. Open the file and try again."
+            : "Couldn’t use this folder. Try New canvas again.",
+          cause,
+        );
       } else {
         setPending(creation);
         report("Couldn’t create " + plan.title + ".", cause, () => {
@@ -3647,7 +3653,7 @@ function Desk({
       openCanvasHistory: () => deskCallbackRef.current.show("history"),
       placeFileOnCanvas: (path) => {
         const desk = deskCallbackRef.current;
-        if (current) void desk.ctx?.open({ kind: "file", path });
+        if (current) desk.ctx?.open({ kind: "file", path });
         else {
           desk.close();
           void desk.create(undefined, undefined, path);
@@ -4896,6 +4902,8 @@ const CanvasLayer = memo(function CanvasLayer({
     },
     [canvas, threadsByKey, deskRef],
   );
+  const alsoOn = useCallback((card: string) => deskRef.current.alsoOn(card), [deskRef]);
+  const onPeekJump = useCallback(() => deskRef.current.rememberJump(canvas), [deskRef, canvas]);
   const onTidy = useCallback(
     (ids: readonly string[]) => deskRef.current.tidy(canvas, ids),
     [deskRef, canvas],
@@ -5427,8 +5435,8 @@ const CanvasLayer = memo(function CanvasLayer({
             onFocus={onFocus}
             onMove={onMove}
             onTidy={visible && cards.length === record.layout.cards.length ? onTidy : undefined}
-            alsoOn={visible ? (card) => deskRef.current.alsoOn(card) : undefined}
-            onPeekJump={visible ? () => deskRef.current.rememberJump(canvas) : undefined}
+            alsoOn={visible ? alsoOn : undefined}
+            onPeekJump={visible ? onPeekJump : undefined}
             onReuse={onReuse}
             onNewCanvas={canCreate ? onNewCanvas : undefined}
             onAskInRoom={canLink ? onAskInRoom : undefined}

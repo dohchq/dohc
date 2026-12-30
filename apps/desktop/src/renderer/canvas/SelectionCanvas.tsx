@@ -113,29 +113,6 @@ export function SelectionCanvas({
     .join(" ");
   return (
     <div className="cv-selection cv-glass" ref={element}>
-      {onTidy && (
-        <div className="cv-arrange">
-          <button
-            className="cv-btn"
-            aria-label="Fit selection"
-            title="Fit selection · Shift+2"
-            aria-keyshortcuts="Shift+2"
-            onClick={onFit}
-          >
-            <Maximize size={16} />
-          </button>
-          {selected.length > 1 && (
-            <button
-              className="cv-btn"
-              aria-label={`Tidy ${selected.length} widgets`}
-              title="Line up the selected widgets without resizing them"
-              onClick={() => onTidy(selected.map((p) => p.id))}
-            >
-              <LayoutGrid size={16} /> Tidy {selected.length}
-            </button>
-          )}
-        </div>
-      )}
       {onAsk && links.length > 0 && (
         <button
           ref={askAction}
@@ -174,6 +151,27 @@ export function SelectionCanvas({
       {onAsk && !links.length && useful && omitted && (
         <span role="status">Room skips {omitted}.</span>
       )}
+      <div className="cv-arrange">
+        <button
+          className="cv-btn"
+          aria-label="Fit selection"
+          title="Fit selection · Shift+2"
+          aria-keyshortcuts="Shift+2"
+          onClick={onFit}
+        >
+          <Maximize size={16} />
+        </button>
+        {onTidy && selected.length > 1 && (
+          <button
+            className="cv-btn"
+            aria-label={`Tidy ${selected.length} widgets`}
+            title="Line up the selected widgets without resizing them"
+            onClick={() => onTidy(selected.map((p) => p.id))}
+          >
+            <LayoutGrid size={16} /> Tidy {selected.length}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

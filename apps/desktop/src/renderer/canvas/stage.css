@@ -334,11 +334,10 @@
     flex-wrap: wrap;
     gap: 4px;
     max-width: min(626px, 100% - 24px);
-    & > .cv-btn {flex: 1 1 216px}
+    & > .cv-btn {flex: 1 1 auto; min-width: 0}
     & .cv-arrange {display: flex; align-items: center}
     & .cv-arrange .cv-btn {gap: 5px; white-space: nowrap; min-height: 36px}
     & .cv-ask-room {
-      flex-basis: 154px;
       background: color-mix(in srgb, var(--cv-accent) 9%, transparent);
       &:hover {background: color-mix(in srgb, var(--cv-accent) 16%, transparent)}
     }
