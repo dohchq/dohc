@@ -13,7 +13,7 @@ export function startRoad(root: HTMLElement) {
       .filter((each) => ["past", "wheels", "bump"].includes((each as CSSAnimation).animationName));
   /** Brakes or pulls away over about half a second. */
   const change = (now: number) => {
-    const step = (now - last) / 500;
+    const step = Math.max(0, now - last) / 500;
     last = now;
     speed = target ? Math.min(1, speed + step) : Math.max(0, speed - step);
     for (const part of parts()) part.playbackRate = speed;

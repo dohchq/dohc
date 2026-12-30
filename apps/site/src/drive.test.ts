@@ -4,6 +4,7 @@ import page from "../drive.html?raw";
 import { fillPartials } from "../partials.ts";
 import { startComputers } from "./computers.ts";
 import { startFriend } from "./friend.ts";
+import { startRoad } from "./road.ts";
 import { startShop } from "./shop.ts";
 
 const built = new DOMParser().parseFromString(fillPartials(page), "text/html");
@@ -53,7 +54,8 @@ it("types on the laptop, then shows the finished line on the desktop", () => {
   expect(finished.startsWith(laptop.value)).toBe(true);
   expect(laptop.value).not.toBe(finished);
   arrive();
-  while (laptop.value !== finished) vi.advanceTimersByTime(50);
+  for (let i = 0; i < 200 && laptop.value !== finished; i++) vi.advanceTimersByTime(50);
+  expect(laptop.value).toBe(finished);
   expect(desktop.value).not.toBe(finished);
   vi.runAllTimers();
   expect(desktop.value).toBe(finished);
@@ -85,6 +87,48 @@ it("sends what you type on either computer to the other", () => {
   desktop.dispatchEvent(new Event("input"));
   desktop.dispatchEvent(new Event("focus"));
   expect([desktop.value, laptop.value]).toEqual(["Away for a moment", "Away for a moment"]);
+});
+
+it("leaves a note alone when you were in it before the page's script arrived", () => {
+  start(".computers", (root) => {
+    root.querySelector<HTMLTextAreaElement>(".laptop textarea")!.focus();
+    startComputers(root);
+  });
+  const laptop = get<HTMLTextAreaElement>(".laptop textarea");
+  const desktop = get<HTMLTextAreaElement>(".desktop textarea");
+  laptop.value = "My own note";
+  laptop.dispatchEvent(new Event("input"));
+  vi.runAllTimers();
+  desktop.focus();
+  expect([laptop.value, desktop.value]).toEqual(["My own note", "My own note"]);
+});
+
+it("brakes to a stop and drives on without rolling back", () => {
+  const road = { animationName: "past", playbackRate: 1 };
+  const rates: number[] = [];
+  const press = () => {
+    click(".car");
+    for (let i = 0; i < 60; i++) {
+      vi.advanceTimersByTime(16);
+      rates.push(road.playbackRate);
+    }
+  };
+  start(".opening", (root) => {
+    root.getAnimations = () => [road as unknown as Animation];
+    startRoad(root);
+  });
+  // A frame's time can be a little earlier than the click that asked for it.
+  const now = performance.now.bind(performance);
+  vi.spyOn(performance, "now").mockImplementation(() => now() + 30);
+  press();
+  expect(road.playbackRate).toBe(0);
+  expect(get(".car").getAttribute("aria-label")).toBe("Start the car");
+  press();
+  expect(road.playbackRate).toBe(1);
+  expect(get(".car").getAttribute("aria-label")).toBe("Stop the car");
+  expect(Math.min(...rates)).toBe(0);
+  expect(Math.max(...rates)).toBe(1);
+  vi.restoreAllMocks();
 });
 
 const names = () =>
@@ -128,6 +172,30 @@ it("leaves the name to you when you click into it halfway", () => {
   expect(names()).toEqual(["Ana", "Theo", "Priya"]);
 });
 
+it("takes your reservation instead of playing its own", () => {
+  start(".evening", startShop);
+  arrive();
+  vi.advanceTimersByTime(1000);
+  click(".phone button");
+  expect(names()).toEqual(["Ana", "Theo", "Priya"]);
+  vi.runAllTimers();
+  expect(names()).toEqual(["Ana", "Theo", "Priya"]);
+
+  start(".evening", startShop);
+  const name = get<HTMLInputElement>("input");
+  name.focus();
+  name.value = "Alice";
+  name.blur();
+  arrive();
+  vi.runAllTimers();
+  expect(name.value).toBe("Alice");
+  expect(names()).toEqual(["Ana", "Theo"]);
+  for (const who of ["Alice", "Bo", "Cy"]) reserve(who);
+  name.focus();
+  reserve("Di");
+  expect(document.activeElement).toBe(get(".phone-done"));
+});
+
 it("lets Maya look, then comment, then edit", () => {
   start(".afternoon", startFriend);
   const title = () => text("[data-title]");
@@ -150,7 +218,7 @@ it("drops Maya's edit when you pick another level halfway", () => {
   vi.advanceTimersByTime(1500);
   expect(section.dataset.writing).toBe("");
   click('[data-level-step="view"]');
-  arrive = () => {};
+  arrive();
   vi.runAllTimers();
   expect(section.dataset.level).toBe("view");
   expect(section.dataset.writing).toBeUndefined();

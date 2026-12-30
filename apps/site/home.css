@@ -102,7 +102,6 @@
   [data-theme='dark'] .painting::before, [data-theme='dark'] .painting::after { background: #ffdcce; }
 }
 /* `main.ts` marks the parts of the page that are out of sight. */
-[data-away] :is(.cloud, .stars, .smoke i),
 [data-away] :is(.painting, .router i)::before,
 [data-away] :is(.painting, .cx-card, .room-type, .work-caret, .wish span)::after { animation-play-state: paused !important; }
 

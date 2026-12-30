@@ -3,7 +3,7 @@
 import { arrive, scene } from "./stage.ts";
 
 type Level = "view" | "comment" | "edit";
-const TAKES: Record<Level, number> = { view: 3800, comment: 3800, edit: 3400 };
+const TAKES: Record<Level, number> = { view: 3800, comment: 3800, edit: 4300 };
 
 export function startFriend(root: HTMLElement) {
   const { motion, get, after, stop } = scene(root);
@@ -51,11 +51,15 @@ export function startFriend(root: HTMLElement) {
       after(ms + 500, () => delete root.dataset.writing);
     }
   }
+  let chosen = false;
   for (const step of steps)
-    step.addEventListener("click", () => show(step.dataset.levelStep as Level, false));
+    step.addEventListener("click", () => {
+      chosen = true;
+      show(step.dataset.levelStep as Level, false);
+    });
   if (!motion) return;
   show("view", false);
   arrive(get(".launch"), 0.5, () => {
-    if (root.dataset.level === "view") show("view", true);
+    if (!chosen) show("view", true);
   });
 }

@@ -47,7 +47,10 @@ export function startComputers(root: HTMLElement) {
       after(350, send);
     });
   }
-  if (!motion) return;
+  // You may have started typing before this script arrived.
+  const edited = [laptop, desktop].find((note) => note.value !== note.defaultValue);
+  if (edited) for (const note of [laptop, desktop]) receive(note, edited.value);
+  if (!motion || edited || root.contains(document.activeElement)) return;
 
   root.dataset.typing = "";
   const before = finished.slice(0, start);

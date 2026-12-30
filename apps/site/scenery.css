@@ -12,6 +12,8 @@
 .smoke { position: absolute; left: 85.77%; top: 46%; width: 3.44%; aspect-ratio: 22 / 38; translate: 0 -100%; overflow: clip; pointer-events: none; }
 .smoke i { display: block; width: 2400%; height: 100%; background: var(--smoke) 0 0 / 100% 100%; image-rendering: pixelated; animation: puff 6s steps(24) infinite; }
 .headlight { position: absolute; left: 60.5%; top: 60.5%; width: 14.5%; height: 13%; pointer-events: none; opacity: .7; background: url('/headlight.png') 0 0 / 100% 100%; image-rendering: pixelated; transition: opacity .4s; }
+/* `restWhenAway` marks the parts of the page that are out of sight. */
+[data-away] :is(.cloud, .stars, .smoke i) { animation-play-state: paused !important; }
 @keyframes drift { from { transform: translateX(-20vw); } to { transform: translateX(105vw); } }
 @keyframes twinkle { 50% { opacity: .15; } }
 @keyframes puff { to { transform: translateX(-100%); } }

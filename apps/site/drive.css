@@ -13,6 +13,8 @@
 .opening .btn-primary { color: #fffaf0; background: #101f2b; }
 .opening .btn-primary:hover { background: #2b3a46; }
 [data-theme='dark'] .opening .btn-primary { color: #101526; background: #fff9ed; }
+[data-theme='dark'] .opening .btn-primary:hover { background: #e6dfd0; }
+.opening .waitlist-status { color: inherit; }
 
 /* ---------- the road ---------- */
 
@@ -40,24 +42,29 @@
 .trailer { position: absolute; z-index: -1; left: calc(var(--cp) * -3); right: calc(var(--cp) * -2); top: 100%; height: calc(var(--cp) * 6); background: linear-gradient(#080c24 0 0) 0 0 / 100% var(--cp) no-repeat, linear-gradient(#e0a06a 0 0) 0 var(--cp) / 100% var(--cp) no-repeat, linear-gradient(#080c24 0 0) 0 100% / 100% var(--cp) no-repeat, repeating-linear-gradient(90deg, #a65a3a 0 calc(var(--cp) * 17), #6e3426 0 calc(var(--cp) * 18)); box-shadow: inset var(--cp) 0 #080c24, inset calc(var(--cp) * -1) 0 #080c24; }
 .trailer::after { content: ''; position: absolute; left: 100%; top: calc(var(--cp) * 3); width: calc(var(--hitch) + var(--cp)); height: calc(var(--cp) * 2); background: #080c24; }
 .trailer::before { content: ''; position: absolute; left: 0; top: calc(var(--cp) * 2); width: calc(var(--cp) * 2); height: calc(var(--cp) * 3); background: #ff4a3d; }
-.trailer i { position: absolute; left: 12%; top: var(--cp); width: calc(var(--cp) * 11); height: calc(var(--cp) * 11); background: url('/wheel.png') 0 0 / 200% 100%; image-rendering: pixelated; }
+.trailer i { position: absolute; left: 12%; top: var(--cp); width: calc(var(--cp) * 11); height: calc(var(--cp) * 11); --frames: url('/wheel.png'); image-rendering: pixelated; }
+/* Both frames sit side by side and slide past, which costs less than moving a background. */
+:is(.car, .trailer) i { overflow: clip; }
+:is(.car, .trailer) i::before { content: ''; display: block; width: 200%; height: 100%; background: var(--frames) 0 0 / 100% 100%; }
 .trailer i + i { margin-left: calc(var(--cp) * 12); }
 .trailer i + i + i { left: 80%; margin: 0; }
 .car { position: absolute; left: calc(100% + var(--hitch)); top: calc(100% - var(--cp) * 5); width: calc(var(--cp) * 46); height: calc(var(--cp) * 17); padding: 0; border: 0; background: none; image-rendering: pixelated; }
+.car:disabled { cursor: default; }
 .car:focus-visible { outline: 3px solid var(--head); outline-offset: 4px; }
-.car i { position: absolute; inset: 0; background: url('/car.png') 0 0 / 200% 100%; scale: -1 1; }
+.car i { position: absolute; inset: 0; --frames: url('/car.png'); scale: -1 1; }
 [data-theme='dark'] .car::after { content: ''; position: absolute; left: 97%; bottom: calc(var(--cp) * -1); width: calc(var(--cp) * 60); height: calc(var(--cp) * 12); background: linear-gradient(90deg, #ffe9a8a8, #ffe9a800); clip-path: polygon(0 40%, 100% 0, 100% 100%, 20% 100%); pointer-events: none; }
 @media (prefers-reduced-motion: no-preference) {
   :is(.verge, .tar, .posts) { animation: past .38s linear infinite; }
   .trees { animation: past 2.8s linear infinite; }
   .opening .sky-ridge { animation: past 60s linear infinite; }
   .opening .sky-ridge + .sky-ridge { animation-duration: 16s; }
-  .car i, .trailer i { animation: wheels .1s steps(2) infinite; }
+  :is(.car, .trailer) i::before { animation: wheels .1s steps(2) infinite; }
   .car { animation: bump 1s steps(1) infinite; }
-  .opening[data-away] :is(.road i, .sky-ridge, .car, .car i, .trailer i) { animation-play-state: paused; }
+  .opening[data-away] :is(.road i, .sky-ridge, .car),
+  .opening[data-away] :is(.car, .trailer) i::before { animation-play-state: paused; }
 }
 @keyframes past { to { translate: calc(var(--tile) * -1); } }
-@keyframes wheels { to { background-position: 200% 0; } }
+@keyframes wheels { to { transform: translateX(-100%); } }
 @keyframes bump { 0%, 34%, 78% { translate: 0; } 30%, 70% { translate: 0 -2px; } }
 
 @media (min-width: 801px) {
@@ -111,7 +118,7 @@
 .card-shop small { font-size: 14px; font-weight: 600; }
 .card-orders .card-body { padding: 6px 0; }
 .card-orders table { width: 100%; border-collapse: collapse; font-size: 15.5px; }
-.card-orders :is(th, td) { height: 45px; padding: 0 18px; text-align: left; }
+.card-orders :is(th, td) { height: 45px; padding: 0 18px; text-align: left; white-space: nowrap; }
 .card-orders th { height: 38px; font-size: 13.5px; font-weight: 600; color: var(--cx-muted); }
 .card-orders tr + tr, .card-orders tbody tr { border-top: 1px solid var(--cx-line); }
 .card-orders td:first-child { font-weight: 620; }
@@ -134,6 +141,7 @@
 .phone button:active, [data-playing='press'] .phone button { scale: .95; }
 .phone :disabled { opacity: .55; cursor: default; }
 .phone :focus-visible { outline: 2.5px solid #295dbb; outline-offset: 2px; }
+.phone .phone-done:focus { outline: none; }
 .phone-done { min-height: 40px; padding-block: 8px; font-size: 14px; font-weight: 620; text-align: center; color: #14654a; }
 
 /* ---------- the server, by night ---------- */
@@ -208,7 +216,7 @@
 @media (max-width: 760px) {
   .link { grid-template-columns: minmax(0, 1fr); justify-items: center; }
   .link .launch { grid-row: 2; width: 100%; margin-top: -64px; padding-top: 72px; }
-  .link-grid { height: 322px; padding: 0; }
+  .link-grid { height: 358px; padding: 0; }
   .phone { width: min(300px, 84%); }
   .phone img { height: 150px; }
   .servers, .uploads { grid-template-columns: 1fr; }
