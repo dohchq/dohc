@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAccount, type AccountState } from "./account";
+import { listWorkspaces } from "./api";
 import { createServerClient, ServerError } from "./client";
 import { fileWriteOperations } from "./fileWrites";
 import { collectionOperations } from "./phoneCollections";
@@ -14,6 +15,11 @@ let headerReads: number[] = [];
 /** Each native upload: the file it sent, where, and how; and what the server answers, in turn. */
 const nativeUploads: Array<{ uri: string; url: string; options: Record<string, unknown> }> = [];
 const uploadAnswers: Array<{ status: number; body: string } | "offline"> = [];
+
+/** The phone's cache folder, as expo-file-system gives it, and whether reading it fails. */
+const phoneCache = vi.hoisted(() => ({ uri: "file:///cache/", fails: false }));
+/** Folders the system won't delete. */
+const stuckDirs = new Set<string>();
 
 vi.mock("expo-file-system", () => {
   class MockFile {
@@ -87,8 +93,9 @@ vi.mock("expo-file-system", () => {
   }
   class MockDirectory {
     readonly uri: string;
-    constructor(parent: { uri: string }, name: string) {
-      this.uri = `${parent.uri.replace(/\/$/u, "")}/${name}`;
+    constructor(parent: { uri: string } | string, name: string) {
+      const base = typeof parent === "string" ? parent : parent.uri;
+      this.uri = `${base.replace(/\/$/u, "")}/${name}`.replace(/\/$/u, "");
     }
     get exists() {
       return dirs.has(this.uri);
@@ -97,6 +104,7 @@ vi.mock("expo-file-system", () => {
       dirs.add(this.uri);
     }
     delete() {
+      if (stuckDirs.has(this.uri)) throw new Error("busy");
       deletedDirs.push(this.uri);
       dirs.delete(this.uri);
       for (const key of [...files.keys()]) {
@@ -108,7 +116,12 @@ vi.mock("expo-file-system", () => {
     Directory: MockDirectory,
     File: MockFile,
     FileMode: { ReadOnly: "r", ReadWrite: "rw", WriteOnly: "w" },
-    Paths: { cache: { uri: "file:///cache" } },
+    Paths: {
+      get cache() {
+        if (phoneCache.fails) throw new Error("no cache folder");
+        return { uri: phoneCache.uri };
+      },
+    },
   };
 });
 
@@ -145,6 +158,9 @@ beforeEach(() => {
   headerReads = [];
   nativeUploads.length = 0;
   uploadAnswers.length = 0;
+  phoneCache.uri = "file:///cache/";
+  phoneCache.fails = false;
+  stuckDirs.clear();
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -305,6 +321,165 @@ describe("binary cache hygiene on Sign out and sign-in changes", () => {
       "ENOSPC",
     );
     expect(files.size).toBe(0);
+  });
+});
+
+describe("copies the pickers, the resizer and a paste leave", () => {
+  const phones = {
+    iPhone: {
+      cache: "file:///app/Library/Caches/",
+      copies: [
+        "file:///app/Library/Caches/ImagePicker/a.jpg",
+        "file:///app/Library/Caches/DocumentPicker/b.pdf",
+        "file:///app/Library/Caches/ImageManipulator/c.jpg",
+        "file:///app/tmp/dohc-paste/d.png",
+        "file:///app/tmp/app.dohc.mobile-Inbox/b.pdf",
+      ],
+    },
+    Android: {
+      cache: "file:///data/user/0/app.dohc.mobile/cache/",
+      copies: ["ImagePicker", "DocumentPicker", "ImageManipulator", "dohc-paste"].map(
+        (folder) => `file:///data/user/0/app.dohc.mobile/cache/${folder}/a`,
+      ),
+    },
+  };
+  const put = (...uris: readonly string[]) => {
+    for (const uri of uris) {
+      files.set(uri, new Uint8Array([1]));
+      for (let at = uri.lastIndexOf("/"); at > "file:///".length; at = uri.lastIndexOf("/", at - 1))
+        dirs.add(uri.slice(0, at));
+    }
+  };
+  /** A phone signed in to one account, whose Sign out runs `hook` before it leaves. */
+  async function signedIn(hook?: () => Promise<void>) {
+    const server = testServer();
+    serveSessionEnd(server);
+    const account = createAccount({
+      store: memoryStore({
+        origin: server.origin,
+        token: "made-up",
+        userId: "u1",
+        email: "a@example.com",
+      }).store,
+      fetch: server.fetch,
+      onSignOut: async (leave) => {
+        await hook?.();
+        await leave();
+      },
+    });
+    const stop = clearBinaryCacheOnSignInChange(account);
+    await account.restore();
+    expect(account.state().status).toBe("signed-in");
+    return { account, server, stop };
+  }
+
+  it.each(Object.entries(phones))(
+    "clears what a killed app left on %s as the app starts, signed in or not",
+    (_, phone) => {
+      phoneCache.uri = phone.cache;
+      put(...phone.copies);
+      const state: AccountState = { status: "loading" };
+      clearBinaryCacheOnSignInChange({ state: () => state, subscribe: () => () => {} })();
+      expect([...files.keys()]).toEqual([]);
+    },
+  );
+
+  it("clears them on iPhone once Sign out has ended the sign-in", async () => {
+    phoneCache.uri = phones.iPhone.cache;
+    const { account, stop } = await signedIn();
+    put(...phones.iPhone.copies);
+    await account.signOut();
+    stop();
+    expect([...files.keys()]).toEqual([]);
+  });
+
+  it("clears them on Android once the server has ended the session", async () => {
+    phoneCache.uri = phones.Android.cache;
+    const { account, server, stop } = await signedIn();
+    put(...phones.Android.copies);
+    server.on("GET", "/sync/account/workspaces", { status: 401 });
+    const state = account.state();
+    if (state.status !== "signed-in") throw new Error("not signed in");
+    await expect(listWorkspaces(state.signIn.client)).rejects.toThrow();
+    stop();
+    expect(account.state()).toMatchObject({ status: "signed-out", ended: true });
+    expect([...files.keys()]).toEqual([]);
+  });
+
+  it("clears the other folders when one can't be deleted, and still starts when none can be read", () => {
+    const { cache, copies } = phones.iPhone;
+    const start = () => {
+      const state: AccountState = { status: "loading" };
+      const subscribe = vi.fn(() => () => {});
+      clearBinaryCacheOnSignInChange({ state: () => state, subscribe });
+      return subscribe;
+    };
+    phoneCache.uri = cache;
+    put(...copies);
+    const [stuck] = copies;
+    stuckDirs.add(stuck!.slice(0, stuck!.lastIndexOf("/")));
+    start();
+    expect([...files.keys()]).toEqual([stuck]);
+    phoneCache.fails = true;
+    // Later changes to the sign-in are still heard.
+    expect(start()).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a file still in a message box when Sign out fails and the phone stays signed in", async () => {
+    phoneCache.uri = phones.iPhone.cache;
+    // As AccountProvider's hook: it clears the opened files first, and again after a failure.
+    const { account, stop } = await signedIn(async () => {
+      clearBinaryFileCache();
+      try {
+        throw new Error("kept.db is busy");
+      } finally {
+        clearBinaryFileCache();
+      }
+    });
+    put(...phones.iPhone.copies);
+    await expect(account.signOut()).rejects.toThrow("kept.db is busy");
+    stop();
+    expect(account.state().status).toBe("signed-in");
+    expect([...files.keys()]).toEqual(phones.iPhone.copies);
+  });
+
+  it("keeps a picked file and a picture being resized while the same sign-in goes on", async () => {
+    phoneCache.uri = phones.Android.cache;
+    const { account, stop } = await signedIn();
+    const changed: (() => void)[] = [];
+    const stopAgain = clearBinaryCacheOnSignInChange({
+      state: account.state,
+      subscribe: (listener) => (changed.push(listener), () => {}),
+    });
+    put(...phones.Android.copies);
+    for (const listener of changed) listener();
+    stopAgain();
+    stop();
+    expect([...files.keys()]).toEqual(phones.Android.copies);
+  });
+
+  it.each([
+    [
+      "a draft, a message waiting to send or a photo for Incoming",
+      ["app/Library/Application Support/dohc-kept/kept.db"],
+    ],
+    ["a shared item not yet added", ["group/dohc-shares/item.json"]],
+    [
+      "what the app keeps on disk, or an upload's part",
+      [
+        "app/Library/Caches/dohc-pictures/a/photo.jpg",
+        "app/Library/Caches/dohc-cache/cache.db",
+        "app/tmp/upload/part",
+      ],
+    ],
+  ])("never touches %s", async (_, paths) => {
+    phoneCache.uri = phones.iPhone.cache;
+    const kept = paths.map((path) => `file:///${path}`);
+    put(...kept);
+    const { account, stop } = await signedIn();
+    await account.signOut();
+    stop();
+    expect([...files.keys()]).toEqual(kept);
   });
 });
 
