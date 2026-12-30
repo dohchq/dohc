@@ -83,8 +83,17 @@ export function renderThreadMarkdown(result: ThreadMarkdownInput): string {
     `thread: ${formatThreadHandle(thread.id)} · #${thread.group.slug} · ${counted(thread.commentCount, "comment")} · open decisions: ${decisionCount(thread.openDecisionCount)}${thread.ownerOnly ? " · only its owner can read it" : ""}`,
     ...(result.dispatch ? [`dispatch: ${JSON.stringify(result.dispatch)}`] : []),
   ];
+  // A vote records the original choice. Flag later discussion without
+  // interpreting a reply as a replacement or counting anything off screen.
+  const replies = new Map<string, number>();
+  for (const { parentMessageId } of messages) {
+    if (parentMessageId) replies.set(parentMessageId, (replies.get(parentMessageId) ?? 0) + 1);
+  }
   for (const message of messages) {
     const metadata = messageMetadata(message, formatMessageHandle(message.id));
+    const count = message.resolvedByMessageId && replies.get(message.resolvedByMessageId);
+    if (count)
+      metadata.push(`${count} direct ${count === 1 ? "reply" : "replies"} to answer shown`);
     if (message.parentMessageId) {
       metadata.push(`replying to ${formatMessageHandle(message.parentMessageId)}`);
     }

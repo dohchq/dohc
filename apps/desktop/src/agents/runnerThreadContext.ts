@@ -139,13 +139,13 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
   let history = readable ?? newestMessages;
   // A request asked in a thread of a conversation reads that thread: the
   // message it hangs from and every reply, wherever they sit in the stream.
-  let inThread = false;
+  let branchRoot: string | undefined;
   const asking = messages.find((message) => message.id === input.askingMessageId);
   if (asking === undefined || (thread.lane === "chat" && asking.parentMessageId)) {
     const all = readable ?? (await read(null, Number.POSITIVE_INFINITY));
     const branch = thread.lane === "chat" ? threadBranch(all, input.askingMessageId) : null;
-    inThread = branch !== null;
-    history = branch ?? all;
+    branchRoot = branch?.[0]?.id;
+    history = all;
     messages =
       branch ??
       all.slice(
@@ -155,8 +155,7 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
         ),
       );
   }
-  // One run can absorb several requests. Only a visible request claimed by
-  // this run can bring its original question back into the context window.
+  // Only requests claimed by this run can bring their questions into context.
   const requests = new Set(
     messages
       .filter(
@@ -168,12 +167,22 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
       )
       .map((message) => message.id),
   );
+  // A poll answer can sit beside its question. A reply to that answer starts
+  // a separate branch, so walking parent links alone loses the question.
+  const replyChain = new Set(requests);
+  if (branchRoot) {
+    const parents = new Map(messages.map((message) => [message.id, message.parentMessageId]));
+    // Set iteration visits newly added ancestors once, even for a cycle.
+    for (const id of replyChain) {
+      const parent = parents.get(id);
+      if (parent && parents.has(parent)) replyChain.add(parent);
+    }
+  }
   const questions = new Map<string, string>();
-  const visibleIds = inThread ? new Set(messages.map((message) => message.id)) : readableIds;
   for (const { messageId, state, resolvedByMessageId } of decisions) {
-    if (state !== "resolved" || !resolvedByMessageId || !requests.has(resolvedByMessageId))
+    if (state !== "resolved" || !resolvedByMessageId || !replyChain.has(resolvedByMessageId))
       continue;
-    if (visibleIds && !visibleIds.has(messageId)) continue;
+    if (readableIds && !readableIds.has(messageId)) continue;
     questions.set(messageId, resolvedByMessageId);
   }
   // Without a visibility filter we normally read just the tail. An answer
@@ -194,8 +203,8 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     messages = [...missing, ...messages];
   }
   if (questions.size && history.length > messages.length) {
-    const earlier = history.slice(0, history.length - messages.length);
-    messages = [...earlier.filter((message) => questions.has(message.id)), ...messages];
+    const included = new Set(messages.map((message) => message.id));
+    messages = history.filter((message) => included.has(message.id) || questions.has(message.id));
   }
   const decisionByMessage = new Map(
     decisions.map((decision) => [
@@ -241,33 +250,38 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     const readThem = input.readEarlier
       ? ` Read ${omitted === 1 ? "it" : "them"} with \`${input.readEarlier}\`.`
       : "";
-    const note = inThread
-      ? `This request was asked in a thread of this conversation, so only that thread is shown. ${omitted} other ${omitted === 1 ? "message isn't" : "messages aren't"} shown.${readThem}`
+    const note = branchRoot
+      ? `This request was made in a reply thread. Its context includes related questions. ${omitted} other ${omitted === 1 ? "message isn't" : "messages aren't"} shown.${readThem}`
       : `${omitted} earlier ${omitted === 1 ? "message in this thread isn't" : "messages in this thread aren't"} shown.${readThem}`;
     // The note goes under the thread's header, before its first message.
     return markdown.replace("\n\n", `\n${note}\n\n`);
   };
-  // Keep the root and the requests. Trim unrelated context before questions.
-  const kept = inThread ? 1 : 0;
+  // Keep the root and the requests. Trim unrelated context before the reply chain.
   const firstRequest = messages.findIndex((message) => requests.has(message.id));
   let before = firstRequest < 0 ? messages.length - 1 : firstRequest;
   let markdown = render(messages);
   while (
-    before > kept &&
+    before > 0 &&
     (markdown.length > RUNNER_CONTEXT_CHARS ||
-      (!inThread && messages.length > RUNNER_CONTEXT_MESSAGES))
+      (!branchRoot && messages.length > RUNNER_CONTEXT_MESSAGES))
   ) {
-    const drop = messages.findIndex(
-      (message, index) => index >= kept && index < before && !questions.has(message.id),
+    let drop = messages.findIndex(
+      ({ id }, index) =>
+        index < before && id !== branchRoot && !questions.has(id) && !replyChain.has(id),
     );
-    messages.splice(drop < 0 ? kept : drop, 1);
+    if (drop < 0) drop = messages.findIndex(({ id }, index) => index < before && id !== branchRoot);
+    if (drop < 0) break;
+    messages.splice(drop, 1);
     before--;
     markdown = render(messages);
   }
   const scope = requests.size
     ? `Requests for this run: ${[...requests].map(formatMessageHandle).join(", ")}\nUse other messages as context only.`
     : "The request is unavailable. Do not act on other messages.";
-  for (const message of messages) questions.delete(message.id);
+  const shown = new Set(messages.map((message) => message.id));
+  for (const [question, answer] of questions) {
+    if (shown.has(question) && shown.has(answer)) questions.delete(question);
+  }
   if (questions.size) {
     // A question can exceed the prompt budget on its own. MCP reads return
     // engine IDs, while chat show prints handles in the rendered thread.
@@ -277,8 +291,8 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
         : `answer in ${formatMessageHandle(id)}`,
     );
     const instruction = input.readEarlier
-      ? `Before acting, read the omitted questions and their work links with \`${input.readEarlier}\`. Match ${markers.join(", ")}. If unavailable, leave dependent work untouched.`
-      : "The original question is unavailable. Leave dependent work untouched.";
+      ? `Before acting, read the omitted questions, answers and their work links with \`${input.readEarlier}\`. Match ${markers.join(", ")}. If unavailable, leave dependent work untouched.`
+      : "The original question or answer is unavailable. Leave dependent work untouched.";
     return `${scope}\n${instruction}\n\n${markdown}`;
   }
   return `${scope}\n\n${markdown}`;

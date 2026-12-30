@@ -15,6 +15,7 @@ export function chatDecision(form: "argument" | "mcp"): string {
     "Ask once in the originating dohc chat with the evidence, your recommendation and why.",
     fields,
     "For file comparisons, match each choice to its filename. Keep choices out of the body.",
-    "On a resolved question follow `answer in` to the exact reply. Honor the whole answer, including conditions. If unavailable, leave dependent work untouched. Never infer permission beyond the question.",
+    "On a resolved question follow `answer in` to the exact reply. Check later replies for corrections. Keep conditions the person did not change. A vote records the original answer. Never infer permission beyond the question.",
+    "For a correction follow `replying to` back to the answer and match its ID to `answer in` on the question. If evidence is missing or several questions fit, leave dependent work untouched and ask only what is unclear.",
   ].join(" ");
 }

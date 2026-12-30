@@ -188,7 +188,7 @@ export function forwardedMessageText(message: ForwardedMessage): string {
   const marker = `answer in ${message.messageId}`;
   after.push(
     Array.from(marker).length <= MAX_QUOTED_CHARS
-      ? `For an answer, match ${quoted(marker)} on each original question. Check its work links with the same workspace and agent. If the match is missing, leave dependent work untouched.`
+      ? `Find this message by ${quoted(message.messageId)} in the chat. For a direct answer, match ${quoted(marker)} on the original question. For a correction, start at this message’s reply link instead. Check the question’s work links with the same workspace and agent. If the match is missing, leave dependent work untouched.`
       : "This message's ID is too long to match an answer. Leave dependent work untouched.",
     // The work link may be on the original question alone, outside the forwarded body.
     homePageLinks,

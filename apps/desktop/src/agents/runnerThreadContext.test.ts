@@ -107,6 +107,82 @@ describe("a run that may read only some of a thread", () => {
     expect(text).toContain("Requests for this run: m4\n");
   });
 
+  it("brings the exact poll back when the owner corrects a top-level answer", async () => {
+    const { messages, read } = thread(87, [
+      { messageId: "m0", resolvedByMessageId: "m2", chosenOption: "B", options: ["A", "B"] },
+      { messageId: "m4", resolvedByMessageId: "m6", chosenOption: "B", options: ["A", "B"] },
+      { messageId: "m1", resolvedByMessageId: "m2", chosenOption: "Hidden", options: ["Hidden"] },
+    ]);
+    messages[0]!.body = "Which poster for the lobby?";
+    messages[0]!.attachments = [{ pathHint: "lobby-B.png" }] as ChatMessage["attachments"];
+    messages[2]!.body = messages[6]!.body = "B, keep the old dates.";
+    messages[4]!.body = "Which poster for the gate?";
+    messages[86]!.parentMessageId = "m2";
+    messages[86]!.body = "Actually A. Keep the new illustration.";
+    const text = await read();
+    expect(text).toContain("Requests for this run: m86\n");
+    expect(text).toContain("Which poster for the lobby?");
+    expect(text).toContain("lobby-B.png");
+    expect(text).toContain("answer in m2 · 1 direct reply to answer");
+    expect(text).toContain("answer in m2");
+    expect(text).toContain("B, keep the old dates.");
+    expect(text).toContain("replying to m2");
+    expect(text).toContain(messages[86]!.body);
+    expect(text).not.toMatch(/gate|Hidden|Ana|answer in m6/);
+  });
+
+  it("keeps the original answer and qualifications through a long intervening discussion", async () => {
+    const { messages, read } = thread(9, [
+      { messageId: "m2", resolvedByMessageId: "m4", chosenOption: "B", options: ["A", "B"] },
+    ]);
+    for (const i of [2, 4, 6]) messages[i]!.parentMessageId = "m0";
+    messages[2]!.body = "Which cover?";
+    messages[4]!.body = "B, keep the byline.";
+    messages[6]!.body = "noise".repeat(10_000);
+    messages[8]!.parentMessageId = "m4";
+    messages[8]!.body = "Use A after all.";
+    const text = await read();
+    expect(text).toContain("Which cover?");
+    expect(text).toContain("B, keep the byline.");
+    expect(text).toContain("Use A after all.");
+    expect(text).not.toContain("noise");
+  });
+
+  it("shows both questions when a reply revises an answer they share", async () => {
+    const { messages, read } = thread(9, [
+      { messageId: "m0", resolvedByMessageId: "m4", chosenOption: "A", options: ["A", "B"] },
+      { messageId: "m2", resolvedByMessageId: "m4", chosenOption: "A", options: ["A", "B"] },
+    ]);
+    messages[0]!.body = "Which caption?";
+    messages[2]!.body = "Which photo?";
+    messages[4]!.body = "A for both.";
+    messages[6]!.parentMessageId = "m4";
+    messages[6]!.body = "Actually B.";
+    messages[8]!.parentMessageId = "m6";
+    messages[8]!.body = "Update my draft.";
+    const text = await read(true, "", true);
+    expect(text).toContain("Which caption?");
+    expect(text).toContain("Which photo?");
+    expect(text.match(/answer in m4/g)).toHaveLength(2);
+    expect(text).toContain("Actually B.");
+    expect(text).not.toContain("Ana");
+  });
+
+  it("points to a missing original even when its follow-up fits", async () => {
+    const { messages, read } = thread(5, [
+      { messageId: "m0", resolvedByMessageId: "m2", chosenOption: "B", options: ["A", "B"] },
+    ]);
+    messages[0]!.body = "large".repeat(10_000);
+    messages[4]!.parentMessageId = "m2";
+    const text = await read(false, "dohc chat show t --peek");
+    expect(text).not.toContain("large");
+    expect(text).toContain("answer in m2");
+    expect(text).toContain("dohc chat show t --peek");
+    expect(text).toContain("Sam's note 2");
+    expect(text).toContain("Sam's note 4");
+    expect(await read(false, "")).toContain("Leave dependent work untouched");
+  });
+
   it("recovers an answered poll outside the newest page in an unrestricted conversation", async () => {
     const { messages, read } = thread(86, [
       { messageId: "m0", resolvedByMessageId: "m84", chosenOption: "B", options: ["A", "B"] },

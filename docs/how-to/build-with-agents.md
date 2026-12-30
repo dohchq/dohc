@@ -80,6 +80,12 @@ Use a private Room in a workspace you own that syncs with dohc Drive or a compat
 
 The files show their current contents. If a plan has changed or is missing, check it again before using the answer. Your answer doesn't start the second agent or give it permission to edit.
 
+### Change part of your answer
+
+Reply directly to your earlier answer in the Room. For example, “Use A after all. Keep Ada by the window.” If two questions used the same choices, name the plan you mean. Ask the agent to check the revised draft. Save new versions under distinct names so you can still inspect the files you chose from.
+
+The original vote stays in the conversation. A desktop agent you ask in that reply can follow the answer back to its question. In `dohc chat show`, look for direct replies beside `answer in`, then match `replying to` to that answer. Check what changed before acting. A reply can also be a question or a comment.
+
 ## Let an agent work on a copy
 
 For a change that touches many files, give your agent a private copy. It's a folder of its own with your workspace's files and records. Your workspace stays as it is until you approve a merge. Several agents can work at the same time, each in its own copy.

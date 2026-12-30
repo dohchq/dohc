@@ -149,6 +149,8 @@ describe("forwarding", () => {
       expect(threadId).toBe(agent.threadId);
       expect(message).toContain(`\n\n${body}\n\n`);
       expect(message).toContain(`answer in msg_${id}`);
+      expect(message).toContain(`Find this message by "msg_${id}"`);
+      expect(message).toContain("replying to");
       expect(message).toContain("chat show th_a --workspace ws-1 --agent-id chief --peek");
       // Only the original question may have a link to the page being changed.
       expect(message).toMatch(/\bopen:\s*null\b/i);
