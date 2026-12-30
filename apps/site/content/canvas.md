@@ -50,7 +50,7 @@ Put your passport reminder beside your flight confirmation so you can check both
 
 The new canvas has its own Room. The original messages, drawings and private threads stay behind. **Edits to the card or file still change the original.** Anyone who already has access to that work can see those edits.
 
-To use an existing canvas, drag the card's title onto its tab. Try this with [a group vote in Shortlist](/examples/shortlist) and [a route in Wayfarer](/examples/wayfarer#bring-in-a-decision-from-friends). When you choose a meeting point in Shortlist, the card beside your route shows it too. You decide whether to change the route.
+To use an existing canvas, drag the card's title onto its tab.
 
 ## Draw on the canvas
 

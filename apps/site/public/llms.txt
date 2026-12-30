@@ -56,10 +56,6 @@ Every hosted page under `/docs`, `/examples` and `/engineering/sandboxed-persona
 
 ## Examples
 
-- [Shortlist](https://dohc.computer/examples/shortlist) — Vote on a trip with friends. Keep the host's follow-up private.
-- [Wayfarer](https://dohc.computer/examples/wayfarer) — Check a late train against a booking. Show the Shortlist decision beside the route. The host decides how to change the itinerary.
-- [Little Shop](https://dohc.computer/examples/little-shop) — Sell a print at a fair and see stock change in the shop.
-- [My Corner](https://dohc.computer/examples/my-corner) — Update a bookmark on a shelf or in a reading list.
-- [Family Supper](https://dohc.computer/examples/family-supper) — Keep a seating plan beside the guest invitation.
+- [Prompts for your agent](https://dohc.computer/examples#prompts-for-your-agent) — Paste one into your agent to plan a group trip, move house, track job applications, run a small shop, plan posts, seat dinner guests, coordinate coding agents, review their work or work out what you need.
 - [Browser demos](https://dohc.computer/examples) — Try a [trip](https://dohc.computer/examples/trip), [print shop](https://dohc.computer/examples/print-shop), [photoshoot](https://dohc.computer/examples/photoshoot), [fundraiser](https://dohc.computer/examples/pickleball-day), [product launch](https://dohc.computer/examples/product), [bookkeeping](https://dohc.computer/examples/bookkeeping), [house move](https://dohc.computer/examples/house-move), [content calendar](https://dohc.computer/examples/content-calendar) or [job search](https://dohc.computer/examples/job-search).
 - [Example apps](https://dohc.computer/examples) — [Accounting](https://dohc.computer/examples/accounting), [Fundraiser](https://dohc.computer/examples/fundraiser), [Team roadmap](https://dohc.computer/examples/team-roadmap), [Lightbox](https://dohc.computer/examples/lightbox) and [SignalBook](https://dohc.computer/examples/quant-workbench).

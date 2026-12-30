@@ -100,3 +100,49 @@ it("draws a few results at a time when a search matches hundreds", async () => {
   for (let i = 0; i < 10; i++) results.dispatchEvent(new Event("scroll"));
   expect(results.lastElementChild!.textContent).toContain("Canvas 299");
 });
+
+it("shows one prompt at a time and follows its list, the address and find in page", () => {
+  const { html, markdown } = renderGeneratedPage(
+    GENERATED_PAGES.find((page) => page.route === "/examples")!,
+    resolve(import.meta.dirname, "../../.."),
+    { headTags: "" },
+  );
+  document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+  Element.prototype.scrollIntoView = vi.fn();
+  history.replaceState(null, "", "/examples#move-house");
+  setupGuides(document.querySelector("dialog")!);
+  const panels = [...document.querySelectorAll(".prompts > div > section")];
+  const links = [...document.querySelectorAll<HTMLAnchorElement>(".prompts > nav a")];
+  const showing = () => [
+    panels.filter((panel) => !panel.hasAttribute("hidden")).map(({ id }) => `#${id}`),
+    links.filter((link) => link.hasAttribute("aria-current")).map(({ hash }) => hash),
+  ];
+  expect(panels).toHaveLength(9);
+  expect(links.map(({ hash }) => hash)).toEqual(panels.map(({ id }) => `#${id}`));
+  expect(panels.every((panel) => panel.querySelectorAll(".cx-still").length === 1)).toBe(true);
+  expect(panels.map((panel) => panel.querySelector("pre code")!.textContent!.trim())).toEqual(
+    [...markdown.matchAll(/```text\r?\n([\s\S]*?)\r?\n```/g)].map((match) => match[1]),
+  );
+  expect(showing()).toEqual([["#move-house"], ["#move-house"]]);
+  links[4]!.click();
+  expect(showing()).toEqual([[links[4]!.hash], [links[4]!.hash]]);
+  expect(location.hash).toBe(links[4]!.hash);
+  panels[2]!.dispatchEvent(new Event("beforematch"));
+  expect(showing()).toEqual([[links[2]!.hash], [links[2]!.hash]]);
+  const text = panels[2]!.querySelector("pre code")!;
+  const more = panels[2]!.querySelector(".prompt-more")!;
+  const full = () => [
+    more.getAttribute("aria-expanded"),
+    more.textContent,
+    more.parentElement!.classList.contains("short"),
+  ];
+  expect(full()).toEqual(["false", "Show full prompt", true]);
+  (more as HTMLElement).click();
+  expect(full()).toEqual(["true", "Show less", false]);
+  (more as HTMLElement).click();
+  expect(full()).toEqual(["false", "Show full prompt", true]);
+  text.scrollTop = 40;
+  text.dispatchEvent(new Event("scroll"));
+  expect(full()).toEqual(["true", "Show less", false]);
+  history.replaceState(null, "", "/");
+});

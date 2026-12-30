@@ -78,6 +78,66 @@ function setupTrip(root: HTMLElement) {
   update();
 }
 
+function setupPrompts(root: HTMLElement) {
+  const links = Array.from(root.querySelectorAll<HTMLAnchorElement>(":scope > nav a"));
+  const panels = Array.from(root.querySelectorAll<HTMLElement>(":scope > div > section"));
+  function open(id: string) {
+    for (const panel of panels) {
+      if (panel.id === id) panel.removeAttribute("hidden");
+      else panel.setAttribute("hidden", "until-found");
+    }
+    for (const link of links) {
+      if (link.hash === `#${id}`) {
+        link.setAttribute("aria-current", "true");
+        // Phones scroll the list sideways.
+        const list = link.parentElement!;
+        const edge = link.offsetLeft - list.offsetLeft;
+        if (edge < list.scrollLeft || edge + link.offsetWidth > list.scrollLeft + list.clientWidth)
+          list.scrollLeft = edge - 20;
+      } else link.removeAttribute("aria-current");
+    }
+  }
+  for (const link of links)
+    link.addEventListener("click", (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      history.replaceState(history.state, "", link.hash);
+      open(link.hash.slice(1));
+      // The list stays in view while you read a long prompt. Start the next one at its top.
+      const header = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+      if (root.getBoundingClientRect().top < header) root.scrollIntoView({ behavior: "instant" });
+    });
+  // Find in page can match a prompt that isn't showing.
+  for (const panel of panels) panel.addEventListener("beforematch", () => open(panel.id));
+  for (const more of root.querySelectorAll<HTMLButtonElement>(".prompt-more")) {
+    const prompt = more.parentElement!;
+    const text = prompt.querySelector("pre code")!;
+    const expand = (on: boolean) => {
+      more.setAttribute("aria-expanded", String(on));
+      prompt.classList.toggle("short", !on);
+      more.textContent = on ? "Show less" : "Show full prompt";
+      text.scrollTop = 0;
+    };
+    more.addEventListener("click", () => {
+      const on = more.getAttribute("aria-expanded") === "false";
+      expand(on);
+      if (!on && prompt.getBoundingClientRect().top < 0) prompt.scrollIntoView();
+    });
+    // Find in page and text selection scroll to words that are cut off.
+    text.addEventListener("scroll", () => {
+      if (text.scrollTop) expand(true);
+    });
+  }
+  function follow() {
+    const panel = panels.find(({ id }) => `#${id}` === location.hash);
+    if (!panel) return;
+    open(panel.id);
+    panel.scrollIntoView();
+  }
+  window.addEventListener("hashchange", follow);
+  follow();
+}
+
 export function setupGuides(dialog: HTMLDialogElement) {
   const input = dialog.querySelector<HTMLInputElement>('input[type="search"]')!;
   const scope = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
@@ -85,6 +145,8 @@ export function setupGuides(dialog: HTMLDialogElement) {
   const status = dialog.querySelector("p")!;
   const trip = document.querySelector<HTMLElement>(".trip-exercise");
   if (trip) setupTrip(trip);
+  const prompts = document.querySelector<HTMLElement>(".prompts");
+  if (prompts) setupPrompts(prompts);
 
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy-page]")) {
     button.addEventListener("click", async () => {
