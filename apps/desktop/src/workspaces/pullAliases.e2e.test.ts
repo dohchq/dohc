@@ -43,7 +43,7 @@ describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform
       ["a.md", "A.md", "# Train\n", true],
       ["pic.png", "Pic.png", picture(1), true],
     ] as const)(
-      "keeps local Mac metadata on %s to %s with %s, parent renamed %s",
+      "keeps local Mac metadata on %s to %s (case %#)",
       async (from, to, body, respellFolder) => {
         await twoDevices({
           seed: (a) => writeAndCapture(a.daemon, a.root, "docs/" + from, body),
@@ -63,16 +63,19 @@ describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform
               respellFolder ? () => rename(join(b.root, "docs"), join(b.root, "Docs")) : undefined,
             );
             const verify = async () => {
+              expect((await stat(after, { bigint: true })).ino, "same Mac file").toBe(ino);
+              expect(await readFile(join(after, "..namedfork/rsrc")), "resource fork").toEqual(
+                fork,
+              );
               for (const device of [a, b]) {
                 expect(await readdir(join(device.root, "docs"))).toEqual([to]);
                 expect(await readFile(join(device.root, "docs", to))).toEqual(Buffer.from(body));
+                readLocalStateFrom(device.daemon.sessions);
                 const copies = await device.daemon.capture.listKeptCopies();
-                expect(copies.keptCopies).toEqual([]);
-                expect(copies.outsideWriteCopies).toEqual([]);
-                expect(await privateOriginals(device)).toEqual([]);
+                expect.soft(copies.keptCopies, "kept copies").toEqual([]);
+                expect.soft(copies.outsideWriteCopies, "outside copies").toEqual([]);
+                expect.soft(await privateOriginals(device), "private originals").toEqual([]);
               }
-              expect((await stat(after, { bigint: true })).ino).toBe(ino);
-              expect(await readFile(join(after, "..namedfork/rsrc"))).toEqual(fork);
             };
             await verify();
             await send(b, a);
