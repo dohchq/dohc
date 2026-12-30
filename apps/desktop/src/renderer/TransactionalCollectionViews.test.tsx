@@ -192,6 +192,7 @@ const enabled = (name: string) =>
 beforeEach(() => sizeListTable(900));
 afterEach(async () => {
   cleanup();
+  vi.useRealTimers();
   await resetListPages();
 });
 function writableBoard(requireDate = false, save?: Promise<void>, groups = ["Todo", "Done"]) {
@@ -869,28 +870,35 @@ it.each(["widget", "page"])(
     if (place === "widget") await pick("Search and filter");
     const box = screen.getByRole<HTMLInputElement>("searchbox");
     await waitFor(() => expect(box.disabled).toBe(false));
+
+    // Let user-event's zero-delay steps run without counting a slow render as a pause in typing.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.setTimerTickMode("nextTimerAsync");
+    const pause = () => act(() => vi.advanceTimersByTime(300));
     const user = userEvent.setup();
     await user.click(box);
     await user.keyboard("Ri");
-    await waitFor(() => expect(reads).toHaveLength(2));
+    expect(reads).toHaveLength(1);
+    pause();
+    expect(reads).toHaveLength(2);
 
     // The pause sent "Ri". The rest is typed before its rows arrive, and waits for them.
     await user.keyboard("ver");
     expect(box.value).toBe("River");
     expect(document.activeElement).toBe(box);
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    pause();
     expect(reads.map((read) => read.search)).toEqual([undefined, "Ri"]);
     expect(screen.getByRole("grid")).toBe(grid);
     expect(screen.getByText("Rose")).toBeTruthy();
 
-    reads[1]!.answer("Rice", "River");
-    await waitFor(() => expect(reads).toHaveLength(3));
+    await act(async () => reads[1]!.answer("Rice", "River"));
+    expect(reads).toHaveLength(3);
     expect(reads[2]!.search).toBe("River");
     expect(box.value).toBe("River");
     expect(screen.queryByText("Rose")).toBeNull();
 
-    reads[2]!.answer("River");
-    await waitFor(() => expect(screen.queryByText("Rice")).toBeNull());
+    await act(async () => reads[2]!.answer("River"));
+    expect(screen.queryByText("Rice")).toBeNull();
     expect(screen.getByRole("grid")).toBe(grid);
     expect(box.value).toBe("River");
     expect(document.activeElement).toBe(box);
@@ -898,9 +906,11 @@ it.each(["widget", "page"])(
     // Removing the search takes letters typed just before with it.
     if (place === "page") return;
     await user.keyboard("s");
+    expect(box.value).toBe("Rivers");
     await user.click(screen.getByRole("button", { name: "Remove “River”" }));
-    await waitFor(() => expect(box.value).toBe(""));
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(box.value).toBe("");
+    pause();
+    await act(async () => reads[3]!.answer("Rose", "Rice", "River"));
     expect(box.value).toBe("");
     expect(reads.slice(3).map((read) => read.search)).toEqual([undefined]);
   },
