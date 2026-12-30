@@ -1,7 +1,7 @@
 {
   "platforms": ["apple", "android"],
   "apple": {
-    "appDelegateSubscribers": ["CaptureShortcutSubscriber"],
+    "appDelegateSubscribers": ["CaptureShortcutSubscriber", "NetworkCacheSubscriber"],
     "modules": ["CaptureCameraModule"]
   },
   "android": {
