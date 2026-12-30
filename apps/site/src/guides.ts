@@ -103,6 +103,9 @@ function setupPrompts(root: HTMLElement) {
       e.preventDefault();
       history.replaceState(history.state, "", link.hash);
       open(link.hash.slice(1));
+      // The list stays in view while you read a long prompt. Start the next one at its top.
+      const header = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+      if (root.getBoundingClientRect().top < header) root.scrollIntoView({ behavior: "instant" });
     });
   // Find in page can match a prompt that isn't showing.
   for (const panel of panels) panel.addEventListener("beforematch", () => open(panel.id));
@@ -111,6 +114,7 @@ function setupPrompts(root: HTMLElement) {
     const text = prompt.querySelector("pre code")!;
     const expand = (on: boolean) => {
       more.setAttribute("aria-expanded", String(on));
+      prompt.classList.toggle("short", !on);
       more.textContent = on ? "Show less" : "Show full prompt";
       text.scrollTop = 0;
     };

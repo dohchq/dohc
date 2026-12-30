@@ -290,5 +290,6 @@ it("sends the examples that became prompts to the closest prompt", async () => {
   expect(await location("/examples/little-shop.md")).toBe("/examples.md#run-a-small-shop");
   expect(await location("/examples/family-supper")).toBe("/examples#seat-dinner-guests");
   expect(await location("/examples/my-corner")).toBe("/examples#prompts-for-your-agent");
+  expect(await location("/examples/wayfarer?ref=x")).toBe("/examples?ref=x#plan-a-group-trip");
   expect(await location("/examples/trip")).toBe(200);
 });

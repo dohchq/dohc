@@ -31,7 +31,7 @@ export const prompts: Record<string, Seed> = {
             id: "plan",
             kind: "app",
             title: "Seating plan",
-            box: [0, 0, 640, 377],
+            box: [0, 0, 640, 419],
             phone: [0, 0, 300, 220],
             image: {
               src: "/shots/seating-plan.webp",
@@ -44,14 +44,14 @@ export const prompts: Record<string, Seed> = {
             list: "Guest list",
             view: "table",
             title: "Guest list",
-            box: [0, 407, 330, 233],
+            box: [0, 449, 330, 233],
             phone: [0, 240, 300, 220],
           },
           {
             id: "host",
             kind: "note",
             title: "Host note",
-            box: [360, 407, 280, 233],
+            box: [360, 449, 280, 233],
             phone: [312, 0, 300, 220],
             lines: [
               "After the pasta",
@@ -64,7 +64,7 @@ export const prompts: Record<string, Seed> = {
             id: "invitation",
             kind: "app",
             title: "Guest view",
-            box: [670, 0, 379, 640],
+            box: [670, 0, 379, 682],
             phone: [312, 240, 300, 220],
             image: {
               src: "/shots/supper-invitation.webp",

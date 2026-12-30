@@ -140,7 +140,7 @@ article > .doc-meta { display: none; }
 .doc-pager a[rel=next] { text-align: right; margin-left: auto; }
 .doc-pager a:hover { text-decoration: underline; }
 .doc-pager span { display: block; font-size: 13px; margin-bottom: 5px; font-weight: 500; color: var(--muted); }
-.doc-art, .app-art, .gallery img { display: block; width: 100%; height: auto; border-radius: 10px; margin-bottom: 26px; image-rendering: pixelated; }
+.doc-art, .app-art, .gallery img:not(.cx img) { display: block; width: 100%; height: auto; border-radius: 10px; margin-bottom: 26px; image-rendering: pixelated; }
 :is(.doc-art, .app-art) { margin-bottom: 34px; }
 .app-art { aspect-ratio: 2.65; object-fit: cover; object-position: center 75%; }
 .app-art[src="/court.png"] { object-position: center bottom; }
@@ -207,7 +207,7 @@ article > .doc-meta { display: none; }
 .cards[data-kind='apps'] > li > p { margin-inline: 9px; font-size: 14px; }
 .cards[data-kind='apps'] > li > p:first-of-type { margin-top: 12px; font-size: 17px; letter-spacing: -.015em; }
 .gallery h2 { margin-top: 64px; }
-.prompts { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 40px; align-items: start; margin-top: 32px; }
+.prompts { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 40px; align-items: start; margin-top: 32px; overflow-anchor: none; }
 .prompts > nav { position: sticky; top: calc(var(--nav-size) + 20px); display: grid; gap: 2px; margin-left: -12px; }
 .prompts > nav a { padding: 9px 12px; border-radius: 8px; color: var(--muted); font-weight: 500; line-height: 1.35; text-decoration: none; }
 .prompts > nav a:hover { color: var(--ink); }
@@ -219,7 +219,7 @@ article > .doc-meta { display: none; }
 .prompts .code-bar button { min-height: 34px; padding-inline: 16px; }
 .prompts .prompt pre { margin-bottom: 0; padding: 18px 20px 20px; border-bottom: 0; border-radius: 0; }
 .prompts .prompt pre code { display: block; }
-.prompt:has([aria-expanded='false']) pre code { max-height: 119px; overflow: hidden; mask: linear-gradient(#000 45%, transparent); }
+.prompt.short pre code { max-height: 119px; overflow: hidden; mask: linear-gradient(#000 45%, transparent); }
 .prompt-more { width: 100%; min-height: 44px; padding: 0 20px; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px; background: var(--panel); color: var(--ink); font-size: 14px; font-weight: 600; text-align: left; }
 .prompt-more:hover { background: var(--panel-2); }
 .prompts .doc-prose pre code { font-family: ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }

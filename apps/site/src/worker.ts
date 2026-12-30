@@ -307,7 +307,7 @@ async function serveContentAsset(request: Request, env: Env, pathname: string): 
 
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
-    const { pathname } = new URL(request.url);
+    const { pathname, search } = new URL(request.url);
     if (pathname === "/discord" || pathname === "/discord/") {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return Promise.resolve(
@@ -332,7 +332,10 @@ export default {
     if (moved) {
       const page = pathname.endsWith(".md") ? "/examples.md" : "/examples";
       return Promise.resolve(
-        new Response(null, { status: 301, headers: { location: `${page}#${MOVED[moved]}` } }),
+        new Response(null, {
+          status: 301,
+          headers: { location: `${page}${search}#${MOVED[moved]}` },
+        }),
       );
     }
     if (MARKDOWN_SECTION_RE.test(pathname)) {

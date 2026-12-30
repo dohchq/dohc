@@ -131,14 +131,18 @@ it("shows one prompt at a time and follows its list, the address and find in pag
   expect(showing()).toEqual([[links[2]!.hash], [links[2]!.hash]]);
   const text = panels[2]!.querySelector("pre code")!;
   const more = panels[2]!.querySelector(".prompt-more")!;
-  const full = () => [more.getAttribute("aria-expanded"), more.textContent];
-  expect(full()).toEqual(["false", "Show full prompt"]);
+  const full = () => [
+    more.getAttribute("aria-expanded"),
+    more.textContent,
+    more.parentElement!.classList.contains("short"),
+  ];
+  expect(full()).toEqual(["false", "Show full prompt", true]);
   (more as HTMLElement).click();
-  expect(full()).toEqual(["true", "Show less"]);
+  expect(full()).toEqual(["true", "Show less", false]);
   (more as HTMLElement).click();
-  expect(full()).toEqual(["false", "Show full prompt"]);
+  expect(full()).toEqual(["false", "Show full prompt", true]);
   text.scrollTop = 40;
   text.dispatchEvent(new Event("scroll"));
-  expect(full()).toEqual(["true", "Show less"]);
+  expect(full()).toEqual(["true", "Show less", false]);
   history.replaceState(null, "", "/");
 });
