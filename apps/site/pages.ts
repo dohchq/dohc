@@ -535,7 +535,6 @@ export function siteHeader(section?: PageSection | "drive") {
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18M3 16h18"/></svg>
   </button>
   <nav class="nav-links" aria-label="Site" id="site-links">
-    <a href="/#demo">Demo</a>
     <a href="/examples"${current("examples")}>Examples</a>
     <a href="/docs"${current("docs")}>Docs</a>
     <a href="/drive"${current("drive")}>Drive</a>
