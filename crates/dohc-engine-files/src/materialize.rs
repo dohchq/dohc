@@ -1723,16 +1723,38 @@ fn materialize_ordinary_write(
         if matches!(job.preimage, Preimage::Absent) {
             respelled = pending_respelled_delete(store, root, target, job, &sha)?;
         }
-        if sha == job.content_sha256
-            && respelled.is_none()
-            && other_leaf_spelling(target).is_none()
-            && !(cfg!(unix)
-                && job.job_id.starts_with("version-switch-mat_")
-                && crate::reconcile::stored_spelling_in(root, &job.target_path).is_some())
+        if sha == job.content_sha256 && respelled.is_none() && other_leaf_spelling(target).is_none()
         {
-            prepared.discard(&job.job_id);
-            store.mark_materialization_complete(&job.job_id, now_ms)?;
-            return Ok(JobOutcome::AlreadyMaterialized);
+            let stored = (cfg!(unix) && job.job_id.starts_with("version-switch-mat_"))
+                .then(|| crate::reconcile::stored_spelling_in(root, &job.target_path))
+                .flatten();
+            let Some(stored) = stored else {
+                prepared.discard(&job.job_id);
+                store.mark_materialization_complete(&job.job_id, now_ms)?;
+                return Ok(JobOutcome::AlreadyMaterialized);
+            };
+            if cfg!(target_os = "macos")
+                && matches!(&job.preimage, Preimage::Present(expected) if *expected == sha)
+            {
+                if should_crash(faults, FaultPoint::MaterializeBeforePreimageRevalidate) {
+                    return Ok(JobOutcome::Crashed(
+                        FaultPoint::MaterializeBeforePreimageRevalidate,
+                    ));
+                }
+                if matches!(reads.check(target, &sha)?, TargetHolds::Expected)
+                    && respell_in_place(&root.join(stored), target)?
+                {
+                    sync_parent_dir(store, target.parent(), policy)?;
+                    if should_crash(faults, FaultPoint::MaterializeAfterRenameBeforeComplete) {
+                        return Ok(JobOutcome::Crashed(
+                            FaultPoint::MaterializeAfterRenameBeforeComplete,
+                        ));
+                    }
+                    prepared.discard(&job.job_id);
+                    store.mark_materialization_complete(&job.job_id, now_ms)?;
+                    return Ok(JobOutcome::Completed);
+                }
+            }
         }
     }
 
@@ -1793,6 +1815,27 @@ fn materialize_ordinary_write(
         let _ = std::fs::remove_file(&tmp); // best-effort cleanup
     }
     outcome
+}
+
+/// Give the file at `stored` the spelling of `target`, another name for the same
+/// directory entry. A replacement would lose what History has no copy of, such
+/// as a resource fork. A disk that can't change the spelling keeps the file as
+/// it is: exFAT and FAT have no exclusive rename, and HFS+ stores one Unicode
+/// form of a name. `false` when the file is gone.
+fn respell_in_place(stored: &Path, target: &Path) -> Result<bool, MaterializeError> {
+    match move_file_no_replace(stored, target) {
+        Ok(()) => Ok(true),
+        Err(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::Unsupported | ErrorKind::AlreadyExists
+            ) =>
+        {
+            Ok(true)
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(MaterializeError::io(target, &err)),
+    }
 }
 
 #[allow(

@@ -10,9 +10,9 @@ use dohc_engine_files::{
     ReplaceBackoff, StdReplacer, materialize_secret_one, run_pending_jobs,
 };
 use dohc_engine_storage::{
-    DisplacementSpec, DisplacementState, EngineStore, FaultInjector, FaultPoint, JobStatus,
-    MaterializationJobSpec, NoFaults, Preimage, StorageError, enqueue_delete_job, enqueue_job,
-    hex_sha256,
+    DisplacementSpec, DisplacementState, EngineStore, FaultAction, FaultInjector, FaultPoint,
+    JobStatus, MaterializationJobSpec, NoFaults, Preimage, StorageError, enqueue_delete_job,
+    enqueue_job, hex_sha256,
 };
 use dohc_engine_testkit::{
     ScratchDir, ScriptedFaults, engine_db_path,
@@ -101,6 +101,83 @@ fn crash_after_rename_before_complete_replays_exactly_once() {
     );
     assert_eq!(std::fs::read(sc.target("a.md")).expect("read"), content);
     assert_eq!(store.pending_materialization_count().expect("pending"), 0);
+}
+
+/// A version has the file's content under other capitals. The file on disk can
+/// hold what History has no copy of, such as a resource fork, so it is renamed
+/// and never replaced, also when dohc stops in between or a program saves it.
+#[cfg(target_os = "macos")]
+#[test]
+fn other_capitals_of_the_same_content_rename_the_file_itself() {
+    use std::os::unix::fs::MetadataExt;
+    struct Saves(PathBuf);
+    impl FaultInjector for Saves {
+        fn poll(&self, point: FaultPoint) -> FaultAction {
+            if point == FaultPoint::MaterializeBeforePreimageRevalidate {
+                std::fs::write(&self.0, b"newer").expect("save");
+            }
+            FaultAction::Continue
+        }
+    }
+    const PLACED: FaultPoint = FaultPoint::MaterializeAfterRenameBeforeComplete;
+    for case in ["plain", "stopped", "saved"] {
+        let sc = Scratch::new("other-capitals");
+        let (old, content) = (sc.target("A.md"), b"same");
+        std::fs::write(&old, content).expect("file");
+        std::fs::write(old.join("..namedfork/rsrc"), b"icon").expect("resource fork");
+        if !sc.target("a.md").exists() {
+            return; // This disk keeps case apart.
+        }
+        let inode = std::fs::metadata(&old).expect("file").ino();
+        let mut store = EngineStore::open(&sc.db(), 1).expect("open");
+        let sha = hex_sha256(content);
+        let same = Preimage::Present(sha.clone());
+        let job = spec("version-switch-mat_1", "a.md", &sha, same, 1, 10);
+        stage_job(&mut store, content, &job);
+
+        let stop = ScriptedFaults::crash_at(PLACED);
+        let (faults, outcome): (&dyn FaultInjector, _) = match case {
+            "plain" => (&NoFaults, JobOutcome::Completed),
+            "stopped" => (stop.as_ref(), JobOutcome::Crashed(PLACED)),
+            _ => (&Saves(old.clone()), JobOutcome::Conflict),
+        };
+        assert_eq!(
+            drain(&store, &sc, 20, &StdReplacer, faults),
+            [outcome],
+            "{case}"
+        );
+        if case == "stopped" {
+            assert_eq!(
+                drain(&store, &sc, 30, &StdReplacer, &NoFaults),
+                [JobOutcome::AlreadyMaterialized]
+            );
+        }
+
+        let names: Vec<String> = std::fs::read_dir(sc.workspace())
+            .expect("list")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .into_string()
+                    .expect("name")
+            })
+            .filter(|name| name.eq_ignore_ascii_case("a.md"))
+            .collect();
+        let (name, text): (_, &[u8]) = match case {
+            "saved" => ("A.md", b"newer"),
+            _ => ("a.md", content),
+        };
+        assert_eq!(names, [name], "{case}");
+        assert_eq!(std::fs::read(&old).expect("text"), text, "{case}");
+        assert_eq!(
+            std::fs::metadata(&old).expect("file").ino(),
+            inode,
+            "{case}"
+        );
+        let fork = std::fs::read(old.join("..namedfork/rsrc")).expect("resource fork");
+        assert_eq!(fork, b"icon", "{case}");
+    }
 }
 
 // --- bounded atomic-replace retry (env.sharing-violation-transient) ---------

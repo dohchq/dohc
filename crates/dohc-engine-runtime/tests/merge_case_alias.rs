@@ -336,3 +336,68 @@ async fn pending_switch_delete_keeps_a_file_renamed_by_case() {
             .is_empty()
     );
 }
+
+/// macOS replaces a protected file without changing its name, so a version that
+/// has the same one under other capitals leaves the file alone.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_version_with_other_capitals_leaves_a_protected_file_alone() {
+    use std::os::unix::fs::MetadataExt;
+    let root = ScratchDir::new().unwrap();
+    if !ignores_case(&root) {
+        return;
+    }
+    let db = engine_db_path(&root).unwrap();
+    let key = create_key_file(&root.join(".dohc/engine")).unwrap();
+    {
+        let mut store = EngineStore::open(&db, 1).unwrap();
+        VersionedTextStore::new(&mut store)
+            .ensure_main_version(WS, "main", 1, &NoFaults)
+            .unwrap();
+        fork(&mut store);
+        for (version, path) in [("main", "foo.env"), ("draft", "Foo.env")] {
+            SecretFileStore::new(&mut store, &key)
+                .write_secret_file(
+                    &secret_write(version, path, version, 3),
+                    SecretDiskIntent::AlreadyOnDisk,
+                    &NoFaults,
+                )
+                .unwrap();
+        }
+        complete_pending_jobs(&mut store);
+    }
+    std::fs::write(root.join("foo.env"), "TOKEN=target").unwrap();
+    let inode = std::fs::metadata(root.join("foo.env")).unwrap().ino();
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 4).unwrap().actor;
+    for (now_ms, version) in [(5, "draft"), (6, "main")] {
+        actor
+            .set_active_version(
+                ActiveVersionSwitch {
+                    workspace_id: WS.into(),
+                    version_id: version.into(),
+                    root_dir: root.path().into(),
+                    self_writes: Arc::new(()),
+                    now_ms,
+                },
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    }
+    supervisor.close(&db).unwrap();
+    assert_eq!(disk_names(&root), ["foo.env"]);
+    let file = std::fs::metadata(root.join("foo.env")).unwrap();
+    assert_eq!(file.ino(), inode);
+    let planned: i64 = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM materialization_jobs \
+             WHERE job_id GLOB 'version-switch-secret-mat_*'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(planned, 0);
+}

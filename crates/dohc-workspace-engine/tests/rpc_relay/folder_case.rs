@@ -1633,6 +1633,22 @@ async fn a_folder_the_disk_names_otherwise_can_be_moved_and_deleted() {
     home.close().await;
 }
 
+/// Give the file a resource fork, which History has no copy of.
+#[cfg(target_os = "macos")]
+fn add_resource_fork(home: &Home, path: &str) -> (u64, Vec<u8>) {
+    let fork = home.root().join(path).join("..namedfork/rsrc");
+    std::fs::write(fork, b"icon").expect("resource fork");
+    inode_and_fork(home, path)
+}
+
+#[cfg(target_os = "macos")]
+fn inode_and_fork(home: &Home, path: &str) -> (u64, Vec<u8>) {
+    let path = home.root().join(path);
+    let inode = std::os::unix::fs::MetadataExt::ino(&path.metadata().expect("file"));
+    let fork = std::fs::read(path.join("..namedfork/rsrc")).expect("resource fork");
+    (inode, fork)
+}
+
 /// A file takes new capitals in a folder the disk names otherwise. It stays one
 /// file, and capture has nothing left to do.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1675,6 +1691,8 @@ async fn a_files_new_capitals_are_recorded_in_a_folder_the_disk_names_otherwise(
     assert_eq!(object_ids(&home, "main"), ids);
 
     // And with a version change that has the other capitals.
+    #[cfg(target_os = "macos")]
+    let file = add_resource_fork(&home, "Docs/a.md");
     let draft = home.create_version("Draft").await;
     look(&home).await;
     rename_files_in_app(&home, &draft, &[("Docs/a.md", "Docs/A.md")]).await;
@@ -1686,6 +1704,8 @@ async fn a_files_new_capitals_are_recorded_in_a_folder_the_disk_names_otherwise(
         assert_history(&home, version, &listed);
         assert_eq!(files(&home), listed, "{version}");
         assert_eq!(text(&home, "docs/a.md"), "edited\n");
+        #[cfg(target_os = "macos")]
+        assert_eq!(inode_and_fork(&home, "docs/a.md"), file, "{version}");
     }
     home.close().await;
 }
