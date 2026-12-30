@@ -170,6 +170,11 @@ export function createAnswerDrafts(
     discard(key: string, expected: PollDraft | undefined) {
       if (available() && loaded() && drafts.get(key) === (expected ?? null)) change(key, null);
     },
+    // The field can remount or open elsewhere while an earlier Send still owns this draft.
+    cancelText(key: string, text: string) {
+      const draft = drafts.get(key);
+      if (draft && plainText(draft) === text && !submitting.has(key)) set(key, null);
+    },
     set,
     clear: (key: string) => set(key, null),
     // An empty native field can already have edits in flight and can't reliably take a
