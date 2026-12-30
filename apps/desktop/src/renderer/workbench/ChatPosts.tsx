@@ -327,6 +327,8 @@ function ChoiceNote(
 export function DecisionStatus(props: {
   decision: ChatDecisionRecord;
   selectedOption?: string;
+  // Another view picked an option. Keep its drafts without staging an answer here.
+  requireChoice?: boolean;
   onSelectOption?: (option: string | undefined) => void;
   declined?: boolean;
   sending?: boolean;
@@ -336,6 +338,8 @@ export function DecisionStatus(props: {
   onResolve?: (option?: string) => void;
   note?: ChoiceNoteDraft;
   onAnswerOption?: (option: string, note?: string) => Promise<boolean> | void;
+  // Keep custom answers and their shortcuts in the same poll as the image controls.
+  withChoices?: (controls: ReactNode) => ReactNode;
   onFreeForm?: (body: string) => Promise<boolean> | void;
   onDecline?: () => Promise<boolean> | void;
   // The place it shows in already says the question is open.
@@ -346,7 +350,7 @@ export function DecisionStatus(props: {
   const [ownOtherOpen, setOtherOpen] = useState(() =>
     Boolean(props.otherDraft && !props.selectedOption),
   );
-  const otherOpen = props.otherSelection?.selected ?? ownOtherOpen;
+  const otherOpen = !props.requireChoice && (props.otherSelection?.selected ?? ownOtherOpen);
   const [ownOtherText, setOwnOtherText] = useState("");
   const [otherError, setOtherError] = useState<string | null>(null);
   const otherInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -451,7 +455,11 @@ export function DecisionStatus(props: {
     );
   }
   const activeOption =
-    !otherOpen && stagedOption !== undefined && options.includes(stagedOption)
+    props.onAnswerOption &&
+    !props.requireChoice &&
+    !otherOpen &&
+    stagedOption !== undefined &&
+    options.includes(stagedOption)
       ? stagedOption
       : undefined;
   const hasSelection = otherOpen || activeOption !== undefined;
@@ -502,52 +510,8 @@ export function DecisionStatus(props: {
       if (sent !== false) resetLocalAnswer();
     }
   };
-  return (
-    <div
-      className={frame}
-      data-chat-escape-local={hasSelection ? "true" : undefined}
-      onKeyDown={(event) => {
-        if (event.defaultPrevented || isComposingKey(event)) return;
-        if (event.key === "Escape" && hasSelection) {
-          event.preventDefault();
-          event.stopPropagation();
-          setOtherOpen(false);
-          setStagedOption(undefined);
-          setOtherError(null);
-          return;
-        }
-        if (
-          (event.metaKey || event.ctrlKey) &&
-          event.key === "Enter" &&
-          !event.repeat &&
-          hasSelection
-        ) {
-          event.preventDefault();
-          void submitAnswer();
-          return;
-        }
-        const tag = (event.target as HTMLElement | null)?.tagName;
-        if (
-          tag === "TEXTAREA" ||
-          tag === "INPUT" ||
-          event.metaKey ||
-          event.ctrlKey ||
-          event.altKey ||
-          sending
-        ) {
-          return;
-        }
-        if (props.onFreeForm && otherKey && event.key === otherKey) {
-          event.preventDefault();
-          toggleOther();
-          return;
-        }
-        const option = /^[1-9]$/.test(event.key) ? options[Number(event.key) - 1] : undefined;
-        if (option === undefined || !props.onAnswerOption) return;
-        event.preventDefault();
-        pickPreset(option, true);
-      }}
-    >
+  const controls = (
+    <>
       {props.unlabelled ? null : (
         <span className="inline-flex flex-wrap items-center gap-1.5">
           <span
@@ -560,25 +524,27 @@ export function DecisionStatus(props: {
         </span>
       )}
       <div className="flex flex-col">
-        <PollOptions
-          decision={props.decision}
-          selectedOption={activeOption}
-          belowSelection={
-            activeOption !== undefined &&
-            props.note && (
-              <ChoiceNote
-                {...props.note}
-                sending={sending}
-                testIdPrefix={props.testIdPrefix}
-                onSend={() => void submitAnswer()}
-                onLeave={() => sendRef.current?.focus()}
-              />
-            )
-          }
-          disabled={sending}
-          testIdPrefix={props.testIdPrefix}
-          {...(props.onAnswerOption ? { onChoose: pickPreset } : {})}
-        />
+        {props.onAnswerOption && (
+          <PollOptions
+            decision={props.decision}
+            selectedOption={activeOption}
+            belowSelection={
+              activeOption !== undefined &&
+              props.note && (
+                <ChoiceNote
+                  {...props.note}
+                  sending={sending}
+                  testIdPrefix={props.testIdPrefix}
+                  onSend={() => void submitAnswer()}
+                  onLeave={() => sendRef.current?.focus()}
+                />
+              )
+            }
+            disabled={sending}
+            testIdPrefix={props.testIdPrefix}
+            onChoose={pickPreset}
+          />
+        )}
         {props.onFreeForm ? (
           <div className="-mx-2">
             <PollChoiceRow
@@ -658,17 +624,69 @@ export function DecisionStatus(props: {
               {chatWords.cancel}
             </GhostButton>
           ) : null}
-          <PrimaryButton
-            ref={sendRef}
-            size="compact"
-            disabled={sending || !hasSelection}
-            data-testid={`${props.testIdPrefix}-poll-send`}
-            onClick={() => void submitAnswer()}
-          >
-            {sending ? "Sending…" : chatWords.sendAnswer}
-          </PrimaryButton>
+          {(props.onAnswerOption || otherOpen) && (
+            <PrimaryButton
+              ref={sendRef}
+              size="compact"
+              disabled={sending || !hasSelection}
+              data-testid={`${props.testIdPrefix}-poll-send`}
+              onClick={() => void submitAnswer()}
+            >
+              {sending ? "Sending…" : chatWords.sendAnswer}
+            </PrimaryButton>
+          )}
         </div>
       </div>
+    </>
+  );
+  return (
+    <div
+      className={props.withChoices ? "flex flex-none flex-col gap-3" : frame}
+      data-chat-escape-local={hasSelection ? "true" : undefined}
+      onKeyDown={(event) => {
+        if (
+          event.defaultPrevented ||
+          isComposingKey(event) ||
+          !event.currentTarget.contains(event.target as Node)
+        )
+          return;
+        if (event.key === "Escape" && hasSelection) {
+          event.preventDefault();
+          event.stopPropagation();
+          setOtherOpen(false);
+          setStagedOption(undefined);
+          setOtherError(null);
+          return;
+        }
+        if ((event.metaKey || event.ctrlKey) && isSendKey(event) && !event.repeat && hasSelection) {
+          event.preventDefault();
+          void submitAnswer();
+          return;
+        }
+        const tag = (event.target as HTMLElement | null)?.tagName;
+        if (
+          tag === "TEXTAREA" ||
+          tag === "INPUT" ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.repeat ||
+          sending
+        ) {
+          return;
+        }
+        if (props.onFreeForm && otherKey && event.key === otherKey) {
+          event.preventDefault();
+          toggleOther();
+          return;
+        }
+        const option = /^[1-9]$/.test(event.key) ? options[Number(event.key) - 1] : undefined;
+        if (option === undefined || !props.onAnswerOption) return;
+        event.preventDefault();
+        pickPreset(option, true);
+      }}
+    >
+      {props.withChoices ? props.withChoices(<div className={frame}>{controls}</div>) : controls}
     </div>
   );
 }

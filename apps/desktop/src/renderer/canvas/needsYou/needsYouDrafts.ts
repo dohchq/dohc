@@ -17,6 +17,8 @@ const ChatDraft = z.object({
     })
     .optional(),
   option: z.string().optional(),
+  // Which two versions were visible when the person picked this option on the canvas.
+  comparison: z.string().optional(),
   // Option labels are arbitrary strings. Keep them as map entries, separate from the custom answer.
   notes: z.array(z.tuple([z.string(), z.string()])).optional(),
   text: z.string(),

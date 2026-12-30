@@ -3,7 +3,7 @@ import { CHANNELS } from "./channels";
 import { peekVersionMismatchError } from "./errorWords";
 import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./contracts/files";
 import { extractWorkspaceHeadings, workspaceHeadingRecords } from "../workspaces/workspaceHeadings";
-import { createFileTokens } from "../workspaces/fileTokens";
+import { contentToken, createFileTokens } from "../workspaces/fileTokens";
 import { documentPreviews } from "../workspaces/documentPreviews";
 import { canvasSizeSkip, isLargeFile } from "../workspaces/largeFiles";
 import { basename, isAbsolute } from "node:path";
@@ -127,7 +127,11 @@ export function createWorkspaceFilesIpc<
     paths: readonly string[],
   ): Promise<WorkspacePathListing>;
   readOwnedWorkspaceTextFor(workspace: Workspace, path: string): Promise<ReadWorkspaceTextResult>;
-  readOwnedWorkspaceAssetFor(workspace: Workspace, path: string): Promise<{ bytes: Buffer }>;
+  readOwnedWorkspaceAssetFor(
+    workspace: Workspace,
+    path: string,
+    expectedObjectId?: string,
+  ): Promise<{ bytes: Buffer }>;
   assertWritableWorkspace(workspace: Workspace): void;
   shareViewFiles: Pick<ShareViewFiles, "list" | "read" | "change">;
   listWorkspaces(): Pick<RegistryEntry, "workspaceId" | "rootPath" | "shareView">[];
@@ -659,6 +663,23 @@ export function createWorkspaceFilesIpc<
           ? dependencies.readOwnedWorkspaceAssetFor(workspace, path).then(({ bytes }) => bytes)
           : null;
       const tokens = await fileTokens(workspace.rootPath, input.paths, shared);
+      if (input.imageObjectIds) {
+        if (input.paths.length !== 2) throw new Error("A comparison needs two images.");
+        // Only narrow an existing read. Untracked and oversized files never provide content tokens.
+        for (const [index, objectId] of input.imageObjectIds.entries()) {
+          operation.assertCurrent();
+          const path = input.paths[index]!;
+          if (
+            !mediaTypeForExtension(path).startsWith("image/") ||
+            !/^[a-f0-9]{32}$/.test(tokens[index] ?? "")
+          ) {
+            tokens[index] = null;
+            continue;
+          }
+          const asset = await dependencies.readOwnedWorkspaceAssetFor(workspace, path, objectId);
+          if (contentToken(asset.bytes) !== tokens[index]) tokens[index] = null;
+        }
+      }
       operation.assertCurrent();
       return { tokens };
     },
