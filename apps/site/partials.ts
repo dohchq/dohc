@@ -63,7 +63,7 @@ const waitlist = (
 ) => `<form class="waitlist" data-waitlist method="post" action="https://app.loops.so/api/newsletter-form/cmuegff8m01nl0j182sc6dixh">
         <div class="waitlist-field">
           <label class="visually-hidden" for="${id}">Email address</label>
-          <input id="${id}" name="email" type="email" autocomplete="email" required placeholder="you@example.com" />
+          <input id="${id}" name="email" type="email" size="12" autocomplete="email" required placeholder="you@example.com" />
           <input type="hidden" name="source" value="Drive waitlist" />
           <button class="btn btn-primary" type="submit">Request an invite</button>
         </div>
