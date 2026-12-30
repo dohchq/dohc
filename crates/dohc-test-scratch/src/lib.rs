@@ -45,6 +45,16 @@ static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// emptied root, so a root cannot vanish between the two steps.
 static RUN_ROOT_LOCK: Mutex<()> = Mutex::new(());
 
+/// Give `file` another modification time and nothing else. APFS moves a file's
+/// birth time back to a modification time set before it, which makes it another
+/// file to dohc, so this sets the birth time again.
+pub fn set_modified(file: &fs::File, modified: SystemTime) -> io::Result<()> {
+    let times = fs::FileTimes::new().set_modified(modified);
+    #[cfg(target_vendor = "apple")]
+    let times = std::os::darwin::fs::FileTimesExt::set_created(times, file.metadata()?.created()?);
+    file.set_times(times)
+}
+
 /// A unique directory removed when its guard drops.
 #[derive(Debug)]
 pub struct ScratchDir {
