@@ -238,7 +238,7 @@ describe("sending the log", () => {
       write("UPDATE marker SET stamp = stamp + 1");
       const at = state(count),
         file = join(root, `full-${randomUUID()}`);
-      await backup(db, file, { rate: -1 });
+      await backup(db, file);
       return { ...at, path: file, pageSize: 4_096, remove: () => rmSync(file) };
     };
     // Every third write fails before it is stored, and every fourth loses its answer.
