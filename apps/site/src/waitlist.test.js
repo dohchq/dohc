@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import html from "../drive.html?raw";
+import { fillPartials } from "../partials.ts";
 import { startWaitlist } from "./waitlist.ts";
 
-const fixture = new DOMParser().parseFromString(html, "text/html");
+const fixture = new DOMParser().parseFromString(fillPartials(html), "text/html");
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn());
   document.body.innerHTML = "";

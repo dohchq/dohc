@@ -8,7 +8,7 @@
 .opening { margin-top: calc(-1 * var(--nav-size)); padding-top: calc(var(--nav-size) + clamp(34px, 3.4vw, 64px)); }
 .opening h1 { font-size: clamp(46px, 6vw, 98px); }
 .opening .sky-light { top: calc(var(--nav-size) + 14px); }
-.ask { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px 18px; margin-top: 26px; font-size: 15px; font-weight: 600; }
+.opening .waitlist { width: min(calc(100% - 40px), 460px); max-width: none; margin: 26px auto 0; }
 .opening .btn-primary { color: #fffaf0; background: #101f2b; }
 .opening .btn-primary:hover { background: #2b3a46; }
 [data-theme='dark'] .opening .btn-primary { color: #101526; background: #fff9ed; }

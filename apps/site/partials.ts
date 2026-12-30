@@ -49,8 +49,23 @@ function computers(live: boolean) {
     </div>`;
 }
 
+/** The form to request a Drive invite. The page has one at each end, so each needs its own id. */
+const waitlist = (
+  id: string,
+) => `<form class="waitlist" data-waitlist method="post" action="https://app.loops.so/api/newsletter-form/cmuegff8m01nl0j182sc6dixh">
+        <div class="waitlist-field">
+          <label class="visually-hidden" for="${id}">Email address</label>
+          <input id="${id}" name="email" type="email" autocomplete="email" required placeholder="you@example.com" />
+          <input type="hidden" name="source" value="Drive waitlist" />
+          <button class="btn btn-primary" type="submit">Request an invite</button>
+        </div>
+        <p class="waitlist-status" data-waitlist-status role="status" tabindex="-1"></p>
+      </form>`;
+
 export function fillPartials(html: string): string {
+  let forms = 0;
   return html
+    .replaceAll("<!-- waitlist -->", () => waitlist(`waitlist-email-${++forms}`))
     .replace("<!-- scenery-symbols -->", SYMBOLS)
     .replaceAll("<!-- sky -->", SKY)
     .replace("<!-- computers -->", () => computers(false))

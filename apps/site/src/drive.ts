@@ -7,5 +7,6 @@ import { startWaitlist } from "./waitlist.ts";
 startComputers(document.querySelector<HTMLElement>(".computers")!);
 startFriend(document.querySelector<HTMLElement>(".afternoon")!);
 startShop(document.querySelector<HTMLElement>(".evening")!);
-startWaitlist(document.querySelector<HTMLFormElement>("[data-waitlist]")!);
+for (const form of document.querySelectorAll<HTMLFormElement>("[data-waitlist]"))
+  startWaitlist(form);
 restWhenAway(".overnight, .nightfall");
