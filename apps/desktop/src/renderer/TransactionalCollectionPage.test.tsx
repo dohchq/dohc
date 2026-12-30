@@ -962,6 +962,48 @@ describe("Undo pressed while an edit still saves", () => {
     expect(saves).toHaveLength(1);
   });
 
+  it("retires a queued Undo in another view even if the reversal is refused", async () => {
+    const { saves, saved, props } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    expect(undoKey()).toBe(true);
+    render(<TransactionalCollectionPage {...props} />);
+    await waitFor(() => expect(screen.getAllByRole("grid")).toHaveLength(2));
+    await saved(0);
+    expect(saves).toHaveLength(2);
+    await act(async () =>
+      saves[1]!.answer.reject(
+        Object.assign(Error("Changed"), {
+          code: "operation_refused",
+          refusal: { code: "stale_record" },
+        }),
+      ),
+    );
+    expect(screen.queryByRole("button", { name: "Undo last edit" })).toBeNull();
+    for (const list of screen.getAllByRole("grid")) expect(undoKey(list)).toBe(false);
+    expect(saves).toHaveLength(2);
+  });
+
+  it("leaves a fresh Undo in the other view if this one failed to refresh", async () => {
+    const { reads, saves, saved, props, container } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    expect(undoKey()).toBe(true);
+    reads.fail = true;
+    fireEvent.click(command("Refresh"));
+    await screen.findAllByText(/could not load/);
+    reads.fail = false;
+    const second = render(<TransactionalCollectionPage {...props} />);
+    await within(second.container).findByRole("grid");
+    await saved(0);
+    expect(saves).toHaveLength(1);
+    fireEvent.click(within(second.container).getByRole("button", { name: "Undo last edit" }));
+    expect(saves[1]!.request.undoOf).toBe(saves[0]!.request.idempotencyKey);
+    expect(within(container).queryByRole("button", { name: "Undo last edit" })).toBeNull();
+    await saved(1);
+    expect(saves).toHaveLength(2);
+  });
+
   it("forgets the press when the records can no longer load", async () => {
     const { reads, saves, saved } = slow();
     await screen.findByText("Alice");
@@ -972,6 +1014,14 @@ describe("Undo pressed while an edit still saves", () => {
     await screen.findAllByText(/could not load/);
     await saved(0);
     expect(saves).toHaveLength(1);
+    reads.fail = false;
+    fireEvent.click(command("Refresh"));
+    await waitFor(() => expect(screen.queryAllByText(/could not load/)).toHaveLength(0));
+    expect(saves).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Undo last edit" }));
+    expect(saves[1]!.request.undoOf).toBe(saves[0]!.request.idempotencyKey);
+    await saved(1);
+    expect(cell("Name").textContent).toBe("Alice");
   });
 
   it.each([

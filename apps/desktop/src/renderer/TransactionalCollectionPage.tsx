@@ -1878,7 +1878,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           receipt,
         )
       : null;
-    setUndo(write.undoNext ? null : reversal);
+    setUndo(reversal);
     // An Undo pressed while this edit saved runs now, before anything the person did after the press. A list that
     // lost its records or its connection since then takes no change, so it forgets the press.
     if (reversal && write.undoNext?.from === view && !offline && failure === null)

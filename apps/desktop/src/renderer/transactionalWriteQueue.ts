@@ -2035,7 +2035,16 @@ export class WriteQueue {
     for (const listener of saveListeners) listener(rules);
     // An open page shows its table's change. With none open, a notice in the workspace's open shell says the change saved, and in which Collection.
     if (this.pages.size === 0) this.shell()?.onNotice?.(`${write.label} in ${rules.tableName}`);
-    else for (const page of this.pages) page.host?.confirmed(write, receipt);
+    else {
+      // Deliver the receipt to the view that took Undo last. If it runs the
+      // reversal, it retires the offer in every view that just received it.
+      let origin: WriteQueueHost | null = null;
+      for (const page of this.pages) {
+        if (page.view === write.undoNext?.from) origin = page.host;
+        else page.host?.confirmed(write, receipt);
+      }
+      origin?.confirmed(write, receipt);
+    }
     // The row an earlier failure of this change left in Notices goes.
     this.reports()?.onSettled?.(this.identity(write));
     this.changed();

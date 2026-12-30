@@ -836,17 +836,19 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         const operation = approved.definition.operations.find((op) => op.name === event.operation);
         if (!operation || operation.readOnly || approvedRevisionHash !== approved.revisionSha256)
           break;
-        const generatedWrite =
-          generated && operation.kind !== "action" && runsDohcCode(key, approved, operation);
+        const generatedOperation =
+          operation.kind !== "action" && runsDohcCode(key, approved, operation);
+        const generatedWrite = generated && generatedOperation;
         const undo = wanted.has(revision)
           ? datasetHistoryUndo(approved, event.operation, approvedRevisionHash, event.resultJson)
           : undefined;
-        // A legacy authored edit may itself be reversible. Its net changes
-        // cannot rule out a delete and identical reinsert of an earlier row.
-        let mayCross =
-          generatedWrite ||
-          (event.changeset.byteLength > 0 && updateOnlyProposal(event.proposalId));
-        if (!undo && !mayCross) break;
+        // A delete and reinsert within the edit itself can look like a single
+        // update. Require continuity for the target as well as later events.
+        if (
+          !generatedWrite &&
+          (!event.changeset.byteLength || !updateOnlyProposal(event.proposalId))
+        )
+          break;
         let matched = false;
         for (const row of decodeChangeset(event.changeset)) {
           const table = tables.get(row.table);
@@ -864,13 +866,13 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             undo &&
             operation.tableId === table.tableId &&
             id === undo.recordId &&
-            matchesHistoryEdit(undo, row, table, generatedWrite, later)
+            matchesHistoryEdit(undo, row, table, generatedOperation, later)
           )
             matched = true;
 
           // Include indirect changes and version-only writes, neither of which
           // necessarily produces an editable field in the operation receipt.
-          if (!generatedWrite && row.operation !== "update") mayCross = false;
+          if (!generatedWrite && row.operation !== "update") return current;
           if (
             row.operation !== "update" ||
             table.version === null ||
@@ -886,7 +888,6 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           }
         }
         if (matched && undo) current.set(revision, { ...undo, eventDigest: digest });
-        if (!mayCross) break;
       }
       return current;
     } catch (error) {

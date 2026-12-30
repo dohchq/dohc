@@ -915,14 +915,14 @@ it("undoes a Workshop Island word without moving the thing back to the shelf", a
   await island.undo(1, "rewrite", 7, "compass");
   expect(await island.rows(compass)).toEqual([["compass", "pack", 3]]);
 
-  // Journal the next edit with a plain ID, as an older worker would. It can
-  // prove its own edit but can't rule out a hidden replacement of the compass.
+  // An older worker's plain ID cannot rule out a hidden replacement during
+  // this edit, either of its own row or of the compass.
   const commit = island.journal.commitOperation;
   vi.spyOn(island.journal, "commitOperation").mockImplementationOnce((input) =>
     commit({ ...input, proposalId: crypto.randomUUID() }),
   );
   await island.edit("rewrite", 8, "ash");
-  expect(island.history(4)).toHaveProperty("eventDigest", island.proof(4).digest);
+  expect(island.history(4)).not.toHaveProperty("eventDigest");
   expect(island.history(3)).not.toHaveProperty("eventDigest");
   await expect(
     island.invoke(
@@ -981,6 +981,59 @@ it.each([
   expect(await list.rows("SELECT id,value,_record_version FROM items ORDER BY id")).toEqual([
     [recordId, "Monday", 3],
     ...(typeof recordId === "string" ? [["C20", "Friday", 1]] : []),
+  ]);
+});
+
+it("restores a Reading list edit containing an unchanged title", async () => {
+  const books = await exampleHistory("my-corner/books");
+  const [title, page] = books.operation("editBook").fieldIds;
+  const edit = (expectedVersion: number, value: number) => ({
+    id: "03",
+    expectedVersion,
+    values: { [title!]: "Blue Hour Ferry", [page!]: value },
+  });
+  const current = "SELECT title,page,_record_version FROM books WHERE id='03'";
+  await books.invoke("editBook", edit(1, 96));
+  expect(await books.rows(current)).toEqual([["Blue Hour Ferry", 96, 2]]);
+  expect.soft(books.history(1)).toHaveProperty("eventDigest", books.proof(1).digest);
+  await books.invoke("editBook", edit(2, 84), books.proof(1));
+  expect(await books.rows(current)).toEqual([["Blue Hour Ferry", 84, 3]]);
+});
+
+it("refuses to undo an edit that replaced its own record", async () => {
+  const orders = structuredClone(definition);
+  orders.operations[0]!.fieldIds = [id(3), id(4), id(5)];
+  orders.operations[0]!.access = "owner";
+  orders.operations[2]!.reversible = true;
+  const schemaSql = generateDatasetSchema(orders);
+  const operationSource = completeDatasetOperations({
+    definition: orders,
+    schemaSql,
+    operationSource: `globalThis.operations={edit(ctx,input){
+      const row=ctx.db.query('SELECT value,_record_version FROM items WHERE id=?',[input.id])[0];
+      if(!row || row._record_version!==input.expectedVersion)ctx.refuse('stale_record','The record changed.');
+      ctx.db.execute('DELETE FROM items WHERE id=?',[input.id]);
+      ctx.db.execute('INSERT INTO items(id,value,secret,_record_version) VALUES(?,?,?,?)',[input.id,input.values['${id(4)}'],'Tray',row._record_version+1]);
+      return {id:input.id,version:row._record_version+1,priorValues:{'${id(4)}':row.value}};
+    }};`,
+  });
+  const list = await historyFixture(orders, schemaSql, operationSource);
+  await list.invoke("create", { values: { [id(3)]: "B19", [id(4)]: "Monday", [id(5)]: "Mug" } });
+  const edit = (expectedVersion: number, value: string) => ({
+    id: "B19",
+    expectedVersion,
+    values: { [id(4)]: value },
+  });
+  await list.invoke("edit", edit(1, "Tuesday"), undefined, { idempotencyKey: "first" });
+  expect.soft(list.history(2)).not.toHaveProperty("eventDigest");
+  const undo = edit(2, "Monday");
+  const stale = { refusal: { code: "stale_record" } };
+  await expect.soft(list.invoke("edit", undo, list.proof(2))).rejects.toMatchObject(stale);
+  await expect
+    .soft(list.invoke("edit", undo, undefined, { idempotencyKey: "grid", undoOf: "first" }))
+    .rejects.toMatchObject(stale);
+  expect(await list.rows("SELECT value,secret,_record_version FROM items")).toEqual([
+    ["Tuesday", "Tray", 2],
   ]);
 });
 
