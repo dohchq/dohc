@@ -327,6 +327,8 @@ function ChoiceNote(
 export function DecisionStatus(props: {
   decision: ChatDecisionRecord;
   selectedOption?: string;
+  // Another view picked an option. Keep its drafts without staging an answer here.
+  requireChoice?: boolean;
   onSelectOption?: (option: string | undefined) => void;
   declined?: boolean;
   sending?: boolean;
@@ -346,7 +348,7 @@ export function DecisionStatus(props: {
   const [ownOtherOpen, setOtherOpen] = useState(() =>
     Boolean(props.otherDraft && !props.selectedOption),
   );
-  const otherOpen = props.otherSelection?.selected ?? ownOtherOpen;
+  const otherOpen = !props.requireChoice && (props.otherSelection?.selected ?? ownOtherOpen);
   const [ownOtherText, setOwnOtherText] = useState("");
   const [otherError, setOtherError] = useState<string | null>(null);
   const otherInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -451,7 +453,10 @@ export function DecisionStatus(props: {
     );
   }
   const activeOption =
-    !otherOpen && stagedOption !== undefined && options.includes(stagedOption)
+    !props.requireChoice &&
+    !otherOpen &&
+    stagedOption !== undefined &&
+    options.includes(stagedOption)
       ? stagedOption
       : undefined;
   const hasSelection = otherOpen || activeOption !== undefined;

@@ -1,4 +1,5 @@
 import { noticesWords } from "@dohc/interface-words/notices";
+import type { Card } from "@dohc/workspace-contracts/canvas";
 import { Check, CircleCheck, CircleHelp, X } from "lucide-react";
 import {
   useCallback,
@@ -45,7 +46,7 @@ export type NeedsYouHome = {
   /** The canvas a chat belongs to, by its Room, or a thread's widget. Null when neither is on one. */
   canvasOf: (
     place: { channelId: string | null } | { canvasId: string },
-  ) => { id: string; title: string } | null;
+  ) => { id: string; title: string; cards?: readonly Card[] } | null;
   openChat: (target: { channelId: string | null; threadId: string; messageId: string }) => void;
   openWidget: (target: { canvasId: string; linkId: string }) => void;
   openPath: (path: string) => void;

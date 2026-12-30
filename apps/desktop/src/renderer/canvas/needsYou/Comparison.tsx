@@ -15,7 +15,7 @@ import { ChatImagePreview } from "../../workbench/ChatImagePreview";
 import type { WaitingQuestion } from "./needsYouStack";
 import "./comparison.css";
 
-type Pair = { tokens: (string | null)[]; version: string };
+type Pair = { tokens: (string | null)[]; version: string; readId: string };
 
 type Props = {
   workspaceId: string;
@@ -76,7 +76,7 @@ export function Comparison(props: Props) {
           ]),
         ),
       );
-      return { tokens, version };
+      return { tokens, version, readId: crypto.randomUUID() };
     },
   });
   useRevisionChange(props.revision, pair.retry);
@@ -95,6 +95,7 @@ export function Comparison(props: Props) {
   const shown = pair.error !== null ? null : pair.value;
   const check = useRef<AbortController | null>(null);
   const [unverified, setUnverified] = useState<string>();
+  useLayoutEffect(() => setUnverified(undefined), [shown?.version]);
   const answerable = !!props.send;
   useLayoutEffect(
     () => () => check.current?.abort(),
@@ -181,24 +182,37 @@ function Pictures(
   const sendRef = useRef<HTMLButtonElement>(null);
   const chosenByKey = useRef(false);
   const [preview, inspect] = useState<number | null>(null);
-  // A successful load lasts until the bytes change. A failed one lasts only
-  // until the next read, as capture can catch up with the same bytes.
-  const [loaded, setLoaded] = useState<Record<number, true | Pair>>({});
+  // Retain a successful image until the bytes change. Replace a pending or
+  // failed request after capture so its late error can't hide the new preview.
+  const [loaded, setLoaded] = useState<Record<number, { pair: Pair; ok: boolean }>>({});
   useLayoutEffect(() => {
     inspect(null);
     setLoaded({});
   }, [pair?.version]);
-  const ready = frames.every((_, index) => loaded[index] === true);
-  const enabled = !!send && !sending && ready && !!pair;
   const choiceIndex = frames.findIndex(({ option }) => option === selected);
   const choice = frames[choiceIndex];
   const choiceId = choice && `${id}-option-${choiceIndex}`;
-  const images = frames.map(({ path, objectId }, index) => ({
-    path,
-    name: basenameOf(path),
-    src: assetUrl(props.workspaceId, path, objectId) + "&contentToken=" + pair?.tokens[index],
-  }));
-  const current = preview !== null ? images[preview] : undefined;
+  const images = frames.map(({ path, objectId }, index) => {
+    const status = loaded[index];
+    const ready = status?.ok && status.pair.version === pair?.version;
+    const attempt = ready ? status.pair : pair;
+    return {
+      path,
+      name: basenameOf(path),
+      ready,
+      failed: status?.pair === pair && !status?.ok,
+      // Give a retry its own URL so the browser can't reuse a pending request.
+      src: attempt
+        ? assetUrl(props.workspaceId, path, objectId) +
+          "&contentToken=" +
+          attempt.tokens[index] +
+          "&read=" +
+          attempt.readId
+        : "",
+    };
+  });
+  const enabled = !!send && !sending && !!pair && images.every((image) => image.ready);
+  const current = pair && preview !== null ? images[preview] : undefined;
   useLayoutEffect(() => {
     if (!focus || !root.current) return;
     const button =
@@ -275,7 +289,7 @@ function Pictures(
       <div className="cv-compare-pair">
         {frames.map(({ option, path }, index) => {
           const image = images[index]!;
-          const failed = loaded[index] === pair;
+          const { failed } = image;
           const active = option === selected && !props.review;
           const detail = props.details?.[index];
           const detailId = `${id}-detail-${index}`;
@@ -296,12 +310,16 @@ function Pictures(
                     "Preview unavailable"
                   ) : (
                     <img
-                      key={pair.version}
+                      key={image.src}
                       src={image.src}
                       alt={image.name}
                       draggable={false}
-                      onLoad={() => setLoaded((before) => ({ ...before, [index]: true }))}
-                      onError={() => setLoaded((before) => ({ ...before, [index]: pair }))}
+                      onLoad={() =>
+                        setLoaded((before) => ({ ...before, [index]: { pair, ok: true } }))
+                      }
+                      onError={() =>
+                        setLoaded((before) => ({ ...before, [index]: { pair, ok: false } }))
+                      }
                     />
                   )}
                 </span>

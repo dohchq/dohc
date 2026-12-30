@@ -112,6 +112,15 @@ function comparison(channel = "launch", answers = createTextDraft(), fromBadge =
   const { rerender } = render(widget(0));
   return {
     desktop,
+    home,
+    original,
+    placement: {
+      id: crypto.randomUUID(),
+      reference: "decision",
+      bounds: { x: 0, y: 0, width: 600, height: 480 },
+      z: 1,
+      decision: { threadId, messageId, images },
+    },
     get drafts() {
       return stores.get("home")!.drafts;
     },
@@ -151,6 +160,123 @@ function comparison(channel = "launch", answers = createTextDraft(), fromBadge =
     },
   };
 }
+
+it("puts the custom editor away without losing its text when a canvas choice takes over", async () => {
+  const desk = comparison();
+  const widget = within(await screen.findByTestId("comparison"));
+  for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+  fireEvent.click(await screen.findByTestId("needs-you-count"));
+  const panel = within(await screen.findByTestId("needs-you"));
+  const custom = await panel.findByRole("button", { name: "Your own answer" });
+  fireEvent.click(custom);
+  fireEvent.change(panel.getByRole("textbox"), { target: { value: "Use the wide crop" } });
+  fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+  const cancel = panel.queryByRole("button", { name: "Cancel" });
+  if (cancel) fireEvent.click(cancel);
+  expect(desk.drafts.chat(desk.id).text).toBe("Use the wide crop");
+  expect(panel.queryByRole("textbox")).toBeNull();
+  expect(cancel).toBeNull();
+  fireEvent.click(custom);
+  expect(panel.getByDisplayValue("Use the wide crop")).toBeTruthy();
+  expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+});
+
+it.each([true, false])(
+  "restores an older pick only for an ordinary poll (placed comparison %s)",
+  async (placed) => {
+    const desk = comparison();
+    desk.home.canvasOf.mockReturnValue({
+      id: "page",
+      title: "Studio",
+      cards: placed ? [desk.placement] : [],
+    });
+    await screen.findByTestId("comparison");
+    act(() =>
+      desk.drafts.setChat(desk.id, {
+        option: "Night",
+        text: "",
+        notes: [["Night", "Keep the moon"]],
+      }),
+    );
+    desk.closeDesktop();
+    desk.desktop.fileTokens.mockResolvedValue({ tokens: ["a".repeat(32), "c".repeat(32)] });
+    desk.switchAway();
+    fireEvent.click(await screen.findByTestId("needs-you-count"));
+    const panel = within(await screen.findByTestId("needs-you"));
+    const button = await panel.findByRole("button", { name: "Night" });
+    const send = panel.getByRole("button", { name: "Send answer" });
+    if (placed) {
+      fireEvent.click(send);
+      expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+      expect(button.getAttribute("aria-pressed")).toBe("false");
+      expect(panel.getByText(/on the canvas/i)).toBeTruthy();
+      fireEvent.click(button);
+    }
+    expect(panel.getByDisplayValue("Keep the moon")).toBeTruthy();
+    desk.desktop.sendChatMessage.mockResolvedValueOnce({ message: { id: "answer" } });
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(desk.desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ body: "Night\n\nKeep the moon" }),
+      ),
+    );
+  },
+);
+
+it("ignores late preview errors from before the capture event", async () => {
+  const desk = comparison();
+  const widget = within(await screen.findByTestId("comparison"));
+  const day = widget.getByAltText("sun.png");
+  const pending = widget.getByAltText("moon.png");
+  fireEvent.load(day);
+  await desk.changed(["moon.png"]);
+  await waitFor(() => expect(widget.getByAltText("moon.png")).not.toBe(pending));
+  expect(widget.getByAltText("moon.png").getAttribute("src")).not.toBe(pending.getAttribute("src"));
+  fireEvent.error(pending);
+  expect(widget.getByAltText("sun.png")).toBe(day);
+  fireEvent.load(widget.getByAltText("moon.png"));
+  fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+  expect(widget.getByRole("textbox")).toBeTruthy();
+});
+
+it("clears a verification warning after a replacement and a restore", async () => {
+  const desk = comparison();
+  const widget = within(await screen.findByTestId("comparison"));
+  for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+  fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+  desk.desktop.fileTokens.mockRejectedValueOnce(new Error("stale"));
+  fireEvent.click(widget.getByRole("button", { name: "Send answer" }));
+  await widget.findByText(/verify both images/i);
+  desk.desktop.fileTokens.mockResolvedValueOnce({ tokens: ["a".repeat(32), "c".repeat(32)] });
+  await desk.changed(["moon.png"]);
+  await widget.findByText(/choose again/i);
+  await desk.changed(["moon.png"]);
+  await waitFor(() => expect(widget.queryByText(/choose again/i)).toBeNull());
+  expect(widget.queryByRole("alert")).toBeNull();
+  expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+});
+
+it("checks the new path after a rename and refuses a different object there", async () => {
+  const desk = comparison();
+  const widget = within(await screen.findByTestId("comparison"));
+  for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+  fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+  fireEvent.change(widget.getByRole("textbox"), { target: { value: "Keep the moon" } });
+  desk.original.attachments[1]!.pathHint = "renamed.png";
+  desk.refresh();
+  await screen.findByAltText("renamed.png");
+  for (const image of screen.getAllByRole("img")) fireEvent.load(image);
+  desk.desktop.fileTokens.mockRejectedValueOnce(new Error("object changed"));
+  fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+  await screen.findByText(/verify both images/i);
+  expect(desk.desktop.fileTokens).toHaveBeenCalledWith({
+    workspaceId: "home",
+    paths: ["sun.png", "renamed.png"],
+    imageObjectIds: ["sun", "moon"],
+  });
+  expect(screen.getByDisplayValue("Keep the moon")).toBeTruthy();
+  expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+});
 
 it("refreshes both sides of a saved decision without a chat event", async () => {
   const desk = comparison();

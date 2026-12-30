@@ -9,7 +9,7 @@ import {
   extractChatWorkReferenceTokens,
 } from "@dohc/workspace-contracts/chat-mentions";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
-import { decisionImages, type DecisionCard } from "@dohc/workspace-contracts/canvas";
+import { decisionImages, decisionOn, type DecisionCard } from "@dohc/workspace-contracts/canvas";
 import { ChevronDown, ExternalLink, Link2 } from "lucide-react";
 import {
   createContext,
@@ -462,7 +462,7 @@ export function ChatQuestionCard({
   const {
     read,
     draft,
-    selected: draftOption,
+    selected,
     setText,
     setNote,
     sending,
@@ -474,12 +474,15 @@ export function ChatQuestionCard({
     answerOption,
     error,
   } = useChatAnswer(question, store, home, ended);
-  // This list shows the Room attachments, without the comparison's binding
-  // between each option and its image. Keep the notes but require a fresh pick.
-  const selected = draft.comparison ? undefined : draftOption;
   const answerWritten = (body: string) => answer(body, { files: extractChatFileReferences(body) });
 
   const canvas = home.canvasOf({ channelId: question.channelId });
+  // Older drafts have a choice but no record of which files it meant. Only
+  // stage a comparison choice here if it was made in this visit to the list.
+  const placed = !question.post && canvas?.cards && decisionOn(canvas.cards, question);
+  const [pickedHere, setPickedHere] = useState<string>();
+  const requireChoice =
+    selected !== undefined && (!!draft.comparison || (!!placed && selected !== pickedHere));
   const openInRoom =
     canvas &&
     question.channelId &&
@@ -523,8 +526,11 @@ export function ChatQuestionCard({
             revision={openInRoom ? chatRevision : null}
           />
           {asked.message.work && <WorkStatus testIdPrefix="needs-you" work={asked.message.work} />}
-          {draft.comparison && !answered && !draft.posted && !change && options > 0 && (
-            <p>You picked an image on the canvas. Choose again to answer here.</p>
+          {(placed || requireChoice) && !answered && !draft.posted && !change && options > 0 && (
+            <p>
+              {placed && "See which image goes with each option on the canvas. "}
+              {requireChoice && "Choose again to answer here."}
+            </p>
           )}
           {answered ? (
             <Ended written={unsentChatAnswers(draft)} unsure={unsure} next={() => stack.leave(id)}>
@@ -554,10 +560,12 @@ export function ChatQuestionCard({
               unlabelled
               sending={sending}
               selectedOption={selected}
-              onSelectOption={(option) =>
-                drafts.setChat(id, (current) => ({ ...current, option, comparison: undefined }))
-              }
-              otherDraft={draft.comparison ? "" : draft.text}
+              requireChoice={requireChoice}
+              onSelectOption={(option) => {
+                setPickedHere(option);
+                drafts.setChat(id, (current) => ({ ...current, option, comparison: undefined }));
+              }}
+              otherDraft={draft.text}
               // Cancelling a selected choice must leave the hidden custom reply alone.
               onOtherDraftChange={selected === undefined ? setText : undefined}
               note={{
