@@ -178,12 +178,19 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
       if (parent && parents.has(parent)) replyChain.add(parent);
     }
   }
+  // Desktop replies may all name the thread root. In that case the answer
+  // and its correction are siblings, even when the question is nested.
+  const branchIds = branchRoot ? new Set(messages.map(({ id }) => id)) : null;
   const questions = new Map<string, string>();
   for (const { messageId, state, resolvedByMessageId } of decisions) {
-    if (state !== "resolved" || !resolvedByMessageId || !replyChain.has(resolvedByMessageId))
-      continue;
+    if (state !== "resolved" || !resolvedByMessageId) continue;
     if (readableIds && !readableIds.has(messageId)) continue;
-    questions.set(messageId, resolvedByMessageId);
+    if (
+      replyChain.has(resolvedByMessageId) ||
+      (branchIds?.has(messageId) && branchIds.has(resolvedByMessageId))
+    ) {
+      questions.set(messageId, resolvedByMessageId);
+    }
   }
   // Without a visibility filter we normally read just the tail. An answer
   // can refer to a much older poll even when it has no parent message.
@@ -257,6 +264,8 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     return markdown.replace("\n\n", `\n${note}\n\n`);
   };
   // Keep the root and the requests. Trim unrelated context before the reply chain.
+  const keep = new Set([...replyChain, ...questions.keys(), ...questions.values()]);
+  const untrimmed = messages.length;
   const firstRequest = messages.findIndex((message) => requests.has(message.id));
   let before = firstRequest < 0 ? messages.length - 1 : firstRequest;
   let markdown = render(messages);
@@ -265,10 +274,14 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
     (markdown.length > RUNNER_CONTEXT_CHARS ||
       (!branchRoot && messages.length > RUNNER_CONTEXT_MESSAGES))
   ) {
-    let drop = messages.findIndex(
-      ({ id }, index) =>
-        index < before && id !== branchRoot && !questions.has(id) && !replyChain.has(id),
-    );
+    // Prefer dropping a long aside to losing many short follow-ups.
+    let drop = -1;
+    for (let i = 0; i < before; i++) {
+      const { id, body } = messages[i]!;
+      if (id === branchRoot || keep.has(id)) continue;
+      if (drop < 0 || body.length > messages[drop]!.body.length) drop = i;
+      if (!branchRoot || !questions.size) break;
+    }
     if (drop < 0) drop = messages.findIndex(({ id }, index) => index < before && id !== branchRoot);
     if (drop < 0) break;
     messages.splice(drop, 1);
@@ -278,9 +291,13 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
   const scope = requests.size
     ? `Requests for this run: ${[...requests].map(formatMessageHandle).join(", ")}\nUse other messages as context only.`
     : "The request is unavailable. Do not act on other messages.";
-  const shown = new Set(messages.map((message) => message.id));
-  for (const [question, answer] of questions) {
-    if (shown.has(question) && shown.has(answer)) questions.delete(question);
+  // Any trimmed reply could change the meaning of a vote. Require a
+  // reread even if the question and original answer both still fit.
+  if (!branchRoot || messages.length === untrimmed) {
+    const shown = new Set(messages.map((message) => message.id));
+    for (const [question, answer] of questions) {
+      if (shown.has(question) && shown.has(answer)) questions.delete(question);
+    }
   }
   if (questions.size) {
     // A question can exceed the prompt budget on its own. MCP reads return
@@ -291,8 +308,8 @@ export async function buildRunnerThreadContext(input: RunnerThreadContextInput):
         : `answer in ${formatMessageHandle(id)}`,
     );
     const instruction = input.readEarlier
-      ? `Before acting, read the omitted questions, answers and their work links with \`${input.readEarlier}\`. Match ${markers.join(", ")}. If unavailable, leave dependent work untouched.`
-      : "The original question or answer is unavailable. Leave dependent work untouched.";
+      ? `Before acting, check the full questions, answers, follow-ups and work links with \`${input.readEarlier}\`. Match ${markers.join(", ")}. If unavailable, leave dependent work untouched.`
+      : "Some decision context is unavailable. Leave dependent work untouched.";
     return `${scope}\n${instruction}\n\n${markdown}`;
   }
   return `${scope}\n\n${markdown}`;

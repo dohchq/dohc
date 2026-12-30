@@ -84,7 +84,7 @@ The files show their current contents. If a plan has changed or is missing, chec
 
 Reply directly to your earlier answer in the Room. For example, “Use A after all. Keep Ada by the window.” If two questions used the same choices, name the plan you mean. Ask the agent to check the revised draft. Save new versions under distinct names so you can still inspect the files you chose from.
 
-The original vote stays in the conversation. A desktop agent you ask in that reply can follow the answer back to its question. In `dohc chat show`, look for direct replies beside `answer in`, then match `replying to` to that answer. Check what changed before acting. A reply can also be a question or a comment.
+The original vote stays in the conversation. A desktop agent you ask in that reply can follow the answer back to its question. In `dohc chat show`, `answer in` points to the original answer. The count beside it covers the direct replies shown. Check the surrounding discussion too. A follow-up may point to the first message in the thread. A reply can also be a question or a comment.
 
 ## Let an agent work on a copy
 

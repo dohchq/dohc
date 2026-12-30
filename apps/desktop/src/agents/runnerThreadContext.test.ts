@@ -168,6 +168,34 @@ describe("a run that may read only some of a thread", () => {
     expect(text).not.toContain("Ana");
   });
 
+  it.each([
+    ["under the question", "m0", 0, 52_000],
+    ["under the answer", "m2", 20_000, 30_000],
+  ] as const)(
+    "keeps a sibling correction and requires reading the trimmed discussion %s",
+    async (_, root, size, noise) => {
+      const { messages, read } = thread(9, [
+        { messageId: "m0", resolvedByMessageId: "m2", chosenOption: "B", options: ["A", "B"] },
+      ]);
+      messages[0]!.body = "Which poster?" + "x".repeat(size);
+      if (root === "m0") messages[2]!.parentMessageId = root;
+      messages[2]!.body = "B, keep the dates.";
+      for (const i of [4, 6, 8]) messages[i]!.parentMessageId = root;
+      messages[4]!.body = "Actually A.";
+      messages[6]!.body = "x".repeat(noise);
+      messages[8]!.body = "Update my draft.";
+      const text = await read();
+      expect(text).toContain("Which poster?");
+      expect(text).toContain("B, keep the dates.");
+      expect(text).toContain("Update my draft.");
+      expect(text).toContain("Actually A.");
+      expect(text).toContain("Before acting");
+      expect(text).toContain("dohc_read_chat");
+      expect(text).toContain("resolvedByMessageId: m2");
+      expect(await read(false, "")).toContain("Leave dependent work untouched");
+    },
+  );
+
   it("points to a missing original even when its follow-up fits", async () => {
     const { messages, read } = thread(5, [
       { messageId: "m0", resolvedByMessageId: "m2", chosenOption: "B", options: ["A", "B"] },

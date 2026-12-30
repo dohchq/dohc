@@ -16,6 +16,6 @@ export function chatDecision(form: "argument" | "mcp"): string {
     fields,
     "For file comparisons, match each choice to its filename. Keep choices out of the body.",
     "On a resolved question follow `answer in` to the exact reply. Check later replies for corrections. Keep conditions the person did not change. A vote records the original answer. Never infer permission beyond the question.",
-    "For a correction follow `replying to` back to the answer and match its ID to `answer in` on the question. If evidence is missing or several questions fit, leave dependent work untouched and ask only what is unclear.",
+    "For a correction, `replying to` can name the answer, the question or their thread root. Match the question and answer by ID within that discussion. If evidence is missing or several questions fit, leave dependent work untouched and ask only what is unclear.",
   ].join(" ");
 }

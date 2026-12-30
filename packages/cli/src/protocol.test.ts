@@ -110,6 +110,38 @@ it("refuses a link author on every chat write, for the CLI and MCP doors alike, 
   );
 });
 
+it("counts only visible direct replies to the original answer in a rendered thread", () => {
+  const message = (id: string, parentMessageId?: string) => ({
+    id,
+    parentMessageId,
+    author: { kind: "human" as const, displayName: "Sam" },
+    body: "B",
+    createdAtMs: 0,
+    attachments: [],
+  });
+  const messages = [
+    { ...message("msg_q"), resolvedByMessageId: "msg_a" },
+    message("msg_a"),
+    message("msg_other", "msg_q"),
+  ];
+  const render = () =>
+    renderThreadMarkdown({
+      thread: {
+        id: "th_1",
+        title: "Plans",
+        group: { id: "ch_1", name: "General", slug: "general", kind: "group" },
+        commentCount: messages.length - 1,
+        openDecisionCount: 0,
+      },
+      messages,
+    });
+  expect(render()).not.toContain("direct repl");
+  messages.push(message("msg_first", "msg_a"), message("msg_nested", "msg_first"));
+  expect(render()).toContain("answer in msg_a · 1 direct reply to answer shown");
+  messages.push(message("msg_second", "msg_a"));
+  expect(render()).toContain("answer in msg_a · 2 direct replies to answer shown");
+});
+
 function request(verb: string, args: Record<string, unknown>) {
   return {
     token,
