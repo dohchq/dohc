@@ -82,6 +82,8 @@ import {
   type CliOpenedWorkspace,
   type CliWorkspaceContext,
 } from "./cliServer";
+import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
+import { canvasFilePaths } from "./canvasFilePaths";
 import { receivedRevision } from "./canvas";
 import { secretHash } from "./socketAdmission";
 import { agentWriteAuthor, workspaceRequesters } from "./desktopCliServer";
@@ -1882,6 +1884,109 @@ describe("CLI socket server", () => {
       };
     });
 
+    it("only locates current, visible pages and pictures on disk in the open version", async () => {
+      const adapter = sourceCaptureAdapter(new Map());
+      const version = {
+        id: "main",
+        kind: "main" as const,
+        name: "Main",
+        workspaceId: WORKSPACE_ID,
+        createdAtMs: 1,
+      };
+      const active = vi.spyOn(adapter, "getActiveVersion").mockResolvedValue(version);
+      const paths = [
+        "Poster.md",
+        "Proof.png",
+        "Hidden.md",
+        "Absent.md",
+        "Private.md",
+        "Draft.md",
+        "Deleted.md",
+        "Alias/Poster.md",
+        "List.csv",
+        "shared-with-me/Other.md",
+      ];
+      await mkdir(join(workspaceRoot, ".dohc"), { recursive: true });
+      await mkdir(join(workspaceRoot, "shared-with-me"), { recursive: true });
+      for (const path of paths)
+        if (path !== "Absent.md" && !path.startsWith("Alias/"))
+          await writeFile(join(workspaceRoot, path), "");
+      await symlink(
+        workspaceRoot,
+        join(workspaceRoot, "Alias"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      await writeFile(
+        join(workspaceRoot, ".dohc", "visibility.toml"),
+        '[[rule]]\npath = "Hidden.md"\nvisibility = "hidden"\n',
+      );
+      await writeFile(
+        join(workspaceRoot, ".dohc", "files.toml"),
+        '[[rule]]\npath = "Private.md"\ntracked = false\n',
+      );
+      const refs = paths.map((_, i) => String.fromCharCode(65 + i).repeat(43));
+      vi.spyOn(adapter, "resolveWorkReference").mockImplementation(async ({ reference }) => {
+        const path = paths[refs.indexOf(reference)]!;
+        return {
+          status: "found",
+          reference,
+          target: {
+            kind: "file",
+            versionId: path === "Draft.md" ? "draft" : "main",
+            objectId: reference,
+          },
+          path,
+          state: path === "Deleted.md" ? "deleted" : "live",
+          createdAtMs: 1,
+          registration: "registered",
+        };
+      });
+      const read = () =>
+        canvasFilePaths(
+          adapter,
+          { workspaceId: WORKSPACE_ID, rootPath: workspaceRoot },
+          refs,
+          new AbortController().signal,
+        );
+      expect(await read()).toEqual(
+        new Map([
+          [refs[0], paths[0]],
+          [refs[1], paths[1]],
+        ]),
+      );
+      active.mockResolvedValueOnce(version).mockResolvedValueOnce({ ...version, id: "draft" });
+      expect(await read()).toEqual(new Map());
+      await writeFile(join(workspaceRoot, ".dohc", "files.toml"), "broken");
+      expect(await read()).toEqual(new Map());
+    });
+
+    it("matches a visible source and browser anchor without returning private browser data", async () => {
+      const filePath = "Posters/Artwork.md";
+      const files = vi.fn(async () => new Map([[page, filePath]]));
+      context.canvasFiles = files;
+      const read = () => requestDeclaredTool(toolContext(), "dohc_read_canvas", { canvas: folder });
+      const result = await read();
+      expect(result).toMatchObject({
+        widgets: [{ id: list.id }, { id: note.id, filePath }, { id: running.id }],
+        occupied: [
+          { kind: "room", bounds: room.bounds },
+          { kind: "browser", id: browser.id, bounds: browser.bounds },
+        ],
+      });
+      expect(JSON.stringify(result)).not.toContain("example.com");
+      expect(files).toHaveBeenCalledWith([stock, page, app]);
+      anyRoomOrAutomationRun = true;
+      expect(JSON.stringify(await read())).not.toContain(filePath);
+      expect(files).toHaveBeenCalledTimes(1);
+      anyRoomOrAutomationRun = false;
+      files.mockImplementationOnce(async () => {
+        anyRoomOrAutomationRun = true;
+        return new Map([[page, filePath]]);
+      });
+      expect(JSON.stringify(await invokeAny("canvasRead", owner()))).not.toContain(filePath);
+      expect(await saved()).toEqual(layout);
+    });
+
     it("places an existing private Room comparison once and refuses mixed-up links", async () => {
       chatRow = {};
       const { thread, wireId } = await startCanvasRoom(folder, "Frames", "Which opener?");
@@ -2420,7 +2525,7 @@ describe("CLI socket server", () => {
     await expect(requestDeclaredTool(mcp, "dohc_list_canvases", {})).resolves.toEqual({
       canvases: [{ folder, title: "Requests", widgetCount: 0 }],
     });
-    const occupied = [{ kind: "browser", bounds: browser.bounds }];
+    const occupied = [{ kind: "browser", id: browser.id, bounds: browser.bounds }];
     await expect(invokeAny("canvasRead", reader)).resolves.toEqual({
       title: "Requests",
       folder,
@@ -2609,9 +2714,12 @@ describe("CLI socket server", () => {
     });
     expect(written).toHaveLength(4);
     expect(await readFile(join(workspaceRoot, note), "utf8")).toBe("Check-in starts at nine.");
-    expect(await requestDeclaredTool(mcp, "dohc_read_canvas", {})).toMatchObject({
-      title: "Canvas",
-    });
+    const files = vi.fn(async () => new Map([[page, note]]));
+    context.canvasFiles = files;
+    const roomCanvas = await requestDeclaredTool(mcp, "dohc_read_canvas", {});
+    expect(roomCanvas).toMatchObject({ title: "Canvas" });
+    expect(JSON.stringify(roomCanvas)).not.toContain(note);
+    expect(files).not.toHaveBeenCalled();
     const writeAuthoredFile = vi.fn(async (): Promise<never> => {
       throw Error("Unexpected marker write");
     });
