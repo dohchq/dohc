@@ -1,6 +1,6 @@
 import * as outside from "./outsideWriteCopies";
 import { holdWithoutShareDelete } from "./workspaceEngineCaptureRust.fixture";
-import { readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -37,6 +37,57 @@ async function send(a: Device, b: Device, beforePlacement?: () => Promise<void>)
 describe.skipIf(engine.missing || !["win32", "darwin"].includes(process.platform))(
   "pulling renamed files",
   () => {
+    it.runIf(process.platform === "darwin").each([
+      ["a.md", "A.md", "# Train\n", false],
+      ["pic.png", "Pic.png", picture(1), false],
+      ["a.md", "A.md", "# Train\n", true],
+      ["pic.png", "Pic.png", picture(1), true],
+    ] as const)(
+      "keeps local Mac metadata on %s to %s with %s, parent renamed %s",
+      async (from, to, body, respellFolder) => {
+        await twoDevices({
+          seed: (a) => writeAndCapture(a.daemon, a.root, "docs/" + from, body),
+          work: async (a, b) => {
+            await send(a, b);
+            const before = join(b.root, "docs", from);
+            const after = join(b.root, "docs", to);
+            const fork = Buffer.alloc(5000, 0x67);
+            await writeFile(join(before, "..namedfork/rsrc"), fork);
+            expect(await readFile(join(before, "..namedfork/rsrc"))).toEqual(fork);
+            const ino = (await stat(before, { bigint: true })).ino;
+            expect((await stat(after, { bigint: true })).ino).toBe(ino);
+            await rename(join(a.root, "docs", from), join(a.root, "docs", to));
+            await send(
+              a,
+              b,
+              respellFolder ? () => rename(join(b.root, "docs"), join(b.root, "Docs")) : undefined,
+            );
+            const verify = async () => {
+              for (const device of [a, b]) {
+                expect(await readdir(join(device.root, "docs"))).toEqual([to]);
+                expect(await readFile(join(device.root, "docs", to))).toEqual(Buffer.from(body));
+                const copies = await device.daemon.capture.listKeptCopies();
+                expect(copies.keptCopies).toEqual([]);
+                expect(copies.outsideWriteCopies).toEqual([]);
+                expect(await privateOriginals(device)).toEqual([]);
+              }
+              expect((await stat(after, { bigint: true })).ino).toBe(ino);
+              expect(await readFile(join(after, "..namedfork/rsrc"))).toEqual(fork);
+            };
+            await verify();
+            await send(b, a);
+            await send(a, b);
+            await verify();
+            console.log(
+              "Mac desktop preserved file, fork and name after round trip",
+              to,
+              respellFolder,
+            );
+          },
+        });
+      },
+      60000,
+    );
     it("preserves a completed save after a Greek folder changes case", async () => {
       const path = "A\u03a3/photo.png";
       const other = "a\u03c3";
