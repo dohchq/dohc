@@ -5048,10 +5048,8 @@ const CanvasLayer = memo(function CanvasLayer({
   const onPaste = useCallback(
     (text: string, pastedFiles: File[], spreadsheet: boolean, at?: Point) => {
       const d = deskRef.current;
-      if (!pastedFiles.length && /^(?:https?:\/\/|localhost:)\S+$/i.test(text.trim())) {
-        d.show("add");
-        d.setQuick({ address: text.trim() });
-      } else if (!openVersion && looksLikeCells(text, pastedFiles, spreadsheet)) {
+      // Trimming a range around a single URL would discard its blank cells.
+      if (!openVersion && looksLikeCells(text, pastedFiles, spreadsheet)) {
         d.show({
           action: "paste",
           canvas,
@@ -5059,6 +5057,9 @@ const CanvasLayer = memo(function CanvasLayer({
           files: [],
           table: { at, versionEpoch: contextForCard.versionEpoch },
         });
+      } else if (!pastedFiles.length && /^(?:https?:\/\/|localhost:)\S+$/i.test(text.trim())) {
+        d.show("add");
+        d.setQuick({ address: text.trim() });
       } else if (roomUse({ drawHere, sync: d.workspaceSync }, record.channel).confirmPaste) {
         d.show({ action: "paste", canvas, text, files: pastedFiles });
       } else void pasteOnCanvas(contextForCard, text, pastedFiles);

@@ -312,56 +312,68 @@ it("retries the same approved table and rows after the replies to both writes ar
   expect(ctx.open).toHaveBeenCalledOnce();
 });
 
-it("retires an interrupted paste on account switch and points to its one table and report", async () => {
-  const ctx = context();
-  api.dataset
-    .mockImplementationOnce(async (input) => {
-      const { definition } = input as { definition: DatasetDefinition };
-      return {
-        kind: "approved",
-        revision: {
-          definition,
-          datasetId: definition.datasetId,
-          revision: 1,
-          revisionSha256: "c".repeat(64),
-        },
-      };
-    })
-    .mockRejectedValueOnce(Error("Connection lost"));
-  function Sheet() {
-    const [open, setOpen] = useState(true);
-    return open ? (
-      <CanvasTablePaste
-        ctx={ctx}
-        text={"SKU\tQty\n007\t1"}
-        synced={false}
-        close={() => setOpen(false)}
-        pasteText={vi.fn()}
-      />
-    ) : null;
-  }
-  render(
-    <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
-      <Sheet />
-    </WorkspaceSessionProvider>,
-  );
-  fireEvent.click(await screen.findByRole("button", { name: "Create table" }));
-  await screen.findByRole("button", { name: "Resume" });
-  await act(async () =>
-    hearListAccount(
-      { account: "second", expired: false, relay: null, changes: 1, answer: 1 },
-      true,
-    ),
-  );
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(ctx.placeLater).not.toHaveBeenCalled();
-  expect(ctx.notice).toHaveBeenCalledWith(
-    expect.stringContaining(created().name + " from the Library"),
-  );
-  expect(ctx.notice).toHaveBeenCalledWith(
-    expect.stringContaining(api.createWorkspaceFile.mock.calls[0]![0].relativePath),
-  );
-});
+it.each(["stopped", "final reply pending"])(
+  "retires an interrupted paste on account switch and points to its one table and report (%s)",
+  async (state) => {
+    const ctx = context();
+    const last = deferred<unknown>();
+    api.dataset
+      .mockImplementationOnce(async (input) => {
+        const { definition } = input as { definition: DatasetDefinition };
+        return {
+          kind: "approved",
+          revision: {
+            definition,
+            datasetId: definition.datasetId,
+            revision: 1,
+            revisionSha256: "c".repeat(64),
+          },
+        };
+      })
+      .mockImplementationOnce(async () => {
+        if (state === "stopped") throw Error("Connection lost");
+        return last.promise;
+      });
+    function Sheet() {
+      const [open, setOpen] = useState(true);
+      return open ? (
+        <CanvasTablePaste
+          ctx={ctx}
+          text={"SKU\tQty\n007\t1"}
+          synced={false}
+          close={() => setOpen(false)}
+          pasteText={vi.fn()}
+        />
+      ) : null;
+    }
+    render(
+      <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
+        <Sheet />
+      </WorkspaceSessionProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Create table" }));
+    await screen.findByRole("button", { name: state === "stopped" ? "Resume" : "Stop" });
+    await act(async () =>
+      hearListAccount(
+        { account: "second", expired: false, relay: null, changes: 1, answer: 1 },
+        true,
+      ),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    if (state !== "stopped")
+      await act(async () => last.resolve({ kind: "invoked-many", rows: [{ kind: "saved" }] }));
+    expect(ctx.placeLater).not.toHaveBeenCalled();
+    expect(api.deleteWorkspacePath).not.toHaveBeenCalled();
+    expect(ctx.notice).toHaveBeenCalledWith(
+      expect.stringContaining(
+        created().name + (state === "stopped" ? " from the Library" : " is ready in the Library"),
+      ),
+    );
+    expect(ctx.notice).toHaveBeenCalledWith(
+      expect.stringContaining(api.createWorkspaceFile.mock.calls[0]![0].relativePath),
+    );
+  },
+);
 
 it("starts a blank table, board or calendar from an empty home and places it", async () => {
   for (const [section, view] of [

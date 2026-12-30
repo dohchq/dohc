@@ -95,7 +95,10 @@ function interrupted(ctx: CanvasContext, job: Attempt) {
   const saved = job.plan.rows.filter((row) => row.outcome === "accepted").length;
   const message =
     saved === job.plan.rows.length
-      ? `${name} is ready in the Library.`
+      ? `${name} is ready in the Library.` +
+        (job.report
+          ? ` You can delete ${job.report} from that home. It still contains the pasted values.`
+          : "")
       : job.report
         ? `Open ${name} from the Library. ${saved} of ${job.plan.rows.length} rows confirmed. Resume with ${job.report} in Import or export CSV.`
         : `Check the Library for ${name}. No rows were sent. If the table is there, paste into it to add the rows.`;
@@ -216,12 +219,16 @@ function Review({ ctx, at, table, close, pasteText, synced }: Props & { table: C
         setError(failed.message || "Stopped before all rows were saved.");
         return;
       }
-      await bridge()
-        .deleteWorkspacePath({ workspaceId, relativePath: job.report })
-        .catch((cause: unknown) => {
-          if (!signal.aborted)
-            ctx.report("The table is ready, but its retry report is still in your home.", cause);
-        });
+      try {
+        await bridge().deleteWorkspacePath({ workspaceId, relativePath: job.report });
+        delete job.report;
+      } catch (cause) {
+        if (!signal.aborted)
+          ctx.report(
+            `The table is ready. You can delete ${job.report} from this home. It contains the pasted values.`,
+            cause,
+          );
+      }
       signal.throwIfAborted();
       finish(job.source);
       ctx.notice(
