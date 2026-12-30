@@ -17,6 +17,7 @@ import {
 } from "../channels";
 import {
   PATH_STRING,
+  OPAQUE_ID,
   WORKSPACE_EDITOR_TEXT,
   WORKSPACE_ID,
   WORKSPACE_TEXT_CONTENT_HASH,
@@ -348,6 +349,8 @@ export const ReadWorkspaceTextPayload = z.object({
 export const FileTokensPayload = z.object({
   workspaceId: WORKSPACE_ID,
   paths: z.array(PATH_STRING).max(MAX_FILE_TOKENS),
+  // A comparison about to send must still refer to the same two attachments.
+  imageObjectIds: z.tuple([OPAQUE_ID, OPAQUE_ID]).optional(),
 });
 // In the order asked. Null when a file can't be read now, "gone" when there is none.
 export const FileTokensResult = z.object({ tokens: z.array(z.string().max(100).nullable()) });

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { webcrypto } from "node:crypto";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { stubDesktopBridge } from "../../desktopBridge.fixture";
@@ -16,6 +17,7 @@ afterEach(() => {
 });
 
 function comparison(channel = "launch", answers = createTextDraft()) {
+  vi.stubGlobal("crypto", webcrypto);
   const threadId = "studio";
   const messageId = "question";
   const channelId = "launch";
@@ -46,6 +48,7 @@ function comparison(channel = "launch", answers = createTextDraft()) {
   const reply = { id: "phone", threadId, body: "Night\n\nHold for 3 seconds." };
   let answered = false;
   const desktop = {
+    fileTokens: vi.fn(async () => ({ tokens: ["a".repeat(32), "b".repeat(32)] })),
     listOpenQuestions: vi.fn(async () => ({
       truncated: false,
       questions: answered
@@ -133,6 +136,90 @@ function comparison(channel = "launch", answers = createTextDraft()) {
     },
   };
 }
+
+it.each([0, 1])(
+  "rechecks frame %i on Send and keeps the note for a fresh choice",
+  async (changed) => {
+    const { desktop } = comparison();
+    const widget = within(await screen.findByTestId("comparison"));
+    for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+    fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+    fireEvent.change(widget.getByRole("textbox"), { target: { value: "Hold the crop." } });
+    const tokens = ["a".repeat(32), "b".repeat(32)];
+    tokens[changed] = "c".repeat(32);
+    desktop.fileTokens.mockResolvedValue({ tokens });
+    fireEvent.click(widget.getByRole("button", { name: "Send answer" }));
+    await screen.findByText(/choose again/i);
+    expect(desktop.sendChatMessage).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue("Hold the crop.")).toBeTruthy();
+    expect(screen.getAllByRole("img")[changed]!.getAttribute("src")).toContain(tokens[changed]);
+    for (const image of screen.getAllByRole("img")) fireEvent.load(image);
+    expect(
+      (screen.getByRole("button", { name: "Send answer" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Choose Night" }));
+    desktop.sendChatMessage.mockResolvedValueOnce({ message: { id: "reply" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    await waitFor(() =>
+      expect(desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          body: "Night\n\nHold the crop.",
+          resolves: [{ messageId: "question", chosenOption: "Night" }],
+        }),
+      ),
+    );
+  },
+);
+
+it("rechecks a restored draft and never sends it if the canvas closes during verification", async () => {
+  const desk = comparison();
+  const widget = within(await screen.findByTestId("comparison"));
+  for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+  fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+  fireEvent.change(widget.getByRole("textbox"), { target: { value: "Hold the crop." } });
+  desk.closeDesktop();
+  const pair = { tokens: ["c".repeat(32), "b".repeat(32)] };
+  desk.desktop.fileTokens.mockResolvedValue(pair);
+  desk.returnToCanvas();
+  expect(await screen.findByText(/choose again/i)).toBeTruthy();
+  for (const image of screen.getAllByRole("img")) fireEvent.load(image);
+  fireEvent.keyDown(screen.getByDisplayValue("Hold the crop."), { key: "Enter" });
+  expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Choose Night" }));
+  const pending = Promise.withResolvers<typeof pair>();
+  desk.desktop.fileTokens.mockReturnValueOnce(pending.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+  expect(desk.desktop.fileTokens).toHaveBeenLastCalledWith({
+    workspaceId: "home",
+    paths: ["sun.png", "moon.png"],
+    imageObjectIds: ["sun", "moon"],
+  });
+  desk.switchAway();
+  await act(async () => pending.resolve(pair));
+  expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+  desk.returnToCanvas();
+  expect(await screen.findByDisplayValue("Hold the crop.")).toBeTruthy();
+  expect(screen.queryByText(/choose again/i)).toBeNull();
+});
+
+it("keeps a replaced image separate from the recorded choice after restart", async () => {
+  const desk = comparison();
+  const widget = within(await screen.findByTestId("comparison"));
+  for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+  fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+  desk.desktop.sendChatMessage.mockReturnValueOnce(new Promise(() => {}));
+  fireEvent.click(widget.getByRole("button", { name: "Send answer" }));
+  await waitFor(() => expect(desk.desktop.sendChatMessage).toHaveBeenCalledOnce());
+  const { messageId } = desk.desktop.sendChatMessage.mock.calls[0]![0];
+  desk.closeDesktop();
+  desk.desktop.fileTokens.mockResolvedValue({ tokens: ["a".repeat(32), "d".repeat(32)] });
+  desk.answerFromPhone(messageId);
+  expect((await screen.findByTestId("comparison-reply")).textContent).toContain("Night");
+  expect(screen.getByText(/changed since/i)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Choose Night" }).getAttribute("aria-pressed")).toBe(
+    "false",
+  );
+});
 
 it("sends the numbered image and its own note on Enter", async () => {
   const user = userEvent.setup();
@@ -235,7 +322,8 @@ it("keeps the unsent words when a phone answers and shows the actual winning rep
     "Night\n\nHold for 3 seconds.",
   );
   expect(widget.getByText(/Cut to wide/u)).toBeTruthy();
-  expect(night.getAttribute("aria-pressed")).toBe("true");
+  expect(night.getAttribute("aria-pressed")).toBe("false");
+  expect(widget.getByText(/versions reviewed.*unknown/i)).toBeTruthy();
   expect(stack.view().waiting).toBe(0);
   expect(desktop.sendChatMessage).not.toHaveBeenCalled();
   fireEvent.click(widget.getByRole("button", { name: "Close" }));
@@ -253,7 +341,7 @@ it.each(["this computer", "phone", "still open"])(
       fireEvent.change(widget.getByRole("textbox"), { target: { value: "Hold for 3 seconds." } });
     desk.desktop.sendChatMessage.mockReturnValueOnce(new Promise(() => {}));
     fireEvent.click(widget.getByRole("button", { name: "Send answer" }));
-    expect(desk.desktop.sendChatMessage).toHaveBeenCalledOnce();
+    await waitFor(() => expect(desk.desktop.sendChatMessage).toHaveBeenCalledOnce());
     const { messageId } = desk.desktop.sendChatMessage.mock.calls[0]![0];
     expect(messageId).toMatch(/^message-/);
     desk.closeDesktop();
@@ -277,7 +365,13 @@ it.each(["this computer", "phone", "still open"])(
       "Night\n\nHold for 3 seconds.",
     );
     if (outcome === "phone") expect(screen.getByText(/may not have been sent/u)).toBeTruthy();
-    else expect(screen.queryByTestId("needs-you-ended")).toBeNull();
+    else {
+      expect(screen.queryByTestId("needs-you-ended")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Choose Night" }).getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(screen.queryByText(/versions reviewed.*unknown/i)).toBeNull();
+    }
     expect(desk.desktop.sendChatMessage).toHaveBeenCalledOnce();
   },
 );
@@ -298,7 +392,7 @@ it("keeps a choice's exception when a phone answers while desktop is closed", as
     "Night\n\nHold for 3 seconds.",
   );
   expect(screen.getByRole("button", { name: "Choose Night" }).getAttribute("aria-pressed")).toBe(
-    "true",
+    "false",
   );
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.queryByTestId("needs-you-ended")?.querySelector("blockquote")?.textContent).toBe(

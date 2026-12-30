@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createWorkspaceFileProtocol } from "./workspaceFileProtocol";
+import { contentToken } from "../workspaces/fileTokens";
 
 const TRUSTED = "file:///app/renderer/index.html";
 
@@ -28,6 +29,25 @@ function harness() {
 }
 
 describe("workspace file protocol", () => {
+  it("only serves the bytes the comparison checked, even when the file ID stays the same", async () => {
+    const h = harness();
+    const admitted = h.admit({ parent: null, url: TRUSTED });
+    if (!admitted || !("requestHeaders" in admitted)) throw new Error("Not admitted");
+    const url =
+      "dohc-file://workspace-a/photo.png?objectId=one&contentToken=" + contentToken("file");
+    h.readOwnedWorkspaceAsset.mockResolvedValue({
+      bytes: Buffer.from("file"),
+      mediaType: "image/png",
+    });
+    const load = () => h.protocol.handle(new Request(url, { headers: admitted.requestHeaders }));
+    expect((await load()).status).toBe(200);
+    h.readOwnedWorkspaceAsset.mockResolvedValue({
+      bytes: Buffer.from("new"),
+      mediaType: "image/png",
+    });
+    expect((await load()).status).toBe(404);
+  });
+
   it("admits only a trusted top-level frame", () => {
     const h = harness();
     const destroyed = {

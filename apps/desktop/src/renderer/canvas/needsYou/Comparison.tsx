@@ -1,7 +1,12 @@
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { Check, Maximize2, MessageCircle } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { bridge } from "../../bridge";
 import { assetUrl } from "../../editor/imageSrc";
+import { sha256 } from "../../sha256";
+import { useWorkspaceQuery } from "../../workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "../../workspace/workspaceSession";
+import { useRevisionChange } from "../../workspace/useRevisionChange";
 import { basenameOf } from "../../path";
 import { animate, popMark } from "../../reducedMotion";
 import { GhostButton, PrimaryButton, SecondaryButton } from "../../ui/controls";
@@ -10,21 +15,150 @@ import { ChatImagePreview } from "../../workbench/ChatImagePreview";
 import type { WaitingQuestion } from "./needsYouStack";
 import "./comparison.css";
 
-export function Comparison(props: {
+type Props = {
   workspaceId: string;
-  frames: readonly { option: string; path: string; objectId?: string }[];
+  frames: readonly { option: string; path: string; objectId: string; attachmentId: string }[];
+  questionId: string;
+  revision: number;
+  reviewed?: string;
+  resolved: boolean;
+  replyId?: string;
   details?: readonly (string | null)[];
   question: ReactNode;
   focus?: WaitingQuestion;
   selected?: string;
-  select: (option: string) => void;
+  select: (option: string, version: string) => void;
   note: string;
   setNote: (text: string) => void;
   open: () => void;
   sending: boolean;
-  send?: (option: string) => void;
+  send?: (option: string, checkImages: (replyId: string) => Promise<boolean>) => void;
   children: ReactNode;
-}) {
+};
+
+// A local comparison can recognize the pair it showed, even across a lost send receipt.
+// Keep no paths, labels or image bytes. Other devices and older answers stay unverified.
+function reviewedPair(workspaceId: string, questionId: string, replyId: string, version?: string) {
+  const key = "dohc:comparison:" + workspaceId;
+  const id = JSON.stringify([questionId, replyId]);
+  try {
+    const pairs = new Map<string, string>(JSON.parse(localStorage.getItem(key) ?? "[]"));
+    if (version) {
+      pairs.set(id, version);
+      localStorage.setItem(key, JSON.stringify([...pairs].slice(-256)));
+    }
+    return pairs.get(id);
+  } catch {
+    return undefined;
+  }
+}
+
+export function Comparison(props: Props) {
+  const { workspaceId, frames, reviewed, resolved, replyId, questionId } = props;
+  const paths = frames.map((frame) => frame.path);
+  const session = useWorkspaceSession();
+  const pair = useWorkspaceQuery(session, {
+    key: JSON.stringify(frames),
+    load: async () => {
+      const { tokens } = await bridge().fileTokens({ workspaceId, paths });
+      if (tokens.length !== 2 || tokens.some((value) => !value || !/^[a-f0-9]{32}$/.test(value)))
+        return null;
+      // Follow a rename but never substitute a different attachment or swap the option labels.
+      const version = await sha256(
+        JSON.stringify(
+          frames.map(({ option, objectId, attachmentId }, i) => [
+            option,
+            objectId,
+            attachmentId,
+            tokens[i],
+          ]),
+        ),
+      );
+      return { tokens, version };
+    },
+  });
+  useRevisionChange(props.revision, pair.retry);
+  const shown = pair.error !== null ? null : pair.value;
+  const check = useRef<AbortController | null>(null);
+  const answerable = !!props.send;
+  useLayoutEffect(
+    () => () => check.current?.abort(),
+    [session, shown?.version, props.selected, props.note, reviewed, answerable],
+  );
+  if (shown === undefined) return null;
+  const answered = resolved || !!replyId;
+  const previous = answered ? replyId && reviewedPair(workspaceId, questionId, replyId) : reviewed;
+  const changed = !!previous && previous !== shown?.version;
+  const review = !answered && props.selected !== undefined && previous !== shown?.version;
+
+  // Recheck both files while holding the shared Room send lock. Nothing has been posted yet.
+  async function confirm(id: string) {
+    if (!shown) return false;
+    const request = new AbortController();
+    check.current = request;
+    const result = await bridge()
+      .fileTokens({
+        workspaceId,
+        paths,
+        imageObjectIds: [frames[0]!.objectId, frames[1]!.objectId],
+      })
+      .catch(() => null);
+    if (request.signal.aborted) return false;
+    if (
+      !result ||
+      result.tokens.length !== 2 ||
+      result.tokens.some((token, i) => token !== shown.tokens[i])
+    ) {
+      void pair.retry();
+      if (!result || result.tokens.includes(null))
+        throw new Error("Couldn’t verify both images. Check the files and try again.");
+      return false;
+    }
+    reviewedPair(workspaceId, questionId, id, shown.version);
+    return true;
+  }
+
+  return (
+    <Pictures
+      {...props}
+      key={shown?.version}
+      tokens={shown?.tokens}
+      version={shown?.version}
+      review={review}
+      selected={answered && (changed || !previous) ? undefined : props.selected}
+      retry={pair.retry}
+      confirm={confirm}
+    >
+      {!shown ? (
+        <p role="alert">
+          Couldn’t verify both images.{" "}
+          <SecondaryButton onClick={() => void pair.retry()}>Try again</SecondaryButton>
+        </p>
+      ) : answered && changed ? (
+        <p role="alert">The images have changed since this answer. These are the current files.</p>
+      ) : answered && !previous ? (
+        <p role="status">
+          These are the current files. The versions reviewed with this answer are unknown.
+        </p>
+      ) : review ? (
+        <p role="alert">
+          {changed ? "An image changed." : "Check both images."} Choose again to send your answer.
+        </p>
+      ) : null}
+      {props.children}
+    </Pictures>
+  );
+}
+
+function Pictures(
+  props: Props & {
+    tokens?: (string | null)[];
+    version?: string;
+    review: boolean;
+    retry: () => Promise<void>;
+    confirm: (replyId: string) => Promise<boolean>;
+  },
+) {
   const { frames, selected, sending, send, focus } = props;
   const id = useId();
   const root = useRef<HTMLElement>(null);
@@ -33,14 +167,14 @@ export function Comparison(props: {
   const [preview, inspect] = useState<number | null>(null);
   const [loaded, setLoaded] = useState<Record<number, boolean>>({});
   const ready = frames.every((_, index) => loaded[index]);
-  const enabled = !!send && !sending && ready;
+  const enabled = !!send && !sending && ready && !!props.version;
   const choiceIndex = frames.findIndex(({ option }) => option === selected);
   const choice = frames[choiceIndex];
   const choiceId = choice && `${id}-option-${choiceIndex}`;
-  const images = frames.map(({ path, objectId }) => ({
+  const images = frames.map(({ path, objectId }, index) => ({
     path,
     name: basenameOf(path),
-    src: assetUrl(props.workspaceId, path, objectId),
+    src: assetUrl(props.workspaceId, path, objectId) + "&contentToken=" + props.tokens?.[index],
   }));
   const current = preview !== null ? images[preview] : undefined;
   useLayoutEffect(() => {
@@ -72,13 +206,13 @@ export function Comparison(props: {
     );
   }, [send, props.children]);
   function pick(index: number, byKey = false) {
-    if (!enabled) return;
+    if (!enabled || !props.version) return;
     const frame = frames[index]!;
-    if (selected !== frame.option) {
+    if (selected !== frame.option || props.review) {
       chosenByKey.current = byKey;
       const mark = root.current?.querySelectorAll(".cv-compare-mark")[index];
       if (mark) popMark(mark);
-      props.select(frame.option);
+      props.select(frame.option, props.version);
     } else if (byKey) {
       // The same number won't cause a render.
       sendRef.current?.focus();
@@ -119,7 +253,7 @@ export function Comparison(props: {
       <div className="cv-compare-pair">
         {frames.map(({ option, path }, index) => {
           const image = images[index]!;
-          const active = option === selected;
+          const active = option === selected && !props.review;
           const detail = props.details?.[index];
           const detailId = `${id}-detail-${index}`;
           const fileId = `${id}-file-${index}`;
@@ -135,7 +269,7 @@ export function Comparison(props: {
                 onClick={() => pick(index)}
               >
                 <span className="cv-compare-image">
-                  {loaded[index] === false ? (
+                  {!props.version || loaded[index] === false ? (
                     "Preview unavailable"
                   ) : (
                     <img
@@ -160,16 +294,17 @@ export function Comparison(props: {
                   </span>
                 </span>
               </button>
-              {loaded[index] === false ? (
+              {!props.version ? null : loaded[index] === false ? (
                 <SecondaryButton
                   className="absolute top-2 right-2"
-                  onClick={() =>
+                  onClick={() => {
+                    void props.retry();
                     setLoaded((before) => {
                       const next = { ...before };
                       delete next[index];
                       return next;
-                    })
-                  }
+                    });
+                  }}
                 >
                   {noticesWords.tryAgain}
                 </SecondaryButton>
@@ -203,9 +338,15 @@ export function Comparison(props: {
               value={props.note}
               onChange={(event) => props.setNote(event.target.value)}
               onKeyDown={(event) => {
-                if (enabled && !isComposingKey(event) && isSendKey(event) && !event.repeat) {
+                if (
+                  enabled &&
+                  !props.review &&
+                  !isComposingKey(event) &&
+                  isSendKey(event) &&
+                  !event.repeat
+                ) {
                   event.preventDefault();
-                  send(choice.option);
+                  send(choice.option, props.confirm);
                 }
               }}
             />
@@ -215,8 +356,8 @@ export function Comparison(props: {
           <PrimaryButton
             ref={sendRef}
             aria-describedby={choiceId}
-            disabled={!enabled || !choice}
-            onClick={() => choice && send(choice.option)}
+            disabled={!enabled || !choice || props.review}
+            onClick={() => choice && send(choice.option, props.confirm)}
           >
             {sending ? "Sending…" : chatWords.sendAnswer}
           </PrimaryButton>

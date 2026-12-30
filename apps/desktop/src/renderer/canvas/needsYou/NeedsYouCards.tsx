@@ -74,7 +74,11 @@ type CardProps<Question> = {
   holdsFocus: () => boolean;
 };
 const NOBODY = [] as const;
-type Answer = { chosenOption?: string; files?: ReturnType<typeof extractChatFileReferences> };
+type Answer = {
+  chosenOption?: string;
+  files?: ReturnType<typeof extractChatFileReferences>;
+  checkImages?: (replyId: string) => Promise<boolean>;
+};
 
 /** A comparison and the review list use the same send lock, drafts and partial-send recovery. */
 function useChatAnswer(
@@ -205,7 +209,7 @@ function useChatAnswer(
     return null;
   }
   const NOT_MARKED = "Sent your answer. dohc could not mark the question answered.";
-  function answer(body: string, { chosenOption, files = [] }: Answer = {}) {
+  function answer(body: string, { chosenOption, files = [], checkImages }: Answer = {}) {
     if (!asked || drafts.chat(id).posted) return Promise.resolve(false);
     const place = answerPlace(asked.message, (each) => asked.parents.get(each), {
       post: question.post,
@@ -217,6 +221,7 @@ function useChatAnswer(
         question.channelId && !question.post
           ? { messageId: `message-${crypto.randomUUID()}`, ...choice }
           : undefined;
+      if (checkImages && (!attempt || !(await checkImages(attempt.messageId)))) return null;
       if (attempt) drafts.setChat(id, (current) => ({ ...current, attempt }));
       const result = await bridge().sendChatMessage({
         workspaceId,
@@ -255,9 +260,10 @@ function useChatAnswer(
       return null;
     }, "dohc could not send your answer.");
   }
-  const answerOption = (option: string, note?: string) =>
+  const answerOption = (option: string, note?: string, checkImages?: Answer["checkImages"]) =>
     answer(choiceReplyBody(option, note), {
       chosenOption: option,
+      checkImages,
       files: extractChatFileReferences(note?.trim() ?? ""),
     });
   const markAgain = () => {
@@ -368,6 +374,11 @@ export function DecisionWidget({
     <Comparison
       key={JSON.stringify([home.workspaceId, channelId, id, frames])}
       workspaceId={home.workspaceId}
+      questionId={id}
+      revision={revision}
+      reviewed={draft.comparison}
+      resolved={resolved}
+      replyId={resolved ? asked.decision.resolvedByMessageId : draft.posted?.messageId}
       frames={frames}
       details={asked.decision.optionDetails}
       question={
@@ -382,12 +393,14 @@ export function DecisionWidget({
       selected={selected}
       note={note}
       setNote={setNote}
-      select={(option) => drafts.setChat(id, (current) => ({ ...current, option }))}
+      select={(option, comparison) =>
+        drafts.setChat(id, (current) => ({ ...current, option, comparison }))
+      }
       open={open}
       sending={sending}
       send={
         waiting && !resolved && !draft.posted && !roomDraft
-          ? (option) => void answerOption(option, note)
+          ? (option, checkImages) => void answerOption(option, note, checkImages)
           : undefined
       }
     >
@@ -529,7 +542,9 @@ export function ChatQuestionCard({
               unlabelled
               sending={sending}
               selectedOption={selected}
-              onSelectOption={(option) => drafts.setChat(id, (current) => ({ ...current, option }))}
+              onSelectOption={(option) =>
+                drafts.setChat(id, (current) => ({ ...current, option, comparison: undefined }))
+              }
               otherDraft={draft.text}
               // Cancelling a selected choice must leave the hidden custom reply alone.
               onOtherDraftChange={selected === undefined ? setText : undefined}
