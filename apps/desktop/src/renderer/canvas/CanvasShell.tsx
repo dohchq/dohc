@@ -337,7 +337,13 @@ const SETTINGS_ROWS = [
 type Sheet =
   | "link-thread"
   | "new-thread"
-  | { action: "paste"; canvas: string; text: string; files: File[]; table?: { at?: Point } }
+  | {
+      action: "paste";
+      canvas: string;
+      text: string;
+      files: File[];
+      table?: { at?: Point; versionEpoch?: number };
+    }
   | { action: "rename" | "style"; canvas: string }
   | "settings"
   | "agents"
@@ -1201,8 +1207,16 @@ function Desk({
   const [listOpenKey, setListOpenKey] = useState(0);
   const targeted = sheet && typeof sheet === "object" ? sheet : null;
   const targetLayout = targeted && records.find((r) => r.layout.id === targeted.canvas)?.layout;
-  if (targeted && (!targetLayout || (targeted.action === "paste" && targeted.canvas !== id)))
-    setSheet(null);
+  // A paste belongs to the Main view that received it. Never reopen it as a
+  // fresh import after a version switch or a stopped workspace.
+  const stalePaste =
+    targeted?.action === "paste" &&
+    (targeted.canvas !== id ||
+      (targeted.table &&
+        (runtime.workspaceStopped ||
+          runtime.openVersion ||
+          targeted.table.versionEpoch !== runtime.versionEpoch)));
+  if (targeted && (!targetLayout || stalePaste)) setSheet(null);
   const [recordsFor, setRecordsFor] = useState<string>();
   const [publishRoot, setPublishRoot] = useState<string>();
   // Form delivery polls in a leaf; the desk hears only when its problem flag flips.
@@ -4044,7 +4058,6 @@ function Desk({
             ctx &&
             (targeted.table ? (
               <LazyCanvasTablePaste
-                key={JSON.stringify([ctx.workspaceId, id, ctx.versionEpoch, account.revision])}
                 ctx={ctx}
                 text={targeted.text}
                 at={targeted.table.at}
@@ -5039,7 +5052,13 @@ const CanvasLayer = memo(function CanvasLayer({
         d.show("add");
         d.setQuick({ address: text.trim() });
       } else if (!openVersion && looksLikeCells(text, pastedFiles, spreadsheet)) {
-        d.show({ action: "paste", canvas, text, files: [], table: { at } });
+        d.show({
+          action: "paste",
+          canvas,
+          text,
+          files: [],
+          table: { at, versionEpoch: contextForCard.versionEpoch },
+        });
       } else if (roomUse({ drawHere, sync: d.workspaceSync }, record.channel).confirmPaste) {
         d.show({ action: "paste", canvas, text, files: pastedFiles });
       } else void pasteOnCanvas(contextForCard, text, pastedFiles);

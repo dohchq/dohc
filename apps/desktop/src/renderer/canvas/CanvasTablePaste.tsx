@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Table2, X } from "lucide-react";
 import {
   HELD_COLLECTIONS_REFUSALS,
@@ -23,7 +23,8 @@ import {
   type Column,
   type CellType,
 } from "./canvasCells";
-import { listNames, reportLeftBehind, type TableSource } from "./canvasNewList";
+import { reportInstallationFailure } from "../shell/installationNotices";
+import { listNames, type TableSource } from "./canvasNewList";
 import { KeepTablesHere } from "./keepTablesHere";
 import type { CanvasContext, Point } from "./types";
 import "./tablePaste.css";
@@ -38,6 +39,12 @@ type Props = {
 };
 
 export function CanvasTablePaste(props: Props) {
+  // An account gate normally reopens a list. Reopening this form would offer
+  // the same clipboard again with a new table and fresh retry identities.
+  const { phase } = useListAccount();
+  useLayoutEffect(() => {
+    if (phase === "closing") props.close();
+  }, [phase, props.close]);
   const parsed = useMemo(() => {
     try {
       return readCells(props.text);
@@ -83,6 +90,25 @@ export function CanvasTablePaste(props: Props) {
 
 type Attempt = ReturnType<typeof prepareTable> & { source?: TableSource; report?: string };
 
+function interrupted(ctx: CanvasContext, job: Attempt) {
+  const name = job.list.definition.name;
+  const saved = job.plan.rows.filter((row) => row.outcome === "accepted").length;
+  const message =
+    saved === job.plan.rows.length
+      ? `${name} is ready in the Library.`
+      : job.report
+        ? `Open ${name} from the Library. ${saved} of ${job.plan.rows.length} rows confirmed. Resume with ${job.report} in Import or export CSV.`
+        : `Check the Library for ${name}. No rows were sent. If the table is there, paste into it to add the rows.`;
+  if (ctx.appEdits?.live.current === false)
+    return reportInstallationFailure({
+      message: "You left " + ctx.title + ". " + message,
+      serverUrl: null,
+    });
+  // Leave placement to the user. The active version or account may have changed.
+  ctx.refresh();
+  ctx.notice(message);
+}
+
 function Review({ ctx, at, table, close, pasteText, synced }: Props & { table: CsvTable }) {
   const { workspaceId } = ctx;
   const { taken, make } = listNames(ctx, useWorkspaceSession());
@@ -103,7 +129,17 @@ function Review({ ctx, at, table, close, pasteText, synced }: Props & { table: C
   const [stop, setStop] = useState<AbortController>();
   const [saved, setSaved] = useState(0);
   const attempt = useRef<Attempt | null>(null);
-  const { run } = useCollectionTask();
+  const { run, locked } = useCollectionTask();
+  // An in-flight save handles its own late reply. A stopped import can also
+  // be closed from outside, without the user pressing Open table.
+  const origin = useRef(ctx);
+  useLayoutEffect(
+    () => () => {
+      const job = attempt.current;
+      if (job && !locked.current) queueMicrotask(() => interrupted(origin.current, job));
+    },
+    [locked],
+  );
   const created = attempt.current?.source;
   const refusal = readCollectionsRefusal(error);
   const held = refusal && HELD_COLLECTIONS_REFUSALS.includes(refusal.kind);
@@ -117,6 +153,7 @@ function Review({ ctx, at, table, close, pasteText, synced }: Props & { table: C
     setError(null);
   }
   function finish(source?: TableSource) {
+    attempt.current = null;
     close();
     if (source) {
       ctx.refresh();
@@ -191,19 +228,7 @@ function Review({ ctx, at, table, close, pasteText, synced }: Props & { table: C
         name.trim() + " · " + rows.length + " " + (rows.length === 1 ? "row" : "rows") + " saved",
       );
     } finally {
-      if (signal.aborted && job.source) {
-        if (ctx.appEdits?.live.current === false) reportLeftBehind(name, ctx.title);
-        else {
-          ctx.refresh();
-          void ctx.placeLater?.(job.source);
-          ctx.notice(
-            "Check " +
-              name +
-              " before pasting again." +
-              (job.report ? " Resume with " + job.report + " in Import or export CSV." : ""),
-          );
-        }
-      }
+      if (signal.aborted && attempt.current === job) interrupted(ctx, job);
     }
   }
   const leave = () => finish(created);
@@ -317,8 +342,9 @@ function Review({ ctx, at, table, close, pasteText, synced }: Props & { table: C
           </div>
         ) : (
           <div className="cv-table-help">
-            Saved once in your Library. Placing the table here doesn’t grant access to its rows. A
-            retry report keeps the values in this home until all rows save.
+            Saved in your Library. Placing the table here doesn’t grant access to its rows. A retry
+            report keeps the values in this home until all rows save.
+            {synced && " Anyone with access to the home folder can read the report."}
           </div>
         )}
         {(problem || error !== null) && (

@@ -53,5 +53,6 @@ it("accounts for the generated key, duplicate and blank headings, and incomplete
     "Cost 2",
   ]);
   expect(() => readCells("x\t".repeat(127) + "x")).toThrow(/128 columns.*127/);
+  expect(() => readCells("x\t".repeat(128) + "x")).toThrow(/129 columns.*127/);
   expect(() => readCells("a\tb\n1")).toThrow(/Row 2.*1.*2/);
 });

@@ -60,7 +60,7 @@ function plan() {
       create,
       [id(1), id(2)],
     ),
-    () => id(n++),
+    { uuid: () => id(n++) },
   );
 }
 
@@ -216,7 +216,6 @@ describe("dataset CSV transfers", () => {
         create,
         [id(1)],
       ),
-      () => crypto.randomUUID(),
     );
   }
   it("keeps the rows around a refused one, stops on uncertainty, and sends the same identities again", async () => {
@@ -300,6 +299,21 @@ describe("dataset CSV transfers", () => {
       );
     };
     const stopped = await runCsvImport(captured, invokeMany, signal());
+    const ordered = await runCsvImport({ ...captured, preserveOrder: true }, invokeMany, signal());
+    expect(outcomes(ordered)).toEqual([
+      "accepted",
+      "failed",
+      "pending",
+      "pending",
+      "pending",
+      "pending",
+    ]);
+    const replay = parseCsvImportReport(JSON.stringify(ordered), scope, fields, create);
+    const retry = vi.fn<CsvInvokeMany>(async ({ rows }) => rows.map(() => saved));
+    await runCsvImport(replay, retry, signal());
+    expect(retry.mock.calls[0]![0].rows.map((r) => r.idempotencyKey)).toEqual(
+      captured.rows.slice(1).map((r) => r.idempotencyKey),
+    );
     expect(outcomes(stopped)).toEqual([
       "accepted",
       "failed",

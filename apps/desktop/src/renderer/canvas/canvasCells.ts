@@ -25,16 +25,8 @@ export type Column = { name: string; type: CellType };
 const encoder = new TextEncoder();
 
 export function readCells(text: string) {
-  const table = pastedRecords(text, []);
+  const table = pastedRecords(text, [], DATASET_MAX_FIELDS - 1);
   const width = table.headers.length;
-  if (width >= DATASET_MAX_FIELDS)
-    throw Error(
-      "This range has " +
-        width +
-        " columns. A new table can have up to " +
-        (DATASET_MAX_FIELDS - 1) +
-        " pasted columns.",
-    );
   const uneven = table.rows.findIndex((row) => row.length !== width);
   if (uneven >= 0)
     throw Error(
@@ -170,6 +162,7 @@ export function prepareTable(
       revisionSha256: "0".repeat(64),
     },
     preview,
+    { preserveOrder: true },
   );
   return { list, plan };
 }
