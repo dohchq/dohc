@@ -366,6 +366,46 @@ it("carries a saved Room answer into review and blocks a second post", async () 
   expect(desktop.sendChatMessage).not.toHaveBeenCalled();
 });
 
+it("reveals the first answer inside the Room without scrolling the canvas", async () => {
+  const { desktop } = stubHome([STOCK]);
+  show();
+  await count();
+  const store = stores.get("home")!;
+  const question = store.stack.view().pending[0]!;
+  const reveal = vi.fn();
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <div
+        onFocusCapture={(event) => {
+          event.target.scrollIntoView = reveal;
+        }}
+      >
+        <RoomAnswer
+          revision={0}
+          question={question}
+          store={store}
+          home={{
+            workspaceId: "home",
+            report,
+            notice: vi.fn(),
+            canvasOf: () => ({ id: SHOP, title: "Shop" }),
+            ...went,
+          }}
+          close={vi.fn()}
+        />
+      </div>
+    </WorkspaceSessionProvider>,
+  );
+  const first = await screen.findByRole("button", { name: /^20/u });
+  expect(document.activeElement).toBe(first);
+  expect(reveal.mock.contexts.at(-1)).toBe(first);
+  expect(reveal).toHaveBeenLastCalledWith(
+    expect.objectContaining({ block: "nearest", container: "nearest" }),
+  );
+  expect(screen.getByText(STOCK.body)).toBeTruthy();
+  expect(desktop.sendChatMessage).not.toHaveBeenCalled();
+});
+
 it("returns a saved reply to its widget and retries just the resolution", async () => {
   const { desktop } = stubHome([STOCK]);
   desktop.sendChatMessage.mockResolvedValueOnce({

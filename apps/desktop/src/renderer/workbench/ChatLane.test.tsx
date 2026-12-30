@@ -465,6 +465,143 @@ describe("ChatLane", () => {
     },
   );
 
+  it("jumps from history on Enter and follows a send that saves before the scroll event", async () => {
+    const old = message({ body: "Old order" });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old] });
+    bridgeMock.sendChatMessage.mockImplementationOnce(
+      async ({ messageId }: SendChatMessagePayload) => {
+        const reply = message({
+          id: messageId,
+          body: "Add a bag",
+          createdAtMs: old.createdAtMs + 120_000,
+        });
+        bridgeMock.listChatMessages.mockResolvedValue({ messages: [old, reply] });
+        return { message: reply };
+      },
+    );
+    render(lane());
+    await screen.findByText("Old order");
+    const list = screen.getByRole("list");
+    Object.defineProperties(list, {
+      scrollHeight: { value: 220 },
+      clientHeight: { value: 90 },
+    });
+    list.scrollTop = 36;
+    fireEvent.scroll(list);
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    send("Add a bag");
+    expect(scroll).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.getAllByTestId("chats-lane-message")).toHaveLength(2));
+    const row = screen.getByText("Add a bag").closest("[data-message-id]");
+    expect(scroll.mock.contexts).toContain(row);
+  });
+
+  it("follows the first saved row while a second send is still queued", async () => {
+    const old = message({ body: "Old order" });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old] });
+    const first = deferred<{ message: ReturnType<typeof message> }>();
+    const second = deferred<{ message: ReturnType<typeof message> }>();
+    bridgeMock.sendChatMessage
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    render(lane());
+    await screen.findByText("Old order");
+    send("Add a bag");
+    send("Make it two");
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    const id = bridgeMock.sendChatMessage.mock.calls[0]![0].messageId;
+    const reply = message({ id, body: "Add a bag", createdAtMs: old.createdAtMs + 120_000 });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old, reply] });
+    await act(async () => first.resolve({ message: reply }));
+    expect(screen.getByTestId("chats-lane-pending-row").textContent).toContain("Make it two");
+    const firstRow = (await screen.findByText("Add a bag")).closest("[data-message-id]");
+    expect(scroll.mock.contexts).toContain(firstRow);
+    scroll.mockClear();
+    const next = message({
+      id: bridgeMock.sendChatMessage.mock.calls[1]![0].messageId,
+      body: "Make it two",
+      createdAtMs: reply.createdAtMs + 1000,
+    });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old, reply, next] });
+    await act(async () => second.resolve({ message: next }));
+    expect(scroll.mock.contexts).toContain(
+      (await screen.findByText("Make it two")).closest("[data-message-id]"),
+    );
+  });
+
+  it("stays in history when the reader scrolls up before their own send saves", async () => {
+    const old = message({ body: "Old order" });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old] });
+    const sent = deferred<{ message: ReturnType<typeof message> }>();
+    bridgeMock.sendChatMessage.mockReturnValueOnce(sent.promise);
+    render(lane());
+    await screen.findByText("Old order");
+    const list = screen.getByRole("list");
+    Object.defineProperties(list, {
+      scrollHeight: { value: 220 },
+      clientHeight: { value: 90 },
+    });
+    list.scrollTop = 130;
+    fireEvent.scroll(list);
+    send("Add a bag");
+    await screen.findByTestId("chats-lane-pending-row");
+    list.scrollTop = 36;
+    fireEvent.scroll(list);
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    const id = bridgeMock.sendChatMessage.mock.calls[0]![0].messageId;
+    const reply = message({ id, body: "Add a bag", createdAtMs: old.createdAtMs + 120_000 });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old, reply] });
+    await act(async () => sent.resolve({ message: reply }));
+    const latest = await screen.findByRole("button", { name: "1 new message" });
+    expect(scroll).not.toHaveBeenCalled();
+    fireEvent.click(latest);
+    expect(scroll).toHaveBeenCalledOnce();
+  });
+
+  it("follows a saved next-day send in the list, but leaves a reader in history on arrival", async () => {
+    const yesterday = new Date(2026, 0, 1, 23, 59).getTime();
+    const old = message({ body: "Yesterday's order", createdAtMs: yesterday });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old] });
+    const sent = deferred<{ message: ReturnType<typeof message> }>();
+    bridgeMock.sendChatMessage.mockReturnValueOnce(sent.promise);
+    render(lane());
+    await screen.findByText("Yesterday's order");
+    send("Add a bag");
+    const id = bridgeMock.sendChatMessage.mock.calls[0]![0].messageId;
+    const reply = message({ id, body: "Add a bag", createdAtMs: yesterday + 120_000 });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old, reply] });
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    await act(async () => sent.resolve({ message: reply }));
+    const row = (await screen.findByText("Add a bag")).closest("[data-message-id]");
+    expect(screen.getAllByTestId("chats-lane-day")).toHaveLength(2);
+    expect(scroll.mock.contexts).toContain(row);
+    const list = screen.getByRole("list");
+    Object.defineProperties(list, {
+      scrollHeight: { value: 220 },
+      clientHeight: { value: 90 },
+    });
+    list.scrollTop = 36;
+    fireEvent.scroll(list);
+    scroll.mockClear();
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [
+        old,
+        reply,
+        message({ id: "next", body: "Packed", createdAtMs: yesterday + 130_000 }),
+      ],
+    });
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 2 });
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    await screen.findByText("Packed");
+    expect(screen.getByRole("button", { name: "1 new message" })).toBeTruthy();
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
   it("marks the first unread message with a New divider when the lane opens", async () => {
     bridgeMock.listChannelThreads.mockResolvedValue({
       threads: [thread({ messageCount: 3, lastReadSequence: 1, unreadCount: 2 })],
@@ -690,7 +827,70 @@ describe("ChatLane", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
-  function picturePoll(authorKind: "human" | "agent") {
+  it("shows a clipped day only once and restores its divider on scroll back", async ({
+    onTestFinished,
+  }) => {
+    const list = vi.spyOn(await import("@legendapp/list/react"), "LegendList");
+    onTestFinished(() => list.mockRestore());
+    type Entry = Pick<IntersectionObserverEntry, "target" | "rootBounds" | "boundingClientRect">;
+    let notify: (entries: Entry[]) => void;
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private callback: typeof notify) {}
+        observe(target: HTMLElement) {
+          if (target.hasAttribute("data-day-divider")) notify = this.callback;
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const start = new Date(2026, 0, 1, 12).getTime();
+    const messages = [
+      message({ id: "earlier", createdAtMs: start }),
+      message({ id: "continued", createdAtMs: start + 1000 }),
+      message({ id: "later", createdAtMs: start + 86_400_000 }),
+    ];
+    bridgeMock.listChatMessages.mockResolvedValue({ messages });
+    render(lane());
+    const days = await screen.findAllByTestId("chats-lane-day");
+    const earlier = days[0]!;
+    const later = days[1]!;
+    const moveDivider = (target: HTMLElement, top: number) =>
+      act(() =>
+        notify([
+          {
+            target,
+            rootBounds: new DOMRect(0, 0, 360, 110),
+            boundingClientRect: new DOMRect(12, top, 336, 18),
+          },
+        ]),
+      );
+    const view = list.mock.calls.at(-1)![0].onFirstVisibleItemChanged!;
+    const showTop = (index: number) => {
+      const item = messages[index]!;
+      act(() => view({ item, index, key: item.id }));
+    };
+    const pinned = () => screen.queryByTestId("chats-lane-sticky-day")?.textContent;
+    showTop(0);
+    moveDivider(earlier, -7);
+    expect(pinned()).toBe(earlier.textContent);
+    expect(getComputedStyle(earlier).opacity).toBe("0");
+    expect(getComputedStyle(later).opacity).not.toBe("0");
+    showTop(1);
+    expect(pinned()).toBe(earlier.textContent);
+    showTop(2);
+    expect(pinned()).toBeUndefined();
+    moveDivider(later, -7);
+    expect(pinned()).toBe(later.textContent);
+    moveDivider(later, 12);
+    expect(pinned()).toBeUndefined();
+    showTop(0);
+    moveDivider(earlier, 12);
+    expect(getComputedStyle(earlier).opacity).not.toBe("0");
+  });
+
+  function picturePoll(authorKind: "human" | "agent", compare = vi.fn()) {
     const poll = message({ id: "poll", body: "Which frame?", authorKind });
     poll.attachments = ["one", "two"].map((attachmentId) => ({
       attachmentId,
@@ -737,7 +937,7 @@ describe("ChatLane", () => {
               mentionCandidates={[]}
               onError={onError}
               revision={0}
-              compare={vi.fn()}
+              compare={compare}
               comparisons={paired ? [card] : []}
               canCompare={() => authorKind === "agent"}
             />
@@ -746,6 +946,49 @@ describe("ChatLane", () => {
       </WorkspaceSessionProvider>
     );
   }
+  it("keeps both linked comparison actions together and keyboard reachable in order", async () => {
+    const user = userEvent.setup();
+    const compare = vi.fn();
+    render(picturePoll("agent", compare)(true));
+    const canvas = await screen.findByRole("button", { name: "Compare on canvas" });
+    const actions = screen.getByRole("group", { name: "Comparison actions" });
+    expect(actions.contains(canvas)).toBe(true);
+    const here = within(actions).getByRole("button", { name: "Answer here" });
+    canvas.focus();
+    await user.keyboard("{Enter}");
+    await user.tab();
+    expect(document.activeElement).toBe(here);
+    await user.keyboard("{Enter}");
+    const decision = expect.objectContaining({ threadId: "thread-1", messageId: "poll" });
+    expect(compare.mock.calls).toEqual([[decision], [decision, true]]);
+  });
+  it("reaches both ends of a single overflowing Room question without covering its actions", async () => {
+    render(picturePoll("agent")(true));
+    const canvas = await screen.findByRole("button", { name: "Compare on canvas" });
+    const viewport = screen.getByRole("list");
+    const row = screen.getByTestId("chats-lane-message");
+    row.scrollIntoView = vi.fn();
+    Object.defineProperties(viewport, {
+      scrollHeight: { value: 162 },
+      clientHeight: { value: 90 },
+    });
+    viewport.scrollTop = 27;
+    fireEvent.scroll(viewport);
+    const latest = screen.getByRole("button", { name: "Jump to latest" });
+    const navigation = latest.closest("[data-chat-navigation]");
+    expect(navigation?.querySelector("[data-chat-day-header]")).toBeTruthy();
+    expect(navigation?.contains(viewport)).toBe(false);
+    fireEvent.keyDown(canvas, { key: "Home" });
+    expect(row.scrollIntoView).toHaveBeenLastCalledWith({ block: "start" });
+    fireEvent.keyDown(canvas, { key: "End" });
+    expect(row.scrollIntoView).toHaveBeenLastCalledWith({ block: "end" });
+    fireEvent.click(latest);
+    expect(row.scrollIntoView).toHaveBeenCalledTimes(3);
+    expect(row.scrollIntoView).toHaveBeenLastCalledWith({ block: "end" });
+    viewport.scrollTop = 72;
+    fireEvent.scroll(viewport);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
   it("keeps a personal poll answerable when it is outside Needs You", async () => {
     const view = picturePoll("human");
     const { rerender } = render(view(false));

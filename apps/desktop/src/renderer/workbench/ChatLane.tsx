@@ -24,18 +24,14 @@ import {
   extractChatFileReferences,
   type MentionCandidate,
 } from "@dohc/workspace-contracts/chat-mentions";
-import {
-  MessageGoneLine,
-  type ChatMessageListHandle,
-  type ChatReactionControls,
-} from "./chatMessages";
+import { MessageGoneLine, type ChatReactionControls } from "./chatMessages";
 import { useSeenWidget } from "../canvas/seen";
 import { decisionOn, decisionImages, type DecisionCard } from "@dohc/workspace-contracts/canvas";
 import { CompareOnCanvas, QuestionAttachments } from "../canvas/needsYou/QuestionAttachments";
 import { GhostButton, RetryRow } from "../ui/controls";
 import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./ChatThreadPanel";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
-import { ThreadedChat } from "./ThreadedChat";
+import { ThreadedChat, type ThreadedChatHandle } from "./ThreadedChat";
 import { RunFiles, useRunFiles } from "./RunFiles";
 import { useMessageDelete } from "./messageDelete";
 import {
@@ -202,7 +198,8 @@ export function ChatLane(props: {
   const token = useRef(0);
   // Only a run seen at work here settles, so opening a Room never replays one.
   const seenRuns = useRef(new Set<string>());
-  const listRef = useRef<ChatMessageListHandle | null>(null);
+  const listRef = useRef<ThreadedChatHandle | null>(null);
+  const savedPost = useRef<string | null>(null);
   const failureLine = useRef<HTMLElement | null>(null);
   const composerHandle = useRef<MentionComposerHandle>(null);
   const focusComposer = room.focusComposer;
@@ -249,6 +246,7 @@ export function ChatLane(props: {
     return () => {
       token.current += 1;
       seenRuns.current.clear();
+      savedPost.current = null;
     };
   }, [channelId, workspaceId]);
 
@@ -332,6 +330,15 @@ export function ChatLane(props: {
   const widget = useSeenWidget();
   const conversation = `group:${channelId}`;
   const onLocalPost = room.onLocalPost;
+  // A pending send sits above the composer, outside the list. Scrolling
+  // before its saved row mounts can leave a whole day divider and message
+  // below the viewport. Follow the send that just saved, even when
+  // another is queued, unless the reader has scrolled into history.
+  useLayoutEffect(() => {
+    if (!savedPost.current || !messages.some((message) => message.id === savedPost.current)) return;
+    savedPost.current = null;
+    listRef.current?.scrollToEnd("follow");
+  }, [messages]);
   const send = useCallback(() => {
     if (props.privateRoom && pending.sessionState !== "ready") return;
     const body = text.get().trim();
@@ -355,7 +362,7 @@ export function ChatLane(props: {
     onLocalPost?.();
     text.set("");
     setPoll(null);
-    listRef.current?.scrollToEnd();
+    listRef.current?.scrollToEnd("resume");
   }, [
     channelId,
     conversation,
@@ -372,6 +379,7 @@ export function ChatLane(props: {
   usePendingSaved((saved) => {
     const rootId = saved.conversation.startsWith("reply:") ? saved.conversation.slice(6) : null;
     if (saved.conversation !== conversation && !messages.some((each) => each.id === rootId)) return;
+    if (saved.conversation === conversation) savedPost.current = saved.id;
     const message =
       saved.message && rootId ? { ...saved.message, parentMessageId: rootId } : saved.message;
     show({
@@ -932,6 +940,20 @@ export function ChatLane(props: {
       // adopted it, keep the Room controls that can reveal it again.
       const linked =
         comparison && !Object.hasOwn(batch.stored, message.id) && decision?.state === "open";
+      const retryMark = !readOnly && decision?.state === "open" && batch.posted.has(message.id);
+      const compareOnCanvas = props.compare &&
+        (comparison || props.canCompare?.(message)) &&
+        !postThreadIds.includes(message.threadId) &&
+        decision?.options?.length === 2 &&
+        changeFile === undefined && (
+          <CompareOnCanvas
+            key={message.id}
+            message={message}
+            poll={decision}
+            placed={comparison?.decision}
+            compare={props.compare}
+          />
+        );
       const localNotes =
         decision?.state === "resolved" &&
         !sending &&
@@ -952,19 +974,7 @@ export function ChatLane(props: {
               onOpenPath={props.onOpenPath}
             />
           ) : null}
-          {props.compare &&
-            (comparison || props.canCompare?.(message)) &&
-            !postThreadIds.includes(message.threadId) &&
-            decision?.options?.length === 2 &&
-            changeFile === undefined && (
-              <CompareOnCanvas
-                key={message.id}
-                message={message}
-                poll={decision}
-                placed={comparison?.decision}
-                compare={props.compare}
-              />
-            )}
+          {!linked || retryMark ? compareOnCanvas : null}
           {changeFile !== undefined ? (
             <CollectionChangeCard
               key={`${workspaceId}:${message.id}:${asked}`}
@@ -981,7 +991,7 @@ export function ChatLane(props: {
               chatName={room.title}
               testIdPrefix="chats-lane"
             />
-          ) : !readOnly && decision?.state === "open" && batch.posted.has(message.id) ? (
+          ) : retryMark ? (
             <RetryRow
               testId="chats-lane-mark-again"
               disabled={sending}
@@ -990,13 +1000,17 @@ export function ChatLane(props: {
               Sent your answer. The question is still open.
             </RetryRow>
           ) : linked ? (
-            <button
-              type="button"
-              className="min-h-6 text-xs text-muted hover:text-ink"
-              onClick={() => props.compare?.(comparison.decision, true)}
+            <div
+              role="group"
+              aria-label="Comparison actions"
+              data-comparison-actions
+              className="mt-1 flex flex-wrap items-center gap-2"
             >
-              Answer here
-            </button>
+              {compareOnCanvas}
+              <GhostButton onClick={() => props.compare?.(comparison.decision, true)}>
+                Answer here
+              </GhostButton>
+            </div>
           ) : decision ? (
             <DecisionStatus
               decision={decision}

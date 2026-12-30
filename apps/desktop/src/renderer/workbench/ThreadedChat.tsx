@@ -55,6 +55,12 @@ const FOLLOW_THRESHOLD_PX = 40;
 // opening beside it.
 const SIDE_BY_SIDE_PX = 720;
 
+export interface ThreadedChatHandle extends ChatMessageListHandle {
+  // A send resumes following from history. Its saved row follows only
+  // while the reader remains at the end.
+  scrollToEnd: (mode?: "resume" | "follow") => void;
+}
+
 // A conversation whose messages can each start a thread, which opens beside
 // it. The host loads and sends; this keeps which thread is open, each
 // thread's unsent reply, and where the reader is. Key it by conversation so
@@ -114,7 +120,7 @@ export function ThreadedChat(props: {
   // An agent at work, and the message it answers.
   working?: ChatWorking | null;
   workingMessageId?: string | null;
-  listRef: RefObject<ChatMessageListHandle | null>;
+  listRef: RefObject<ThreadedChatHandle | null>;
   firstUnreadMessageId?: string | null;
   flashMessageId?: string | null;
   settledMessageId?: string | null;
@@ -205,7 +211,23 @@ export function ThreadedChat(props: {
       resized?.disconnect();
     };
   }, [hasList, streamShown]);
-  const arrivals = useArrivals(!atEnd, stream, prefix);
+  const { count, heard } = useArrivals(!atEnd, stream, prefix);
+  const jump = useCallback(() => {
+    // A send can save before the browser delivers the scroll event.
+    setAtEnd(true);
+    streamListRef.current?.scrollToEnd();
+  }, []);
+  const jumpToLatest = useMemo(
+    () => (
+      <JumpToLatest
+        testId={`${prefix}-scroll-to-end`}
+        shown={!atEnd}
+        arrivals={{ count, heard }}
+        onJump={jump}
+      />
+    ),
+    [prefix, atEnd, count, heard, jump],
+  );
 
   // Mount the destination list before scrolling. On narrow screens a jump
   // back to the conversation needs to close the thread first.
@@ -218,7 +240,11 @@ export function ThreadedChat(props: {
   useImperativeHandle(
     listRef,
     () => ({
-      scrollToEnd: () => streamListRef.current?.scrollToEnd(),
+      scrollToEnd: (mode) => {
+        if (mode === "resume" && atEnd) return;
+        if (mode === "follow" && !atEnd) return;
+        jump();
+      },
       getScrollableNode: () => streamListRef.current?.getScrollableNode() ?? null,
       scrollToMessage: (messageId) => {
         const rootId = threads.rootOf(messageId);
@@ -233,7 +259,7 @@ export function ThreadedChat(props: {
         return true;
       },
     }),
-    [openRootId, threads, stream, streamShown, showThread],
+    [openRootId, threads, stream, streamShown, showThread, atEnd, jump],
   );
   useEffect(() => {
     const messageId = pendingJump.current;
@@ -533,12 +559,8 @@ export function ThreadedChat(props: {
             }
             density={narrow ? "narrow" : "stream"}
             column={!narrow}
-          />
-          <JumpToLatest
-            testId={`${prefix}-scroll-to-end`}
-            shown={!atEnd}
-            arrivals={arrivals}
-            onJump={() => streamListRef.current?.scrollToEnd()}
+            jumpToLatest={jumpToLatest}
+            following={atEnd}
           />
           <div
             ref={watchGutter}
