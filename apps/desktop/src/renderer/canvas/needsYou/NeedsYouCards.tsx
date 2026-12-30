@@ -210,7 +210,13 @@ function useChatAnswer(
   }
   const NOT_MARKED = "Sent your answer. dohc could not mark the question answered.";
   function answer(body: string, { chosenOption, files = [], checkImages }: Answer = {}) {
-    if (!asked || drafts.chat(id).posted) return Promise.resolve(false);
+    const current = drafts.chat(id);
+    if (
+      !asked ||
+      current.posted ||
+      (chosenOption !== undefined && current.comparison && !checkImages)
+    )
+      return Promise.resolve(false);
     const place = answerPlace(asked.message, (each) => asked.parents.get(each), {
       post: question.post,
       beside: (asked.decision.options?.length ?? 0) > 0,
@@ -456,7 +462,7 @@ export function ChatQuestionCard({
   const {
     read,
     draft,
-    selected,
+    selected: draftOption,
     setText,
     setNote,
     sending,
@@ -468,6 +474,9 @@ export function ChatQuestionCard({
     answerOption,
     error,
   } = useChatAnswer(question, store, home, ended);
+  // This list shows the Room attachments, without the comparison's binding
+  // between each option and its image. Keep the notes but require a fresh pick.
+  const selected = draft.comparison ? undefined : draftOption;
   const answerWritten = (body: string) => answer(body, { files: extractChatFileReferences(body) });
 
   const canvas = home.canvasOf({ channelId: question.channelId });
@@ -514,6 +523,9 @@ export function ChatQuestionCard({
             revision={openInRoom ? chatRevision : null}
           />
           {asked.message.work && <WorkStatus testIdPrefix="needs-you" work={asked.message.work} />}
+          {draft.comparison && !answered && !draft.posted && !change && options > 0 && (
+            <p>You picked an image on the canvas. Choose again to answer here.</p>
+          )}
           {answered ? (
             <Ended written={unsentChatAnswers(draft)} unsure={unsure} next={() => stack.leave(id)}>
               {endedWords(asked.decision)}
@@ -545,7 +557,7 @@ export function ChatQuestionCard({
               onSelectOption={(option) =>
                 drafts.setChat(id, (current) => ({ ...current, option, comparison: undefined }))
               }
-              otherDraft={draft.text}
+              otherDraft={draft.comparison ? "" : draft.text}
               // Cancelling a selected choice must leave the hidden custom reply alone.
               onOtherDraftChange={selected === undefined ? setText : undefined}
               note={{

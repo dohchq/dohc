@@ -16,12 +16,15 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function comparison(channel = "launch", answers = createTextDraft()) {
+function comparison(channel = "launch", answers = createTextDraft(), fromBadge = false) {
   vi.stubGlobal("crypto", webcrypto);
   const threadId = "studio";
   const messageId = "question";
   const channelId = "launch";
   const id = chatQuestionId(threadId, messageId);
+  const focus = fromBadge
+    ? { kind: "chat" as const, id, threadId, messageId, channelId, askedAtMs: 1, post: false }
+    : undefined;
   const images = [
     { option: "Daylight", attachmentId: "sun" },
     { option: "Night", attachmentId: "moon" },
@@ -47,7 +50,13 @@ function comparison(channel = "launch", answers = createTextDraft()) {
   };
   const reply = { id: "phone", threadId, body: "Night\n\nHold for 3 seconds." };
   let answered = false;
+  type Activity = { workspaceId: string; paths?: string[] };
+  const listeners = new Set<(event: Activity) => void>();
   const desktop = {
+    onWorkspaceActivity: (listener: (event: Activity) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     fileTokens: vi.fn(async () => ({ tokens: ["a".repeat(32), "b".repeat(32)] })),
     listOpenQuestions: vi.fn(async () => ({
       truncated: false,
@@ -89,6 +98,7 @@ function comparison(channel = "launch", answers = createTextDraft()) {
             decision={{ threadId, messageId, images }}
             channelId={channelId}
             revision={revision}
+            focus={focus}
           />
         )}
       </>
@@ -109,6 +119,11 @@ function comparison(channel = "launch", answers = createTextDraft()) {
       return stores.get("home")!.stack;
     },
     id,
+    refresh: () => rerender(widget(1)),
+    changed: (paths?: string[], workspaceId = "home") =>
+      act(async () => {
+        for (const listener of listeners) listener({ workspaceId, paths });
+      }),
     switchAway: () => rerender(widget(null)),
     returnToCanvas: () => rerender(widget(0)),
     closeDesktop() {
@@ -136,6 +151,127 @@ function comparison(channel = "launch", answers = createTextDraft()) {
     },
   };
 }
+
+it("refreshes both sides of a saved decision without a chat event", async () => {
+  const desk = comparison();
+  const widget = within(await screen.findByTestId("comparison"));
+  for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+  fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+  desk.desktop.sendChatMessage.mockReturnValueOnce(new Promise(() => {}));
+  fireEvent.click(widget.getByRole("button", { name: "Send answer" }));
+  await waitFor(() => expect(desk.desktop.sendChatMessage).toHaveBeenCalledOnce());
+  const { messageId } = desk.desktop.sendChatMessage.mock.calls[0]![0];
+  desk.closeDesktop();
+  desk.answerFromPhone(messageId);
+  const read = within(await screen.findByTestId("comparison"));
+  const button = read.getByRole("button", { name: "Choose Night" });
+  expect(button.getAttribute("aria-pressed")).toBe("true");
+  desk.desktop.fileTokens.mockClear();
+  await desk.changed(["elsewhere.png"]);
+  await desk.changed(["moon.png"], "another");
+  expect(desk.desktop.fileTokens).not.toHaveBeenCalled();
+  for (const side of [0, 1]) {
+    const path = side === 0 ? "sun.png" : "moon.png";
+    const tokens = ["c".repeat(32), (side === 0 ? "b" : "d").repeat(32)];
+    desk.desktop.fileTokens.mockResolvedValue({ tokens });
+    await desk.changed([path]);
+    await waitFor(() =>
+      expect(read.getByAltText(path).getAttribute("src")).toContain(tokens[side]),
+    );
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(read.getByText(/changed since/i)).toBeTruthy();
+  }
+  expect(read.getByTestId("comparison-reply").textContent).toContain("Night");
+});
+
+it("does not move focus out of a note or replay a badge jump on image refresh", async () => {
+  const user = userEvent.setup();
+  const desk = comparison("launch", createTextDraft(), true);
+  const widget = within(await screen.findByTestId("comparison"));
+  for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+  expect(document.activeElement).toBe(widget.getByRole("button", { name: "Choose Daylight" }));
+  fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+  const note = widget.getByRole("textbox");
+  await user.type(note, "Take ");
+  desk.desktop.fileTokens.mockResolvedValue({ tokens: ["a".repeat(32), "c".repeat(32)] });
+  desk.refresh();
+  await screen.findByText(/choose again/i);
+  for (const image of screen.getAllByRole("img")) fireEvent.load(image);
+  await user.keyboard("2 ");
+  expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(note);
+  expect((note as HTMLTextAreaElement).value).toBe("Take 2 ");
+});
+
+it("retries an unavailable replacement on capture and shows only one warning after Enter", async () => {
+  const desk = comparison();
+  const widget = within(await screen.findByTestId("comparison"));
+  for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+  fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+  const note = widget.getByRole("textbox");
+  fireEvent.change(note, { target: { value: "Use this crop." } });
+  const tokens = ["a".repeat(32), "c".repeat(32)];
+  desk.desktop.fileTokens
+    .mockRejectedValueOnce(new Error("Capture pending"))
+    .mockResolvedValue({ tokens });
+  fireEvent.keyDown(note, { key: "Enter" });
+  await screen.findByText(/choose again/i);
+  fireEvent.error(screen.getByAltText("moon.png"));
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
+  await desk.changed(["moon.png"]);
+  expect((await screen.findByAltText("moon.png")).getAttribute("src")).toContain(tokens[1]);
+  for (const image of screen.getAllByRole("img")) fireEvent.load(image);
+  expect(screen.getByRole("button", { name: "Choose Night" }).getAttribute("aria-disabled")).toBe(
+    "false",
+  );
+  expect(screen.getByDisplayValue("Use this crop.")).toBeTruthy();
+  expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+});
+
+it.each(["Send", "Enter"])(
+  "requires a new choice before using a canvas note in Needs You with %s",
+  async (action) => {
+    const desk = comparison();
+    const widget = within(await screen.findByTestId("comparison"));
+    for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+    fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+    fireEvent.change(widget.getByRole("textbox"), { target: { value: "Use this crop." } });
+    if (action === "Enter")
+      act(() =>
+        desk.drafts.setChat(desk.id, (current) => ({ ...current, text: "An older alternative" })),
+      );
+    desk.switchAway();
+    desk.desktop.fileTokens.mockResolvedValue({ tokens: ["a".repeat(32), "c".repeat(32)] });
+    fireEvent.click(await screen.findByTestId("needs-you-count"));
+    const panel = within(await screen.findByTestId("needs-you"));
+    const button = await panel.findByRole("button", { name: "Night" });
+    const send = panel.getByRole("button", { name: "Send answer" });
+    const submit = () =>
+      action === "Send"
+        ? fireEvent.click(send)
+        : fireEvent.keyDown(panel.queryByRole("textbox") ?? button, {
+            key: "Enter",
+            ctrlKey: true,
+          });
+    submit();
+    expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(panel.queryByRole("textbox")).toBeNull();
+    if (action === "Enter") {
+      fireEvent.click(panel.getByRole("button", { name: "Your own answer" }));
+      expect(panel.getByDisplayValue("An older alternative")).toBeTruthy();
+    }
+    fireEvent.click(button);
+    expect(panel.getByDisplayValue("Use this crop.")).toBeTruthy();
+    desk.desktop.sendChatMessage.mockResolvedValueOnce({ message: { id: "answer" } });
+    submit();
+    await waitFor(() =>
+      expect(desk.desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ body: "Night\n\nUse this crop." }),
+      ),
+    );
+  },
+);
 
 it.each([0, 1])(
   "rechecks frame %i on Send and keeps the note for a fresh choice",

@@ -15,6 +15,8 @@ import { ChatImagePreview } from "../../workbench/ChatImagePreview";
 import type { WaitingQuestion } from "./needsYouStack";
 import "./comparison.css";
 
+type Pair = { tokens: (string | null)[]; version: string };
+
 type Props = {
   workspaceId: string;
   frames: readonly { option: string; path: string; objectId: string; attachmentId: string }[];
@@ -78,8 +80,21 @@ export function Comparison(props: Props) {
     },
   });
   useRevisionChange(props.revision, pair.retry);
+  // The canvas revision covers chat and unscoped activity. A save or an engine
+  // capture that names just the changed files can arrive without either.
+  const [left, right] = paths;
+  const { retry } = pair;
+  useLayoutEffect(
+    () =>
+      bridge().onWorkspaceActivity((event) => {
+        if (event.workspaceId && event.workspaceId !== workspaceId) return;
+        if (event.paths?.some((path) => path === left || path === right)) void retry();
+      }),
+    [workspaceId, left, right, retry],
+  );
   const shown = pair.error !== null ? null : pair.value;
   const check = useRef<AbortController | null>(null);
+  const [unverified, setUnverified] = useState<string>();
   const answerable = !!props.send;
   useLayoutEffect(
     () => () => check.current?.abort(),
@@ -109,11 +124,13 @@ export function Comparison(props: Props) {
       result.tokens.length !== 2 ||
       result.tokens.some((token, i) => token !== shown.tokens[i])
     ) {
-      void pair.retry();
-      if (!result || result.tokens.includes(null))
-        throw new Error("Couldn’t verify both images. Check the files and try again.");
+      // A disk save may have beaten capture. Describe only the pair now on
+      // screen, instead of keeping a send error beside a newer pair.
+      await retry();
+      if (!request.signal.aborted) setUnverified(shown.version);
       return false;
     }
+    setUnverified(undefined);
     reviewedPair(workspaceId, questionId, id, shown.version);
     return true;
   }
@@ -121,18 +138,16 @@ export function Comparison(props: Props) {
   return (
     <Pictures
       {...props}
-      key={shown?.version}
-      tokens={shown?.tokens}
-      version={shown?.version}
+      pair={shown}
       review={review}
       selected={answered && (changed || !previous) ? undefined : props.selected}
-      retry={pair.retry}
+      retry={retry}
       confirm={confirm}
     >
       {!shown ? (
         <p role="alert">
           Couldn’t verify both images.{" "}
-          <SecondaryButton onClick={() => void pair.retry()}>Try again</SecondaryButton>
+          <SecondaryButton onClick={() => void retry()}>Try again</SecondaryButton>
         </p>
       ) : answered && changed ? (
         <p role="alert">The images have changed since this answer. These are the current files.</p>
@@ -144,6 +159,8 @@ export function Comparison(props: Props) {
         <p role="alert">
           {changed ? "An image changed." : "Check both images."} Choose again to send your answer.
         </p>
+      ) : !answered && unverified === shown.version ? (
+        <p role="alert">Couldn’t verify both images. Check the files and try again.</p>
       ) : null}
       {props.children}
     </Pictures>
@@ -152,29 +169,34 @@ export function Comparison(props: Props) {
 
 function Pictures(
   props: Props & {
-    tokens?: (string | null)[];
-    version?: string;
+    pair: Pair | null;
     review: boolean;
     retry: () => Promise<void>;
     confirm: (replyId: string) => Promise<boolean>;
   },
 ) {
-  const { frames, selected, sending, send, focus } = props;
+  const { frames, selected, sending, send, focus, pair } = props;
   const id = useId();
   const root = useRef<HTMLElement>(null);
   const sendRef = useRef<HTMLButtonElement>(null);
   const chosenByKey = useRef(false);
   const [preview, inspect] = useState<number | null>(null);
-  const [loaded, setLoaded] = useState<Record<number, boolean>>({});
-  const ready = frames.every((_, index) => loaded[index]);
-  const enabled = !!send && !sending && ready && !!props.version;
+  // A successful load lasts until the bytes change. A failed one lasts only
+  // until the next read, as capture can catch up with the same bytes.
+  const [loaded, setLoaded] = useState<Record<number, true | Pair>>({});
+  useLayoutEffect(() => {
+    inspect(null);
+    setLoaded({});
+  }, [pair?.version]);
+  const ready = frames.every((_, index) => loaded[index] === true);
+  const enabled = !!send && !sending && ready && !!pair;
   const choiceIndex = frames.findIndex(({ option }) => option === selected);
   const choice = frames[choiceIndex];
   const choiceId = choice && `${id}-option-${choiceIndex}`;
   const images = frames.map(({ path, objectId }, index) => ({
     path,
     name: basenameOf(path),
-    src: assetUrl(props.workspaceId, path, objectId) + "&contentToken=" + props.tokens?.[index],
+    src: assetUrl(props.workspaceId, path, objectId) + "&contentToken=" + pair?.tokens[index],
   }));
   const current = preview !== null ? images[preview] : undefined;
   useLayoutEffect(() => {
@@ -206,13 +228,13 @@ function Pictures(
     );
   }, [send, props.children]);
   function pick(index: number, byKey = false) {
-    if (!enabled || !props.version) return;
+    if (!enabled || !pair) return;
     const frame = frames[index]!;
     if (selected !== frame.option || props.review) {
       chosenByKey.current = byKey;
       const mark = root.current?.querySelectorAll(".cv-compare-mark")[index];
       if (mark) popMark(mark);
-      props.select(frame.option, props.version);
+      props.select(frame.option, pair.version);
     } else if (byKey) {
       // The same number won't cause a render.
       sendRef.current?.focus();
@@ -253,6 +275,7 @@ function Pictures(
       <div className="cv-compare-pair">
         {frames.map(({ option, path }, index) => {
           const image = images[index]!;
+          const failed = loaded[index] === pair;
           const active = option === selected && !props.review;
           const detail = props.details?.[index];
           const detailId = `${id}-detail-${index}`;
@@ -269,15 +292,16 @@ function Pictures(
                 onClick={() => pick(index)}
               >
                 <span className="cv-compare-image">
-                  {!props.version || loaded[index] === false ? (
+                  {!pair || failed ? (
                     "Preview unavailable"
                   ) : (
                     <img
+                      key={pair.version}
                       src={image.src}
                       alt={image.name}
                       draggable={false}
                       onLoad={() => setLoaded((before) => ({ ...before, [index]: true }))}
-                      onError={() => setLoaded((before) => ({ ...before, [index]: false }))}
+                      onError={() => setLoaded((before) => ({ ...before, [index]: pair }))}
                     />
                   )}
                 </span>
@@ -294,7 +318,7 @@ function Pictures(
                   </span>
                 </span>
               </button>
-              {!props.version ? null : loaded[index] === false ? (
+              {!pair ? null : failed ? (
                 <SecondaryButton
                   className="absolute top-2 right-2"
                   onClick={() => {
@@ -334,7 +358,7 @@ function Pictures(
               aria-describedby={choiceId}
               placeholder="Add an optional note…"
               rows={1}
-              disabled={sending}
+              readOnly={sending}
               value={props.note}
               onChange={(event) => props.setNote(event.target.value)}
               onKeyDown={(event) => {
