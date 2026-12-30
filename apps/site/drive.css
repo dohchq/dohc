@@ -117,8 +117,9 @@
 .card-shop strong { font-size: 18px; }
 .card-shop small { font-size: 14px; font-weight: 600; }
 .card-orders .card-body { padding: 6px 0; }
-.card-orders table { width: 100%; border-collapse: collapse; font-size: 15.5px; }
-.card-orders :is(th, td) { height: 45px; padding: 0 18px; text-align: left; white-space: nowrap; }
+.card-orders table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 15.5px; }
+.card-orders :is(th, td) { height: 45px; padding: 0 18px; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.card-orders th:first-child { width: 60%; }
 .card-orders th { height: 38px; font-size: 13.5px; font-weight: 600; color: var(--cx-muted); }
 .card-orders tr + tr, .card-orders tbody tr { border-top: 1px solid var(--cx-line); }
 .card-orders td:first-child { font-weight: 620; }
@@ -233,6 +234,7 @@
   .opening .screen-note.screen-note :is(textarea, p) { padding: 5px 8px; font-size: 12px; line-height: 1.5; letter-spacing: -.03em; }
 }
 @media (max-width: 389px) {
+  .card-orders :is(th, td) { padding-inline: 12px; }
   .opening .computers .screen { aspect-ratio: 1.28; }
   .opening .screen-note.screen-note :is(textarea, p) { padding: 3px 6px; line-height: 1.4; }
 }

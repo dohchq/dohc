@@ -103,6 +103,24 @@ it("leaves a note alone when you were in it before the page's script arrived", (
   expect([laptop.value, desktop.value]).toEqual(["My own note", "My own note"]);
 });
 
+it("shares an edit made before the page's script arrived, and the one you're in wins", () => {
+  const early = (edits: Record<string, string>, focus?: string) => {
+    start(".computers", (root) => {
+      const note = (where: string) =>
+        root.querySelector<HTMLTextAreaElement>(`.${where} textarea`)!;
+      for (const [where, value] of Object.entries(edits)) note(where).value = value;
+      if (focus) note(focus).focus();
+      startComputers(root);
+    });
+    return ["laptop", "desktop"].map(
+      (where) => get<HTMLTextAreaElement>(`.${where} textarea`).value,
+    );
+  };
+  expect(early({ desktop: "Mine" })).toEqual(["Mine", "Mine"]);
+  expect(early({ laptop: "Older", desktop: "Newer" }, "desktop")).toEqual(["Newer", "Newer"]);
+  expect(early({ laptop: "One", desktop: "Two" })).toEqual(["One", "Two"]);
+});
+
 it("brakes to a stop and drives on without rolling back", () => {
   const road = { animationName: "past", playbackRate: 1 };
   const rates: number[] = [];
@@ -148,6 +166,7 @@ it("adds a reservation from the phone to the list on the canvas until the print 
   vi.runAllTimers();
   expect(names()).toEqual(["Ana", "Theo", "Priya"]);
   expect(lefts()).toEqual(["3 left", "3 left"]);
+  expect(get(".phone-done").ariaHidden).toBeNull();
   // The second one doesn't wait for the first to land.
   get<HTMLInputElement>("input").value = " Sam ";
   click(".phone button");
@@ -194,6 +213,20 @@ it("takes your reservation instead of playing its own", () => {
   name.focus();
   reserve("Di");
   expect(document.activeElement).toBe(get(".phone-done"));
+});
+
+it("tells screen readers about your reservation, not the one that plays", () => {
+  start(".evening", startShop);
+  const done = get(".phone-done");
+  arrive();
+  for (let i = 0; i < 100 && !done.textContent; i++) vi.advanceTimersByTime(50);
+  expect(done.textContent).toBe("Your print is reserved");
+  expect(done.ariaHidden).toBe("true");
+  // The line is back, and empty, before yours fills it.
+  get("input").focus();
+  expect([done.ariaHidden, done.textContent]).toEqual([null, ""]);
+  click(".phone button");
+  expect([done.ariaHidden, done.textContent]).toEqual([null, "Your print is reserved"]);
 });
 
 it("lets Maya look, then comment, then edit", () => {

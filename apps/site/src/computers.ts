@@ -48,9 +48,10 @@ export function startComputers(root: HTMLElement) {
     });
   }
   // You may have started typing before this script arrived.
-  const edited = [laptop, desktop].find((note) => note.value !== note.defaultValue);
-  if (edited) for (const note of [laptop, desktop]) receive(note, edited.value);
-  if (!motion || edited || root.contains(document.activeElement)) return;
+  const edited = [laptop, desktop].filter((note) => note.value !== note.defaultValue);
+  const latest = edited.length > 1 ? edited.find((note) => note.matches(":focus")) : edited[0];
+  if (latest) for (const note of [laptop, desktop]) receive(note, latest.value);
+  if (!motion || edited.length || root.contains(document.activeElement)) return;
 
   root.dataset.typing = "";
   const before = finished.slice(0, start);

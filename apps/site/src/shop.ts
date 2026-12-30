@@ -19,12 +19,16 @@ export function startShop(root: HTMLElement) {
     for (const each of counts) each.textContent = left ? `${left} left` : "Sold out";
     button.disabled = name.disabled = !left;
   };
+  const clear = () => {
+    done.textContent = "";
+    done.ariaHidden = null;
+  };
   const reserve = (who: string, byYou = true) => {
     stop();
     delete root.dataset.playing;
     left--;
     // Screen readers hear about your own reservation, not the one that plays by itself.
-    done.ariaHidden = byYou ? null : "true";
+    if (!byYou) done.ariaHidden = "true";
     done.textContent = done.dataset.says!;
     if (!left && form.contains(document.activeElement)) done.focus();
     count();
@@ -34,7 +38,7 @@ export function startShop(root: HTMLElement) {
     delete rows.querySelector<HTMLElement>("[data-new]")?.dataset.new;
     root.dataset.played = "";
     rows.append(row);
-    if (left) after(2600, () => (done.textContent = ""));
+    if (left) after(2600, clear);
   };
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -45,7 +49,14 @@ export function startShop(root: HTMLElement) {
   // Once you've used the form, nothing plays in it.
   let yours = form.contains(document.activeElement) || name.value !== "";
   for (const use of ["focusin", "input", "submit"])
-    form.addEventListener(use, () => (yours = true));
+    form.addEventListener(
+      use,
+      () => {
+        yours = true;
+        if (done.ariaHidden) clear();
+      },
+      { capture: use === "submit" },
+    );
 
   if (!motion || yours) return;
 
