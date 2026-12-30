@@ -33,60 +33,80 @@ import java.util.WeakHashMap
 /** After the launch, whose work comes first. */
 private const val CLEARS_AFTER_MS = 5_000L
 
-class AppWebViewModule : Module() {
-  private val activeViews = Collections.newSetFromMap(WeakHashMap<AppWebView, Boolean>())
+/** This process's open apps, and whether it has opened any. A React reload makes a new module, which must see both. */
+private val openApps = Collections.newSetFromMap(WeakHashMap<AppWebView, Boolean>())
+private var hasOpened = false
 
-  /** `left`: an app's page may have left something. True until a first clear, for what earlier versions left. */
-  private fun leftovers(context: Context) = context.getSharedPreferences("app-web-view", Context.MODE_PRIVATE)
+/** `left`: an app's page may have left something. True until a first clear, for what earlier versions left. */
+private fun leftovers(context: Context) = context.getSharedPreferences("app-web-view", Context.MODE_PRIVATE)
 
-  /**
-   * Clears what workspace apps' pages left in the cookies and cache that every web view here shares. As on iOS, none of
-   * it outlasts the app's view: each launch has an address of its own, so no later one could use it. An app still open
-   * needs its cookie, so this waits for the last one to close. The editors' pages are files, with no cookies.
-   */
-  private fun clearLeft(context: Context) {
-    if (activeViews.isNotEmpty() || !leftovers(context).getBoolean("left", true)) return
-    try {
-      WebView(context).apply {
-        clearCache(true)
-        destroy()
-      }
-      CookieManager.getInstance().apply {
-        removeAllCookies {
-          flush()
-          if (activeViews.isEmpty()) leftovers(context).edit().putBoolean("left", false).apply()
-        }
-      }
-    } catch (_: RuntimeException) {
-      // Android has no web view for now, as while it updates it. The next close or start tries again.
+/** A phone's web view can be missing, broken or in the middle of an update. The next close or start tries again. */
+private fun ifItCan(work: () -> Unit) {
+  try {
+    work()
+  } catch (_: Throwable) {
+  }
+}
+
+/**
+ * Clears what workspace apps' pages left in the cookies and cache that every web view here shares. As on iOS, none of
+ * it outlasts the app's view: each launch has an address of its own, so no later one could use it. An app still open
+ * needs its cookie, so this waits for the last one to close. The editors' pages are files, with no cookies.
+ */
+private fun clearLeft(context: Context, cleared: () -> Unit = {}) {
+  if (openApps.isNotEmpty()) return
+  ifItCan {
+    WebView(context).apply {
+      clearCache(true)
+      destroy()
     }
+    CookieManager.getInstance().removeAllCookies {
+      ifItCan {
+        CookieManager.getInstance().flush()
+        cleared()
+      }
+    }
+  }
+}
+
+class AppWebViewModule : Module() {
+  private val main = Handler(Looper.getMainLooper())
+
+  // Android may have ended dohc with an app open, or before a clear was done: it never says when the cache is gone. So
+  // only a clear here, with no app opened since the start, says that nothing is left.
+  private val clearAfterStart = Runnable {
+    val context = appContext.reactContext?.applicationContext ?: return@Runnable
+    if (hasOpened || !leftovers(context).getBoolean("left", true)) return@Runnable
+    clearLeft(context) { if (!hasOpened) leftovers(context).edit().putBoolean("left", false).apply() }
   }
 
   override fun definition() = ModuleDefinition {
     Name("AppWebView")
-    // Android may have ended dohc with an app open.
-    OnCreate {
-      val context = appContext.reactContext?.applicationContext ?: return@OnCreate
-      Handler(Looper.getMainLooper()).postDelayed({ clearLeft(context) }, CLEARS_AFTER_MS)
-    }
+    OnCreate { main.postDelayed(clearAfterStart, CLEARS_AFTER_MS) }
+    OnDestroy { main.removeCallbacks(clearAfterStart) }
     OnActivityEntersBackground {
-      for (view in activeViews.toList()) view.pause()
+      for (view in openApps.toList()) view.pause()
     }
     OnActivityEntersForeground {
-      for (view in activeViews.toList()) view.resume()
+      for (view in openApps.toList()) view.resume()
     }
     View(AppWebView::class) {
       Events("onOpenLink", "onAsk", "onEnd")
       Prop("bootstrap") { view: AppWebView, value: String -> view.bootstrap = value }
       Prop("handoff") { view: AppWebView, value: String -> view.handoff = value }
       OnViewDidUpdateProps { view: AppWebView ->
-        if (activeViews.add(view)) leftovers(view.context).edit().putBoolean("left", true).apply()
+        openApps.add(view)
+        if (!hasOpened) {
+          hasOpened = true
+          // Written before the page loads, since Android can end dohc at any time.
+          leftovers(view.context).edit().putBoolean("left", true).commit()
+        }
         view.start()
       }
       OnViewDestroys { view: AppWebView ->
-        activeViews.remove(view)
+        openApps.remove(view)
         view.end()
-        clearLeft(view.context)
+        clearLeft(view.context.applicationContext)
       }
     }
   }
