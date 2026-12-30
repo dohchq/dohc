@@ -47,7 +47,13 @@ function computers(live: boolean) {
       <div class="laptop">
         <div class="case">${screen("laptop")}</div>
         <i class="deck"></i>
-      </div>
+      </div>${
+        live
+          ? `
+      <div class="trailer" aria-hidden="true"><i></i><i></i><i></i></div>
+      <button class="car" type="button" aria-label="Stop the car" disabled><i></i></button>`
+          : ""
+      }
     </div>`;
 }
 

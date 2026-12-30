@@ -32,6 +32,9 @@ The Drive page (`drive.html`, styles in `drive.css`) has three more:
 
 - **Computers (`src/computers.ts`):** a line typed on the laptop turns up on the desktop. You can
   type on either.
+- **Road (`src/road.ts`):** a car tows both computers. They stay put and the road moves. Each strip of
+  scenery is one tile wider than the page and slides by one tile, so the loop has no seam. Click the
+  car to stop it.
 - **Friend (`src/friend.ts`):** Maya looks, comments and edits. Pick a level to see what it allows.
 - **Shop (`src/shop.ts`):** a reservation on a customer's phone turns up in the list on the canvas.
 
