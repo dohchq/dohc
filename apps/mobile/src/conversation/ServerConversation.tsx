@@ -104,6 +104,7 @@ import {
   serverMessage,
   segmentWords,
   streamUnread,
+  threadMessages,
   threadUnread,
   withLinks,
 } from "./serverMessages";
@@ -1346,12 +1347,7 @@ function Thread({
     [],
   );
   useFreshRead(view, visible && state.fromCache === true, retry);
-  const byId = useMemo(() => byIdOf(thread?.messages ?? []), [thread]);
-  const shown = useMemo(() => shownById(thread?.messages ?? []), [thread]);
-  const bases = useMemo(
-    () => thread?.messages.map((entry) => serverMessage(entry, null, shown)) ?? null,
-    [thread, shown],
-  );
+  const { byId, shown, bases } = useMemo(() => threadMessages(thread), [thread]);
   const decorate = writes?.message;
   const messages = useMemo(
     () =>

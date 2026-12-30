@@ -1,4 +1,5 @@
 import { chatMessage } from "../server/testMessages";
+import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../server/workspaceReads";
 import {
@@ -8,6 +9,7 @@ import {
   conversationItems,
   segmentWords,
   serverMessage,
+  threadMessages,
 } from "./serverMessages";
 
 const at = new Date(2026, 10, 5, 12, 0).getTime();
@@ -60,6 +62,76 @@ describe("a conversation's runs", () => {
       continued(entry("m1", "automation", "Nova", 0), entry("m2", "human", "Nova", 1)),
     ).toEqual([false, false]);
   });
+});
+
+it("reuses an unchanged thread reply without carrying its quote into a stream", () => {
+  const parent = chatMessage({ id: "first", body: "@Maya Cover? @[drafts/cover.png]" });
+  const reply = chatMessage({ id: "second", parentMessageId: parent.id, body: "Yes" });
+  const thread = { kind: "thread", id: "t1", title: "", messages: [parent, reply] } as const;
+  const row = threadMessages(thread).bases![1]!;
+  expect(row.replyContext).toContain("@Maya Cover?");
+  expect(row.replyContext).not.toContain("drafts");
+  const refreshed = { ...thread, messages: [...thread.messages, chatMessage({ id: "third" })] };
+  expect(threadMessages(refreshed).bases![1]).toBe(row);
+  expect(serverMessage(reply, null).replyContext).toBeUndefined();
+});
+
+function quote(body: string, fields: Partial<ChatMessage> = {}, question?: string) {
+  const parent = chatMessage({ id: "private-parent", body, ...fields });
+  const child = chatMessage({ id: "private-child", parentMessageId: parent.id });
+  const messages = [parent, child];
+  if (question)
+    messages.unshift(
+      chatMessage({
+        id: "private-question",
+        needsDecision: true,
+        decisionState: "resolved",
+        body: question,
+        resolvedByMessageId: parent.id,
+      }),
+    );
+  return threadMessages({ kind: "thread", id: "t1", title: "", messages }).bases!.at(-1)!
+    .replyContext;
+}
+
+it("keeps times, dates, prices, versions and slash choices in a reply excerpt", () => {
+  const answers = ["19:52", "5/12", "$12.50", "v1.2.3", "Yes/No", "A/B", "5/12/2026"];
+  expect(answers.map((body) => quote(body))).toEqual(
+    answers.map((body) => `Reply to “${body}” · Maya Chen`),
+  );
+});
+
+it("keeps words after links and never quotes a destination, an incomplete token or an account ID", () => {
+  const work = formatChatWorkReferenceToken("a".repeat(43));
+  const file = "@[Drafts/Private notes.md#Section]";
+  const author = { authorName: "private-user", authorUserId: "private-user" };
+  expect(quote(`${work} Cover ${file} or map?`, author)).toBe("Reply to “Cover or map?”");
+  expect(quote(`${file} Meet at 8:00? ${work}`, { authorName: "Maya <may@example.com>" })).toBe(
+    "Reply to “Meet at 8:00?”",
+  );
+  for (const suffix of [
+    "@[work:incomplete",
+    "@[Drafts/" + "private ".repeat(200),
+    "https://example.com/private",
+    "mail@example.com",
+    "/Users/private/file",
+    "Drafts/private.md",
+  ])
+    expect(quote("Keep this " + suffix, author)).toBe("Reply to “Keep this”");
+  expect(quote(`[Plan](https://example.com/private) ${work} Today?`, author)).toContain("Today?");
+  expect(quote(`[Plan](https://example.com/private) ${work} Today?`, author)).not.toMatch(
+    /private|example|aaaa/,
+  );
+});
+
+it("prioritizes the linked question even for a long note or an answer with no quotable words", () => {
+  const question = "@[Drafts/private.png] Which return train?";
+  const label = quote("19:52 works for me, gives us dinner by the river.", {}, question);
+  expect(label).toMatch(/^Which return train\? · Reply to “19:52.*…” · Maya Chen$/);
+  expect(label).not.toContain("dinner");
+  expect(quote("@[Drafts/private.png]", {}, question)).toBe(
+    "Which return train? · Reply to Maya Chen",
+  );
 });
 
 describe("bodySegments", () => {
