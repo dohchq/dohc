@@ -7,7 +7,7 @@ import { stubDesktopBridge } from "../../desktopBridge.fixture";
 import { WorkspaceSessionProvider } from "../../workspace/workspaceSession";
 import { createTextDraft } from "../../workbench/textDraft";
 import { NeedsYou, useNeedsYouStore, type NeedsYouStores } from "./NeedsYou";
-import { DecisionWidget } from "./NeedsYouCards";
+import { DecisionWidget, RoomAnswer } from "./NeedsYouCards";
 import { chatQuestionId } from "./needsYouStack";
 
 afterEach(() => {
@@ -22,9 +22,16 @@ function comparison(channel = "launch", answers = createTextDraft(), fromBadge =
   const messageId = "question";
   const channelId = "launch";
   const id = chatQuestionId(threadId, messageId);
-  const focus = fromBadge
-    ? { kind: "chat" as const, id, threadId, messageId, channelId, askedAtMs: 1, post: false }
-    : undefined;
+  const question = {
+    kind: "chat" as const,
+    id,
+    threadId,
+    messageId,
+    channelId,
+    askedAtMs: 1,
+    post: false,
+  };
+  const focus = fromBadge ? question : undefined;
   const images = [
     { option: "Daylight", attachmentId: "sun" },
     { option: "Night", attachmentId: "moon" },
@@ -85,11 +92,14 @@ function comparison(channel = "launch", answers = createTextDraft(), fromBadge =
     openPath: vi.fn(),
   };
   const stores: NeedsYouStores = new Map();
-  function Desk({ revision }: { revision: number | null }) {
+  function Desk({ revision, inRoom }: { revision: number | null; inRoom: boolean }) {
     const store = useNeedsYouStore("home", home.report, stores);
     return (
       <>
         <NeedsYou home={home} store={store} behind={false} />
+        {inRoom && (
+          <RoomAnswer question={question} revision={0} home={home} store={store} close={vi.fn()} />
+        )}
         {revision !== null && (
           <DecisionWidget
             answers={answers}
@@ -104,9 +114,9 @@ function comparison(channel = "launch", answers = createTextDraft(), fromBadge =
       </>
     );
   }
-  const widget = (revision: number | null) => (
+  const widget = (revision: number | null, inRoom = false) => (
     <WorkspaceSessionProvider workspaceId="home">
-      <Desk revision={revision} />
+      <Desk revision={revision} inRoom={inRoom} />
     </WorkspaceSessionProvider>
   );
   const { rerender } = render(widget(0));
@@ -134,6 +144,7 @@ function comparison(channel = "launch", answers = createTextDraft(), fromBadge =
         for (const listener of listeners) listener({ workspaceId, paths });
       }),
     switchAway: () => rerender(widget(null)),
+    answerHere: () => rerender(widget(null, true)),
     returnToCanvas: () => rerender(widget(0)),
     closeDesktop() {
       rerender(<></>);
@@ -161,25 +172,30 @@ function comparison(channel = "launch", answers = createTextDraft(), fromBadge =
   };
 }
 
-it("puts the custom editor away without losing its text when a canvas choice takes over", async () => {
-  const desk = comparison();
-  const widget = within(await screen.findByTestId("comparison"));
-  for (const image of widget.getAllByRole("img")) fireEvent.load(image);
-  fireEvent.click(await screen.findByTestId("needs-you-count"));
-  const panel = within(await screen.findByTestId("needs-you"));
-  const custom = await panel.findByRole("button", { name: "Your own answer" });
-  fireEvent.click(custom);
-  fireEvent.change(panel.getByRole("textbox"), { target: { value: "Use the wide crop" } });
-  fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
-  const cancel = panel.queryByRole("button", { name: "Cancel" });
-  if (cancel) fireEvent.click(cancel);
-  expect(desk.drafts.chat(desk.id).text).toBe("Use the wide crop");
-  expect(panel.queryByRole("textbox")).toBeNull();
-  expect(cancel).toBeNull();
-  fireEvent.click(custom);
-  expect(panel.getByDisplayValue("Use the wide crop")).toBeTruthy();
-  expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
-});
+it.each([true, false])(
+  "puts the custom editor away without losing its text when a canvas choice takes over (placed %s)",
+  async (placed) => {
+    const desk = comparison();
+    if (placed)
+      desk.home.canvasOf.mockReturnValue({ id: "page", title: "Studio", cards: [desk.placement] });
+    const widget = within(await screen.findByTestId("comparison"));
+    for (const image of widget.getAllByRole("img")) fireEvent.load(image);
+    fireEvent.click(await screen.findByTestId("needs-you-count"));
+    const panel = within(await screen.findByTestId("needs-you"));
+    const custom = await panel.findByRole("button", { name: "Your own answer" });
+    fireEvent.click(custom);
+    fireEvent.change(panel.getByRole("textbox"), { target: { value: "Use the wide crop" } });
+    fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+    const cancel = panel.queryByRole("button", { name: "Cancel" });
+    if (cancel) fireEvent.click(cancel);
+    expect(desk.drafts.chat(desk.id).text).toBe("Use the wide crop");
+    expect(panel.queryByRole("textbox", { name: "Your own answer" })).toBeNull();
+    expect(cancel).toBeNull();
+    fireEvent.click(custom);
+    expect(panel.getByDisplayValue("Use the wide crop")).toBeTruthy();
+    expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+  },
+);
 
 it.each([true, false])(
   "restores an older pick only for an ordinary poll (placed comparison %s)",
@@ -203,13 +219,15 @@ it.each([true, false])(
     desk.switchAway();
     fireEvent.click(await screen.findByTestId("needs-you-count"));
     const panel = within(await screen.findByTestId("needs-you"));
-    const button = await panel.findByRole("button", { name: "Night" });
+    const button = await panel.findByRole("button", { name: placed ? "Choose Night" : "Night" });
     const send = panel.getByRole("button", { name: "Send answer" });
     if (placed) {
+      await panel.findByAltText("moon.png");
+      for (const image of panel.getAllByRole("img")) fireEvent.load(image);
       fireEvent.click(send);
       expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
       expect(button.getAttribute("aria-pressed")).toBe("false");
-      expect(panel.getByText(/on the canvas/i)).toBeTruthy();
+      expect(panel.getByText(/choose again/i)).toBeTruthy();
       fireEvent.click(button);
     }
     expect(panel.getByDisplayValue("Keep the moon")).toBeTruthy();
@@ -223,20 +241,135 @@ it.each([true, false])(
   },
 );
 
-it("ignores late preview errors from before the capture event", async () => {
+it.each(["error before", "error after", "load before", "load after"])(
+  "ignores a detached preview's %s the new preview loads",
+  async (order) => {
+    const desk = comparison();
+    const widget = within(await screen.findByTestId("comparison"));
+    const day = widget.getByAltText("sun.png");
+    const pending = widget.getByAltText("moon.png");
+    fireEvent.load(day);
+    await desk.changed(["moon.png"]);
+    await waitFor(() => expect(widget.getByAltText("moon.png")).not.toBe(pending));
+    expect(widget.getByAltText("moon.png").getAttribute("src")).not.toBe(
+      pending.getAttribute("src"),
+    );
+    const late = () =>
+      order.startsWith("error") ? fireEvent.error(pending) : fireEvent.load(pending);
+    if (order.endsWith("before")) late();
+    expect(widget.getByRole("button", { name: "Choose Night" }).getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+    expect(widget.getByAltText("sun.png")).toBe(day);
+    fireEvent.load(widget.getByAltText("moon.png"));
+    if (order.endsWith("after")) late();
+    fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
+    expect(widget.getByRole("textbox")).toBeTruthy();
+  },
+);
+
+it.each(["same canvas", "another canvas", "Answer here"])(
+  "checks an image choice made in an open review (%s)",
+  async (place) => {
+    const desk = comparison();
+    desk.home.canvasOf.mockReturnValue({ id: "page", title: "Studio", cards: [desk.placement] });
+    await screen.findByTestId("comparison");
+    if (place === "Answer here") desk.answerHere();
+    else {
+      if (place === "another canvas") desk.switchAway();
+      fireEvent.click(await screen.findByTestId("needs-you-count"));
+    }
+    const panel = within(await screen.findByTestId("needs-you-card"));
+    const night = await panel.findByRole("button", { name: "Choose Night" });
+    await panel.findByAltText("moon.png");
+    expect(panel.queryByTestId("needs-you-poll-options")).toBeNull();
+    expect(document.activeElement).toBe(panel.getByRole("button", { name: "Choose Daylight" }));
+    for (const image of panel.getAllByRole("img")) fireEvent.load(image);
+    fireEvent.click(night);
+    const note = panel.getByRole("textbox");
+    fireEvent.change(note, { target: { value: "Keep the shadows." } });
+    desk.desktop.fileTokens.mockResolvedValue({ tokens: ["a".repeat(32), "d".repeat(32)] });
+    if (place !== "another canvas") await desk.changed(["moon.png"]);
+    fireEvent.keyDown(note, { key: "Enter", ctrlKey: true });
+    expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+    await panel.findByText(/choose again/i);
+    expect(night.getAttribute("aria-pressed")).toBe("false");
+    expect(panel.getByDisplayValue("Keep the shadows.")).toBe(note);
+    expect(panel.getAllByRole("img")).toHaveLength(2);
+    expect(panel.getByAltText("moon.png").getAttribute("src")).toContain("d".repeat(32));
+    for (const image of panel.getAllByRole("img")) fireEvent.load(image);
+    expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+    const user = userEvent.setup();
+    night.focus();
+    await user.keyboard("2");
+    expect(document.activeElement).toBe(panel.getByRole("button", { name: "Send answer" }));
+    desk.desktop.sendChatMessage.mockResolvedValueOnce({ message: { id: "answer" } });
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(desk.desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ body: "Night\n\nKeep the shadows." }),
+      ),
+    );
+    expect(desk.desktop.fileTokens).toHaveBeenCalledWith({
+      workspaceId: "home",
+      paths: ["sun.png", "moon.png"],
+      imageObjectIds: ["sun", "moon"],
+    });
+  },
+);
+
+it.each(["custom", "decline"])(
+  "keeps the %s action when an attached image is unavailable",
+  async (action) => {
+    const desk = comparison();
+    desk.home.canvasOf.mockReturnValue({ id: "page", title: "Studio", cards: [desk.placement] });
+    await screen.findByTestId("comparison");
+    desk.switchAway();
+    desk.original.attachments.pop();
+    fireEvent.click(await screen.findByTestId("needs-you-count"));
+    const panel = within(await screen.findByTestId("needs-you"));
+    await panel.findByText(/no longer available together/i);
+    expect(panel.queryByTestId("needs-you-poll-options")).toBeNull();
+    expect(panel.queryByTestId("needs-you-comparison")).toBeNull();
+    desk.desktop.sendChatMessage.mockResolvedValueOnce({ message: { id: "answer" } });
+    if (action === "custom") {
+      fireEvent.click(panel.getByRole("button", { name: "Your own answer" }));
+      const note = panel.getByRole("textbox");
+      fireEvent.change(note, { target: { value: "Please send both files." } });
+      fireEvent.keyDown(note, { key: "Enter", ctrlKey: true });
+    } else fireEvent.click(panel.getByRole("button", { name: "Decline" }));
+    await waitFor(() => expect(desk.desktop.sendChatMessage).toHaveBeenCalledOnce());
+    expect(desk.desktop.sendChatMessage.mock.calls[0]![0].resolves).toEqual([
+      { messageId: "question" },
+    ]);
+  },
+);
+
+it("retires a loaded review if the Room can no longer be checked", async () => {
   const desk = comparison();
-  const widget = within(await screen.findByTestId("comparison"));
-  const day = widget.getByAltText("sun.png");
-  const pending = widget.getByAltText("moon.png");
-  fireEvent.load(day);
-  await desk.changed(["moon.png"]);
-  await waitFor(() => expect(widget.getByAltText("moon.png")).not.toBe(pending));
-  expect(widget.getByAltText("moon.png").getAttribute("src")).not.toBe(pending.getAttribute("src"));
-  fireEvent.error(pending);
-  expect(widget.getByAltText("sun.png")).toBe(day);
-  fireEvent.load(widget.getByAltText("moon.png"));
-  fireEvent.click(widget.getByRole("button", { name: "Choose Night" }));
-  expect(widget.getByRole("textbox")).toBeTruthy();
+  desk.home.canvasOf.mockReturnValue({ id: "page", title: "Studio", cards: [desk.placement] });
+  await screen.findByTestId("comparison");
+  desk.switchAway();
+  fireEvent.click(await screen.findByTestId("needs-you-count"));
+  await screen.findByTestId("needs-you-comparison");
+  desk.desktop.listChannelThreads.mockRejectedValueOnce(new Error("Room unavailable"));
+  await desk.changed(["unrelated.md"]);
+  await waitFor(() => expect(screen.queryByTestId("needs-you-comparison")).toBeNull());
+  expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
+  expect(screen.queryByText("Which frame?")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await screen.findByTestId("needs-you-comparison");
+});
+
+it("does not display a comparison or read its files after another Room takes over", async () => {
+  const desk = comparison("another");
+  desk.home.canvasOf.mockReturnValue({ id: "page", title: "Studio", cards: [desk.placement] });
+  await screen.findByTestId("comparison-unread");
+  desk.switchAway();
+  fireEvent.click(await screen.findByTestId("needs-you-count"));
+  await screen.findByTestId("needs-you-unread");
+  expect(desk.desktop.listChatMessages).not.toHaveBeenCalled();
+  expect(desk.desktop.fileTokens).not.toHaveBeenCalled();
 });
 
 it("clears a verification warning after a replacement and a restore", async () => {

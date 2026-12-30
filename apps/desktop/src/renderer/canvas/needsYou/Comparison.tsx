@@ -26,16 +26,16 @@ type Props = {
   resolved: boolean;
   replyId?: string;
   details?: readonly (string | null)[];
-  question: ReactNode;
+  question?: ReactNode;
   focus?: WaitingQuestion;
   selected?: string;
   select: (option: string, version: string) => void;
   note: string;
   setNote: (text: string) => void;
-  open: () => void;
+  open?: () => void;
   sending: boolean;
   send?: (option: string, checkImages: (replyId: string) => Promise<boolean>) => void;
-  children: ReactNode;
+  children?: ReactNode;
 };
 
 // A local comparison can recognize the pair it showed, even across a lost send receipt.
@@ -101,11 +101,14 @@ export function Comparison(props: Props) {
     () => () => check.current?.abort(),
     [session, shown?.version, props.selected, props.note, reviewed, answerable],
   );
-  if (shown === undefined) return null;
+  // The review panel focuses its first control as soon as it shows the
+  // question. Keep the choices mounted while the previews load.
+  if (shown === undefined && props.open) return null;
   const answered = resolved || !!replyId;
   const previous = answered ? replyId && reviewedPair(workspaceId, questionId, replyId) : reviewed;
   const changed = !!previous && previous !== shown?.version;
-  const review = !answered && props.selected !== undefined && previous !== shown?.version;
+  const review =
+    !answered && props.selected !== undefined && (!shown || previous !== shown.version);
 
   // Recheck both files while holding the shared Room send lock. Nothing has been posted yet.
   async function confirm(id: string) {
@@ -145,7 +148,7 @@ export function Comparison(props: Props) {
       retry={retry}
       confirm={confirm}
     >
-      {!shown ? (
+      {shown === undefined ? null : !shown ? (
         <p role="alert">
           Couldn’t verify both images.{" "}
           <SecondaryButton onClick={() => void retry()}>Try again</SecondaryButton>
@@ -170,7 +173,7 @@ export function Comparison(props: Props) {
 
 function Pictures(
   props: Props & {
-    pair: Pair | null;
+    pair: Pair | null | undefined;
     review: boolean;
     retry: () => Promise<void>;
     confirm: (replyId: string) => Promise<boolean>;
@@ -257,7 +260,7 @@ function Pictures(
   return (
     <section
       className="cv-compare"
-      data-testid="comparison"
+      data-testid={props.open ? "comparison" : "needs-you-comparison"}
       tabIndex={-1}
       ref={root}
       onKeyDown={(event) => {
@@ -279,13 +282,15 @@ function Pictures(
         }
       }}
     >
-      <header>
-        <div>{props.question}</div>
-        <GhostButton onClick={props.open}>
-          <MessageCircle size={14} aria-hidden />
-          Open in Room
-        </GhostButton>
-      </header>
+      {props.open && (
+        <header>
+          <div>{props.question}</div>
+          <GhostButton onClick={props.open}>
+            <MessageCircle size={14} aria-hidden />
+            Open in Room
+          </GhostButton>
+        </header>
+      )}
       <div className="cv-compare-pair">
         {frames.map(({ option, path }, index) => {
           const image = images[index]!;
@@ -306,7 +311,9 @@ function Pictures(
                 onClick={() => pick(index)}
               >
                 <span className="cv-compare-image">
-                  {!pair || failed ? (
+                  {pair === undefined ? (
+                    "Loading…"
+                  ) : !pair || failed ? (
                     "Preview unavailable"
                   ) : (
                     <img
@@ -368,7 +375,7 @@ function Pictures(
           );
         })}
       </div>
-      {send && (
+      {send && (choice || props.open) && (
         <div className="cv-compare-answer">
           {choice ? (
             <textarea

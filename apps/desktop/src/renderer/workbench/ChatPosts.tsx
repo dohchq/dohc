@@ -453,6 +453,7 @@ export function DecisionStatus(props: {
     );
   }
   const activeOption =
+    props.onAnswerOption &&
     !props.requireChoice &&
     !otherOpen &&
     stagedOption !== undefined &&
@@ -460,7 +461,8 @@ export function DecisionStatus(props: {
       ? stagedOption
       : undefined;
   const hasSelection = otherOpen || activeOption !== undefined;
-  const otherKey = !sending && options.length < 9 ? String(options.length + 1) : undefined;
+  const otherKey =
+    props.onAnswerOption && !sending && options.length < 9 ? String(options.length + 1) : undefined;
   const pickPreset = (option: string, byKey = false) => {
     if (sending) return;
     // The same number again changes nothing, so nothing would come to move focus.
@@ -565,25 +567,27 @@ export function DecisionStatus(props: {
         </span>
       )}
       <div className="flex flex-col">
-        <PollOptions
-          decision={props.decision}
-          selectedOption={activeOption}
-          belowSelection={
-            activeOption !== undefined &&
-            props.note && (
-              <ChoiceNote
-                {...props.note}
-                sending={sending}
-                testIdPrefix={props.testIdPrefix}
-                onSend={() => void submitAnswer()}
-                onLeave={() => sendRef.current?.focus()}
-              />
-            )
-          }
-          disabled={sending}
-          testIdPrefix={props.testIdPrefix}
-          {...(props.onAnswerOption ? { onChoose: pickPreset } : {})}
-        />
+        {props.onAnswerOption && (
+          <PollOptions
+            decision={props.decision}
+            selectedOption={activeOption}
+            belowSelection={
+              activeOption !== undefined &&
+              props.note && (
+                <ChoiceNote
+                  {...props.note}
+                  sending={sending}
+                  testIdPrefix={props.testIdPrefix}
+                  onSend={() => void submitAnswer()}
+                  onLeave={() => sendRef.current?.focus()}
+                />
+              )
+            }
+            disabled={sending}
+            testIdPrefix={props.testIdPrefix}
+            onChoose={pickPreset}
+          />
+        )}
         {props.onFreeForm ? (
           <div className="-mx-2">
             <PollChoiceRow
@@ -663,15 +667,17 @@ export function DecisionStatus(props: {
               {chatWords.cancel}
             </GhostButton>
           ) : null}
-          <PrimaryButton
-            ref={sendRef}
-            size="compact"
-            disabled={sending || !hasSelection}
-            data-testid={`${props.testIdPrefix}-poll-send`}
-            onClick={() => void submitAnswer()}
-          >
-            {sending ? "Sending…" : chatWords.sendAnswer}
-          </PrimaryButton>
+          {(props.onAnswerOption || otherOpen) && (
+            <PrimaryButton
+              ref={sendRef}
+              size="compact"
+              disabled={sending || !hasSelection}
+              data-testid={`${props.testIdPrefix}-poll-send`}
+              onClick={() => void submitAnswer()}
+            >
+              {sending ? "Sending…" : chatWords.sendAnswer}
+            </PrimaryButton>
+          )}
         </div>
       </div>
     </div>

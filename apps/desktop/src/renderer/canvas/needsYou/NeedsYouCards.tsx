@@ -98,13 +98,16 @@ function useChatAnswer(
       // A layout can be edited outside dohc. Check where the question lives before
       // reading its contents, including when it has left the list of open questions.
       if (room !== undefined) {
-        const { threads } = await bridge().listChannelThreads({
-          workspaceId,
-          channelId: room,
-          lane: "chat",
-        });
+        const listing = await bridge()
+          .listChannelThreads({
+            workspaceId,
+            channelId: room,
+            lane: "chat",
+          })
+          .catch(() => null);
         signal.throwIfAborted();
-        if (!threads.some((t) => t.channelId === room && t.id === threadId)) return null;
+        // An unavailable membership check must retire the previous result too.
+        if (!listing?.threads.some((t) => t.channelId === room && t.id === threadId)) return null;
       }
       const [{ messages }, { decisions }] = await Promise.all([
         bridge().listChatMessages({ workspaceId, threadId }),
@@ -152,7 +155,7 @@ function useChatAnswer(
     });
   }
   const { sending, failure } = useSyncExternalStore(sends.subscribe, () => sends.of(id));
-  const asked = read.value ?? undefined;
+  const asked = room !== undefined && read.error !== null ? undefined : (read.value ?? undefined);
   // The person's own answer, still on its way, also ends the question.
   const resolved = !sending && asked !== undefined && asked.decision.state !== "open";
   const answered = resolved || (ended && !sending);
@@ -459,6 +462,13 @@ export function ChatQuestionCard({
 }: CardProps<ChatQuestion> & { chatRevision: number | null }) {
   const { id, threadId, messageId } = question;
   const { drafts, stack } = store;
+  const canvas = home.canvasOf({ channelId: question.channelId });
+  const placed =
+    !question.post && question.channelId && canvas?.cards
+      ? decisionOn(canvas.cards, question)
+      : undefined;
+  const shown = useShownWorkspaceId();
+  const behind = useContext(CardBehind);
   const {
     read,
     draft,
@@ -473,16 +483,22 @@ export function ChatQuestionCard({
     answer,
     answerOption,
     error,
-  } = useChatAnswer(question, store, home, ended);
+  } = useChatAnswer(
+    question,
+    store,
+    home,
+    ended,
+    placed ? (question.channelId ?? undefined) : undefined,
+  );
+  useRevisionChange(chatRevision ?? 0, () => {
+    if (placed) void read.retry();
+  });
   const answerWritten = (body: string) => answer(body, { files: extractChatFileReferences(body) });
 
-  const canvas = home.canvasOf({ channelId: question.channelId });
-  // Older drafts have a choice but no record of which files it meant. Only
-  // stage a comparison choice here if it was made in this visit to the list.
-  const placed = !question.post && canvas?.cards && decisionOn(canvas.cards, question);
-  const [pickedHere, setPickedHere] = useState<string>();
-  const requireChoice =
-    selected !== undefined && (!!draft.comparison || (!!placed && selected !== pickedHere));
+  // A placed question has exactly one way to choose an image, whether the
+  // person is on its canvas, in another canvas's review list or in the Room.
+  const frames = placed && asked && decisionImages(placed.decision, asked.message, asked.decision);
+  const note = draft.notes?.find(([option]) => option === selected)?.[1] ?? "";
   const openInRoom =
     canvas &&
     question.channelId &&
@@ -501,7 +517,7 @@ export function ChatQuestionCard({
   return (
     <Card
       shows={
-        asked === undefined && !(ended && read.error !== null)
+        asked === undefined && !(ended && (read.error !== null || read.value === null))
           ? "loading"
           : answered
             ? "ended"
@@ -524,14 +540,41 @@ export function ChatQuestionCard({
             message={asked.message}
             home={home}
             revision={openInRoom ? chatRevision : null}
+            comparison={placed?.decision}
           />
           {asked.message.work && <WorkStatus testIdPrefix="needs-you" work={asked.message.work} />}
-          {(placed || requireChoice) && !answered && !draft.posted && !change && options > 0 && (
-            <p>
-              {placed && "See which image goes with each option on the canvas. "}
-              {requireChoice && "Choose again to answer here."}
-            </p>
-          )}
+          {placed &&
+            !answered &&
+            !draft.posted &&
+            !change &&
+            !behind &&
+            shown === home.workspaceId &&
+            (frames ? (
+              <Comparison
+                key={JSON.stringify([home.workspaceId, id, frames])}
+                workspaceId={home.workspaceId}
+                questionId={id}
+                revision={chatRevision ?? 0}
+                reviewed={draft.comparison}
+                resolved={false}
+                frames={frames}
+                details={asked.decision.optionDetails}
+                selected={selected}
+                note={note}
+                setNote={setNote}
+                select={(option, comparison) =>
+                  drafts.setChat(id, (current) => ({ ...current, option, comparison }))
+                }
+                sending={sending}
+                send={
+                  !ended && asked.decision.state === "open"
+                    ? (option, checkImages) => void answerOption(option, note, checkImages)
+                    : undefined
+                }
+              />
+            ) : (
+              <p role="alert">These images are no longer available together.</p>
+            ))}
           {answered ? (
             <Ended written={unsentChatAnswers(draft)} unsure={unsure} next={() => stack.leave(id)}>
               {endedWords(asked.decision)}
@@ -560,19 +603,18 @@ export function ChatQuestionCard({
               unlabelled
               sending={sending}
               selectedOption={selected}
-              requireChoice={requireChoice}
+              requireChoice={!!draft.comparison}
               onSelectOption={(option) => {
-                setPickedHere(option);
                 drafts.setChat(id, (current) => ({ ...current, option, comparison: undefined }));
               }}
               otherDraft={draft.text}
               // Cancelling a selected choice must leave the hidden custom reply alone.
               onOtherDraftChange={selected === undefined ? setText : undefined}
               note={{
-                text: draft.notes?.find(([option]) => option === selected)?.[1] ?? "",
+                text: note,
                 onChange: setNote,
               }}
-              onAnswerOption={answerOption}
+              onAnswerOption={placed ? undefined : answerOption}
               onFreeForm={answerWritten}
               onDecline={() => answer(chatWords.declineBody)}
             />
@@ -590,7 +632,7 @@ export function ChatQuestionCard({
             </p>
           )}
         </>
-      ) : read.error !== null ? (
+      ) : read.error !== null || read.value === null ? (
         ended ? (
           <Ended written={unsentChatAnswers(draft)} unsure={unsure} next={() => stack.leave(id)}>
             This question no longer needs an answer.
@@ -612,10 +654,12 @@ function QuestionText({
   message,
   home,
   revision,
+  comparison,
 }: {
   message: ChatMessageRecord;
   home: NeedsYouHome;
   revision: number | null;
+  comparison?: DecisionCard["decision"];
 }) {
   const workspaceId = useShownWorkspaceId();
   const behind = useContext(CardBehind);
@@ -638,7 +682,21 @@ function QuestionText({
       ) : (
         text
       )}
-      <QuestionAttachments message={message} workspaceId={workspaceId} onOpenPath={home.openPath} />
+      <QuestionAttachments
+        message={
+          comparison
+            ? {
+                ...message,
+                attachments: message.attachments?.filter(
+                  (file) =>
+                    !comparison.images.some((image) => image.attachmentId === file.attachmentId),
+                ),
+              }
+            : message
+        }
+        workspaceId={workspaceId}
+        onOpenPath={home.openPath}
+      />
     </>
   );
 }
@@ -1025,7 +1083,7 @@ export function focusAnswer(root: HTMLElement) {
   const answer =
     first("[data-first-focus]") ??
     first("[data-testid$=poll-other-input], [data-testid$=poll-note]") ??
-    first("[data-testid$=poll-option], textarea, input");
+    first("[data-testid$=poll-option], .cv-compare-choice, textarea, input");
   if (!answer) return;
   answer.focus({ preventScroll: true });
   // Pictures can put the first choice below a short Room. Reveal just
