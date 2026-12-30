@@ -10,6 +10,7 @@ import {
   APP_BACKEND_INPUT_BYTES,
   APP_BACKEND_LONG_PAGE_ROWS,
   APP_BACKEND_REQUEST_BYTES,
+  APP_BACKEND_RESULT_BYTES,
   AppBackendLimitError,
   DATASET_BATCH_REQUEST_BYTES,
   DATASET_BATCH_ROWS,
@@ -839,8 +840,15 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         const generatedOperation =
           operation.kind !== "action" && runsDohcCode(key, approved, operation);
         const generatedWrite = generated && generatedOperation;
+        // Verifying a saved edit for the grid can require more than a History preview.
         const undo = wanted.has(revision)
-          ? datasetHistoryUndo(approved, event.operation, approvedRevisionHash, event.resultJson)
+          ? datasetHistoryUndo(
+              approved,
+              event.operation,
+              approvedRevisionHash,
+              event.resultJson,
+              APP_BACKEND_RESULT_BYTES,
+            )
           : undefined;
         // A delete and reinsert within the edit itself can look like a single
         // update. Require continuity for the target as well as later events.

@@ -4,19 +4,21 @@ import { isDeepStrictEqual } from "node:util";
 import { fieldValue, type ChangesetRow } from "./dataset-change-facts.js";
 import type { HistoryTable } from "./dataset-sources.js";
 
+export const HISTORY_RECEIPT_BYTES = 16 * 1024;
+
 /** Only an explicitly reversible edit in the unchanged approved contract can be replayed in reverse. */
 export function datasetHistoryUndo(
   approved: DatasetRevision,
   operationName: string,
   revisionHash: string,
   receipt: unknown,
+  maxBytes = HISTORY_RECEIPT_BYTES,
 ) {
   if (revisionHash !== approved.revisionSha256 || typeof receipt !== "string") return undefined;
   const operation = approved.definition.operations.find((item) => item.name === operationName);
   if (!operation?.reversible || operation.kind !== "edit" || operation.readOnly) return undefined;
   try {
-    // History limits the receipts it lists in SQL. A single grid edit can restore a longer value.
-    const result = parseAppBackendJson(JSON.parse(receipt));
+    const result = parseAppBackendJson(JSON.parse(receipt), maxBytes);
     if (!result || typeof result !== "object" || Array.isArray(result)) return undefined;
     const { id, version, priorValues } = result;
     if (

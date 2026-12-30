@@ -1260,6 +1260,7 @@ it("lets a named editor undo a long edit past an unrelated write and recover the
   });
   const original = edit("Mon PM", 1, id(11));
   await f.host.invoke("helper", original);
+  expect(f.host.history("owner", scope).entries[0]!.undo).toBeUndefined();
   await create("C20", "Wed PM", "Teapot");
   const undo = { ...edit(previous, 2, id(12)), undoOf: original.idempotencyKey };
   const stale = { refusal: { code: "stale_record" } };
