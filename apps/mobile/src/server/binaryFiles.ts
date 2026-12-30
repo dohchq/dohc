@@ -123,19 +123,21 @@ const IOS_TEMPORARY_DIRS = ["app.dohc.mobile-Inbox", "dohc-paste"];
  * so this may run while no such screen is open: as the app starts, and once a sign-in has ended.
  */
 function clearPickedCopies(): void {
-  const { uri } = Paths.cache;
-  // On iOS the temporary folder is beside Library.
-  const home = /^(.*)\/Library\/Caches\/?$/u.exec(uri)?.[1];
-  for (const [parent, names] of [
-    [uri, COPY_DIRS],
-    ...(home === undefined ? [] : ([[`${home}/tmp`, IOS_TEMPORARY_DIRS]] as const)),
-  ] as const)
+  const clear = (parent: string, names: readonly string[]) => {
     for (const name of names) {
       try {
         const dir = new Directory(parent, name);
         if (dir.exists) dir.delete();
       } catch {}
     }
+  };
+  try {
+    const { uri } = Paths.cache;
+    clear(uri, COPY_DIRS);
+    // On iOS the temporary folder is beside Library.
+    const home = /^(.*)\/Library\/Caches\/?$/u.exec(uri)?.[1];
+    if (home !== undefined) clear(`${home}/tmp`, IOS_TEMPORARY_DIRS);
+  } catch {}
 }
 
 /**
