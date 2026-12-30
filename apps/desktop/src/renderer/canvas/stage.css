@@ -190,6 +190,19 @@
   isolation: isolate;
 }
 
+/* A file that opens once its card is near the screen. A page shows lines of text to come. */
+.cv-waiting {
+  flex: 1;
+  min-height: 0;
+  padding: 18px 24px;
+}
+.cv-waiting-text {
+  height: 100%;
+  background: repeating-linear-gradient(var(--cv-line) 0 8px, transparent 8px 24px) 0 0 / 100% 80px
+    no-repeat;
+  opacity: 0.6;
+}
+
 /* A file's own status, such as a failed save, takes a row under the file, so
    it never covers the text or a scrollbar. With nothing to say it takes no room. */
 .cv-status {
@@ -289,6 +302,24 @@
   outline-offset: calc(3px * var(--cv-handle));
 }
 
+.cv-peek-label {
+  position: absolute;
+  z-index: 2;
+  top: 72px;
+  left: 50%;
+  translate: -50% 0;
+  max-width: min(440px, 100% - 32px);
+  padding: 8px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  border-radius: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  &:empty {display:none}
+}
+
 .cv-selection {
   position: absolute;
   inset: 0 auto auto 0;
@@ -298,14 +329,15 @@
   padding: 4px;
   box-sizing: border-box;
   border-radius: 17px;
-  &:has(.cv-ask-room) {
+  &:has(.cv-ask-room, .cv-arrange) {
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-    max-width: min(510px, 100% - 24px);
-    & .cv-btn {flex: 1 1 216px}
+    max-width: min(626px, 100% - 24px);
+    & > .cv-btn {flex: 1 1 auto; min-width: 0}
+    & .cv-arrange {display: flex; align-items: center}
+    & .cv-arrange .cv-btn {gap: 5px; white-space: nowrap; min-height: 36px}
     & .cv-ask-room {
-      flex-basis: 154px;
       background: color-mix(in srgb, var(--cv-accent) 9%, transparent);
       &:hover {background: color-mix(in srgb, var(--cv-accent) 16%, transparent)}
     }
@@ -475,6 +507,14 @@
 .cv-shared .cv-card:not([data-cv-expanded]) .cv-file:has([data-testid=view-markdown]) {
   container: cv-markdown / size;
 }
+/* Keep the left gutter for block handles and list numbers. On narrow cards
+   the right side only needs room for the table's add-column strip. */
+@container cv-markdown (width < 560px) {
+  .dohc-notion-editor, .dohc-page-header > * { padding-right:24px }
+  .dohc-page-identity { padding-top:8px }
+  .dohc-page-header > section { padding-top:4px }
+  .dohc-notion-editor > :is(h1,h2,h3):nth-child(1 of :not(.ProseMirror-widget)) { margin-top:0 }
+}
 @container cv-markdown (height < 320px) {
   .dohc-page-header {display:none}
   .dohc-notion-editor {padding-block:12px 24px;padding-right:24px}
@@ -529,6 +569,7 @@
 .cv-related p {color:var(--cv-muted)}
 .cv-link {display:flex;gap:12px;align-items:center;justify-content:space-between}
 .cv-link span {padding:10px;background:var(--cv-card);border:1px solid var(--cv-line);border-radius:12px;display:grid;gap:6px;flex:1;overflow-wrap:anywhere}
+.cv-link button {text-align:left;white-space:normal;min-width:0;color:var(--cv-accent)}
 .cv-link small {position:relative;color:var(--cv-muted);padding-bottom:5px;border-bottom:2px dashed #d87742;text-align:center;max-width:90px}
 .cv-link svg {color:light-dark(#a24621,#f8bb89)}
 .cv-blue {color:light-dark(#326aa9,#98bff8)}

@@ -1,14 +1,16 @@
-import { digest as hash } from "./persistent-protocol.js";
+import { digest as hash, updateOnlyProposal } from "./persistent-protocol.js";
 import {
   parseApprovalAgent,
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   APP_BACKEND_BULK_LIMITS,
   APP_BACKEND_INPUT_BYTES,
   APP_BACKEND_LONG_PAGE_ROWS,
   APP_BACKEND_REQUEST_BYTES,
+  APP_BACKEND_RESULT_BYTES,
   AppBackendLimitError,
   DATASET_BATCH_REQUEST_BYTES,
   DATASET_BATCH_ROWS,
@@ -44,6 +46,7 @@ import {
   datasetRevisionsCompatibleWithSources,
   hasGeneratedDatasetSchema,
   hasGeneratedDatasetSources,
+  historyEditTables,
   removedOwnerField,
 } from "./dataset-sources.js";
 export {
@@ -51,7 +54,12 @@ export {
   hasGeneratedDatasetSchema,
   hasGeneratedDatasetSources,
 };
-import { DatasetChangeFactsError, decodeChangeset } from "./dataset-change-facts.js";
+import {
+  DatasetChangeFactsError,
+  decodeChangeset,
+  type ChangesetRow,
+} from "./dataset-change-facts.js";
+import { datasetHistoryUndo, matchesHistoryEdit } from "./dataset-history-undo.js";
 import { validateDatasetReadResult } from "./dataset-read-result.js";
 import {
   describeDatasetRevision,
@@ -431,6 +439,12 @@ export interface InvokeDatasetInput extends DatasetScope {
   operationId: string;
   input: unknown;
   idempotencyKey: string;
+  /** The retry key of this person's original grid edit. The reversal has its own key. */
+  undoOf?: string;
+  /** The original journal event for an owner reversing an edit in History. */
+  historyUndo?: Pick<DatasetCursor, "revision" | "digest">;
+  /** Include the read snapshot when the owner's table supplies values to History. */
+  includeSnapshot?: true;
   access?: DatasetAccess;
   /** Answer a generated read with up to this many rows in place of its own `limit`. The app never sets it. */
   pageRows?: number;
@@ -547,6 +561,19 @@ function missingUndo(operation: DatasetOperation, result: JsonValue): AppOperati
 // The most history one read goes through to find what changed. Past it, the caller reads its list again.
 const CHANGES_MAX_EVENTS = 1000;
 const CHANGES_MAX_BYTES = 1024 * 1024;
+function changedRecordId(row: ChangesetRow): string | number {
+  const column = row.primaryKey.indexOf(true);
+  const value = (row.operation === "insert" ? row.new : row.old)[column];
+  const id = typeof value === "bigint" ? Number(value) : value;
+  // SQLite's JSON functions end text at a NUL.
+  if (
+    row.primaryKey.lastIndexOf(true) === column &&
+    ((typeof id === "string" && !id.includes("\0")) ||
+      (typeof id === "number" && Number.isSafeInteger(id)))
+  )
+    return id;
+  throw new DatasetChangeFactsError("Cannot identify the changed record.");
+}
 /** A list page's input and its row limit, or null for anything the read answers otherwise or refuses. */
 function listPage(input: JsonValue) {
   if (
@@ -726,6 +753,16 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       hasGeneratedDatasetSchema(schemaSql, approved.definition)
     );
   }
+  function retainedChanges(key: DatasetScope, after: DatasetCursor, authorize: () => void) {
+    const page = journal.events({
+      scope: key,
+      after,
+      limit: CHANGES_MAX_EVENTS,
+      byteLimit: CHANGES_MAX_BYTES,
+      authorize,
+    });
+    return (page.events.at(-1)?.cursor ?? after).revision === page.head.revision ? page : null;
+  }
   /**
    * Add each record of `table` changed after `after` to `changed`, with whether it existed at the first change seen.
    * Returns the last change read, or null when there is too much to read or it cannot be read exactly.
@@ -738,33 +775,131 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     authorize: () => void,
   ): DatasetCursor | null {
     try {
-      const { events, head } = journal.events({
-        scope: key,
-        after,
-        limit: CHANGES_MAX_EVENTS,
-        byteLimit: CHANGES_MAX_BYTES,
-        authorize,
-      });
-      if ((events.at(-1)?.cursor ?? after).revision !== head.revision) return null;
-      for (const { changeset } of events)
+      const page = retainedChanges(key, after, authorize);
+      if (!page) return null;
+      for (const { changeset } of page.events)
         for (const row of decodeChangeset(changeset)) {
           if (row.table !== table) continue;
-          const column = row.primaryKey.indexOf(true);
-          const value = (row.operation === "insert" ? row.new : row.old)[column];
-          const id = typeof value === "bigint" ? Number(value) : value;
-          if (
-            row.primaryKey.lastIndexOf(true) !== column ||
-            // SQLite's JSON functions end text at a NUL.
-            !(typeof id === "string" ? !id.includes("\0") : Number.isSafeInteger(id))
-          )
-            return null;
-          const known = id as string | number;
+          const known = changedRecordId(row);
           if (!changed.has(known)) changed.set(known, row.operation !== "insert");
           if (changed.size > APP_BACKEND_LONG_PAGE_ROWS) return null;
         }
-      return head;
+      return page.head;
     } catch (error) {
       if (error instanceof JournalError || error instanceof DatasetChangeFactsError) return null;
+      throw error;
+    }
+  }
+  /** Verify the whole page in one pass. A delete followed by a create can reuse even the same version. */
+  function currentEdits(
+    key: DatasetScope,
+    approved: DatasetRevision,
+    wanted: Set<number>,
+    authorize: () => void,
+    snapshotDigest?: string,
+  ) {
+    try {
+      if (!wanted.size) return;
+      let first = Math.min(...wanted);
+      if (wanted.size > 1) {
+        // An older large change must not disable a more recent edit that fits on its own.
+        const headers = preparedStatement(
+          db,
+          "SELECT revision,storage_bytes FROM dohc_dataset_events WHERE workspace_id=? AND dataset_id=? AND revision>=? ORDER BY revision DESC LIMIT ?",
+        ).all(key.workspaceId, key.datasetId, first, CHANGES_MAX_EVENTS);
+        let bytes = 0;
+        for (const header of headers) {
+          bytes += Number(header.storage_bytes);
+          if (bytes > CHANGES_MAX_BYTES) {
+            first = Number(header.revision) + 1;
+            break;
+          }
+        }
+      }
+      const after = journal.cursorAt({ scope: key, revision: first - 1, authorize });
+      if (!after || after.approvedRevisionHash !== approved.revisionSha256) return;
+      const page = retainedChanges(key, after, authorize);
+      if (!page || (snapshotDigest !== undefined && page.head.digest !== snapshotDigest)) return;
+      const { schemaSql } = approvedSource(key, approved);
+      if (hash(schemaSql) !== approved.schemaSha256) return;
+      const generated = hasGeneratedDatasetSchema(schemaSql, approved.definition);
+      const tables = historyEditTables(schemaSql, approved.definition, generated);
+      if (!tables) return;
+      const current = new Map<
+        number,
+        NonNullable<ReturnType<typeof datasetHistoryUndo>> & { eventDigest: string }
+      >();
+      // null blocks the entire record. A set blocks only the columns a later
+      // update changed while keeping the same version (for example, a move).
+      const touched = new Map<string, Set<number> | null>();
+      for (const event of page.events.reverse()) {
+        const { revision, digest, approvedRevisionHash } = event.cursor;
+        const operation = approved.definition.operations.find((op) => op.name === event.operation);
+        if (!operation || operation.readOnly || approvedRevisionHash !== approved.revisionSha256)
+          break;
+        const generatedOperation =
+          operation.kind !== "action" && runsDohcCode(key, approved, operation);
+        const generatedWrite = generated && generatedOperation;
+        // Verifying a saved edit for the grid can require more than a History preview.
+        const undo = wanted.has(revision)
+          ? datasetHistoryUndo(
+              approved,
+              event.operation,
+              approvedRevisionHash,
+              event.resultJson,
+              APP_BACKEND_RESULT_BYTES,
+            )
+          : undefined;
+        // A delete and reinsert within the edit itself can look like a single
+        // update. Require continuity for the target as well as later events.
+        if (
+          !generatedWrite &&
+          (!event.changeset.byteLength || !updateOnlyProposal(event.proposalId))
+        )
+          break;
+        let matched = false;
+        for (const row of decodeChangeset(event.changeset)) {
+          const table = tables.get(row.table);
+          const id = changedRecordId(row);
+          if (
+            !table ||
+            table.width !== row.primaryKey.length ||
+            !row.primaryKey[table.key] ||
+            table.numericKey !== (typeof id === "number")
+          )
+            return current;
+          const record = JSON.stringify([row.table, id]);
+          const later = touched.get(record);
+          if (
+            undo &&
+            operation.tableId === table.tableId &&
+            id === undo.recordId &&
+            matchesHistoryEdit(undo, row, table, generatedOperation, later)
+          )
+            matched = true;
+
+          // Include indirect changes and version-only writes, neither of which
+          // necessarily produces an editable field in the operation receipt.
+          if (!generatedWrite && row.operation !== "update") return current;
+          if (
+            row.operation !== "update" ||
+            table.version === null ||
+            row.new[table.version] !== undefined
+          ) {
+            touched.set(record, null);
+          } else if (later !== null) {
+            const columns = later ?? new Set<number>();
+            row.new.forEach((value, index) => {
+              if (value !== undefined) columns.add(index);
+            });
+            touched.set(record, columns);
+          }
+        }
+        if (matched && undo) current.set(revision, { ...undo, eventDigest: digest });
+      }
+      return current;
+    } catch (error) {
+      if (error instanceof JournalError || error instanceof DatasetChangeFactsError) return;
       throw error;
     }
   }
@@ -2502,6 +2637,40 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         ...(archived ? { operations: [] } : {}),
       };
     },
+    /** Look up only this principal's direct data writes. An operation name can be reused after a migration. */
+    savedCreate(
+      context: Context,
+      raw: DatasetScope & { tableId: string; idempotencyKey: string },
+      authorize: () => void,
+    ): boolean {
+      const key = scope(raw),
+        through = access();
+      return readTransaction(() => {
+        if (unclaimed(key)) denied();
+        const permitted = permissions(context, key, through);
+        if (!permitted.discover) denied();
+        const receipt = journal.receiptOperation({
+          scope: key,
+          callerKey: hash(JSON.stringify([permitted.authority.principalKey, through])),
+          idempotencyKey: raw.idempotencyKey,
+          authorize,
+        });
+        if (!receipt) return false;
+        let approved = permitted.revision;
+        if (approved.revisionSha256 !== receipt.approvedRevisionHash) {
+          const row = stmt(
+            "SELECT revision_json FROM dohc_dataset_catalog_history WHERE workspace_id=? AND dataset_id=? AND json_extract(revision_json,'$.revisionSha256')=?",
+          ).get(key.workspaceId, key.datasetId, receipt.approvedRevisionHash);
+          if (!row)
+            throw new DatasetHostError("conflict", "This Collection's saved rules are missing.");
+          approved = storedRevision(String(row.revision_json));
+        }
+        return approved.definition.operations.some(
+          (op) =>
+            op.name === receipt.operation && op.kind === "create" && op.tableId === raw.tableId,
+        );
+      });
+    },
     /** Which run of saved changes the Collection is on. Restoring it starts another. For a caller already let in. */
     hostEpoch(raw: DatasetScope): string {
       return journal.head(scope(raw), () => undefined).cursor.hostEpoch;
@@ -2635,6 +2804,8 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         beforeRevision?: number;
         limit?: number;
         metadataOnly?: boolean;
+        /** Older clients would turn a receipt into an unguarded edit. */
+        omitUndo?: boolean;
         tables?: boolean;
       },
     ) {
@@ -2648,12 +2819,12 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           (!Number.isSafeInteger(raw.beforeRevision) || raw.beforeRevision < 1))
       )
         throw new DatasetHostError("invalid", "Invalid Collection history page.");
-      return transaction(() => {
+      const { approved, page, head } = transaction(() => {
         owner(context, key);
         const approved = raw.metadataOnly ? undefined : revision(key);
         const head = db
           .prepare(
-            "SELECT revision FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
+            "SELECT revision,digest,checkpoint_revision FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
           )
           .get(key.workspaceId, key.datasetId);
         if (!head) throw new DatasetHostError("conflict", "Collection history is unavailable.");
@@ -2661,7 +2832,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         const page = readDatasetHistory(
           db,
           key,
-          approved,
+          raw.omitUndo ? undefined : approved,
           before,
           limit,
           raw.metadataOnly,
@@ -2675,18 +2846,44 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           : undefined;
         owner(context, key);
         return {
-          datasetId: key.datasetId,
-          headRevision: Number(head.revision),
-          ...page,
-          ...(raw.metadataOnly
-            ? {
-                lineage: datasetHistoryLineage(db, key),
-                name: String(name ?? key.datasetId),
-                archived: lifecycle(key).archived,
-              }
-            : {}),
+          head,
+          approved,
+          page: {
+            datasetId: key.datasetId,
+            headRevision: Number(head.revision),
+            ...page,
+            ...(raw.metadataOnly
+              ? {
+                  lineage: datasetHistoryLineage(db, key),
+                  name: String(name ?? key.datasetId),
+                  archived: lifecycle(key).archived,
+                }
+              : {}),
+          },
         };
       });
+      if (!approved || !page.entries.some((entry) => entry.undo)) return page;
+      // Only ask for a suffix that can reach the head. Older edits keep their previous values.
+      const first = Math.max(
+        Number(head.checkpoint_revision) + 1,
+        page.headRevision - CHANGES_MAX_EVENTS + 1,
+      );
+      const wanted = new Set(
+        page.entries.flatMap((entry) =>
+          entry.undo && entry.revision >= first ? [entry.revision] : [],
+        ),
+      );
+      const snapshotDigest = String(head.digest);
+      const edits = currentEdits(key, approved, wanted, () => owner(context, key), snapshotDigest);
+      if (!edits) return page;
+      return {
+        ...page,
+        snapshotDigest,
+        entries: page.entries.map((entry) => {
+          const undo = edits.get(entry.revision);
+          return undo ? { ...entry, undo } : entry;
+        }),
+      };
     },
     historyRevision(context: Context, raw: DatasetScope & { revisionSha256: string }) {
       const key = scope(raw);
@@ -2820,6 +3017,8 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       const keys = new Set<string>();
       let bytes = 0;
       const parsed = raw.rows.map((row) => {
+        if ("undoOf" in raw || "undoOf" in row)
+          throw new DatasetHostError("invalid", "Undo one edit at a time.");
         const idempotencyKey = text(row.idempotencyKey, 128);
         if (keys.size === keys.add(idempotencyKey).size)
           throw new DatasetHostError("invalid", "Give each row its own idempotencyKey.");
@@ -2927,6 +3126,40 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         (operation) => operation.operationId === operationId,
       );
       if (!operation) denied();
+      const proof = raw.historyUndo,
+        undoOf = raw.undoOf === undefined ? undefined : text(raw.undoOf, 128);
+      if (undoOf !== undefined) {
+        if (proof !== undefined || undoOf === idempotencyKey || raw.approved !== undefined)
+          throw new DatasetHostError("invalid", "Invalid Collection Undo request.");
+        if (
+          through.kind !== "data" ||
+          permitted.authority.appId !== undefined ||
+          permitted.authority.agent ||
+          (permitted.authority.caller.kind !== "owner" &&
+            permitted.authority.caller.kind !== "named") ||
+          operation.kind !== "edit" ||
+          !operation.reversible
+        )
+          denied();
+      }
+      if (
+        proof !== undefined &&
+        (through.kind !== "data" ||
+          permitted.authority.caller.kind !== "owner" ||
+          permitted.authority.agent)
+      )
+        denied();
+      if (
+        proof !== undefined &&
+        (!proof ||
+          !Number.isSafeInteger(proof.revision) ||
+          proof.revision < 1 ||
+          typeof proof.digest !== "string" ||
+          !/^[a-f0-9]{64}$/.test(proof.digest))
+      )
+        throw new DatasetHostError("invalid", "Invalid Collection History edit.");
+      const historyUndo = proof && { revision: proof.revision, digest: proof.digest };
+      const undoRequest = undoOf === undefined ? historyUndo : { undoOf };
       const contracted = approvedOperation(permitted.revision, operation);
       const profile = operation.profile;
       if (
@@ -3056,6 +3289,70 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       const started = performance.now();
       const recordTrace = traces.start(key);
       let response: DatasetInvocationResult;
+      const gridEdit = (originalKey: string) => {
+        let receipt;
+        try {
+          receipt = journal.receiptOperation({
+            scope: key,
+            callerKey,
+            idempotencyKey: originalKey,
+            authorize,
+          });
+        } catch (error) {
+          if (error instanceof JournalError && error.code === "corrupt") return null;
+          throw error;
+        }
+        if (
+          !receipt ||
+          receipt.operation !== operation.name ||
+          receipt.approvedRevisionHash !== resolvedRevision.revisionSha256
+        )
+          return null;
+        // An owner's agent uses the owner's principal key. Check who actually made the edit.
+        const author = stmt(
+          `SELECT json_extract(actor,'$.kind') AS kind FROM dohc_dataset_revision_actors
+           WHERE workspace_id=? AND dataset_id=? AND revision=?
+             AND json_valid(actor) AND json_type(actor,'$.appId') IS NULL`,
+        ).get(key.workspaceId, key.datasetId, receipt.revision);
+        return author?.kind === permitted.authority.caller.kind ? receipt : null;
+      };
+      // The supervisor checks receipts first. A retry of a committed Undo must still get its answer.
+      const checkUndo = (
+        value: JsonValue,
+        snapshot: Readonly<DatasetCursor>,
+      ): AppOperationRefusal | null => {
+        if (!undoRequest) return null;
+        const original = "undoOf" in undoRequest ? gridEdit(undoRequest.undoOf) : undoRequest;
+        const undo =
+          original &&
+          currentEdits(
+            key,
+            permitted.revision,
+            new Set([original.revision]),
+            authorize,
+            snapshot.digest,
+          )?.get(original.revision);
+        if (
+          original &&
+          undo &&
+          undo.eventDigest === original.digest &&
+          undo.operationId === operationId &&
+          undo.revision === resolvedRevision.revision &&
+          undo.revisionSha256 === resolvedRevision.revisionSha256 &&
+          isDeepStrictEqual(value, {
+            id: undo.recordId,
+            expectedVersion: undo.expectedVersion,
+            values: Object.fromEntries(undo.fields.map((field) => [field.fieldId, field.value])),
+          })
+        )
+          return null;
+        return {
+          code: "stale_record",
+          message: historyUndo
+            ? "This record changed or its history could not be verified. Refresh History before undoing an edit."
+            : "This record changed or its history could not be verified. Refresh the table before editing it.",
+        };
+      };
       try {
         const run = (page: JsonValue, source = hostSource) =>
           options.supervisor.invoke({
@@ -3073,8 +3370,22 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             callerKey,
             input: page,
             idempotencyKey,
-            payloadSha256: hash(JSON.stringify([raw.revisionSha256, operationId, sent])),
+            payloadSha256: hash(
+              JSON.stringify([
+                raw.revisionSha256,
+                operationId,
+                sent,
+                ...(undoRequest ? [undoRequest] : []),
+              ]),
+            ),
             readOnly: operation.readOnly,
+            includeSnapshot:
+              raw.includeSnapshot &&
+              through.kind === "data" &&
+              permitted.authority.caller.kind === "owner" &&
+              !permitted.authority.agent &&
+              operation.kind === "read" &&
+              (generatedRead || runsDohcCode(key, permitted.revision, operation)),
             files: resources.files,
             accountAndAttach: resources.accountAndAttach,
             signal: raw.signal,
@@ -3088,8 +3399,9 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
                 approved: permitted.revision,
                 actor: committedBy,
               }),
-            refuseInput: (value) =>
-              contractRefusal(contracted, "input", value, permitted.authority.caller.kind),
+            refuseInput: (value, snapshot) =>
+              contractRefusal(contracted, "input", value, permitted.authority.caller.kind) ??
+              checkUndo(value, snapshot),
             refuseResult: (result) =>
               refusedDatasetResult(
                 contracted,

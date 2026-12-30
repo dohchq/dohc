@@ -479,6 +479,248 @@ it("uploads attachment files on create and downloads attached files from table c
   }
 });
 
+const writable = {
+  ...expenses,
+  canDelete: false,
+  fields: [{ fieldId: ITEM, name: "Item", type: "text", editable: false, reversible: false }],
+  createFields: [{ fieldId: ITEM, name: "Item", type: "text" }],
+};
+
+it("hides an invitation draft when a receipt is missing and the account changes", async () => {
+  let sends = 0;
+  let account: string | null = "ana";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/api/account/session"))
+        return jsonResponse({ user: account && { id: account, name: account } });
+      const { operation } = JSON.parse(String(init?.body));
+      if (operation === "collection") return sends ? offline() : described(writable);
+      if (operation === "collectionRecords")
+        return jsonResponse({ ok: true, result: { status: "ready", rows: [] } });
+      if (operation === "collectionCreate" && ++sends > 1)
+        return jsonResponse({ ok: true, result: { historyChanged: true } });
+      if (operation === "collectionSaved")
+        return jsonResponse({ ok: true, result: { saved: false } });
+      return offline();
+    }),
+  );
+  await act(async () =>
+    root.render(
+      <CollectionTable
+        target={{ grantId: "gift" }}
+        grantAccount="ana"
+        collection={collection}
+        onDirty={() => {}}
+      />,
+    ),
+  );
+  act(() => button("New record")!.click());
+  setControlValue(control(), "Secret lunch");
+  await act(async () => button("Save record")!.click());
+  await act(async () => button("Try again")!.click());
+  expect(host.textContent).toContain("Secret lunch");
+  await act(async () => {
+    window.dispatchEvent(new Event("pagehide"));
+  });
+  expect(host.textContent).not.toContain("Secret lunch");
+  await act(async () => {
+    window.dispatchEvent(new Event("pageshow"));
+  });
+  expect(host.textContent).toContain("Secret lunch");
+  account = null;
+  const focus = () =>
+    act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+  await focus();
+  expect(host.textContent).not.toContain("Secret lunch");
+  account = "ana";
+  await focus();
+  expect(host.textContent).toContain("Secret lunch");
+  account = "lee";
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  expect(host.textContent).not.toContain("Secret lunch");
+  account = "ana";
+  await focus();
+  expect(host.textContent).not.toContain("Secret lunch");
+  expect(sends).toBe(2);
+});
+
+it.each(["retry", "cancel"] as const)(
+  "keeps an invitation's saved message after %s even when the table no longer loads",
+  async (action) => {
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: {
+        configurable: true,
+        value(this: HTMLDialogElement) {
+          this.open = true;
+        },
+      },
+      close: {
+        configurable: true,
+        value(this: HTMLDialogElement) {
+          this.open = false;
+        },
+      },
+    });
+    try {
+      let sends = 0,
+        lookups = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const { operation, args, grantId } = JSON.parse(String(init?.body));
+          if (operation === "collection" && !lookups) return described(writable);
+          if (operation === "collectionRecords")
+            return jsonResponse({
+              ok: true,
+              result: { status: "ready", rows: [], nextCursor: null, files: {} },
+            });
+          if (operation === "collectionCreate" && ++sends > 1)
+            return jsonResponse({ ok: true, result: { historyChanged: true } });
+          if (operation === "collectionSaved") {
+            expect(grantId).toBe("gift");
+            expect(Object.keys(args).sort()).toEqual(["datasetId", "idempotencyKey", "tableId"]);
+            lookups++;
+            return jsonResponse({ ok: true, result: { saved: true } });
+          }
+          return offline();
+        }),
+      );
+      act(() =>
+        root.render(
+          <CollectionTable
+            target={{ grantId: "gift" }}
+            collection={{ datasetId: "trip", name: "Trip budget" }}
+            onDirty={() => {}}
+          />,
+        ),
+      );
+      await settle(() => !!button("New record"));
+      act(() => button("New record")!.click());
+      setControlValue(control(), "Lunch");
+      act(() => button("Save record")!.click());
+      await settle(() => !!button("Try again"));
+      if (action === "cancel") {
+        act(() => button("Cancel")!.click());
+        expect(host.querySelector("dialog")?.textContent).toContain("Stop checking this change?");
+        act(() => button("Discard")!.click());
+      } else act(() => button("Try again")!.click());
+      await settle(() => !!button("OK"));
+      expect(lookups).toBe(1);
+      expect(sends).toBe(action === "cancel" ? 1 : 2);
+      act(() => button("OK")!.click());
+      expect(button("OK")).toBeUndefined();
+    } finally {
+      Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+      Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    }
+  },
+);
+
+it("allows a write-only invitation to create and cancel a refused first attempt without a receipt check", async () => {
+  const operations: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { operation } = JSON.parse(String(init?.body));
+      operations.push(operation);
+      if (operation === "collection") {
+        return described(writable);
+      }
+      if (operation === "collectionRecords")
+        return jsonResponse({ ok: true, result: { status: "unavailable" } });
+      return refused("constraint")();
+    }),
+  );
+  await act(async () =>
+    root.render(
+      <CollectionTable
+        target={{ grantId: "gift" }}
+        collection={{ datasetId: "trip", name: "Trip budget" }}
+        onDirty={() => {}}
+      />,
+    ),
+  );
+  act(() => button("New record")!.click());
+  setControlValue(control(), "Lunch");
+  await act(async () => button("Save record")!.click());
+  expect(host.textContent).toContain("Refused.");
+  await act(async () => button("Cancel")!.click());
+  expect(button("New record")).toBeDefined();
+  expect(operations).toEqual(["collection", "collectionRecords", "collectionCreate"]);
+});
+
+it.each(["failed", "required", "another restore"] as const)(
+  "keeps a shared draft for copying while its rules reload and after %s",
+  async (mode) => {
+    let reads = 0,
+      sends = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const { operation } = JSON.parse(String(init?.body));
+        if (operation === "collection") {
+          if (++reads === 2) {
+            await held;
+            if (mode === "failed") return offline();
+          }
+          const table = {
+            ...writable,
+            tableId: reads > 2 ? "other" : "records",
+            canCreate: true,
+            createFields: [
+              { fieldId: ITEM, name: "Item", type: "text" },
+              ...(mode === "required" && reads > 1
+                ? [{ fieldId: "new", name: "New", type: "unsupported", required: true }]
+                : []),
+            ],
+          };
+          return described(table);
+        }
+        if (operation === "collectionRecords")
+          return jsonResponse({ ok: true, result: { status: "ready", rows: [] } });
+        if (operation === "collectionSaved")
+          return jsonResponse({ ok: true, result: { saved: false } });
+        if (operation === "collectionCreate" && ++sends > 1)
+          return jsonResponse({ ok: true, result: { historyChanged: true } });
+        return offline();
+      }),
+    );
+    act(() =>
+      root.render(
+        <CollectionTable
+          target={{ grantId: "gift" }}
+          collection={{ datasetId: "trip", name: "Trip budget" }}
+          onDirty={() => {}}
+        />,
+      ),
+    );
+    await settle(() => !!button("New record"));
+    act(() => button("New record")!.click());
+    setControlValue(control(), "Lunch");
+    await act(async () => button("Save record")!.click());
+    await act(async () => button("Try again")!.click());
+    expect(reads).toBe(2);
+    expect(button("Save record")?.disabled).not.toBe(false);
+    await act(async () => release());
+    if (mode === "another restore") {
+      expect(control().value).toBe("Lunch");
+      await act(async () => button("Save record")!.click());
+      expect(reads).toBe(3);
+    }
+    expect(button("Save record")).toBeUndefined();
+    expect(host.querySelector("pre")?.textContent).toContain("Lunch");
+  },
+);
+
 it("locks uncertain create drafts so retries reuse the exact attempt and warns on rulesChanged", async () => {
   const creates: Array<Record<string, unknown>> = [];
   let mode: "fail" | "refuse" | "rulesChanged" | "succeed" = "fail";
@@ -514,6 +756,8 @@ it("locks uncertain create drafts so retries reuse the exact attempt and warns o
           result: { status: "ready", rows: [], nextCursor: null, files: {}, relations: {} },
         });
       }
+      if (operation === "collectionSaved")
+        return jsonResponse({ ok: true, result: { saved: false } });
       if (operation === "collectionCreate") {
         creates.push(args);
         if (mode === "fail") throw new Error("network down");
@@ -553,6 +797,9 @@ it("locks uncertain create drafts so retries reuse the exact attempt and warns o
   mode = "rulesChanged";
   act(() => host.querySelector<HTMLFormElement>("form.named-create-form")!.requestSubmit());
   await settle(() => host.textContent!.includes("while retrying an unconfirmed save"));
+  expect(host.querySelector<HTMLTextAreaElement>("form.named-create-form textarea")?.value).toBe(
+    "Lunch",
+  );
   expect(creates).toHaveLength(3);
   expect(creates[0]!.idempotencyKey).toBe(creates[1]!.idempotencyKey);
   expect(creates[1]!.idempotencyKey).toBe(creates[2]!.idempotencyKey);
@@ -784,3 +1031,215 @@ it("keeps a received edit for copying when the rules change under it", async () 
   expect(button("Save")).toBeUndefined();
   expect(edits).toHaveLength(1);
 });
+
+it("keeps an invitation saved notice when a default record is followed by a denied refresh", async () => {
+  let found = false,
+    sent = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { operation } = JSON.parse(String(init?.body));
+      if (operation === "collection")
+        return found ? jsonResponse({ ok: false }, 404) : described(writable);
+      if (operation === "collectionRecords")
+        return jsonResponse({ ok: true, result: { status: "ready", rows: [] } });
+      if (operation === "collectionSaved") {
+        found = true;
+        return jsonResponse({ ok: true, result: { saved: true } });
+      }
+      if (operation === "collectionCreate" && sent++)
+        return jsonResponse({ ok: true, result: { rulesChanged: true } });
+      return offline();
+    }),
+  );
+  show({ grantId: "gift" });
+  await settle(() => !!button("New record"));
+  act(() => button("New record")!.click());
+  await act(async () => button("Save record")!.click());
+  await act(async () => button("Try again")!.click());
+  expect(found).toBe(true);
+  expect(host.textContent).toContain("This record had already saved.");
+  expect(button("OK")).toBeDefined();
+});
+
+const refreshResults = [
+  "readable",
+  "write-only",
+  "failed records",
+  "failed description",
+  "denied",
+  "restored",
+  "invalid",
+  "revoked",
+  "changed history",
+  "lost read",
+];
+it.each(refreshResults)(
+  "keeps the next upload only while the receipt refresh allows it (%s)",
+  async (access) => {
+    let refresh = () => {},
+      records = () => {},
+      finish = () => {};
+    const reading = new Promise<void>((resolve) => (refresh = resolve));
+    const page = new Promise<void>((resolve) => (records = resolve));
+    const uploading = new Promise<void>((resolve) => (finish = resolve));
+    let sent = 0,
+      found = false;
+    let signal: AbortSignal | null | undefined;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/collection-attachment/upload")) {
+        signal = init?.signal;
+        await uploading;
+        return jsonResponse({
+          ok: true,
+          result: {
+            file: { fileId: "file_9999999999999999", name: "receipt.pdf" },
+            replayed: false,
+          },
+        });
+      }
+      const { operation } = JSON.parse(String(init?.body));
+      if (operation === "collection") {
+        if (found) await reading;
+        if (found && access === "failed description") return offline();
+        if (found && access === "invalid") return jsonResponse({ ok: true, result: {} });
+        return described({
+          ...writable,
+          canCreate: !(found && access === "revoked"),
+          canDelete: found && access === "changed history",
+          createFields: [
+            ...writable.createFields,
+            { fieldId: "receipt", name: "Receipt", type: "attachment" },
+          ],
+        });
+      }
+      if (operation === "collectionRecords") {
+        if (found) await page;
+        if (found && access === "failed records") return jsonResponse({ ok: false }, 503);
+        if (found && access === "denied") return jsonResponse({ ok: false }, 404);
+        if (found && access === "restored")
+          return jsonResponse({
+            ok: true,
+            result: { status: "ready", rows: [], history: "b".repeat(64) },
+          });
+        if (access !== "readable" && (access !== "lost read" || found))
+          return jsonResponse({ ok: true, result: { status: "unavailable", reason: "no-read" } });
+        return jsonResponse({ ok: true, result: { status: "ready", rows: [] } });
+      }
+      if (operation === "collectionSaved") {
+        found = true;
+        return jsonResponse({ ok: true, result: { saved: true } });
+      }
+      if (operation === "collectionCreate" && sent++)
+        return jsonResponse({ ok: true, result: { rulesChanged: true } });
+      return offline();
+    });
+    show({ grantId: "gift" });
+    await settle(() => !!button("New record"));
+    act(() => button("New record")!.click());
+    await act(async () => button("Save record")!.click());
+    await act(async () => button("Try again")!.click());
+    act(() => button("OK")!.click());
+    act(() => button("New record")!.click());
+    setControlValue(control(), "Dinner");
+    const input = host.querySelector<HTMLInputElement>("input[type=file]")!;
+    Object.defineProperty(input, "files", {
+      value: [new File(["data"], "receipt.pdf", { type: "application/pdf" })],
+    });
+    await act(async () => {
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(signal?.aborted).toBe(false);
+    await act(async () => refresh());
+    const invalidated = ["invalid", "revoked", "changed history"].includes(access);
+    expect(signal?.aborted).toBe(invalidated);
+    if (!invalidated) expect(input.isConnected).toBe(true);
+    await act(async () => records());
+    const cancelled = invalidated || ["denied", "restored", "lost read"].includes(access);
+    expect(signal?.aborted).toBe(cancelled);
+    await act(async () => finish());
+    if (access === "changed history") {
+      expect(control().value).toBe("Dinner");
+      expect(host.textContent).not.toContain("receipt.pdf");
+      return;
+    }
+    if (cancelled) {
+      expect(input.isConnected).toBe(false);
+      expect(host.textContent).toContain("Dinner");
+      expect(button("Save record")).toBeUndefined();
+      return;
+    }
+    expect(control().value).toBe("Dinner");
+    expect(host.textContent).toContain("receipt.pdf");
+  },
+);
+
+it.each(["ana", "lee"])(
+  "keeps an invitation picker connected while verifying %s and uploads for its owner only",
+  async (account) => {
+    const uploads: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).includes("/api/account/session"))
+          return jsonResponse({ user: { id: account, name: account } });
+        if (String(input).endsWith("/collection-attachment/upload")) {
+          uploads.push(account);
+          return jsonResponse({
+            ok: true,
+            result: {
+              file: { fileId: "file_9999999999999999", name: "receipt.pdf" },
+              replayed: false,
+            },
+          });
+        }
+        const { operation } = JSON.parse(String(init?.body));
+        if (operation === "collection")
+          return described({
+            ...writable,
+            createFields: [
+              ...writable.createFields,
+              { fieldId: "receipt", name: "Receipt", type: "attachment" },
+            ],
+          });
+        if (operation === "collectionRecords")
+          return jsonResponse({ ok: true, result: { status: "ready", rows: [] } });
+        return offline();
+      }),
+    );
+    await act(async () =>
+      root.render(
+        <CollectionTable
+          target={{ grantId: "gift" }}
+          grantAccount="ana"
+          collection={collection}
+          onDirty={() => {}}
+        />,
+      ),
+    );
+    act(() => button("New record")!.click());
+    setControlValue(control(), "Lunch");
+    const input = host.querySelector<HTMLInputElement>("input[type=file]")!;
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    expect(input.isConnected).toBe(true);
+    expect(host.querySelector("textarea")).toBeNull();
+    Object.defineProperty(input, "files", {
+      value: [new File(["data"], "receipt.pdf", { type: "application/pdf" })],
+      configurable: true,
+    });
+    await act(async () => {
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(uploads).toEqual([]);
+    await act(async () => {
+      window.dispatchEvent(new Event("pageshow"));
+    });
+    expect(uploads).toEqual(account === "ana" ? ["ana"] : []);
+    if (account === "ana") {
+      expect(control().value).toBe("Lunch");
+      expect(host.textContent).toContain("receipt.pdf");
+    } else expect(host.querySelector("textarea")).toBeNull();
+  },
+);

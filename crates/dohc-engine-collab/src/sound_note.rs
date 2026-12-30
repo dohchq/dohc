@@ -26,6 +26,7 @@
 //! as it is on that one, and is still judged on the others. A lineage's base
 //! is the update its empty note takes, and an empty note has all three.
 
+use yrs::stored_items::ItemChecks;
 use yrs::IdSet;
 
 use crate::{CollabError, Ydoc};
@@ -42,8 +43,7 @@ pub(crate) struct Stored {
 
 /// What was true of a note before an update was applied to it.
 pub(crate) struct Before {
-    exact: bool,
-    placed: bool,
+    items: ItemChecks,
     /// `None` when the update cannot change whether the note replays.
     replays: Option<bool>,
 }
@@ -63,8 +63,7 @@ impl Before {
                 || note.has_skipped_clocks()
                 || crate::replay_parity::carries_known_clock(note, update)?;
             Ok(Before {
-                exact: note.first_inexact_item().is_none(),
-                placed: note.first_misplaced_item().is_none(),
+                items: note.item_checks(),
                 replays: may_reorder.then(|| replays(note)),
             })
         })
@@ -74,12 +73,13 @@ impl Before {
     /// the note had.
     pub(crate) fn still_holds(&self, note: &Ydoc) -> Result<(), CollabError> {
         contained(|| {
-            if self.exact && note.first_inexact_item().is_some() {
+            let items = note.item_checks();
+            if self.items.exact && !items.exact {
                 return Err(refused(
                     "the update would leave an item whose length is not its content's",
                 ));
             }
-            if self.placed && note.first_misplaced_item().is_some() {
+            if self.items.placed && !items.placed {
                 return Err(refused(
                     "the update would leave an item beside one of another collection or key",
                 ));
@@ -234,7 +234,7 @@ mod tests {
         // Not exact, and still placed.
         let note = note_holding(&[text_before(1, 0, (2, 0), "\u{1f600}x")]);
         apply_unjudged(&note, &awaited_item_and_collected_block()).expect("applies");
-        assert!(note.first_inexact_item().is_some());
+        assert!(!note.item_checks().exact);
         apply(&note, &keyed_value_and_letter()).expect("an ordinary edit");
         let reason = refusal(&note, &letter_between_the_two());
         assert!(reason.contains("another collection or key"), "{reason}");
@@ -242,7 +242,7 @@ mod tests {
         // Not placed, and still exact.
         let note = note_holding(&[keyed_value_and_letter()]);
         apply_unjudged(&note, &letter_between_the_two()).expect("applies");
-        assert!(note.first_misplaced_item().is_some());
+        assert!(!note.item_checks().placed);
         apply(&note, &text_before(1, 0, (2, 0), "\u{1f600}x")).expect("waiting text");
         let reason = refusal(&note, &awaited_item_and_collected_block());
         assert!(reason.contains("length is not its content's"), "{reason}");

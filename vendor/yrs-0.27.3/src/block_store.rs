@@ -1,5 +1,6 @@
 use crate::block::{Block, BlockRange, BlockRef, ClientID, ItemPtr, ID};
 use crate::slice::ItemSlice;
+use crate::stored_items::holds_its_length;
 use crate::types::TypePtr;
 use crate::update::BlockSet;
 use crate::utils::client_hasher::ClientHasher;
@@ -9,6 +10,7 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 use std::ops::{Index, Range, RangeInclusive};
+use std::sync::Mutex;
 use std::vec::Vec;
 
 /// A resizable list of blocks inserted by a single client.
@@ -279,12 +281,62 @@ impl<'a> Iterator for ClientBlockListIter<'a> {
 pub(crate) struct BlockStore {
     clients: HashMap<ClientID, ClientBlockList, BuildHasherDefault<ClientHasher>>,
     pub(crate) skips: IdSet,
+    /// dohc: see [`BlockStore::touch`]. Only locked by a reader, and never while it reads items.
+    touched: Mutex<Option<Vec<ID>>>,
+    /// dohc: see [`BlockStore::lose_clocks`].
+    clocks_lost: bool,
 }
+
+/// dohc: past this many clocks, `stored_items` reads every item instead.
+const MAX_TOUCHED: usize = 1024;
 
 pub(crate) type Iter<'a> = std::collections::hash_map::Iter<'a, ClientID, ClientBlockList>;
 pub(crate) type IterMut<'a> = std::collections::hash_map::IterMut<'a, ClientID, ClientBlockList>;
 
 impl BlockStore {
+    /// dohc: note a clock beside a link between two items that was just written.
+    /// `stored_items` says which changes must be noted, and which must call
+    /// [`BlockStore::forget_touched`] instead. Does nothing until [`BlockStore::restart_touched`]
+    /// has been called.
+    pub(crate) fn touch(&mut self, id: ID) {
+        let touched = self.touched.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Some(ids) = touched {
+            if ids.len() < MAX_TOUCHED {
+                ids.push(id);
+            } else {
+                *touched = None;
+            }
+        }
+    }
+
+    /// dohc: a clock may no longer name one item, because an item's length is not its content's or
+    /// a block was stored without room for it. Changes are not noted in this document again, so
+    /// `stored_items` always reads every item.
+    pub(crate) fn lose_clocks(&mut self) {
+        self.clocks_lost = true;
+        self.forget_touched();
+    }
+
+    /// dohc: stop noting changes, so that `stored_items` next reads every item.
+    pub(crate) fn forget_touched(&mut self) {
+        *self.touched.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// dohc: what was noted since [`BlockStore::restart_touched`], or `None` when changes may
+    /// have gone unnoted. Changes go unnoted from here until the next restart.
+    pub(crate) fn take_touched(&self) -> Option<Vec<ID>> {
+        self.touched.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// dohc: note changes from here on. The caller has just found every stored item sound.
+    pub(crate) fn restart_touched(&self, mut buffer: Vec<ID>) {
+        if self.clocks_lost {
+            return;
+        }
+        buffer.clear();
+        *self.touched.lock().unwrap_or_else(|e| e.into_inner()) = Some(buffer);
+    }
+
     /// Checks if block store is empty. Empty block store doesn't contain any blocks, neither active
     /// nor tombstoned.
     pub fn is_empty(&self) -> bool {
@@ -303,8 +355,31 @@ impl BlockStore {
         }
     }
 
+    /// dohc: whether `block` comes right after its client's last block or fits inside a skip, as
+    /// [`BlockStore::push`] takes for granted.
+    fn has_room_for(&self, block: &Block) -> bool {
+        let Some(list) = self.clients.get(block.client()) else {
+            return block.clock_start() == 0;
+        };
+        let start = block.clock_start();
+        if list.len() == 0 {
+            return start == 0;
+        }
+        list.clock() == start
+            || list
+                .find_index(start)
+                .and_then(|index| list.get(index))
+                .is_some_and(|at| {
+                    let at = at.as_ref();
+                    at.is_skip() && at.clock_start() <= start && block.next_clock() <= at.next_clock()
+                })
+    }
+
     pub fn push(&mut self, block: Block) {
         let id = block.id();
+        if !self.has_room_for(&block) {
+            self.lose_clocks();
+        }
         match self.clients.entry(id.client) {
             Entry::Occupied(mut e) => {
                 let list = e.get_mut();
@@ -464,6 +539,9 @@ impl BlockStore {
         let mut right = block.splice(offset, encoding)?;
         let right_ptr = ItemPtr::from(&mut right);
         blocks.insert(index + 1, right.into());
+        if !holds_its_length(&block) || !holds_its_length(&right_ptr) {
+            self.lose_clocks();
+        }
 
         Some(right_ptr)
     }

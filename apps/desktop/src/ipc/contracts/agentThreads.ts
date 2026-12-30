@@ -174,6 +174,7 @@ const CanvasThreadTarget = {
   childId: AgentThread.shape.id.optional(),
 };
 export const CanvasThreadView = z.strictObject({
+  earlierMessages: z.boolean(),
   title: z.string(),
   model: z.string(),
   status: z.string(),

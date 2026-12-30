@@ -113,9 +113,37 @@ export function clearBinaryFileCache(): void {
   } catch {}
 }
 
+/** Where the pickers, the resizer and a paste leave their copies (PastedPicture.swift, ChatComposerModule.kt). */
+const COPY_DIRS = ["ImagePicker", "DocumentPicker", "ImageManipulator", "dohc-paste"];
+/** iOS's document picker leaves a copy of its own in the first, by the app's bundle ID, which the app never reads. */
+const IOS_TEMPORARY_DIRS = ["app.dohc.mobile-Inbox", "dohc-paste"];
+
+/**
+ * Deletes every such copy. Only the screen that picked a file knows its copy, and nothing the app saves points to one,
+ * so this may run while no such screen is open: as the app starts, and once a sign-in has ended.
+ */
+function clearPickedCopies(): void {
+  const clear = (parent: string, names: readonly string[]) => {
+    for (const name of names) {
+      try {
+        const dir = new Directory(parent, name);
+        if (dir.exists) dir.delete();
+      } catch {}
+    }
+  };
+  try {
+    const { uri } = Paths.cache;
+    clear(uri, COPY_DIRS);
+    // On iOS the temporary folder is beside Library.
+    const home = /^(.*)\/Library\/Caches\/?$/u.exec(uri)?.[1];
+    if (home !== undefined) clear(`${home}/tmp`, IOS_TEMPORARY_DIRS);
+  } catch {}
+}
+
 /**
  * Clears at launch too, when the saved sign-in is read: these files last only as long as the screen showing them, so
- * any there were left by a run that ended first. Pictures are kept apart (pictureFiles.ts).
+ * any there were left by a run that ended first. Pictures are kept apart (pictureFiles.ts). A Sign out that fails
+ * leaves its screens open, so the copies they picked go only once the sign-in has ended.
  */
 export function clearBinaryCacheOnSignInChange(
   account: Pick<Account, "state" | "subscribe">,
@@ -123,9 +151,11 @@ export function clearBinaryCacheOnSignInChange(
   const key = (s: AccountState) =>
     s.status === "signed-in" ? `${s.signIn.origin}\0${s.signIn.userId}` : null;
   let last = key(account.state());
+  clearPickedCopies();
   return account.subscribe(() => {
     const next = key(account.state());
     if (next !== last) {
+      if (last !== null) clearPickedCopies();
       last = next;
       clearBinaryFileCache();
     }

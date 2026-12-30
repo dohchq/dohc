@@ -8,9 +8,13 @@ import {
   appGroups,
   FILES_SHOWN,
   homeItems,
+  keepHomeItems,
+  nameHomeTree,
+  NO_HOME_ITEMS,
   prepareHomeTree,
   flattenHomeTree,
   type HomeRow,
+  type HomeTree,
   type FirstFiles,
   withUnsent,
   type HomeInput,
@@ -26,7 +30,7 @@ function homeRows(
   },
 ): { pages: HomeRow[]; sketches: FirstFiles; others: FirstFiles } {
   return flattenHomeTree(
-    prepareHomeTree(files, options?.documentCollections)(options?.names),
+    nameHomeTree(prepareHomeTree(files, options?.documentCollections), options?.names),
     expanded,
     options?.showAllOthers,
   );
@@ -50,7 +54,7 @@ describe("Home's rows", () => {
     const rows = homeRows(files, new Set());
     expect(rows.sketches.shown.map((row) => row.path)).toEqual([other]);
     expect(
-      flattenHomeTree(prepareHomeTree(files)(), new Set(), false, true).sketches.shown.map(
+      flattenHomeTree(prepareHomeTree(files), new Set(), false, true).sketches.shown.map(
         (row) => row.path,
       ),
     ).toEqual([other]);
@@ -81,7 +85,8 @@ describe("Home's rows", () => {
     ]);
     expect(rows.others.shown).toMatchObject([{ path: folder + "/map.png", folder: "Porto trip" }]);
     expect(
-      flattenHomeTree(prepareHomeTree(listed)(titles), new Set(), false, true).sketches.shown,
+      flattenHomeTree(nameHomeTree(prepareHomeTree(listed), titles), new Set(), false, true)
+        .sketches.shown,
     ).toMatchObject([{ folder: "Porto trip" }]);
     expect(folderName(folder + "/stays", titles)).toBe("Porto trip/stays");
   });
@@ -99,12 +104,13 @@ describe("Home's rows", () => {
     const id = crypto.randomUUID();
     const folder = canvasFolder(id);
     const nested = folder + "/notes";
-    const treeForNames = prepareHomeTree([
+    const sorted = prepareHomeTree([
       file("Trip 10/plain.md"),
       file(nested + "/days.md"),
       file(nested + "/route.excalidraw"),
       file(nested + "/map.png"),
     ]);
+    const treeForNames = (titles?: ReadonlyMap<string, string>) => nameHomeTree(sorted, titles);
     const expanded = new Set([folder, nested]);
     const before = flattenHomeTree(treeForNames(), expanded);
     const locked = canvasNames({
@@ -138,12 +144,11 @@ describe("Home's rows", () => {
       [b, "trip 02"],
     ]);
     const unrelated = prepareHomeTree([file("work/page.md"), file("work/map.png")]);
-    expect(unrelated(titles)).toBe(unrelated());
+    expect(nameHomeTree(unrelated, titles)).toBe(unrelated);
     const related = prepareHomeTree([file(b + "/a.md"), file(a + "/b.md")]);
-    expect(flattenHomeTree(related(titles), new Set()).pages.map((row) => row.path)).toEqual([
-      a,
-      b,
-    ]);
+    expect(
+      flattenHomeTree(nameHomeTree(related, titles), new Set()).pages.map((row) => row.path),
+    ).toEqual([a, b]);
   });
 
   const files = [
@@ -199,6 +204,87 @@ describe("Home's rows", () => {
 
     const unlistedRows = homeRows(withDocs, new Set(["tasks"]));
     expect(unlistedRows.pages.some((r) => r.path === "tasks/first.md")).toBe(true);
+  });
+});
+
+describe("Home's rows after a file changes", () => {
+  it("are those of a full sort, with every unchanged row's object kept", () => {
+    let seed = 7;
+    const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below;
+    const pick = (from: readonly string[]) => from[random(from.length)]!;
+    const canvas = canvasFolder("10000000-0000-4000-8000-000000000000");
+    const titles = new Map([[canvas, "Trip 5"]]);
+    // Names and folders that collate as equal, or by number.
+    const folders = [
+      "",
+      "Trip 10/",
+      "trip 2/",
+      "Trip 02/",
+      "Trip 2/Stays/",
+      "tasks/",
+      canvas + "/",
+    ];
+    const stems = [
+      "Note",
+      "note",
+      "NOTE",
+      "Résumé",
+      "resume",
+      "a-b",
+      "a b",
+      "日本",
+      "10",
+      "2",
+      "02",
+    ];
+    const kinds = [".md", ".md", ".md", ".markdown", ".excalidraw", ".png"];
+    const path = () => {
+      const number = random(3) ? "" : " " + random(12);
+      return pick(folders) + pick(stems) + number + pick(kinds);
+    };
+    const files = new Map<string, WorkspaceFile>();
+    const put = (at: string, objectId: string) =>
+      files.set(at, { path: at, objectId, page: /\.(md|markdown)$/.test(at) });
+    let tree: HomeTree | null = null;
+    let shown: readonly HomeRow[] = [];
+    for (let step = 0; step < 150; step += 1) {
+      for (let edits = random(20) ? 1 + random(3) : 40; edits > 0; edits -= 1) {
+        const at = path();
+        const before = files.get(at);
+        if (!before || random(5) === 0) put(at, `object:${step}:${edits}`);
+        else {
+          files.delete(at);
+          if (random(2)) put(path(), before.objectId);
+        }
+      }
+      // A Collection can start or stop owning files already listed.
+      if (random(10) === 0 && !files.delete("trip 2/dataset.json"))
+        put("trip 2/dataset.json", "data");
+      const owners = random(4) ? undefined : new Set(["tasks"]);
+      const listed = [...files.values()].sort((a, b) => (a.path < b.path ? -1 : 1));
+      const next: HomeTree = prepareHomeTree(listed, owners, tree);
+      expect(next).toEqual(prepareHomeTree(listed, owners));
+      expect(prepareHomeTree([...listed], owners, next)).toBe(next);
+      const named = flattenHomeTree(
+        nameHomeTree(next, titles),
+        new Set(folders.flatMap((folder) => [folder.slice(0, -1), "Trip 2"])),
+        true,
+        true,
+      );
+      const rows = [...named.pages, ...named.sketches.shown, ...named.others.shown];
+      const last = new Map(shown.map((row) => [row.key, row]));
+      const remade = rows.filter((row) => {
+        const was = last.get(row.key);
+        // A canvas title makes its folder's own rows again.
+        if (!was || row.path === canvas || ("folder" in row && row.folder === "Trip 5"))
+          return false;
+        if ("objectId" in row && "objectId" in was && row.objectId !== was.objectId) return false;
+        return row !== was;
+      });
+      expect(remade).toEqual([]);
+      tree = next;
+      shown = rows;
+    }
   });
 });
 
@@ -274,11 +360,29 @@ describe("Home's list", () => {
     );
     const tree = prepareHomeTree(
       [...sketches].reverse().concat([file("db/dataset.json"), file("db/hidden.excalidraw")]),
-    )();
+    );
     expect(flattenHomeTree(tree, new Set()).sketches.shown).toHaveLength(FILES_SHOWN);
     expect(
       flattenHomeTree(tree, new Set(), false, true).sketches.shown.map((row) => row.path),
     ).toEqual(sketches.map((row) => row.path));
+  });
+  it("keeps a row's object until it, its actions or its delete change", () => {
+    const kept = keepHomeItems(NO_HOME_ITEMS, homeItems(input));
+    const again = { ...input, rows: homeRows([...files], new Set()) };
+    expect(keepHomeItems(kept, homeItems(again))).toBe(kept);
+    const changed = (next: Partial<HomeInput>) =>
+      keepHomeItems(kept, homeItems({ ...input, ...next }))
+        .items.filter((item) => !kept.items.includes(item))
+        .map((item) => item.key);
+    expect(changed({ deletingPath: "notes.md" })).toEqual(["pages:page:notes.md"]);
+    expect(changed({ canEditFiles: false })).toEqual([
+      "pages:page:notes.md",
+      "sketches:sketch:plan.excalidraw",
+    ]);
+    const replaced = files.map((each) =>
+      each.path === "notes.md" ? { ...each, objectId: "new" } : each,
+    );
+    expect(changed({ rows: homeRows(replaced, new Set()) })).toEqual(["pages:page:notes.md"]);
   });
   it("offers Rename and Delete only on rows it may manage, and marks the row being deleted", () => {
     const items = homeItems({ ...input, deletingPath: "notes.md" });

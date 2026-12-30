@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { accountWords } from "@dohc/interface-words/account";
-import { chatWords } from "@dohc/interface-words/notices";
+import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { act, createElement as h } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { AccountState, SignIn } from "../server/account";
 import { createDraftStore } from "../conversation/drafts";
+import { questionId } from "../notices/decisionStack";
 import { createServerClient } from "../server/client";
 import { createOutbox } from "../server/outbox";
 import { appleDevices } from "../server/pushDevices";
@@ -23,7 +24,7 @@ const world = vi.hoisted(() => ({
   toasts: [] as {
     title: string;
     body?: string;
-    action?: { onPress(): void };
+    action?: { label: string; onPress(): void };
     onClose?: () => void;
   }[],
 }));
@@ -34,7 +35,17 @@ vi.mock("expo-notifications", () => ({
     world.response = null;
   },
 }));
-vi.mock("expo-router", () => ({ useRouter: () => world.router }));
+vi.mock("expo-router", () => ({ useRouter: () => world.router, useIsFocused: () => true }));
+vi.mock("../account/ProblemLine", () => ({ ProblemLine: () => null }));
+vi.mock("../conversation/ReplyContext", () => ({ ReplyContext: () => null }));
+vi.mock("../conversation/Composer", () => ({
+  // Like the phone's field, an edited input doesn't accept a new seed, even when empty.
+  Composer: ({ initialText, onText }: { initialText: string; onText(text: string): void }) =>
+    h("input", {
+      defaultValue: initialText,
+      onInput: (event) => onText(event.currentTarget.value),
+    }),
+}));
 vi.mock("../account/AccountProvider", () => ({ useAccountStores: () => world.stores }));
 vi.mock("../notices/useKeyboardCover", () => ({ useKeyboardCover: () => 0 }));
 vi.mock("../notices/Toast", () => ({
@@ -47,7 +58,7 @@ vi.mock("../notices/Toast", () => ({
     };
     world.toasts.push({
       ...message,
-      ...(action ? { action: { onPress } } : {}),
+      ...(action ? { action: { label: action.label, onPress } } : {}),
       onClose: props.onClose,
     });
 
@@ -57,6 +68,7 @@ vi.mock("../notices/Toast", () => ({
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const { AlertTaps } = await import("./AlertTaps.ios");
+const { AnswerComposer } = await import("../conversation/AnswerComposer");
 
 const OWNER = { origin: "https://dohc.example.com", userId: "u-1" };
 const NAMED = { generation: 4, workspaceId: "w1", threadId: "t1", messageId: "q1" };
@@ -78,7 +90,7 @@ function offlineServer() {
 }
 
 async function openFrom(
-  data: object,
+  data: object | null,
   server = testServer(),
   before?: (disk: KeptDisk) => void,
   againMs?: number,
@@ -127,6 +139,7 @@ async function openFrom(
     workspaceList: null,
     chooseWorkspace: vi.fn(),
     tappedReplies,
+    answerDrafts: drafts.answersFor(signIn),
   };
   const respond = (replyId: string, extra: object) => {
     world.response = {
@@ -141,12 +154,16 @@ async function openFrom(
       },
     };
   };
-  respond("reply-1", data);
+  if (data) respond("reply-1", data);
+  else world.response = null;
   const root = createRoot(document.createElement("div"));
   onTestFinished(() => act(() => root.unmount()));
   await act(async () => root.render(h(AlertTaps, { key: "taps" })));
   void alerts.sync();
-  const kept = () => disk.sql("SELECT chat_id, text FROM message_drafts");
+  const kept = () =>
+    disk.sql(
+      "SELECT json_extract(question, '$[1]') AS chat_id, json_extract(draft, '$.otherText') AS text FROM answer_drafts",
+    );
   /** Lets local reads and writes finish, and no request that waits. */
   const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 100)));
   const draw = () => act(async () => root.render(h(AlertTaps, { key: "taps" })));
@@ -155,8 +172,86 @@ async function openFrom(
     return draw();
   };
   const again = () => act(async () => world.toasts.at(-1)!.action!.onPress());
-  return { disk, alerts, outbox, server, kept, settle, draw, tap, again };
+  return {
+    disk,
+    signIn,
+    alerts,
+    outbox,
+    server,
+    kept,
+    settle,
+    draw,
+    tap,
+    again,
+    drafts: drafts.answersFor(signIn),
+  };
 }
+
+it("keeps an offline alert through restart when typing resumes in an open answer", async () => {
+  const f = await openFrom(null, offlineServer());
+  await f.settle();
+  const key = questionId(NAMED);
+  const screen = document.createElement("div");
+  const root = createRoot(screen);
+  onTestFinished(() => act(() => root.unmount()));
+  await act(async () =>
+    root.render(
+      h(AnswerComposer, {
+        draftKey: key,
+        placeholder: "",
+        replyTo: { name: "Nova", excerpt: "When?", answers: true },
+        lanes: { post: false, send: true },
+        blocked: null,
+        problem: null,
+        onCancelReply: vi.fn(),
+        onLayoutHeight: vi.fn(),
+        onSubmit: vi.fn(),
+      }),
+    ),
+  );
+  const field = screen.querySelector("input")!;
+  const type = (text: string) =>
+    act(async () => {
+      field.value = text;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  await type("x");
+  await type("");
+  await f.drafts.save();
+  expect(f.kept()).toEqual([]);
+  // The only other copy is an unattempted write from an indeterminate commit.
+  f.disk.failCommits = { match: /RETURNING/, lands: true };
+  await expect(
+    f.outbox.enqueue({
+      operationId: "r1",
+      workspaceId: "w1",
+      write: {
+        operation: "reply",
+        args: { threadId: "t1", body: "Tuesday", resolves: { messageId: "q1" } },
+      },
+    }),
+  ).rejects.toMatchObject({ kind: "indeterminate" });
+  f.disk.failCommits = null;
+  expect(f.outbox.signOutCounts()).toEqual({ unsent: 1, maySend: 0 });
+  await f.tap("r1", {});
+  await f.settle();
+  expect(f.outbox.state().records).toEqual([]);
+  expect(screen.querySelector("input")).toBe(field);
+  await type("W");
+  await f.drafts.save();
+  f.disk.crash();
+  const cold = createDraftStore({ store: f.disk.launch(), held: () => false }).answersFor(f.signIn);
+  await cold.load();
+  expect(cold.text(key)).toBe("W");
+  expect(
+    cold
+      .keys()
+      .filter(cold.copyOnly)
+      .map((id) => cold.get(id)?.otherText),
+  ).toEqual(["Tuesday"]);
+  expect(f.disk.rows()).toEqual([]);
+  expect(world.router.push).not.toHaveBeenCalled();
+});
 
 it.each<[string, object]>([
   ["names its account", { owner: ownerOf(OWNER) }],
@@ -191,7 +286,7 @@ it("shows the words while the server can't be reached, and Try again doesn't add
   const f = await openFrom({ owner: ownerOf(OWNER) }, server);
   await f.settle();
   expect(world.toasts.at(-1)).toMatchObject({ title: chatWords.replyNotSent, body: "Tuesday" });
-  f.disk.sql("UPDATE message_drafts SET text = 'Tuesday at noon'");
+  f.disk.sql("UPDATE answer_drafts SET draft = json_set(draft, '$.otherText', 'Tuesday at noon')");
   await act(async () => world.toasts.at(-1)!.action!.onPress());
   await f.settle();
   expect(world.toasts.at(-1)).toMatchObject({ body: "Tuesday" });
@@ -223,6 +318,58 @@ const opens = () => {
   server.on("GET", "/sync/account/workspaces", listedTrip);
   return server;
 };
+
+it.each([false, true])(
+  "never promotes a conflicting alert after dismissal and clearing the answer (save blocked: %s)",
+  async (blocked) => {
+    const key = JSON.stringify(["w1", "t1", "q1"]);
+    const f = await openFrom(
+      {},
+      opens(),
+      (disk) => {
+        disk.sql(
+          "INSERT INTO answer_drafts VALUES (?, ?, ?, ?)",
+          OWNER.origin,
+          OWNER.userId,
+          key,
+          JSON.stringify({ selection: null, otherText: "Wednesday" }),
+        );
+        if (blocked) disk.failCommits = { match: /answer_drafts/, lands: false };
+      },
+      20,
+    );
+    await f.settle();
+    const toast = world.toasts.at(-1)!;
+    expect(toast).toMatchObject({
+      title: blocked ? chatWords.replyNotKept : chatWords.replyNotSent,
+      body: "Tuesday",
+      action: { label: blocked ? noticesWords.tryAgain : noticesWords.needsYou },
+    });
+    expect(
+      f
+        .kept()
+        .map((row) => row.text)
+        .sort(),
+    ).toEqual(blocked ? ["Wednesday"] : ["Tuesday", "Wednesday"]);
+    await act(async () => toast.onClose!());
+    const shown = world.toasts.length;
+    f.drafts.clear(key);
+    f.disk.failCommits = null;
+    await f.settle();
+    expect(world.toasts).toHaveLength(shown);
+    expect(f.kept().map((row) => row.text)).toEqual(["Tuesday"]);
+    expect(f.drafts.get(key)).toBeUndefined();
+    expect(world.router.push).not.toHaveBeenCalled();
+    expect(f.outbox.state().records).toEqual([]);
+    const [copy] = f.drafts.keys();
+    expect(f.drafts.get(copy!)?.otherText).toBe("Tuesday");
+    f.drafts.discard(copy!, f.drafts.get(copy!));
+    await f.tap("reply-1", {});
+    await f.settle();
+    expect(f.kept()).toEqual([]);
+    expect(world.router.push).not.toHaveBeenCalled();
+  },
+);
 
 it.each([{}, { reply: undefined, replyId: undefined, replyWaiting: true }])(
   "ignores another account's reply even if this registration and chat have the same IDs (%j)",
@@ -293,7 +440,7 @@ it("opens the question once the phone's registration can be read again", async (
 
 it("shows the words, and opens nothing, until they are on disk", async () => {
   const f = await openFrom({ owner: ownerOf(OWNER) }, opens(), (disk) => {
-    disk.failCommits = { match: /message_drafts/, lands: false };
+    disk.failCommits = { match: /answer_drafts/, lands: false };
   });
   await f.settle();
   expect(world.toasts.at(-1)).toMatchObject({ title: chatWords.replyNotKept, body: "Tuesday" });
@@ -309,7 +456,7 @@ it("opens nothing by itself after the person closes the word that a reply can't 
   const f = await openFrom(
     { owner: ownerOf(OWNER) },
     opens(),
-    (disk) => (disk.failCommits = { match: /message_drafts/, lands: false }),
+    (disk) => (disk.failCommits = { match: /answer_drafts/, lands: false }),
     20,
   );
   await f.settle();
@@ -332,7 +479,7 @@ it("opens the last tapped chat alone, whichever is looked up first", async () =>
   list.on("GET", "/sync/account/workspaces", () => slow.promise);
   const f = await openFrom({ owner: ownerOf(OWNER) }, list);
   await f.settle();
-  f.disk.failCommits = { match: /message_drafts/, lands: false };
+  f.disk.failCommits = { match: /answer_drafts/, lands: false };
   await f.tap("reply-2", { threadId: "t2", messageId: "q2", reply: "Friday" });
   slow.resolve(answer);
   await f.settle();
@@ -350,7 +497,7 @@ it("opens the last tapped chat alone, whichever is looked up first", async () =>
 
 it("says of each reply it can't save, though the person closed what it said of another", async () => {
   const f = await openFrom({ owner: ownerOf(OWNER) }, opens(), (disk) => {
-    disk.failCommits = { match: /message_drafts/, lands: false };
+    disk.failCommits = { match: /answer_drafts/, lands: false };
   });
   await f.settle();
   await f.tap("reply-2", { threadId: "t2", messageId: "q2", reply: "Friday" });
@@ -366,7 +513,7 @@ it.each<[string, object, RegExp | null]>([
 ])("opens no other reply's chat on Try again for one that %s", async (_, first, unread) => {
   const f = await openFrom(first, opens(), (disk) => {
     disk.failReads = unread;
-    disk.failCommits = { match: /message_drafts/, lands: false };
+    disk.failCommits = { match: /answer_drafts/, lands: false };
   });
   await f.settle();
   await f.tap("reply-2", {
@@ -407,7 +554,7 @@ it("says it can't save the words while the server hasn't answered about alerts",
   server.on("GET", "/sync/push/devices", never);
   server.on("GET", "/sync/account/workspaces", never);
   const f = await openFrom({ owner: ownerOf(OWNER) }, server, (disk) => {
-    disk.failCommits = { match: /message_drafts/, lands: false };
+    disk.failCommits = { match: /answer_drafts/, lands: false };
   });
   await f.settle();
   expect(f.alerts.state().status).toBe("loading");

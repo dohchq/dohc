@@ -59,8 +59,8 @@ vi.mock("../workspace/useView", () => ({
 
 let files: ChatFiles;
 let root: ReturnType<typeof createRoot>;
-function Composer() {
-  files = useChatFiles("Room")!;
+function Composer({ answer = null }: { answer?: string | null }) {
+  files = useChatFiles("Room", answer)!;
   return null;
 }
 const paste = () => act(async () => files.paste([uri], 0));
@@ -121,6 +121,34 @@ it("says which limit a pasted picture went over and what it had", async () => {
   expect(refusal).toBe(
     "The pictures being pasted are 10.1 MiB together. They can be up to 10 MiB. Paste fewer or smaller pictures.",
   );
+});
+
+it("keeps a late upload with the cancelled answer, even through a retry in another composer", async () => {
+  const show = (answer: string | null) =>
+    act(async () => root.render(createElement(Composer, { answer })));
+  await show("q1");
+  const read = deferred<string>();
+  base64.mockReturnValue(read.promise);
+  upload.mockRejectedValueOnce(new ServerError("offline"));
+  await paste();
+  expect(files.adding).toBe(true);
+  await show(null);
+  expect(files.adding).toBe(false);
+  await act(async () => read.resolve("/w=="));
+  await act(async () => retry!());
+  expect(files.items).toEqual([]);
+  await show("q2");
+  expect(files.items).toEqual([]);
+  await show("q1");
+  expect(files.items[0]).toMatchObject({ path: "Room/photo.jpg", picture: uri });
+  expect(discard).not.toHaveBeenCalled();
+  await show(null);
+  await act(async () => files.paste(["file:///cache/ordinary.jpg"], 0));
+  expect(files.items.map((item) => item.path)).toEqual(["Room/ordinary.jpg"]);
+  await act(async () => files.sent(files.items.map((item) => item.id)));
+  expect(discard).toHaveBeenCalledOnce();
+  await show("q1");
+  expect(files.items.map((item) => item.path)).toEqual(["Room/photo.jpg"]);
 });
 
 it("rereads the copy and retries the renamed attempt after a dropped response", async () => {

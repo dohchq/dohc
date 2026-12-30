@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createNeedsYouDrafts } from "./needsYouDrafts";
+import { chatQuestionId } from "./needsYouStack";
 
 function memory() {
   const items = new Map<string, string>();
@@ -221,7 +222,12 @@ it("starts empty when what was saved can't be read", () => {
 });
 
 it("counts no words as unsent once their reply saved", () => {
-  const drafts = open(memory());
-  drafts.setChat("a", { text: "Fair", posted: { messageId: "reply", body: "Fair" } });
-  expect(drafts.written("a")).toBe(false);
+  const storage = memory();
+  const room = { channelId: "room", threadId: "t", messageId: "a", askedAtMs: 1 };
+  const id = chatQuestionId(room.threadId, room.messageId);
+  open(storage).setChat(id, { room, text: "Fair", posted: { messageId: "reply", body: "Fair" } });
+  const drafts = open(storage);
+  expect(drafts.written(id)).toBe(false);
+  expect(drafts.keepOnly("chats", () => false)).toEqual([]);
+  expect(drafts.hasChatDraft(id)).toBe(false);
 });

@@ -10,16 +10,17 @@ export type ServerLoad<T> =
 
 export function useServerList<T>(
   signIn: SignIn,
-  read: (client: ServerClient) => Promise<T>,
+  /** The signal aborts once the list closes, or another read or a change's answer replaces this one. */
+  read: (client: ServerClient, signal: AbortSignal) => Promise<T>,
   merge?: (incoming: T, previous: T) => T,
 ) {
   const [load, setLoad] = useState<ServerLoad<T>>({ status: "loading" });
   const requests = useRef(requestGenerations());
   const reload = useCallback(() => {
-    const request = requests.current.next();
+    const { id: request, signal } = requests.current.nextAbortable();
     // A retry replaces the error while it runs. A refresh keeps the rows already on screen.
     setLoad((previous) => (previous.status === "failed" ? { status: "loading" } : previous));
-    read(signIn.client).then(
+    read(signIn.client, signal).then(
       (value) => {
         if (signIn.isCurrent() && requests.current.isLatest(request))
           setLoad((previous) => ({
@@ -37,7 +38,11 @@ export function useServerList<T>(
       },
     );
   }, [signIn, read, merge]);
-  useEffect(reload, [reload]);
+  useEffect(() => {
+    const { abort } = requests.current;
+    reload();
+    return abort;
+  }, [reload]);
   // A change's answer supersedes any read already in flight; nothing reads again so removed agents keep Restore.
   const update = useCallback(
     (change: (value: T) => T) => {

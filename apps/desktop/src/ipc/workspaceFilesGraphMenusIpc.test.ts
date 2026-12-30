@@ -12,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { MAX_PICKED_IMAGES } from "./bridgeContract";
 import { describe, expect, it, vi } from "vitest";
 import { registerWorkspaceHeadingsIpcHandlers, createWorkspaceFilesIpc } from "./workspaceFilesIpc";
@@ -119,6 +120,11 @@ async function harness() {
   const readText = vi.fn(async (_workspace: Workspace, path: string) =>
     readWorkspaceText(workspace.rootPath, path),
   );
+  const readLocalAssetHead = vi.fn(async (path: string) => ({
+    path,
+    objectId: "object-" + path,
+    sha256: sha256Hex(await readFile(join(workspace.rootPath, path))),
+  }));
   const assertWritable = vi.fn((entry: Workspace) => {
     const refusal = workspaceWriteRefusal(entry.shareView);
     if (refusal) throw new Error(refusal);
@@ -166,8 +172,12 @@ async function harness() {
     },
     listOwnedWorkspaceFilesFor: listing,
     readOwnedWorkspaceTextFor: readText,
-    readOwnedWorkspaceAssetFor: (workspace, path) =>
-      createOwnedWorkspaceFileReader({ workspace, files: shareFiles }).readAsset(path),
+    readOwnedWorkspaceAssetFor: (workspace, path, expectedObjectId) =>
+      createOwnedWorkspaceFileReader({
+        workspace,
+        files: shareFiles,
+        readLocalAssetHead,
+      }).readAsset(path, expectedObjectId),
     lookupOwnedWorkspaceFilesFor: lookup,
     assertWritableWorkspace: assertWritable,
     shareViewFiles: shareFiles,
@@ -234,6 +244,7 @@ async function harness() {
       );
     },
     readText,
+    readLocalAssetHead,
     repair,
     openPath,
     markedCopies,
@@ -243,6 +254,30 @@ async function harness() {
 }
 
 describe("registered workspace file handlers", () => {
+  it("rechecks both tracked objects before a comparison can use their file tokens", async () => {
+    const h = await harness();
+    const paths = ["sun.png", "moon.png"];
+    for (const path of paths) await writeFile(join(h.workspace.rootPath, path), path);
+    const check = (imageObjectIds?: string[]) =>
+      h.invoke(workspaceFileOperations.fileTokens.channel, {
+        workspaceId: h.workspace.workspaceId,
+        paths,
+        imageObjectIds,
+      });
+    const ordinary = await check();
+    expect(h.readLocalAssetHead).not.toHaveBeenCalled();
+    const ids = paths.map((path) => "object-" + path);
+    await expect(check(ids)).resolves.toEqual(ordinary);
+    expect(h.readLocalAssetHead.mock.calls).toEqual([["sun.png"], ["moon.png"]]);
+    await expect(check([ids[0]!, "different"])).rejects.toThrow();
+    h.readLocalAssetHead.mockResolvedValueOnce({
+      path: paths[0]!,
+      objectId: ids[0]!,
+      sha256: sha256Hex(Buffer.from("earlier")),
+    });
+    await expect(check(ids)).rejects.toThrow();
+  });
+
   it("reports count and size limits while keeping the readable image picks", async () => {
     const h = await harness();
     const root = await createTestScratch("image-picks-");

@@ -126,11 +126,11 @@ describe("MarkdownEditor on a format-2 note", () => {
     expect(address.hasAttribute("aria-describedby")).toBe(false);
   });
 
-  it("keeps hard breaks when quoting a passage into Room", async () => {
+  it("keeps page labels and hard breaks when quoting a passage into Room", async () => {
     const ask = vi.fn();
     render(
       <AskInRoom value={ask}>
-        <LiveEditor ydoc={note("one  \ntwo")} />
+        <LiveEditor ydoc={note("See [[plans/Launch.md|Launch plan]]  \nbefore Friday")} />
       </AskInRoom>,
     );
     const editor = await editorIn();
@@ -138,7 +138,7 @@ describe("MarkdownEditor on a format-2 note", () => {
       editor.commands.setTextSelection({ from: 1, to: editor.state.doc.content.size - 1 });
     });
     fireEvent.click(await screen.findByRole("button", { name: "Ask in Room" }));
-    expect(ask).toHaveBeenCalledWith("one\ntwo");
+    expect(ask).toHaveBeenCalledExactlyOnceWith("See Launch plan\nbefore Friday");
   });
 
   it("previews privately, applies plain text once, and undoes just the rewrite", async () => {

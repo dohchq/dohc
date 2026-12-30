@@ -630,6 +630,7 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
     retry: nothing,
     refresh: () => Promise.resolve(),
     holdLive: () => nothing,
+    holdFeedReads: () => nothing,
     invalidate: nothing,
     save(view, value) {
       reads.set(view.id, value);

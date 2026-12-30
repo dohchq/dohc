@@ -240,7 +240,7 @@ export function createCanvasThreads(deps: {
         const child = target.childId
           ? await t3.conversation(target.childId, operation.signal)
           : null;
-        const { thread, messages } = child ?? parent;
+        const { thread, messages, earlierMessages } = child ?? parent;
         // A private prompt can pause an active run without increasing the question count.
         const state =
           thread.activeRunId ||
@@ -263,6 +263,7 @@ export function createCanvasThreads(deps: {
           questionId,
           waiting,
           messages,
+          earlierMessages,
           finishedAtMs: { main: parent.finishedAtMs, child: child?.finishedAtMs ?? [] },
         };
       } catch (error) {

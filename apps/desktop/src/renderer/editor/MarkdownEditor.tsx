@@ -1572,7 +1572,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
               state={mentionState}
               files={knownFiles}
               view={pickerView}
-              insertMode="node"
+              mention
               onDismiss={() => setMentionState({ active: false })}
             />
             <EmojiPicker

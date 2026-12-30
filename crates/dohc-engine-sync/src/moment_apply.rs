@@ -1982,6 +1982,20 @@ fn take_device_update_answer(
     Ok(Some(answer))
 }
 
+// `+moment_id` drops the column's text affinity, so SQLite reads this file's
+// moments and finds each in `replication_log_moment`, not every logged moment.
+pub(crate) const HOLDS_LINEAGE_ARTIFACT: &str = "SELECT EXISTS(SELECT 1 FROM moments m JOIN replication_log r \
+       ON r.workspace_id=m.workspace_id AND r.op_kind='moment.append' \
+         AND json_extract(r.payload_json,'$.momentId')=+m.moment_id \
+     WHERE m.workspace_id=?1 AND m.version_id=?2 AND m.object_id=?3 AND m.operation='write' \
+       AND m.payload_after_path=?4 AND m.payload_after_content_kind=?5 AND m.payload_after_blob_sha256=?6 \
+       AND NOT EXISTS(SELECT 1 FROM conflicts c WHERE c.workspace_id=m.workspace_id \
+         AND c.incoming_latest_moment_id=m.moment_id) \
+       AND ?7=(SELECT json_extract(u.payload_json,'$.lineageClaimId') FROM replication_log u \
+         WHERE u.workspace_id=r.workspace_id AND u.origin_id=r.origin_id AND u.origin_seq<r.origin_seq \
+           AND u.op_kind='ydoc.update' AND json_extract(u.payload_json,'$.versionId')=?2 \
+           AND json_extract(u.payload_json,'$.objectId')=?3 ORDER BY u.origin_seq DESC LIMIT 1))";
+
 fn holds_earlier_lineage_artifact(
     tx: &Transaction<'_>,
     envelope: &ReplicationEnvelope,
@@ -2014,22 +2028,21 @@ fn holds_earlier_lineage_artifact(
     let Some(claim) = claim else {
         return Ok(false);
     };
-    let held: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM moments m JOIN replication_log r \
-           ON r.workspace_id=m.workspace_id AND r.op_kind='moment.append' \
-             AND json_extract(r.payload_json,'$.momentId')=m.moment_id \
-         WHERE m.workspace_id=?1 AND m.version_id=?2 AND m.object_id=?3 AND m.operation='write' \
-           AND m.payload_after_path=?4 AND m.payload_after_content_kind=?5 AND m.payload_after_blob_sha256=?6 \
-           AND NOT EXISTS(SELECT 1 FROM conflicts c WHERE c.workspace_id=m.workspace_id \
-             AND c.incoming_latest_moment_id=m.moment_id) \
-           AND ?7=(SELECT json_extract(u.payload_json,'$.lineageClaimId') FROM replication_log u \
-             WHERE u.workspace_id=r.workspace_id AND u.origin_id=r.origin_id AND u.origin_seq<r.origin_seq \
-               AND u.op_kind='ydoc.update' AND json_extract(u.payload_json,'$.versionId')=?2 \
-               AND json_extract(u.payload_json,'$.objectId')=?3 ORDER BY u.origin_seq DESC LIMIT 1))",
-        params![envelope.workspace_id,payload.version_id,payload.object_id,payload.payload_after_path,
-            ContentKind::from_wire(payload.payload_after_content_kind.as_deref()).as_str(),payload.payload_after_blob_sha256,claim],
-        |row| row.get(0),
-    ).map_err(SyncError::corrupt)?;
+    let held: bool = tx
+        .query_row(
+            HOLDS_LINEAGE_ARTIFACT,
+            params![
+                envelope.workspace_id,
+                payload.version_id,
+                payload.object_id,
+                payload.payload_after_path,
+                ContentKind::from_wire(payload.payload_after_content_kind.as_deref()).as_str(),
+                payload.payload_after_blob_sha256,
+                claim
+            ],
+            |row| row.get(0),
+        )
+        .map_err(SyncError::corrupt)?;
     if held {
         return Ok(true);
     }

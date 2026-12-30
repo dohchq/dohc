@@ -15,6 +15,7 @@ import type {
   LinkedChatStore,
 } from "@dohc/workspace-contracts/engine";
 import type { AwaitableAgentDispatchStore } from "../agents/awaitableAgentDispatchStore";
+import { homePageLinks } from "../agents/chatInstructions";
 import type { RosterObservation } from "../automations/shareRoster";
 import { isCanvasFolder } from "../canvasFolder";
 import { joinedSharedChannelForWireId } from "./sharedChannels";
@@ -321,8 +322,9 @@ export function roomRunInstructions(form: "argument" | "mcp", offersTitle: boole
     "## Private canvas Room",
     "Leave work the person can use here without you. For a question alone, read and answer without changing the canvas or data. For a draft they want to keep, use an editable page. Start with authorized sources and keep their paths and bindings.",
     mcp
-      ? "Inspect with dohc_read_canvas. Resolve links with dohc_links_work. Find existing work with dohc_detect_apps and dohc_dataset list/describe. Use dohc_call for Data Collection records."
-      : "Inspect with dohc canvas show. Resolve links with dohc links work. Use dohc document commands for live Markdown and dohc dataset for Data Collections.",
+      ? "Inspect with dohc_read_canvas. Use dohc_links_work only for apps, Data Collections and their records. Find existing work with dohc_detect_apps and dohc_dataset list/describe. Use dohc_call for Data Collection records."
+      : "Inspect with dohc canvas show. Use dohc links work only for apps, Data Collections and their records. Use dohc document commands for live Markdown and dohc dataset for Data Collections.",
+    homePageLinks,
     "To bring work here, place the original page, list or app. For one item, place its live record without a view. Keep the ID's JSON type. Edit the original with the current row version as expectedVersion.",
     mcp
       ? "Call dohc_link with the page or app or list folder. For a record add tableId and recordId. Pass the reference to dohc_place_widget. Use dohc_update_widget or dohc_remove_widget with the current widget revision."

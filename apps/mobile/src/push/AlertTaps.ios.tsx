@@ -39,7 +39,7 @@ export function AlertTaps() {
   const [lost, setLost] = useState<{
     readonly signIn: SignIn;
     readonly text: string;
-    readonly again: boolean;
+    readonly action?: "retry" | "drafts";
   } | null>(null);
   const replyId = tap && (replyOf(tap)?.id ?? null);
   const unsent = replyId !== null && signIn ? tappedReplies.words(replyId, signIn) : null;
@@ -71,10 +71,18 @@ export function AlertTaps() {
       return;
     }
     if (tried.current?.tap === tap && tried.current.signIn === signIn) return;
+    if (unsent !== null && typeof unsent === "object") {
+      // This alert is safe on disk, but opening its question would offer a different answer.
+      wanted.current = null;
+      setTap(null);
+      if (replyId !== null) tappedReplies.release(replyId);
+      if (unsent.copy !== null) setLost({ signIn, text: unsent.copy, action: "drafts" });
+      return;
+    }
     if (stalled.current === tap) {
       // Saved by itself since, perhaps much later, so the person says whether to open it.
       tried.current = { tap, signIn };
-      if (unsent !== null) setLost({ signIn, text: unsent, again: true });
+      if (unsent !== null) setLost({ signIn, text: unsent, action: "retry" });
       return;
     }
     if (alertsState.status === "loading") return;
@@ -89,12 +97,14 @@ export function AlertTaps() {
       // Cut short, so the next change here looks again.
       if (target === null) return void (tried.current = null);
       if (target === "offline" || target === "server-busy")
-        return unsent === null ? setFailed(target) : setLost({ signIn, text: unsent, again: true });
+        return unsent === null
+          ? setFailed(target)
+          : setLost({ signIn, text: unsent, action: "retry" });
       wanted.current = null;
       setTap(null);
       if (replyId !== null) tappedReplies.release(replyId);
       if (target === "home") {
-        if (unsent !== null) setLost({ signIn, text: unsent, again: false });
+        if (unsent !== null) setLost({ signIn, text: unsent });
         return router.navigate("/home");
       }
       chooseWorkspace(target.workspaceId);
@@ -156,7 +166,19 @@ export function AlertTaps() {
           tone: "failure",
           title: chatWords.replyNotSent,
           body: lost.text,
-          ...(lost.again ? { action: { label: noticesWords.tryAgain, onPress: again } } : {}),
+          ...(lost.action === "retry"
+            ? { action: { label: noticesWords.tryAgain, onPress: again } }
+            : {}),
+          ...(lost.action === "drafts"
+            ? {
+                action: {
+                  label: noticesWords.needsYou,
+                  onPress: () => {
+                    if (signIn.isCurrent()) router.push("/needs-you");
+                  },
+                },
+              }
+            : {}),
         }}
         keyboardHeight={keyboardHeight}
         onClose={() => setLost(null)}

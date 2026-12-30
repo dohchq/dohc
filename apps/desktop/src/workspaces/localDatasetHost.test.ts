@@ -434,6 +434,13 @@ describe("local dataset owner adapter", () => {
         operations: [
           ...definition.operations,
           { ...definition.operations[1]!, operationId: id(7), name: "shout", kind: "action" },
+          {
+            ...definition.operations[1]!,
+            operationId: id(8),
+            name: "edit",
+            kind: "edit",
+            reversible: true,
+          },
         ],
       });
     fixture.files.set(
@@ -457,9 +464,30 @@ globalThis.operations = {
     const added = await host.action(
       call(approved, id(6), "add", { values: { [id(4)]: "Camera" } }),
     );
-    await host.action(call(approved, id(7), "shout", { id: (added.result as { id: string }).id }));
+    const record = { id: (added.result as { id: string }).id };
+    await host.action(call(approved, id(7), "shout", record));
     expect((await host.query(call(approved, id(5)))).result).toMatchObject({
       rows: [{ version: 2, values: { [id(4)]: "CAMERA" } }],
+    });
+    const edit = call(approved, id(8), id(9), {
+      ...record,
+      expectedVersion: 2,
+      values: { [id(4)]: "Lens" },
+    });
+    await host.invoke(edit);
+    const undo = call(approved, id(8), id(10), {
+      ...record,
+      expectedVersion: 3,
+      values: { [id(4)]: "CAMERA" },
+    });
+    // Dropping the missing edit key would turn this into a valid ordinary edit.
+    await expect(host.invoke({ ...undo, undoOf: id(11) })).rejects.toMatchObject({
+      code: "operation_refused",
+    });
+    await expect(
+      host.invoke({ ...undo, idempotencyKey: id(12), undoOf: edit.idempotencyKey }),
+    ).resolves.toMatchObject({
+      result: { version: 4 },
     });
   });
 

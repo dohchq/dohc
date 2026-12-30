@@ -1,4 +1,3 @@
-import { threadRoute } from "../workspace/threadRoute";
 import {
   chatWords,
   noticesWords,
@@ -6,7 +5,15 @@ import {
   spokenRelativeTime,
 } from "@dohc/interface-words/notices";
 import { Stack, useIsFocused, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   AccessibilityInfo,
   AppState,
@@ -44,7 +51,7 @@ import { HoldRow } from "../workspace/ListStates";
 import { ActionPill } from "./ActionPill";
 import { AllClear } from "./AllClear";
 import type { AnswerDrafts } from "./answerDrafts";
-import { allClear, createDecisionStack, type StackView } from "./decisionStack";
+import { allClear, createDecisionStack, questionRoute, type StackView } from "./decisionStack";
 import { DraftRecovery } from "./DraftRecovery";
 import { NoticeAnswer } from "./NoticeAnswer";
 import {
@@ -252,7 +259,7 @@ function Card({
   const { workspaces, currentWorkspaceId, chooseWorkspace } = useAccount();
   const actions = useLocalActions(editor.recovery, blocked);
   const { question, landing } = view;
-  const { id, workspaceId, threadId, messageId, askedAtMs } = question;
+  const { id, workspaceId, askedAtMs } = question;
   // An answered card keeps its height until it leaves, though its controls have gone.
   const [height, setHeight] = useState(0);
   // A swipe would fight the caret, and an answer on its way can't be put aside.
@@ -263,8 +270,8 @@ function Card({
   const flying = useRef(false);
   const open = useCallback(() => {
     chooseWorkspace(workspaceId);
-    router.push(threadRoute(workspaceId, threadId, { message: messageId }));
-  }, [chooseWorkspace, router, workspaceId, threadId, messageId]);
+    router.push(questionRoute(question, view.standing === "open" ? view.verified : null, drafts));
+  }, [chooseWorkspace, router, workspaceId, question, view, drafts]);
   const base = answerView({
     noticeId: id,
     shown: view.shown,
@@ -278,6 +285,7 @@ function Card({
   });
   // The draft outlives the visit, so a skipped question shows it again.
   // A late native edit or clear from a previous card must never replace the new visit's work.
+  useLayoutEffect(() => (editing ? drafts.openField(id) : undefined), [drafts, editing, id]);
   const field = useMemo<PollDraftStore>(() => {
     const current = (key: string) =>
       key === id && editing !== null && editor.state() === editing && view.placed;

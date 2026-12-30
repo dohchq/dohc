@@ -85,13 +85,24 @@ export type TargetRead =
     }
   | { readonly kind: "failed" };
 
+const indexes = new WeakMap<ChatThread, ReadonlyMap<string, ChatMessage>>();
+
+/** A thread read's messages by ID, built once per read. Reads never change in place: a later one is a new object. */
+function messagesById(thread: ChatThread): ReadonlyMap<string, ChatMessage> {
+  const known = indexes.get(thread);
+  if (known) return known;
+  const byId = new Map<string, ChatMessage>();
+  for (const message of thread.messages) if (!byId.has(message.id)) byId.set(message.id, message);
+  indexes.set(thread, byId);
+  return byId;
+}
+
 /** The target's exact message, when `read` is of the target's own thread and shows it, in that thread. */
 function shownMessage(target: MessageTarget, read: TargetRead | undefined) {
   if (read?.kind !== "read" || read.thread.kind !== "thread") return undefined;
   if (read.thread.id !== target.threadId) return undefined;
-  return read.thread.messages.find(
-    (message) => message.id === target.messageId && message.threadId === target.threadId,
-  );
+  const message = messagesById(read.thread).get(target.messageId);
+  return message?.threadId === target.threadId ? message : undefined;
 }
 
 /** The question an agent-run Notice names, as a read shows it: the exact message, an agent's, asking a decision. */
@@ -110,9 +121,8 @@ export function shownQuestion(
   if (target.answer !== true) return null;
   const question = shownMessage(target, read);
   if (!question || question.authorKind !== "agent" || !question.needsDecision) return null;
-  const messages =
-    read?.kind === "read" && read.thread.kind === "thread" ? read.thread.messages : [];
-  return { target, question, byId: new Map(messages.map((entry) => [entry.id, entry])) };
+  if (read?.kind !== "read" || read.thread.kind !== "thread") return null;
+  return { target, question, byId: messagesById(read.thread) };
 }
 
 /** A question the row may answer: open on the server, with its thread's kind known from a fresh chat list. */
@@ -129,7 +139,8 @@ export function verifiedQuestion(
   read: TargetRead | undefined,
 ): VerifiedQuestion | null {
   const shown = shownQuestion(target, read);
-  if (!shown || shown.question.decisionState !== "open") return null;
+  if (!shown || shown.question.decisionState !== "open" || shown.question.deletedAtMs !== undefined)
+    return null;
   if (read?.kind !== "read" || read.post === undefined) return null;
   return { ...shown, post: read.post };
 }

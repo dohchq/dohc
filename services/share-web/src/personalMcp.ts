@@ -183,16 +183,42 @@ const pageSchema = z.object({
 });
 const channelPageSchema = pageSchema.extend({
   messages: z.array(
-    messageSchema.extend({
-      decisionState: z.enum(["open", "resolved"]).optional(),
-      options: z.array(z.string()).optional(),
-      chosenOption: z.string().optional(),
-      resolvedByMessageId: z.string().optional(),
-      resolvedByRelaySeq: z.number().int().positive().optional(),
-      currentFiles: z
-        .array(z.object({ path: z.string(), blobSha256: z.string().regex(/^[0-9a-f]{64}$/) }))
-        .optional(),
-    }),
+    messageSchema
+      .extend({
+        decisionState: z.enum(["open", "resolved"]).optional(),
+        options: z.array(z.string()).optional(),
+        chosenOption: z.string().optional(),
+        resolvedByMessageId: z.string().optional(),
+        resolvedByRelaySeq: z.number().int().positive().optional(),
+        parentMessageId: z
+          .string()
+          .min(1)
+          .max(256)
+          .refine((id) => id === id.trim() && id.isWellFormed() && !/\p{Cc}/u.test(id))
+          .optional()
+          .catch(undefined),
+        parentRelaySeq: z
+          .number()
+          .int()
+          .positive()
+          .lt(Number.MAX_SAFE_INTEGER)
+          .optional()
+          .catch(undefined),
+        currentFiles: z
+          .array(z.object({ path: z.string(), blobSha256: z.string().regex(/^[0-9a-f]{64}$/) }))
+          .optional(),
+      })
+      .transform(({ parentMessageId, parentRelaySeq, ...message }) =>
+        parentMessageId &&
+        parentRelaySeq &&
+        parentMessageId !== message.messageId &&
+        parentRelaySeq !== message.relaySeq &&
+        message.deletedAtMs === undefined &&
+        !message.bodyTooLarge &&
+        message.body
+          ? { ...message, parentMessageId, parentRelaySeq }
+          : message,
+      ),
   ),
 });
 // One Comment thread, with the path its file has or, once deleted, last had.
@@ -578,14 +604,15 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
     "dohc_read_channel",
     {
       description:
-        "Read a channel your owner can read, in a workspace you can reach: your direct messages with your owner, a Group's channel, " +
-        "or another channel a message names. A canvas Room can't be read while it's shared. " +
-        "Each message from dohc_wait_for_messages names its channel. Messages come newest first. Follow olderCursor with before even on empty pages. " +
-        "For a private Room question with decisionState resolved, match resolvedByMessageId and resolvedByRelaySeq to the reply's messageId and relaySeq in the same thread. " +
-        "To fetch that reply directly, pass before equal to resolvedByRelaySeq plus one and limit 1. Keep the full reply including any conditions, even with a chosenOption or newer replies. " +
-        "If the decision or exact reply is missing, deleted or too large, leave dependent work untouched. " +
-        "A private Room question's currentFiles may omit attachments. Files can change after a question or answer. Their order does not identify choices. " +
-        "Read attached files with dohc_read_file by blobSha256 only. A replacement can take the path. After reading, or if files are missing, reread the question with before equal to its relaySeq plus one and limit 1. Verify the same question still lists the path and digest. Leave work depending on missing or changed files untouched. " +
+        "In a workspace you can reach, read your DMs with your owner, a Group's channel or another channel your owner can read. dohc_wait_for_messages names the channel. Shared canvas Rooms are unavailable. " +
+        "Newest first. Follow olderCursor with before even on empty pages. " +
+        "For a private Room question with decisionState resolved, fetch the answer with before = resolvedByRelaySeq + 1 and limit = 1. Match resolvedByMessageId and resolvedByRelaySeq to its messageId and relaySeq in the same thread. Keep the full answer and conditions. " +
+        "A reply's optional parentMessageId and parentRelaySeq can name the thread root. Fetch the parent with before = parentRelaySeq + 1 and limit = 1. Verify threadId, messageId and relaySeq. A parent can sync after its reply. " +
+        "For a correction, read from the newest page even after a direct lookup. Match both parent fields to the answer and the question it resolved. Check that answer's branch. Questions elsewhere in the same thread can reuse the same labels. " +
+        "Pages can omit parent fields. Before ruling out a plausible question without them, even an open one, reread it alone with before = its relaySeq + 1 and limit = 1. Verify threadId, messageId and relaySeq. " +
+        "If another question sits under that answer, questions share an answer, scope remains unclear or evidence is missing, deleted or too large, ask which question and leave affected work untouched. " +
+        "If only one question fits, apply the correction to that question's draft alone, including any conditions. Preserve each recorded vote and report the exact correction separately. " +
+        "currentFiles may omit attachments. Order doesn't identify choices. Files can change and paths can be reused. Read files with dohc_read_file by blobSha256 only. After reading or if files are missing, reread the question with before = its relaySeq + 1 and limit = 1. Verify the same question still lists the path and digest. Leave work depending on missing or changed files untouched. " +
         UNVERIFIED_LINK,
       annotations: READS,
       inputSchema: z.object({

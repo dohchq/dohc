@@ -1057,17 +1057,14 @@ impl Ydoc {
             })
     }
 
-    /// The first item, stored or still waiting, whose length is zero or is
-    /// not its content's length. A note that holds one stands at clocks its
-    /// own full state does not encode.
-    pub(crate) fn first_inexact_item(&self) -> Option<yrs::ID> {
-        yrs::stored_items::first_inexact_item(&self.doc.transact())
-    }
-
-    /// The first stored item that sits beside an item of another collection
-    /// or key. A reader of the note's full state places it elsewhere.
-    pub(crate) fn first_misplaced_item(&self) -> Option<yrs::ID> {
-        yrs::stored_items::first_misplaced_item(&self.doc.transact())
+    /// Whether every item, stored or still waiting, has its content's length,
+    /// and every stored item sits beside items of its own collection and key.
+    /// A note that lacks the first stands at clocks its own full state does
+    /// not encode. A reader of the full state of one that lacks the second
+    /// places items elsewhere. After a call that found both, the next reads
+    /// only the items changed since.
+    pub(crate) fn item_checks(&self) -> yrs::stored_items::ItemChecks {
+        yrs::stored_items::item_checks(&self.doc.transact())
     }
 
     /// Whether some client's later clocks are stored past clocks the note

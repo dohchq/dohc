@@ -13,6 +13,7 @@ import { agentColorsForPresentation } from "./settings/userSettingsStore";
 import { createChatFileMentionsReader } from "./workspaces/chatFileMentions";
 import { createWorkspaceLinksReader } from "./workspaces/workspaceLinks";
 import { createWorkspaceGraphConnections } from "./workspaces/workspaceGraphConnections";
+import { createWarmWorkers } from "./workspaces/warmWorkers";
 import { createWorkspaceRetrievalReader } from "./workspaces/workspaceRetrieval";
 import {
   agentRunHistoryOperations,
@@ -8425,12 +8426,14 @@ function finalizeOpenWorkSummaries() {
 }
 app.on("browser-window-focus", finalizeOpenWorkSummaries);
 
+const keepWarmWorker = createWarmWorkers();
 const localDatasetRuntimes = () => ({
   runtime: {
     launch: createDesktopAppRuntimeLauncher(utilityProcess, true),
     entryPath: join(datasetRuntimePath(), "child.mjs"),
   },
   persistentRuntime: datasetCopyRuntime(),
+  keepWarmWorker,
   compile: async (source: string, path: string, signal: AbortSignal) => {
     installedDatasetCompiler ??= createInstalledDatasetCompiler(resourcesBasePath());
     return (await installedDatasetCompiler)(source, path, signal);

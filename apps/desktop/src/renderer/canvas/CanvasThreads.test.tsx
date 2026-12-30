@@ -30,6 +30,7 @@ const link = {
   bounds: { x: 0, y: 0, width: 430, height: 400 },
 };
 const main: CanvasThreadView = {
+  earlierMessages: false,
   title: "Review the launch",
   model: "Codex",
   status: "idle",
@@ -516,6 +517,7 @@ function linkedQuestion() {
     drafts,
     sends,
     stack,
+    leaveCanvas: () => shown.rerender(null),
     go: (target: Parameters<typeof ui>[0]) => shown.rerender(ui(target)),
   };
 }
@@ -594,6 +596,43 @@ it("shares sends, failures and completion while the thread still shows the old q
   expect(sends.of(id).sending).toBe(false);
   expect(screen.queryByRole("button", { name: "Answer question" })).toBeNull();
 });
+
+it.each(["Open in T3 Code", "Close"])(
+  "resumes an answer after approval with focus on %s",
+  async (button) => {
+    const { go, leaveCanvas, stack } = linkedQuestion();
+    const waiting = stack.view().pending.filter((item) => item.kind === "thread");
+    go(focus);
+    const field = await screen.findByLabelText("Which size?");
+    fireEvent.change(field, { target: { value: "Check the label first" } });
+    leaveCanvas();
+    go({ ...focus });
+    await screen.findByDisplayValue("Check the label first");
+
+    act(() => stack.readThreads({ whole: true, questions: [] }));
+    await reads(main, { ...asks, questionId: null });
+    expect(screen.queryByRole("form")).toBeNull();
+    expect(screen.getByText("Check the label first").tagName).toBe("BLOCKQUOTE");
+    const action = screen.getByRole("button", { name: button });
+    if (button === "Close") action.focus();
+    else await userEvent.click(action);
+    expect(screen.queryByText("This no longer waits for you.")).toBeNull();
+    if (button !== "Close")
+      expect(bridgeMock.openCanvasThread).toHaveBeenCalledExactlyOnceWith({
+        workspaceId: "home",
+        canvasId,
+        linkId: link.id,
+        childId: focus.childId,
+      });
+
+    await reads(main, asks);
+    expect(screen.queryByText("This no longer waits for you.")).toBeNull();
+    act(() => stack.readThreads({ whole: true, questions: waiting }));
+    const resumed = await screen.findByDisplayValue("Check the label first");
+    expect(document.activeElement).toBe(resumed);
+    expect(bridgeMock.answerCanvasThreadQuestion).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps an unlisted draft if an approval hides the question before the home catches up", async () => {
   const { stack, drafts, go } = linkedQuestion();

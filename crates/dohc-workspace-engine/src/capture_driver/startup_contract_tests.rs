@@ -1,6 +1,12 @@
 use super::*;
 
 #[test]
+fn a_readable_directory_can_leave_the_unread_list() {
+    let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
+    assert!(readable_or_gone(scratch.path()));
+}
+
+#[test]
 fn ready_is_a_one_way_startup_barrier() {
     let status = DriverStatus::default();
     status.set_initial_phase(CapturePhase::Importing);
@@ -37,6 +43,47 @@ fn only_a_look_the_open_waits_for_uses_the_opening_bounds() {
         status.set_initial_phase(phase);
         assert_eq!(layer_scan_bounds(&status).first_scan_hash_workers, None);
     }
+}
+
+/// A large import outlasts the limit many times over, so only silence may end
+/// it, and silence always does.
+#[tokio::test(start_paused = true)]
+async fn an_import_ends_early_only_after_it_stops_making_progress() {
+    let status = DriverStatus::default();
+    let hashes = std::cell::Cell::new(0);
+    let wakes = std::cell::Cell::new(0);
+    let stalled = import_stalled(
+        || (status.import_commits.load(Ordering::Relaxed), hashes.get()),
+        || wakes.set(wakes.get() + 1),
+    );
+    tokio::pin!(stalled);
+    let just_under = EARLY_IMPORT_STALL_LIMIT - 2 * EARLY_IMPORT_STALL_POLL;
+    for _ in 0..3 {
+        assert!(
+            tokio::time::timeout(just_under, &mut stalled)
+                .await
+                .is_err(),
+            "an import that still commits is not cut off"
+        );
+        status.import_commits.fetch_add(1, Ordering::Relaxed);
+    }
+    // Commits already wake fenced reads. A retry scan can keep hashing
+    // for longer than the client's silence limit before its next commit.
+    for count in 0..=2 {
+        hashes.set(count * 100);
+        assert!(
+            tokio::time::timeout(just_under, &mut stalled)
+                .await
+                .is_err()
+        );
+        assert_eq!(wakes.get(), count, "wake once per change in hash count");
+    }
+    tokio::time::timeout(
+        EARLY_IMPORT_STALL_LIMIT + 2 * EARLY_IMPORT_STALL_POLL,
+        stalled,
+    )
+    .await
+    .expect("an import that stopped committing is cut off");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -99,6 +146,8 @@ async fn failed_first_layer_start_releases_link_drain_in_the_open_workspace() {
         carried: None,
         rules: None,
         quarantine_retry_at: None,
+        unread_new: Vec::new(),
+        ready_once_converged: false,
         stat_hints: StatHintsState::default(),
         names: LayerNames::default(),
         disk_names: None,

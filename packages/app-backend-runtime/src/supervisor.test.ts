@@ -3,7 +3,7 @@ import { transactions } from "./transaction.test-helper";
 import { createHash } from "node:crypto";
 import { privateFolder } from "./private-folder.test-helper";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -48,12 +48,14 @@ async function fixture(
     nowMs?: () => number;
     materializationEvents?: number;
     idleMs?: number;
+    keepWarm?: DatasetSupervisorOptions["keepWarm"];
     queueMs?: number;
     onMaintenanceError?: DatasetSupervisorOptions["onMaintenanceError"];
     workerRoot?: string;
     accountOf?: DatasetSupervisorOptions["accountOf"];
     replayCacheMs?: number;
   } = {},
+  runtime = { createDatasetJournal, createDatasetSupervisor },
 ) {
   const approvedSchema = options.schemaSql ?? schemaSql,
     approvedSource = options.source ?? source;
@@ -75,7 +77,7 @@ async function fixture(
     "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; CREATE TABLE grants(allowed INTEGER); INSERT INTO grants VALUES(1); CREATE TABLE files(attached INTEGER); INSERT INTO files VALUES(0); COMMIT;",
   );
   const transaction = transactions(db);
-  const journal = createDatasetJournal({ db, transaction });
+  const journal = runtime.createDatasetJournal({ db, transaction });
   const scope = { workspaceId: "workspace", datasetId: "dataset" };
   const authorize = () => {
     if (db.prepare("SELECT allowed FROM grants").get()!.allowed !== 1) throw Error("denied");
@@ -93,7 +95,7 @@ async function fixture(
     });
   }
   initialize();
-  const supervisor = await createDatasetSupervisor({
+  const supervisor = await runtime.createDatasetSupervisor({
     journal: options.transform?.(journal) ?? journal,
     directory: privateFolder(options.workerRoot ?? join(directory, "workers")),
     runtime: { launch: options.launch },
@@ -102,6 +104,7 @@ async function fixture(
     nowMs: options.nowMs,
     materializationEvents: options.materializationEvents,
     idleMs: options.idleMs,
+    keepWarm: options.keepWarm,
     queueMs: options.queueMs,
     onMaintenanceError: options.onMaintenanceError,
     accountOf: options.accountOf,
@@ -509,6 +512,36 @@ it("answers rows that are already saved, and fails only a key reused for other v
   ]);
 });
 
+it("continues past a retry conflict across separately bundled journal and supervisor entries", async () => {
+  const { createDatasetJournal, JournalError, RETRY_KEY_USED } =
+    await import("@dohc/app-backend-runtime/journal");
+  const { createDatasetSupervisor } = await import("@dohc/app-backend-runtime/supervisor");
+  const f = await fixture({ maxWorkers: 1 }, { createDatasetJournal, createDatasetSupervisor });
+  const cress = { key: "plant-cress", id: "Cress", value: "3" };
+  const basil = { key: "plant-basil", id: "Basil", value: "4" };
+  const chive = { key: "plant-chive", id: "Chive", value: "5" };
+  await f.invokeMany([cress, basil]);
+
+  const retry = await f.invokeMany([cress, { ...basil, value: "40" }, chive]);
+  expect(retry.rows).toMatchObject([
+    { kind: "saved", revision: 1, replayed: true },
+    { kind: "failed", message: RETRY_KEY_USED },
+    { kind: "saved", revision: 3, replayed: false },
+  ]);
+  expect(retry.error).toBeInstanceOf(JournalError);
+  expect(retry.error).toMatchObject({ code: "conflict" });
+  expect(f.saved()).toEqual([
+    { key: cress.key, revision: 1 },
+    { key: basil.key, revision: 2 },
+    { key: chive.key, revision: 3 },
+  ]);
+  expect(await f.items()).toEqual([
+    { id: "Basil", value: "4" },
+    { id: "Chive", value: "5" },
+    { id: "Cress", value: "3" },
+  ]);
+});
+
 it("saves nothing when the worker or the commit is lost, and a retry saves each row once", async () => {
   let lose = true;
   const f = await fixture({
@@ -816,6 +849,83 @@ it("keeps recently used Collections warm when a fifth needs a worker", async () 
     ).toEqual([]);
   // A's second read protects it from E. Reopening B then evicts C.
   expect(opened).toEqual(["A", "B", "C", "D", "E", "B"]);
+});
+
+/** One worker slot, an idle limit that passes at once, and a host that keeps every idle worker. */
+async function keptWarm() {
+  const opened: string[] = [],
+    kept = new Set<() => void>();
+  let kill = () => {},
+    exited!: () => void;
+  const exit = new Promise<void>((resolve) => (exited = resolve));
+  const launch = launcher(({ command }, controls) => {
+    if (command.kind === "open") opened.push(command.input.scope.datasetId);
+    kill = controls.stop;
+    controls.deliver();
+  });
+  const f = await fixture({
+    maxWorkers: 1,
+    idleMs: 1,
+    keepWarm(stop) {
+      kept.add(stop);
+      return () => void kept.delete(stop);
+    },
+    launch: (options) =>
+      launch({
+        ...options,
+        onExit(code) {
+          options.onExit(code);
+          exited();
+        },
+      }),
+  });
+  const workers = () => readdir(join(f.directory, "workers"), { recursive: true });
+  const files = async () => (await workers()).filter((name) => name.endsWith("app.sqlite")).length;
+  await f.invoke({ id: "first", value: "saved" });
+  await vi.waitFor(() => expect(kept.size).toBe(1), workerWait);
+  return { ...f, opened, kept, files, kill: () => kill(), exited: () => exit };
+}
+
+it("reuses a kept worker, and stops it when the host, another Collection or a deletion asks", async () => {
+  const f = await keptWarm();
+  expect(await f.items()).toEqual([{ id: "first", value: "saved" }]);
+  expect(f.opened).toEqual(["dataset"]);
+  await vi.waitFor(() => expect(f.kept.size).toBe(1), workerWait);
+
+  f.initialize("other");
+  await f.invoke({}, { scope: { ...f.scope, datasetId: "other" }, readOnly: true });
+  expect(f.opened).toEqual(["dataset", "other"]);
+  await vi.waitFor(() => expect(f.kept.size).toBe(1), workerWait);
+  [...f.kept][0]!();
+  expect(f.kept.size).toBe(0);
+  await vi.waitFor(async () => expect(await f.files()).toBe(0), workerWait);
+
+  await f.items();
+  await vi.waitFor(() => expect(f.kept.size).toBe(1), workerWait);
+  f.journal.destroy({
+    expected: f.journal.head(f.scope, f.authorize).cursor,
+    authorize: f.authorize,
+  });
+  await f.supervisor.retire(f.scope);
+  expect(f.kept.size).toBe(0);
+  expect(await f.files()).toBe(0);
+});
+
+it("stops a kept worker on close, and leaves none of its files", async () => {
+  const f = await keptWarm();
+  expect(await f.files()).toBe(1);
+  await f.supervisor.close();
+  expect(f.kept.size).toBe(0);
+  expect(await f.files()).toBe(0);
+});
+
+it("reopens a kept worker that died instead of failing the next request", async () => {
+  const f = await keptWarm();
+  f.kill();
+  // Wait for the supervisor's own exit notice: before it, the worker still looks usable.
+  await f.exited();
+  expect(await f.items()).toEqual([{ id: "first", value: "saved" }]);
+  expect(f.opened).toEqual(["dataset", "dataset"]);
 });
 
 it("keeps independent datasets isolated while evicting idle workers", async () => {

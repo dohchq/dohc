@@ -1,5 +1,8 @@
 import { requireNativeModule } from "expo";
 
+// Besides alerts, this module sets how many of the app's requests run at once on Android, as the app starts, with
+// nothing to call from here (RequestsPackage.kt). It shares this module because both are only for Android.
+
 interface AndroidAlerts {
   /** Whether Google Play services, which carries the alerts, is on this phone. */
   hasPlayServices(): boolean;

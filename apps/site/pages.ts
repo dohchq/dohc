@@ -790,7 +790,7 @@ ${uses.length ? `\nSee this app in ${uses.join(", ")}.\n` : ""}
 1. [Install dohc](/#downloads) and choose **Create folder and canvas**. If you’ve already opened a sample project, use the same home.
 2. Unzip the download. Put the whole \`${slug}\` folder directly inside your dohc home folder. Keep its name so the app can find its data.
 ${prepare}${prepare ? 4 : 3}. Choose **+ (Add)** on a private canvas. Search the Library for \`${folder}\` and add it.
-${prepare ? 5 : 4}. Open **… → App access** on the widget. Review the code and the actions it requests. Choose **Approve and open** if you agree.
+${prepare ? 5 : 4}. Open **… → App access** on the widget. Check the app’s code, the data it can access and the actions it requests. Choose **Approve and open** if you agree.
 
 Apps can send data they read over the internet.
 

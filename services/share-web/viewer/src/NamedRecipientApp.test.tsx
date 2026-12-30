@@ -254,6 +254,11 @@ function listInvitation(state: {
             tableId: "records",
             name: "Trip budget",
             canDelete: true,
+            canCreate: true,
+            createFields: [
+              { fieldId: "item", name: "Item", type: "text" },
+              { fieldId: "receipt", name: "Receipt", type: "attachment" },
+            ],
             fields: [
               {
                 fieldId: AMOUNT,
@@ -443,6 +448,176 @@ it("warns before an unsaved List edit goes when another account signs in, and se
   await signInAs("bob@example.test");
   expect(container.querySelector("dialog")?.textContent).toContain("Discard this draft?");
   await click("Keep reviewing");
+  expect(container.querySelector("main.layout")?.hasAttribute("hidden")).toBe(true);
+  await signInAs("alice@example.test");
   expect(cell()?.value).toBe("1010");
   expect(state.edits).toHaveLength(0);
 });
+
+it("leaves an unconfirmed new record hidden on Continue until its account returns", async () => {
+  const state = {
+    user: "alice" as string | null,
+    refusal: () => jsonResponse({ ok: false }, 404),
+    edits: [],
+  };
+  const answer = listInvitation(state);
+  vi.stubGlobal("fetch", answer);
+  await render();
+  await click("Trip budget");
+  await click("New record");
+  const draft = () => container.querySelector<HTMLTextAreaElement>(".named-create-form textarea");
+  setControlValue(draft()!, "Lunch");
+  state.user = null;
+  await click("Save record");
+  await settle(() => alertText() !== undefined);
+  state.user = "bob";
+  await click("Continue");
+  await click("Keep reviewing");
+  expect(container.querySelector("main.layout")?.hasAttribute("hidden")).toBe(true);
+  expect(draft()).toBeNull();
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  state.user = "alice";
+  await click("Continue");
+  expect(draft()?.value).toBe("Lunch");
+  expect(named("Try again")).toBeDefined();
+  expect(
+    answer.mock.calls.filter(
+      ([, init]) => init?.body && JSON.parse(String(init.body)).operation === "collectionCreate",
+    ),
+  ).toHaveLength(1);
+});
+
+it.each(["refusal", "Continue", "sign-in"])(
+  "ignores an old %s account reply after someone else signs in",
+  async (source) => {
+    const state = {
+      user: "alice" as string | null,
+      refusal: () => jsonResponse({ ok: false }, 404),
+      edits: [],
+    };
+    const answer = listInvitation(state);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let hold = false,
+      asked = false;
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = init?.body && JSON.parse(String(init.body));
+      if (body?.operation === "collectionCreate") {
+        sent.push(body.args.idempotencyKey);
+        return state.refusal();
+      }
+      const response = await answer(input, init);
+      if (hold && String(input) === "/api/account/session") {
+        hold = false;
+        asked = true;
+        await held;
+      }
+      return response;
+    });
+    await render();
+    await click("Trip budget");
+    await click("New record");
+    const draft = () => container.querySelector<HTMLTextAreaElement>(".named-create-form textarea");
+    setControlValue(draft()!, "Lunch");
+    hold = source === "refusal";
+    if (!hold) state.user = null;
+    await click("Save record");
+    if (source !== "refusal") {
+      await settle(() => alertText() !== undefined);
+      hold = true;
+      if (source === "sign-in") {
+        setControlValue(container.querySelector('input[name="email"]')!, "alice@example.test");
+        setControlValue(container.querySelector('input[name="password"]')!, "secret");
+        await act(async () => named("Sign in")!.click());
+      } else {
+        state.user = "alice";
+        await act(async () => named("Continue")!.click());
+      }
+    }
+    await settle(() => asked);
+    state.user = "bob";
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"));
+      window.dispatchEvent(new Event("pageshow"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    if (source === "refusal") await click("Keep reviewing");
+    await act(async () => release());
+    expect(container.querySelector("main.layout")?.hasAttribute("hidden")).toBe(true);
+    expect(draft()).toBeNull();
+    expect(sent).toHaveLength(1);
+    state.user = "alice";
+    await click("Continue");
+    expect(draft()?.value).toBe("Lunch");
+    await click("Try again");
+    expect(sent).toEqual([expect.any(String), sent[0]]);
+  },
+);
+
+it.each(["alice", "bob", "another tab"])(
+  "only resumes an invitation picker for the draft owner after signing in as %s",
+  async (user) => {
+    const state = {
+      user: "alice" as string | null,
+      refusal: () => jsonResponse({ ok: false }, 404),
+      edits: [],
+    };
+    const answer = listInvitation(state);
+    const uploads: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/collection-attachment/upload")) {
+        uploads.push(state.user);
+        return jsonResponse({
+          ok: true,
+          result: {
+            file: { fileId: "file_9999999999999999", name: "receipt.pdf" },
+            replayed: false,
+          },
+        });
+      }
+      return answer(input, init);
+    });
+    await render();
+    await click("Trip budget");
+    await click("New record");
+    const draft = () => container.querySelector<HTMLTextAreaElement>(".named-create-form textarea");
+    setControlValue(draft()!, "Lunch");
+    const picker = container.querySelector<HTMLInputElement>("input[type=file]")!;
+    await act(async () => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    Object.defineProperty(picker, "files", {
+      value: [new File(["data"], "receipt.pdf", { type: "application/pdf" })],
+    });
+    await act(async () => {
+      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    state.user = user === "another tab" ? "bob" : null;
+    await act(async () => {
+      window.dispatchEvent(new Event("pageshow"));
+    });
+    if (user !== "another tab") await settle(() => alertText() !== undefined);
+    expect(draft()).toBeNull();
+    expect(uploads).toEqual([]);
+    if (user !== "another tab") await signInAs(user + "@example.test");
+    if (user !== "alice") {
+      expect(container.querySelector("dialog")).not.toBeNull();
+      await click("Keep reviewing");
+      await act(async () => {
+        window.dispatchEvent(new Event("pagehide"));
+        window.dispatchEvent(new Event("pageshow"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(uploads).toEqual([]);
+      expect(draft()).toBeNull();
+      expect(container.querySelector("main.layout")?.hasAttribute("hidden")).toBe(true);
+      await signInAs("alice@example.test");
+    }
+    expect(draft()?.value).toBe("Lunch");
+    expect(uploads).toEqual(["alice"]);
+    expect(container.textContent).toContain("receipt.pdf");
+  },
+);

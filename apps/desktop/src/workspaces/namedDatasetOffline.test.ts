@@ -75,7 +75,7 @@ async function fixture() {
     status = 200,
     token = fingerprint,
     generation = 1;
-  const relayResponse = vi.fn(async (_credentials: unknown, path: string) => {
+  const relayResponse = vi.fn(async (_credentials: unknown, path: string, _init: RequestInit) => {
     if (offline) throw new NamedDatasetOfflineError("fetch failed");
     return Response.json(
       status === 200
@@ -120,6 +120,7 @@ async function fixture() {
     directory,
     data,
     cache,
+    relayResponse,
     onAccessChanged,
     registry: () => registry,
     offline(value = true) {
@@ -161,10 +162,51 @@ it("saves only exact authorized result pages across restart, with honest stale s
     /not saved/,
   );
   await expect(f.data().invoke({ ...invocation, operationId: id(5) })).rejects.toThrow(/offline/);
+  await expect(f.data().invoke({ ...invocation, undoOf: id(6) })).rejects.toThrow(/offline/);
   const bytes = await readFile(join(f.directory, "pages.json"), "utf8");
   expect(bytes).toContain("Sarah");
   for (const forbidden of ["private-token", "operationSource", "schemaSql", "history", "retry"])
     expect(bytes).not.toContain(forbidden);
+});
+
+it("recognizes only the old relay's strict rejection of a guest Undo without changing access or sending again", async () => {
+  const f = await fixture();
+  const data = f.data();
+  await data.describe(id(1));
+  const edit = {
+    ...invocation,
+    operationId: id(5),
+    input: { id: "B19", expectedVersion: 2, values: { [id(3)]: "Mon AM" } },
+    idempotencyKey: id(6),
+  };
+  const undo = { ...edit, undoOf: id(7) };
+  const strict = { ok: false, code: "bad_request", error: "Invalid dataset request." };
+  f.relayResponse.mockClear().mockResolvedValueOnce(Response.json(strict, { status: 400 }));
+  await expect(data.invoke(undo)).rejects.toMatchObject({
+    refusal: { code: "undo_unsupported", message: expect.stringMatching(/update.*server/i) },
+  });
+  expect(f.relayResponse).toHaveBeenCalledOnce();
+  const [, path, init] = f.relayResponse.mock.calls[0]!;
+  expect(path).toBe(`/sync/shares/share/datasets/${id(1)}/invoke`);
+  expect(JSON.parse(String(init.body))).toMatchObject({ idempotencyKey: id(6), undoOf: id(7) });
+
+  const unknown = "The sharing server returned 400. Try again.";
+  f.relayResponse.mockResolvedValueOnce(Response.json(strict, { status: 400 }));
+  await expect(data.invoke(edit)).rejects.toThrow(unknown);
+  for (const response of [
+    new Response("Bad gateway", { status: 400 }),
+    new Response(" ".repeat(8192) + JSON.stringify(strict), { status: 400 }),
+    Response.json({ code: "bad_request", error: "Bad input" }, { status: 400 }),
+    Response.json({ error: strict.error }, { status: 400 }),
+    Response.json({ ...strict, code: "proxy" }, { status: 400 }),
+  ]) {
+    f.relayResponse.mockResolvedValueOnce(response);
+    await expect(data.invoke(undo)).rejects.toThrow(unknown);
+  }
+  expect(f.onAccessChanged).not.toHaveBeenCalled();
+  await f.restart();
+  f.offline();
+  expect(await f.data().describe(id(1))).toEqual(description);
 });
 
 it("requires a connection to upload or open attachments", async () => {

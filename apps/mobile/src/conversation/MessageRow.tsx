@@ -165,6 +165,9 @@ export const MessageRow = memo(function MessageRow({
         {message.title ? (
           <Words segments={message.title} theme={theme} style={styles.postTitle} />
         ) : null}
+        {message.replyContext ? (
+          <ReplyReference label={message.replyContext} theme={theme} />
+        ) : null}
         {deleted ? (
           <DeletedLine theme={theme} />
         ) : message.body.length > 0 ? (
@@ -1012,6 +1015,20 @@ function AgentTarget({
   );
 }
 
+function ReplyReference({ label, theme }: { label: string; theme: Theme }) {
+  const lines = useLineClamp(2);
+  return (
+    <Text
+      style={[styles.replyContext, { color: theme.muted }]}
+      numberOfLines={lines}
+      accessible
+      accessibilityLabel={label}
+    >
+      {label}
+    </Text>
+  );
+}
+
 function Body({ segments, theme }: { segments: readonly Segment[]; theme: Theme }) {
   const blocks = useMemo(
     () => (segments.some((segment) => "file" in segment) ? bodyBlocks(segments) : null),
@@ -1100,6 +1117,7 @@ const styles = StyleSheet.create({
   author: { fontSize: 15, fontWeight: "600" },
   time: { fontSize: 12, fontVariant: ["tabular-nums"] },
   body: { fontSize: 16, lineHeight: 22 },
+  replyContext: { fontSize: 15, lineHeight: 20 },
   deleted: { flexDirection: "row", alignItems: "center", gap: 6 },
   deletedText: { fontSize: 15, lineHeight: 22 },
   postTitle: { fontSize: 16, lineHeight: 22, fontWeight: "600" },

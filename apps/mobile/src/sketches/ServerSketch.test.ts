@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createHash } from "node:crypto";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import {
   act,
@@ -212,6 +213,24 @@ let server: {
   lost: string[];
   saved: string[][];
   saving?: Promise<void>;
+  /** Holds up a Save's answer once it is saved, and the feed says so. */
+  answering?: Promise<void>;
+  /** Changes published, which the feed answers once the app runs in front. */
+  log: number;
+  wake: () => void;
+  /** A server from before scenes had revisions. */
+  older?: boolean;
+  /** Takes the next Save, but its answer never arrives. */
+  drops?: boolean;
+  /** Whole scenes sent. */
+  scenes: number;
+  /** Refuses every Save's elements. */
+  refuses?: boolean;
+  signedOut?: boolean;
+  /** Elements that each Save sent. */
+  sent: string[][];
+  /** What someone else does just before each Save arrives. */
+  meanwhile: (() => void)[];
 };
 let shown: boolean;
 let screen: HTMLElement;
@@ -235,7 +254,19 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   disk = keptDisk();
-  server = { objectId: "sketch", reads: 0, scene: [], missingAssets: 0, lost: [], saved: [] };
+  server = {
+    objectId: "sketch",
+    reads: 0,
+    scene: [],
+    missingAssets: 0,
+    lost: [],
+    saved: [],
+    scenes: 0,
+    log: 1,
+    wake() {},
+    sent: [],
+    meanwhile: [],
+  };
   world.objectId = undefined;
   world.path = "Plan.excalidraw";
   world.pages = [];
@@ -249,6 +280,12 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+/** The server has a change, and its feed says so. */
+function publish() {
+  server.log += 1;
+  server.wake();
+}
+
 /** One run of the app, open at the sketch, with its web view loaded unless `load` is false. */
 async function launch(load = true): Promise<Page> {
   await unmount?.();
@@ -257,36 +294,82 @@ async function launch(load = true): Promise<Page> {
   listeners = new Set();
   const client = {
     async send(_method: string, url: string, read: (body: unknown) => unknown, body: unknown) {
-      const scene = () => ({
-        ok: true,
-        path: "Plan.excalidraw",
-        objectId: server.objectId,
-        elements: server.scene,
-        appState: {},
-        files: {},
-        missingAssets: server.missingAssets,
-        ...(server.readOnly ? { readOnly: true } : {}),
-      });
+      if (url.includes("/ops/changes?")) {
+        if (url.includes(`since=0.${server.log}.0`))
+          await new Promise<void>((resolve) => (server.wake = resolve));
+        const changed = { files: [server.objectId], fileListUnchanged: true };
+        return read({ ok: true, cursor: `0.${server.log}.0`, changed });
+      }
+      const { revision: held } = body as { revision?: string };
+      if (server.older && held !== undefined) throw new ServerError("refused", 400, "bad_request");
+      const revision = (elements = server.scene) =>
+        createHash("sha256")
+          .update(JSON.stringify([server.objectId, elements]))
+          .digest("base64url");
+      const scene = () => {
+        server.scenes += 1;
+        return {
+          ok: true,
+          path: "Plan.excalidraw",
+          objectId: server.objectId,
+          elements: server.scene,
+          appState: {},
+          files: {},
+          missingAssets: server.missingAssets,
+          ...(server.readOnly ? { readOnly: true } : {}),
+          ...(server.older || server.readOnly ? {} : { revision: revision() }),
+        };
+      };
       if (url.endsWith("/saveSketch")) {
         const { elements } = body as { elements: Stroke[] };
+        server.sent.push(elements.map((each) => each.id));
+        server.meanwhile.shift()?.();
+        if (server.refuses) throw new ServerError("refused", 400, "bad_request");
+        if (held !== undefined && held !== revision())
+          return read({ ok: true, result: { ok: false, refusal: "stale" } });
+        const before = server.scene;
         server.saved.push(elements.map((each) => each.id));
         await server.saving;
         const took = elements.filter((each) => !server.lost.includes(each.id));
         const ids = new Set(took.map((each) => each.id));
         server.scene = [...server.scene.filter((each) => !ids.has(each.id)), ...took];
-        return read({ ok: true, result: { ...scene(), lostElementIds: server.lost } });
+        const saved = server.scene;
+        publish();
+        await server.answering;
+        if (server.drops) {
+          server.drops = false;
+          throw new ServerError("offline");
+        }
+        const after = new Set(saved.map((each) => each.id));
+        const now =
+          held === undefined
+            ? scene()
+            : {
+                ok: true,
+                base: held,
+                revision: revision(saved),
+                changed: saved.filter((each) => !took.includes(each)),
+                removed: before.map((each) => each.id).filter((id) => !after.has(id)),
+                appState: {},
+              };
+        return read({ ok: true, result: { ...now, lostElementIds: server.lost } });
       }
       if (!url.endsWith("/readSketch")) throw new Error(`Not in this test: ${url}`);
       server.reads += 1;
+      const cursor = `0.${server.log}.0`;
       await server.slow;
       if (server.down) throw new ServerError("offline");
-      const result = server.refusal ? { ok: false, refusal: server.refusal } : scene();
-      return read({ ok: true, cursor: "0.1.0", result });
+      const result = server.refusal
+        ? { ok: false, refusal: server.refusal }
+        : held !== undefined && held === revision()
+          ? { ok: true, unchanged: true, revision: held }
+          : scene();
+      return read({ ok: true, cursor, result });
     },
   } as unknown as ServerClient;
   const signIn = {
     client,
-    isCurrent: () => true,
+    isCurrent: () => !server.signedOut,
     origin: "https://example.test",
     userId: "someone",
   } as unknown as SignIn;
@@ -385,7 +468,10 @@ it("lets saved changes go, even when the page posts them late", async () => {
   const first = await launch();
   await draw(first, "stroke");
   const before = { turn: first.handed!.turn, strokes: first.strokes };
+  const lists = vi.spyOn(views.files, "read");
   await save();
+  // The feed says when a Save adds a file. No other Save changes the list.
+  expect(lists).not.toHaveBeenCalled();
   expect(kept()).toEqual([]);
   first.strokes = before.strokes;
   await act(async () => first.postDraft(before.turn));
@@ -545,21 +631,224 @@ it("gives a canvas under another screen no first answer either", async () => {
   expect(open.refreshed).toMatchObject({ fresh: true, elements: [{ id: "theirs", version: 8 }] });
 });
 
-it("says that someone changed the same element before a Save replaces their edit", async () => {
+const SERVERS = [
+  ["this", false],
+  ["an older", true],
+] as const;
+it.each(SERVERS)(
+  "says that someone changed the same element before a Save replaces their edit, on %s server",
+  async (_server, older) => {
+    server.older = older;
+    const open = await launch();
+    await draw(open, "shape");
+    // No feed answer has told the phone yet.
+    server.scene = [theirs("shape", 8)];
+    await save();
+    expect(server.saved).toEqual([]);
+    expect(screen.textContent).toContain(workspaceWords.sketchSaveConflict(1));
+    expect(kept()).toEqual([["sketch", ["shape"]]]);
+    // They change it again before the next tap.
+    server.scene = [theirs("shape", 9)];
+    await save();
+    expect(server.saved).toEqual([]);
+    await save();
+    expect(server.saved).toEqual([["shape"]]);
+  },
+);
+
+it.each(SERVERS)(
+  "saves once more, without a warning, when the answer to a Save was lost, on %s server",
+  async (_server, older) => {
+    server.older = older;
+    const open = await launch();
+    await draw(open, "stroke");
+    server.drops = true;
+    await save();
+    expect(kept()).toEqual([["sketch", ["stroke"]]]);
+    await save();
+    expect(server.saved).toEqual([["stroke"], ["stroke"]]);
+    expect(screen.textContent).toBe("");
+    expect(kept()).toEqual([]);
+  },
+);
+
+it("gets no whole scene for a Save unless the sketch changed elsewhere, and then one", async () => {
+  server.scene = [theirs("theirs", 1), theirs("deleted", 1)];
+  const open = await launch();
+  await draw(open, "one");
+  server.scenes = 0;
+  await save();
+  expect(server.scenes).toBe(0);
+  expect(open.handed?.elements.map((e) => e.id).sort()).toEqual(["deleted", "one", "theirs"]);
+  await draw(open, "two");
+  // No feed answer has told the phone yet.
+  server.scene = [theirs("theirs", 2), ...server.scene.filter((e) => e.id === "one")];
+  await save();
+  expect(server.scenes).toBe(1);
+  expect(server.saved).toEqual([["one"], ["two"]]);
+  expect(open.handed?.elements).toHaveLength(3);
+  expect(open.handed?.elements).toEqual(expect.arrayContaining(server.scene));
+});
+
+/** A Save that the server has taken and the feed has reported, with its answer still on the way. */
+async function saveAheadOfAnswer() {
+  const open = await launch();
+  await act(async () => openWorkspace().resume());
+  await draw(open, "mine");
+  let answer = () => {};
+  server.answering = new Promise((resolve) => (answer = resolve));
+  server.reads = server.scenes = 0;
+  await save();
+  expect(server.saved).toEqual([["mine"]]);
+  return { open, answer };
+}
+
+it("doesn't download the sketch again when the feed reports a Save before its answer comes", async () => {
+  const { open, answer } = await saveAheadOfAnswer();
+  expect(server.reads).toBe(0);
+  answer();
+  await settle();
+  expect(open.handed?.elements.map((e) => e.id)).toEqual(["mine"]);
+  expect([server.reads, server.scenes]).toEqual([1, 0]);
+  // The next change is read as soon as the feed reports it.
+  server.scene = [...server.scene, theirs("theirs", 1)];
+  publish();
+  await settle();
+  expect(open.refreshed?.elements.map((e) => e.id)).toEqual(["mine", "theirs"]);
+  expect([server.reads, server.scenes]).toEqual([2, 1]);
+});
+
+it.each(["answers", "fails", "is left"])(
+  "still takes an edit from elsewhere that the feed reports during a Save that %s",
+  async (how) => {
+    const { open, answer } = await saveAheadOfAnswer();
+    server.scene = [...server.scene, theirs("theirs", 1)];
+    publish();
+    await settle();
+    expect(server.reads).toBe(0);
+    if (how === "is left") {
+      await unmount?.();
+      answer();
+      await settle();
+      await mount();
+      expect((await page()).handed?.elements.map((e) => e.id)).toEqual(["mine", "theirs"]);
+      return;
+    }
+    server.drops = how === "fails";
+    answer();
+    await settle();
+    expect(open.refreshed?.elements.map((e) => e.id)).toEqual(["mine", "theirs"]);
+  },
+);
+
+it("saves as before on a server that went back to an older version", async () => {
+  const open = await launch();
+  await draw(open, "stroke");
+  server.older = true;
+  await save();
+  expect(server.saved).toEqual([["stroke"]]);
+  expect(kept()).toEqual([]);
+  expect(screen.textContent).toBe("");
+});
+
+it("never saves over a sketch that changes before each try, and says so", async () => {
   const open = await launch();
   await draw(open, "shape");
-  // No feed answer has told the phone yet.
-  server.scene = [theirs("shape", 8)];
+  const other = (version: number) => () => (server.scene = [theirs("other", version)]);
+  server.meanwhile = [other(1), other(2), other(3)];
   await save();
+  expect(server.sent).toHaveLength(3);
   expect(server.saved).toEqual([]);
-  expect(screen.textContent).toContain(workspaceWords.sketchSaveConflict(1));
   expect(kept()).toEqual([["sketch", ["shape"]]]);
-  // They change it again before the next tap.
-  server.scene = [theirs("shape", 9)];
+  expect(world.actions.get(workspaceWords.sketchSaveFailed)).toBeTypeOf("function");
+  // Two stale answers, then an edit to the same element before the third try.
+  server.meanwhile = [other(4), other(5), () => (server.scene = [theirs("shape", 8)])];
   await save();
   expect(server.saved).toEqual([]);
+  expect(kept()).toEqual([["sketch", ["shape"]]]);
+  expect(screen.textContent).toContain(workspaceWords.sketchSaveConflict(1));
+});
+
+const AWAY = [
+  ["missing", { refusal: "missing" }, workspaceWords.sketchChangedElsewhere],
+  ["another file", { objectId: "another" }, workspaceWords.sketchChangedElsewhere],
+  ["in conflict", { readOnly: true }, workspaceWords.sketchConflictReadOnly],
+] as const;
+it.each(
+  AWAY.flatMap(([state, ...rest]) => [
+    [state, "stale", ...rest] as const,
+    [state, "refused", ...rest] as const,
+  ]),
+)(
+  "stops when the sketch is %s for a moment after a Save is %s",
+  async (_state, turnedDown, away, text) => {
+    const open = await launch();
+    await draw(open, "shape");
+    server.refuses = turnedDown === "refused";
+    const back = () => {
+      server.refuses = false;
+      delete server.refusal;
+      delete server.readOnly;
+      server.objectId = "sketch";
+      server.scene = [theirs("shape", 8)];
+    };
+    server.meanwhile = [
+      () => Object.assign(server, { scene: [theirs("other", 1)], ...away }),
+      // Back before a second try would arrive.
+      back,
+    ];
+    await save();
+    expect(server.sent).toEqual([["shape"]]);
+    expect(server.saved).toEqual([]);
+    expect(kept()).toEqual([["sketch", ["shape"]]]);
+    expect(screen.textContent).toContain(`${workspaceWords.sketchSaveFailed} ${text}`);
+    back();
+    server.meanwhile = [];
+    await save();
+    expect(server.saved).toEqual([]);
+    expect(screen.textContent).toContain(workspaceWords.sketchSaveConflict(1));
+  },
+);
+
+it("reads the sketch once for each Save turned down, and not at all once signed out", async () => {
+  const open = await launch();
+  await draw(open, "stroke");
+  server.reads = 0;
+  server.meanwhile = [
+    () => (server.scene = [theirs("other", 1)]),
+    () => {
+      server.older = true;
+      throw new ServerError("refused", 400, "bad_request");
+    },
+  ];
   await save();
-  expect(server.saved).toEqual([["shape"]]);
+  expect(server.saved).toEqual([["stroke"]]);
+  // One for each, and the refresh.
+  expect(server.reads).toBe(3);
+
+  server.older = false;
+  await reread();
+  await draw(open, "later");
+  server.reads = 0;
+  server.meanwhile = [
+    () => {
+      server.scene = [theirs("other", 2)];
+      server.signedOut = true;
+    },
+  ];
+  await save();
+  expect(server.sent.at(-1)).toEqual(["later"]);
+  expect(server.reads).toBe(0);
+});
+
+it("sends a Save that the server refuses once, and keeps its changes", async () => {
+  const open = await launch();
+  await draw(open, "stroke");
+  server.refuses = true;
+  await save();
+  expect(server.sent).toEqual([["stroke"]]);
+  expect(world.actions.get(workspaceWords.sketchSaveFailed)).toBeTypeOf("function");
+  expect(kept()).toEqual([["sketch", ["stroke"]]]);
 });
 
 it("can't discard changes that a Save is already sending", async () => {
@@ -570,7 +859,7 @@ it("can't discard changes that a Save is already sending", async () => {
   const strip = workspaceWords.sketchSaveConflict(1);
   expect(world.actions.get(strip)).toBeTypeOf("function");
   let answer = () => {};
-  server.slow = new Promise((resolve) => (answer = resolve));
+  server.saving = new Promise((resolve) => (answer = resolve));
   const discard = world.actions.get(strip);
   await live(() => {
     world.save?.();
@@ -604,6 +893,10 @@ it("says again that pictures are missing only when their number changes", async 
   await act(async () => world.actions.get(strip)?.());
   await editElsewhere(theirs("theirs", 1));
   expect(screen.textContent).not.toContain(strip);
+  // The sketch is the same, but the server has found one of them.
+  server.missingAssets = 1;
+  await reread();
+  expect(screen.textContent).toContain(workspaceWords.sketchAssetsMissing(1));
 });
 
 it("shows the file that replaced the sketch once nothing is unsaved", async () => {

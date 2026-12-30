@@ -60,6 +60,7 @@ import {
 import { ChangeGlow, SeenWidgetProvider } from "./ChangeGlow";
 import type { SeenCanvas } from "./seen";
 import { useCardMotion } from "./cardMotion";
+import { CanvasReadableProvider, openNow } from "./openNear";
 import { usePeek } from "./peek";
 import { flyToTab } from "./tabFlight";
 import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
@@ -69,7 +70,7 @@ import { AgentLight } from "./AgentLight";
 import { roomLink, SelectionCanvas } from "./SelectionCanvas";
 import { isTypingAhead } from "./typeAhead";
 import { WidgetFrame } from "./WidgetSettings";
-import type { MenuEntry } from "../ui/Menu";
+import type { MenuEntry, MenuItem } from "../ui/Menu";
 import { CanvasInk, InkFailed, type InkProps } from "./CanvasInkLayer";
 import type { CameraLink } from "./types";
 import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
@@ -92,8 +93,6 @@ export interface CanvasStageHandle {
   center(): Point;
   // Whether a pointer is moving the view or a widget right now.
   moving(): boolean;
-  // The selected widgets, in the canvas's own order.
-  selected(): readonly string[];
   // Shakes the title bars of widgets that could not do what was asked. False when none of them is in view.
   refuse(ids: readonly string[]): boolean;
 }
@@ -131,6 +130,9 @@ interface Props {
   canMove?(id: string): boolean;
   // Answers true once the canvas has it too.
   onReuse?(id: string, canvas: string): Promise<true | void>;
+  alsoOn?(id: string): MenuItem[];
+  onPeekJump?(): void;
+  onTidy?(ids: readonly string[]): void;
   onNewCanvas?(ids: readonly string[]): void;
   onAskInRoom?(references: readonly string[]): void;
   onExpand(id: string): void;
@@ -478,6 +480,7 @@ function CanvasStageInner(props: Props) {
     if (frame.current !== null) cancelAnimationFrame(frame.current);
     frame.current = null;
   }, []);
+  const peekLabel = useRef<HTMLDivElement>(null);
   const peek = usePeek({
     out() {
       const bounds = allBounds();
@@ -493,8 +496,12 @@ function CanvasStageInner(props: Props) {
     go(id) {
       const p = placements.find((item) => item.id === id);
       if (p && active()) {
+        props.onPeekJump?.();
         glideTo(fitCamera(rect(), [p], Math.max(1, live.current.zoom), props.tabs));
-        const head = cardElements.current.get(id)?.querySelector(".cv-head");
+        const card = cardElements.current.get(id);
+        // A tall note can land too far out to open by itself.
+        if (card) openNow(card);
+        const head = card?.querySelector(".cv-head");
         if (head)
           animate(
             head,
@@ -516,6 +523,11 @@ function CanvasStageInner(props: Props) {
       return top?.id;
     },
     mark(id) {
+      if (peekLabel.current) {
+        const title = id ? cardElements.current.get(id)?.querySelector(".cv-title") : null;
+        peekLabel.current.textContent =
+          (title?.querySelector(".cv-heading > span") ?? title)?.textContent ?? "";
+      }
       // As thick on screen however far out the canvas is.
       const width = `${3 / peeked.current.zoom}px`;
       for (const [key, { style }] of cardElements.current)
@@ -525,6 +537,12 @@ function CanvasStageInner(props: Props) {
   });
   // Where a peek is heading.
   const peeked = useRef(camera);
+  // A peek opens notes for where it stops, not for what passes on the way there and back.
+  const zoomToRead = () => {
+    if (motion.current?.saved) return 0;
+    const peeking = stage.current?.hasAttribute("data-cv-peek");
+    return peeking ? peeked.current.zoom : cameraLink.get().zoom;
+  };
   const stopPeek = peek.stop;
   const land = useCallback(() => {
     stopPeek();
@@ -731,7 +749,12 @@ function CanvasStageInner(props: Props) {
   const allBounds = () =>
     drawingBounds.current ? [...placements, { bounds: drawingBounds.current }] : placements;
   const fit = () => glideTo(fitCamera(rect(), allBounds(), 1, props.tabs), null);
-  const fitWidget = (p: Placement) => glideTo(fitCamera(rect(), [p], 3, props.tabs));
+  const fitSelection = () => {
+    const targets = selection.length ? selection : placements.filter((p) => p.id === activeId);
+    if (!targets.length) return false;
+    glideTo(fitCamera(rect(), targets, targets.length === 1 ? 3 : 1, props.tabs));
+    return true;
+  };
   const centerOn = (bounds: Bounds) =>
     glideTo(fitCamera(rect(), [{ bounds }], live.current.zoom, props.tabs));
   useImperativeHandle(props.ref, () => ({
@@ -792,7 +815,6 @@ function CanvasStageInner(props: Props) {
     fit,
     center: () => world(live.current, center()),
     moving: () => !!gesture.current,
-    selected: () => selection.map((p) => p.id),
   }));
 
   function applyCardStyle(id: string, bounds: Bounds | null) {
@@ -1341,9 +1363,7 @@ function CanvasStageInner(props: Props) {
     } else if (event.code === "Space") setHand(true);
     else if (event.shiftKey && event.code === "Digit1") fit();
     else if (event.shiftKey && event.code === "Digit2") {
-      const current = placements.find((p) => p.id === activeId);
-      if (!current) return;
-      fitWidget(current);
+      if (!fitSelection()) return;
     } else return;
     event.preventDefault();
   });
@@ -1628,11 +1648,23 @@ function CanvasStageInner(props: Props) {
       }}
     >
       {props.background}
-      {(props.onNewCanvas || (props.onAskInRoom && selection.some(roomLink))) &&
+      <div className="cv-peek-label cv-glass" ref={peekLabel} aria-hidden />
+      {(props.onTidy || props.onNewCanvas || (props.onAskInRoom && selection.some(roomLink))) &&
         selection.length > 0 &&
         !gestureKind && (
           <SelectionCanvas
             key={selection.map((p) => p.id).join(",")}
+            onFit={() => {
+              stage.current?.focus({ preventScroll: true });
+              fitSelection();
+            }}
+            onTidy={
+              props.onTidy &&
+              ((ids) => {
+                stage.current?.focus({ preventScroll: true });
+                props.onTidy?.(ids);
+              })
+            }
             action={newCanvasAction}
             askAction={askAction}
             onAsk={props.onAskInRoom && askInRoom}
@@ -1754,6 +1786,7 @@ function CanvasStageInner(props: Props) {
             >
               <WidgetFrame
                 actions={actions}
+                alsoOn={props.alsoOn && (() => props.alsoOn!(p.id))}
                 title={
                   <>
                     {(p.privateThread || p.decision || p.source?.kind === "room") && (
@@ -1883,7 +1916,11 @@ function CanvasStageInner(props: Props) {
   );
   return (
     <PortalOverlays.Provider value>
-      <CanvasVisible.Provider value={props.visible !== false}>{surface}</CanvasVisible.Provider>
+      <CanvasVisible.Provider value={props.visible !== false}>
+        <CanvasReadableProvider camera={cameraLink} zoom={zoomToRead} cards={placements.length}>
+          {surface}
+        </CanvasReadableProvider>
+      </CanvasVisible.Provider>
     </PortalOverlays.Provider>
   );
 }

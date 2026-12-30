@@ -37,7 +37,7 @@ import { useShowing, useVisible } from "../conversation/useVisible";
 import { DohcMark } from "../DohcMark";
 import { haptics } from "../haptics";
 import { SheetModal } from "../home/FileNameSheet";
-import { LandsOnCapture, useCaptureLanding } from "../home/captureLanding";
+import { useCaptureLanding } from "../home/captureLanding";
 import { useQuickCaptureSheet } from "../home/QuickCaptureSheet";
 import type { CaptureHome } from "../home/unsentCapture";
 import {
@@ -77,6 +77,7 @@ import { onScreen, roomJump, STAGE_PAD, type Extent, type WaitingRoom } from "./
 import { useCanvasSources } from "./sources/useCanvasSources";
 import { useChatsUnread } from "./useChatsUnread";
 import { AddWidget } from "./AddWidget";
+import { CanvasCard } from "./CanvasCard";
 import { placedKeys } from "./arrangement";
 import { targetOf, matches, type ReadyCanvas, type Target } from "./connected/widget";
 import { useAddWidget } from "./useAddWidget";
@@ -300,6 +301,14 @@ function Overview() {
         groupId: canvas.groupId,
       });
   };
+  const cardActions = useLatest({
+    open,
+    showChange(cardId: string) {
+      if (!visible || !current) return;
+      taps.cancel();
+      sources.openChange(cardId);
+    },
+  });
   const rows = useMemo(
     () => canvasRows(cards, width - 36 - insets.left - insets.right, fontScale),
     [cards, width, insets.left, insets.right, fontScale],
@@ -700,54 +709,37 @@ function Overview() {
                 }}
               >
                 {row.map((card) => {
-                  const isRoom = card.reference === "room";
                   const delta = card.bounds.y - Math.min(...row.map((c) => c.bounds.y));
                   const inset = Math.min(32, delta / 3);
-                  const change = isRoom ? null : sources.change(card.id);
-                  const widget = isRoom ? (
-                    <RoomWidget
-                      canvas={canvas}
-                      workspaceId={workspaceId}
-                      instance={instance}
-                      visible={visible}
-                      row={row[0]!.id}
-                      inset={inset}
-                      onWaiting={trackRoom}
-                      source={room}
-                      sticky={card.sticky}
-                      onPress={() => taps.tap("room")}
-                    />
+                  const flex =
+                    row.length > 1 ? Math.max(0.8, Math.min(1.2, card.bounds.width / 400)) : 1;
+                  return card.reference === "room" ? (
+                    <Settles key={card.id} landed={false} style={{ flex, marginTop: inset }}>
+                      <RoomWidget
+                        canvas={canvas}
+                        workspaceId={workspaceId}
+                        instance={instance}
+                        visible={visible}
+                        row={row[0]!.id}
+                        inset={inset}
+                        onWaiting={trackRoom}
+                        source={room}
+                        sticky={card.sticky}
+                        onPress={() => taps.tap("room")}
+                      />
+                    </Settles>
                   ) : (
-                    <Widget
+                    <CanvasCard
+                      key={card.id}
+                      id={card.id}
                       source={sources.source(card.id)}
                       sticky={card.sticky}
-                      change={change}
-                      onShowChange={() => {
-                        if (!visible || !current) return;
-                        taps.cancel();
-                        sources.openChange(card.id);
-                      }}
-                      onPress={() => open(card.id)}
+                      change={sources.change(card.id)}
+                      flex={flex}
+                      inset={inset}
+                      landing={incoming(card) ? landing : null}
+                      actions={cardActions}
                     />
-                  );
-                  return (
-                    <Settles
-                      key={card.id}
-                      landed={change?.landed ?? false}
-                      style={{
-                        flex:
-                          row.length > 1
-                            ? Math.max(0.8, Math.min(1.2, card.bounds.width / 400))
-                            : 1,
-                        marginTop: inset,
-                      }}
-                    >
-                      {incoming(card) ? (
-                        <LandsOnCapture landing={landing}>{widget}</LandsOnCapture>
-                      ) : (
-                        widget
-                      )}
-                    </Settles>
                   );
                 })}
               </View>

@@ -56,7 +56,7 @@ export interface CsvImportRow extends CsvPreviewRow {
 }
 export interface CsvImportPlan {
   formatVersion: 1;
-  scope: Omit<TransactionalInvoke, "input" | "idempotencyKey">;
+  scope: Omit<TransactionalInvoke, "input" | "idempotencyKey" | "undoOf" | "historyUndo">;
   rows: CsvImportRow[];
 }
 export type CsvInvoke = (
@@ -66,7 +66,7 @@ export type CsvInvoke = (
 
 /** Runs the plan's create action for these rows, and answers each one in order. */
 export type CsvInvokeMany = (
-  request: Omit<TransactionalInvoke, "input" | "idempotencyKey"> & {
+  request: CsvImportPlan["scope"] & {
     rows: Pick<TransactionalInvoke, "input" | "idempotencyKey">[];
   },
   signal: AbortSignal,

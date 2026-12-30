@@ -55,14 +55,12 @@ export type ChatThreadPort = Pick<
 
 // A reply sent at once, never through the pending sends, which may mark
 // questions answered.
-export type ChatThreadAnswer = Omit<
-  SendChatMessagePayload,
-  "workspaceId" | "messageId" | "sessionKey"
->;
+export type ChatThreadAnswer = Omit<SendChatMessagePayload, "workspaceId" | "sessionKey">;
 
 // Captured at send time so a Room can keep a partial result after it unmounts.
 export type TrackAnswer = (
   send: ChatThreadAnswer,
+  history?: readonly ChatMessageRecord[],
 ) => ((result: SendChatMessageResult | null) => void) | null;
 
 // What an answer's notices say.
@@ -702,8 +700,8 @@ export function useChatThreadView(input: {
   );
 
   // What an answer finds when it lands, or when its notice's Try again runs.
-  const now = useRef({ session, key, show, refresh, decisions: shown?.decisions });
-  now.current = { session, key, show, refresh, decisions: shown?.decisions };
+  const now = useRef({ session, key, show, refresh, shown });
+  now.current = { session, key, show, refresh, shown };
   const answer = useCallback(
     async (send: ChatThreadAnswer, words: ChatThreadAnswerWords) => {
       if (!open) return false;
@@ -712,7 +710,9 @@ export function useChatThreadView(input: {
         owner.current !== null &&
         now.current.session === from.session &&
         now.current.key === from.key;
-      const finish = send.resolves?.length ? latest.current.onAnswering?.(send) : undefined;
+      const finish = send.resolves?.length
+        ? latest.current.onAnswering?.(send, now.current.shown?.messages)
+        : undefined;
       if (finish === null) return false;
       let result: SendChatMessageResult;
       const sent = latest.current.widget;
@@ -735,7 +735,9 @@ export function useChatThreadView(input: {
       // Shows what saved, then tells the host each question it had shown open.
       const settle = (saved: ChatThreadSaved, resolved: readonly ChatDecisionRecord[]) => {
         const asked = new Set(
-          now.current.decisions?.flatMap((each) => (each.state === "open" ? [each.messageId] : [])),
+          now.current.shown?.decisions.flatMap((each) =>
+            each.state === "open" ? [each.messageId] : [],
+          ),
         );
         now.current.show({ ...saved, decisions: [...(saved.decisions ?? []), ...resolved] });
         for (const decision of resolved)

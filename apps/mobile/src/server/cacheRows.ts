@@ -667,12 +667,24 @@ function savedViewRow(row: Row): SavedView | null {
   return { ...meta, value };
 }
 
+const encoder = new TextEncoder();
+const COUNT_CHARS = 16 * 1024;
+/** Room for `COUNT_CHARS` at UTF-8's most, three bytes for each UTF-16 unit. */
+const counted = new Uint8Array(COUNT_CHARS * 3);
+
+/**
+ * The UTF-8 length of JSON text. The native encoder counts far faster than a loop in Hermes, and a part at a time keeps
+ * a 10 MB view from needing a second copy. JSON.stringify escapes lone surrogates, so each one here is half of a pair.
+ */
 function utf8Bytes(text: string): number {
-  let bytes = text.length;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    // Two bytes for U+0080 to U+07FF, three to U+FFFF, and four for a surrogate pair, two for each half.
-    if (code >= 0x80) bytes += code < 0x800 || (code >= 0xd800 && code <= 0xdfff) ? 1 : 2;
+  let bytes = 0;
+  for (let start = 0; start < text.length;) {
+    let end = start + COUNT_CHARS;
+    const code = text.charCodeAt(end - 1);
+    // A pair split between two parts would count as two replacement characters.
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+    bytes += encoder.encodeInto(text.slice(start, end), counted).written;
+    start = end;
   }
   return bytes;
 }

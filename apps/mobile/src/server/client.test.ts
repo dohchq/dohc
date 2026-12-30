@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listWorkspaces } from "./api";
-import { createServerClient, requestGenerations, ServerError } from "./client";
+import { createServerClient, REQUEST_TIMEOUT_MS, requestGenerations, ServerError } from "./client";
+import { asked, COPY_READ_HOLDS_MS, COPY_READS_AT_ONCE } from "./readLane";
 import { deferred, testServer, type Answer } from "./testServer";
 
 const WORKSPACES = {
@@ -200,6 +201,109 @@ describe("the server client", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("reads of the relay's copy", () => {
+  function setup() {
+    const server = testServer();
+    const signIn = new AbortController();
+    const c = client(server, { signal: signIn.signal });
+    const sent = () => server.calls.map((call) => call.path.slice(1));
+    const send = (name: string, options: object, answer: Answer | (() => Promise<Answer>)) => {
+      server.on("POST", `/${name}`, answer);
+      return c.send("POST", `/${name}`, () => true, {}, options);
+    };
+    const hung = () => new Promise<Answer>(() => {});
+    const read = (name: string, order: number, signal?: AbortSignal, answer = hung) =>
+      send(name, { turn: { order }, signal }, answer).catch((error: ServerError) => error.problem);
+    const fill = () => {
+      for (let n = 0; n < COPY_READS_AT_ONCE; n += 1) void read(`held-${n}`, 0);
+    };
+    return { c, signIn, sent, send, hung, read, fill };
+  }
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it("that hang hold up the next for a moment, which doesn't count toward its timeout, and nothing else", async () => {
+    const { sent, send, hung, read, fill } = setup();
+    fill();
+    await vi.advanceTimersByTimeAsync(0);
+    let problem: unknown = null;
+    void read("next", 1).then((found) => (problem = found));
+    void send("write", {}, hung).catch(() => {});
+    await vi.advanceTimersByTimeAsync(COPY_READ_HOLDS_MS - 1);
+    expect(sent()).toHaveLength(COPY_READS_AT_ONCE + 1);
+    expect(sent()).toContain("write");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sent().at(-1)).toBe("next");
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 1);
+    expect(problem).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(problem).toBe("offline");
+  });
+
+  it("that answer after their place expired free nobody else's", async () => {
+    const { sent, read, fill } = setup();
+    const late = deferred<Answer>();
+    void read("late", 2, undefined, () => late.promise);
+    for (let n = 1; n < COPY_READS_AT_ONCE; n += 1) void read(`first-${n}`, 2);
+    fill();
+    await vi.advanceTimersByTimeAsync(COPY_READ_HOLDS_MS);
+    expect(sent()).toHaveLength(2 * COPY_READS_AT_ONCE);
+    void read("next", 1);
+    late.resolve({ status: 200, body: {} });
+    await vi.advanceTimersByTimeAsync(COPY_READ_HOLDS_MS - 1);
+    expect(sent()).not.toContain("next");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sent()).toContain("next");
+  });
+
+  it("don't count a long wait for their turn as a slow link", async () => {
+    const { c, sent, send, read } = setup();
+    for (let n = 0; n < 6 * COPY_READS_AT_ONCE; n += 1) void read(`held-${n}`, 1);
+    const last = send("last", { turn: { order: 0 } }, { status: 200, body: {} });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(sent()).not.toContain("last");
+    await vi.advanceTimersByTimeAsync(COPY_READ_HOLDS_MS);
+    await last;
+    expect(c.slowLink?.()).toBe(false);
+  });
+
+  it("give their place up at once when cancelled, and are never sent once the sign-in ends", async () => {
+    const { signIn, sent, read, fill } = setup();
+    const closing = new AbortController();
+    void read("closed", 1, closing.signal);
+    fill();
+    await vi.advanceTimersByTimeAsync(0);
+    const left = new AbortController();
+    const waiting = read("left", 0, left.signal);
+    const unsent = read("unsent", 0);
+    left.abort();
+    expect(await waiting).toBe("cancelled");
+    expect(sent()).toEqual(["closed", "held-0", "held-1", "held-2"]);
+    closing.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent().slice(4)).toEqual(["held-3"]);
+    signIn.abort();
+    await vi.advanceTimersByTimeAsync(COPY_READ_HOLDS_MS);
+    expect(await unsent).toBe("cancelled");
+    expect(sent()).toHaveLength(5);
+  });
+
+  it("all get their turn while newer screens keep reading", async () => {
+    const { sent, send, read } = setup();
+    let busy = true;
+    const slowly = () =>
+      new Promise<Answer>((done) => setTimeout(() => done({ status: 200, body: {} }), 200));
+    const again = async (name: string) => {
+      while (busy) await send(name, { turn: asked() }, slowly);
+    };
+    void read("oldest", 0);
+    for (let n = 0; n < 2 * COPY_READS_AT_ONCE; n += 1) void again(`top-${n}`);
+    await vi.advanceTimersByTimeAsync(2 * COPY_READ_HOLDS_MS);
+    busy = false;
+    expect(sent()).toContain("oldest");
   });
 });
 

@@ -116,34 +116,38 @@ export function NoWorkspace() {
 }
 
 /**
- * A chat or page that could not be read, in place of it, as the desktop's empty state: a failure draws the triangle in
- * danger and offers Try again; something that's gone draws the dohc mark and offers nothing.
+ * A failed read shows a warning. Something that's gone shows the dohc mark, even when the
+ * screen lets the person refresh to check whether access has returned.
  */
 export function ScreenFailure({
   text,
   cause,
   onRetry,
+  retryLabel = noticesWords.tryAgain,
+  status = onRetry ? "failed" : "gone",
 }: {
   text: string;
   cause?: string;
   onRetry?(): void;
+  retryLabel?: string;
+  status?: "failed" | "gone";
 }) {
   const theme = useTheme();
   return (
     <View style={styles.failure}>
-      {onRetry ? (
+      {status === "failed" ? (
         <TriangleAlert size={22} color={theme.danger} strokeWidth={1.9} />
       ) : (
         <DohcMark size={30} color={theme.line} />
       )}
       <Text
         style={[styles.failureText, { color: theme.muted }]}
-        accessibilityRole={onRetry ? "alert" : undefined}
+        accessibilityRole={status === "failed" ? "alert" : undefined}
       >
         {text}
       </Text>
       {cause ? <Text style={[styles.failureText, { color: theme.muted }]}>{cause}</Text> : null}
-      {onRetry ? <ActionPill label={noticesWords.tryAgain} onPress={onRetry} /> : null}
+      {onRetry ? <ActionPill label={retryLabel} onPress={onRetry} /> : null}
     </View>
   );
 }

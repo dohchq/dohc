@@ -3,7 +3,7 @@ import { parseApprovalAgent } from "@dohc/security-contract/approval-provenance"
 import { parseDatasetRevision, type DatasetRevision } from "@dohc/security-contract/dataset";
 import { verifyDatasetArtifacts } from "@dohc/security-contract/dataset-artifacts";
 import { preparedStatement, type DatasetScope, type JournalDb } from "./journal.js";
-import { datasetHistoryUndo } from "./dataset-history-undo.js";
+import { datasetHistoryUndo, HISTORY_RECEIPT_BYTES } from "./dataset-history-undo.js";
 import { createHash } from "node:crypto";
 import { RECOVERED_AUTOMATION_PREFIX, touched } from "./dataset-automation-claims.js";
 import type { RecoveryRole } from "./recovery-record.js";
@@ -107,7 +107,7 @@ export function readDatasetHistory(
 ) {
   const receipt = metadataOnly
     ? "NULL"
-    : "CASE WHEN length(CAST(e.result_json AS BLOB)) <= 16384 THEN e.result_json END";
+    : `CASE WHEN length(CAST(e.result_json AS BLOB)) <= ${HISTORY_RECEIPT_BYTES} THEN e.result_json END`;
   const part = [scope.workspaceId, scope.datasetId, before];
   // Each part stops at the changes a page can use instead of sorting all of History. Rule
   // checkpoints that changed nothing are still read on the way.

@@ -14,6 +14,8 @@ import { useBackCloses } from "../backCloses";
 import { useAskDiscardEdits, confirm } from "../confirm";
 import { useShowing } from "../conversation/useVisible";
 import { ActionPill } from "../notices/ActionPill";
+import { savedCreate } from "../server/phoneCollections";
+import { receivedCanvasPath } from "../server/receivedCanvases";
 import type {
   CollectionField,
   CollectionRecord,
@@ -87,6 +89,8 @@ export function useListChanges(
   );
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [receipt, setReceipt] = useState<"checking" | "saved" | null>(null);
+  const sending = useRef(false);
   const scroll = useRef<KeyboardAwareScrollViewRef>(null);
   const showing = useShowing(visible);
   const tableResult =
@@ -98,33 +102,67 @@ export function useListChanges(
   function close() {
     if (showing()() && !busy && signIn.isCurrent()) {
       if (outcome) return deletion.close(outcome);
+      setReceipt(null);
       setForm(null);
       setPending(null);
       setProblem(null);
     }
   }
+  async function checkRecord(write: Extract<ListWrite, { operation: "collectionCreate" }>) {
+    setReceipt("checking");
+    const answer = await savedCreate(
+      signIn.client,
+      { listsPath: receivedCanvasPath(shareId) + "/lists" },
+      write.args,
+    );
+    if (!signIn.isCurrent()) return null;
+    setReceipt(answer ? "saved" : null);
+    return answer;
+  }
   async function discard() {
-    if (busy || outcome?.sending) return;
+    if (busy || outcome?.sending || sending.current || !showing()() || !signIn.isCurrent()) return;
+    if (receipt === "saved") return close();
     const current = showing();
-    if (
-      pending || outcome?.retry
-        ? await confirm({
-            title: words.discardListChange,
-            message: words.discardListBody,
-            confirm: chatWords.discard,
-            destructive: true,
-          })
-        : !form || JSON.stringify(form.drafts) === form.opened || (await askDiscardEdits())
-    )
-      if (current()) close();
+    sending.current = true;
+    try {
+      const agreed =
+        pending || outcome?.retry
+          ? await confirm({
+              title: words.discardListChange,
+              message: words.discardListBody,
+              confirm: chatWords.discard,
+              destructive: true,
+            })
+          : !form || JSON.stringify(form.drafts) === form.opened || (await askDiscardEdits());
+      if (!agreed || !current() || !signIn.isCurrent()) return;
+      if (pending?.operation === "collectionCreate") {
+        const saved = await checkRecord(pending);
+        if (!signIn.isCurrent()) return;
+        if (saved) reload();
+        else {
+          setPending(null);
+          setForm(null);
+          setProblem(null);
+        }
+        return;
+      }
+      if (signIn.isCurrent()) close();
+    } finally {
+      sending.current = false;
+    }
   }
   useBackCloses(editing, () => void discard());
   usePreventRemove(editing, () => void discard());
 
   // A change on its way outlasts the screen being hidden: the server answers it, or it times out.
-  const sending = useRef(false);
   async function send(write: Change, reversible = false) {
-    if (!showing()() || sending.current || write.writeRevision !== revision || !signIn.isCurrent())
+    if (
+      !showing()() ||
+      receipt ||
+      sending.current ||
+      write.writeRevision !== revision ||
+      !signIn.isCurrent()
+    )
       return;
     const sizeProblem = listWriteProblem(write);
     if (sizeProblem) return setProblem(sizeProblem);
@@ -136,6 +174,12 @@ export function useListChanges(
     try {
       const answer = await writeList(signIn.client, shareId, write);
       if (!signIn.isCurrent()) return;
+      if (
+        answer.kind !== "saved" &&
+        pending?.operation === "collectionCreate" &&
+        (await checkRecord(pending)) !== false
+      )
+        return;
       if (answer.kind === "rulesChanged" && pending) return;
       setPending(null);
       if (answer.kind === "saved") {
@@ -245,6 +289,14 @@ export function useListChanges(
         </View>
       )}
     </KeyboardAwareScrollView>
+  ) : null;
+  const confirmation = receipt ? (
+    <View style={{ padding: 20, gap: 16 }}>
+      <Text accessibilityRole="alert" style={{ color: theme.ink }}>
+        {receipt === "checking" ? words.checkingRecord : words.recordAlreadySaved}
+      </Text>
+      {receipt === "saved" && <ActionPill label={words.acknowledgeRecord} onPress={close} />}
+    </View>
   ) : null;
   const editor =
     !outcome && editing && result !== null ? (
@@ -425,8 +477,8 @@ export function useListChanges(
     };
   }
   return {
-    editor: deleteNotice ?? editor,
-    busy: busy || !!outcome?.sending,
+    editor: deleteNotice ?? confirmation ?? editor,
+    busy: busy || receipt === "checking" || !!outcome?.sending,
     controls,
     deletion,
     unsupported,

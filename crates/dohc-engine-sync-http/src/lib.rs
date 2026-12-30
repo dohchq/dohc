@@ -6,7 +6,7 @@ mod quiet_limit;
 #[cfg(unix)]
 mod unix_socket;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -18,10 +18,10 @@ use dohc_engine_sync::{
     FileParts, FileUploadRequest, FileUploadResponse, HostedPullRequest, HostedPullResponse,
     HostedScope, KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse, KeyEnvelopeRequest,
     KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse, MAX_BLOB_DOWNLOAD_BATCH,
-    MAX_INGEST_BLOB_BYTES, MAX_PAYLOAD_JSON_BYTES, MAX_PULL_OPS, MAX_SHARE_BLOB_BATCH,
-    ObservedBytes, ProbeRequest, ProbeResponse, PullRequest, PullResponse, PushRequest,
-    PushResponse, RelayError, RelayTransport, ReplicationEnvelope, SMALL_BLOB_BYTES,
-    SeedClaimRequest, SeedClaimResult, ShareBlobRequest, ShareBlobUploadRequest,
+    MAX_BLOB_UPLOAD_BATCH, MAX_FILE_UPLOAD_BATCH, MAX_INGEST_BLOB_BYTES, MAX_PAYLOAD_JSON_BYTES,
+    MAX_PULL_OPS, MAX_SHARE_BLOB_BATCH, ObservedBytes, ProbeRequest, ProbeResponse, PullRequest,
+    PullResponse, PushRequest, PushResponse, RelayError, RelayTransport, ReplicationEnvelope,
+    SMALL_BLOB_BYTES, SeedClaimRequest, SeedClaimResult, ShareBlobRequest, ShareBlobUploadRequest,
     ShareCollectionWriteRequest, ShareCollectionWriteResponse, ShareLogPushRequest,
     ShareProposalChange, ShareProposalSubmitRequest, ShareProposalSubmitResponse,
     ShareReachSignatures, ShareReplicationEnvelope, ShareViewRequest, ShareViewResponse,
@@ -84,6 +84,16 @@ const MAX_IDLE_CONNECTIONS_PER_HOST: usize = MAX_SHARE_BLOB_BATCH;
 /// that each blob alone would meet.
 const MAX_SHARE_BLOB_BATCH_BYTES: usize = 1024 * 1024;
 const REQUEST_GZIP_MIN_BYTES: usize = 1024;
+/// How many files upload at once. A small file waits one round trip, whatever
+/// its size.
+const UPLOADS_AT_ONCE: usize = 8;
+/// How many files upload `MAX_BLOB_UPLOAD_BATCH` at once after more failed.
+const FILES_AFTER_FAILURE: usize = 512;
+
+/// How many of those files are left, by relay and token. A transport serves
+/// only one push, so it cannot remember this.
+static FAILED_UPLOADS: std::sync::Mutex<VecDeque<(u64, usize)>> =
+    std::sync::Mutex::new(VecDeque::new());
 const MAX_GZIP_CAPABILITY_ENTRIES: usize = 64;
 
 type GzipCapabilityCache =
@@ -103,6 +113,12 @@ fn normalize_http_endpoint_key(base_url: &str) -> String {
         .unwrap_or_default();
     let path = uri.path().trim_end_matches('/');
     format!("{scheme}://{authority}{path}")
+}
+
+fn failed_uploads() -> std::sync::MutexGuard<'static, VecDeque<(u64, usize)>> {
+    FAILED_UPLOADS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn touch_relay_gzip_flag(endpoint_key: &str, value: Option<bool>) -> std::sync::Arc<AtomicBool> {
@@ -844,33 +860,96 @@ impl HttpRelayTransport {
         )
     }
 
-    /// Sends a few files at once, for as long as they take over a slow link
-    /// while their bytes keep moving, and until `cancelled`.
+    /// Sends files, up to `UPLOADS_AT_ONCE` together, for as long as they take
+    /// over a slow link while their bytes keep moving, and until `cancelled`.
     pub fn upload_files_cancellable(
         &self,
         files: &[BlobUploadRequest],
         cancelled: impl Fn() -> bool + Sync,
     ) -> Result<(), RelayError> {
-        if files.is_empty() || files.len() > dohc_engine_sync::MAX_BLOB_UPLOAD_BATCH {
+        if files.is_empty() || files.len() > MAX_FILE_UPLOAD_BATCH {
             return Err(RelayError::InvalidResponse);
         }
         // They share one link.
         let limit = file_limit(files.iter().map(|file| file.bytes.len()).sum());
-        if let [file] = files {
-            return self.put_file(file, limit, &cancelled);
+        let at_once = self.uploads_at_once(files.len());
+        let sent = self.send_files(files, at_once, limit, &cancelled);
+        if sent.is_err() && at_once > MAX_BLOB_UPLOAD_BATCH && !cancelled() {
+            let account = self.upload_account();
+            let mut failed = failed_uploads();
+            failed.retain(|(other, _)| *other != account);
+            failed.truncate(63);
+            failed.push_front((account, FILES_AFTER_FAILURE));
         }
-        let cancelled = &cancelled;
+        sent
+    }
+
+    fn upload_account(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        (&self.endpoint_key, &self.token).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn uploads_at_once(&self, files: usize) -> usize {
+        if files <= MAX_BLOB_UPLOAD_BATCH {
+            return files;
+        }
+        let account = self.upload_account();
+        match failed_uploads().iter_mut().find(|(to, _)| *to == account) {
+            Some((_, left)) if *left > 0 => {
+                *left = left.saturating_sub(files);
+                MAX_BLOB_UPLOAD_BATCH
+            }
+            _ => files.min(UPLOADS_AT_ONCE),
+        }
+    }
+
+    /// Starts no file after one failed.
+    fn send_files(
+        &self,
+        files: &[BlobUploadRequest],
+        at_once: usize,
+        limit: Duration,
+        cancelled: &(impl Fn() -> bool + Sync),
+    ) -> Result<(), RelayError> {
+        let (next, failed) = (AtomicUsize::new(0), AtomicBool::new(false));
+        let send = || {
+            while !failed.load(Ordering::Relaxed)
+                && let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed))
+            {
+                let sent = if cancelled() {
+                    Err(RelayError::Partitioned)
+                } else {
+                    self.put_file(file, limit, cancelled)
+                };
+                if sent.is_err() {
+                    failed.store(true, Ordering::Relaxed);
+                    return sent;
+                }
+            }
+            Ok(())
+        };
+        if at_once == 1 {
+            return send();
+        }
         std::thread::scope(|scope| {
-            let jobs = files
-                .iter()
-                .map(|file| scope.spawn(move || self.put_file(file, limit, cancelled)))
-                .collect::<Vec<_>>();
+            let jobs = (0..at_once).map(|_| scope.spawn(send)).collect::<Vec<_>>();
             // Join every owned PUT before returning an error or allowing append.
             let results = jobs
                 .into_iter()
                 .map(|job| job.join().unwrap_or(Err(RelayError::InvalidResponse)))
                 .collect::<Vec<_>>();
-            results.into_iter().collect()
+            let worst =
+                results
+                    .into_iter()
+                    .filter_map(Result::err)
+                    .min_by_key(|error| match error {
+                        RelayError::Unauthorized => 0,
+                        RelayError::ServerBusy | RelayError::HttpStatus(408 | 429) => 2,
+                        _ => 1,
+                    });
+            worst.map_or(Ok(()), Err)
         })
     }
 

@@ -21,11 +21,11 @@ type Request = Parameters<typeof replyOf>[0];
 interface Tapped {
   readonly data: unknown;
   readonly reply: { readonly id: string; readonly text: string };
-  /** The account whose sign-in it was recovered for, or is being. */
-  owner: string | null;
+  /** The sign-in whose answer store is recovering the reply. */
+  signIn: SignIn | null;
   recovered: RecoveredReply | null;
-  /** Its words once they are on disk, or null when they aren't this account's or the outbox keeps them. */
-  words: string | null | undefined;
+  /** A copy has no destination. A dismissed or discarded copy also has no toast. */
+  words: string | { readonly copy: string | null } | null | undefined;
   problem: "unread" | "unsaved" | null;
   /** The person closed what said so. It is still tried. */
   dismissed: boolean;
@@ -36,7 +36,7 @@ interface Tapped {
 
 /**
  * The unsent replies whose alerts were tapped. iOS takes an alert down on the tap, and with it the only copy of the
- * words, so each is held from then until they are in its chat's draft on disk. It lives above every screen: a tap can
+ * words, so each is held from then until its answer or read-only copy is on disk. It lives above every screen: a tap can
  * come while the phone can't read its sign-in yet, and the next one must not replace it. Sign out forgets them all.
  */
 export function createTappedReplies(options: {
@@ -62,7 +62,8 @@ export function createTappedReplies(options: {
 
   function changed() {
     const left = signIn ? waiting().filter((each) => !each.dismissed) : [];
-    const unsaved = left.find((each) => each.problem === "unsaved")?.reply ?? null;
+    const unsaved =
+      left.find((each) => each.signIn === signIn && each.problem === "unsaved")?.reply ?? null;
     state = {
       unread: left
         .filter((each) => closed || each.problem === "unread")
@@ -105,7 +106,11 @@ export function createTappedReplies(options: {
       const saved = each.recovered === null || (await each.recovered.save());
       if (signIn !== at || !at.isCurrent()) return;
       each.problem = saved ? null : "unsaved";
-      if (saved) each.words = each.recovered?.text ?? null;
+      if (saved)
+        each.words =
+          each.recovered?.placement() === "copy"
+            ? { copy: each.dismissed ? null : each.recovered.text }
+            : (each.recovered?.text ?? null);
       drop(each);
     } catch {
       each.problem = "unread";
@@ -132,10 +137,9 @@ export function createTappedReplies(options: {
   function look() {
     const at = signIn;
     if (at && outbox.state().status === "ready") {
-      const owner = ownerOf(at);
       for (const each of held.values()) {
-        if (each.owner !== owner && !each.running)
-          Object.assign(each, { owner, recovered: null, words: undefined, problem: null });
+        if (each.signIn !== at && !each.running)
+          Object.assign(each, { signIn: at, recovered: null, words: undefined, problem: null });
         void recover(each, at);
       }
     }
@@ -176,7 +180,7 @@ export function createTappedReplies(options: {
       held.set(reply.id, {
         data,
         reply,
-        owner: null,
+        signIn: null,
         recovered: null,
         words: undefined,
         problem: null,
@@ -188,16 +192,16 @@ export function createTappedReplies(options: {
       return true;
     },
     /**
-     * A held reply's words once they are on disk, null when they aren't this account's or its chat shows the reply
-     * itself, and undefined while that isn't settled.
+     * A string continues in the question's field. A copy stays in draft recovery. Null means
+     * there are no words to restore, and undefined means that hasn't settled yet.
      */
-    words(id: string, of: SignIn): string | null | undefined {
+    words(id: string, of: SignIn): Tapped["words"] {
       if (done.has(id)) return null;
       const each = held.get(id);
-      return each && each.owner === ownerOf(of) ? each.words : undefined;
+      return each?.signIn === of ? each.words : undefined;
     },
     /** Whether a held reply's words aren't in a draft yet, so nothing else says whether Sign out would lose them. */
-    unplaced: () => waiting().some((each) => !each.recovered),
+    unplaced: () => waiting().some((each) => !each.recovered?.placement()),
     /** Whether something keeps the reply's words from the disk, whether or not the person closed what said so. */
     stuck(id: string): boolean {
       const each = held.get(id);

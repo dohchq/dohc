@@ -1,5 +1,6 @@
 import { each, isFields, okAnswer, segment, text } from "./api";
 import type { ServerClient } from "./client";
+import { asked } from "./readLane";
 
 /** The most a server lists (`MAX_PAGE_VERSIONS` in sync-relay). */
 export const PAGE_VERSIONS_LISTED = 200;
@@ -52,23 +53,41 @@ export const readVersionText = (
 ): { readonly markdown: string } | Unavailable | null =>
   resultOf(body, (result) => (typeof result.text === "string" ? { markdown: result.text } : null));
 
-export const listPageVersions = (client: ServerClient, workspaceId: string, page: PageAt) =>
-  client.send("POST", `/sync/${segment(workspaceId)}/ops/pageVersions`, readPageVersions, {
-    path: page.path,
-    objectId: page.objectId,
-  });
+export const listPageVersions = (
+  client: ServerClient,
+  workspaceId: string,
+  page: PageAt,
+  signal: AbortSignal,
+) =>
+  client.send(
+    "POST",
+    `/sync/${segment(workspaceId)}/ops/pageVersions`,
+    readPageVersions,
+    {
+      path: page.path,
+      objectId: page.objectId,
+    },
+    { signal, turn: asked() },
+  );
 
 export const fetchPageVersion = (
   client: ServerClient,
   workspaceId: string,
   page: PageAt,
   momentId: string,
+  signal: AbortSignal,
 ) =>
-  client.send("POST", `/sync/${segment(workspaceId)}/ops/readPageVersion`, readVersionText, {
-    path: page.path,
-    objectId: page.objectId,
-    momentId,
-  });
+  client.send(
+    "POST",
+    `/sync/${segment(workspaceId)}/ops/readPageVersion`,
+    readVersionText,
+    {
+      path: page.path,
+      objectId: page.objectId,
+      momentId,
+    },
+    { signal, turn: asked() },
+  );
 
 /** The versions, newest first, in groups saved within five minutes of the next on the same day. */
 export function versionSittings(

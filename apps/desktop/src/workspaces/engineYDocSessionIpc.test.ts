@@ -901,6 +901,7 @@ describe("engine Y.Doc IPC adapter", () => {
 
     const keepBlocksSeen: boolean[] = [];
     const edit = (documentEdit: DocumentEdit) => ({
+      append: documentEdit.find === undefined,
       workspaceId: "workspace-1",
       path: "notes/a.md",
       origin: agentOrigin,
@@ -911,6 +912,293 @@ describe("engine Y.Doc IPC adapter", () => {
       },
     });
     const append = edit({ replacement: "After." });
+
+    const opening = "Open 18 April.";
+    const reschedule = edit({ find: "18 April", replacement: "16 April" });
+
+    it.each([
+      ["19 April", "not in the document"],
+      ["18 May", "not in the document"],
+      ["8 April", "not in the document"],
+      ["18 or 19 April", "not in the document"],
+      ["18 April or 18 April", "occurs 2 times"],
+    ])(
+      "keeps a concurrent correction to %s instead of saving a stale match",
+      async (date, reason) => {
+        const trace: string[] = [];
+        const session = editableSession(trace, opening);
+        const h = harness(session);
+        await h.ipc.open(new FakeSender(7), openPayload);
+        const computing = deferred<void>();
+        const release = deferred<void>();
+        const editing = h.ipc.editDocument({
+          ...reschedule,
+          change: async (state, options) => {
+            computing.resolve();
+            await release.promise;
+            return reschedule.change(state, options);
+          },
+        });
+        await computing.promise;
+        const change = documentEditUpdate(
+          Y.encodeStateAsUpdate(session.doc),
+          { find: "18 April", replacement: date },
+          { keepBlocks: true },
+        );
+        Y.applyUpdate(session.doc, change!);
+        release.resolve();
+        await expect(editing).rejects.toThrow(reason);
+        expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe(`Open ${date}.\n`);
+        expect(trace).toEqual([]);
+        expect(h.onAgentEditShown).not.toHaveBeenCalled();
+        await h.ipc.shutdown();
+      },
+    );
+
+    it.each(["16 April", "18 April 2032", ""])(
+      "does not redirect an edit to %j to a newly matching end date",
+      async (replacement) => {
+        const before = "Start 18 April. End 20 April.";
+        const corrected = "Start 19 April. End 18 April.";
+        const trace: string[] = [];
+        const session = editableSession(trace, before);
+        const h = harness(session);
+        await h.ipc.open(new FakeSender(7), openPayload);
+        const proposed = edit({ find: "18 April", replacement });
+        let first = true;
+        const editing = h.ipc.editDocument({
+          ...proposed,
+          change: async (state, options) => {
+            const projected = await proposed.change(state, options);
+            if (first) {
+              first = false;
+              const typed = documentEditUpdate(
+                state,
+                { find: before, replacement: corrected },
+                options,
+              );
+              Y.applyUpdate(session.doc, typed!);
+            }
+            return projected;
+          },
+        });
+        await expect(editing).rejects.toThrow("different place");
+        expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe(corrected + "\n");
+        expect(trace).toEqual([]);
+        await h.ipc.shutdown();
+      },
+    );
+
+    it("appends after someone finishes the last line during projection", async () => {
+      const trace: string[] = [];
+      const session = editableSession(trace, "Before.");
+      const h = harness(session);
+      await h.ipc.open(new FakeSender(7), openPayload);
+      let projections = 0;
+      const editing = h.ipc.editDocument({
+        ...append,
+        change: async (state, options) => {
+          const projected = await append.change(state, options);
+          if (++projections === 1) {
+            const typed = documentEditUpdate(
+              state,
+              { find: "Before.", replacement: "Before. More" },
+              options,
+            );
+            Y.applyUpdate(session.doc, typed!);
+          }
+          return projected;
+        },
+      });
+      await expect(editing).resolves.toMatchObject({ changed: true });
+      expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe("Before. More\n\nAfter.\n");
+      expect(trace).toEqual(["apply", "settle"]);
+      await h.ipc.shutdown();
+    });
+
+    it("lets an agent edit after a replacement retires a queued keystroke", async () => {
+      const session = editableSession([], opening);
+      const sender = new FakeSender(7);
+      const h = harness(session);
+      await h.ipc.open(sender, openPayload);
+      expect(sendEdit(h, sender, 1)).toMatchObject({ accepted: true });
+      vi.mocked(session.applyLocalUpdate).mockImplementationOnce(() => {});
+      expect(sendEdit(h, sender, 2, new Uint8Array([2]))).toMatchObject({ accepted: true });
+      h.capturedOpen()?.onLineageReplaced?.(Y.encodeStateAsUpdate(session.doc), []);
+      expect(
+        h.ipc.acknowledgeLineageReplacement(sender, {
+          sessionId: openPayload.sessionId,
+          lineageGeneration: 2,
+        }),
+      ).toMatchObject({ accepted: true });
+      await expect(h.ipc.editDocument(reschedule)).resolves.toMatchObject({ changed: true });
+      expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe("Open 16 April.\n");
+      await h.ipc.shutdown();
+    });
+
+    it("starts with the correction already queued by the editor", async () => {
+      const session = editableSession([], opening);
+      const sender = new FakeSender(7);
+      const h = harness(session);
+      await h.ipc.open(sender, openPayload);
+      const typed = documentEditUpdate(
+        Y.encodeStateAsUpdate(session.doc),
+        { find: "18", replacement: "19" },
+        { keepBlocks: true },
+      )!;
+      let arm: (() => void) | undefined;
+      vi.mocked(session.applyLocalUpdate).mockImplementationOnce((_, onArmed) => {
+        arm = onArmed;
+      });
+      expect(sendEdit(h, sender, 1, new Uint8Array(typed))).toMatchObject({ accepted: true });
+      vi.mocked(session.applyDecidedLocalUpdate).mockImplementationOnce(async (decide) => {
+        Y.applyUpdate(session.doc, typed);
+        arm?.();
+        expect(decide(session.doc)).toBeNull();
+        return false;
+      });
+      await expect(
+        h.ipc.editDocument(edit({ find: "19 April", replacement: "20 April" })),
+      ).resolves.toMatchObject({ changed: true });
+      expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe("Open 20 April.\n");
+      await h.ipc.shutdown();
+    });
+
+    it.each([1, 2])(
+      "rechecks the match once when unrelated typing arrives %i time(s)",
+      async (changes) => {
+        const trace: string[] = [];
+        const session = editableSession(trace, opening);
+        const h = harness(session);
+        await h.ipc.open(new FakeSender(7), openPayload);
+        let projections = 0;
+        const editing = h.ipc.editDocument({
+          ...reschedule,
+          change: async (state, options) => {
+            const projected = await reschedule.change(state, options);
+            if (++projections <= changes) {
+              const typed = documentEditUpdate(
+                state,
+                { replacement: `Note ${projections}.` },
+                options,
+              );
+              Y.applyUpdate(session.doc, typed!);
+            }
+            return projected;
+          },
+        });
+        if (changes === 1) {
+          await expect(editing).resolves.toMatchObject({ changed: true });
+          expect(trace).toEqual(["apply", "settle"]);
+          expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe(
+            "Open 16 April.\n\nNote 1.\n",
+          );
+        } else {
+          await expect(editing).rejects.toThrow("kept changing");
+          expect(trace).toEqual([]);
+          expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe(
+            "Open 18 April.\n\nNote 1.\n\nNote 2.\n",
+          );
+        }
+        expect(projections).toBe(2);
+        await h.ipc.shutdown();
+      },
+    );
+
+    it("declines a stale edit while the editor's correction is still queued", async () => {
+      const session = editableSession([], opening);
+      const sender = new FakeSender(7);
+      const h = harness(session);
+      await h.ipc.open(sender, openPayload);
+      const typed = documentEditUpdate(
+        Y.encodeStateAsUpdate(session.doc),
+        { find: "18", replacement: "19" },
+        { keepBlocks: true },
+      )!;
+      vi.mocked(session.applyLocalUpdate).mockImplementationOnce(() => {});
+      vi.mocked(session.applyDecidedLocalUpdate).mockImplementationOnce(async (decide) => {
+        expect(sendEdit(h, sender, 1, new Uint8Array(typed))).toMatchObject({ accepted: true });
+        expect(decide(session.doc)).toBeNull();
+        Y.applyUpdate(session.doc, typed);
+        return false;
+      });
+      await expect(h.ipc.editDocument(reschedule)).rejects.toThrow("not in the document");
+      expect(session.settleNow).not.toHaveBeenCalled();
+      expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe("Open 19 April.\n");
+      await h.ipc.shutdown();
+    });
+
+    it("reprojects after a definite capacity refusal even on the typing retry", async () => {
+      const trace: string[] = [];
+      const session = editableSession(trace, opening);
+      const h = harness(session);
+      await h.ipc.open(new FakeSender(7), openPayload);
+      const apply = vi.mocked(session.applyDecidedLocalUpdate);
+      apply
+        .mockImplementationOnce(async (decide) => {
+          const typed = documentEditUpdate(
+            Y.encodeStateAsUpdate(session.doc),
+            { replacement: "Note." },
+            { keepBlocks: true },
+          );
+          Y.applyUpdate(session.doc, typed!);
+          expect(decide(session.doc)).toBeNull();
+          return false;
+        })
+        .mockImplementationOnce(async (decide) => {
+          const before = Y.encodeStateAsUpdate(session.doc);
+          Y.applyUpdate(session.doc, decide(session.doc)!);
+          const restored = new Y.Doc();
+          Y.applyUpdate(restored, before);
+          Object.defineProperty(session, "doc", { value: restored });
+          throw new DaemonRefusalError(
+            { code: "LIMIT_EXCEEDED", message: "ydoc-author-capacity", retry: "no" },
+            null,
+          );
+        })
+        .mockImplementationOnce(async (decide) => {
+          const update = decide(session.doc);
+          if (!update) return false;
+          Y.applyUpdate(session.doc, update);
+          trace.push("apply");
+          return true;
+        });
+      await expect(
+        h.ipc.editDocument({ ...reschedule, allowLossySourceSha256: "a".repeat(64) }),
+      ).resolves.toMatchObject({ changed: true });
+      expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe(
+        "Open 16 April.\n\nNote.\n",
+      );
+      expect(trace).toEqual(["settle", "apply", "settle"]);
+      await h.ipc.shutdown();
+    });
+
+    it("rechecks the match after settling an author capacity refusal", async () => {
+      const session = editableSession([], opening);
+      const h = harness(session);
+      await h.ipc.open(new FakeSender(7), openPayload);
+      vi.mocked(session.applyDecidedLocalUpdate).mockRejectedValueOnce(
+        new DaemonRefusalError(
+          { code: "LIMIT_EXCEEDED", message: "ydoc-author-capacity", retry: "no" },
+          null,
+        ),
+      );
+      vi.mocked(session.settleNow).mockImplementationOnce(async () => {
+        const typed = documentEditUpdate(
+          Y.encodeStateAsUpdate(session.doc),
+          { find: "18", replacement: "19" },
+          { keepBlocks: true },
+        )!;
+        Y.applyUpdate(session.doc, typed);
+        return { materialized: true } as SettleResult;
+      });
+      await expect(
+        h.ipc.editDocument({ ...reschedule, allowLossySourceSha256: "a".repeat(64) }),
+      ).rejects.toThrow("not in the document");
+      expect(session.settleNow).toHaveBeenCalledOnce();
+      expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe("Open 19 April.\n");
+      await h.ipc.shutdown();
+    });
 
     it("refuses a lossy note before it opens a session or changes the held one", async () => {
       const session = editableSession();

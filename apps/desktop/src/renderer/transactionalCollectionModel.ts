@@ -68,6 +68,8 @@ export interface TransactionalCursor {
   value: AppBackendJson;
 }
 export interface TransactionalPage {
+  /** Cleared when the page combines records from different reads. */
+  snapshotDigest?: string;
   rows: TransactionalRow[];
   nextCursor: TransactionalCursor | null;
 }

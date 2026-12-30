@@ -93,6 +93,7 @@ interface DatasetAccess {
   authorize(): void;
 }
 export interface DatasetInvocation extends DatasetAccess {
+  includeSnapshot?: boolean;
   profile?: "bulk";
   /** Recover the full host-approved schema, but grant the operation only tables. */
   restrictTables?: true;
@@ -113,8 +114,8 @@ export interface DatasetInvocation extends DatasetAccess {
   accountAndAttach?: CommitOperationInput["accountAndAttach"];
   /** Runs inside the commit transaction. A receipt replay never reaches it. */
   recordCommit?: (commit: Readonly<DatasetCommit>) => unknown;
-  /** Why the operation must not run on this input, or null. A receipt replay never reaches it. */
-  refuseInput?: (input: JsonValue) => AppOperationRefusal | null;
+  /** Check the same snapshot that prepare and commit expect. A receipt replay never reaches it. */
+  refuseInput?: (input: JsonValue, cursor: Readonly<DatasetCursor>) => AppOperationRefusal | null;
   /**
    * Why a write's result must not commit, or null. Called after the operation
    * runs and before its commit; a refusal rolls the write back like one the
@@ -172,6 +173,7 @@ export interface DatasetMigration extends DatasetAccess {
   accountStage?: (allocation: Readonly<CheckpointStageAllocation>) => unknown;
 }
 export interface DatasetInvocationResult {
+  snapshotDigest?: string;
   profile?: "bulk";
   /** Answers `changes` of an invoke. With `ids`, `result` holds only the changed rows. */
   changes?: AppBackendChanges;
@@ -261,6 +263,12 @@ export interface DatasetSupervisorOptions {
    */
   accountOf?(scope: DatasetScope): string;
   idleMs?: number;
+  /**
+   * Takes over a worker that reached `idleMs`, after its checkpoint is saved, instead of stopping it then. The host
+   * calls `stop` when it no longer wants the worker, and the supervisor calls the result once the worker is used or
+   * stopped. Without it, a worker stops at `idleMs`.
+   */
+  keepWarm?(stop: () => void): () => void;
   queueMs?: number;
   nowMs?: () => number;
   /** Maximum journal events between successful materialization caches. */
@@ -338,6 +346,8 @@ type Lane = {
   worker?: Worker;
   stopping?: Promise<void>;
   idle?: ReturnType<typeof setTimeout>;
+  /** Set while `keepWarm` holds its idle worker: tells the host that it no longer does. */
+  releaseWarm?: () => void;
   done?: Promise<void>;
   nextMaterializationRevision?: number;
   /** A cache that failed validation at reopen. It counts as no cache, so a replay replaces it. */
@@ -565,15 +575,24 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   let closed = false;
   const turns = createWorkerTurns<Lane>({
     maxWorkers,
-    stopIdle(lane) {
-      if (lane.idle) clearTimeout(lane.idle);
-      lane.idle = undefined;
-      // Another Collection's cleanup error is not the waiting request's. Its lane goes once nothing uses it.
-      void stopWorker(lane)
-        .catch(() => {})
-        .then(() => pump(lane));
-    },
+    stopIdle,
   });
+  /** Ends the wait of an idle lane's worker. True if the host was keeping it past `idleMs`. */
+  function endIdle(lane: Lane): boolean {
+    clearTimeout(lane.idle);
+    lane.idle = undefined;
+    const release = lane.releaseWarm;
+    lane.releaseWarm = undefined;
+    release?.();
+    return release !== undefined;
+  }
+  function stopIdle(lane: Lane): void {
+    endIdle(lane);
+    // Another Collection's cleanup error is not the waiting request's. Its lane goes once nothing uses it.
+    void stopWorker(lane)
+      .catch(() => {})
+      .then(() => pump(lane));
+  }
   const now = options.nowMs ?? Date.now,
     requestId = orderedRequestIds(now);
   /**
@@ -1330,7 +1349,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           };
         }
       }
-      const refusedInput = input.refuseInput?.(input.input) ?? null;
+      const refusedInput = input.refuseInput?.(input.input, worker.cursor) ?? null;
       if (refusedInput !== null) throw new AppBackendRuntimeError(refusedInput);
       const prepared = await worker.runtime.prepare({
         expected: worker.cursor,
@@ -1355,6 +1374,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           ...(input.profile === "bulk" ? { profile: input.profile } : {}),
           result: prepared.result,
           revision: worker.cursor.revision,
+          ...(input.includeSnapshot ? { snapshotDigest: worker.cursor.digest } : {}),
           replayed: false,
           ...(prepared.metrics ? { metrics: prepared.metrics } : {}),
           changesetBytes: 0,
@@ -1524,7 +1544,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           continue;
         }
         try {
-          const refusedInput = input.refuseInput?.(row.input) ?? null;
+          const refusedInput = input.refuseInput?.(row.input, cursor) ?? null;
           if (refusedInput !== null) throw new AppBackendRuntimeError(refusedInput);
           const prepared = await worker.runtime.prepare({
             expected: cursor,
@@ -2220,11 +2240,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     }
     if (lane.queue.length + Number(lane.active) >= 64)
       throw tooMuchWork("This Collection has too much work waiting. Try again in a moment.");
-    if (lane.idle) {
-      clearTimeout(lane.idle);
-      lane.idle = undefined;
-    }
-    const target = lane;
+    const target = lane,
+      keptWarm = endIdle(lane);
     let immediateHead: DatasetHead | undefined = target.active ? undefined : admittedHead;
     return new Promise<T>((resolve, reject) => {
       const leave = (error: unknown) => {
@@ -2244,6 +2261,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         resolve: (result) => resolve(result as T),
         reject,
         work: async () => {
+          // A kept worker may have died since its last request, which is no fault of this one's.
+          if (keptWarm && target.worker?.runtime.stopped) await stopWorker(target);
           const reused = immediateHead;
           immediateHead = undefined;
           if (!reused) standing(input);
@@ -2266,12 +2285,18 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         lane.idle = setTimeout(() => {
           lane.active = true;
           lane.done = (async () => {
+            let keep = false;
             try {
               await maintainMaterialization(lane);
-              await stopWorker(lane);
+              keep = Boolean(options.keepWarm && lane.worker);
+              if (!keep) await stopWorker(lane);
             } finally {
               lane.active = false;
-              pump(lane);
+              if (keep && !lane.queue.length && !closed) {
+                lane.releaseWarm = options.keepWarm!(() => stopIdle(lane));
+                // Another Collection may have asked for a worker meanwhile.
+                turns.idle();
+              } else pump(lane);
             }
           })();
           // close observes cleanup failures; timers must not reject without a handler.
@@ -2555,10 +2580,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         await retireMigrationCandidates(scope);
         return;
       }
-      if (lane.idle) {
-        clearTimeout(lane.idle);
-        lane.idle = undefined;
-      }
+      endIdle(lane);
       for (const job of lane.queue.splice(0)) {
         clearTimeout(job.timeout);
         job.signal?.removeEventListener("abort", job.abort);
@@ -2567,7 +2589,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       if (lane.active && lane.worker)
         await lane.worker.runtime.abort("This Collection was permanently deleted.").catch(() => {});
       await lane.done;
-      if (lane.idle) clearTimeout(lane.idle);
+      endIdle(lane);
       await stopWorker(lane);
       if (lanes.get(key) === lane) lanes.delete(key);
       await retireMigrationCandidates(scope);
@@ -2576,7 +2598,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       closed = true;
       for (const lane of lanes.values()) {
         lane.lifecycle.abort(workspaceClosed());
-        if (lane.idle) clearTimeout(lane.idle);
+        endIdle(lane);
         if (lane.active && lane.worker)
           void lane.worker.runtime
             .abort("dohc closed this workspace's Collections. Open the workspace again.")

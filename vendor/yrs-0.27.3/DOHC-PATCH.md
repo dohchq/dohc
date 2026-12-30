@@ -122,6 +122,17 @@ lacks. All three read the crate-private block store and change nothing. The
 engine reads them around an update it applies, to refuse one that would leave
 such an item. Tests: `crates/yrs-interop/tests/stored_items.rs`.
 
+`item_checks`, in the same file, answers the first two together and reads only
+what changed since it last found nothing. For that the block store notes clocks
+(`BlockStore::touch`) where `integrate_item` links an item. It stops for good
+(`BlockStore::lose_clocks`) where `integrate_item`, `split_block` or
+`Store::materialize` leaves an item of the wrong length or `push` stores a
+block without room for it, and until the next full read where deleted items are
+collected. The module's header says why that finds everything. **A new yrs
+release, or a patch, that writes an item's length, content, neighbours,
+collection or key anywhere else must note it there.** With debug assertions on,
+each call also reads every item and compares.
+
 `src/transaction.rs` changes `TransactionMut::delete` to use a work list
 instead of recursion. Items are deleted in the same order as before, each one
 before the items inside it. The bytes a nested delete sends and stores are

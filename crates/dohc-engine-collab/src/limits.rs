@@ -36,6 +36,21 @@ pub const MAX_PUBLIC_MARKDOWN_BYTES: usize = 2 * 1024 * 1024;
 /// folded updates) once this many updates accumulate past the latest snapshot.
 pub const DEFAULT_COMPACTION_THRESHOLD: u32 = 64;
 
+/// A note whose snapshot and unfolded updates hold at least this many bytes is
+/// folded off the writer thread. A smaller one folds on it.
+pub(crate) const MIN_BACKGROUND_FOLD_BYTES: usize = 128 * 1024;
+
+/// The most stored bytes the process's folds off the writer hold at once,
+/// counted until each is committed or freed. A note that does not fit folds on
+/// the writer. Four 460 KiB notes with 50,000 edits each hold 5.5 MiB.
+pub(crate) const MAX_BACKGROUND_FOLD_BYTES: usize = 8 * 1024 * 1024;
+
+/// The most updates a note keeps unfolded while a fold off the writer runs.
+/// At this many the writer folds the note itself, however long that takes.
+/// Steady typing on one CPU was measured to leave 171. A 460 KiB note opens as
+/// fast with 506 as with none.
+pub(crate) const MAX_UNFOLDED_UPDATES: u32 = 512;
+
 /// Maximum projected artifact size materialized in one settle, in
 /// bytes. Mirrors the storage blob cap posture: bounded, generous, never
 /// unbounded.

@@ -83,6 +83,9 @@ export const sharingWords = {
   pendingListChange:
     "This change may have saved. Try again to check without making the same change twice.",
   discardListChange: "Stop checking this change?",
+  checkingRecord: "Checking whether this saved…",
+  recordAlreadySaved: "This record had already saved. Removing this copy doesn't delete it.",
+  acknowledgeRecord: "OK",
   discardListBody: "It may have saved. Check the list before making the change again.",
   /** Under a change the server refused because someone else changed the record first. */
   valueNow: (value: string) => `It now says: ${value}`,
@@ -90,7 +93,15 @@ export const sharingWords = {
   longPost: (bytes: number) =>
     `A message can have up to 65,536 bytes. This one has ${bytes.toLocaleString("en-US")}.`,
   omittedMessage: "This message is too large to show.",
-  pendingPost: "This message may not have arrived. Try again to send it. It won’t post twice.",
+  roomReadFailed: "Could not load this Room. Refresh to check access.",
+  postSent: "Message sent.",
+  unsentPost:
+    "Unsent draft. You can edit it when you can post again. Copy it before quitting or you’ll lose it.",
+  pendingPost:
+    "This message may already be posted. Retrying here won’t post it twice. Quitting clears the text and the retry option, so copy it first. Check older messages before retyping.",
+  pendingPostNoAccess:
+    "This message may already be posted. Quitting clears the text below, so copy it first. Check older messages before retyping.",
+  retryPost: "Check access and retry send",
   roomReadOnly: "You can read this Room, but you can’t post in it from here.",
   roomAuthor: (
     name: string,

@@ -159,18 +159,53 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
     focusFilesToggle.current = false;
     filesToggleRef.current?.focus();
   }, [narrow, chosen, filesOpen]);
+  // A session reply from before a tab switch cannot resume a private draft.
+  // The table checks the account independently when it regains focus.
+  const sessionCheck = useRef(0);
+  useEffect(() => {
+    if (!waiting) return;
+    const invalidate = () => {
+      sessionCheck.current++;
+    };
+    window.addEventListener("pagehide", invalidate);
+    window.addEventListener("pageshow", invalidate);
+    window.addEventListener("focus", invalidate);
+    window.addEventListener("blur", invalidate);
+    document.addEventListener("visibilitychange", invalidate);
+    return () => {
+      window.removeEventListener("pagehide", invalidate);
+      window.removeEventListener("pageshow", invalidate);
+      window.removeEventListener("focus", invalidate);
+      window.removeEventListener("blur", invalidate);
+      document.removeEventListener("visibilitychange", invalidate);
+    };
+  }, [waiting]);
   /** Compares this browser's session with the account whose Lists the page shows. */
-  const checked = (user: Account | null) => {
+  const checked = (user: Account | null, recovering = false) => {
+    sessionCheck.current++;
     if (!user && tableDirty.current) {
       if (!waiting) setError(SESSION_ENDED);
       return setWaiting(true);
     }
-    setWaiting(false);
-    if (user?.id !== account?.id) leave(refresh);
+    if (user?.id !== account?.id) {
+      // Keep the previous account's table and pending picker suspended even
+      // if the person cancels the discard question. Refresh clears selection.
+      setWaiting(true);
+      return leave(refresh);
+    }
+    // A late list refusal can ask again, but only sign-in or Continue
+    // can bring back a draft hidden by an earlier account check.
+    if (recovering) setWaiting(false);
   };
-  const recheck = async (signal: AbortSignal) => {
+  const recheck = async (signal: AbortSignal, recovering = false) => {
+    const check = ++sessionCheck.current;
     const user = accountUser(await namedRequest("/api/account/session", signal));
-    if (!signal.aborted) checked(user);
+    if (
+      !signal.aborted &&
+      check === sessionCheck.current &&
+      (!recovering || document.visibilityState !== "hidden")
+    )
+      checked(user, recovering);
   };
   const listRefused = () => {
     // A sign-in, sign-out or refresh aborts this signal and answers the question itself.
@@ -179,7 +214,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
   };
   const resume = () => {
     const controller = start();
-    void recheck(controller.signal)
+    void recheck(controller.signal, true)
       .catch(() => {
         if (!controller.signal.aborted) setError(OPEN_FAILED);
       })
@@ -192,10 +227,12 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
     void namedRequest("/api/account/sign-in", controller.signal, credentials)
       .then(
         () =>
-          (waiting ? recheck(controller.signal) : load(controller)).catch((cause: unknown) => {
-            if (!controller.signal.aborted)
-              setError(cause instanceof ShareAccessRemovedError ? cause.message : OPEN_FAILED);
-          }),
+          (waiting ? recheck(controller.signal, true) : load(controller)).catch(
+            (cause: unknown) => {
+              if (!controller.signal.aborted)
+                setError(cause instanceof ShareAccessRemovedError ? cause.message : OPEN_FAILED);
+            },
+          ),
         (reason: unknown) => {
           if (!controller.signal.aborted) setError(signInErrorMessage(reason));
         },

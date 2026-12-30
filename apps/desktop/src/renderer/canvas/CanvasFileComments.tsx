@@ -681,7 +681,9 @@ function CommentCard(props: {
         </p>
       ) : null}
       {props.lost && !resolved ? (
-        <p className="m-0 px-3 pt-2 text-[11px] text-subtle">Can’t find this text in the page.</p>
+        <p className="m-0 px-3 pt-2 text-[11px] text-subtle">
+          This text changed or appears more than once.
+        </p>
       ) : null}
       {thread.quote ? <Quote text={thread.quote} /> : null}
       {title ? (

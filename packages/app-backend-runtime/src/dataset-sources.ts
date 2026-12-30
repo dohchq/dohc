@@ -2,10 +2,12 @@ import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { constants, DatabaseSync } from "node:sqlite";
 import {
+  datasetColumnFields,
   datasetRevisionsPreserveAccess,
   parseDatasetRevision,
   type DatasetDefinition,
   type DatasetRevision,
+  type DatasetTable,
 } from "@dohc/security-contract/dataset";
 import { hasGeneratedDatasetRevision } from "@dohc/security-contract/dataset-authorization";
 import { verifyDatasetArtifacts } from "@dohc/security-contract/dataset-artifacts";
@@ -15,6 +17,8 @@ import {
   generateDatasetSchema,
 } from "@dohc/security-contract/dataset-schema";
 import type { DatasetHead } from "./journal.js";
+import { changesetColumns } from "./dataset-change-facts.js";
+import { quote } from "./persistent-protocol.js";
 
 /** Approval hashes the original rules. The journal stores their compiled executable. */
 export function matchesGeneratedCollection(head: DatasetHead): boolean {
@@ -85,6 +89,154 @@ export function hasGeneratedDatasetSchema(actual: string, definition: DatasetDef
   );
 }
 
+function inspectSchema<T>(
+  sql: string,
+  definition: DatasetDefinition,
+  read: (db: DatabaseSync) => T,
+  skipSeeds = false,
+) {
+  const db = new DatabaseSync(":memory:", { allowExtension: false });
+  try {
+    // Inspection cannot run authored statements or access another database.
+    db.setAuthorizer((action, first, second, database) => {
+      if (database !== null && database !== "main") return constants.SQLITE_DENY;
+      // A shipped schema can seed its tables. Never execute its inserts while inspecting keys.
+      // SQLite also reports a SELECT for a multi-row VALUES list.
+      if (skipSeeds && action === constants.SQLITE_SELECT) return constants.SQLITE_IGNORE;
+      if (
+        skipSeeds &&
+        action === constants.SQLITE_INSERT &&
+        definition.tables.some((table) => table.sqlName === first)
+      )
+        return constants.SQLITE_IGNORE;
+      if (
+        skipSeeds &&
+        action === constants.SQLITE_FUNCTION &&
+        (second === "length" || second === "trim")
+      )
+        return constants.SQLITE_OK;
+      if (
+        [
+          constants.SQLITE_CREATE_TABLE,
+          constants.SQLITE_CREATE_INDEX,
+          constants.SQLITE_CREATE_TRIGGER,
+          constants.SQLITE_REINDEX,
+        ].includes(action)
+      )
+        return constants.SQLITE_OK;
+      if (
+        [constants.SQLITE_READ, constants.SQLITE_INSERT, constants.SQLITE_UPDATE].includes(
+          action,
+        ) &&
+        ["sqlite_master", "sqlite_schema"].includes(first ?? "")
+      )
+        return constants.SQLITE_OK;
+      if (
+        action === constants.SQLITE_READ &&
+        definition.tables.some((table) => table.sqlName === first)
+      )
+        return constants.SQLITE_OK;
+      if (
+        action === constants.SQLITE_FUNCTION &&
+        ["json_valid", "json_type", "json_array_length", "json_extract", "typeof"].includes(
+          second ?? "",
+        )
+      )
+        return constants.SQLITE_OK;
+      return constants.SQLITE_DENY;
+    });
+    db.exec(sql);
+    db.setAuthorizer(null);
+    return read(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** The changeset uses physical column order, including after an ALTER ADD. */
+function historyTable(table: DatasetTable, names: string[]) {
+  const { primaryKey, version, fields } = changesetColumns(table, names);
+  return {
+    tableId: table.tableId,
+    width: names.length,
+    key: primaryKey,
+    numericKey: fields.find(({ column }) => column === primaryKey)?.field.type === "number",
+    version,
+    fields: new Map(fields.map((entry) => [entry.field.fieldId, entry])),
+  };
+}
+export type HistoryTable = ReturnType<typeof historyTable>;
+
+/** Prove both the primary index's comparison and the one a WHERE on its column inherits. */
+function historyKey(db: DatabaseSync, table: DatasetTable, generated: boolean) {
+  const name = quote(table.sqlName);
+  const columns = db.prepare(`PRAGMA table_info(${name})`).all();
+  const primary = columns.filter((column) => column.pk);
+  if (primary.length !== 1 || primary[0]!.name !== table.primaryKey) return;
+  const type = String(primary[0]!.type).toUpperCase();
+  const layout = historyTable(
+    table,
+    columns.map((column) => String(column.name)),
+  );
+  // Generated REAL keys have a CHECK that restricts them to safe integers.
+  if (layout.numericKey) {
+    if (type !== "INTEGER" && !(generated && type === "REAL")) return;
+  } else if (type !== "TEXT") return;
+  const key = db
+    .prepare(`PRAGMA index_list(${name})`)
+    .all()
+    .find((index) => index.origin === "pk");
+  if (!key && type !== "INTEGER") return;
+  const binary = (index: string) => {
+    const fields = db
+      .prepare(`PRAGMA index_xinfo(${quote(index)})`)
+      .all()
+      .filter((row) => row.key === 1);
+    return (
+      fields.length === 1 && fields[0]!.name === table.primaryKey && fields[0]!.coll === "BINARY"
+    );
+  };
+  if (key && !binary(String(key.name))) return;
+  db.exec(`CREATE INDEX dohc_history_key ON ${name}(${quote(table.primaryKey)})`);
+  const exact = binary("dohc_history_key");
+  db.exec("DROP INDEX dohc_history_key");
+  if (!exact) return;
+  return layout;
+}
+
+/** Inspect the approved schema once, irrespective of the number of events on the page. */
+export function historyEditTables(
+  schemaSql: string,
+  definition: DatasetDefinition,
+  generated: boolean,
+) {
+  const tables = new Map<string, HistoryTable>();
+  if (generated && schemaSql === generateDatasetSchema(definition)) {
+    for (const table of definition.tables) {
+      const names = datasetColumnFields(table).map((field) => field.sqlColumn);
+      tables.set(table.sqlName, historyTable(table, [...names, "_record_version"]));
+    }
+    return tables;
+  }
+  try {
+    return inspectSchema(
+      schemaSql,
+      definition,
+      (db) => {
+        for (const table of definition.tables) {
+          const verified = historyKey(db, table, generated);
+          if (verified) tables.set(table.sqlName, verified);
+        }
+        return tables;
+      },
+      true,
+    );
+  } catch {
+    // Unsupported schema statements leave the receipt available for display.
+    return undefined;
+  }
+}
+
 function matchesSchema(actual: string, expected: string, definition: DatasetDefinition): boolean {
   // Exact source proves predicates, while structural inspection accepts only dohc's known ALTER ADD layout.
   if (actual === expected) return true;
@@ -95,44 +247,8 @@ function matchesSchema(actual: string, expected: string, definition: DatasetDefi
     generatedSchemaCache.set(cacheKey, cached);
     return cached;
   }
-  const inspect = (sql: string) => {
-    const db = new DatabaseSync(":memory:", { allowExtension: false });
-    try {
-      // Inspection cannot run authored statements or access another database.
-      db.setAuthorizer((action, first, second, database) => {
-        if (database !== null && database !== "main") return constants.SQLITE_DENY;
-        if (
-          [
-            constants.SQLITE_CREATE_TABLE,
-            constants.SQLITE_CREATE_INDEX,
-            constants.SQLITE_CREATE_TRIGGER,
-            constants.SQLITE_REINDEX,
-          ].includes(action)
-        )
-          return constants.SQLITE_OK;
-        if (
-          [constants.SQLITE_READ, constants.SQLITE_INSERT, constants.SQLITE_UPDATE].includes(
-            action,
-          ) &&
-          ["sqlite_master", "sqlite_schema"].includes(first ?? "")
-        )
-          return constants.SQLITE_OK;
-        if (
-          action === constants.SQLITE_READ &&
-          definition.tables.some((table) => table.sqlName === first)
-        )
-          return constants.SQLITE_OK;
-        if (
-          action === constants.SQLITE_FUNCTION &&
-          ["json_valid", "json_type", "json_array_length", "json_extract", "typeof"].includes(
-            second ?? "",
-          )
-        )
-          return constants.SQLITE_OK;
-        return constants.SQLITE_DENY;
-      });
-      db.exec(sql);
-      db.setAuthorizer(null);
+  const inspect = (sql: string) =>
+    inspectSchema(sql, definition, (db) => {
       // dohc adds a unique field as a plain column and a unique index, where the generator writes UNIQUE in the column. Both are one key.
       const keys: string[] = [];
       const objects = db
@@ -170,10 +286,7 @@ function matchesSchema(actual: string, expected: string, definition: DatasetDefi
         .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
         .all();
       return JSON.stringify({ tables, objects, keys: keys.sort(), tableNames });
-    } finally {
-      db.close();
-    }
-  };
+    });
   let match = false;
   try {
     match = inspect(actual) === inspect(expected);

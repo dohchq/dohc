@@ -1190,6 +1190,10 @@ export interface SyncRelayStorage {
     message: Parameters<typeof import("./openQuestions").roomDecision>[1],
     budget: Parameters<typeof import("./openQuestions").roomDecision>[2],
   ): ReturnType<typeof import("./openQuestions").roomDecision>;
+  roomReplyEndpoint(
+    input: Parameters<typeof import("./openQuestions").roomReplyEndpoint>[1],
+    budget: Parameters<typeof import("./openQuestions").roomReplyEndpoint>[2],
+  ): ReturnType<typeof import("./openQuestions").roomReplyEndpoint>;
   showsOnPhone(userId: string, workspaceId: string): boolean;
   phoneRole(userId: string, workspaceId: string): import("./accountWorkspaces").PhoneRole | null;
   setShowOnPhone(input: { userId: string; workspaceId: string; showOnPhone: boolean }): boolean;

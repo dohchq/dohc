@@ -248,6 +248,7 @@ const bridgeMock = {
   onUpdateState: vi.fn(),
   automationShareImpact: vi.fn(),
   createRelayShare: vi.fn(),
+  resendRelayShareInvitation: vi.fn(),
   createRelayShareLink: vi.fn(),
   listRelayShareLinks: vi.fn(),
   retuneRelayShareLink: vi.fn(),
@@ -1325,6 +1326,65 @@ codex mcp login dohc-share`);
 });
 
 describe("people and links on one surface", () => {
+  it("does not suggest a mail cooldown when the request itself is refused", async () => {
+    bridgeMock.listSharingAccess.mockResolvedValue(
+      sharingAccess([invitedRow("ben", "ben@dohc.test")]),
+    );
+    const refusal = new Error("This share is no longer available.");
+    bridgeMock.resendRelayShareInvitation.mockRejectedValueOnce(refusal);
+    const user = userEvent.setup();
+    render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+    const ben = await screen.findByTestId("share-invited-ben");
+    await choosePersonOption(user, ben, "Resend invitation");
+    expect(within(ben).getByRole("status").textContent).toBe(refusal.message);
+  });
+
+  it("replaces only the retried invitation's email status in the open sheet", async () => {
+    bridgeMock.listSharingAccess.mockResolvedValue(
+      sharingAccess([invitedRow("ben", "ben@dohc.test")]),
+    );
+    bridgeMock.createRelayShare.mockResolvedValue({
+      shareId: "share-1",
+      grantId: "ana",
+      shareCode: SHARE_CODE,
+      recipientEmail: "ana@dohc.test",
+      invitationEmail: "failed",
+    });
+    bridgeMock.resendRelayShareInvitation
+      .mockResolvedValueOnce({ invitationEmail: "sent" })
+      .mockResolvedValueOnce({ invitationEmail: "recent" })
+      .mockResolvedValueOnce({ invitationEmail: "sent" });
+    const user = userEvent.setup();
+    render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+    await user.type(screen.getByTestId("share-email"), "ana@dohc.test");
+    await user.click(screen.getByTestId("share-create"));
+    const ana = await screen.findByTestId("share-invited-ana");
+    const receipt = within(screen.getByTestId("share-invited")).getByText(/^Invited/);
+    const failure = "dohc could not send the email.";
+    expect(receipt.textContent).toContain(failure);
+    expect(receipt.textContent).toContain("In a minute, choose Resend invitation");
+
+    await choosePersonOption(
+      user,
+      await screen.findByTestId("share-invited-ben"),
+      "Resend invitation",
+    );
+    expect(receipt.textContent).toContain(failure);
+    await choosePersonOption(user, ana, "Resend invitation");
+    const status = within(ana).getByRole("status");
+    expect.soft(status.textContent).toBe("Try again one minute after the last email attempt.");
+    expect.soft(receipt.textContent).not.toContain(failure);
+
+    await user.click(screen.getByTestId("share-create"));
+    const error = await screen.findByTestId("share-error");
+    await choosePersonOption(user, ana, "Resend invitation");
+    expect(status.textContent).toBe("Email invitation sent.");
+    expect(receipt.textContent).toBe("Invited ana@dohc.test.");
+    expect(screen.getByTestId("share-error")).toBe(error);
+    await user.click(screen.getByTestId("share-invitation-copy"));
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(SHARE_CODE));
+  });
+
   it("copies a canvas invitation as the address that opens it and gives its browser link second; a file's leads with the link", async () => {
     bridgeMock.onWorkspaceActivity.mockReturnValue(() => undefined);
     const code = "dohc-share:share-ana:http://relay.test";

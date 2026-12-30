@@ -65,7 +65,7 @@ export function CanvasFileModal(props: {
   onRefreshFiles?: () => unknown;
   onSharePath?: (path: string) => void;
   onOpenToEdit?: () => void;
-  onPlaceOnCanvas?: () => void;
+  placement?: { label: string; run: () => void };
   onOpenSettings?: () => void;
   automationFocus?: CanvasAutomationFocus | null;
   /** The table to show of a file with several, each time `seq` rises. */
@@ -156,14 +156,14 @@ export function CanvasFileModal(props: {
             </SecondaryButton>
           ) : null}
           {commentable ? <FileCommentsToggle panel={comments} /> : null}
-          {props.onPlaceOnCanvas && collectionFolder === null && !list ? (
+          {props.placement && collectionFolder === null && !list ? (
             <SecondaryButton
               size="compact"
               className="inline-flex items-center gap-1"
-              onClick={props.onPlaceOnCanvas}
+              onClick={props.placement.run}
             >
               <Plus size={13} aria-hidden />
-              Add to canvas
+              {props.placement.label}
             </SecondaryButton>
           ) : null}
           <IconButton aria-label="Close" onClick={props.onClose} className="size-7 shrink-0">

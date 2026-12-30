@@ -26,6 +26,7 @@ import {
   print,
   type Source,
   widgetSource,
+  workReferences,
 } from "../canvasLayout";
 import { inkPath, isCanvasFolder } from "../canvasFolder";
 import { placeCards, removeCard, savedView, tableView, widgetSize } from "../canvasPlacement";
@@ -55,7 +56,7 @@ import { agentRoomStanding, ownRoomMessage, roomChannel, roomOf } from "../works
 import { HIDDEN_IN_NAMES } from "@dohc/workspace-contracts/names";
 import { isAppFolder } from "@dohc/workspace-core/sites";
 import type { CliServerOptions, CliWorkspaceContext } from "./cliServer";
-import { CliCommandError } from "./socketAdmission";
+import { CliCommandError, refuseOwnerOnlyIn } from "./socketAdmission";
 import { datasetAgent, editOrigin } from "./socketWriter";
 
 const roomRequired = "Ask a local agent in a private canvas Room to do this.";
@@ -663,6 +664,18 @@ export async function removeWidget(
   });
 }
 
+// A Room or automation can still read the placement geometry. It must never
+// turn a work link from a conversation into a source address by placing it.
+function ownerCanReadFiles(context: CliWorkspaceContext, options: CliServerOptions) {
+  try {
+    refuseOwnerOnlyIn(context, options);
+    return true;
+  } catch (error) {
+    if (error instanceof CliCommandError) return false;
+    throw error;
+  }
+}
+
 export async function readCanvas(
   context: CliWorkspaceContext,
   options: CliServerOptions,
@@ -674,6 +687,15 @@ export async function readCanvas(
     options,
     canvas,
     async ({ title, cards }, folder, check) => {
+      const references = [...new Set(workReferences(cards))];
+      const paths =
+        references.length && context.canvasFiles && ownerCanReadFiles(context, options)
+          ? await context.canvasFiles(references)
+          : undefined;
+      const drawing = inkPath(folder);
+      const drawn = (await lstat(join(context.rootPath, drawing)).catch(() => null))?.isFile();
+      check();
+      const files = paths && ownerCanReadFiles(context, options) ? paths : undefined;
       const widgets = cards.flatMap((c) =>
         isWorkCard(c) && c.reference !== "room"
           ? [
@@ -682,25 +704,21 @@ export async function readCanvas(
                 bounds: c.bounds,
                 ...(c.view ? { view: c.view } : {}),
                 reference: c.reference,
+                ...(files?.has(c.reference) ? { filePath: files.get(c.reference)! } : {}),
                 revision: widgetRevision(c),
               },
             ]
           : [],
       );
-      const occupied = cards.flatMap(
-        (c): { kind: "room" | "browser" | "decision"; bounds: Bounds }[] =>
-          c.reference === "room"
-            ? [{ kind: "room", bounds: c.bounds }]
-            : isBrowserCard(c)
-              ? [{ kind: "browser", bounds: c.bounds }]
-              : isDecisionCard(c)
-                ? [{ kind: "decision", bounds: c.bounds }]
-                : [],
+      const occupied = cards.flatMap((c): NonNullable<CliResultByVerb["canvasRead"]["occupied"]> =>
+        c.reference === "room"
+          ? [{ kind: "room", bounds: c.bounds }]
+          : isBrowserCard(c)
+            ? [{ kind: "browser", id: c.id, bounds: c.bounds }]
+            : isDecisionCard(c)
+              ? [{ kind: "decision", bounds: c.bounds }]
+              : [],
       );
-      // lstat leaves a symlinked Sketch out and reads nothing from it.
-      const drawing = inkPath(folder);
-      const drawn = (await lstat(join(context.rootPath, drawing)).catch(() => null))?.isFile();
-      check();
       return {
         result: {
           title,

@@ -395,7 +395,9 @@ function buildInstructions(exposes: (name: McpToolName) => boolean, ctx: ToolCon
     "Use dohc_query_database only for standalone SQLite.",
     inWorkspace.length > 0 &&
       `Omit workspaceId for this workspace in ${new Intl.ListFormat("en").format(inWorkspace)}.`,
-    "Resolve selected work with dohc_links_work. For @[work:REF] pass only REF in references, without the surrounding markup.",
+    owner
+      ? "For @[work:REF], pass only the opaque REF in references to dohc_links_work. In a home this resolves only apps, Data Collections and their records. Even an existing Markdown page returns open: null. Never guess its path or create links to find a match. Use a separately supplied exact path if authorized, or ask for the source in the original thread before dependent edits."
+      : "For @[work:REF], pass only the opaque REF in references to dohc_links_work. It resolves only available file widgets and granted list widgets on this received canvas.",
     "Inspect the layout with dohc_read_canvas.",
     owner &&
       !ctx.runId &&
@@ -434,7 +436,7 @@ function buildInstructions(exposes: (name: McpToolName) => boolean, ctx: ToolCon
     !ctx.runId &&
       "For a private Room comparison, attach both pictures to one two-option poll with dohc_reply_to_chat. Use its IDs in dohc_place_widget with decision. Retry placement without reposting.",
     !ctx.runId && "When asked to wait for messages, use dohc_wait_for_messages.",
-    "For a decision, read dohc_read_chat by threadId. Follow resolvedByMessageId to the exact reply. Keep the choice and all conditions in its body, even with newer messages. If the reply is unavailable, leave dependent work untouched.",
+    "For decisions, read dohc_read_chat by threadId. Follow each resolvedByMessageId to the full reply body, even after newer comments. Keep each condition with its own question and chosenOption, even when one reply answers several questions. Check whether a later decision revises the answer. If the answer is unavailable or unclear, leave dependent work untouched.",
   ];
   // Each entry stands alone, even with an explicit single-tool allowlist.
   return lines
@@ -1418,7 +1420,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_link",
     {
       description:
-        "Make a link to a chat, thread, message, file, app, or Collection. Pass exactly one of `group` (a Group, DM, or agent chat, by name, #slug, or id), `thread`, `message` (ids), or `path` (a file, or an app or a Collection by its folder). With path, supply recordId for a Data Collection record, retaining the primary key's JSON type. Supply tableId for a folder with several tables. Use dohc_links_work to resolve a link and read the current record separately. Put the returned `link` text, `@[work:...]`, in a chat message: it shows as a chip that opens what it names, and keeps working after a rename or move.",
+        "Make a link to a chat, thread, message, file, app, or Collection. Pass exactly one of `group` (a Group, DM, or agent chat, by name, #slug, or id), `thread`, `message` (ids), or `path` (a file, or an app or a Collection by its folder). With path, supply recordId for a Data Collection record, retaining the primary key's JSON type. Supply tableId for a folder with several tables. Use dohc_links_work to resolve a record link and read the current row separately. Never create links to test possible paths. Put the returned `link` text, `@[work:...]`, in a chat message: it shows as a chip that opens what it names, and keeps working after a rename or move.",
       inputSchema: {
         group: z.string().min(1).max(500).optional(),
         thread: z.string().min(1).max(200).optional(),

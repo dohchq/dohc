@@ -6,6 +6,30 @@ export type CollectionTarget = { grantId: string } | { workspaceId: string };
 /** Runs when the server refuses a request, since the refusal does not say why. */
 export type OnRefused = (() => void) | undefined;
 
+/** No refusal callback: older proxies return 404 for unknown operations. */
+export async function savedCreate(
+  target: CollectionTarget,
+  {
+    datasetId,
+    tableId,
+    idempotencyKey,
+  }: { datasetId: string; tableId: string; idempotencyKey: string },
+  signal: AbortSignal,
+) {
+  try {
+    const result = await call(
+      target,
+      "collectionSaved",
+      { datasetId, tableId, idempotencyKey },
+      AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+      undefined,
+    );
+    return typeof result.saved === "boolean" ? result.saved : null;
+  } catch (error) {
+    return error instanceof Error && error.cause === 404 ? false : null;
+  }
+}
+
 /** Asks one thing of an invitation's or a home's Collections. Throws whenever the server gave no result. */
 export async function call(
   target: CollectionTarget,

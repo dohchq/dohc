@@ -236,7 +236,14 @@ async function realList(before: (server: { answers: string }) => void = () => {}
     version: 1,
     reads: 0,
     answers: "online",
-    describes: async () => described() as object,
+    describes: async () =>
+      described({
+        dataset: {
+          ...stock,
+          datasetPath: null,
+          operations: [operation(4, "read"), { ...operation(5, "edit"), reversible: true }],
+        },
+      }) as object,
   };
   const rows = (name: string, version: number) => ({
     rows: [{ id: 1, version, values: { [id(3)]: name } }],
@@ -247,9 +254,10 @@ async function realList(before: (server: { answers: string }) => void = () => {}
       if (request.action === "describe") return server.describes();
       const answer = { kind: "invoked", revision: 1, replayed: false };
       if (request.operationId === id(5)) {
+        const priorValues = { [id(3)]: server.name };
         server.name = (request.input as { values: Record<string, string> }).values[id(3)]!;
         before(server);
-        return { ...answer, result: { id: 1, version: ++server.version } };
+        return { ...answer, result: { id: 1, version: ++server.version, priorValues } };
       }
       server.reads += 1;
       if (server.answers === "429")
@@ -279,6 +287,26 @@ async function realList(before: (server: { answers: string }) => void = () => {}
   };
   return { server, refresh, cell, save };
 }
+
+it("sends Ctrl+Z through the share with the original edit key and the same account", async () => {
+  const { save, cell } = await realList();
+  save("Alicia");
+  await pass(1_000);
+  expect(fireEvent.keyDown(cell(), { key: "z", ctrlKey: true })).toBe(false);
+  await pass(1_000);
+  const edits = backend.dataset.mock.calls.flatMap(([ask]) =>
+    ask.operationId === id(5) ? [ask] : [],
+  );
+  expect(edits).toHaveLength(2);
+  expect(edits[1]).toEqual({
+    ...edits[0],
+    idempotencyKey: expect.any(String),
+    undoOf: edits[0].idempotencyKey,
+    input: { id: 1, expectedVersion: 2, values: { [id(3)]: "Alice" } },
+  });
+  expect(edits[1].idempotencyKey).not.toEqual(edits[0].idempotencyKey);
+  expect(cell().textContent).toBe("Alice");
+});
 
 it.each([
   ["a retry after too many requests", "429"],

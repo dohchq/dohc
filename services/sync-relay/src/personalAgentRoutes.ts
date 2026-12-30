@@ -194,6 +194,17 @@ function chatMessage(
   return message ? { message, payload: payload as Record<string, unknown> } : null;
 }
 
+function replyId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= CHAT_ID_CHARS &&
+    value.trim() === value &&
+    value.isWellFormed() &&
+    !/\p{Cc}/u.test(value)
+  );
+}
+
 // The message with its bytes in the answer, when they fit in `room`. The
 // first message of an answer always goes in, without its body if need be.
 function fitted<Message extends LinkChatMessage>(
@@ -393,7 +404,8 @@ export function createPersonalAgentToolRoutes(input: {
     };
   }
 
-  function roomQuestions(workspaceId: string, owner: string, reach: PersonalReach) {
+  function roomQuestions(owner: string, reach: PersonalReach) {
+    const { workspaceId } = reach;
     const files = workspaceFileReach(reach.selector);
     const budget = { remaining: QUESTION_DECISIONS, attachments: PAGE_ATTACHMENTS };
     return (message: NamedChatMessage) => {
@@ -442,6 +454,58 @@ export function createPersonalAgentToolRoutes(input: {
     };
   }
 
+  // Only for threads already bound to this private Room. A page looks up at most
+  // two identities per message, with its own byte allowance and no history walk.
+  function roomParents(workspaceId: string, owner: string, pageBytes: number) {
+    const floor = storage.getEpochLogFloor(workspaceId);
+    const budget = { bytes: CHAT_HISTORY_SCAN_BYTES };
+    const sequences = new Map<string, number | null>();
+    const chatThreads = new Map<string, boolean>();
+    function sequence(threadId: string, messageId: string) {
+      const key = threadId + "\0" + messageId;
+      const cached = sequences.get(key);
+      if (cached !== undefined) return cached;
+      const row = storage.roomReplyEndpoint({ workspaceId, threadId, messageId, floor }, budget);
+      const message = row && chatMessage(row)?.message;
+      // Match the private history projection, including the owner's browser and
+      // agent messages. The parent must be readable even when fetched alone.
+      const seq =
+        message &&
+        message.threadId === threadId &&
+        message.messageId === messageId &&
+        message.authorUserId === owner &&
+        typeof message.authorKind === "string" &&
+        message.body?.trim() &&
+        message.body.isWellFormed() &&
+        Number.isSafeInteger(message.createdAtMs) &&
+        Number.isSafeInteger(message.relaySeq) &&
+        message.relaySeq < Number.MAX_SAFE_INTEGER &&
+        fitted(linkChatMessage(message), pageBytes, false)
+          ? message.relaySeq
+          : null;
+      sequences.set(key, seq);
+      return seq;
+    }
+    return (child: NamedChatMessage, parentMessageId: unknown) => {
+      const { threadId, messageId, relaySeq } = child;
+      if (
+        !replyId(parentMessageId) ||
+        !replyId(messageId) ||
+        !replyId(threadId) ||
+        parentMessageId === messageId ||
+        relaySeq <= floor ||
+        child.deletedAtMs !== undefined
+      )
+        return;
+      if (!chatThreads.has(threadId))
+        chatThreads.set(threadId, storage.findThreadCreateLane(workspaceId, threadId) === "chat");
+      if (!chatThreads.get(threadId) || sequence(threadId, messageId) !== relaySeq) return;
+      // A parent may sync after its reply.
+      const parentRelaySeq = sequence(threadId, parentMessageId);
+      if (parentRelaySeq) return { parentMessageId, parentRelaySeq };
+    };
+  }
+
   // The messages of a page whose thread `kept` keeps, as many as fit in an
   // answer that also holds `frame`. One check per thread on the page.
   function fittedPage(
@@ -449,7 +513,7 @@ export function createPersonalAgentToolRoutes(input: {
     frame: Record<string, string>,
     kept: (threadId: string) => boolean,
     ownerOnly: string[] = [],
-    questionFor?: ReturnType<typeof roomQuestions>,
+    privateRoom?: { owner: string; reach: PersonalReach },
   ) {
     const messages: (LinkChatMessage & { ownerOnly?: true })[] = [];
     let olderCursor = page.hasMore ? page.nextCursor : null;
@@ -463,6 +527,9 @@ export function createPersonalAgentToolRoutes(input: {
           olderCursor: Number.MAX_SAFE_INTEGER,
         }),
       );
+    const questionFor = privateRoom && roomQuestions(privateRoom.owner, privateRoom.reach);
+    const parentFor =
+      privateRoom && roomParents(privateRoom.reach.workspaceId, privateRoom.owner, room);
     const keeps = new Map<string, boolean>();
     for (const row of page.rows) {
       const read = chatMessage(row);
@@ -485,6 +552,11 @@ export function createPersonalAgentToolRoutes(input: {
       if (!next) {
         olderCursor = messages[messages.length - 1]!.relaySeq;
         break;
+      }
+      // Only spend bytes left after fitting the existing body and decision.
+      if (!next.message.bodyTooLarge && parentFor) {
+        const parent = parentFor(read.message, read.payload.parentMessageId);
+        if (parent) next = fitted({ ...next.message, ...parent }, room, false) ?? next;
       }
       messages.push(next.message);
       room -= next.bytes;
@@ -522,7 +594,7 @@ export function createPersonalAgentToolRoutes(input: {
         (threadId) =>
           storage.findThreadCreateChannelWireId(workspaceId, threadId) === channelWireId,
         [],
-        room === "private" ? roomQuestions(workspaceId, authority.ownerUserId, reach) : undefined,
+        room === "private" ? { owner: authority.ownerUserId, reach } : undefined,
       );
       return jsonResponse({ ok: true, workspaceId, channelWireId, messages, olderCursor });
     });

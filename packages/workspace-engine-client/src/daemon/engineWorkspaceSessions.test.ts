@@ -252,6 +252,52 @@ describe("EngineWorkspaceSessions", () => {
     }
   });
 
+  it("waits for initial capture as long as it reports progress, and no longer", async () => {
+    const workspace = await tempWorkspace(),
+      client = new MockClient("initial-capture");
+    const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
+    await sessions.run(workspace, async () => undefined);
+    vi.useFakeTimers();
+    const refusal = daemonRefusal(
+      "OVERLOADED",
+      "Workspace is still updating. Try again.",
+      "afterBackoff",
+    );
+    const operation = vi.fn(async () => {
+      throw refusal;
+    });
+    let ended: unknown;
+    const run = sessions
+      .withRetryBudget(6_000, () =>
+        sessions.run(workspace, operation, { retryInitialCapture: true }),
+      )
+      .catch((error: unknown) => {
+        ended = error;
+      });
+    try {
+      for (let seq = 1; seq <= 5; seq += 1) {
+        await vi.advanceTimersByTimeAsync(100_000);
+        client.emit({
+          seq,
+          sessionGeneration: 1,
+          name: "capture.importProgress",
+          payload: { workspaceId: workspace.workspaceId },
+        });
+      }
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(ended).toBeUndefined();
+      expect(operation).toHaveBeenCalledTimes(6);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(ended).toBe(refusal);
+      expect(operation).toHaveBeenCalledTimes(7);
+    } finally {
+      sessions.beginShutdown();
+      await run;
+      vi.useRealTimers();
+      await sessions.closeAll();
+    }
+  });
+
   it.each(["the caller stops", "the workspace closes", "the app quits"])(
     "ends a wait for initial capture when %s",
     async (end) => {

@@ -198,8 +198,9 @@ export default function OwnerCanvas({
     if (!lists.count) return guard(go);
     // Another account isn't told what this one kept. With no answer, the page already says there's something.
     if (!(await lists.ready()) && (lists.away || !lists.unanswered)) return;
-    if (!lists.count) return guard(go);
-    if (!(await ask(leaveWords(lists.count, dirty.current.size > 0)))) return;
+    const count = lists.unconfirmedChanges.length;
+    if (!count) return guard(go);
+    if (!(await ask(leaveWords(count, dirty.current.size > 0)))) return;
     discardTyping();
     guard(go, true);
   };

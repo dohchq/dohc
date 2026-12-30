@@ -408,6 +408,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     // Only what the Collection still lists as a read is one. A change or an action tried again
     // after someone removed it, or made the action only read, goes for its account as before.
     const changes =
+      input.undoOf !== undefined ||
       (cancellableAction && input.revisionSha256 !== dataset?.revisionSha256) ||
       !dataset?.operations.some((item) => item.operationId === input.operationId && item.readOnly);
     let result;
@@ -469,6 +470,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     revisionSha256: dataset?.revisionSha256,
     invoke,
     onError,
+    onRefused: () => setRecordsVersion((value) => value + 1),
     onChanged: () => {
       setRecordsVersion((value) => value + 1);
       onNotice?.("Reversed the edit");

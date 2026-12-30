@@ -5,6 +5,7 @@ use crate::encoding::read::Error;
 use crate::gc::GCCollector;
 use crate::slice::{BlockSlice, ItemSlice};
 use crate::store::Store;
+use crate::stored_items::holds_its_length;
 use crate::transaction::TransactionMut;
 use crate::types::text::update_current_attributes;
 use crate::types::{Attrs, TypePtr, TypeRef};
@@ -1048,6 +1049,18 @@ impl<'doc> TransactionMut<'doc> {
             } else {
                 parent.start.replace(item_ptr)
             };
+        }
+        // dohc: a clock right beside each link this writes. Not the right neighbour's last clock,
+        // which a cut would part from the link.
+        if !holds_its_length(&item) {
+            self.store.blocks.lose_clocks();
+        }
+        self.store.blocks.touch(item.id);
+        if let Some(left) = item.left {
+            self.store.blocks.touch(left.last_id());
+        }
+        if let Some(right) = item.right {
+            self.store.blocks.touch(*right.id());
         }
         if let Some(mut right) = item.right {
             right.left = Some(item_ptr);

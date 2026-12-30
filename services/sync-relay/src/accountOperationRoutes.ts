@@ -63,6 +63,7 @@ import {
   isPhoneSketchOperation,
   runPhoneSketchOperation,
   SAVE_SKETCH_MAX_BODY_BYTES,
+  SKETCH_REVISION_BODY_BYTES,
 } from "./phoneSketches";
 import { MAX_INBOX_IMAGE_BYTES } from "@dohc/workspace-contracts/inbox";
 import {
@@ -119,9 +120,11 @@ export function accountOperationMaxBodyBytes(operation: string): number {
     ? UPLOAD_FILE_MAX_BODY_BYTES
     : operation === "captureInboxPhoto"
       ? CAPTURE_PHOTO_MAX_BODY_BYTES
-      : operation === "saveSketch" || operation === "drawCanvas"
-        ? SAVE_SKETCH_MAX_BODY_BYTES
-        : ACCOUNT_OPERATION_MAX_BODY_BYTES;
+      : operation === "saveSketch"
+        ? SAVE_SKETCH_MAX_BODY_BYTES + SKETCH_REVISION_BODY_BYTES
+        : operation === "drawCanvas"
+          ? SAVE_SKETCH_MAX_BODY_BYTES
+          : ACCOUNT_OPERATION_MAX_BODY_BYTES;
 }
 // How long a read waits for a copy still being filled before it says so. The browser or phone asks again.
 const FILLING_WAIT_MS = 5_000;

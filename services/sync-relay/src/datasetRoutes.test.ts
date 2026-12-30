@@ -15,6 +15,7 @@ import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { postgresAvailable } from "../../../packages/workspace-auth/src/postgres.test-helper";
 import type { EmailMessage } from "@dohc/workspace-auth/smtp";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import { generateDatasetSchema } from "@dohc/security-contract/dataset-schema";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { type DatasetDefinition } from "@dohc/security-contract/dataset";
@@ -468,6 +469,117 @@ it("exposes bounded owner history and denies helpers, strangers, and malformed c
   expect((await f.http(`${f.path}/history?beforeRevision=0`)).status).toBe(400);
   expect((await f.http(`${f.path}/history?limit=101`)).status).toBe(400);
   expect((await f.http(`${f.path}/history?after=x`)).status).toBe(400);
+});
+
+it("keeps History Undo guarded through the relay and omits it for an older desktop", async () => {
+  const rules = structuredClone(definition);
+  rules.operations.push({
+    ...rules.operations[0]!,
+    name: "edit",
+    operationId: id(9),
+    kind: "edit",
+    access: "owner",
+    reversible: true,
+  });
+  const files = {
+    schemaSql: generateDatasetSchema(rules),
+    operationSource: generateDatasetOperations(rules),
+  };
+  const { revisionSha256 } = describeDatasetRevision({ definition: rules, revision: 1, ...files });
+  const f = await httpFixture(false, rules, {}, files);
+  expect((await f.activate()).status).toBe(200);
+  const headers = { "x-dohc-history-snapshot": "1" };
+  const path = `${f.path}/invoke`;
+  const create = {
+    revision: 1,
+    revisionSha256,
+    operationId: id(5),
+    input: { values: { [id(4)]: "Sam" } },
+    idempotencyKey: "create",
+  };
+  const {
+    result: { id: key },
+  } = await (await f.http(path, create)).json();
+  const edit = {
+    ...create,
+    operationId: id(9),
+    input: { id: key, expectedVersion: 1, values: { [id(4)]: "Alex" } },
+    idempotencyKey: "edit",
+  };
+  expect((await f.http(path, edit)).status).toBe(200);
+  const history = `${f.path}/history`;
+  expect((await (await f.http(history)).json()).entries[0]).not.toHaveProperty("undo");
+  const page = await (await f.http(history, undefined, headers)).json();
+  const read = await f.http(path, { ...create, operationId: id(6), input: { limit: 10 } }, headers);
+  expect(page.snapshotDigest).toMatch(/^[a-f0-9]{64}$/);
+  expect((await read.json()).snapshotDigest).toBe(page.snapshotDigest);
+  const historyUndo = { revision: 2, digest: page.entries[0].undo.eventDigest };
+  const guarded = {
+    ...edit,
+    input: { ...edit.input, expectedVersion: 2, values: create.input.values },
+    idempotencyKey: "guarded",
+    historyUndo,
+  };
+  const refused = await f.http(path, {
+    ...guarded,
+    historyUndo: { ...historyUndo, digest: "a".repeat(64) },
+  });
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ code: "stale_record" });
+  for (const invalid of [
+    null,
+    { revision: 1 },
+    { ...historyUndo, extra: true },
+    { ...historyUndo, revision: 0 },
+  ])
+    expect((await f.http(path, { ...guarded, historyUndo: invalid })).status).toBe(400);
+  expect((await f.http(path, guarded, { authorization: "Bearer helper" })).status).toBe(404);
+  expect((await f.http(path, { ...guarded, agent: { depth: 0 } })).status).toBe(400);
+  expect(await (await f.http(path, guarded)).json()).toMatchObject({
+    revision: 3,
+    replayed: false,
+  });
+  expect(await (await f.http(path, guarded)).json()).toMatchObject({ revision: 3, replayed: true });
+});
+
+it("passes a distinct original edit key only for a single owner or named guest invoke", async () => {
+  const f = await httpFixture();
+  f.grantUser("helper-grant", "helper");
+  const invoke = vi
+    .spyOn(f.host, "invoke")
+    .mockResolvedValue({ result: null, revision: 3, replayed: false });
+  const path = `${f.path}/invoke`;
+  const pin = { revision: 1, revisionSha256: revision.revisionSha256, operationId: id(5) };
+  const row = { input: { id: "B19", expectedVersion: 2 }, idempotencyKey: "reverse" };
+  const undo = { ...pin, ...row, undoOf: "é".repeat(64) };
+  const helper = { authorization: "Bearer helper" };
+  expect((await f.http(path, undo)).status).toBe(200);
+  expect(invoke).toHaveBeenLastCalledWith(
+    { kind: "named", workspaceId: "w", userId: "owner" },
+    expect.objectContaining(undo),
+  );
+  const shared = `shares/s/datasets/${id(1)}/invoke`;
+  expect((await f.http(shared, undo, helper)).status).toBe(200);
+  expect(invoke).toHaveBeenLastCalledWith(
+    { kind: "named", workspaceId: "w", userId: "helper", grantId: "helper-grant" },
+    expect.objectContaining(undo),
+  );
+  expect((await f.http(shared, undo, f.publicHeaders)).status).toBe(404);
+  for (const undoOf of [null, {}, 5, "", "a\0b", "é".repeat(65), row.idempotencyKey])
+    expect((await f.http(path, { ...undo, undoOf })).status).toBe(400);
+  for (const extra of [
+    { historyUndo: { revision: 2, digest: "a".repeat(64) } },
+    { undoRevisionSha256: pin.revisionSha256 },
+    { agent: { depth: 0 } },
+    { approved: true },
+  ])
+    expect((await f.http(path, { ...undo, ...extra })).status).toBe(400);
+  const batch = { ...pin, rows: [row] };
+  expect((await f.http(`${path}-many`, { ...batch, undoOf: "edit" })).status).toBe(400);
+  expect(
+    (await f.http(`${path}-many`, { ...pin, rows: [{ ...row, undoOf: "edit" }] })).status,
+  ).toBe(400);
+  expect(invoke).toHaveBeenCalledTimes(2);
 });
 
 it("takes the owner's agent on a change it makes, and refuses an agent for anyone else", async () => {

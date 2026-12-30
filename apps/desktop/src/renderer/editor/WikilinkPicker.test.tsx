@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { stubEditorLayout } from "./editorLayout.testSupport";
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
@@ -31,8 +31,6 @@ function makeEditor(markdown: string): Editor {
   });
 }
 
-const files: ReadonlyArray<WikilinkFile> = [{ path: "notes/roadmap.md", title: "Roadmap" }];
-
 function firstWikilinkNode(json: JSONContent): JSONContent | undefined {
   return json.content?.[0]?.content?.find((n) => n.type === "wikilink");
 }
@@ -57,7 +55,7 @@ it("ranks prefixes in locale order as the query grows and shrinks, then picks fr
       state={{ active: true, from: 1, query }}
       files={list}
       view={editor.view}
-      insertMode="node"
+      mention
       onDismiss={vi.fn()}
     />
   );
@@ -118,18 +116,20 @@ it("keeps title, leaf, folder and typo tiers and preserves input order for equiv
   editor.destroy();
 });
 
-describe("applyWikilinkPick — insertMode: node (the @-mention path)", () => {
-  it("replaces the @query text with a wikilink node carrying target + label", () => {
-    const editor = makeEditor("@road");
-    // "@road" is 5 chars starting at doc pos 1; from = 1 (the "@").
-    const view = editor.view;
-    applyWikilinkPick(view, 1, files[0]!, "node");
+it("keeps a mention's label even when it matches the target", () => {
+  const editor = makeEditor("@road");
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  applyWikilinkPick(editor.view, 1, { path: "notes/Roadmap.md", link: "Roadmap" }, true);
+  expect(editor.getMarkdown()).toBe("[[Roadmap|Roadmap]]");
+  editor.destroy();
+});
 
-    const node = firstWikilinkNode(editor.getJSON());
-    expect(node?.attrs).toMatchObject({
-      target: "notes/roadmap",
-      label: "Roadmap",
-    });
+it("omits a display label that would close the link early or exceed the engine's span", () => {
+  for (const title of ["Packing [2]", "x".repeat(490)]) {
+    const editor = makeEditor("[[Pack");
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    applyWikilinkPick(editor.view, 1, { path: "notes/Packing [2].md", title });
+    expect(editor.getMarkdown()).toBe("[[notes/Packing %5B2%5D.md]]");
     editor.destroy();
-  });
+  }
 });

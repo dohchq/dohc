@@ -72,7 +72,10 @@ export function CanvasData({
   open,
 }: {
   ctx: CanvasContext;
-  alsoOn: [string, { name: string; canvases: string[] }][];
+  alsoOn: [
+    string,
+    { name: string; canvases: { id: string; label: string; onSelect: () => void }[] },
+  ][];
   connections: boolean;
   sources: Source[];
   open: (source: Extract<Source, { kind: "table" }>) => void;
@@ -100,7 +103,11 @@ export function CanvasData({
       <small>Also on</small>
       <span>
         <PanelsTopLeft size={16} />
-        {canvases.join(", ")}
+        {canvases.map((place) => (
+          <button key={place.id} className="cv-btn" onClick={place.onSelect}>
+            {place.label}
+          </button>
+        ))}
       </span>
     </div>
   ));

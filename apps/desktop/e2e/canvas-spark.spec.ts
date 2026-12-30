@@ -171,7 +171,7 @@ test("a sale in an app travels to the list beside it, and nothing else does", as
     const notes = await placeCanvasTable(page, "Notes", "Shop");
     // Side by side and all in view, with room between them.
     await page.getByRole("button", { name: "Workspace menu", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Tidy widgets" }).click();
+    await page.getByRole("menuitem", { name: "Tidy all widgets" }).click();
     await cameraStill(page);
     await page.getByRole("button", { name: "Fit to canvas", exact: true }).click();
     await cameraStill(page);

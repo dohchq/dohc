@@ -1139,6 +1139,7 @@ export async function readT3CodeThread(
 // One short window on the conversation. Never read tool output or a private box
 // as a message, and do not persist the transcript on the dohc side.
 const CanvasMessages = z.object({
+  hasMore: z.boolean().optional(),
   thread: z.object({
     threadId: z.string(),
     title: z.string(),
@@ -1168,7 +1169,7 @@ export async function canvasConversation(
   threadId: string,
   signal?: AbortSignal,
 ) {
-  const { thread, recentRuns, items } = shaped(
+  const { thread, recentRuns, items, hasMore } = shaped(
     CanvasMessages,
     await session.call(
       "t3_thread_read",
@@ -1202,7 +1203,7 @@ export async function canvasConversation(
   const finishedAtMs = recentRuns.flatMap((run) =>
     run.status === "completed" && run.completedAt !== null ? [run.completedAt] : [],
   );
-  return { thread, messages, finishedAtMs };
+  return { thread, messages, finishedAtMs, earlierMessages: hasMore === true };
 }
 const ChildPage = z.object({
   threads: z.array(

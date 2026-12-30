@@ -1,3 +1,4 @@
+import { createAnswerDrafts, type AnswerDrafts } from "../notices/answerDrafts";
 import type { SignIn } from "../server/account";
 import type { KeptStore } from "../server/keptStore";
 import type { SubmitOutcome } from "./conversationWrites";
@@ -36,8 +37,17 @@ export function createDraftStore(
 ) {
   /** The drafts no composer holds. */
   const drafts = new Map<Place, string>();
-  /** A draft made solely from a tapped reply that the outbox may still withhold, by its operation ID. */
-  const recovered = new Map<Place, string>();
+  // A launch tap can arrive before the account provider renders this sign-in.
+  // The tap, Needs you and the thread must all edit the same draft.
+  let answers = new WeakMap<SignIn, AnswerDrafts>();
+  function answersFor(signIn: SignIn) {
+    let store = answers.get(signIn);
+    if (!store) {
+      store = createAnswerDrafts(kept && { ...kept, signIn });
+      answers.set(signIn, store);
+    }
+    return store;
+  }
   /** What each composer holds, from its first edit. */
   const holding = new Map<Holder, string>();
   /** The places whose row may be out of date. */
@@ -120,7 +130,6 @@ export function createDraftStore(
               String(row.chat_id),
               String(row.lane),
             );
-            recovered.delete(place);
             drafts.set(place, join(String(row.text), drafts.get(place)));
           }
           read.add(account);
@@ -143,6 +152,7 @@ export function createDraftStore(
   }
 
   return {
+    answersFor,
     /** Moves on at Sign out, after which a composer from before it keeps nothing. */
     epoch: () => epoch,
     /** Moves on when an account's rows are read, which may bring a composer its text. */
@@ -163,48 +173,45 @@ export function createDraftStore(
     /** What the composer holds now. */
     edit(holder: Holder, text: string) {
       if (holder.epoch !== epoch || (holding.get(holder) ?? "") === text) return;
-      recovered.delete(holder.place);
       holding.set(holder, text);
       unsaved.add(holder.place);
       saveIn(SAVE_MS);
     },
     /** The composer has gone: the next one at its place shows what it held. */
-    leave(holder: Holder, recoveredId?: string) {
+    leave(holder: Holder) {
       const text = holding.get(holder);
       if (text === undefined) return;
       holding.delete(holder);
-      if (recoveredId && !textAt(holder.place)) recovered.set(holder.place, recoveredId);
       if (text) drafts.set(holder.place, join(drafts.get(holder.place), text));
       void save();
     },
     /** Saves what's typed at once, as when the app leaves the front. */
     save,
-    /** Whether the place's row holds its draft now. Without a disk, the draft is as kept as it can be. */
-    saved: (place: Place) => !kept || (read.has(accountOf(place)) && !unsaved.has(place)),
     /** Count the drafts and identify any replies the outbox mustn't count a second time. */
     async signOutCounts(signIn: SignIn) {
-      await load(signIn);
+      const store = answersFor(signIn);
+      await Promise.all([load(signIn), store.load()]);
+      const counts = store.signOutCounts();
+      if (!counts) throw new Error("Answer drafts unavailable.");
       const account = JSON.stringify([signIn.origin, signIn.userId]);
       const places = new Set([
         ...drafts.keys(),
         ...[...holding.keys()].map((holder) => holder.place),
       ]);
-      const replies = new Set<string>();
-      let unsent = 0;
+      let unsent = counts.unsent;
       for (const place of places) {
         if (accountOf(place) !== account || !textAt(place)) continue;
         unsent += 1;
-        const id = recovered.get(place);
-        if (id) replies.add(id);
       }
-      return { unsent, replies };
+      return { unsent, replies: counts.replies };
     },
     /** Forgets every draft, once Sign out has deleted the account's rows. Another account's are read again. */
     clear() {
       epoch += 1;
       clearTimeout(timer);
       due = Infinity;
-      for (const each of [drafts, recovered, holding, unsaved, read, reading]) each.clear();
+      answers = new WeakMap();
+      for (const each of [drafts, holding, unsaved, read, reading]) each.clear();
     },
   };
 }
@@ -212,7 +219,7 @@ export function createDraftStore(
 export type DraftStore = ReturnType<typeof createDraftStore>;
 
 /** A lane's field: its text, its edits, and the Sends the outbox hasn't answered. */
-type Lane = Holder & { text: string; edits: number; sending: number };
+type Lane = Holder & { text: string; edits: number; sending: Set<Promise<SubmitOutcome>> };
 type Submit = (...args: ["send" | "post" | "reply", string, string]) => Promise<SubmitOutcome>;
 
 /** Whether the outbox keeps the text, or may. */
@@ -230,6 +237,11 @@ export function createDraftLanes(store: DraftStore, placeOf: (lane: string) => s
   const lanes = new Map<string, Lane>();
   let left = false;
   return {
+    // A replacement field must wait for the old one's Sends before taking its draft.
+    pending(lane: string) {
+      const sending = lanes.get(lane)?.sending;
+      return sending?.size ? Promise.allSettled(sending) : null;
+    },
     composer(lane: string | null, onSubmit: Submit) {
       if (lane === null) return { onSubmit };
       const own = lanes.get(lane) ?? {
@@ -237,20 +249,26 @@ export function createDraftLanes(store: DraftStore, placeOf: (lane: string) => s
         epoch,
         text: "",
         edits: 0,
-        sending: 0,
+        sending: new Set<Promise<SubmitOutcome>>(),
       };
       lanes.set(lane, own);
       const submit: Submit = async (...args) => {
         const at = own.edits;
-        own.sending += 1;
-        const outcome = await onSubmit(...args).finally(() => void (own.sending -= 1));
-        // The outbox has the text now, so it's no draft. An edit made meanwhile is one.
-        if (tookText(outcome) && own.edits === at) {
-          store.edit(own, "");
-          void store.save();
+        const sending = onSubmit(...args);
+        own.sending.add(sending);
+        try {
+          const outcome = await sending;
+          // A replacement field can ask for this draft before the original field reports its clear.
+          if (tookText(outcome) && own.edits === at) {
+            own.text = "";
+            store.edit(own, "");
+            void store.save();
+          }
+          return outcome;
+        } finally {
+          own.sending.delete(sending);
+          if (left && !own.sending.size) store.leave(own);
         }
-        if (left && own.sending === 0) store.leave(own);
-        return outcome;
       };
       return {
         // An untouched field is given its draft, even one the phone reads after the field first showed.
@@ -268,7 +286,7 @@ export function createDraftLanes(store: DraftStore, placeOf: (lane: string) => s
     leave() {
       left = true;
       // One the outbox hasn't answered waits, so its text is neither lost nor shown again as unsent.
-      for (const own of lanes.values()) if (own.sending === 0) store.leave(own);
+      for (const own of lanes.values()) if (!own.sending.size) store.leave(own);
     },
   };
 }

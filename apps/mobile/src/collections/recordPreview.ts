@@ -14,6 +14,8 @@ export type RecordPreview = {
   table: string;
   name: string;
   details?: readonly Detail[];
+  /** It shows a relation, whose label can be from another Collection, which may stop being shown here at any time. */
+  linked?: true;
 };
 
 export const sameRecord = (a: RecordTarget, b: WorkDestination | undefined) =>
@@ -53,11 +55,18 @@ function preview(
     else details.push(detail);
     if (summary && details.length >= 2 && details[0]?.highlighted) break;
   }
+  const kept = summary ? details.slice(0, 2) : details;
+  const linked = table.fields.some(
+    (field) =>
+      field.type === "relation" &&
+      (field === lead || kept.some(({ fieldId }) => fieldId === field.fieldId)),
+  );
   return {
     kind: "record",
     table: table.name,
     name: recordName(lead, record.values, files, relations),
-    details: summary ? details.slice(0, 2) : details,
+    details: kept,
+    ...(linked ? { linked } : {}),
   };
 }
 

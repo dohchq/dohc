@@ -1,5 +1,10 @@
 import { parseAppBackendJson } from "@dohc/security-contract/app-backend";
 import type { DatasetRevision } from "@dohc/security-contract/dataset";
+import { isDeepStrictEqual } from "node:util";
+import { fieldValue, type ChangesetRow } from "./dataset-change-facts.js";
+import type { HistoryTable } from "./dataset-sources.js";
+
+export const HISTORY_RECEIPT_BYTES = 16 * 1024;
 
 /** Only an explicitly reversible edit in the unchanged approved contract can be replayed in reverse. */
 export function datasetHistoryUndo(
@@ -7,12 +12,13 @@ export function datasetHistoryUndo(
   operationName: string,
   revisionHash: string,
   receipt: unknown,
+  maxBytes = HISTORY_RECEIPT_BYTES,
 ) {
   if (revisionHash !== approved.revisionSha256 || typeof receipt !== "string") return undefined;
   const operation = approved.definition.operations.find((item) => item.name === operationName);
   if (!operation?.reversible || operation.kind !== "edit" || operation.readOnly) return undefined;
   try {
-    const result = parseAppBackendJson(JSON.parse(receipt), 16 * 1024);
+    const result = parseAppBackendJson(JSON.parse(receipt), maxBytes);
     if (!result || typeof result !== "object" || Array.isArray(result)) return undefined;
     const { id, version, priorValues } = result;
     if (
@@ -54,4 +60,28 @@ export function datasetHistoryUndo(
   } catch {
     return undefined;
   }
+}
+
+/** Validate the receipt against the direct update, independently of what we can prove about earlier edits. */
+export function matchesHistoryEdit(
+  undo: NonNullable<ReturnType<typeof datasetHistoryUndo>>,
+  row: ChangesetRow,
+  table: HistoryTable,
+  generated: boolean,
+  later: ReadonlySet<number> | null | undefined,
+): boolean {
+  if (row.operation !== "update" || row.indirect || later === null) return false;
+  if (table.version !== null) {
+    const version = row.new[table.version];
+    if (version !== undo.expectedVersion && version !== BigInt(undo.expectedVersion)) return false;
+  }
+  return undo.fields.every(({ fieldId, value }) => {
+    const saved = table.fields.get(fieldId);
+    if (!saved || later?.has(saved.column)) return false;
+    const previous = row.old[saved.column];
+    // Generated edits also return unchanged fields, which SQLite omits.
+    return previous === undefined
+      ? generated
+      : isDeepStrictEqual(fieldValue(saved.field, previous), value);
+  });
 }
