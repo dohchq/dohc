@@ -13,6 +13,16 @@ const PREFIX = "/ingest";
 const TELEMETRY_PREFIX = "/telemetry";
 const MARKDOWN_CONTENT_SIGNAL = "search=yes, ai-input=yes, ai-train=yes";
 const MARKDOWN_SECTION_RE = /^\/(?:docs|examples|engineering)(?:\.md|\/|$)/;
+/** Examples that became prompts. Their old pages and Markdown lead to the closest one. */
+const MOVED_RE =
+  /^\/examples\/(wayfarer|shortlist|little-shop|my-corner|family-supper)(?:\.md|\/)?$/;
+const MOVED: Record<string, string> = {
+  wayfarer: "plan-a-group-trip",
+  shortlist: "plan-a-group-trip",
+  "little-shop": "run-a-small-shop",
+  "my-corner": "prompts-for-your-agent",
+  "family-supper": "seat-dinner-guests",
+};
 const API_HOST = "us.i.posthog.com";
 const ASSET_HOST = "us-assets.i.posthog.com";
 const MAX_TELEMETRY_BODY_BYTES = 1_048_576;
@@ -317,6 +327,13 @@ export default {
     }
     if (pathname === TELEMETRY_PREFIX || pathname.startsWith(`${TELEMETRY_PREFIX}/`)) {
       return Promise.resolve(new Response("Not Found", { status: 404 }));
+    }
+    const moved = MOVED_RE.exec(pathname)?.[1];
+    if (moved) {
+      const page = pathname.endsWith(".md") ? "/examples.md" : "/examples";
+      return Promise.resolve(
+        new Response(null, { status: 301, headers: { location: `${page}#${MOVED[moved]}` } }),
+      );
     }
     if (MARKDOWN_SECTION_RE.test(pathname)) {
       return serveContentAsset(request, env, pathname);

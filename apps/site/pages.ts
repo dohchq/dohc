@@ -4,6 +4,7 @@ import { escapeHtml } from "@dohc/workspace-core/html";
 import { Marked, type Tokens } from "marked";
 import { kits, liveHtml, stillHtml, type Kit } from "./kits.ts";
 import { labs, type Lab } from "./src/canvas/lab.ts";
+import { prompts } from "./src/canvas/prompts.ts";
 import { home } from "./src/canvas/content.ts";
 
 export const SITE_ORIGIN = "https://dohc.computer";
@@ -16,49 +17,6 @@ const MARK_SHAPE =
 const BRAND_MARK = `<svg class="mark" viewBox="0 0 96 104" aria-hidden="true">${MARK_SHAPE}</svg>`;
 const GITHUB_ICON =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>';
-const projects = [
-  {
-    slug: "shortlist",
-    name: "Shortlist",
-    firstWidget: "Shortlist",
-    description:
-      "Where can everyone go on a rainy afternoon in Kyoto? Try both sides of a vote and keep your planning notes private.",
-    screenshot: "The host’s private shortlist beside the ballot friends see",
-  },
-  {
-    slug: "wayfarer",
-    name: "Wayfarer",
-    firstWidget: "Wayfarer",
-    description:
-      "Replan a day in Kyoto when the train runs late. Put a booking and your friends’ decision from Shortlist beside the route.",
-    screenshot:
-      "The Kyoto itinerary and route beside a tea reservation and a decision from Shortlist",
-  },
-  {
-    slug: "little-shop",
-    name: "Little Shop",
-    firstWidget: "Print shelf",
-    description:
-      "Sell the last copy of a print at a fair. Your catalogue shows it’s sold out and your shop records the sale.",
-    screenshot: "A print shelf, stock and sales tables and a packing list on the Shop canvas",
-  },
-  {
-    slug: "my-corner",
-    name: "My Corner",
-    firstWidget: "Nightstand",
-    description:
-      "Keep notes beside your bookshelf. Move a bookmark from the shelf or the reading list.",
-    screenshot: "The Nightstand bookshelf beside reading notes and a list of books",
-  },
-  {
-    slug: "family-supper",
-    name: "Family Supper",
-    firstWidget: "Seating plan",
-    description:
-      "Let guests pick a seat. Only the hosts see everyone’s names and the note about the surprise.",
-    screenshot: "A seating plan and guest list beside the invitation to Sunday supper",
-  },
-];
 const apps = [
   {
     slug: "lightbox",
@@ -96,19 +54,29 @@ const apps = [
   },
 ];
 
-const guidedExamples = [...projects, ...apps];
 const exampleSections: [string, ...string[]][] = [
+  ["Examples", "/examples"],
   ["Coding agents", ...labs.map(({ slug }) => `/examples/${slug}`)],
-  ["Projects", "/examples", ...projects.map(({ slug }) => `/examples/${slug}`)],
   ["In your browser", ...kits.map(({ slug }) => `/examples/${slug}`)],
   ["Apps", ...apps.map(({ slug }) => `/examples/${slug}`)],
 ];
 
+/** The example canvas that shows what a prompt can lead to. `prompts.ts` draws the rest. */
+const PROMPT_KITS: Record<string, string> = {
+  "plan-a-group-trip": "trip",
+  "move-house": "house-move",
+  "track-job-applications": "job-search",
+  "run-a-small-shop": "print-shop",
+  "plan-your-posts": "content-calendar",
+  "make-a-canvas-for-me": "photoshoot",
+};
+
 /** Each download and the folders in it. */
 export const exampleArchives: ReadonlyMap<string, readonly string[]> = new Map(
-  [...kits, ...guidedExamples.map(({ slug }) => ({ slug, folders: [slug] }))].map(
-    ({ slug, folders }) => [`/downloads/${slug}.zip`, folders],
-  ),
+  [...kits, ...apps.map(({ slug }) => ({ slug, folders: [slug] }))].map(({ slug, folders }) => [
+    `/downloads/${slug}.zip`,
+    folders,
+  ]),
 );
 
 const groups = [
@@ -338,7 +306,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "examples",
     "All examples",
     "Example canvases | dohc",
-    "Plan a trip with friends, run a print shop or keep a reading journal. Download a project for dohc or try a canvas in your browser.",
+    "Paste a prompt into your agent to plan a trip, run a small shop or coordinate coding agents. Or try a canvas in your browser.",
   ],
   ...labs.map(({ slug, tool, title, lead }): PageSpec => [
     `/examples/${slug}`,
@@ -356,7 +324,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     `${title} | dohc examples`,
     lead,
   ]),
-  ...guidedExamples.map(({ slug, name, description }): PageSpec => [
+  ...apps.map(({ slug, name, description }): PageSpec => [
     `/examples/${slug}`,
     `apps/site/content/examples/${slug}.md`,
     "examples",
@@ -381,8 +349,7 @@ export const GENERATED_PAGES: readonly GeneratedPageDef[] = PAGE_SPECS.map(
 
 const SOURCE_TO_ROUTE = new Map(GENERATED_PAGES.map((page) => [page.sourcePath, page.route]));
 
-for (const { slug } of guidedExamples)
-  SOURCE_TO_ROUTE.set(`examples/${slug}/README.md`, `/examples/${slug}`);
+for (const { slug } of apps) SOURCE_TO_ROUTE.set(`examples/${slug}/README.md`, `/examples/${slug}`);
 
 export function stripLeadingFrontmatter(markdown: string): string {
   return markdown.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)*/, "");
@@ -612,9 +579,6 @@ const searchDialog = (
     <header><p role="status"></p><label><input type="checkbox" value="${page.route}"> This page only</label></header><nav aria-label="Search results"></nav>
   </dialog>`;
 
-const cardSources = (slug: string, prefix = "") =>
-  `${prefix}srcset="/${slug}-card-small.webp 640w, /${slug}-card.webp 880w" ${prefix}sizes="(max-width: 600px) calc(89vw - 18px), 550px"`;
-
 function docMeta(page: GeneratedPageDef, source: string) {
   return `<div class="doc-meta"><button type="button" data-copy-page="/${page.markdownPath}" aria-live="polite">Copy Markdown</button><a href="/${page.markdownPath}">View Markdown</a><a href="${GITHUB_REPO}/${source}">View source</a></div>`;
 }
@@ -638,25 +602,42 @@ function galleryLayout(page: GeneratedPageDef, body: string) {
   return `<main class="gallery"><div class="doc-prose">${body}${docMeta(page, "tree/main/examples")}</div></main>${searchDialog(page)}`;
 }
 
+/**
+ * Shows the gallery's prompts one at a time, each under a picture of a canvas it can lead
+ * to. The list links to each prompt. `guides.ts` switches between them, and find in page
+ * opens the rest.
+ */
+function promptPicker(body: string) {
+  return body.replace(
+    /(<h2 id="prompts-for-your-agent">.*?)(<h3 .*?)(?=<h2 )/s,
+    (_, intro: string, items: string) => {
+      const parts = items.split(/(?=<h3 )/).map((part) => {
+        const [, id, title, line, prompt] =
+          /^<h3 id="([^"]+)">(.*?)<\/h3>\s*(<p>.*?<\/p>)\s*(.*)$/s.exec(part)!;
+        const seed = prompts[id!] ?? kits.find(({ slug }) => slug === PROMPT_KITS[id!])?.seed;
+        if (!seed) throw new Error(`No picture for the prompt "${id}".`);
+        return { id, title, line, prompt, still: stillHtml({ seed }) };
+      });
+      const links = parts.map(
+        ({ id, title }, i) => `<a href="#${id}"${i ? "" : ' aria-current="true"'}>${title}</a>`,
+      );
+      const panels = parts.map(
+        ({ id, title, line, prompt, still }, i) =>
+          `<section id="${id}" aria-labelledby="${id}-title"${i ? ' hidden="until-found"' : ""}><h3 id="${id}-title">${title}</h3>${line}${still}<div class="doc-prose">${prompt}</div></section>`,
+      );
+      return `${intro}</div><div class="prompts"><nav aria-label="Prompts">${links.join("")}</nav><div>${panels.join("")}</div></div><noscript><style>.prompts>div>section[hidden]{display:block;content-visibility:visible;margin-top:56px}</style></noscript><div class="doc-prose">`;
+    },
+  );
+}
+
 // Show the full canvas above the guide, interactive for the browser examples.
-function canvasLayout(
-  page: GeneratedPageDef,
-  body: string,
-  example: Lab | Kit | (typeof projects)[number],
-) {
+function canvasLayout(page: GeneratedPageDef, body: string, example: Lab | Kit) {
   const [head, about, ...rest] = body.split(/(?=<h2 )/);
   const { slug } = example;
-  const preview =
-    "seed" in example
-      ? `<header class="kit-head doc-prose"><div>${head}</div><p><a class="btn btn-primary" href="#set-it-up">Set it up</a>${"folders" in example ? `<a class="btn btn-ghost" download href="/downloads/${slug}.zip">Download ${slug}.zip</a>` : ""}</p></header>
+  const preview = `<header class="kit-head doc-prose"><div>${head}</div><p><a class="btn btn-primary" href="#set-it-up">Set it up</a>${"folders" in example ? `<a class="btn btn-ghost" download href="/downloads/${slug}.zip">Download ${slug}.zip</a>` : ""}</p></header>
   <svg class="os-symbols" aria-hidden="true"><symbol id="dohc-mark" viewBox="0 0 96 104">${MARK_SHAPE}</symbol></svg>
   <section class="kit-canvas" data-demo aria-label="${escapeHtml(example.seed.canvases[0]!.name)} canvas"><h2 class="visually-hidden">Interactive canvas preview</h2>${liveHtml(example.seed)}</section>
-  <script type="application/json" id="canvas-seed">${JSON.stringify(example.seed).replaceAll("<", "\\u003c")}</script>`
-      : `<header class="project-head doc-prose">${head}</header>
-  <a class="project-shot" href="/${slug}.png">
-    <img src="/${slug}-preview.webp" alt="${escapeHtml(example.screenshot)}" width="1925" height="1206" fetchpriority="high">
-    <span>View full size</span>
-  </a>`;
+  <script type="application/json" id="canvas-seed">${JSON.stringify(example.seed).replaceAll("<", "\\u003c")}</script>`;
   return `<a href="#guide-content" class="skip-guide">Skip to guide</a><main class="kit">
   <div class="kit-top">${breadcrumbs(page)}${searchButton}</div>
   ${preview}
@@ -665,7 +646,7 @@ function canvasLayout(
     page,
     exampleSections.flatMap(([, ...routes]) => routes),
   )}
-  ${docMeta(page, "seed" in example && !("folders" in example) ? "blob/main/apps/site/src/canvas/lab.ts" : `tree/main/examples/${slug}`)}
+  ${docMeta(page, !("folders" in example) ? "blob/main/apps/site/src/canvas/lab.ts" : `tree/main/examples/${slug}`)}
 </main>${searchDialog(page)}`;
 }
 
@@ -743,7 +724,6 @@ function renderPageHtml(page: GeneratedPageDef, content: string, headTags: strin
 <meta name="twitter:image:alt" content="${escapeHtml(OG_IMAGE_ALT)}" />
 <script type="application/ld+json">${buildJsonLd(page)}</script>
 <link rel="icon" type="image/png" href="/favicon.png" />
-${page.route === "/examples" ? `<link rel="preload" as="image" fetchpriority="high" href="/${projects[0]!.slug}-card.webp" ${cardSources(projects[0]!.slug, "image")}>` : ""}
 ${headTags}
 <script>(function(){var s=null;try{s=localStorage.getItem('dohc-theme');}catch(_){}document.documentElement.dataset.theme=(s?s==='dark':matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';})();</script>
 </head>
@@ -768,8 +748,7 @@ export function renderGeneratedPage(
   const lab = labs.find((item) => page.route === `/examples/${item.slug}`);
   if (lab)
     assembled = `# ${lab.title}\n\n${lab.lead}\n\n${assembled.replaceAll("{{tool}}", lab.tool)}`;
-  const app = guidedExamples.find((item) => page.route === `/examples/${item.slug}`);
-  const project = app && "firstWidget" in app ? app : undefined;
+  const app = apps.find((item) => page.route === `/examples/${item.slug}`);
   if (gallery) {
     const card = (slug: string, name: string, line: string) =>
       `- [${name}](/examples/${slug})\n\n  ${line}`;
@@ -782,10 +761,6 @@ export function renderGeneratedPage(
       .replace(
         "{{labs}}",
         labs.map(({ slug, title, lead }) => card(slug, title, lead)).join("\n\n"),
-      )
-      .replace(
-        "{{projects}}",
-        projects.map(({ slug, name, description }) => card(slug, name, description)).join("\n\n"),
       )
       .replace("{{canvases}}", canvases(false))
       .replace("{{plain-canvases}}", canvases(true))
@@ -804,18 +779,17 @@ export function renderGeneratedPage(
       slug === "fundraiser"
         ? "3. [Approve this version of the fundraiser list's rules](/docs/app-backend#write-custom-rules) for the app.\n"
         : "";
-    const firstWidget = project ? `**${project.firstWidget}**` : `\`${folder}\``;
     assembled = `# ${name}
 
 ${description}
 
-[Download ${slug}.zip](/downloads/${slug}.zip) ${project ? "[How to open it](#open-in-dohc)" : `[Source on GitHub](${GITHUB_REPO}/tree/main/examples/${slug})`}
+[Download ${slug}.zip](/downloads/${slug}.zip) [Source on GitHub](${GITHUB_REPO}/tree/main/examples/${slug})
 ${uses.length ? `\nSee this app in ${uses.join(", ")}.\n` : ""}
 ## Open in dohc
 
 1. [Install dohc](/#downloads) and choose **Create folder and canvas**. If you’ve already opened a sample project, use the same home.
 2. Unzip the download. Put the whole \`${slug}\` folder directly inside your dohc home folder. Keep its name so the app can find its data.
-${prepare}${prepare ? 4 : 3}. Choose **+ (Add)** on a private canvas. Search the Library for ${firstWidget} and add it.
+${prepare}${prepare ? 4 : 3}. Choose **+ (Add)** on a private canvas. Search the Library for \`${folder}\` and add it.
 ${prepare ? 5 : 4}. Open **… → App access** on the widget. Review the code and the actions it requests. Choose **Approve and open** if you agree.
 
 Apps can send data they read over the internet.
@@ -875,7 +849,7 @@ ${assembled}
           return `<div class="gallery-head">${heading}${searchButton}</div>`;
         if (depth === 1 && page.route === "/docs")
           return `<img class="doc-art" width="720" height="180" src="/library.png" alt="" fetchpriority="high">${heading}`;
-        if (depth === 1 && app && "art" in app)
+        if (depth === 1 && app)
           return `<img class="app-art" src="/${app.art}.png" width="544" height="344" alt="" fetchpriority="high">${heading}`;
         return heading + "\n";
       },
@@ -890,7 +864,9 @@ ${assembled}
         const label =
           language === "text" && (kit || page.route === "/docs/build-with-agents")
             ? "Prompt for your agent"
-            : escapeHtml(language || "text");
+            : gallery
+              ? "Prompt"
+              : escapeHtml(language || "text");
         const classAttr = language ? ` class="language-${escapeHtml(language)}"` : "";
         return `<div class="code-bar">${label}<button type="button" aria-live="polite">Copy</button></div><pre><code${classAttr}>${escapeHtml(text)}</code></pre>\n`;
       },
@@ -922,9 +898,7 @@ ${assembled}
             ? kit.plain
               ? "plain"
               : "canvases"
-            : projects.some(({ slug }) => slug === first)
-              ? "projects"
-              : "apps";
+            : "apps";
         return `</div><ul class="cards" data-kind="${kind}">${items.map((item) => `<li><!--${slugOf(item.raw)}-->${this.parser.parse(item.tokens)}</li>`).join("")}</ul><div class="doc-prose">\n`;
       },
       link({ href, title, tokens }) {
@@ -950,20 +924,18 @@ ${assembled}
     throw new Error(`Expected sync Markdown render for ${page.route}.`);
   let content: string;
   const tags = [assets.headTags];
-  const canvas = lab ?? kit ?? project;
+  const canvas = lab ?? kit;
   if (canvas) {
     content = canvasLayout(page, bodyHtml, canvas);
     if (kit || lab) tags.push(assets.canvasTags ?? "", assets.canvasScript ?? "");
   } else if (gallery) {
     const picture = (_: string, slug: string) => {
-      if (projects.some((item) => item.slug === slug))
-        return `<img width="880" height="660" src="/${slug}-card.webp" ${cardSources(slug)} alt="" ${slug === projects[0]!.slug ? 'fetchpriority="high"' : 'loading="lazy" decoding="async"'}>`;
       const art = apps.find((item) => item.slug === slug)?.art;
       return art
         ? `<img width="544" height="344" src="/${art}.png" alt="" loading="lazy" decoding="async">`
         : stillHtml([...labs, ...kits].find((item) => item.slug === slug)!);
     };
-    content = galleryLayout(page, bodyHtml.replace(/<!--([\w-]+)-->/g, picture));
+    content = galleryLayout(page, promptPicker(bodyHtml).replace(/<!--([\w-]+)-->/g, picture));
     tags.push(assets.canvasTags ?? "");
   } else content = guideLayout(page, bodyHtml, outline);
   return {

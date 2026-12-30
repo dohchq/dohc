@@ -228,7 +228,7 @@ function shot({ image, href }: Widget) {
   const { src, dark, alt } = image!;
   const img = (from: string, only: string) =>
     `<img class="cx-shot"${only} src="${from}" alt="${esc(alt)}" loading="lazy" decoding="async" draggable="false">`;
-  return `${dark ? img(src, ' data-only="light"') + img(dark, ' data-only="dark"') : img(src, "")}<a class="cx-about" href="${href}">See this app</a>`;
+  return `${dark ? img(src, ' data-only="light"') + img(dark, ' data-only="dark"') : img(src, "")}${href ? `<a class="cx-about" href="${href}">See this app</a>` : ""}`;
 }
 
 export function bodyHtml(widget: Widget, canvas: Canvas, lists: Lists): string {

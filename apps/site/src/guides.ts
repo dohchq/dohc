@@ -78,6 +78,44 @@ function setupTrip(root: HTMLElement) {
   update();
 }
 
+function setupPrompts(root: HTMLElement) {
+  const links = Array.from(root.querySelectorAll<HTMLAnchorElement>(":scope > nav a"));
+  const panels = Array.from(root.querySelectorAll<HTMLElement>(":scope > div > section"));
+  function open(id: string) {
+    for (const panel of panels) {
+      if (panel.id === id) panel.removeAttribute("hidden");
+      else panel.setAttribute("hidden", "until-found");
+    }
+    for (const link of links) {
+      if (link.hash === `#${id}`) {
+        link.setAttribute("aria-current", "true");
+        // Phones scroll the list sideways.
+        const list = link.parentElement!;
+        const edge = link.offsetLeft - list.offsetLeft;
+        if (edge < list.scrollLeft || edge + link.offsetWidth > list.scrollLeft + list.clientWidth)
+          list.scrollLeft = edge - 20;
+      } else link.removeAttribute("aria-current");
+    }
+  }
+  for (const link of links)
+    link.addEventListener("click", (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      history.replaceState(history.state, "", link.hash);
+      open(link.hash.slice(1));
+    });
+  // Find in page can match a prompt that isn't showing.
+  for (const panel of panels) panel.addEventListener("beforematch", () => open(panel.id));
+  function follow() {
+    const panel = panels.find(({ id }) => `#${id}` === location.hash);
+    if (!panel) return;
+    open(panel.id);
+    panel.scrollIntoView();
+  }
+  window.addEventListener("hashchange", follow);
+  follow();
+}
+
 export function setupGuides(dialog: HTMLDialogElement) {
   const input = dialog.querySelector<HTMLInputElement>('input[type="search"]')!;
   const scope = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
@@ -85,6 +123,8 @@ export function setupGuides(dialog: HTMLDialogElement) {
   const status = dialog.querySelector("p")!;
   const trip = document.querySelector<HTMLElement>(".trip-exercise");
   if (trip) setupTrip(trip);
+  const prompts = document.querySelector<HTMLElement>(".prompts");
+  if (prompts) setupPrompts(prompts);
 
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy-page]")) {
     button.addEventListener("click", async () => {

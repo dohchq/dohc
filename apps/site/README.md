@@ -104,7 +104,6 @@ the window. The four `sunset` and `dusk` images are 64-pixel sky tiles, shown at
 Behind the print launch, `sun.png` and `moon.png` are pictures. `hills.png`, `pines.png` and
 `fade-short.png` are masks that CSS colors for the time of day.
 Draw new scene art at one pixel to 1/640 of the page width, so it matches the paintings.
-The `-card.webp` files are close crops of the full example screenshots. Phones get `-card-small.webp`.
 
 Movement follows the scroll position with CSS. The page also works without it, for someone who
 prefers less motion or whose browser lacks scroll timelines.
@@ -121,6 +120,7 @@ Browsers download a page as soon as the pointer reaches its link, and run none o
 someone opens it.
 Animate `opacity` and transforms, which stay smooth while the page is busy. `src/main.ts` marks
 scenes off screen with `data-away`, and `home.css` pauses their endless animations.
+The prompts are in `content/examples.md`. `pages.ts` puts each one under a picture of a canvas.
 The examples gallery and the setup steps share the app names, folder names and descriptions
 in `pages.ts`. Each walkthrough continues in `content/examples/`.
 

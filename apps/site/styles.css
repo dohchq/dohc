@@ -278,20 +278,6 @@ h1 {
 @media (max-width: 760px) {
   .not-found { background-image: var(--sky-small); padding-bottom: 64vw; }
 }
-/* Deal the project cards onto the page as they enter the viewport. */
-@keyframes deal-in {
-  from { transform: translate(0, 28px) rotate(var(--deal-tilt, -2deg)); }
-}
-@media (prefers-reduced-motion: no-preference) {
-  @supports (animation-timeline: view()) {
-    .cards[data-kind='projects'] > li {
-      animation: deal-in auto ease-out backwards;
-      animation-timeline: view();
-      animation-range: entry 0% entry 70%;
-    }
-    .cards[data-kind='projects'] > li:nth-child(even) { --deal-tilt: 2deg; }
-  }
-}
 /* A new theme spreads from the sun or moon in the header. `navigation.ts` draws
    the waves. */
 ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
