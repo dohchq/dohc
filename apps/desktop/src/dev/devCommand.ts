@@ -215,6 +215,10 @@ const ifMissing =
   <T>(value: T) =>
   (error: NodeJS.ErrnoException): T => {
     if (error.code === "ENOENT") return value;
+    if (error.code === "ENAMETOOLONG")
+      throw new DevUsageError(
+        "The new app's path is too long. Use a shorter name or fewer folders.",
+      );
     throw error;
   };
 
@@ -247,6 +251,10 @@ async function createApp(folder: string, root: string, needsRoot: boolean): Prom
     throw new DevUsageError(
       `dohc can't keep an app at ${appRoot}. Its name can have up to 128 bytes, with only letters, digits, spaces, - and _. Each file's path can have up to 1,024 bytes.`,
     );
+  // The OS can reject the absolute path even when the relative path fits dohc.
+  // Probe the longest one before creating any folders.
+  const longest = paths.reduce((a, b) => (nameByteLength(a) > nameByteLength(b) ? a : b));
+  await lstat(join(root, longest)).catch(ifMissing(null));
   for (const [path, content] of Object.entries(files)) {
     const file = join(folder, path);
     await mkdir(dirname(file), { recursive: true });

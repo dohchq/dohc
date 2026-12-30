@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -218,7 +219,7 @@ function copyJsTestFixture(root) {
 }
 
 test("pnpm test runs one requested file and never widens a bad filter to a workspace run", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "dohc-focused-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dohc-focused-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   copyJsTestFixture(root);
   writeFileSync(

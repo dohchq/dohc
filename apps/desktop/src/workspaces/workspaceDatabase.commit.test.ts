@@ -16,14 +16,15 @@ afterEach(() => {
   vi.mocked(fs.open).mockReset();
 });
 
-async function fixture() {
+async function fixture({ shadowRowId = false } = {}) {
   const root = await createTestScratch("dohc-database-commit-");
   const absolutePath = join(root, "data.sqlite");
   const db = new DatabaseSync(absolutePath);
   try {
-    db.exec(
-      "PRAGMA journal_mode=DELETE; CREATE TABLE items (id INTEGER PRIMARY KEY, value TEXT); INSERT INTO items (id) VALUES (1),(2),(3),(4)",
-    );
+    const shadow = shadowRowId ? ", rowid INTEGER DEFAULT 7" : "";
+    db.exec(`PRAGMA journal_mode=DELETE;
+      CREATE TABLE items (id INTEGER PRIMARY KEY, value TEXT${shadow});
+      INSERT INTO items (id) VALUES (1),(2),(3),(4)`);
   } finally {
     db.close();
   }
@@ -144,10 +145,9 @@ it("uses an unshadowed row key even when a generated column takes the old alias"
 it.each([7, 8])(
   "rolls back and records nothing if rowid %i matches multiple or missing rows",
   async (rowId) => {
-    const { input, prefix } = await fixture();
+    const { input, prefix } = await fixture({ shadowRowId: true });
     const db = new DatabaseSync(input.absolutePath);
     try {
-      db.exec("ALTER TABLE items ADD COLUMN rowid INTEGER DEFAULT 7");
       const payload = { value: "changed" };
       await expect(
         editDatabaseAtPath({
