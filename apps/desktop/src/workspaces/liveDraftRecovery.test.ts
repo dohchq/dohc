@@ -248,7 +248,7 @@ it("lists and discards only set-aside drafts while pending typing checkpoints st
   expect(await hasWorkspaceLiveDrafts(directory, "workspace")).toBe(false);
 });
 
-it("reports EBUSY as a read failure and refuses to prove restore safe", async () => {
+it("recovers from a brief Windows lock and refuses restore if the draft stays unreadable", async () => {
   const directory = await createTestScratch("dohc-recovery-io-");
   await preserveLiveDraft(directory, "workspace", {
     path: "a.txt",
@@ -257,7 +257,13 @@ it("reports EBUSY as a read failure and refuses to prove restore safe", async ()
     text: "unseen typing",
     update: new Uint8Array([0, 0]),
   });
-  const error = Object.assign(new Error("temporary read failure"), { code: "EBUSY" });
+  if (process.platform === "win32") {
+    vi.mocked(readFile).mockRejectedValueOnce(Object.assign(new Error("busy"), { code: "EPERM" }));
+    expect(await listLiveDraftRecovery(directory, "workspace")).toMatchObject([
+      { path: "a.txt", text: "unseen typing" },
+    ]);
+  }
+  const error = Object.assign(new Error("persistent read failure"), { code: "EBUSY" });
   vi.mocked(readFile).mockRejectedValue(error);
   await expect(listLiveDraftRecovery(directory, "workspace")).rejects.toBe(error);
   await expect(hasRetainedLiveDraft(directory, "workspace", "a.txt", "object")).rejects.toBe(error);
