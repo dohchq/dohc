@@ -15,7 +15,7 @@ it("keeps every guide reachable through the navigation, search and Markdown", ()
     expect(missingRepoTargets).toEqual([]);
     expect(html).toContain(`href="/${def.markdownPath}"`);
     expect(search.filter((entry) => entry.url === def.route)).toHaveLength(1);
-    expect(markdown + html).not.toMatch(/\{\{(plain-)?(canvases|labs|projects|apps)\}\}/);
+    expect(markdown + html).not.toMatch(/\{\{(plain-)?(canvases|labs|apps)\}\}/);
     if (def.section === "examples" && def.route !== "/examples") {
       expect(html).toContain('href="/examples">Examples</a> / <span aria-current="page">');
     } else if (def.section === "docs")
@@ -49,21 +49,6 @@ it("finds instructions in everyday questions and exact tools in the command refe
     "/docs/build-with-agents#already-running-your-own-agent",
   );
   expect(matches(index, "dohc_read_document")[0]?.url).toBe("/docs/cli-mcp-sdk#dohc_read_document");
-});
-
-it("starts each canvas with the widget that creates its list", () => {
-  for (const [slug, widget] of [
-    ["my-corner", "Nightstand"],
-    ["wayfarer", "Wayfarer"],
-    ["shortlist", "Shortlist"],
-    ["little-shop", "Print shelf"],
-    ["family-supper", "Seating plan"],
-  ]) {
-    const page = routes.get(`/examples/${slug}`)!;
-    expect(page.markdown).toContain(`Search the Library for **${widget}**`);
-    expect(page.markdown).toContain("App access");
-    expect(page.html).toContain(`href="/${slug}.png"`);
-  }
 });
 
 it("pairs every example with its own download and setup steps", () => {

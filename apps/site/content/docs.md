@@ -23,8 +23,8 @@ Choose **Open an existing folder** on the welcome screen or **dohc → Settings 
 
 ## What are you working on?
 
-- **A trip.** [Make a packing list](/docs/canvas#make-a-packing-list). For a group trip, [try a vote](/examples/shortlist) and [keep the decision beside your route](/examples/wayfarer#bring-in-a-decision-from-friends).
-- **A print fair.** [Try Little Shop](/examples/little-shop). Sell a print at the fair and check how many are left back at the shop.
+- **A trip.** [Make a packing list](/docs/canvas#make-a-packing-list). For a group trip, [paste this prompt into your agent](/examples#plan-a-group-trip).
+- **A small shop.** [Paste this prompt into your agent](/examples#run-a-small-shop) to track stock and orders.
 - **An event.** [Make a signup form](/docs/app-backend#create-the-collection-first) without writing code. Or [ask your agent to make a seating plan](/docs/build-with-agents) you can rearrange yourself.
 
 You can [answer an agent's question](/docs/canvas#needs-you) while you work on another canvas. For a bigger change, [let an agent work on a private copy](/docs/build-with-agents#let-an-agent-work-on-a-copy) and choose which files to bring back.

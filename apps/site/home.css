@@ -351,7 +351,6 @@
 /* Close enough to read, like leaning in to a wall of prints. */
 .idea-crop { overflow: hidden; aspect-ratio: 4 / 3; border-radius: 10px; }
 .idea-crop .cx { scale: 1.5; transform-origin: 0 0; }
-.idea-shot { display: block; width: 100%; height: auto; image-rendering: auto !important; }
 .idea > :is(h3, p) { margin-inline: 10px; }
 .idea > h3 { margin-top: 16px; font-size: 24px; line-height: 1.15; }
 .idea > p { margin-top: 4px; color: var(--cx-muted); }
