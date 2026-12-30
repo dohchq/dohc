@@ -109,10 +109,16 @@ function useChatAnswer(
         // An unavailable membership check must retire the previous result too.
         if (!listing?.threads.some((t) => t.channelId === room && t.id === threadId)) return null;
       }
-      const [{ messages }, { decisions }] = await Promise.all([
+      const result = await Promise.all([
         bridge().listChatMessages({ workspaceId, threadId }),
         bridge().listChatThreadDecisions({ workspaceId, threadId }),
-      ]);
+      ]).catch((error) => {
+        // A retry clears the query error before checking access. Retire the old review now.
+        if (room !== undefined) return null;
+        throw error;
+      });
+      if (!result) return null;
+      const [{ messages }, { decisions }] = result;
       const message = messages.find((each) => each.id === messageId && each.threadId === threadId);
       const decision = decisions.find(
         (each) => each.messageId === messageId && each.threadId === threadId,
@@ -506,10 +512,45 @@ export function ChatQuestionCard({
     !draft.posted &&
     asked?.decision.state === "open" &&
     read.error === null &&
-    !read.pending;
+    // Refresh a placed question in place so unrelated activity doesn't close an open preview.
+    (!!placed || !read.pending);
   const options = asked?.decision.options?.length ?? 0;
   // A Room applies the change and answers with it. Words alone would mark it answered and change nothing.
   const change = !answered && asked !== undefined && changeFileOf(asked.message) !== undefined;
+  const showImages = placed && !change && !behind && shown === home.workspaceId;
+  const stage = (option?: string, comparison?: string) =>
+    drafts.setChat(id, (current) => ({ ...current, option, comparison }));
+  const withChoices = (controls: ReactNode) =>
+    frames && asked ? (
+      <Comparison
+        key={JSON.stringify([home.workspaceId, id, frames])}
+        workspaceId={home.workspaceId}
+        questionId={id}
+        revision={chatRevision ?? 0}
+        reviewed={draft.comparison}
+        resolved={false}
+        frames={frames}
+        details={asked.decision.optionDetails}
+        selected={selected}
+        note={note}
+        setNote={setNote}
+        select={stage}
+        cancel={() => stage()}
+        sending={sending}
+        send={
+          !ended && asked.decision.state === "open"
+            ? (option, checkImages) => void answerOption(option, note, checkImages)
+            : undefined
+        }
+      >
+        {controls}
+      </Comparison>
+    ) : (
+      <>
+        <p role="alert">These images are no longer available together.</p>
+        {controls}
+      </>
+    );
   const chat = {
     label: canvas ? "Open in Room" : "Open chat",
     onOpen: () => home.openChat({ channelId: question.channelId, threadId, messageId }),
@@ -540,41 +581,9 @@ export function ChatQuestionCard({
             message={asked.message}
             home={home}
             revision={openInRoom ? chatRevision : null}
-            comparison={placed?.decision}
+            comparison={showImages && frames ? placed.decision : undefined}
           />
           {asked.message.work && <WorkStatus testIdPrefix="needs-you" work={asked.message.work} />}
-          {placed &&
-            !answered &&
-            !draft.posted &&
-            !change &&
-            !behind &&
-            shown === home.workspaceId &&
-            (frames ? (
-              <Comparison
-                key={JSON.stringify([home.workspaceId, id, frames])}
-                workspaceId={home.workspaceId}
-                questionId={id}
-                revision={chatRevision ?? 0}
-                reviewed={draft.comparison}
-                resolved={false}
-                frames={frames}
-                details={asked.decision.optionDetails}
-                selected={selected}
-                note={note}
-                setNote={setNote}
-                select={(option, comparison) =>
-                  drafts.setChat(id, (current) => ({ ...current, option, comparison }))
-                }
-                sending={sending}
-                send={
-                  !ended && asked.decision.state === "open"
-                    ? (option, checkImages) => void answerOption(option, note, checkImages)
-                    : undefined
-                }
-              />
-            ) : (
-              <p role="alert">These images are no longer available together.</p>
-            ))}
           {answered ? (
             <Ended written={unsentChatAnswers(draft)} unsure={unsure} next={() => stack.leave(id)}>
               {endedWords(asked.decision)}
@@ -604,9 +613,8 @@ export function ChatQuestionCard({
               sending={sending}
               selectedOption={selected}
               requireChoice={!!draft.comparison}
-              onSelectOption={(option) => {
-                drafts.setChat(id, (current) => ({ ...current, option, comparison: undefined }));
-              }}
+              onSelectOption={stage}
+              withChoices={showImages ? withChoices : undefined}
               otherDraft={draft.text}
               // Cancelling a selected choice must leave the hidden custom reply alone.
               onOtherDraftChange={selected === undefined ? setText : undefined}

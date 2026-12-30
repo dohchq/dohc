@@ -338,6 +338,8 @@ export function DecisionStatus(props: {
   onResolve?: (option?: string) => void;
   note?: ChoiceNoteDraft;
   onAnswerOption?: (option: string, note?: string) => Promise<boolean> | void;
+  // Keep custom answers and their shortcuts in the same poll as the image controls.
+  withChoices?: (controls: ReactNode) => ReactNode;
   onFreeForm?: (body: string) => Promise<boolean> | void;
   onDecline?: () => Promise<boolean> | void;
   // The place it shows in already says the question is open.
@@ -461,8 +463,7 @@ export function DecisionStatus(props: {
       ? stagedOption
       : undefined;
   const hasSelection = otherOpen || activeOption !== undefined;
-  const otherKey =
-    props.onAnswerOption && !sending && options.length < 9 ? String(options.length + 1) : undefined;
+  const otherKey = !sending && options.length < 9 ? String(options.length + 1) : undefined;
   const pickPreset = (option: string, byKey = false) => {
     if (sending) return;
     // The same number again changes nothing, so nothing would come to move focus.
@@ -509,52 +510,8 @@ export function DecisionStatus(props: {
       if (sent !== false) resetLocalAnswer();
     }
   };
-  return (
-    <div
-      className={frame}
-      data-chat-escape-local={hasSelection ? "true" : undefined}
-      onKeyDown={(event) => {
-        if (event.defaultPrevented || isComposingKey(event)) return;
-        if (event.key === "Escape" && hasSelection) {
-          event.preventDefault();
-          event.stopPropagation();
-          setOtherOpen(false);
-          setStagedOption(undefined);
-          setOtherError(null);
-          return;
-        }
-        if (
-          (event.metaKey || event.ctrlKey) &&
-          event.key === "Enter" &&
-          !event.repeat &&
-          hasSelection
-        ) {
-          event.preventDefault();
-          void submitAnswer();
-          return;
-        }
-        const tag = (event.target as HTMLElement | null)?.tagName;
-        if (
-          tag === "TEXTAREA" ||
-          tag === "INPUT" ||
-          event.metaKey ||
-          event.ctrlKey ||
-          event.altKey ||
-          sending
-        ) {
-          return;
-        }
-        if (props.onFreeForm && otherKey && event.key === otherKey) {
-          event.preventDefault();
-          toggleOther();
-          return;
-        }
-        const option = /^[1-9]$/.test(event.key) ? options[Number(event.key) - 1] : undefined;
-        if (option === undefined || !props.onAnswerOption) return;
-        event.preventDefault();
-        pickPreset(option, true);
-      }}
-    >
+  const controls = (
+    <>
       {props.unlabelled ? null : (
         <span className="inline-flex flex-wrap items-center gap-1.5">
           <span
@@ -680,6 +637,56 @@ export function DecisionStatus(props: {
           )}
         </div>
       </div>
+    </>
+  );
+  return (
+    <div
+      className={props.withChoices ? "flex flex-none flex-col gap-3" : frame}
+      data-chat-escape-local={hasSelection ? "true" : undefined}
+      onKeyDown={(event) => {
+        if (
+          event.defaultPrevented ||
+          isComposingKey(event) ||
+          !event.currentTarget.contains(event.target as Node)
+        )
+          return;
+        if (event.key === "Escape" && hasSelection) {
+          event.preventDefault();
+          event.stopPropagation();
+          setOtherOpen(false);
+          setStagedOption(undefined);
+          setOtherError(null);
+          return;
+        }
+        if ((event.metaKey || event.ctrlKey) && isSendKey(event) && !event.repeat && hasSelection) {
+          event.preventDefault();
+          void submitAnswer();
+          return;
+        }
+        const tag = (event.target as HTMLElement | null)?.tagName;
+        if (
+          tag === "TEXTAREA" ||
+          tag === "INPUT" ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.repeat ||
+          sending
+        ) {
+          return;
+        }
+        if (props.onFreeForm && otherKey && event.key === otherKey) {
+          event.preventDefault();
+          toggleOther();
+          return;
+        }
+        const option = /^[1-9]$/.test(event.key) ? options[Number(event.key) - 1] : undefined;
+        if (option === undefined || !props.onAnswerOption) return;
+        event.preventDefault();
+        pickPreset(option, true);
+      }}
+    >
+      {props.withChoices ? props.withChoices(<div className={frame}>{controls}</div>) : controls}
     </div>
   );
 }

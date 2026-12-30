@@ -72,6 +72,7 @@ function comparison(channel = "launch", answers = createTextDraft(), fromBadge =
         : [{ workspaceId: "home", channelId, threadId, messageId, askedAtMs: 1, lane: "chat" }],
     })),
     listChannelThreads: vi.fn(async () => ({ threads: [{ id: threadId, channelId: channel }] })),
+    describeWorkReferences: vi.fn(async () => ({ links: [] })),
     listChatMessages: vi.fn(async () => ({
       messages: [original, reply, { ...reply, id: "later", body: "Got it." }],
     })),
@@ -190,7 +191,7 @@ it.each([true, false])(
     if (cancel) fireEvent.click(cancel);
     expect(desk.drafts.chat(desk.id).text).toBe("Use the wide crop");
     expect(panel.queryByRole("textbox", { name: "Your own answer" })).toBeNull();
-    expect(cancel).toBeNull();
+    expect(!!cancel).toBe(placed);
     fireEvent.click(custom);
     expect(panel.getByDisplayValue("Use the wide crop")).toBeTruthy();
     expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
@@ -268,6 +269,118 @@ it.each(["error before", "error after", "load before", "load after"])(
   },
 );
 
+async function review(inRoom = false) {
+  const desk = comparison();
+  desk.home.canvasOf.mockReturnValue({ id: "page", title: "Studio", cards: [desk.placement] });
+  await screen.findByTestId("comparison");
+  if (inRoom) desk.answerHere();
+  else {
+    desk.switchAway();
+    fireEvent.click(await screen.findByTestId("needs-you-count"));
+  }
+  const panel = within(await screen.findByTestId("needs-you-card"));
+  await panel.findByAltText("moon.png");
+  for (const image of panel.getAllByRole("img")) fireEvent.load(image);
+  return { desk, panel, user: userEvent.setup() };
+}
+
+it.each([false, true])("switches from image 2 to 3 before Enter (in Room %s)", async (inRoom) => {
+  const { desk, panel, user } = await review(inRoom);
+  await user.keyboard("23{Enter}");
+  expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+  const custom = panel.getByRole("button", { name: "Your own answer" });
+  expect(custom.getAttribute("aria-keyshortcuts")).toBe("3");
+  expect(custom.querySelector('kbd[data-key="3"]')).toBeTruthy();
+  const text = panel.getByRole("textbox", { name: "Your own answer" });
+  expect(document.activeElement).toBe(text);
+  await user.keyboard("Use 123");
+  custom.focus();
+  await user.keyboard("1");
+  expect(panel.getByRole("button", { name: "Choose Daylight" }).getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+  await user.keyboard("3");
+  expect(panel.getByDisplayValue("Use 123")).toBe(document.activeElement);
+  panel.getByRole("button", { name: "Decline" }).focus();
+  await user.keyboard("2");
+  expect(document.activeElement).toBe(panel.getByRole("button", { name: "Send answer" }));
+  expect(panel.queryByRole("textbox", { name: "Your own answer" })).toBeNull();
+  expect(desk.drafts.chat(desk.id).text).toBe("Use 123");
+  expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "leaves a note, cancels and resumes the checked choice (in Room %s)",
+  async (inRoom) => {
+    const { desk, panel, user } = await review(inRoom);
+    await user.keyboard("2");
+    await user.click(panel.getByRole("textbox"));
+    await user.keyboard("123{Shift>}{Enter}{/Shift}Keep{Escape}");
+    expect(document.activeElement).toBe(panel.getByRole("button", { name: "Send answer" }));
+    await user.keyboard("{Escape}");
+    expect(panel.queryByRole("textbox")).toBeNull();
+    const night = panel.getByRole("button", { name: "Choose Night" });
+    expect(document.activeElement).toBe(night);
+    await user.keyboard("2");
+    expect(panel.getByDisplayValue("123 Keep")).toBeTruthy();
+    await user.click(panel.getByRole("button", { name: "Cancel" }));
+    expect(panel.queryByRole("textbox")).toBeNull();
+    await user.click(night);
+    expect(panel.getByDisplayValue("123 Keep")).toBeTruthy();
+    await user.click(night);
+    expect(panel.queryByRole("textbox")).toBeNull();
+    expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+    await user.click(night);
+    desk.desktop.sendChatMessage.mockResolvedValueOnce({ message: { id: "answer" } });
+    panel.getByRole("button", { name: "Your own answer" }).focus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() =>
+      expect(desk.desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ body: "Night\n\n123\nKeep" }),
+      ),
+    );
+    expect(desk.desktop.fileTokens).toHaveBeenCalledWith({
+      workspaceId: "home",
+      paths: ["sun.png", "moon.png"],
+      imageObjectIds: ["sun", "moon"],
+    });
+  },
+);
+
+it("keeps Details and an extra preview through a refresh until access is lost", async () => {
+  const desk = comparison();
+  desk.home.canvasOf.mockReturnValue({ id: "page", title: "Studio", cards: [desk.placement] });
+  await screen.findByTestId("comparison");
+  desk.switchAway();
+  desk.original.body += " @[work:" + "A".repeat(43) + "]";
+  desk.original.attachments.push({
+    ...desk.original.attachments[0]!,
+    attachmentId: "extra",
+    objectId: "extra",
+    pathHint: "extra.png",
+  });
+  fireEvent.click(await screen.findByTestId("needs-you-count"));
+  const details = await screen.findByRole("button", { name: "Details" });
+  fireEvent.click(details);
+  fireEvent.click(screen.getByRole("button", { name: "Preview extra.png" }));
+  const preview = await screen.findByRole("dialog", { name: "extra.png" });
+  const listing = desk.desktop.listChannelThreads;
+  const refresh = Promise.withResolvers<Awaited<ReturnType<typeof listing>>>();
+  listing.mockClear().mockReturnValueOnce(refresh.promise);
+  await desk.changed(["unrelated.md"]);
+  await waitFor(() => expect(listing).toHaveBeenCalledOnce());
+  expect(preview.isConnected).toBe(true);
+  await act(async () => refresh.resolve({ threads: [{ id: "studio", channelId: "launch" }] }));
+  expect(screen.getByRole("dialog", { name: "extra.png" })).toBe(preview);
+  expect(details.isConnected).toBe(true);
+  expect(details.getAttribute("aria-expanded")).toBe("true");
+  listing.mockResolvedValue({ threads: [] });
+  await desk.changed(["unrelated.md"]);
+  await screen.findByTestId("needs-you-unread");
+  expect(preview.isConnected).toBe(false);
+  expect(details.isConnected).toBe(false);
+});
+
 it.each(["same canvas", "another canvas", "Answer here"])(
   "checks an image choice made in an open review (%s)",
   async (place) => {
@@ -329,6 +442,7 @@ it.each(["custom", "decline"])(
     fireEvent.click(await screen.findByTestId("needs-you-count"));
     const panel = within(await screen.findByTestId("needs-you"));
     await panel.findByText(/no longer available together/i);
+    expect(panel.getByRole("button", { name: "Preview sun.png" })).toBeTruthy();
     expect(panel.queryByTestId("needs-you-poll-options")).toBeNull();
     expect(panel.queryByTestId("needs-you-comparison")).toBeNull();
     desk.desktop.sendChatMessage.mockResolvedValueOnce({ message: { id: "answer" } });
@@ -345,21 +459,32 @@ it.each(["custom", "decline"])(
   },
 );
 
-it("retires a loaded review if the Room can no longer be checked", async () => {
-  const desk = comparison();
-  desk.home.canvasOf.mockReturnValue({ id: "page", title: "Studio", cards: [desk.placement] });
-  await screen.findByTestId("comparison");
-  desk.switchAway();
-  fireEvent.click(await screen.findByTestId("needs-you-count"));
-  await screen.findByTestId("needs-you-comparison");
-  desk.desktop.listChannelThreads.mockRejectedValueOnce(new Error("Room unavailable"));
-  await desk.changed(["unrelated.md"]);
-  await waitFor(() => expect(screen.queryByTestId("needs-you-comparison")).toBeNull());
-  expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
-  expect(screen.queryByText("Which frame?")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  await screen.findByTestId("needs-you-comparison");
-});
+it.each(["Room", "question"])(
+  "retires the old review through a failed %s read and retry",
+  async (read) => {
+    const desk = comparison();
+    desk.home.canvasOf.mockReturnValue({ id: "page", title: "Studio", cards: [desk.placement] });
+    await screen.findByTestId("comparison");
+    desk.switchAway();
+    fireEvent.click(await screen.findByTestId("needs-you-count"));
+    await screen.findByTestId("needs-you-comparison");
+    if (read === "Room")
+      desk.desktop.listChannelThreads.mockRejectedValueOnce(new Error("Room unavailable"));
+    else desk.desktop.listChatMessages.mockRejectedValueOnce(new Error("Question unavailable"));
+    await desk.changed(["unrelated.md"]);
+    await waitFor(() => expect(screen.queryByTestId("needs-you-comparison")).toBeNull());
+    expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
+    expect(screen.queryByText("Which frame?")).toBeNull();
+    const refresh =
+      Promise.withResolvers<Awaited<ReturnType<typeof desk.desktop.listChannelThreads>>>();
+    desk.desktop.listChannelThreads.mockReturnValueOnce(refresh.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.queryByTestId("needs-you-comparison")).toBeNull();
+    expect(screen.queryByText("Which frame?")).toBeNull();
+    await act(async () => refresh.resolve({ threads: [{ id: "studio", channelId: "launch" }] }));
+    await screen.findByTestId("needs-you-comparison");
+  },
+);
 
 it("does not display a comparison or read its files after another Room takes over", async () => {
   const desk = comparison("another");

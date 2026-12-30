@@ -33,6 +33,7 @@ type Props = {
   note: string;
   setNote: (text: string) => void;
   open?: () => void;
+  cancel?: () => void;
   sending: boolean;
   send?: (option: string, checkImages: (replyId: string) => Promise<boolean>) => void;
   children?: ReactNode;
@@ -147,33 +148,36 @@ export function Comparison(props: Props) {
       selected={answered && (changed || !previous) ? undefined : props.selected}
       retry={retry}
       confirm={confirm}
-    >
-      {shown === undefined ? null : !shown ? (
-        <p role="alert">
-          Couldn’t verify both images.{" "}
-          <SecondaryButton onClick={() => void retry()}>Try again</SecondaryButton>
-        </p>
-      ) : answered && changed ? (
-        <p role="alert">The images have changed since this answer. These are the current files.</p>
-      ) : answered && !previous ? (
-        <p role="status">
-          These are the current files. The versions reviewed with this answer are unknown.
-        </p>
-      ) : review ? (
-        <p role="alert">
-          {changed ? "An image changed." : "Check both images."} Choose again to send your answer.
-        </p>
-      ) : !answered && unverified === shown.version ? (
-        <p role="alert">Couldn’t verify both images. Check the files and try again.</p>
-      ) : null}
-      {props.children}
-    </Pictures>
+      notice={
+        shown === undefined ? null : !shown ? (
+          <p role="alert">
+            Couldn’t verify both images.{" "}
+            <SecondaryButton onClick={() => void retry()}>Try again</SecondaryButton>
+          </p>
+        ) : answered && changed ? (
+          <p role="alert">
+            The images have changed since this answer. These are the current files.
+          </p>
+        ) : answered && !previous ? (
+          <p role="status">
+            These are the current files. The versions reviewed with this answer are unknown.
+          </p>
+        ) : review ? (
+          <p role="alert">
+            {changed ? "An image changed." : "Check both images."} Choose again to send your answer.
+          </p>
+        ) : !answered && unverified === shown.version ? (
+          <p role="alert">Couldn’t verify both images. Check the files and try again.</p>
+        ) : null
+      }
+    />
   );
 }
 
 function Pictures(
   props: Props & {
     pair: Pair | null | undefined;
+    notice: ReactNode;
     review: boolean;
     retry: () => Promise<void>;
     confirm: (replyId: string) => Promise<boolean>;
@@ -183,6 +187,7 @@ function Pictures(
   const id = useId();
   const root = useRef<HTMLElement>(null);
   const sendRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const chosenByKey = useRef(false);
   const [preview, inspect] = useState<number | null>(null);
   // Retain a successful image until the bytes change. Replace a pending or
@@ -215,6 +220,7 @@ function Pictures(
     };
   });
   const enabled = !!send && !sending && !!pair && images.every((image) => image.ready);
+  const canSend = enabled && !!choice && !props.review;
   const current = pair && preview !== null ? images[preview] : undefined;
   useLayoutEffect(() => {
     if (!focus || !root.current) return;
@@ -244,6 +250,11 @@ function Pictures(
       "move",
     );
   }, [send, props.children]);
+  function cancel() {
+    if (!props.cancel || sending) return;
+    root.current?.querySelectorAll<HTMLButtonElement>(".cv-compare-choice")[choiceIndex]?.focus();
+    props.cancel();
+  }
   function pick(index: number, byKey = false) {
     if (!enabled || !pair) return;
     const frame = frames[index]!;
@@ -255,22 +266,38 @@ function Pictures(
     } else if (byKey) {
       // The same number won't cause a render.
       sendRef.current?.focus();
+    } else {
+      cancel();
     }
   }
   return (
     <section
       className="cv-compare"
       data-testid={props.open ? "comparison" : "needs-you-comparison"}
+      data-chat-escape-local={choice && props.cancel ? "true" : undefined}
       tabIndex={-1}
       ref={root}
       onKeyDown={(event) => {
+        if (event.defaultPrevented || isComposingKey(event) || preview !== null) return;
+        const writing = event.target instanceof HTMLTextAreaElement;
+        if (props.cancel && choice && event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (writing) {
+            (canSend ? sendRef : cancelRef).current?.focus();
+          } else cancel();
+          return;
+        }
+        if (choice && send && (writing || event.metaKey || event.ctrlKey) && isSendKey(event)) {
+          event.preventDefault();
+          if (canSend && !event.repeat) send(choice.option, props.confirm);
+          return;
+        }
         if (
           !enabled ||
-          event.defaultPrevented ||
-          isComposingKey(event) ||
           event.repeat ||
-          preview !== null ||
-          event.target instanceof HTMLTextAreaElement ||
+          writing ||
+          event.target instanceof HTMLInputElement ||
           event.metaKey ||
           event.altKey ||
           event.ctrlKey
@@ -291,6 +318,7 @@ function Pictures(
           </GhostButton>
         </header>
       )}
+      {!props.open && props.notice}
       <div className="cv-compare-pair">
         {frames.map(({ option, path }, index) => {
           const image = images[index]!;
@@ -304,6 +332,7 @@ function Pictures(
               <button
                 type="button"
                 className="cv-compare-choice"
+                aria-keyshortcuts={enabled ? String(index + 1) : undefined}
                 aria-label={"Choose " + option}
                 aria-describedby={detail ? `${detailId} ${fileId}` : fileId}
                 aria-pressed={active}
@@ -386,32 +415,26 @@ function Pictures(
               readOnly={sending}
               value={props.note}
               onChange={(event) => props.setNote(event.target.value)}
-              onKeyDown={(event) => {
-                if (
-                  enabled &&
-                  !props.review &&
-                  !isComposingKey(event) &&
-                  isSendKey(event) &&
-                  !event.repeat
-                ) {
-                  event.preventDefault();
-                  send(choice.option, props.confirm);
-                }
-              }}
             />
           ) : (
             <span>Select an image to choose it.</span>
           )}
+          {props.cancel && (
+            <GhostButton ref={cancelRef} disabled={sending} onClick={cancel}>
+              {chatWords.cancel}
+            </GhostButton>
+          )}
           <PrimaryButton
             ref={sendRef}
             aria-describedby={choiceId}
-            disabled={!enabled || !choice || props.review}
+            disabled={!canSend}
             onClick={() => choice && send(choice.option, props.confirm)}
           >
             {sending ? "Sending…" : chatWords.sendAnswer}
           </PrimaryButton>
         </div>
       )}
+      {props.open && props.notice}
       {props.children}
       {current && preview !== null && (
         <ChatImagePreview
