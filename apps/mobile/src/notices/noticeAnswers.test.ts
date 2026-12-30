@@ -1,5 +1,5 @@
 import { chatMessage, queued } from "../server/testMessages";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../server/testServer";
 import {
   clearedBy,
@@ -9,10 +9,10 @@ import {
 } from "../conversation/conversationWrites";
 import { OutboxError } from "../server/outbox";
 import { keptDisk } from "../server/testKeptDisk";
-import { createAnswerDrafts } from "./answerDrafts";
+import { createAnswerDrafts, type AnswerDrafts } from "./answerDrafts";
 import { questionId } from "./decisionStack";
 import type { ChatMessage, ChatThread } from "../server/workspaceReads";
-import { answerLookup, createNoticeEditor, type NoticeEditor } from "./noticeAnswers";
+import { answerLookup, answerView, createNoticeEditor, type NoticeEditor } from "./noticeAnswers";
 import { verifiedQuestion, type MessageTarget, type TargetRead } from "./noticeWrites";
 
 const SCOPE = { origin: "https://dohc.example", accountId: "u1" };
@@ -99,7 +99,10 @@ function fakeOutbox() {
   };
 }
 
-function harness(read: TargetRead = readOf([question()]), drafts = createAnswerDrafts(null)) {
+function harness(
+  read: TargetRead = readOf([question()]),
+  drafts: AnswerDrafts | null = createAnswerDrafts(null),
+) {
   let signedIn = true;
   let current: TargetRead = read;
   let showing = true;
@@ -130,7 +133,98 @@ const visitOf = (editor: NoticeEditor) => {
   return visit;
 };
 
+function row(editor: NoticeEditor) {
+  const verified = verifiedQuestion(TARGET, readOf([question()]));
+  return answerView({
+    noticeId: "relay:n1",
+    shown: verified,
+    verified,
+    showing: true,
+    named: TARGET,
+    answers: [],
+    editor,
+    visit: visitOf(editor),
+    actions: {
+      blocked: false,
+      problems: new Map(),
+      send: vi.fn(),
+      discard: vi.fn(),
+      discardReaction: vi.fn(),
+      discardUnreadable: vi.fn(),
+      copy: vi.fn(),
+    },
+  })!;
+}
+
 describe("answering a Notice's question in its row", () => {
+  it("drops only the visible answer on Cancel reply, keeping drafts across navigation", async () => {
+    const disk = keptDisk();
+    const drafts = createAnswerDrafts({
+      store: disk.launch(),
+      signIn: { origin: SCOPE.origin, userId: SCOPE.accountId, isCurrent: () => true },
+      held: () => false,
+    });
+    await drafts.load();
+    const { editor, box } = harness(undefined, drafts);
+    const open = () => {
+      expect(editor.open("relay:n1")).toBe(true);
+      return row(editor);
+    };
+    const first = open();
+    first.keepDraft("Porto album");
+    await drafts.save();
+    first.cancel("Porto album");
+    expect(editor.state()).toBeNull();
+    const second = open();
+    expect(second.draft()).toBe("");
+    await drafts.save();
+    expect(disk.sql("SELECT question FROM answer_drafts")).toEqual([]);
+
+    second.keepDraft("Porto album");
+    first.cancel("Porto album");
+    expect(second.draft()).toBe("Porto album");
+    second.cancel();
+    const resumed = open();
+    expect(resumed.draft()).toBe("Porto album");
+    drafts.set(questionId(TARGET), { selection: null, otherText: "Later thread edit" });
+    resumed.cancel("Porto album");
+    expect(open().draft()).toBe("Later thread edit");
+    expect(box.enqueued).toEqual([]);
+    await drafts.save();
+  });
+
+  it.each(["remounted", "reopened", "another editor", "local only"])(
+    "keeps a pending answer on Cancel reply after a failed or uncertain Send (%s)",
+    async (where) => {
+      const drafts = where === "local only" ? null : createAnswerDrafts(null);
+      const { editor, box } = harness(undefined, drafts);
+      editor.open("relay:n1");
+      const first = row(editor);
+      first.keepDraft("Tuesday");
+      const hold = deferred<void>();
+      box.holdUntil(hold.promise);
+      const reopen = where === "reopened" || where === "another editor";
+      box.fail(reopen ? new OutboxError("indeterminate", "op-held") : new OutboxError("closed"));
+      const pending = first.submit("Tuesday");
+      const current = where === "another editor" ? harness(undefined, drafts).editor : editor;
+      if (reopen) {
+        editor.close();
+        current.open("relay:n1");
+      }
+      const field = row(current);
+      expect(field.draft()).toBe("Tuesday");
+      field.cancel("Tuesday");
+      hold.resolve();
+      await pending;
+      expect(box.enqueued).toHaveLength(1);
+      if (drafts) {
+        expect(current.state()).toBeNull();
+        current.open("relay:n1");
+      }
+      expect(row(current).draft()).toBe("Tuesday");
+    },
+  );
+
   it("keeps Answer on the verified question while its draft loads, fails and retries", async () => {
     const disk = keptDisk();
     const key = questionId(TARGET);

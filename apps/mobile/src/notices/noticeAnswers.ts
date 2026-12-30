@@ -175,7 +175,9 @@ export function answerView(input: {
     current: shown !== null,
     answerable: verified !== null && takesAnswer(verified.question, answers),
     sendable: verified !== null,
-    cancel: () => editor.close(noticeId),
+    cancel: (cancelledText) => {
+      if (visit) editor.cancel(visit, cancelledText);
+    },
     ...(open ? { open } : {}),
     submit: (body, option) =>
       visit
@@ -209,6 +211,8 @@ export interface NoticeEditor {
   route(visit: AnswerVisit): ReturnType<typeof questionRoute> | null;
   /** Closes the row's answer, or whichever is open. */
   close(noticeId?: string): void;
+  /** Close this visit. Only Cancel reply names text to discard. */
+  cancel(visit: AnswerVisit, cancelledText?: string): void;
   /**
    * Answers the visit's question with `body`, or with a poll's `option`. One at a time per question, across visits, until
    * the outbox answers. A poll's visit closes once the outbox keeps the choice, or may keep it withheld, whose row then
@@ -308,6 +312,16 @@ export function createNoticeEditor(options: {
       return questionRoute(visit.target, question, drafts);
     },
     close,
+    cancel(visit, cancelledText) {
+      if (shown?.visit !== visit) return;
+      if (shown.textKey) {
+        if (cancelledText) drafts?.cancelText(shown.textKey, cancelledText);
+      } else if (shown.draft && submitting.has(questionId(visit.target))) {
+        // With no shared store, closing this field would drop the only copy.
+        return;
+      }
+      close();
+    },
     async submit(visit, body, option) {
       const now = shown;
       if (!now || now.visit !== visit) return { kind: "stale" };

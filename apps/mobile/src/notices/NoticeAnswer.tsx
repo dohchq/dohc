@@ -220,7 +220,7 @@ export function NoticeAnswer({
       ))}
       {text === null ? (
         <>
-          <ReplyContext to={to} onCancel={answer.cancel} />
+          <ReplyContext to={to} onCancel={() => answer.cancel()} />
           {status === "loading" ? (
             <ActivityIndicator size="small" accessibilityLabel={documentWords.loading} />
           ) : (

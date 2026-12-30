@@ -94,8 +94,8 @@ export interface NoticeAnswerView {
   readonly answerable: boolean;
   /** Whether Send may go on a withheld answer: the latest list and read still show the question. */
   readonly sendable: boolean;
-  /** Closes the row's answer. */
-  cancel(): void;
+  /** Close the row, discarding only the text the person explicitly cancelled. */
+  cancel(cancelledText?: string): void;
   /** Opens the question's thread, as Open does, when the phone shows it. */
   open?(): void;
   /** Answers with `body`, or with a poll's `option`. */

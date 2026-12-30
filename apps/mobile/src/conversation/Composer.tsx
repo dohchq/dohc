@@ -163,7 +163,8 @@ export function Composer({
   replyTo?: ReplyTo | null;
   closed?: string | null;
   initialText?: string;
-  onCancelReply?(): void;
+  /** Only an explicit Cancel reply offers the field's text for discard. Back and pending sends keep it. */
+  onCancelReply?(cancelledText?: string): void;
   onSubmit(kind: "send" | "post" | "reply", body: string, title: string): Promise<SubmitOutcome>;
   onText?(text: string): void;
   onCleared?(): void;
@@ -304,7 +305,9 @@ export function Composer({
           {chatWords.replyParentGone}
         </Text>
       ) : null}
-      {replyTo && onCancelReply ? <ReplyContext to={replyTo} onCancel={onCancelReply} /> : null}
+      {replyTo && onCancelReply ? (
+        <ReplyContext to={replyTo} onCancel={() => onCancelReply(busy ? undefined : text)} />
+      ) : null}
       {mode === "post" ? (
         <View style={styles.postHead}>
           <TextInput
