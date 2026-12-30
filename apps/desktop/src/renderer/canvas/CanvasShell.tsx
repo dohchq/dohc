@@ -144,6 +144,7 @@ import {
   CanvasStyle,
   createMarkdown,
   pasteOnCanvas,
+  looksLikeCells,
   type QuickSection,
   palette,
 } from "./CanvasFooter";
@@ -205,6 +206,7 @@ import { CanvasFile, FileWidget } from "./CanvasFile";
 import { IntakeDeliveryMonitor } from "./intakeDeliveryMonitor";
 import {
   LazyCanvasAdd,
+  LazyCanvasTablePaste,
   LazyCanvasAgents,
   LazyCanvasData,
   LazyCanvasHistory,
@@ -335,7 +337,7 @@ const SETTINGS_ROWS = [
 type Sheet =
   | "link-thread"
   | "new-thread"
-  | { action: "paste"; canvas: string; text: string; files: File[] }
+  | { action: "paste"; canvas: string; text: string; files: File[]; table?: { at?: Point } }
   | { action: "rename" | "style"; canvas: string }
   | "settings"
   | "agents"
@@ -921,7 +923,13 @@ function Desk({
     if (!workspace.sync) return;
     return bridge().onCloudSessionChanged(({ phase }) => {
       setAccount(({ revision }) => ({ revision: revision + 1, changing: phase === "changing" }));
-      setSheet((sheet) => (sheet === "new-thread" || sheet === "link-thread" ? null : sheet));
+      setSheet((sheet) =>
+        sheet === "new-thread" ||
+        sheet === "link-thread" ||
+        (typeof sheet === "object" && sheet?.action === "paste" && sheet.table)
+          ? null
+          : sheet,
+      );
     });
   }, [workspace.sync]);
   // A deleted canvas can come back, and one that can't be read now is still there.
@@ -4031,9 +4039,34 @@ function Desk({
       )}
       {!runtime.workspaceStopped && (
         <>
-          {targeted?.action === "paste" && targeted.canvas === id && ctx && (
-            <CanvasPaste ctx={ctx} text={targeted.text} files={targeted.files} close={close} />
-          )}
+          {targeted?.action === "paste" &&
+            targeted.canvas === id &&
+            ctx &&
+            (targeted.table ? (
+              <LazyCanvasTablePaste
+                key={JSON.stringify([ctx.workspaceId, id, ctx.versionEpoch, account.revision])}
+                ctx={ctx}
+                text={targeted.text}
+                at={targeted.table.at}
+                synced={!!workspace.sync}
+                close={close}
+                pasteText={() => {
+                  if (roomUse({ drawHere, sync: !!workspace.sync }, ctx.channel).confirmPaste)
+                    show({
+                      action: "paste",
+                      canvas: targeted.canvas,
+                      text: targeted.text,
+                      files: [],
+                    });
+                  else {
+                    close();
+                    void pasteOnCanvas(ctx, targeted.text, []);
+                  }
+                }}
+              />
+            ) : (
+              <CanvasPaste ctx={ctx} text={targeted.text} files={targeted.files} close={close} />
+            ))}
           {targeted?.action === "style" && targetLayout && (
             <Panel title="Canvas style" close={close}>
               <CanvasStyle
@@ -5000,16 +5033,18 @@ const CanvasLayer = memo(function CanvasLayer({
     [contextForCard],
   );
   const onPaste = useCallback(
-    (text: string, pastedFiles: File[]) => {
+    (text: string, pastedFiles: File[], spreadsheet: boolean, at?: Point) => {
       const d = deskRef.current;
       if (!pastedFiles.length && /^(?:https?:\/\/|localhost:)\S+$/i.test(text.trim())) {
         d.show("add");
         d.setQuick({ address: text.trim() });
+      } else if (!openVersion && looksLikeCells(text, pastedFiles, spreadsheet)) {
+        d.show({ action: "paste", canvas, text, files: [], table: { at } });
       } else if (roomUse({ drawHere, sync: d.workspaceSync }, record.channel).confirmPaste) {
         d.show({ action: "paste", canvas, text, files: pastedFiles });
       } else void pasteOnCanvas(contextForCard, text, pastedFiles);
     },
-    [canvas, drawHere, record.channel, contextForCard, deskRef],
+    [canvas, drawHere, record.channel, contextForCard, deskRef, openVersion],
   );
   const renderTitle = useCallback(
     (p: Placement) => {
@@ -5492,6 +5527,12 @@ const CanvasLayer = memo(function CanvasLayer({
               Library
             </button>
           </div>
+          {!openVersion && (
+            <span className="cv-paste-hint">
+              Paste spreadsheet cells with {bridge().platform === "darwin" ? "⌘V" : "Ctrl+V"} to
+              make a table
+            </span>
+          )}
         </div>
       )}
     </div>

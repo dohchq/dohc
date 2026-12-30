@@ -1,0 +1,45 @@
+.cv-panel.cv-table-paste {
+  width:min(840px,100%);
+  display:flex; flex-direction:column;
+  & h2, & footer, & .cv-table-options, & .cv-table-count, & label {
+    display:flex;align-items:center;gap:8px;
+  }
+  & h2 svg {color:var(--cv-accent)}
+  & form, & fieldset {display:flex;flex-direction:column;min-height:0;min-width:0;gap:12px}
+  & form {min-height:min(320px,65vh)}
+  & fieldset {border:0;margin:0;padding:0}
+  & footer {justify-content:flex-end; flex-wrap:wrap}
+  & footer button:first-child:nth-last-child(3) {margin-right:auto}
+  & .cv-table-options {justify-content:space-between;flex-wrap:wrap;margin-bottom:4px}
+  & label {font-weight:500}
+  & input[type=checkbox] {accent-color:var(--cv-accent)}
+  & input:not([type=checkbox]),& select {
+    color:var(--cv-ink);background:var(--cv-card);border:1px solid var(--cv-line);
+    border-radius:7px;padding:5px 8px;min-width:0;
+    &:focus {outline:2px solid var(--cv-accent);outline-offset:-1px}
+  }
+  & .cv-table-options input:not([type=checkbox]) {width:min(245px,50vw)}
+  & .cv-table-count, & .cv-table-help, & [role=status] {font-size:12px;color:var(--cv-muted);overflow-wrap:anywhere}
+  & .cv-table-count {flex-wrap:wrap;gap:4px 8px}
+  & .cv-table-count strong {font-weight:600;color:var(--cv-ink)}
+  & .cv-table-count span {margin-left:auto}
+  & [role=alert] {color:light-dark(#a73524,#ffa99d);overflow-wrap:anywhere}
+  & [role=status] {user-select:text}
+  & .cv-table-sample {
+    overflow:auto;max-height:46vh;min-height:122px;user-select:text;
+    border-radius:11px;border:1px solid var(--cv-line);background:var(--cv-card);
+  }
+  & table {width:100%;text-align:left;border-spacing:0;border-collapse:separate;font-variant-numeric:tabular-nums}
+  & thead {position:sticky;top:0;z-index:1;background:var(--cv-paper)}
+  & th, & td {padding:7px 10px;border-right:1px solid var(--cv-line);border-bottom:1px solid var(--cv-line);vertical-align:top}
+  & tr:last-child td, & tbody tr:last-child th {border-bottom:none}
+  & tr>:last-child {border-right:none}
+  & th:first-child {text-align:right;color:var(--cv-muted);vertical-align:middle;font-weight:400;font-size:12px;width:38px}
+  & th:not(:first-child) {min-width:148px;padding:7px}
+  & th input, & th select {display:block;width:100%;font-weight:600}
+  & th select {font-size:12px;font-weight:500;margin-top:4px;cursor:pointer;color:var(--cv-accent);background:transparent;border-color:transparent}
+  & th select:hover {background:var(--cv-hover)}
+  & td div {white-space:pre-wrap;overflow-wrap:anywhere;max-width:280px;max-height:96px;overflow:auto}
+  & td[data-number] {text-align:right}
+  & tbody tr:hover {background:var(--cv-hover)}
+}

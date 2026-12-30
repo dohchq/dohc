@@ -23,6 +23,7 @@ import { deferred } from "../../testing/deferred";
 import { useInstallationNotices } from "../shell/installationNotices";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasAdd, insideFolders } from "./CanvasAdd";
+import { CanvasTablePaste } from "./CanvasTablePaste";
 import { canvasFolder, newCanvas } from "./canvasStore";
 import { importCanvasFiles } from "./canvasImport";
 import { sourceName } from "./canvasReport";
@@ -142,6 +143,8 @@ const api = vi.hoisted(() => ({
     path: relativePath,
   })),
   createWorkspaceFolder: vi.fn(),
+  deleteWorkspacePath: vi.fn(async () => {}),
+  cloudStatus: vi.fn(async () => ({})),
   keepCollectionsHere: vi.fn(async () => ({ kept: true })),
 }));
 vi.mock("../bridge", () => ({ bridge: () => api }));
@@ -253,6 +256,59 @@ const created = () =>
       definition: DatasetDefinition;
     }
   ).definition;
+
+it("retries the same approved table and rows after the replies to both writes are lost", async () => {
+  const ctx = context(),
+    close = vi.fn();
+  api.dataset
+    .mockRejectedValueOnce(Error("No reply"))
+    .mockImplementationOnce(async (input) => {
+      const { definition } = input as { definition: DatasetDefinition };
+      return {
+        kind: "approved",
+        revision: {
+          definition,
+          datasetId: definition.datasetId,
+          revision: 1,
+          revisionSha256: "b".repeat(64),
+        },
+      };
+    })
+    .mockRejectedValueOnce(Error("Connection lost"))
+    .mockResolvedValueOnce({ kind: "invoked-many", rows: [{ kind: "saved" }, { kind: "saved" }] });
+  render(
+    <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
+      <CanvasTablePaste
+        text={"ID\tQty\n007\t-1\n008\t2"}
+        ctx={ctx}
+        synced={false}
+        close={close}
+        pasteText={vi.fn()}
+      />
+    </WorkspaceSessionProvider>,
+  );
+  const click = async (name: string) =>
+    fireEvent.click(await screen.findByRole("button", { name }));
+  await click("Create table");
+  await click("Try again");
+  await screen.findByText("Connection lost");
+  expect(api.dataset.mock.calls[1]).toEqual(api.dataset.mock.calls[0]);
+  expect(api.createWorkspaceFile).toHaveBeenCalledOnce();
+  expect(api.deleteWorkspacePath).not.toHaveBeenCalled();
+  expect(ctx.open).not.toHaveBeenCalled();
+  await click("Resume");
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(api.dataset).toHaveBeenCalledTimes(4);
+  expect(api.dataset.mock.calls[3]).toEqual(api.dataset.mock.calls[2]);
+  expect(api.dataset.mock.calls[3]![0]).toMatchObject({
+    action: "invokeMany",
+    expectedDatasetId: created().datasetId,
+    revisionSha256: "b".repeat(64),
+    onlyHere: true,
+  });
+  expect(api.deleteWorkspacePath).toHaveBeenCalledOnce();
+  expect(ctx.open).toHaveBeenCalledOnce();
+});
 
 it("starts a blank table, board or calendar from an empty home and places it", async () => {
   for (const [section, view] of [

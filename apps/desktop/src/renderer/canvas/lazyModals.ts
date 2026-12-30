@@ -4,6 +4,10 @@ import { preloadableLazy } from "../preloadableLazy";
 export const LazyCanvasAdd = preloadableDialog(() =>
   import("./CanvasAdd").then((mod) => mod.CanvasAdd),
 );
+export const LazyCanvasTablePaste = preloadableDialog(
+  () => import("./CanvasTablePaste").then((mod) => mod.CanvasTablePaste),
+  "Paste as table",
+);
 export const LazyCanvasHistory = preloadableDialog(() =>
   import("./CanvasHistory").then((mod) => mod.CanvasHistory),
 );

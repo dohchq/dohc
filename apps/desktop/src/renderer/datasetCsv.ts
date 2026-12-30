@@ -140,7 +140,8 @@ function delimitedRows(text: string, delimiter: "," | "\t") {
         start++;
       }
     } else if (char === '"' && index === start) quoted = true;
-    else if (closed || char === '"')
+    // Sheets and Excel also send unquoted measurements such as 6" pot.
+    else if (closed || (csv && char === '"'))
       throw Error(
         delimiter === ","
           ? "The CSV has a misplaced quote. Fix the file and try again."
@@ -228,7 +229,18 @@ function convert(
     case "number": {
       if (!NUMBER.test(raw.trim()) || !Number.isFinite(Number(raw)))
         throw Error(`Enter a number for ${field.name}.`);
-      return Number(raw);
+      // Keep the decimal spellings accepted by the importer, but refuse a
+      // conversion that would silently round a long identifier or an amount.
+      const decimal = raw
+        .trim()
+        .replace(/^\+/, "")
+        .replace(/^(-?)\./, "$10.")
+        .replace(/\.(?=e|$)/i, "")
+        .replace(/^(-?)0+(?=\d)/, "$1");
+      const number = losslessDatasetNumber(decimal);
+      if (number === null)
+        throw Error("Use a text field to keep " + field.name + " without rounding.");
+      return number;
     }
     case "checkbox":
       if (/^(true|false)$/i.test(raw)) return raw.toLowerCase() === "true";
@@ -381,8 +393,13 @@ export function createCsvImportPlan(
       outcome: row.errors.length ? "invalid" : "pending",
     })),
   };
-  if (encoder.encode(JSON.stringify(plan, null, 2)).byteLength > 16 * 1024 * 1024)
-    throw Error("This retry report is too large. Import fewer rows at a time.");
+  const bytes = encoder.encode(JSON.stringify(plan, null, 2)).byteLength;
+  if (bytes > 16 * 1024 * 1024)
+    throw Error(
+      "The retry report needs " +
+        bytes.toLocaleString("en-US") +
+        " bytes. The limit is 16,777,216 bytes. Import fewer rows at a time.",
+    );
   return plan;
 }
 /**
@@ -397,9 +414,13 @@ export async function runCsvImport(
   checkpoint?: (plan: CsvImportPlan) => void,
 ): Promise<CsvImportPlan> {
   const next = structuredClone(plan);
-  let queue = [...RETRYABLE].flatMap((wanted) =>
-    next.rows.flatMap(({ outcome }, index) => (outcome === wanted ? [index] : [])),
-  );
+  // An interrupted chunk can have both unconfirmed and unsent rows. Replaying
+  // them in source order keeps later records from jumping ahead of that chunk.
+  let queue = next.rows
+    .flatMap(({ outcome }, index) =>
+      outcome === "pending" || outcome === "uncertain" ? [index] : [],
+    )
+    .concat(next.rows.flatMap(({ outcome }, index) => (outcome === "failed" ? [index] : [])));
   let failures = 0;
   while (queue.length && failures < 2 && !signal.aborted) {
     const rows: Parameters<CsvInvokeMany>[0]["rows"] = [];

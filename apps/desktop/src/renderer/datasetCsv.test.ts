@@ -65,6 +65,19 @@ function plan() {
 }
 
 describe("dataset CSV transfers", () => {
+  it("keeps inch marks in clipboard cells and flags amounts that would round", () => {
+    const table = pastedRecords('6" pot\t-3.50\r\n"Blue\n""large"""\t9007199254740993\r\n', [
+      "Name",
+      "Amount",
+    ]);
+    expect(table.rows).toEqual([
+      ['6" pot', "-3.50"],
+      ['Blue\n"large"', "9007199254740993"],
+    ]);
+    const preview = previewDatasetCsv(table, fields, create, [id(1), id(2)]);
+    expect(preview.rows[0]!.values[id(2)]).toBe(-3.5);
+    expect(preview.rows[1]!.errors).toHaveLength(1);
+  });
   it("keeps decimal keys in the editor and CSV for non-primary relations only", () => {
     const relation = {
       ...fields[0]!,
@@ -238,13 +251,14 @@ describe("dataset CSV transfers", () => {
   });
   it("sends rows the server had no time for again, in order, with progress after each chunk", async () => {
     const captured = many(250);
+    const interrupted = await runCsvImport(captured, () => Promise.reject(Error("lost")), signal());
     const sent: string[][] = [];
     const invokeMany: CsvInvokeMany = async ({ rows }) => {
       sent.push(rows.map((row) => row.idempotencyKey));
       return rows.map((_, index) => (index < 60 ? saved : { kind: "not_run" }));
     };
     const progress: CsvImportPlan[] = [];
-    const result = await runCsvImport(captured, invokeMany, signal(), (snapshot) =>
+    const result = await runCsvImport(interrupted, invokeMany, signal(), (snapshot) =>
       progress.push(snapshot),
     );
     expect(outcomes(result).every((outcome) => outcome === "accepted")).toBe(true);
