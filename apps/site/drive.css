@@ -15,28 +15,36 @@
 [data-theme='dark'] .opening .btn-primary { color: #101526; background: #fff9ed; }
 [data-theme='dark'] .opening .btn-primary:hover { background: #e6dfd0; }
 .opening .waitlist-status { color: inherit; }
+/* One clear color behind the words. The sky changes below them. */
+.opening .sky-band { height: 69%; }
+.opening .sky-band + .sky-band { height: 57%; }
+.opening .sky-band + .sky-band + .sky-band { height: 44%; }
+.opening .sky-band::after { height: calc(var(--dot) * 32); mask-image: url('/fade-short.png'); }
 
 /* ---------- the road ---------- */
 
 /* The car tows both computers. They hold still while the valley goes past. */
-.opening { --cp: 4px; --hitch: calc(var(--cp) * 9); --tow: calc(var(--cp) * 46 + var(--hitch)); --verge: #3f8a5a; --lit: #69ad68; --tar: #5d6278; --fleck: #6b7087; --paint: #fff4c8; --road: calc(var(--px) * 26); --floor: calc(var(--road) + var(--px) * 16 + 1vw); }
-[data-theme='dark'] .opening { --verge: #1d2450; --lit: #333a72; --tar: #171a3c; --fleck: #21254e; --paint: #a9a3cf; }
+.opening { --cp: 4px; --hitch: calc(var(--cp) * 9); --tow: calc(var(--cp) * 46 + var(--hitch)); --verge: #3f8a5a; --near: #2e7556; --tar: #575c74; --fleck: #636881; --paint: #fff4c8; --road: calc(var(--px) * 23); --shoulder: calc(var(--px) * 6); --floor: calc(var(--road) + var(--px) * 16 + 1vw); }
+[data-theme='dark'] .opening { --verge: #20285a; --near: #1a204a; --tar: #13163a; --fleck: #1c2049; --paint: #a9a3cf; }
 /* The computers shrink a little so the road shows on the first screen. */
-.opening .computers { z-index: 1; left: calc(var(--tow) / -2); width: min(97% - var(--cp) * 58, 1160px, max(860px, 160svh - 640px)); margin-top: 18px; padding-bottom: 0; }
+.opening .computers { z-index: 1; left: calc(var(--tow) / -2); width: min(97% - var(--cp) * 58, 1160px, max(800px, 160svh - 680px)); margin-top: clamp(28px, 3vw, 46px); padding-bottom: 0; }
+.opening { padding-bottom: var(--shoulder); }
 .opening .computers::before { display: none; }
 .opening .desktop { margin-bottom: 0; }
-.opening .desktop .screen { aspect-ratio: 1.74; }
+.opening .desktop .screen { aspect-ratio: 1.8; }
+/* The words and the picture say what they are without their titles. */
+.opening .screen b { display: none; }
 .opening .desktop .screen-grid { grid-template-columns: 1.55fr 1fr; }
 
-.road { position: relative; height: var(--road); margin-top: calc(var(--px) * 7 + var(--cp) * 12 - var(--road)); image-rendering: pixelated; }
+.road { position: relative; height: var(--road); margin-top: calc(var(--cp) * 12 - var(--px) * 15); image-rendering: pixelated; }
 /* Each strip is one tile wider than the page and slides by exactly one tile. */
 .road i { --tile: calc(var(--px) * 128); position: absolute; left: 0; width: calc(100% + var(--tile)); }
-.road .trees { --tile: calc(var(--px) * 512); bottom: calc(100% + var(--px) * 9); height: calc(var(--px) * 56); background: var(--verge); mask: url('/trees.png') 0 0 / var(--tile) 100%; }
-.trees::after { content: ''; position: absolute; inset: 0; background: var(--lit); mask: url('/trees-lit.png') 0 0 / var(--tile) 100%; }
+.road .trees { --tile: calc(var(--px) * 512); bottom: calc(100% + var(--px) * 9); height: calc(var(--px) * 56); background: var(--near); mask: url('/trees.png') 0 0 / var(--tile) 100%; }
 .verge { bottom: 100%; height: calc(var(--px) * 21); background: var(--verge); mask: url('/grass.png') 0 0 / var(--tile) calc(var(--px) * 8) repeat-x, linear-gradient(#000 0 0) 0 100% / 100% calc(100% - var(--px) * 7) no-repeat; }
-.tar { inset-block: 0; background: linear-gradient(var(--paint) 0 0) 0 calc(var(--px) * 2) / 100% var(--px) no-repeat, linear-gradient(var(--paint) 0 0) 0 calc(100% - var(--px) * 2) / 100% var(--px) no-repeat, repeating-linear-gradient(90deg, var(--paint) 0 calc(var(--px) * 14), transparent 0 calc(var(--px) * 32)) 0 calc(var(--px) * 19) / 100% calc(var(--px) * 2) no-repeat, var(--tar); }
-.tar::after { content: ''; position: absolute; inset: calc(var(--px) * 4) 0 calc(var(--px) * 3); background: var(--fleck); mask: url('/gravel.png') 0 0 / var(--tile) calc(var(--px) * 24); }
-.posts { bottom: calc(100% - var(--px) * 2); height: calc(var(--px) * 10); background: linear-gradient(90deg, transparent calc(var(--px) * 60), #e8503c 0 calc(var(--px) * 62), transparent 0) 0 calc(var(--px) * 2) / var(--tile) calc(var(--px) * 2) repeat-x, linear-gradient(90deg, transparent calc(var(--px) * 60), #fff4c8 0 calc(var(--px) * 62), transparent 0) 0 0 / var(--tile) 100% repeat-x; }
+.tar { inset-block: 0; background: var(--tar); }
+.tar::before { content: ''; position: absolute; inset: 0; background: var(--fleck); mask: url('/gravel.png') 0 0 / var(--tile) calc(var(--px) * 24); }
+.tar::after { content: ''; position: absolute; inset: calc(var(--px) * 18) 0 auto; height: calc(var(--px) * 2); background: repeating-linear-gradient(90deg, var(--paint) 0 calc(var(--px) * 14), transparent 0 calc(var(--px) * 32)); }
+.shoulder { top: calc(100% - var(--px) * 4); height: calc(var(--shoulder) + var(--px) * 4); background: var(--verge); mask: url('/grass.png') 0 0 / var(--tile) calc(var(--px) * 8) repeat-x, linear-gradient(#000 0 0) 0 100% / 100% calc(100% - var(--px) * 7) no-repeat; }
 .opening .sky-ridge { --tile: calc(var(--dot) * 640); right: auto; width: calc(100% + var(--tile)); }
 
 .trailer { position: absolute; z-index: -1; left: calc(var(--cp) * -3); right: calc(var(--cp) * -2); top: 100%; height: calc(var(--cp) * 6); background: linear-gradient(#080c24 0 0) 0 0 / 100% var(--cp) no-repeat, linear-gradient(#e0a06a 0 0) 0 var(--cp) / 100% var(--cp) no-repeat, linear-gradient(#080c24 0 0) 0 100% / 100% var(--cp) no-repeat, repeating-linear-gradient(90deg, #a65a3a 0 calc(var(--cp) * 17), #6e3426 0 calc(var(--cp) * 18)); box-shadow: inset var(--cp) 0 #080c24, inset calc(var(--cp) * -1) 0 #080c24; }
@@ -52,9 +60,9 @@
 .car:disabled { cursor: default; }
 .car:focus-visible { outline: 3px solid var(--head); outline-offset: 4px; }
 .car i { position: absolute; inset: 0; --frames: url('/car.png'); scale: -1 1; }
-[data-theme='dark'] .car::after { content: ''; position: absolute; left: 97%; bottom: calc(var(--cp) * -1); width: calc(var(--cp) * 60); height: calc(var(--cp) * 12); background: linear-gradient(90deg, #ffe9a8a8, #ffe9a800); clip-path: polygon(0 40%, 100% 0, 100% 100%, 20% 100%); pointer-events: none; }
+[data-theme='dark'] .car::after { content: ''; position: absolute; left: 97%; top: calc(var(--cp) * 6); width: calc(var(--cp) * 52); height: calc(var(--cp) * 15); background: url('/lamplight.png') 0 0 / 100% 100%; pointer-events: none; }
 @media (prefers-reduced-motion: no-preference) {
-  :is(.verge, .tar, .posts) { animation: past .38s linear infinite; }
+  :is(.verge, .tar, .shoulder) { animation: past .38s linear infinite; }
   .trees { animation: past 2.8s linear infinite; }
   .opening .sky-ridge { animation: past 60s linear infinite; }
   .opening .sky-ridge + .sky-ridge { animation-duration: 16s; }
@@ -71,11 +79,11 @@
   .opening .laptop .screen { aspect-ratio: 1.5; }
   .opening .laptop .screen-grid { grid-template-columns: 2.2fr 1fr; gap: 10px; }
 }
-@media (min-width: 1101px) and (max-width: 1699px), (min-width: 1101px) and (max-height: 1000px) {
+@media (min-width: 1101px) and (max-width: 1699px), (min-width: 1101px) and (max-height: 1160px) {
   .two-computers.opening { --px: 3px; }
   .opening .desktop { width: 55.5%; }
   .opening .laptop { width: 46%; }
-  .opening .desktop .screen-note textarea { font-size: 16px; }
+  .opening .desktop .screen-note textarea { font-size: 17px; }
   .opening .laptop .screen-note :is(textarea, p) { padding: 9px 11px; font-size: 15px; }
 }
 /* Short laptop windows: everything shrinks with the height, so the car stays on the first screen. */
@@ -84,13 +92,14 @@
   .opening h1 { font-size: clamp(48px, 10svh - 14px, 6vw); }
   .opening .section-lede { margin-top: 14px; }
   .opening .waitlist { margin-top: 18px; }
-  .opening .computers { width: clamp(610px, 140svh - 290px, 860px); margin-top: 14px; }
-  .opening .screen-note.screen-note :is(textarea, p) { padding: 6px 10px; font-size: clamp(13px, 1.9svh, 15px); line-height: 1.4; }
+  .opening .computers { width: clamp(600px, 140svh - 320px, 860px); margin-top: 26px; }
+  .opening .screen-note.screen-note :is(textarea, p) { padding: 6px 10px; font-size: clamp(13px, 1.9svh, 15px); line-height: 1.6; }
+  .opening .laptop .screen-grid { grid-template-columns: 2.6fr 1fr; gap: 8px; }
 }
 @media (min-width: 1101px) and (max-height: 700px) {
   .opening .laptop .screen-print { display: none; }
   .opening .laptop .screen-grid { grid-template-columns: 1fr; }
-  .opening .screen-note.screen-note :is(textarea, p) { padding-block: 4px; }
+  .opening .screen-note.screen-note :is(textarea, p) { padding-block: 4px; line-height: 1.4; }
 }
 @media (min-width: 801px) and (max-width: 1100px) {
   .opening { --cp: 3px; }
@@ -169,9 +178,9 @@
 .waitlist-field {
   display: flex;
   gap: 6px;
-  padding: 5px;
+  padding: 6px;
   border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
-  border-radius: 10px;
+  border-radius: 14px;
   background: var(--panel);
   transition: border-color 0.14s ease-out;
 }
@@ -179,15 +188,15 @@
 .waitlist-field input {
   flex: 1;
   min-width: 0;
-  padding: 0 10px;
+  padding: 0 12px;
   border: 0;
   background: transparent;
   color: var(--ink);
-  font: 400 15px/1.4 var(--font-sans);
+  font: 400 16px/1.4 var(--font-sans);
   outline: none;
 }
 .waitlist-field input::placeholder { color: var(--subtle); }
-.waitlist-field .btn { flex: none; padding: 10px 16px; font-size: 13px; }
+.waitlist-field .btn { flex: none; min-height: 44px; padding: 8px 18px; border-radius: 9px; font-size: 15px; }
 .waitlist-field .btn[aria-disabled='true'] { cursor: progress; }
 .waitlist-status:focus { outline: none; }
 .waitlist-status:empty { margin: 0; }
@@ -212,6 +221,7 @@
   .opening { --cp: 2px; }
   .opening .computers { width: min(97% - var(--cp) * 58, 440px); }
   .opening .laptop { width: 100%; }
+  .opening .computers .screen { aspect-ratio: 1.9; }
   .opening .laptop .case { margin-inline: calc(var(--px) * 4); }
 }
 @media (max-width: 760px) {
@@ -223,18 +233,22 @@
   .servers, .uploads { grid-template-columns: 1fr; }
   .servers { gap: 52px; }
   .servers .btn { margin-top: 6px; translate: none; }
-  .waitlist-field { flex-direction: column; }
-  .waitlist-field input { height: 48px; flex: none; width: 100%; }
-  .waitlist-field .btn { min-height: 46px; }
+  .waitlist-field .btn { padding-inline: 14px; }
 }
 @media (max-width: 480px) {
   .opening .screen-print { display: none; }
   .opening .screen-grid.screen-grid { grid-template-columns: 1fr; }
   .opening .screen { padding: 2px 9px 9px; }
-  .opening .screen-note.screen-note :is(textarea, p) { padding: 5px 8px; font-size: 12px; line-height: 1.5; letter-spacing: -.03em; }
+  .opening .screen-note.screen-note :is(textarea, p) { padding: 6px 10px; font-size: 13px; line-height: 1.5; letter-spacing: -.03em; }
 }
 @media (max-width: 389px) {
+  .waitlist-field input { padding-inline: 10px; }
+  .waitlist-field .btn { padding-inline: 10px; font-size: 14px; }
   .card-orders :is(th, td) { padding-inline: 12px; }
   .opening .computers .screen { aspect-ratio: 1.28; }
-  .opening .screen-note.screen-note :is(textarea, p) { padding: 3px 6px; line-height: 1.4; }
+  .opening .screen-note.screen-note :is(textarea, p) { padding: 3px 6px; font-size: 12px; line-height: 1.4; }
+}
+@media (max-width: 350px) {
+  .waitlist-field { flex-direction: column; }
+  .waitlist-field input { flex: none; width: 100%; height: 44px; }
 }
