@@ -2453,12 +2453,12 @@ function Desk({
       size,
     );
   }
-  function tidy(canvas: string) {
+  function tidy(canvas: string, ids?: readonly string[]) {
+    if (selected.current !== canvas || (ids && ids.length < 2)) return;
     close();
     const area = viewport({ width: window.innerWidth, height: window.innerHeight });
     // Two or more selected widgets are tidied where they are, clear of the rest.
-    const picked = new Set(selected.current === canvas ? stage.current?.selected() : []);
-    const some = picked.size > 1;
+    const picked = ids && new Set(ids);
     const threads: ThreadChange[] = [];
     const { step, saving } = flushSync(() =>
       change(
@@ -2469,8 +2469,9 @@ function Desk({
             ...layout.cards,
             ...(localThreads ?? []).map(({ id, bounds }) => ({ id: "thread:" + id, bounds })),
           ];
+          if (picked && all.filter((c) => picked.has(c.id)).length !== picked.size) return layout;
           const places = new Map(
-            (some ? tidySome(all, picked, area) : tidyCards(all, area)).map((c) => [
+            (picked ? tidySome(all, picked, area) : tidyCards(all, area)).map((c) => [
               c.id,
               c.bounds,
             ]),
@@ -2487,7 +2488,7 @@ function Desk({
             ? layout
             : { ...layout, cards };
         },
-        some ? { threads } : { threads, view: position.current },
+        picked ? { threads } : { threads, view: position.current },
       ),
     );
     if (!step.cards.length && !threads.length) return;
@@ -2533,7 +2534,7 @@ function Desk({
         ? [
             {
               id: "tidy",
-              label: "Tidy widgets",
+              label: "Tidy all widgets",
               description: "Line up widgets without resizing them.",
               icon: <LayoutGrid size={15} />,
               onSelect: () => tidy(canvas),
@@ -3431,6 +3432,7 @@ function Desk({
     closeQuestion: () => setQuestionFocus(null),
     recordsById,
     createFromSelection,
+    tidy,
     context,
     edit,
     show,
@@ -4429,6 +4431,7 @@ interface LayerDeskBridge {
   compare: (canvas: string, decision: DecisionCard["decision"], inRoom?: boolean) => void;
   closeQuestion: () => void;
   recordsById: Map<string, CanvasRecord>;
+  tidy: (canvas: string, ids: readonly string[]) => void;
   createFromSelection: (canvas: string, ids: readonly string[]) => void;
   context: (record: CanvasRecord) => CanvasContext;
   edit: (canvas: string, update: (layout: Layout) => Layout) => boolean;
@@ -4771,6 +4774,10 @@ const CanvasLayer = memo(function CanvasLayer({
       }).saving;
     },
     [canvas, threadsByKey, deskRef],
+  );
+  const onTidy = useCallback(
+    (ids: readonly string[]) => deskRef.current.tidy(canvas, ids),
+    [deskRef, canvas],
   );
   const onNewCanvas = useCallback(
     (ids: readonly string[]) => deskRef.current.createFromSelection(canvas, ids),
@@ -5298,6 +5305,7 @@ const CanvasLayer = memo(function CanvasLayer({
             onCamera={onCamera}
             onFocus={onFocus}
             onMove={onMove}
+            onTidy={visible && cards.length === record.layout.cards.length ? onTidy : undefined}
             onReuse={onReuse}
             onNewCanvas={canCreate ? onNewCanvas : undefined}
             onAskInRoom={canLink ? onAskInRoom : undefined}

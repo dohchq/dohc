@@ -230,11 +230,7 @@ test("@canvas-feel selected widgets move, tidy and go together, each with one Un
     expect(uneven[1]!.y).toBeGreaterThan(start[1]!.y);
     await bar.click({ modifiers: ["Shift"] });
     await expect(selected).toHaveCount(2);
-    await page
-      .getByRole("navigation", { name: "Open canvases" })
-      .getByRole("button", { name: "Canvas", exact: true })
-      .click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Tidy widgets" }).click();
+    await page.getByRole("button", { name: "Tidy 2 widgets" }).click();
     await expect.poll(async () => (await places())[1]).not.toEqual(uneven[1]);
     expect((await places())[2]).toEqual(start[2]);
     await undo();
@@ -398,7 +394,7 @@ test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand a
     });
     const seen = () => places.evaluate((set) => set.size);
     await button("Workspace menu").click();
-    await page.getByRole("menuitem", { name: "Tidy widgets" }).click();
+    await page.getByRole("menuitem", { name: "Tidy all widgets" }).click();
     await expect
       .poll(() => web.evaluate((el: HTMLElement) => el.style.transform))
       .not.toBe(`translate(${before[1]!.x}px, ${before[1]!.y}px)`);
