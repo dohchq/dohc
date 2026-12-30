@@ -1174,12 +1174,14 @@ test("Ask my agent keeps a Room question and a canvas change out of chat", async
     await openWorkspaceFromFirstRun(page, temp);
     const room = await openAgentRoom(page, null);
     const composer = room.getByTestId("chats-lane-composer");
-    await composer.fill("We need 20 posters by Friday.");
+    const post = "We need 20 posters by Friday.";
+    await composer.fill(post);
     await composer.press("Enter");
     const message = room.getByTestId("chats-lane-message");
     await expect(message).toHaveCount(1);
+    const messageBody = message.getByText(post, { exact: true });
     await composer.fill("I'll check with the printer.");
-    await message.hover();
+    await messageBody.hover();
     await message.getByRole("button", { name: "Ask my agent" }).click();
     const ask = page
       .getByRole("dialog", { name: "Ask my agent" })
@@ -1222,7 +1224,7 @@ test("Ask my agent keeps a Room question and a canvas change out of chat", async
         env: { ANTHROPIC_BASE_URL: "https://example.invalid" },
       }),
     );
-    await message.hover();
+    await messageBody.hover();
     await message.getByRole("button", { name: "Ask my agent" }).click();
     await expect(ask).toContainText("provider configuration");
     await expect(question).toHaveValue("");
