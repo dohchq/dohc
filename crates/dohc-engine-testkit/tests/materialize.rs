@@ -10,9 +10,9 @@ use dohc_engine_files::{
     ReplaceBackoff, StdReplacer, materialize_secret_one, run_pending_jobs,
 };
 use dohc_engine_storage::{
-    DisplacementSpec, DisplacementState, EngineStore, FaultAction, FaultInjector, FaultPoint,
-    JobStatus, MaterializationJobSpec, NoFaults, Preimage, StorageError, enqueue_delete_job,
-    enqueue_job, hex_sha256,
+    DisplacementSpec, DisplacementState, EngineStore, FaultInjector, FaultPoint, JobStatus,
+    MaterializationJobSpec, NoFaults, Preimage, StorageError, enqueue_delete_job, enqueue_job,
+    hex_sha256,
 };
 use dohc_engine_testkit::{
     ScratchDir, ScriptedFaults, engine_db_path,
@@ -109,18 +109,23 @@ fn crash_after_rename_before_complete_replays_exactly_once() {
 #[cfg(target_os = "macos")]
 #[test]
 fn other_capitals_of_the_same_content_rename_the_file_itself() {
+    use dohc_engine_storage::FaultAction;
+    use std::io::Write;
     use std::os::unix::fs::MetadataExt;
-    struct Saves(PathBuf);
+    struct Saves(PathBuf, FaultPoint);
     impl FaultInjector for Saves {
         fn poll(&self, point: FaultPoint) -> FaultAction {
-            if point == FaultPoint::MaterializeBeforePreimageRevalidate {
-                std::fs::write(&self.0, b"newer").expect("save");
+            if point == self.1 {
+                let mut file = std::fs::File::options().write(true).open(&self.0).unwrap();
+                let modified = file.metadata().unwrap().modified().unwrap();
+                file.write_all(b"edit").unwrap();
+                dohc_engine_testkit::set_modified(&file, modified).unwrap();
             }
             FaultAction::Continue
         }
     }
     const PLACED: FaultPoint = FaultPoint::MaterializeAfterRenameBeforeComplete;
-    for case in ["plain", "stopped", "saved"] {
+    for case in ["plain", "stopped", "saved", "saved after rename"] {
         let sc = Scratch::new("other-capitals");
         let (old, content) = (sc.target("A.md"), b"same");
         std::fs::write(&old, content).expect("file");
@@ -136,10 +141,13 @@ fn other_capitals_of_the_same_content_rename_the_file_itself() {
         stage_job(&mut store, content, &job);
 
         let stop = ScriptedFaults::crash_at(PLACED);
+        let before = Saves(old.clone(), FaultPoint::MaterializeBeforePreimageRevalidate);
+        let after = Saves(old.clone(), PLACED);
         let (faults, outcome): (&dyn FaultInjector, _) = match case {
             "plain" => (&NoFaults, JobOutcome::Completed),
             "stopped" => (stop.as_ref(), JobOutcome::Crashed(PLACED)),
-            _ => (&Saves(old.clone()), JobOutcome::Conflict),
+            "saved" => (&before, JobOutcome::Conflict),
+            _ => (&after, JobOutcome::Conflict),
         };
         assert_eq!(
             drain(&store, &sc, 20, &StdReplacer, faults),
@@ -165,7 +173,8 @@ fn other_capitals_of_the_same_content_rename_the_file_itself() {
             .filter(|name| name.eq_ignore_ascii_case("a.md"))
             .collect();
         let (name, text): (_, &[u8]) = match case {
-            "saved" => ("A.md", b"newer"),
+            "saved" => ("A.md", b"edit"),
+            "saved after rename" => ("a.md", b"edit"),
             _ => ("a.md", content),
         };
         assert_eq!(names, [name], "{case}");

@@ -371,7 +371,7 @@ async fn a_version_with_other_capitals_leaves_a_protected_file_alone() {
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, 4).unwrap().actor;
     for (now_ms, version) in [(5, "draft"), (6, "main")] {
-        actor
+        let active = actor
             .set_active_version(
                 ActiveVersionSwitch {
                     workspace_id: WS.into(),
@@ -384,7 +384,10 @@ async fn a_version_with_other_capitals_leaves_a_protected_file_alone() {
                 CancellationToken::new(),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .complete()
+            .expect("protected file needs no write");
+        assert_eq!(active.version_id, version);
     }
     supervisor.close(&db).unwrap();
     assert_eq!(disk_names(&root), ["foo.env"]);

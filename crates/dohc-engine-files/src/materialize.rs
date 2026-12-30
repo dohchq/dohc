@@ -1741,7 +1741,9 @@ fn materialize_ordinary_write(
                         FaultPoint::MaterializeBeforePreimageRevalidate,
                     ));
                 }
-                if matches!(reads.check(target, &sha)?, TargetHolds::Expected)
+                // No displaced copy will be checked. An editor can keep the
+                // size and modification time, even when it saves new bytes.
+                if reads.still_matches(target, &sha)?
                     && respell_in_place(&root.join(stored), target)?
                 {
                     sync_parent_dir(store, target.parent(), policy)?;
@@ -1750,9 +1752,11 @@ fn materialize_ordinary_write(
                             FaultPoint::MaterializeAfterRenameBeforeComplete,
                         ));
                     }
-                    prepared.discard(&job.job_id);
-                    store.mark_materialization_complete(&job.job_id, now_ms)?;
-                    return Ok(JobOutcome::Completed);
+                    if reads.still_matches(target, &sha)? {
+                        prepared.discard(&job.job_id);
+                        store.mark_materialization_complete(&job.job_id, now_ms)?;
+                        return Ok(JobOutcome::Completed);
+                    }
                 }
             }
         }
@@ -2780,6 +2784,14 @@ impl TargetReads {
             self.last = Some((stamp, hash.clone()));
         }
         Ok(hash)
+    }
+
+    fn still_matches(&mut self, target: &Path, expected: &str) -> Result<bool, MaterializeError> {
+        self.last = None;
+        Ok(matches!(
+            self.check(target, expected)?,
+            TargetHolds::Expected
+        ))
     }
 
     fn check(&mut self, target: &Path, expected: &str) -> Result<TargetHolds, MaterializeError> {
