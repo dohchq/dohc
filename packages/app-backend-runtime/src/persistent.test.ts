@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { hash, initial, scope, event } from "./persistent.test-helper";
 import { describe, expect, it } from "vitest";
 import { openPersistentAppBackend } from "./persistent.ts";
+import { updateOnlyProposal, validProposalId } from "./persistent-protocol.ts";
 import type {
   PersistentAppBackend,
   PersistentOpenInput,
@@ -66,6 +67,78 @@ async function fixture(
 }
 
 describe("persistent dataset worker", () => {
+  it("witnesses only updates that preserve record identity throughout the operation", async () => {
+    const legacy = crypto.randomUUID();
+    expect(validProposalId(legacy)).toBe(true);
+    expect(updateOnlyProposal(legacy)).toBe(false);
+    for (const invalid of [
+      `u2:${legacy}`,
+      `u1:u1:${legacy}`,
+      `u1:${legacy}x`,
+      "u1:00000000-0000-0000-0000-000000000000",
+      "u1:" + "-".repeat(36),
+    ]) {
+      expect(validProposalId(invalid)).toBe(false);
+      expect(updateOnlyProposal(invalid)).toBe(false);
+    }
+    await fixture(async ({ open }) => {
+      const worker = await open({
+        schemaSql: `CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT UNIQUE, note TEXT, swap INTEGER);
+          INSERT INTO items VALUES(1,'a','one',0),(2,'b','two',0);
+          CREATE TRIGGER swap_item AFTER UPDATE OF swap ON items BEGIN
+            DELETE FROM items WHERE id=1;
+            INSERT INTO items VALUES(1,'a','one',0);
+          END;`,
+      });
+      const witnessed = async (...statements: string[]) => {
+        const prepared = await worker.prepare({
+          ...operation(),
+          source: `globalThis.operations={run(ctx){
+            for (const sql of ${JSON.stringify(statements)}) ctx.db.execute(sql,[]);
+            return true;
+          }}`,
+        });
+        await worker.discard(prepared.proposalId);
+        expect(prepared.changeset.byteLength).toBeGreaterThan(0);
+        return updateOnlyProposal(prepared.proposalId);
+      };
+      const update = "UPDATE items SET note='other' WHERE id=2";
+      for (const key of ["id", "rowid", "_rowid_", "oid"]) {
+        expect(
+          await witnessed(
+            `UPDATE items SET ${key}=3 WHERE id=1`,
+            `UPDATE items SET ${key}=1 WHERE id=3`,
+            update,
+          ),
+        ).toBe(false);
+      }
+      expect(await witnessed("UPDATE items SET swap=1 WHERE id=2", update)).toBe(false);
+      expect(await witnessed("UPDATE OR REPLACE items SET value='b' WHERE id=1")).toBe(false);
+      // A potentially replacing update is opaque even if this time there was no conflict.
+      expect(await witnessed("UPDATE OR REPLACE items SET value='c' WHERE id=1")).toBe(false);
+      expect(await witnessed(update)).toBe(true);
+    });
+  });
+
+  it("withholds the update-only witness when foreign keys can write records", async () => {
+    await fixture(async ({ open }) => {
+      const worker = await open({
+        schemaSql: `CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT,
+          parent INTEGER REFERENCES items(id) ON UPDATE CASCADE);
+          INSERT INTO items VALUES(1,'one',NULL);`,
+      });
+      const prepared = await worker.prepare({
+        ...operation(),
+        source: `globalThis.operations={run(ctx){
+          ctx.db.execute("UPDATE items SET value='changed' WHERE id=1");
+          return true;
+        }}`,
+      });
+      expect(updateOnlyProposal(prepared.proposalId)).toBe(false);
+      await worker.discard(prepared.proposalId);
+    });
+  });
+
   it("commits only after host finalization and restores checkpoint scope/cursor", async () => {
     await fixture(async ({ root, open }) => {
       const worker = await open();

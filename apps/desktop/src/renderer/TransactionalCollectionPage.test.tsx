@@ -112,7 +112,7 @@ const page = (text = "Alice", next = false): AppBackendJson => ({
   ],
   nextCursor: next ? { id: 1, value: "Alice" } : null,
 });
-const twoRecords = (): AppBackendJson => ({
+const twoRecords = () => ({
   rows: [
     { id: 1, version: 2, values: { [name]: "Alice", [amount]: 5, [status]: "New" } },
     { id: 2, version: 4, values: { [name]: "Bea", [amount]: 7, [status]: "New" } },
@@ -326,6 +326,7 @@ describe("a Data Collection's table", () => {
       input: { id: 1, expectedVersion: 2, values: { [name]: "Alicia" } },
     });
     expect(request.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(request).not.toHaveProperty("undoOf");
     expect(document.activeElement).toBe(grid());
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(
@@ -446,11 +447,16 @@ describe("a Data Collection's table", () => {
     type("Name", "Alicia");
     fireEvent.click(await screen.findByRole("button", { name: "Undo last edit" }));
     await waitFor(() => expect(sent(invoke, edit)).toHaveLength(2));
-    expect(sent(invoke, edit)[1]!.input).toEqual({
+    const [original, reversal] = sent(invoke, edit);
+    expect(reversal!.input).toEqual({
       id: 1,
       expectedVersion: 3,
       values: { [name]: "Alice" },
     });
+    expect(reversal).toMatchObject({
+      undoOf: original!.idempotencyKey,
+    });
+    expect(reversal!.idempotencyKey).not.toBe(original!.idempotencyKey);
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Undo last edit" })).toBeNull(),
     );
@@ -460,9 +466,9 @@ describe("a Data Collection's table", () => {
 describe("Undo pressed while an edit still saves", () => {
   const tags = id(7),
     due = id(8);
-  type Row = { id: number; version: number; values: Record<string, AppBackendJson> };
+  type Row = { id: string | number; version: number; values: Record<string, AppBackendJson> };
   /** A Collection that takes each change only when the test says so, and reads back what it took. */
-  function slow(overrides: Parameters<typeof setup>[0] = {}) {
+  function slow(overrides: Parameters<typeof setup>[0] = {}, rows: Row[] = twoRecords().rows) {
     const given = dataset(),
       [people] = given.tables;
     people!.fields.push(
@@ -479,7 +485,6 @@ describe("Undo pressed while an edit still saves", () => {
     for (const operation of given.operations)
       if (operation.operationId === read || operation.operationId === edit)
         operation.fieldIds.push(tags, due);
-    const rows = (twoRecords() as unknown as { rows: Row[] }).rows;
     const saves: { request: TransactionalInvoke; answer: Deferred<{ result: AppBackendJson }> }[] =
       [];
     const reads = { fail: false };
@@ -492,8 +497,9 @@ describe("Undo pressed while an edit still saves", () => {
       saves.push({ request, answer });
       return answer.promise;
     });
-    const saved = (index: number) => {
-      const { request, answer } = saves[index]!,
+    // A version-checked stand-in. The write can finish before its answer reaches the grid.
+    const commit = (index: number) => {
+      const { request } = saves[index]!,
         input = request.input as Omit<Row, "version"> & { expectedVersion: number },
         row = rows.find((each) => each.id === input.id)!;
       expect(input.expectedVersion).toBe(row.version);
@@ -502,14 +508,23 @@ describe("Undo pressed while an edit still saves", () => {
       );
       row.version += 1;
       Object.assign(row.values, input.values);
-      return act(async () =>
-        answer.resolve({ result: { id: row.id, version: row.version, priorValues } }),
-      );
+      return { id: row.id, version: row.version, priorValues };
     };
+    const saved = (index: number) =>
+      act(async () => saves[index]!.answer.resolve({ result: commit(index) }));
     /** What each change asked for, in the order they were sent. */
     const asked = () =>
       saves.map(({ request }) => (request.input as { values?: Row["values"] }).values);
-    return { ...setup({ invoke, dataset: given, ...overrides }), reads, rows, saves, saved, asked };
+    return {
+      ...setup({ invoke, dataset: given, ...overrides }),
+      invoke,
+      reads,
+      rows,
+      saves,
+      commit,
+      saved,
+      asked,
+    };
   }
   /** Whether the list took the press. */
   const undoKey = (target: Element = grid()) =>
@@ -519,6 +534,171 @@ describe("Undo pressed while an edit still saves", () => {
     act(() => void grid().dispatchEvent(event));
     return event.defaultPrevented;
   };
+
+  const code = id(20),
+    pickup = id(21);
+  const item = (key: string, product: string, slot: string): Row => ({
+    id: key,
+    version: 1,
+    values: { [code]: key, [name]: product, [pickup]: slot },
+  });
+  async function shop() {
+    const rules = dataset();
+    const table = rules.tables[0]!;
+    table.primaryKeyFieldId = code;
+    const text = table.fields[0]!;
+    table.fields = [
+      { ...text, fieldId: code, name: "Number", unique: true },
+      { ...text, name: "Item" },
+      { ...text, fieldId: pickup, name: "Pickup" },
+    ];
+    for (const op of rules.operations) {
+      if (op.kind === "read" || op.kind === "create") op.fieldIds = [code, name, pickup];
+      if (op.kind === "edit") op.fieldIds = [pickup];
+    }
+    const view = slow({ owner: true, dataset: rules }, [
+      item("B19", "Blue mug", "Mon AM"),
+      item("C20", "Teapot", "Tue AM"),
+    ]);
+    await screen.findByText("Blue mug");
+    type("Pickup", "Mon PM");
+    expect(view.saves[0]!.request.input).toEqual({
+      id: "B19",
+      expectedVersion: 1,
+      values: { [pickup]: "Mon PM" },
+    });
+    return view;
+  }
+
+  it.each(["Ctrl+Z", "toolbar", "queued Ctrl+Z"])(
+    "binds %s to Blue mug after Oak tray reuses B19, even at the same version",
+    async (how) => {
+      const { rows, saves, commit, rerender, props, onError, invoke } = await shop();
+      const result = commit(0);
+      const original = saves[0]!.request;
+      const acknowledge = () => act(async () => saves[0]!.answer.resolve({ result }));
+      if (how === "queued Ctrl+Z") expect(undoKey()).toBe(true);
+      else await acknowledge();
+      expect(saves).toHaveLength(1);
+      rows[0] = { ...item("B19", "Oak tray", "Mon PM"), version: 2 };
+      if (how === "queued Ctrl+Z") await acknowledge();
+      else {
+        rerender(<TransactionalCollectionPage {...props} recordsChanged={1} />);
+        await screen.findByText("Oak tray");
+        if (how === "Ctrl+Z") expect(undoKey()).toBe(true);
+        else fireEvent.click(screen.getByRole("button", { name: "Undo last edit" }));
+      }
+      const reversal = saves[1]!;
+      expect(reversal.request).toEqual({
+        ...original,
+        idempotencyKey: expect.any(String),
+        undoOf: original.idempotencyKey,
+        input: { id: "B19", expectedVersion: 2, values: { [pickup]: "Mon AM" } },
+      });
+      expect(reversal.request.idempotencyKey).not.toBe(original.idempotencyKey);
+      // The host refuses the old receipt. A read must replace the pending value.
+      const reads = sent(invoke, read).length;
+      await act(async () =>
+        reversal.answer.reject(
+          Object.assign(Error("Changed"), {
+            code: "operation_refused",
+            refusal: { code: "stale_record" },
+          }),
+        ),
+      );
+      await screen.findByText("Oak tray");
+      expect(sent(invoke, read).length).toBeGreaterThan(reads);
+      expect(cell("Pickup").textContent).toBe("Mon PM");
+      expect(onError).toHaveBeenCalledWith(expect.stringMatching(/undo/i), expect.any(Error), null);
+      expect(
+        screen.queryByRole("button", { name: /Use mine|Try again|Undo last edit/ }),
+      ).toBeNull();
+      expect(undoKey()).toBe(false);
+      fireEvent.click(cell("Pickup"));
+      press("F2");
+      expect(editorInput().value).toBe("Mon PM");
+      fireEvent.keyDown(editorInput(), { key: "Enter" });
+      expect(saves).toHaveLength(2);
+    },
+  );
+
+  it("still undoes B19 after a refresh changes only C20", async () => {
+    const { rows, saves, saved, props, rerender } = await shop();
+    await saved(0);
+    rows[1]!.values[pickup] = "Tue PM";
+    rows[1]!.version++;
+    rerender(<TransactionalCollectionPage {...props} recordsChanged={1} />);
+    await waitFor(() => expect(cell("Pickup", 1).textContent).toBe("Tue PM"));
+    expect(undoKey()).toBe(true);
+    expect(saves[1]!.request.undoOf).toBe(saves[0]!.request.idempotencyKey);
+    expect(saves[1]!.request.input).toEqual({
+      id: "B19",
+      expectedVersion: 2,
+      values: { [pickup]: "Mon AM" },
+    });
+    await saved(1);
+    expect(rows.map((row) => [row.id, row.version, row.values[pickup]])).toEqual([
+      ["B19", 3, "Mon AM"],
+      ["C20", 2, "Tue PM"],
+    ]);
+  });
+
+  it("retries only the same Undo after a lost answer and never offers its value after Discard", async () => {
+    const { saves, saved } = await shop();
+    await saved(0);
+    expect(undoKey()).toBe(true);
+    const undo = saves[1]!.request;
+    expect(undo.undoOf).toBe(saves[0]!.request.idempotencyKey);
+    await act(async () => saves[1]!.answer.reject(new Error("The connection closed.")));
+    expect(undoKey()).toBe(false);
+    fireEvent.click(within(cell("Pickup")).getByRole("button", { name: "Try again" }));
+    expect(saves[2]!.request).toEqual(undo);
+    await act(async () => saves[2]!.answer.reject(new Error("Unsupported request.")));
+    fireEvent.click(within(cell("Pickup")).getByRole("button", { name: "Discard" }));
+    await waitFor(() => expect(cell("Pickup").textContent).toBe("Mon PM"));
+    expect(undoKey()).toBe(false);
+    expect(screen.queryByRole("button", { name: /Use mine|Try again|Undo last edit/ })).toBeNull();
+    expect(saves).toHaveLength(3);
+  });
+
+  it("withdraws Undo even when a new revision keeps the same operation and fields", async () => {
+    const { props, rerender, saves, saved } = await shop();
+    await saved(0);
+    await screen.findByRole("button", { name: "Undo last edit" });
+    const next = { ...props.dataset, revision: 2, revisionSha256: "b".repeat(64) };
+    rerender(<TransactionalCollectionPage {...props} dataset={next} />);
+    await screen.findByText("Blue mug");
+    expect(screen.queryByRole("button", { name: "Undo last edit" })).toBeNull();
+    expect(undoKey()).toBe(false);
+    expect(saves).toHaveLength(1);
+  });
+
+  it("does not carry a pending Ctrl+Z across a rules change while the edit waits for disk", async () => {
+    const gate = deferred<void>();
+    const { props, rerender, saves, saved, onError } = slow({
+      onServer: true,
+      onSaveChanges: async () => {
+        await gate.promise;
+        return { notKept: [], gone: [] };
+      },
+    });
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    expect(undoKey()).toBe(true);
+    expect(saves).toHaveLength(0);
+    const next = { ...props.dataset, revision: 2, revisionSha256: "b".repeat(64) };
+    rerender(<TransactionalCollectionPage {...props} dataset={next} />);
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(saves).toHaveLength(1));
+    expect(saves[0]!.request.revisionSha256).toBe(next.revisionSha256);
+    await saved(0);
+    expect(saves).toHaveLength(1);
+    expect(onError).toHaveBeenCalledWith(
+      expect.stringMatching(/Undo did not run/),
+      expect.any(Error),
+      null,
+    );
+  });
 
   it.each([
     ["Ctrl+Z", undoKey],
@@ -533,6 +713,9 @@ describe("Undo pressed while an edit still saves", () => {
     expect(saves).toHaveLength(1);
     await saved(0);
     expect(asked()).toEqual([{ [name]: "Alicia" }, { [name]: "Alice" }]);
+    expect(saves[1]!.request).toMatchObject({
+      undoOf: saves[0]!.request.idempotencyKey,
+    });
     expect(mark("Name")).toBe("pending");
     expect(cell("Name").textContent).toBe("AliceSaving");
     // An Undo that is itself saving has no Undo.

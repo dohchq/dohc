@@ -175,6 +175,7 @@ import {
   writeQueueFor,
   type QueuedWrite,
   type Typed,
+  type UndoBinding,
   type WriteAttention,
   type WriteQueueRules,
 } from "./transactionalWriteQueue";
@@ -183,15 +184,14 @@ export type { TransactionalDatasetDescription } from "./transactionalCollectionM
 const LazyTransactionalCollectionViews = preloadableLazy(() =>
   import("./TransactionalCollectionViews").then((module) => module.TransactionalCollectionViews),
 );
-export interface TransactionalInvoke {
-  workspaceId: string;
-  datasetId: string;
-  revision: number;
-  revisionSha256: string;
+export type TransactionalInvoke = CollectionResourceScope & {
   operationId: string;
   input: AppBackendJson;
   idempotencyKey: string;
-}
+} & (
+    | { undoOf?: string; historyUndo?: never }
+    | { historyUndo: { revision: number; digest: string }; undoOf?: never }
+  );
 /** The table's Button fields, by name, and the button each record shows for one. */
 export interface TransactionalButtons {
   fields: readonly string[];
@@ -262,6 +262,7 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
   ): Promise<{
     result: AppBackendJson;
     revision?: number;
+    snapshotDigest?: string;
     asked?: number;
     copy?: DatasetCopyStatus;
   }>;
@@ -334,7 +335,7 @@ type Editor = { operation: DatasetOperation; column?: string };
 /** The key of the record the panel shows before it exists. A record's key is its id as JSON, which this is not. */
 const NEW_RECORD = "new-record";
 /** The last confirmed edit that can be reversed: its record at the version its receipt reported, and the values it replaced. */
-type Undo = {
+type Undo = UndoBinding & {
   writeId: number;
   operation: DatasetOperation;
   id: string | number;
@@ -363,6 +364,7 @@ function undoFromReceipt(
     !operation.reversible ||
     write.kind !== "edit" ||
     write.undo ||
+    !write.request ||
     !write.record
   )
     return null;
@@ -381,6 +383,8 @@ function undoFromReceipt(
       return null;
     return {
       writeId: write.id,
+      undoOf: write.request.idempotencyKey,
+      undoRevisionSha256: write.request.revisionSha256,
       operation,
       id: write.record.id,
       name: write.name,
@@ -478,6 +482,8 @@ function newRecord(write: QueuedWrite): string {
     : "the new record";
 }
 function unconfirmedWords(write: QueuedWrite): string {
+  if (write.undo)
+    return `dohc could not confirm Undo for ${recordOf(write)}. It may already have run.`;
   if (write.kind === "create") return `dohc could not confirm ${newRecord(write)}.`;
   return write.kind === "delete"
     ? `dohc could not confirm the deletion of ${recordOf(write)}.`
@@ -490,7 +496,9 @@ function waitingWords(write: QueuedWrite, reason: string): string {
       ? newRecord(write).replace(/^t/, "T")
       : write.kind === "delete"
         ? `The deletion of ${recordOf(write)}`
-        : `A change to ${recordOf(write)}`;
+        : write.undo
+          ? `Undo for ${recordOf(write)}`
+          : `A change to ${recordOf(write)}`;
   return reason.startsWith("Waiting ")
     ? `${subject} is w${reason.slice(1)}.`
     : `${subject} is waiting. ${reason}.`;
@@ -908,7 +916,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // answer arrives first. A lookup never adds a row to a filtered page.
   function reconcile(loaded: TransactionalPage, row?: TransactionalRow) {
     if (!row || !loaded.rows.some((r) => r.id === row.id && r.version < row.version)) return loaded;
-    return { ...loaded, rows: loaded.rows.map((r) => (r.id === row.id ? row : r)) };
+    return {
+      ...loaded,
+      snapshotDigest: undefined,
+      rows: loaded.rows.map((r) => (r.id === row.id ? row : r)),
+    };
   }
   function beginLookup(key: string) {
     const lookup: RecordLookup = { key };
@@ -967,6 +979,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // The table's side of its new row, while a table shows.
   const tableSide = useRef<Parameters<NonNullable<TableNewRecord["bind"]>>[0] | null>(null);
   const [undo, setUndo] = useState<Undo | null>(null);
+  // Consuming Undo on one page also takes it off the other views of this record.
+  useLayoutEffect(
+    () =>
+      queue.subscribeToDiscarded((id) => setUndo((last) => (last?.writeId === id ? null : last))),
+    [queue],
+  );
   // A file of the new record in the panel is uploading, by field. Until it ends, a create would go without the
   // file, so the page's controls and the panel's buttons wait, and reads that would redraw the page are put off.
   const [resourceBusy, setResourceBusy] = useState(false);
@@ -997,7 +1015,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // the page reads until its server answers a read that started later, since an offline copy can be older.
   const deleted = useRef(new Map<string, number>());
   function readRows(
-    { result, copy }: Awaited<ReturnType<typeof invoke>>,
+    { result, copy, snapshotDigest }: Awaited<ReturnType<typeof invoke>>,
     fieldIds: readonly string[],
     started: number,
   ): TransactionalPage {
@@ -1009,6 +1027,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         if (newest < started) deleted.current.delete(key);
     return {
       ...loaded,
+      snapshotDigest,
       rows: loaded.rows.filter((row) => !deleted.current.has(JSON.stringify(row.id))),
     };
   }
@@ -1309,14 +1328,22 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     setLastPage(null);
     // A value read under a field's old definition must not show under its new one, so it goes until the read below fills it in.
     const strip = (row: TransactionalRow) => withoutStale(row, stale);
-    setPage((current) => current && { ...current, rows: current.rows.map(strip) });
+    setPage(
+      (current) =>
+        current && { ...current, snapshotDigest: undefined, rows: current.rows.map(strip) },
+    );
     setDetails((current) => current && strip(current));
-    // Undo sends its prior values with its operation, so it stays only while both still apply.
+    // Even compatible fields under new rules cannot reverse the old receipt.
     setUndo((current) => {
       const operation =
         current &&
         dataset.operations.find((entry) => entry.operationId === current.operation.operationId);
-      if (!current || !operation) return null;
+      if (
+        !current ||
+        current.undoRevisionSha256 !== dataset.revisionSha256 ||
+        !operation?.reversible
+      )
+        return null;
       return Object.entries(current.values).every(([fieldId, value]) => {
         const old = before.get(fieldId);
         return (
@@ -1851,7 +1878,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           receipt,
         )
       : null;
-    setUndo(reversal);
+    setUndo(write.undoNext ? null : reversal);
     // An Undo pressed while this edit saved runs now, before anything the person did after the press. A list that
     // lost its records or its connection since then takes no change, so it forgets the press.
     if (reversal && write.undoNext?.from === view && !offline && failure === null)
@@ -2094,6 +2121,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       {
         kind: "edit",
         undo: true,
+        undoOf: last.undoOf,
+        undoRevisionSha256: last.undoRevisionSha256,
         order,
         record: { id: last.id, version: last.version },
         name: last.name,
@@ -3362,7 +3391,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             <p role="status">This record is no longer in the list.</p>
           ) : null}
         </CanvasRecord>
-        {props.panel?.({ tableId, fields, rows })}
+        {props.panel?.({ tableId, fields, rows, snapshotDigest: page?.snapshotDigest })}
       </div>
     );
   }
@@ -4209,7 +4238,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       }
       menuLabel={placement ? "Manage list" : "Manage Collection"}
       menu={menu}
-      panel={draftPanelNode ?? shownPanel ?? props.panel?.({ tableId, fields, rows })}
+      panel={
+        draftPanelNode ??
+        shownPanel ??
+        props.panel?.({ tableId, fields, rows, snapshotDigest: page?.snapshotDigest })
+      }
       // The table starts at the tabs' line, as a document Collection's does. What stands above or in place of it keeps 12px under the tabs.
     >
       {widgetList}

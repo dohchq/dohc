@@ -45,6 +45,7 @@ import {
   createDatasetHost,
   DatasetHostError,
   type DatasetHostOptions,
+  type InvokeDatasetInput,
   type PersistentSqlParam,
 } from "@dohc/app-backend-runtime/dataset-host";
 import {
@@ -84,6 +85,8 @@ import {
 } from "./serverDatasetApps";
 import {
   createLocalDatasetApps,
+  datasetCapabilitiesOf,
+  localDatasetAppId,
   localDatasetAppStorage,
   type DatasetAppKind,
   type LocalDatasetAppContext,
@@ -290,6 +293,8 @@ export interface LocalDatasetInvocation {
   operationId: string;
   input: JsonValue;
   idempotencyKey: string;
+  undoOf?: InvokeDatasetInput["undoOf"];
+  historyUndo?: InvokeDatasetInput["historyUndo"];
   signal?: AbortSignal;
   /**
    * Set by main when the owner's agent invokes, so its commit names the
@@ -302,7 +307,7 @@ export interface LocalDatasetInvocation {
 /** The same operation on many records, each with its own retry key. */
 export interface LocalDatasetBatch extends Omit<
   LocalDatasetInvocation,
-  "input" | "idempotencyKey" | "approved"
+  "input" | "idempotencyKey" | "approved" | "historyUndo" | "undoOf"
 > {
   rows: Pick<LocalDatasetInvocation, "input" | "idempotencyKey">[];
 }
@@ -1409,6 +1414,11 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     ): Promise<DatasetInvocationResult & { place: { kind: "here" } }> {
       return tracked(() =>
         trackDatasetOperation(input.datasetId, async () => {
+          if (
+            input.undoOf !== undefined &&
+            (input.agent || input.approved || input.historyUndo || readOnly)
+          )
+            throw new Error("Only a person editing the Collection can undo an edit.");
           checkInvocation(input, readOnly);
           const context = input.agent === undefined ? owner : agentContext(input.agent);
           const result = await host.invoke(context, {
@@ -1419,6 +1429,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             operationId: input.operationId,
             input: input.input,
             idempotencyKey: input.idempotencyKey,
+            undoOf: input.undoOf,
+            historyUndo: input.historyUndo,
+            includeSnapshot: true,
             ...(input.approved ? { approved: true as const } : {}),
             signal: signal(input.signal),
           });
@@ -1749,6 +1762,45 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           place: { kind: "here" as const },
         };
       },
+      /** Labels for one owner History page. A saved version conveys no app authority. */
+      historyAppRoots(datasetId: string, publicationIds: readonly string[]) {
+        assertCurrent();
+        const rows = preparedStatement(
+          db,
+          `WITH ids AS (SELECT value FROM json_each(?))
+           SELECT p.publication_id AS publicationId, p.app_root AS appRoot, p.candidate
+           FROM local_dataset_apps p JOIN local_app_roots r ON r.app_root=p.app_root
+           WHERE p.publication_id IN (SELECT value FROM ids) AND p.active=1
+             AND r.active_kind='dataset' AND r.active_publication_id=p.publication_id
+             AND r.revision=p.authority_revision
+           UNION ALL
+           SELECT publication_id, app_root, candidate FROM local_app_history
+           WHERE publication_id IN (SELECT value FROM ids) AND kind='dataset'`,
+        ).all(JSON.stringify(publicationIds)) as Array<Record<keyof StoredApproval, string>>;
+        const roots = new Map<string, string | null>();
+        for (const { publicationId, appRoot, candidate: json } of rows) {
+          // Keep a null match for inconsistent or ambiguous evidence, distinct from a share id.
+          let verified: string | null = null;
+          try {
+            const candidate = parseAppPublicationCandidate(
+              JSON.parse(json),
+              APP_PUBLICATION_LIMITS,
+            );
+            if (
+              !roots.has(publicationId) &&
+              candidate.versionId === "main" &&
+              candidate.appRoot === appRoot &&
+              localDatasetAppId(workspaceId, candidate) === publicationId &&
+              datasetCapabilitiesOf(candidate).some((cap) => cap.datasetId === datasetId)
+            )
+              verified = appRoot;
+          } catch {
+            // Other apps on this page may still have usable metadata.
+          }
+          roots.set(publicationId, verified);
+        }
+        return roots;
+      },
       async permissions(input: { datasetId: string; after?: string; limit?: number }) {
         assertCurrent();
         return DatasetPermissionsPage.parse(
@@ -2030,6 +2082,8 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         ): Promise<DatasetInvocationResult> {
           return tracked(() =>
             trackDatasetOperation(input.datasetId, async () => {
+              if (input.undoOf !== undefined)
+                throw new Error("Only a person editing the Collection can undo an edit.");
               checkInvocation(input);
               return host.invoke(context, {
                 workspaceId,
@@ -2039,6 +2093,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                 operationId: input.operationId,
                 input: input.input,
                 idempotencyKey: input.idempotencyKey,
+                historyUndo: input.historyUndo,
                 signal: signal(input.signal),
               });
             }),

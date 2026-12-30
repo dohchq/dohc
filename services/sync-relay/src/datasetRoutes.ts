@@ -30,6 +30,7 @@ import {
   DATASET_BATCH_REQUEST_BYTES,
   APP_BACKEND_CATCH_UP_BYTES,
   APP_BACKEND_CATCH_UP_HEADER,
+  DATASET_HISTORY_SNAPSHOT_HEADER,
   parseAppBackendJson,
   appBackendChanges,
   appBackendPageRows,
@@ -659,6 +660,7 @@ export function createDatasetRoutes(
         if (route.action === "history")
           return host.history(auth, {
             ...scope,
+            omitUndo: request.headers.get(DATASET_HISTORY_SNAPSHOT_HEADER) !== "1",
             metadataOnly: query.get("metadataOnly") === "true",
             limit: page.limit,
             beforeRevision: query.has("beforeRevision")
@@ -869,13 +871,21 @@ export function createDatasetRoutes(
           const body = record(
             raw,
             ["revision", "revisionSha256", "operationId", "input", "idempotencyKey"],
-            ["agent", "approved"],
+            ["agent", "approved", "historyUndo", "undoOf"],
           );
           const agent = owningAgent(body.agent);
           const approved = Object.hasOwn(body, "approved");
+          const proof = Object.hasOwn(body, "historyUndo")
+            ? record(body.historyUndo, ["revision", "digest"])
+            : undefined;
+          const idempotencyKey = text(body.idempotencyKey, 128);
+          const undoOf = Object.hasOwn(body, "undoOf") ? text(body.undoOf, 128) : undefined;
+          if (undoOf !== undefined && (undoOf === idempotencyKey || proof || agent || approved))
+            throw badRequest("Invalid dataset request.");
+          if (proof && agent) throw badRequest("Invalid dataset request.");
           if (approved && body.approved !== true) throw badRequest("Invalid dataset request.");
           if (
-            (agent || approved) &&
+            (agent || approved || proof) &&
             (auth.grantId || !storage.workspaces.isOwnedBy(scope.workspaceId, auth.userId))
           )
             throw notFound();
@@ -904,7 +914,16 @@ export function createDatasetRoutes(
             operationId: datasetId(text(body.operationId)),
             input: body.input,
             requestBytes,
-            idempotencyKey: text(body.idempotencyKey, 128),
+            idempotencyKey,
+            ...(undoOf !== undefined ? { undoOf } : {}),
+            ...(proof
+              ? {
+                  historyUndo: { revision: positive(proof.revision), digest: digest(proof.digest) },
+                }
+              : {}),
+            ...(request.headers.get(DATASET_HISTORY_SNAPSHOT_HEADER) === "1"
+              ? { includeSnapshot: true as const }
+              : {}),
             ...(approved ? { approved } : {}),
             signal,
           });

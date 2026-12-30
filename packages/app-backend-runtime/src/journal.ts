@@ -359,13 +359,15 @@ export interface DatasetJournal {
     payloadSha256: string;
     authorize: Authorize;
   }): JournalReceipt | null;
-  /** The operation a caller's key committed, without replaying its result. */
+  /** The verified event a caller's key committed, without replaying its result. */
   receiptOperation(input: {
     scope: DatasetScope;
     callerKey: string;
     idempotencyKey: string;
     authorize: Authorize;
-  }): { operation: string; approvedRevisionHash: string } | null;
+  }):
+    | ({ operation: string } & Pick<DatasetCursor, "revision" | "digest" | "approvedRevisionHash">)
+    | null;
   /**
    * Which of these keys already have a receipt, looked up together. It says
    * only that one exists: `receipt` checks it against its event and payload.
@@ -1869,9 +1871,9 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
           text(input.callerKey, 1024),
           text(input.idempotencyKey, 128),
         );
-        return event
-          ? { operation: event.operation, approvedRevisionHash: event.cursor.approvedRevisionHash }
-          : null;
+        if (!event) return null;
+        const { revision, digest, approvedRevisionHash } = event.cursor;
+        return { operation: event.operation, revision, digest, approvedRevisionHash };
       });
     },
     receiptKeys(input) {

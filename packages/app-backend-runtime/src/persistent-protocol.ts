@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { approvedTables, boundedText, runtimeLimits } from "./protocol.js";
 import type {
@@ -85,6 +85,28 @@ export interface PersistentSqlResult {
   revision: number;
   explain: boolean;
 }
+// The worker creates this ID, and the journal hashes it with the changeset.
+// A plain UUID (including one from an older worker) makes no claim about the writes.
+const updateOnlyPrefix = "u1:";
+export function newProposalId(updateOnly: boolean): string {
+  return (updateOnly ? updateOnlyPrefix : "") + randomUUID();
+}
+export function updateOnlyProposal(id: string): boolean {
+  return (
+    id.startsWith(updateOnlyPrefix) &&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+      id.slice(updateOnlyPrefix.length),
+    )
+  );
+}
+export function validProposalId(id: unknown): id is string {
+  return (
+    typeof id === "string" &&
+    (/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id) ||
+      updateOnlyProposal(id))
+  );
+}
+
 export interface PreparedOperation {
   proposalId: string;
   readOnly: boolean;

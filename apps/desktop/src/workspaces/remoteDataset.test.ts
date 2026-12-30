@@ -11,6 +11,8 @@ import {
   routeEachDataset,
 } from "./remoteDataset";
 import { letGoOf } from "./offlineCollectionWrites";
+import { createRelayShareJson } from "./relayShareJson";
+import { createRelayShareResponses } from "./relayShareResponses";
 import { discardStagedServerMigration } from "./collectionsHome";
 import type { OwnerDatasetData } from "./remoteDataset";
 
@@ -204,6 +206,77 @@ describe("remote Collection authority", () => {
     });
     await f.data.history({ datasetId: id(1), limit: 50, tables: true });
     expect(f.relay.mock.lastCall![1]).toMatch(/\/history\?limit=50$/);
+    expect(new Headers(f.relay.mock.lastCall![2].headers).get("x-dohc-history-snapshot")).toBe("1");
+  });
+
+  it("keeps the owner's History proof beside the unmodified input when catching up a copy", async () => {
+    const f = fixture();
+    const historyUndo = { revision: 42, digest: "e".repeat(64) };
+    await f.data.invoke({ ...invocation, after: approved.cursor, historyUndo });
+    const sent = f.relay.mock.lastCall![2];
+    expect(JSON.parse(String(sent.body))).toMatchObject({ historyUndo, revision: 1, input: {} });
+    expect(new Headers(sent.headers).get("x-dohc-history-snapshot")).toBe("1");
+    const shared = fixture("share");
+    await expect(shared.data.invoke({ ...invocation, historyUndo })).rejects.toThrow(/owner/);
+    expect(shared.relay).not.toHaveBeenCalled();
+  });
+
+  it("sends Undo once with both keys for owners and named guests and distinguishes a strict older server from a lost reply", async () => {
+    const undo = { ...invocation, undoOf: id(9), input: { id: "B19", expectedVersion: 2 } };
+    const { datasetId, ...body } = undo;
+    for (const shareId of [undefined, "share"]) {
+      const f = fixture(shareId);
+      await f.data.invoke({ ...undo, after: approved.cursor });
+      const [, path, sent] = f.relay.mock.calls[0]!;
+      expect(path).toBe(
+        `/sync/${shareId ? "shares/share" : "workspace"}/datasets/${datasetId}/invoke`,
+      );
+      expect(JSON.parse(String(sent.body))).toEqual(body);
+      await expect(f.data.invoke({ ...undo, agent: { depth: 0 } })).rejects.toThrow();
+      await expect(f.data.invoke({ ...undo, approved: true })).rejects.toThrow();
+      expect(f.relay).toHaveBeenCalledOnce();
+      const reply = (body: object, status = 400) =>
+        f.relay.mockImplementationOnce(
+          createRelayShareJson(
+            createRelayShareResponses({
+              fetch: async () => Response.json(body, { status }),
+              unauthorized: async () => false,
+              sessionEnded: () => false,
+            }),
+          ),
+        );
+      const strict = { ok: false, code: "bad_request", error: "Invalid dataset request." };
+      reply(strict);
+      await expect(f.data.invoke(undo)).rejects.toMatchObject({
+        refusal: { code: "undo_unsupported", message: expect.stringMatching(/update.*server/i) },
+      });
+      expect(f.relay).toHaveBeenCalledTimes(2);
+      reply(strict);
+      await expect(f.data.invoke(invocation)).rejects.toMatchObject({
+        status: 400,
+        message: strict.error,
+      });
+      for (const body of [{ error: strict.error }, { ...strict, code: "proxy" }]) {
+        reply(body);
+        await expect(f.data.invoke(undo)).rejects.toMatchObject({
+          status: 400,
+          message: strict.error,
+        });
+      }
+      const refusal = { code: "stale_record", message: "This record changed." };
+      reply(refusal, 409);
+      await expect(f.data.invoke(undo)).rejects.toMatchObject({ refusal });
+      for (const error of [
+        new TypeError("fetch failed"),
+        new Error("Invalid dataset request."),
+        Object.assign(new Error("Invalid dataset request."), { status: 503 }),
+        Object.assign(new Error("Bad response"), { status: 400 }),
+      ]) {
+        f.relay.mockRejectedValueOnce(error);
+        await expect(f.data.invoke(undo)).rejects.toBe(error);
+      }
+      expect(f.relay).toHaveBeenCalledTimes(10);
+    }
   });
 
   it("sends the owner's agent with a change it makes, for the server to record", async () => {

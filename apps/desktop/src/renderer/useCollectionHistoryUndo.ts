@@ -10,6 +10,7 @@ export function useCollectionHistoryUndo(props: {
   revisionSha256: string | undefined;
   invoke(input: TransactionalInvoke, signal: AbortSignal): Promise<unknown>;
   onChanged(): void;
+  onRefused?(): void;
   onError(fallback: string, error: unknown, retry: (() => void) | null): void;
 }) {
   const [pending, setPending] = useState<TransactionalInvoke | null>(null),
@@ -49,6 +50,7 @@ export function useCollectionHistoryUndo(props: {
   async function run(input: TransactionalInvoke) {
     if (
       !alive.current ||
+      !input.historyUndo ||
       invalidated.current.has(input) ||
       input.revision !== currentRevision.current.revision ||
       input.revisionSha256 !== currentRevision.current.revisionSha256 ||
@@ -80,6 +82,7 @@ export function useCollectionHistoryUndo(props: {
       if (refused) {
         pendingRef.current = null;
         setPending(null);
+        props.onRefused?.();
       }
       props.onError(
         refused

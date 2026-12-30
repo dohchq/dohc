@@ -10,6 +10,8 @@ export const APP_BACKEND_CATCH_UP_BYTES = 1024 * 1024;
  * A header, so a server without this ignores it and the copy catches up as before.
  */
 export const APP_BACKEND_CATCH_UP_HEADER = "x-dohc-copy-after";
+/** An owner's client supports guarded History Undo and asks for the snapshot of a table read. */
+export const DATASET_HISTORY_SNAPSHOT_HEADER = "x-dohc-history-snapshot";
 /**
  * The owner's kept copy sends "1" in this header of a journal page to get the page's changes with it.
  * A header, so a server without this ignores it and the copy fetches each change as before.

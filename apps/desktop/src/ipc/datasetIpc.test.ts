@@ -296,6 +296,33 @@ it("routes pending submission review to current authority and rejects acknowledg
   });
   expect(remote.reconcileAttempt).toHaveBeenCalledOnce();
 });
+it("validates and forwards a History Undo only for the owner's window", async () => {
+  const f = fixture();
+  const historyUndo = { revision: 7, digest: "d".repeat(64) };
+  const guarded = {
+    action: "invoke",
+    workspaceId: "workspace",
+    datasetPath: "data/dataset.json",
+    operationId: datasetId,
+    revision: 1,
+    revisionSha256: f.revision.revisionSha256,
+    input: {},
+    idempotencyKey: "undo",
+    historyUndo,
+  };
+  for (const invalid of [null, {}, { ...historyUndo, digest: "" }, { ...historyUndo, extra: true }])
+    await expect(f.handler("window", { ...guarded, historyUndo: invalid })).rejects.toThrow();
+  await expect(f.handler("window", guarded, { depth: 0 })).rejects.toThrow();
+  expect(f.host.invoke).not.toHaveBeenCalled();
+  await f.handler("window", guarded);
+  expect(f.host.invoke).toHaveBeenCalledWith(
+    expect.objectContaining({ historyUndo, input: {}, revision: 1 }),
+  );
+  f.workspace.shareView = { shareId: "share-1", grantId: "grant-1" };
+  await expect(f.handler("window", guarded)).rejects.toThrow();
+  expect(f.host.invoke).toHaveBeenCalledOnce();
+});
+
 it("does not accept authority or raw SQL in an invocation", async () => {
   const f = fixture();
   await expect(
@@ -536,6 +563,34 @@ describe("a call by name", () => {
       const { remote, f } = calls(saves, rules);
       expect(await f.handler("window", request)).toMatchObject({ kind: "invoked" });
       expect(yes(remote.invoke.mock)).toEqual([undefined, true]);
+    });
+
+    it("never asks for approval or retries a grid Undo as an approved action", async () => {
+      const approvals = door();
+      const undo = {
+        action: "invoke",
+        workspaceId: request.workspaceId,
+        datasetPath: request.datasetPath,
+        revision: rules.revision.revision,
+        revisionSha256: rules.revision.revisionSha256,
+        operationId: create!.operationId,
+        input: request.input,
+        idempotencyKey: "undo",
+        undoOf: datasetId,
+      };
+      for (const extra of [{ approvals }, {}]) {
+        const { remote, f } = calls(saves, rules, extra);
+        await expect(f.handler("agent", undo, { depth: 0 })).rejects.toThrow();
+        await expect(f.handler("window", undo, null, undo.revisionSha256)).rejects.toThrow();
+        expect(await f.handler("window", undo)).toEqual({
+          kind: "refused",
+          code: "needs_approval",
+          message: "Ask Ana.",
+        });
+        expect(yes(remote.invoke.mock)).toEqual([undefined]);
+        expect(remote.invoke.mock.calls[0]![0]).toMatchObject({ undoOf: datasetId });
+      }
+      expect(approvals.ask).not.toHaveBeenCalled();
     });
 
     it("leaves an action's own refusal alone when it uses the same code", async () => {
@@ -954,6 +1009,19 @@ it("names a list by its id only in a received share, where the share's own data 
   await expect(f.handler("window", invoke)).resolves.toMatchObject({ kind: "invoked" });
   expect(named.describe).toHaveBeenCalledWith(datasetId);
   expect(named.invoke).toHaveBeenCalledWith(expect.objectContaining({ datasetId }));
+  const undo = { ...invoke, undoOf: datasetId };
+  await expect(f.handler("agent", undo, { depth: 0 })).rejects.toThrow();
+  await expect(f.handler("window", undo)).resolves.toMatchObject({ kind: "invoked" });
+  expect(named.invoke).toHaveBeenCalledTimes(2);
+  expect(named.invoke).toHaveBeenLastCalledWith(expect.objectContaining(undo));
+  const savedPage = {
+    result: [],
+    revision: 2,
+    replayed: false,
+    copy: { offline: true, savedAtMs: 1, coverage: "saved-pages" },
+  };
+  named.invoke.mockResolvedValueOnce(savedPage);
+  await expect(f.handler("window", undo)).rejects.toThrow(/confirm Undo/);
   expect(f.host.invoke).not.toHaveBeenCalled();
 
   // The same share can use the list but cannot read its owner’s History.

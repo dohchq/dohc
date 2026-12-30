@@ -1,6 +1,7 @@
 import { parseAppBackendJson, type AppBackendJson } from "@dohc/security-contract/app-backend";
 import type { DatasetColumnField } from "@dohc/security-contract/dataset";
 import { z } from "zod";
+import { Sha256Hex } from "./contracts/fields";
 
 export const MAX_OFFLINE_WRITES_PER_TABLE = 200;
 export const MAX_OFFLINE_WRITES_BYTES = 512 * 1024;
@@ -97,23 +98,41 @@ export const PersistedOfflineWriteV1Schema = z
   })
   .strict();
 
-const OrderedWriteSchema = PersistedOfflineWriteV1Schema.extend({
+const originalEditKey = z.string().uuid().optional();
+export const PersistedOfflineWriteSchema = PersistedOfflineWriteV1Schema.extend({
   /** Rises with each change the person made, so a restart keeps their order. */
   order: z.number().int().positive(),
-});
-const sameKey = (write: { key: string; sentRequest?: { idempotencyKey: string } | undefined }) =>
-  !write.sentRequest || write.sentRequest.idempotencyKey === write.key;
-
-export const PersistedOfflineWriteSchema = OrderedWriteSchema.refine(sameKey, {
-  message: "A change's request must carry its key.",
-});
+  undoOf: originalEditKey,
+  undoRevisionSha256: Sha256Hex.optional(),
+  sentRequest: PersistedSentRequestSchema.extend({ undoOf: originalEditKey }).optional(),
+})
+  .refine(({ key, sentRequest }) => !sentRequest || sentRequest.idempotencyKey === key, {
+    message: "A change's request must carry its key.",
+  })
+  .refine(
+    ({ undo, kind, record, key, undoOf, undoRevisionSha256, sentRequest }) => {
+      // Older Undo entries have neither field. Keep them recognizable, even if already sent.
+      if (undoOf === undefined)
+        return undoRevisionSha256 === undefined && sentRequest?.undoOf === undefined;
+      return (
+        undo &&
+        kind === "edit" &&
+        record !== null &&
+        undoOf !== key &&
+        undoRevisionSha256 !== undefined &&
+        (!sentRequest ||
+          (sentRequest.undoOf === undoOf && sentRequest.revisionSha256 === undoRevisionSha256))
+      );
+    },
+    { message: "Undo and its request must identify the same original edit and revision." },
+  );
 
 export type PersistedOfflineWrite = z.infer<typeof PersistedOfflineWriteSchema>;
 
 /** A change as main keeps it, with the server's epoch when main first heard of it, or null when it knew none. */
-export const KeptOfflineWriteSchema = OrderedWriteSchema.extend({
+export const KeptOfflineWriteSchema = PersistedOfflineWriteSchema.safeExtend({
   hostEpoch: z.string().nullable(),
-}).refine(sameKey, { message: "A change's request must carry its key." });
+});
 
 export type KeptOfflineWrite = z.infer<typeof KeptOfflineWriteSchema>;
 

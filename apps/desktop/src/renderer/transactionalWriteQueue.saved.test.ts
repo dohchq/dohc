@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PersistedOfflineWriteSchema } from "../ipc/offlineCollectionWritesContract";
 import { deferred, type Deferred } from "../testing/deferred";
 import {
   canNotKeep,
@@ -9,6 +10,7 @@ import {
   kill,
   name,
   openWindow,
+  operations,
   refused,
   seen,
   tick,
@@ -137,6 +139,228 @@ describe("a change is on this computer before it leaves", () => {
     expect(seen(next.queue)).toEqual([["unconfirmed", "Lisbon"]]);
     expect(next.sent).toHaveLength(0);
   });
+});
+
+describe("Undo in the saved queue", () => {
+  const rules = {
+    operations: operations.map((op) =>
+      op.kind === "edit" ? { ...op, reversible: true as const } : op,
+    ),
+  };
+  const reversal = (undoOf: string = crypto.randomUUID()) => ({
+    ...edit("Alice", 1, 2),
+    label: "Reversed the last edit",
+    undo: true as const,
+    undoOf,
+    undoRevisionSha256: "a".repeat(64),
+  });
+
+  it("keeps the original edit through offline requeue, reconnect and an exact Try again", async () => {
+    const pc = computer(),
+      first = windowOn(pc, rules);
+    first.queue.enqueue(edit("Alicia"));
+    await vi.waitFor(() => expect(first.sent).toHaveLength(1));
+    first.sent[0]!.answer.resolve({
+      result: { id: 1, version: 2, priorValues: { name: "Alice" } },
+    });
+    await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+    const undoOf = keyOf(first);
+    first.queue.enqueue(reversal(undoOf));
+    await vi.waitFor(() => expect(first.sent).toHaveLength(2));
+    const { answer, request } = first.sent[1]!;
+    answer.reject(turnedAway("offline"));
+    await vi.waitFor(() => {
+      expect(pc.disk.size).toBe(1);
+      expect(pc.entries()[0]!.sentRequest).toBeUndefined();
+    });
+    const queued = pc.entries()[0]!;
+    kill(pc);
+    const online = windowOn(pc, rules);
+    await vi.waitFor(() => expect(online.sent).toHaveLength(1));
+    expect(online.sent[0]!.request).toEqual(request);
+    const sent = pc.entries()[0]!;
+    kill(pc);
+    const again = windowOn(pc, rules);
+    expect(again.sent).toHaveLength(0);
+    const [item] = again.queue.attention();
+    expect(item?.kind).toBe("unconfirmed");
+    if (item?.kind === "unconfirmed") again.queue.retry(item.write.id);
+    await vi.waitFor(() => expect(again.sent).toHaveLength(1));
+    expect(again.sent[0]!.request).toEqual(request);
+    expect(request.idempotencyKey).not.toBe(undoOf);
+    const binding = {
+      undo: true,
+      undoOf,
+      undoRevisionSha256: first.revisionSha256,
+      baseVersion: 2,
+    };
+    expect(queued).toMatchObject(binding);
+    expect(queued.uncertain).toBeUndefined();
+    expect(sent).toMatchObject({ ...binding, uncertain: true, sentRequest: request });
+    expect(request).toMatchObject({ undoOf, revisionSha256: first.revisionSha256 });
+    // A disconnected retry says nothing about the earlier attempt.
+    again.sent[0]!.answer.reject(turnedAway("offline"));
+    await vi.waitFor(() => expect(again.queue.attention()[0]?.kind).toBe("unconfirmed"));
+    expect(again.onError.mock.lastCall?.[0]).toMatch(/could not confirm Undo/);
+    if (item?.kind === "unconfirmed") again.queue.retry(item.write.id);
+    await vi.waitFor(() => expect(again.sent).toHaveLength(2));
+    expect(again.sent[1]!.request).toEqual(request);
+    // A relay that cannot handle Undo cannot tell us whether the earlier request committed.
+    again.sent[1]!.answer.reject(refused("undo_unsupported"));
+    await vi.waitFor(() => expect(again.queue.attention()[0]?.kind).toBe("unconfirmed"));
+    expect(again.onError.mock.lastCall?.[0]).toMatch(/could not confirm Undo/);
+    expect(pc.entries()[0]?.sentRequest).toEqual(request);
+    if (item?.kind === "unconfirmed") again.queue.retry(item.write.id);
+    await vi.waitFor(() => expect(again.sent).toHaveLength(3));
+    expect(again.sent[2]!.request).toEqual(request);
+    again.sent[2]!.answer.reject(refused("stale_record"));
+    await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+    expect(again.queue.attention()).toEqual([]);
+    expect(again.read).toHaveBeenCalled();
+    expect(again.onError).toHaveBeenCalledWith(
+      expect.stringMatching(/undo/i),
+      expect.any(Error),
+      null,
+    );
+  });
+
+  it.each([true, false])(
+    "retires a legacy Undo beside an ordinary edit (sent %s)",
+    async (sent) => {
+      const pc = computer(),
+        key = crypto.randomUUID(),
+        ordinary = crypto.randomUUID();
+      const entry = {
+        key,
+        order: 1,
+        kind: "edit",
+        operationId: "edit",
+        undo: true,
+        record: { id: 1, key: "1" },
+        baseVersion: 2,
+        values: edit("Alice").values,
+        label: "Reversed the last edit",
+      };
+      pc.disk.set(
+        key,
+        PersistedOfflineWriteSchema.parse({
+          ...entry,
+          ...(sent && {
+            sent: 2,
+            uncertain: true,
+            sentRequest: {
+              workspaceId: "w",
+              datasetId: "list",
+              revision: 1,
+              revisionSha256: "a".repeat(64),
+              operationId: "edit",
+              idempotencyKey: key,
+              input: { id: 1, expectedVersion: 2, values: { name: "Alice" } },
+            },
+          }),
+        }),
+      );
+      pc.disk.set(
+        ordinary,
+        PersistedOfflineWriteSchema.parse({
+          ...entry,
+          key: ordinary,
+          order: 2,
+          undo: false,
+          record: { id: 2, key: "2" },
+          values: edit("Bea").values,
+          label: "Saved the edit",
+        }),
+      );
+      const again = windowOn(pc, rules);
+      for (const item of again.queue.attention())
+        if (item.kind === "unconfirmed") again.queue.retry(item.write.id);
+      await vi.waitFor(() => expect(again.sent).toHaveLength(1));
+      expect(keyOf(again)).toBe(ordinary);
+      expect(again.sent[0]!.request).not.toHaveProperty("undoOf");
+      again.sent[0]!.answer.resolve({ result: { id: 2, version: 3 } });
+      await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+      expect(again.sent).toHaveLength(1);
+      expect(again.queue.attention()).toEqual([]);
+      expect(again.onError).toHaveBeenCalledWith(
+        expect.stringMatching(sent ? /may have|could not confirm/i : /undo/i),
+        expect.any(Error),
+        null,
+      );
+    },
+  );
+
+  it.each([
+    { code: "stale_record", words: "Changed.", reported: /could not undo the edit/ },
+    {
+      code: "undo_unsupported",
+      words: "Update the server to use Undo.",
+      reported: /Update the server/,
+    },
+  ])("pins the version and leaves a separate draft alone after $code", async (refusal) => {
+    const pc = computer(),
+      opened = windowOn(pc, rules);
+    opened.queue.enqueue(edit("Alma", 1, 2));
+    opened.queue.hold({ id: 1 }, name, "Ada", "Enter a longer name.");
+    opened.queue.enqueue(reversal());
+    await vi.waitFor(() => expect(opened.sent).toHaveLength(1));
+    opened.sent[0]!.answer.resolve({ result: { id: 1, version: 3 } });
+    await vi.waitFor(() => expect(opened.sent).toHaveLength(2));
+    expect(opened.sent[1]!.request.input).toMatchObject({ expectedVersion: 2 });
+    expect(pc.entries().find((entry) => entry.undo)?.baseVersion).toBe(2);
+    opened.sent[1]!.answer.reject(refused(refusal.code, refusal.words));
+    await vi.waitFor(() => expect(opened.queue.size).toBe(0));
+    expect(opened.onError).toHaveBeenCalledWith(
+      expect.stringMatching(refusal.reported),
+      expect.any(Error),
+      null,
+    );
+    expect(seen(opened.queue)).toEqual([["held", "Ada", false]]);
+  });
+
+  it.each(["saving", "offline", "restart", "lost reply"])(
+    "never rebinds Undo when rules change during %s",
+    async (where) => {
+      const pc = computer(),
+        gate = deferred<void>();
+      if (where === "saving") pc.hold(() => gate.promise);
+      const opened = windowOn(pc, {
+        ...rules,
+        offline: where === "offline" || where === "restart",
+      });
+      opened.queue.enqueue(reversal());
+      if (where === "lost reply") await vi.waitFor(() => expect(opened.sent).toHaveLength(1));
+      opened.queue.enqueue(edit("Bea", 2));
+      if (where !== "saving") await vi.waitFor(() => expect(pc.disk.size).toBe(2));
+      const next = { ...rules, revision: 2, revisionSha256: "b".repeat(64), offline: false };
+      const restart = where === "restart" || where === "lost reply";
+      if (restart) kill(pc);
+      else {
+        opened.page.sync({ ...opened, ...next });
+        opened.queue.rulesChanged();
+      }
+      const after = restart ? windowOn(pc, next) : opened;
+      if (where === "lost reply") {
+        const [item] = after.queue.attention();
+        // An online neighbor with no answer of its own also waits for the person.
+        if (item?.kind === "unconfirmed") after.queue.retry(item.write.id);
+      }
+      gate.resolve();
+      await vi.waitFor(() => expect(after.sent).toHaveLength(1));
+      expect(after.sent[0]!.request.input).toMatchObject({ id: 2 });
+      after.sent[0]!.answer.resolve({ result: { id: 2, version: 2 } });
+      await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+      expect(after.sent).toHaveLength(1);
+      expect(after.queue.attention()).toEqual([]);
+      expect(after.onError).toHaveBeenCalledWith(
+        expect.stringMatching(
+          where === "lost reply" ? /could not confirm Undo/ : /Undo did not run/,
+        ),
+        expect.any(Error),
+        null,
+      );
+    },
+  );
 });
 
 describe("restarting after an offline create lost its reply on reconnect", () => {
