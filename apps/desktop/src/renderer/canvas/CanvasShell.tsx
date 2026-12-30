@@ -20,6 +20,7 @@ import { flushSync } from "react-dom";
 import {
   Archive,
   ArchiveRestore,
+  ArrowLeft,
   Images,
   ArrowUpRight,
   Check,
@@ -1276,9 +1277,22 @@ function Desk({
   const [active, setActive] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const expandedTabs = useRef(
-    new Map<string, { id: string; reference: Card["reference"] | null }>(),
-  );
+  type SavedWidget = { id: string; reference: Card["reference"] | null };
+  const expandedTabs = useRef(new Map<string, SavedWidget>());
+  function saveWidget(key: string | null): SavedWidget | undefined {
+    if (!key) return;
+    const card = current?.layout.cards.find((c) => c.id === key);
+    if (card) return { id: key, reference: card.reference };
+    if (hasThread(key)) return { id: key, reference: null };
+  }
+  function resumeWidget(layout?: Layout, saved?: SavedWidget) {
+    // Private thread membership is checked after the destination's links load below.
+    if (!layout || !saved) return null;
+    return saved.reference === null ||
+      layout.cards.some((c) => c.id === saved.id && c.reference === saved.reference)
+      ? saved.id
+      : null;
+  }
   // Settling or deleting a tab can land on a canvas without going through selectTab.
   useLayoutEffect(() => {
     if (id) expandedTabs.current.delete(id);
@@ -1394,6 +1408,37 @@ function Desk({
   const cameras = useRef<Record<string, Camera>>({});
   const zoomLabel = useRef<HTMLButtonElement>(null);
   const position = useRef<CanvasPosition | null>(null);
+  // One deliberate jump, never wheel motion, ordinary tab switches or edit history.
+  const [returnTo, setReturnTo] = useState<{
+    from: string;
+    to: string;
+    view: CanvasPosition | null;
+    active?: SavedWidget;
+    expanded?: SavedWidget;
+  }>();
+  const origin = returnTo && records.find((r) => r.layout.id === returnTo.from);
+  if (returnTo && (returnTo.to !== id || !origin || unavailableIds.includes(returnTo.from)))
+    setReturnTo(undefined);
+  function rememberJump(to: string) {
+    if (!id) return;
+    setReturnTo({
+      from: id,
+      to,
+      view: position.current,
+      active: saveWidget(active),
+      expanded: saveWidget(expanded),
+    });
+  }
+  function returnFromJump() {
+    if (!returnTo || !origin || stage.current?.moving()) return;
+    const { from, active, expanded, view } = returnTo;
+    flushSync(() => {
+      select(from, resumeWidget(origin.layout, expanded));
+      setActive(resumeWidget(origin.layout, active));
+    });
+    stage.current?.restore(view);
+    stage.current?.focusStage();
+  }
   const framePair = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     if (framePair.current === id && id && !position.current) stage.current?.fit();
@@ -2194,24 +2239,21 @@ function Desk({
     if (expanded !== "thread:" + link.id) stage.current?.reveal(link.bounds, "read");
   }, [threadReveal, id, localThreads, threads.pending, threads.error]);
 
-  // Only a tab switch resumes the expanded view. Links and search take you to their own target.
+  // Tab switches and Back resume the expanded view. Links and search take you to their own target.
   function selectTab(canvas: string) {
     const saved = expandedTabs.current.get(canvas);
     if (!saved || canvas === id) return select(canvas);
     const tab = tabs.find((t) => t.id === canvas);
-    const resume =
-      saved.reference === null ||
-      tab?.record.layout.cards.some((c) => c.id === saved.id && c.reference === saved.reference);
-    select(canvas, resume ? saved.id : null);
+    select(canvas, resumeWidget(tab?.record.layout, saved));
   }
   // Only `reopen` takes a canvas out of Settled. Looking at one, or editing it, leaves it there.
   function select(canvas: string, resume: string | null = null) {
     if (!live.current) return;
+    setReturnTo(undefined);
     if (selected.current && selected.current !== canvas) previous.current = selected.current;
     if (id && id === selected.current && id !== canvas && !lookingAtSettled && expanded) {
-      const card = current?.layout.cards.find((c) => c.id === expanded);
-      if (card) expandedTabs.current.set(id, { id: card.id, reference: card.reference });
-      else if (hasThread(expanded)) expandedTabs.current.set(id, { id: expanded, reference: null });
+      const saved = saveWidget(expanded);
+      if (saved) expandedTabs.current.set(id, saved);
     }
     setQuestionFocus(null);
     setRoomFocus(null);
@@ -2293,8 +2335,9 @@ function Desk({
     if (cards.length !== ids.length || !cards.some((card) => card.reference !== "room")) return;
     void create(undefined, cards);
   }
-  async function create(source?: Layout, cards?: Card[]) {
-    if (inFlight.current || !live.current) return;
+  async function create(source?: Layout, cards?: Card[], file?: string) {
+    if (inFlight.current || !live.current || (file && (selected.current || creatingPlan.current)))
+      return;
     inFlight.current = true;
     setCreating(true);
     navigateOnCreate.current = true;
@@ -2302,9 +2345,18 @@ function Desk({
       plan: cards ? { ...starterLayout(allRecords), cards } : starterLayout(allRecords, source),
       ...(source ? { sourceId: source.id } : {}),
     };
-    creatingPlan.current = creation;
     const { plan, sourceId } = creation;
     try {
+      if (file) {
+        // Resolve before persisting the plan. A refused file must never leave
+        // an empty canvas behind, and a retry must keep the original reference.
+        const item = { kind: "file" as const, path: file };
+        const reference = await referenceFor(workspaceId, item);
+        if (!live.current) return;
+        const { center, size } = viewOf(plan.id);
+        plan.cards = placeCards(plan, [{ source: item, reference }], center, size).layout.cards;
+      }
+      creatingPlan.current = creation;
       pauseSelectedApps(creation);
       localStorage.setItem(pendingKey, JSON.stringify(sourceId ? creation : plan));
       const result = await createCanvas(workspaceId, plan, versionId);
@@ -2326,11 +2378,20 @@ function Desk({
       void refresh();
     } catch (cause) {
       if (!live.current) return;
+      if (creatingPlan.current !== creation) {
+        report("Couldn’t start a canvas with this file.", cause);
+        return;
+      }
       if (cause instanceof OccupiedFolder) {
         creatingPlan.current = null;
         setPending(undefined);
         localStorage.removeItem(pendingKey);
-        report("Couldn’t use this folder. Try New canvas again.", cause);
+        report(
+          file
+            ? "Couldn’t use this folder. Open the file and try again."
+            : "Couldn’t use this folder. Try New canvas again.",
+          cause,
+        );
       } else {
         setPending(creation);
         report("Couldn’t create " + plan.title + ".", cause, () => {
@@ -2453,12 +2514,12 @@ function Desk({
       size,
     );
   }
-  function tidy(canvas: string) {
+  function tidy(canvas: string, ids?: readonly string[]) {
+    if (selected.current !== canvas || (ids && ids.length < 2)) return;
     close();
     const area = viewport({ width: window.innerWidth, height: window.innerHeight });
     // Two or more selected widgets are tidied where they are, clear of the rest.
-    const picked = new Set(selected.current === canvas ? stage.current?.selected() : []);
-    const some = picked.size > 1;
+    const picked = ids && new Set(ids);
     const threads: ThreadChange[] = [];
     const { step, saving } = flushSync(() =>
       change(
@@ -2469,8 +2530,9 @@ function Desk({
             ...layout.cards,
             ...(localThreads ?? []).map(({ id, bounds }) => ({ id: "thread:" + id, bounds })),
           ];
+          if (picked && all.filter((c) => picked.has(c.id)).length !== picked.size) return layout;
           const places = new Map(
-            (some ? tidySome(all, picked, area) : tidyCards(all, area)).map((c) => [
+            (picked ? tidySome(all, picked, area) : tidyCards(all, area)).map((c) => [
               c.id,
               c.bounds,
             ]),
@@ -2487,7 +2549,7 @@ function Desk({
             ? layout
             : { ...layout, cards };
         },
-        some ? { threads } : { threads, view: position.current },
+        picked ? { threads } : { threads, view: position.current },
       ),
     );
     if (!step.cards.length && !threads.length) return;
@@ -2533,7 +2595,7 @@ function Desk({
         ? [
             {
               id: "tidy",
-              label: "Tidy widgets",
+              label: "Tidy all widgets",
               description: "Line up widgets without resizing them.",
               icon: <LayoutGrid size={15} />,
               onSelect: () => tidy(canvas),
@@ -2643,9 +2705,11 @@ function Desk({
   const tabs = ordered.filter((tab) => !tab.archive);
   // Compare the links already in the layouts. Opening Connections shouldn't
   // open or resolve the widgets on every other canvas in the home.
-  function otherPlacements(layout: Layout) {
-    const alsoOn = new Map<string, { name: string; canvases: string[] }>();
+  function otherPlacements(layout: Layout, only?: string) {
+    type Destination = { id: string; label: string; onSelect: () => void };
+    const alsoOn = new Map<string, { name: string; list: boolean; canvases: Destination[] }>();
     for (const card of layout.cards) {
+      if (only && only !== card.id) continue;
       const source = sourceFor(card);
       if (!source || source.kind === "room" || source.kind === "browser") continue;
       const key = appKey(layout.id, card.id);
@@ -2654,17 +2718,59 @@ function Desk({
         source.kind === "app" && running.some((v) => v.key === key),
         names[key],
       );
-      if (name) alsoOn.set(card.reference, { name, canvases: [] });
+      if (name)
+        alsoOn.set(card.reference, {
+          name,
+          list: source.kind === "table" && source.recordId === undefined,
+          canvases: [],
+        });
     }
     if (!alsoOn.size) return [];
     for (const tab of ordered) {
       if (tab.id === layout.id || tab.archive === "Deleted" || unavailableIds.includes(tab.id))
         continue;
-      for (const ref of new Set(workReferences(tab.record.layout.cards))) {
-        alsoOn.get(ref)?.canvases.push(tab.title + (tab.archive ? " (settled)" : ""));
+      for (const card of tab.record.layout.cards) {
+        const item = alsoOn.get(card.reference);
+        if (!item || !isWorkCard(card)) continue;
+        const kind = card.view?.kind ?? "table";
+        const view = item.list ? " · " + kind[0]!.toUpperCase() + kind.slice(1) : "";
+        const label = tab.title + view + (tab.archive ? " (settled)" : "");
+        item.canvases.push({
+          id: appKey(tab.id, card.id),
+          label,
+          onSelect: () =>
+            layerDeskRef.current.jump({ canvas: tab.id, card: card.id, reference: card.reference }),
+        });
+      }
+    }
+    for (const { canvases } of alsoOn.values()) {
+      const counts = new Map<string, number>();
+      for (const place of canvases) {
+        const n = (counts.get(place.label) ?? 0) + 1;
+        counts.set(place.label, n);
+        if (n > 1) place.label += " (" + n + ")";
       }
     }
     return [...alsoOn].filter(([, item]) => item.canvases.length);
+  }
+  function jump(
+    { canvas, card, reference }: { canvas: string; card: string; reference: string },
+    match?: ScrollTarget,
+  ) {
+    const target = records
+      .find((r) => r.layout.id === canvas)
+      ?.layout.cards.find((c) => c.id === card && c.reference === reference);
+    if (!target || unavailableIds.includes(canvas)) {
+      notice("That widget is no longer on the canvas.");
+      return;
+    }
+    flushSync(() => {
+      select(canvas);
+      rememberJump(canvas);
+      setActive(card);
+      if (match) setLanding({ card, match });
+    });
+    stage.current?.reveal(target.bounds, "read");
   }
   const multiple = tabs.length > 1;
   // Without an open canvas the list moves from the tab strip to the top bar.
@@ -3431,6 +3537,11 @@ function Desk({
     closeQuestion: () => setQuestionFocus(null),
     recordsById,
     createFromSelection,
+    jump,
+    rememberJump,
+    alsoOn: (card: string) =>
+      current && !unreadable ? (otherPlacements(current.layout, card)[0]?.[1].canvases ?? []) : [],
+    tidy,
     context,
     edit,
     show,
@@ -3523,6 +3634,7 @@ function Desk({
     openSearch,
     closeTop,
     openCanvasNumber,
+    create,
   };
   const deskCallbackRef = useRef(deskCallbacks);
   deskCallbackRef.current = deskCallbacks;
@@ -3532,14 +3644,21 @@ function Desk({
       files,
       folders,
       canvasTitles,
-      hasActiveCanvas: Boolean(current),
+      filePlacement: current ? "add" : creating || pendingPlan || versionMoves ? null : "start",
       refreshFiles: () => deskCallbackRef.current.refresh(),
       openCanvasSettings: (page) => deskCallbackRef.current.openSettingsSection(page),
       openAgentSettings: (agentId) => deskCallbackRef.current.openAgentSettings(agentId),
       showAppAccess: (...app) => deskCallbackRef.current.showAppAccess(...app),
       showPublish: (appRoot) => deskCallbackRef.current.showPublish(appRoot),
       openCanvasHistory: () => deskCallbackRef.current.show("history"),
-      placeFileOnCanvas: (path) => deskCallbackRef.current.ctx?.open({ kind: "file", path }),
+      placeFileOnCanvas: (path) => {
+        const desk = deskCallbackRef.current;
+        if (current) desk.ctx?.open({ kind: "file", path });
+        else {
+          desk.close();
+          void desk.create(undefined, undefined, path);
+        }
+      },
       importFiles: () => {
         const activeCtx = deskCallbackRef.current.ctx;
         if (!activeCtx) {
@@ -3558,7 +3677,17 @@ function Desk({
       openThreadWidget: (target) => deskCallbackRef.current.openThreadWidget(target),
     });
     return () => registerDesk(null);
-  }, [registerDesk, openHomeFiles, files, folders, canvasTitles, current]);
+  }, [
+    registerDesk,
+    openHomeFiles,
+    files,
+    folders,
+    canvasTitles,
+    current,
+    creating,
+    pendingPlan,
+    versionMoves,
+  ]);
 
   const startFirstCanvas = useEffectEvent(() => {
     if (!workspace.sync && !allRecords.length && !unavailableIds.length && !pendingPlan)
@@ -3709,6 +3838,17 @@ function Desk({
       )}
       <div className="cv-top">
         <div className="cv-bar">
+          {returnTo && origin && returnTo.to === id && (
+            <button
+              type="button"
+              className="cv-icon"
+              aria-label={"Back to " + origin.layout.title}
+              title={"Back to " + origin.layout.title}
+              onClick={returnFromJump}
+            >
+              <ArrowLeft size={18} />
+            </button>
+          )}
           {current ? (
             <Menu
               label="Workspace menu"
@@ -4039,21 +4179,7 @@ function Desk({
                   messageId: message,
                 });
               }}
-              onOpenWidget={({ canvas, card, reference }, match) => {
-                const target = records
-                  .find((r) => r.layout.id === canvas)
-                  ?.layout.cards.find((c) => c.id === card && c.reference === reference);
-                if (!target) {
-                  ctx.notice("That widget is no longer on the canvas.");
-                  return;
-                }
-                flushSync(() => {
-                  select(canvas);
-                  setActive(card);
-                  if (match) setLanding({ card, match });
-                });
-                stage.current?.reveal(target.bounds, "read");
-              }}
+              onOpenWidget={jump}
               deletedFolders={deletedFolders}
               onOpenCanvas={(folder) => select(folder.slice("canvas-".length))}
               {...(relink ? {} : { onBrowseFiles: browseFiles })}
@@ -4429,6 +4555,10 @@ interface LayerDeskBridge {
   compare: (canvas: string, decision: DecisionCard["decision"], inRoom?: boolean) => void;
   closeQuestion: () => void;
   recordsById: Map<string, CanvasRecord>;
+  jump: (place: { canvas: string; card: string; reference: string }) => void;
+  rememberJump: (canvas: string) => void;
+  alsoOn: (card: string) => { id: string; label: string; onSelect: () => void }[];
+  tidy: (canvas: string, ids: readonly string[]) => void;
   createFromSelection: (canvas: string, ids: readonly string[]) => void;
   context: (record: CanvasRecord) => CanvasContext;
   edit: (canvas: string, update: (layout: Layout) => Layout) => boolean;
@@ -4771,6 +4901,12 @@ const CanvasLayer = memo(function CanvasLayer({
       }).saving;
     },
     [canvas, threadsByKey, deskRef],
+  );
+  const alsoOn = useCallback((card: string) => deskRef.current.alsoOn(card), [deskRef]);
+  const onPeekJump = useCallback(() => deskRef.current.rememberJump(canvas), [deskRef, canvas]);
+  const onTidy = useCallback(
+    (ids: readonly string[]) => deskRef.current.tidy(canvas, ids),
+    [deskRef, canvas],
   );
   const onNewCanvas = useCallback(
     (ids: readonly string[]) => deskRef.current.createFromSelection(canvas, ids),
@@ -5298,6 +5434,9 @@ const CanvasLayer = memo(function CanvasLayer({
             onCamera={onCamera}
             onFocus={onFocus}
             onMove={onMove}
+            onTidy={visible && cards.length === record.layout.cards.length ? onTidy : undefined}
+            alsoOn={visible ? alsoOn : undefined}
+            onPeekJump={visible ? onPeekJump : undefined}
             onReuse={onReuse}
             onNewCanvas={canCreate ? onNewCanvas : undefined}
             onAskInRoom={canLink ? onAskInRoom : undefined}

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { card, mockStageBounds, renderStage, type StageProps } from "./CanvasStage.testSupport";
+import { fitCamera } from "./stageGeometry";
 import type { Bounds } from "./types";
 import { playSound } from "../sound";
 
@@ -107,6 +108,19 @@ it("adds one widget from its menu without a Shift key", () => {
   fireEvent.click(screen.getByRole("button", { name: "Widget settings" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Ask in Room", hidden: true }));
   expect(onAskInRoom).toHaveBeenCalledExactlyOnceWith([reference]);
+});
+
+it("fits and tidies the box selection even when another widget is active", () => {
+  const onTidy = vi.fn();
+  const { stage, drag, selected, props } = setup({ activeId: "c", onTidy });
+  drag(stage, [50, 50], [450, 150], shift).drop();
+  fireEvent.keyDown(stage, { key: "@", code: "Digit2", shiftKey: true });
+  expect(vi.mocked(props.onCamera).mock.lastCall?.[0]).toEqual(
+    fitCamera(stage.getBoundingClientRect(), [a, b]),
+  );
+  expect(selected()).toEqual(["a", "b"]);
+  fireEvent.click(screen.getByRole("button", { name: "Tidy 2 widgets" }));
+  expect(onTidy).toHaveBeenCalledExactlyOnceWith(["a", "b"]);
 });
 
 it("offers the action after a box lands, without starting a pan or clearing the selection", async () => {

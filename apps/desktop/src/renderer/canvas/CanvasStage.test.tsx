@@ -1118,7 +1118,9 @@ it("opens the very tall note a peek ends on, and nothing on the way out or back"
   peek();
   fireEvent.pointerMove(stage, { clientX: 100, clientY: 100 });
   fireEvent.pointerMove(stage, { clientX: 450, clientY: 350 });
+  expect(stage.querySelector(".cv-peek-label")?.textContent).toBe("stock");
   release();
+  expect(stage.querySelector(".cv-peek-label")?.textContent).toBe("");
   expect(screen.getByText("Its text")).toBeTruthy();
   frames();
   expect(readable.at(-1)).toBe(false);

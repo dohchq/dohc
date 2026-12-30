@@ -136,11 +136,13 @@ export function WidgetFrame({
   title,
   onRestore,
   actions,
+  alsoOn,
   children,
 }: {
   title: ReactNode;
   onRestore?: () => void;
   actions: MenuEntry[];
+  alsoOn?: () => MenuItem[];
   children: ReactNode;
 }) {
   const [list, setList] = useState<ListControls | null>(null);
@@ -157,6 +159,21 @@ export function WidgetFrame({
   const [own, setOwn] = useState<readonly MenuEntry[]>([]);
   const [open, setOpen] = useState(false);
   const items: MenuEntry[] = own.length ? [...own, "separator"] : [];
+  // Only look through other layouts when a person opens this menu.
+  const places = open && alsoOn?.();
+  if (places && places.length)
+    items.push(
+      {
+        id: "also-on",
+        label: "Also on",
+        items: places.map((place) => ({
+          ...place,
+          title: typeof place.label === "string" ? place.label : undefined,
+        })),
+        onSelect: () => {},
+      },
+      "separator",
+    );
   if (list) items.push(...list.entries, "separator");
   if (extraMenu.length > 0) items.push(...extraMenu, "separator");
   // A widget with nothing to change, like one in a received canvas, shows no menu.

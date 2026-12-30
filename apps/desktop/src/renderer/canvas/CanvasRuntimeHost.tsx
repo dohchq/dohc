@@ -148,7 +148,7 @@ export interface CanvasDeskCallbacks {
   folders?: readonly string[];
   // Canvas folder → canvas title.
   canvasTitles?: ReadonlyMap<string, string>;
-  hasActiveCanvas: boolean;
+  filePlacement: "start" | "add" | null;
   refreshFiles: () => Promise<unknown> | void;
   openCanvasSettings: (page?: "automations") => void;
   // Settings › Agents, at the personal agent whose id is given.
@@ -244,7 +244,7 @@ export function CanvasRuntimeHost(props: {
   // Only an open home file or Files modal reads fileRevision.
   const fileModalOpen = useRef(false);
   fileModalOpen.current = homeFileModal !== null || homeFilesModal !== null;
-  const [hasActiveCanvas, setHasActiveCanvas] = useState(false);
+  const [filePlacement, setFilePlacement] = useState<CanvasDeskCallbacks["filePlacement"]>(null);
   const [deskFiles, setDeskFiles] = useState<readonly WorkspaceFileEntry[] | null>(null);
   const [deskFolders, setDeskFolders] = useState<readonly string[] | null>(null);
   const [deskCanvasTitles, setDeskCanvasTitles] = useState<ReadonlyMap<string, string>>();
@@ -260,7 +260,7 @@ export function CanvasRuntimeHost(props: {
   const deskRef = useRef<CanvasDeskCallbacks | null>(null);
   const registerDesk = useCallback((desk: CanvasDeskCallbacks | null) => {
     deskRef.current = desk;
-    setHasActiveCanvas(desk?.hasActiveCanvas ?? false);
+    setFilePlacement(desk?.filePlacement ?? null);
     setDeskFiles(desk?.files ?? null);
     setDeskFolders(desk?.folders ?? null);
     setDeskCanvasTitles(desk?.canvasTitles);
@@ -1779,12 +1779,13 @@ export function CanvasRuntimeHost(props: {
         initialMoment={historyModal === "timeline" || !historyModal.momentId ? null : historyModal}
         {...(askedPath === null
           ? {
-              onShowCanvas: hasActiveCanvas
-                ? () => {
-                    setHistoryModal(null);
-                    deskRef.current?.openCanvasHistory();
-                  }
-                : undefined,
+              onShowCanvas:
+                filePlacement === "add"
+                  ? () => {
+                      setHistoryModal(null);
+                      deskRef.current?.openCanvasHistory();
+                    }
+                  : undefined,
               onOpenFile: openHomeFile,
               onOpenCollectionHistory: (path: string, tableId: string, datasetId: string) => {
                 if (openTable(path, tableId, datasetId)) setHistoryModal(null);
@@ -1896,12 +1897,17 @@ export function CanvasRuntimeHost(props: {
             setHomeFileModal(null);
             deskRef.current?.openCanvasSettings("automations");
           }}
-          onPlaceOnCanvas={
-            hasActiveCanvas
-              ? () => {
-                  const target = homeFileModal;
-                  setHomeFileModal(null);
-                  if (target) deskRef.current?.placeFileOnCanvas(target);
+          placement={
+            filePlacement
+              ? {
+                  label:
+                    filePlacement === "start" ? "Start canvas with this file" : "Add to canvas",
+                  run: () => {
+                    const desk = deskRef.current;
+                    if (!desk || desk.filePlacement !== filePlacement) return;
+                    setHomeFileModal(null);
+                    desk.placeFileOnCanvas(homeFileModal);
+                  },
                 }
               : undefined
           }

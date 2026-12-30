@@ -183,7 +183,7 @@ function TestDesk(props: {
   useEffect(() => {
     registerDesk({
       files: [],
-      hasActiveCanvas: false,
+      filePlacement: null,
       refreshFiles: vi.fn(),
       openCanvasSettings,
       openAgentSettings: (agentId) => desk.current.openAgentSettings?.(agentId),

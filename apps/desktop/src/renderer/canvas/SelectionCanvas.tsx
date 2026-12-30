@@ -1,4 +1,4 @@
-import { ArrowUpRight, LockKeyhole, MessageCirclePlus } from "lucide-react";
+import { ArrowUpRight, LayoutGrid, LockKeyhole, Maximize, MessageCirclePlus } from "lucide-react";
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import { cleanStartPageUrl } from "./browserUrl";
 import { enclosingBounds, footerRoom } from "./stageGeometry";
@@ -12,6 +12,8 @@ export function roomLink({ source, reference, privateThread, decision }: Placeme
 
 // Follow the selection at screen size, even when the camera moves without a React render.
 export function SelectionCanvas({
+  onFit,
+  onTidy,
   action,
   askAction,
   onAsk,
@@ -20,6 +22,8 @@ export function SelectionCanvas({
   ink,
   onCreate,
 }: {
+  onFit: () => void;
+  onTidy?: (ids: readonly string[]) => void;
   action: RefObject<HTMLButtonElement | null>;
   askAction: RefObject<HTMLButtonElement | null>;
   onAsk?: (references: readonly string[]) => void;
@@ -147,6 +151,27 @@ export function SelectionCanvas({
       {onAsk && !links.length && useful && omitted && (
         <span role="status">Room skips {omitted}.</span>
       )}
+      <div className="cv-arrange">
+        <button
+          className="cv-btn"
+          aria-label="Fit selection"
+          title="Fit selection · Shift+2"
+          aria-keyshortcuts="Shift+2"
+          onClick={onFit}
+        >
+          <Maximize size={16} />
+        </button>
+        {onTidy && selected.length > 1 && (
+          <button
+            className="cv-btn"
+            aria-label={`Tidy ${selected.length} widgets`}
+            title="Line up the selected widgets without resizing them"
+            onClick={() => onTidy(selected.map((p) => p.id))}
+          >
+            <LayoutGrid size={16} /> Tidy {selected.length}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

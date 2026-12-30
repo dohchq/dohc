@@ -2382,7 +2382,7 @@ async function main() {
       };
       const before = await places();
       await page.locator('button[aria-label="Workspace menu"]').click();
-      const item = page.locator('[role="menuitem"]', { hasText: "Tidy widgets" });
+      const item = page.locator('[role="menuitem"]', { hasText: "Tidy all widgets" });
       await item.waitFor();
       await sleep(300);
       const result = { tied };
