@@ -1294,7 +1294,7 @@ fn case_alias_targets<'a>(
     previous: impl Iterator<Item = &'a str>,
     target: &HashSet<&str>,
 ) -> HashSet<String> {
-    if !cfg!(windows) {
+    if !cfg!(any(windows, target_os = "macos")) {
         return HashSet::new();
     }
     let mut aliases: HashMap<String, Vec<&str>> = HashMap::new();

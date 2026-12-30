@@ -740,8 +740,7 @@ async fn a_refused_switch_remembers_the_large_file_that_replaced_a_synced_one() 
                 .open(home.root().join(path))
                 .unwrap();
             file.set_len(bytes).unwrap();
-            file.set_modified(std::time::SystemTime::UNIX_EPOCH)
-                .unwrap();
+            dohc_engine_testkit::set_modified(&file, std::time::SystemTime::UNIX_EPOCH).unwrap();
         }
         std::fs::rename(home.root().join("twin.mov"), home.root().join("kept.mov")).unwrap();
         let refused = home.switch("main").await.unwrap_err();
