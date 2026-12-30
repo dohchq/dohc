@@ -966,6 +966,7 @@ export async function createDatasetReplica(options: {
     },
     read(input: {
       operationId: string;
+      includeSnapshot?: boolean;
       revision: number;
       revisionSha256: string;
       input: JsonValue;
@@ -1019,6 +1020,7 @@ export async function createDatasetReplica(options: {
             ...(operation.profile === "bulk" ? { profile: operation.profile } : {}),
             result: value.result,
             revision: state.cursor.revision,
+            ...(input.includeSnapshot ? { snapshotDigest: state.cursor.digest } : {}),
             replayed: false as const,
             offline: true as const,
             savedAtMs: state.savedAtMs,

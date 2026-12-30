@@ -49,8 +49,11 @@ import type { SeenWidget } from "./canvas/seen";
 /** A value the person gave, with the field's definition they gave it under, so a later change to the field can tell whether it still fits. */
 export type Typed = { value: AppBackendJson; under: TransactionalField };
 
+/** The edit's own retry key and the rules it ran under, even before Undo has a request. */
+export type UndoBinding = { readonly undoOf: string; readonly undoRevisionSha256: string };
+
 /** One change the person made to a Data Collection, from when they made it until its host confirms or refuses it. */
-export interface QueuedWrite {
+export interface QueuedWrite extends Partial<UndoBinding> {
   /** Rises with each change this queue takes. The table knows a cell's saved edits by it. */
   readonly id: number;
   /** Rises with each change the person makes, over every start of dohc, so a restored change keeps its place. */
@@ -76,7 +79,11 @@ export interface QueuedWrite {
   readonly label: string;
   readonly undo: boolean;
   /** An Undo pressed while this change saved: the page that runs it, and its place, after this change and before any made since. */
-  undoNext?: { readonly from: WriteQueuePage; readonly order: number };
+  undoNext?: {
+    readonly from: WriteQueuePage;
+    readonly order: number;
+    readonly revisionSha256: string;
+  };
   state: "queued" | "sending" | "unconfirmed";
   /** Made or held while its server was out of reach and never sent since, so it goes by itself once the server answers. */
   offlineQueued?: boolean;
@@ -252,6 +259,13 @@ const FIELD_CHANGED =
 const FIELD_REMOVED = "This field was removed, so dohc did not save this value.";
 const RULES_CHANGED =
   "The Collection's rules changed before dohc confirmed this change. Check the record, then make the change again.";
+const UNBOUND_UNDO = "dohc cannot match this Undo to the original edit.";
+const UNDO_RULES_CHANGED = "The Collection's rules changed.";
+const UNDO_REFUSED = "The Collection refused Undo. Check the current record.";
+const STALE_UNDO =
+  "dohc could not undo the edit. The record changed or its history could not be verified.";
+const UNDO_UNCONFIRMED =
+  "dohc could not confirm Undo. It may already have run. Check the current record.";
 const RECORD_GONE = "This record is no longer in the Collection, so dohc did not save this change.";
 // Another change to the record came first. The first is beside what the person gave, the second after "dohc did not delete…".
 export const RECORD_CHANGED = "This record changed first, so dohc did not save this value.";
@@ -374,6 +388,41 @@ function after(steps: Steps | undefined, version: number, order = Infinity): num
     version = next.version;
   return version;
 }
+
+/** An Undo is valid only for the version in the receipt, even after another edit here. */
+function expectedVersionOf(write: QueuedWrite, steps: Steps | undefined): number {
+  if (write.undo) return write.baseVersion;
+  return after(steps, write.read ?? write.baseVersion, write.order);
+}
+
+/** Old files can hold a reversal with no link to the edit, even a request that may have run. */
+function undoProblem(write: QueuedWrite, rules: WriteQueueRules): string | null {
+  if (!write.undo) return null;
+  const { undoOf, undoRevisionSha256, request } = write;
+  if (
+    !undoOf ||
+    undoOf === write.key ||
+    !undoRevisionSha256 ||
+    write.kind !== "edit" ||
+    !write.record ||
+    (request && (request.undoOf !== undoOf || request.revisionSha256 !== undoRevisionSha256))
+  )
+    return UNBOUND_UNDO;
+  return undoRevisionSha256 === rules.revisionSha256 ? null : UNDO_RULES_CHANGED;
+}
+
+function undoFailure(reason: string, uncertain: boolean): string {
+  if (reason === RULES_CHANGED) reason = UNDO_RULES_CHANGED;
+  if (uncertain) {
+    // A refusal on retry may only describe that try. Don't claim an earlier attempt failed.
+    return reason === UNBOUND_UNDO || reason === UNDO_RULES_CHANGED || reason === HOST_EPOCH_RESET
+      ? `${reason} ${UNDO_UNCONFIRMED}`
+      : UNDO_UNCONFIRMED;
+  }
+  if (reason === STALE_UNDO || reason === UNDO_REFUSED) return reason;
+  return `Undo did not run. ${reason}`;
+}
+
 type Shown = { signature: string; status: TableCellStatus };
 /** The one request in flight: a change, or a read of one record for its version. */
 type Flight = {
@@ -761,10 +810,9 @@ export class WriteQueue {
       operationId: string;
       values?: Record<string, Typed>;
       label: string;
-      undo?: boolean;
       order?: number;
       seen?: Record<string, AppBackendJson>;
-    },
+    } & ({ undo?: false } | ({ undo: true; kind: "edit" } & UndoBinding)),
     from?: WriteQueuePage,
   ): number {
     const record = change.record
@@ -784,6 +832,7 @@ export class WriteQueue {
       key: crypto.randomUUID(),
       label: change.label,
       undo: change.undo ?? false,
+      ...(change.undo && { undoOf: change.undoOf, undoRevisionSha256: change.undoRevisionSha256 }),
       state: "queued",
       ...(queuedOffline ? { offlineQueued: true } : {}),
     };
@@ -791,17 +840,25 @@ export class WriteQueue {
     if (from) this.madeBy.set(write, from);
     const widget = [...this.pages].find((page) => page.view === from)?.host?.widget;
     if (widget) widgets.set(write, widget);
+    // Another page may already have newer rules, even while the queue is offline.
+    const problem = this.rules && undoProblem(write, this.rules);
+    if (problem) {
+      this.drop(write, problem);
+      this.changed();
+      this.pump();
+      return write.id;
+    }
     const waiting = queuedOffline ? this.wanted().size : 0;
     if (waiting >= MAX_OFFLINE_WRITES_PER_TABLE) {
       const reason = `Offline queue limit exceeded: maximum ${MAX_OFFLINE_WRITES_PER_TABLE} queued changes per table (got ${waiting + 1}).`;
       this.drop(write, reason, { refused: true, denied: true });
-      this.reports()?.onError(reason, new Error(reason), null);
+      if (!write.undo) this.reports()?.onError(reason, new Error(reason), null);
       this.retain();
       this.changed();
       return write.id;
     }
     // A new change to a cell replaces the value dohc did not save there, unless that one was typed since.
-    if (record)
+    if (record && !write.undo)
       for (const fieldId of Object.keys(write.values))
         if ((this.held.get(record.key)?.get(fieldId)?.order ?? 0) < write.order)
           this.release(record.key, fieldId);
@@ -839,7 +896,7 @@ export class WriteQueue {
       )
     )
       return false;
-    last.undoNext = { from, order: this.nextOrder() };
+    last.undoNext = { from, order: this.nextOrder(), revisionSha256: this.rules.revisionSha256 };
     this.changed();
     return true;
   }
@@ -1131,6 +1188,7 @@ export class WriteQueue {
         if (
           this.writes.some(
             (write) =>
+              !write.undo &&
               write.order > held.order &&
               write.record?.key === record &&
               Object.hasOwn(write.values, field),
@@ -1173,7 +1231,10 @@ export class WriteQueue {
       (write) => write.state === "queued" && !write.request,
     );
     const restored = fresh.map((entry): QueuedWrite => {
-      const uncertain = entry.uncertain === true || entry.sentRequest !== undefined;
+      const uncertain =
+        entry.uncertain === true ||
+        entry.sentRequest !== undefined ||
+        (entry.undo && entry.sent !== undefined);
       return {
         id: nextId++,
         order: entry.order,
@@ -1186,7 +1247,12 @@ export class WriteQueue {
         ...(entry.sent !== undefined ? { sent: entry.sent } : {}),
         key: entry.key,
         label: entry.label,
-        undo: entry.undo,
+        undo:
+          entry.undo ||
+          entry.undoOf !== undefined ||
+          entry.undoRevisionSha256 !== undefined ||
+          entry.sentRequest?.undoOf !== undefined,
+        ...(entry.undo && { undoOf: entry.undoOf, undoRevisionSha256: entry.undoRevisionSha256 }),
         restored: true,
         ...(uncertain
           ? { state: "unconfirmed", doubted: true }
@@ -1357,12 +1423,13 @@ export class WriteQueue {
       ...(write.name !== undefined ? { name: write.name.slice(0, 1050) } : {}),
       operationId: write.operationId,
       values: write.values,
-      baseVersion: write.sent ?? after(steps, write.read ?? write.baseVersion, write.order),
+      baseVersion: write.sent ?? expectedVersionOf(write, steps),
       ...(write.sent !== undefined ? { sent: write.sent } : {}),
       ...(byItself ? {} : { uncertain: true as const }),
       ...(write.request ? { sentRequest: write.request } : {}),
       label: write.label.slice(0, 200),
       undo: write.undo,
+      ...(write.undo && { undoOf: write.undoOf, undoRevisionSha256: write.undoRevisionSha256 }),
     };
   }
   /** Every change this computer should keep now: those not confirmed, and those handed back that the person still sees. */
@@ -1513,9 +1580,10 @@ export class WriteQueue {
       (write) =>
         // A signed-out copy only shows what the file has, so its account's own list hands it back.
         !this.copy &&
-        write.request &&
-        (write.request.revision !== rules.revision ||
-          write.request.revisionSha256 !== rules.revisionSha256),
+        (undoProblem(write, rules) !== null ||
+          (write.request &&
+            (write.request.revision !== rules.revision ||
+              write.request.revisionSha256 !== rules.revisionSha256))),
     );
     if (
       this.flight &&
@@ -1529,17 +1597,20 @@ export class WriteQueue {
       this.outcome();
       for (const write of stale) {
         // The change may have landed, so its record's version is unknown until a read.
-        this.forget(write);
-        write.doubted = true;
-        this.drop(write, RULES_CHANGED, { keep: true });
+        if (write.request || write.doubted) {
+          this.forget(write);
+          write.doubted = true;
+        }
+        this.drop(write, undoProblem(write, rules) ?? RULES_CHANGED, { keep: true });
       }
-      this.reports()?.onError(
-        "The Collection's rules changed. Check the records before making another change.",
-        new Error(
-          "The Collection's rules changed before this change was confirmed. Check the records before making another change.",
-        ),
-        null,
-      );
+      if (stale.some((write) => !write.undo))
+        this.reports()?.onError(
+          "The Collection's rules changed. Check the records before making another change.",
+          new Error(
+            "The Collection's rules changed before this change was confirmed. Check the records before making another change.",
+          ),
+          null,
+        );
     }
     this.changed();
     this.pump();
@@ -1681,7 +1752,7 @@ export class WriteQueue {
     const operation = rules.operations.find(
       (candidate) => candidate.operationId === write.operationId && !candidate.readOnly,
     );
-    if (!operation) return RULES_DISALLOW;
+    if (!operation || (write.undo && !operation.reversible)) return RULES_DISALLOW;
     for (const [fieldId, typed] of Object.entries(write.values)) {
       const now = rules.fields.find((field) => field.fieldId === fieldId);
       if (!now) return FIELD_REMOVED;
@@ -1693,20 +1764,22 @@ export class WriteQueue {
 
   /** Sends the change. False when the rules no longer allow it, so it went. */
   private send(write: QueuedWrite, rules: WriteQueueRules): boolean {
+    // A reconnect can start the pump before the page announces its new rules.
+    const problem =
+      undoProblem(write, rules) ?? (write.request ? null : this.problem(write, rules));
+    if (problem) {
+      this.dropUnsent(write, problem, rules);
+      this.changed();
+      return false;
+    }
     if (!write.request) {
-      const problem = this.problem(write, rules);
-      if (problem !== null) {
-        this.dropUnsent(write, problem, rules);
-        this.changed();
-        return false;
-      }
       // A value emptied under a field's old definition is empty in the new one's own way.
       const values = Object.fromEntries(
         Object.entries(write.values).map(([fieldId, typed]) => {
           const now = rules.fields.find((field) => field.fieldId === fieldId)!;
           return [
             fieldId,
-            isEmptyValue(typed.value) && fieldShape(now) !== fieldShape(typed.under)
+            !write.undo && isEmptyValue(typed.value) && fieldShape(now) !== fieldShape(typed.under)
               ? emptyValue(now)
               : typed.value,
           ];
@@ -1718,11 +1791,7 @@ export class WriteQueue {
       // with that version, and the Collection refuses it over a value the person did not see. A change that waited
       // for a read, after a receipt that gave no version, starts from the version that read gave it.
       const expectedVersion = write.record
-        ? after(
-            this.versions.get(write.record.key)?.steps,
-            write.read ?? write.baseVersion,
-            write.order,
-          )
+        ? expectedVersionOf(write, this.versions.get(write.record.key)?.steps)
         : 0;
       write.sent = expectedVersion;
       const input: AppBackendJson =
@@ -1739,6 +1808,7 @@ export class WriteQueue {
         operationId: write.operationId,
         input,
         idempotencyKey: write.key,
+        ...(write.undo && { undoOf: write.undoOf }),
       };
     }
     write.state = "sending";
@@ -1965,7 +2035,16 @@ export class WriteQueue {
     for (const listener of saveListeners) listener(rules);
     // An open page shows its table's change. With none open, a notice in the workspace's open shell says the change saved, and in which Collection.
     if (this.pages.size === 0) this.shell()?.onNotice?.(`${write.label} in ${rules.tableName}`);
-    else for (const page of this.pages) page.host?.confirmed(write, receipt);
+    else {
+      // Deliver the receipt to the view that took Undo last. If it runs the
+      // reversal, it retires the offer in every view that just received it.
+      let origin: WriteQueueHost | null = null;
+      for (const page of this.pages) {
+        if (page.view === write.undoNext?.from) origin = page.host;
+        else page.host?.confirmed(write, receipt);
+      }
+      origin?.confirmed(write, receipt);
+    }
     // The row an earlier failure of this change left in Notices goes.
     this.reports()?.onSettled?.(this.identity(write));
     this.changed();
@@ -2004,7 +2083,8 @@ export class WriteQueue {
   }
   private cannotConfirm(write: QueuedWrite, cause: unknown): void {
     const open = this.pages.size > 0,
-      reports = this.reports();
+      reports = this.reports(),
+      words = write.undo ? UNDO_UNCONFIRMED : NOT_CONFIRMED;
     write.state = "unconfirmed";
     write.doubted = true;
     this.keepNow(write);
@@ -2013,8 +2093,10 @@ export class WriteQueue {
     // Try again sends the change only while it still waits, so a row left in Notices can't send it twice.
     reports?.onError(
       open
-        ? NOT_CONFIRMED
-        : `dohc could not confirm the change to ${this.rules!.tableName}. Open it to check its records.`,
+        ? words
+        : write.undo
+          ? `${this.rules!.tableName}: ${words}`
+          : `dohc could not confirm the change to ${this.rules!.tableName}. Open it to check its records.`,
       cause,
       () => this.retry(write.id),
       this.identity(write),
@@ -2077,8 +2159,25 @@ export class WriteQueue {
         const reason = cause instanceof Error && cause.message ? cause.message : OFFLINE;
         this.drop(write, reason, { refused: true });
         this.refuseUnsent(reason, false);
-        reports?.onError(open ? reason : `${rules.tableName}: ${reason}`, cause, null);
+        if (!write.undo)
+          reports?.onError(open ? reason : `${rules.tableName}: ${reason}`, cause, null);
       }
+    } else if (
+      write.undo &&
+      write.doubted &&
+      !offline &&
+      (turnedAway !== null || code === "undo_unsupported")
+    ) {
+      // Neither main nor an older relay could check the earlier attempt's receipt.
+      this.cannotConfirm(write, new Error(UNDO_UNCONFIRMED));
+    } else if (write.undo && refused && !offline) {
+      const reason =
+        code === "stale_record"
+          ? STALE_UNDO
+          : code === "undo_unsupported" && cause instanceof Error
+            ? cause.message
+            : UNDO_REFUSED;
+      this.drop(write, reason, { refused: true });
     } else if (code === "stale_record" && write.record) {
       this.outcome();
       // Theirs came after the version the host was sent.
@@ -2107,15 +2206,16 @@ export class WriteQueue {
         keep: true,
         denied: !write.doubted,
       });
-      reports?.onError(
-        open
-          ? "The Collection's rules changed. Check the records before making another change."
-          : write.doubted
-            ? `The rules of ${rules.tableName} changed before dohc could confirm a change. Open it to check its records.`
-            : `The rules of ${rules.tableName} changed, so dohc did not save the change. Open it to check its records.`,
-        cause,
-        null,
-      );
+      if (!write.undo)
+        reports?.onError(
+          open
+            ? "The Collection's rules changed. Check the records before making another change."
+            : write.doubted
+              ? `The rules of ${rules.tableName} changed before dohc could confirm a change. Open it to check its records.`
+              : `The rules of ${rules.tableName} changed, so dohc did not save the change. Open it to check its records.`,
+          cause,
+          null,
+        );
       for (const page of this.pages) page.host?.describe();
     } else {
       // The refused connection's words say the change didn't save, which only this try proves.
@@ -2142,7 +2242,9 @@ export class WriteQueue {
    */
   private read(row: TransactionalRow, seq: number): Known {
     const key = JSON.stringify(row.id);
-    for (const write of this.writes.filter((each) => each.record?.key === key && !each.restored)) {
+    for (const write of this.writes.filter(
+      (each) => each.record?.key === key && !each.restored && !each.undo,
+    )) {
       // The version may already hold a value its person has not seen, which it must not replace.
       const unseen = Object.entries(write.seen ?? {}).some(
         ([fieldId, seen]) =>
@@ -2224,7 +2326,7 @@ export class WriteQueue {
     for (const write of unsent)
       if (write.doubted || write.request) this.cannotConfirm(write, new Error(NOT_CONFIRMED));
       else {
-        dropped = true;
+        if (!write.undo) dropped = true;
         this.drop(write, reason, { refused: true });
       }
     if (dropped && report && this.rules)
@@ -2239,12 +2341,21 @@ export class WriteQueue {
   /** Drops a change that was never sent, and says so when no page is open to show why. */
   private dropUnsent(write: QueuedWrite, reason: string, rules: WriteQueueRules): void {
     this.drop(write, reason, { ranNothing: !write.doubted, keep: true, denied: !write.doubted });
-    if (this.pages.size === 0)
+    if (!write.undo && this.pages.size === 0)
       this.reports()?.onError(
         `dohc did not save a change to ${rules.tableName}. Open it to check its records.`,
         new Error(reason),
         null,
       );
+  }
+
+  private reportUndoFailure(reason: string, uncertain: boolean): void {
+    const words = undoFailure(reason, uncertain);
+    this.reports()?.onError(
+      this.pages.size ? words : `${this.rules!.tableName}: ${words}`,
+      new Error(words),
+      null,
+    );
   }
 
   /** Whether a change to the cell made after `order`, sent or kept, took its place. */
@@ -2253,7 +2364,10 @@ export class WriteQueue {
       (this.held.get(key)?.get(fieldId)?.order ?? 0) > order ||
       this.writes.some(
         (later) =>
-          later.order > order && later.record?.key === key && Object.hasOwn(later.values, fieldId),
+          !later.undo &&
+          later.order > order &&
+          later.record?.key === key &&
+          Object.hasOwn(later.values, fieldId),
       )
     );
   }
@@ -2284,6 +2398,13 @@ export class WriteQueue {
       denied?: boolean;
     } = {},
   ): void {
+    // Prior values belong only to the receipt. Never offer them as a draft or a conflict's Use mine.
+    if (write.undo) {
+      this.remove(write);
+      this.outcome();
+      this.reportUndoFailure(reason, !ranNothing && write.doubted === true);
+      return;
+    }
     // Kept, it never goes by itself again: the person was told that it did not save.
     const entry =
         keep && this.rules?.saveChanges ? this.entryOf({ ...write, doubted: true }) : null,
@@ -2431,7 +2552,10 @@ export class WriteQueue {
                     : undefined;
       if (typeof reason === "string") waits.set(write.id, reason);
       // An Undo never waits for longer than the save it was pressed in.
-      if (reason !== undefined || this.stopped) write.undoNext = undefined;
+      if (write.undoNext && write.undoNext.revisionSha256 !== this.rules?.revisionSha256) {
+        write.undoNext = undefined;
+        this.reportUndoFailure(UNDO_RULES_CHANGED, false);
+      } else if (reason !== undefined || this.stopped) write.undoNext = undefined;
       if (record === undefined) continue;
       for (const [field, typed] of Object.entries(write.values)) {
         // A value kept on the cell since shows over a change that was already on its way.
@@ -2457,7 +2581,7 @@ export class WriteQueue {
               ? {
                   state: "unconfirmed",
                   ...value,
-                  reason: NOT_CONFIRMED,
+                  reason: write.undo ? UNDO_UNCONFIRMED : NOT_CONFIRMED,
                   retry: () => this.retry(write.id),
                   discard: () => this.discard(write.id),
                 }

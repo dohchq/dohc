@@ -745,6 +745,7 @@ export async function createOwnerDatasetCopy(
       ...(result.profile === "bulk" ? { profile: result.profile } : {}),
       result: result.result,
       revision: result.revision,
+      ...(result.snapshotDigest ? { snapshotDigest: result.snapshotDigest } : {}),
       replayed: false as const,
     };
   };
@@ -1191,12 +1192,27 @@ export async function createOwnerDatasetCopy(
         },
         async invoke(input) {
           const admitted = await admit(input);
-          if (admitted.read)
+          if (admitted.read) {
+            if (input.historyUndo !== undefined || input.undoOf !== undefined)
+              throw new NothingSent({
+                code: "stale_record",
+                message:
+                  input.undoOf !== undefined
+                    ? "This operation no longer edits records. Refresh the Collection."
+                    : "This operation no longer edits records. Refresh History.",
+              });
+            const state = replica.state();
+            const includeSnapshot =
+              !input.agent &&
+              admitted.read.kind === "read" &&
+              state?.cursor.approvedRevisionHash === input.revisionSha256 &&
+              approvedHere(state.checkpoint)?.named.has(admitted.read.name);
             return {
-              ...(await runRead(admitted.read.name, input, signal)),
+              ...(await runRead(admitted.read.name, { ...input, includeSnapshot }, signal)),
               copy: admitted.copy,
               place,
             };
+          }
           return change(
             admitted.name,
             () => remote.invoke({ ...input, after: admitted.after }),

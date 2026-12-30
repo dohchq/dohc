@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OwnerAppPublicationResult } from "@dohc/cli/app-publication";
+import { DatasetResult } from "@dohc/cli/dataset";
 import type { AppDatasetCapability, DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -16,12 +17,13 @@ import { APPROVED_LISTS_WAIT_MS, AppWaitsError, type AppApprover } from "../work
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { generateDatasetSchemaChange } from "../workspaces/datasetSchemaChanges";
-import { createLocalAppStore } from "../workspaces/localAppStore";
+import { createLocalAppStore, MAX_LOCAL_APP_HISTORY_PER_ROOT } from "../workspaces/localAppStore";
 import { localDatasetAppStorage } from "../workspaces/localDatasetApps";
 import { STORE_PATH } from "../workspaces/localDatasetFolders";
 import { createLocalDatasetHost, type LocalDatasetHost } from "../workspaces/localDatasetHost";
 import { prepareLocalAppPublication } from "../workspaces/ownerAppPublication";
 import { createNoticeStore } from "../notices/noticeStore";
+import { createDatasetHandler } from "./datasetIpc";
 import { createLocalOwnerAppPublicationHandler } from "./localOwnerAppPublication";
 
 vi.mock("node:fs/promises", async (original) => ({
@@ -334,6 +336,57 @@ const prepareSource = (h: Awaited<ReturnType<typeof home>>) =>
       resolveDatasetRevision: async () => h.host.approvedArtifacts(id(1)).revision,
     },
   );
+
+it("names earlier app edits in local Collection History only while their exact versions remain", async () => {
+  const h = await home();
+  const history = createDatasetHandler({
+    withWorkspaceOperation: async (_caller, _workspaceId, work) => work(h.operation),
+    hostForWorkspace: async () => h.host,
+    withAdapter: async (_workspace, work) => work(sourceCaptureAdapter(h.files)),
+    flushSourceCapture: async () => ({ heldFiles: [], deferredWrites: [] }),
+    createSources: async () => {},
+    historyPeople: () => ({
+      ownerId: "person-local",
+      prepare() {},
+      person: () => "Someone",
+      agent: () => "Agent",
+    }),
+  });
+  const names = async () => {
+    const result = DatasetResult.parse(
+      await history("window", {
+        action: "history",
+        workspaceId: "w",
+        datasetPath: "costs/dataset.json",
+        limit: 10,
+      }),
+    );
+    if (result.kind !== "history") throw new Error("Expected Collection History.");
+    return result.entries.map((entry) => entry.by?.app);
+  };
+  const update = async (what?: string) => {
+    h.save([ADD]);
+    const published = await h.open(h.person);
+    if (published?.kind !== "published") throw new Error("Expected an approval.");
+    if (what)
+      await h.host.apps.request(published.publicationId, "invoke", {
+        authorityRevision: published.authorityRevision,
+        operation: "addCost",
+        idempotencyKey: what,
+        input: { values: { [id(4)]: what } },
+      });
+    return published.publicationId;
+  };
+  const first = await update("Train");
+  expect(await names()).toEqual(["app"]);
+  expect(await update("Hotel")).not.toBe(first);
+  expect(h.host.apps.heldDatasetApp(first)).toBeNull();
+  expect(await names()).toEqual(["app", "app"]);
+
+  // Once the oldest version is evicted, newer approvals of the same folder cannot name its edit.
+  for (let i = 0; i < MAX_LOCAL_APP_HISTORY_PER_ROOT; i++) await update();
+  expect(await names()).toEqual(["app", "an app"]);
+});
 
 describe("who may widen what an app reaches", () => {
   it("keeps the active access when an agent widens an app, is refused, and puts it back", async () => {

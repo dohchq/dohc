@@ -93,6 +93,7 @@ interface DatasetAccess {
   authorize(): void;
 }
 export interface DatasetInvocation extends DatasetAccess {
+  includeSnapshot?: boolean;
   profile?: "bulk";
   /** Recover the full host-approved schema, but grant the operation only tables. */
   restrictTables?: true;
@@ -113,8 +114,8 @@ export interface DatasetInvocation extends DatasetAccess {
   accountAndAttach?: CommitOperationInput["accountAndAttach"];
   /** Runs inside the commit transaction. A receipt replay never reaches it. */
   recordCommit?: (commit: Readonly<DatasetCommit>) => unknown;
-  /** Why the operation must not run on this input, or null. A receipt replay never reaches it. */
-  refuseInput?: (input: JsonValue) => AppOperationRefusal | null;
+  /** Check the same snapshot that prepare and commit expect. A receipt replay never reaches it. */
+  refuseInput?: (input: JsonValue, cursor: Readonly<DatasetCursor>) => AppOperationRefusal | null;
   /**
    * Why a write's result must not commit, or null. Called after the operation
    * runs and before its commit; a refusal rolls the write back like one the
@@ -172,6 +173,7 @@ export interface DatasetMigration extends DatasetAccess {
   accountStage?: (allocation: Readonly<CheckpointStageAllocation>) => unknown;
 }
 export interface DatasetInvocationResult {
+  snapshotDigest?: string;
   profile?: "bulk";
   /** Answers `changes` of an invoke. With `ids`, `result` holds only the changed rows. */
   changes?: AppBackendChanges;
@@ -1347,7 +1349,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           };
         }
       }
-      const refusedInput = input.refuseInput?.(input.input) ?? null;
+      const refusedInput = input.refuseInput?.(input.input, worker.cursor) ?? null;
       if (refusedInput !== null) throw new AppBackendRuntimeError(refusedInput);
       const prepared = await worker.runtime.prepare({
         expected: worker.cursor,
@@ -1372,6 +1374,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           ...(input.profile === "bulk" ? { profile: input.profile } : {}),
           result: prepared.result,
           revision: worker.cursor.revision,
+          ...(input.includeSnapshot ? { snapshotDigest: worker.cursor.digest } : {}),
           replayed: false,
           ...(prepared.metrics ? { metrics: prepared.metrics } : {}),
           changesetBytes: 0,
@@ -1541,7 +1544,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           continue;
         }
         try {
-          const refusedInput = input.refuseInput?.(row.input) ?? null;
+          const refusedInput = input.refuseInput?.(row.input, cursor) ?? null;
           if (refusedInput !== null) throw new AppBackendRuntimeError(refusedInput);
           const prepared = await worker.runtime.prepare({
             expected: cursor,

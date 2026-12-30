@@ -65,33 +65,56 @@ interface HistoryRules {
 type Edit = NonNullable<DatasetHistoryPage["entries"][number]["undo"]>;
 
 export interface HistoryRecords {
+  snapshotDigest?: string;
   tableId: string;
   fields: readonly TransactionalField[];
   rows: ReadonlyMap<string, TransactionalRow>;
 }
 
-function EditValues({
+function EditDetails({
   undo,
+  snapshotDigest,
   rules,
   records,
-}: Pick<CollectionHistoryPanelProps, "records" | "rules"> & { undo: Edit }) {
-  // A newer loaded value isn't evidence of what this edit saved.
-  const row = records?.rows.get(JSON.stringify(undo.recordId));
-  const compare =
-    row?.version === undo.expectedVersion &&
+  disabled,
+  onUndo,
+}: Pick<CollectionHistoryPanelProps, "records" | "rules"> & {
+  undo: Edit;
+  snapshotDigest?: string;
+  disabled: boolean;
+  onUndo(): void;
+}) {
+  const recordId = JSON.stringify(undo.recordId);
+  const row = records?.rows.get(recordId);
+  const matches =
+    snapshotDigest &&
+    snapshotDigest === records?.snapshotDigest &&
+    row?.id === undo.recordId &&
     records &&
     rules?.revisionSha256 === undo.revisionSha256 &&
     rules.operations.some(
-      (op) => op.operationId === undo.operationId && op.tableId === records.tableId,
-    ) &&
+      (op) =>
+        op.kind === "edit" && op.operationId === undo.operationId && op.tableId === records.tableId,
+    );
+  // A newer version rules out Undo, but can't tell us the title or values this edit saved.
+  const newer = matches && row.version > undo.expectedVersion;
+  const compare =
+    matches &&
+    undo.eventDigest &&
+    row.version === undo.expectedVersion &&
     undo.fields.every(
       ({ fieldId }) =>
         row.values[fieldId] !== undefined &&
         records.fields.some((field) => field.fieldId === fieldId && supportsInput(field)),
     );
   const title = compare && recordTitle(row, records.fields);
-  return (
+  const values = (
     <table className="w-full table-fixed text-left [overflow-wrap:anywhere]">
+      {!compare && (
+        <caption className="pb-2 text-left text-muted">
+          Record ID <code className="whitespace-pre-wrap">{recordId}</code>
+        </caption>
+      )}
       {title && (
         <caption className="pb-2 text-left text-[13px] font-medium">
           <span className="line-clamp-2" title={title}>
@@ -130,6 +153,28 @@ function EditValues({
         ))}
       </tbody>
     </table>
+  );
+  return (
+    <div className="my-3 flex flex-col gap-3 rounded-lg border border-line bg-bg p-3 text-[12px]">
+      {values}
+      <div className="flex flex-wrap items-center gap-3 border-t border-line pt-3">
+        <span className="min-w-32 flex-1 text-muted">
+          {newer
+            ? "A newer version for this record ID blocks Undo."
+            : !undo.eventDigest
+              ? "The record changed or its history could not be verified. Undo is unavailable."
+              : "A newer edit to this record will block Undo."}
+        </span>
+        <SecondaryButton
+          className="flex items-center gap-1.5"
+          disabled={disabled || newer || !undo.eventDigest}
+          onClick={onUndo}
+        >
+          <Undo2 size={14} strokeWidth={1.9} aria-hidden />
+          Undo edit
+        </SecondaryButton>
+      </div>
+    </div>
   );
 }
 
@@ -394,39 +439,33 @@ function History(props: CollectionHistoryPanelProps) {
                 />
               )}
               {entry.undo && props.onUndo && (
-                <div className="my-3 flex flex-col gap-3 rounded-lg border border-line bg-bg p-3 text-[12px]">
-                  <EditValues undo={entry.undo} rules={props.rules} records={props.records} />
-                  <div className="flex flex-wrap items-center gap-3 border-t border-line pt-3">
-                    <span className="min-w-32 flex-1 text-muted">
-                      A newer edit to this record will block Undo.
-                    </span>
-                    <SecondaryButton
-                      className="flex items-center gap-1.5"
-                      disabled={busy || props.undoBusy || props.pendingUndo != null}
-                      onClick={() => {
-                        const reverse = entry.undo!;
-                        props.onUndo?.({
-                          workspaceId: props.workspaceId,
-                          datasetId: props.datasetId,
-                          revision: reverse.revision,
-                          revisionSha256: reverse.revisionSha256,
-                          operationId: reverse.operationId,
-                          idempotencyKey: crypto.randomUUID(),
-                          input: {
-                            id: reverse.recordId,
-                            expectedVersion: reverse.expectedVersion,
-                            values: Object.fromEntries(
-                              reverse.fields.map((field) => [field.fieldId, field.value]),
-                            ),
-                          },
-                        });
-                      }}
-                    >
-                      <Undo2 size={14} strokeWidth={1.9} aria-hidden />
-                      Undo edit
-                    </SecondaryButton>
-                  </div>
-                </div>
+                <EditDetails
+                  undo={entry.undo}
+                  snapshotDigest={page.snapshotDigest}
+                  rules={props.rules}
+                  records={props.records}
+                  disabled={busy || props.undoBusy || props.pendingUndo != null}
+                  onUndo={() => {
+                    const reverse = entry.undo!;
+                    if (!reverse.eventDigest) return;
+                    props.onUndo?.({
+                      workspaceId: props.workspaceId,
+                      datasetId: props.datasetId,
+                      revision: reverse.revision,
+                      revisionSha256: reverse.revisionSha256,
+                      operationId: reverse.operationId,
+                      historyUndo: { revision: entry.revision, digest: reverse.eventDigest },
+                      idempotencyKey: crypto.randomUUID(),
+                      input: {
+                        id: reverse.recordId,
+                        expectedVersion: reverse.expectedVersion,
+                        values: Object.fromEntries(
+                          reverse.fields.map((field) => [field.fieldId, field.value]),
+                        ),
+                      },
+                    });
+                  }}
+                />
               )}
               <details className="mt-3">
                 <summary className="cursor-pointer text-[12px] text-muted">

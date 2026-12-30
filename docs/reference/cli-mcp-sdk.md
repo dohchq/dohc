@@ -2922,7 +2922,7 @@ Reads from the Collection's authority: when place.kind is server, headRevision i
 - `limit`: `integer`
 - `tables`: `boolean`
 
-Returns `{ kind: "history", datasetId, name?, lineage?, olderRecordedAtMs?, archived?, headRevision, entries: { revision, operation, callerReference, recordedAtMs, approvedRevisionHash, changesetBytes, attachmentCount, tableIds?, undo?, automation?, approvalAgent?, actor?, by?, schema? }[], nextBeforeRevision, place?: { kind: "here" } | { kind: "server", host } }`.
+Returns `{ kind: "history", datasetId, name?, lineage?, olderRecordedAtMs?, archived?, headRevision, snapshotDigest?, entries: { revision, operation, callerReference, recordedAtMs, approvedRevisionHash, changesetBytes, attachmentCount, tableIds?, undo?, automation?, approvalAgent?, actor?, by?, schema? }[], nextBeforeRevision, place?: { kind: "here" } | { kind: "server", host } }`.
 
 #### `dohc dataset watch`
 
@@ -3397,7 +3397,7 @@ For example: {"workspaceId":"...","datasetPath":"tasks/dataset.json","operation"
 - `input`: `any JSON`
 - `idempotencyKey`: `string`
 
-Returns `{ kind: "invoked", result, profile?: "bulk", revision, replayed, copy?: { offline, savedAtMs, coverage?: "saved-pages", host?, signedOut?: true, updateFailed?: true }, place?: { kind: "here" } | { kind: "server", host } }` or `{ kind: "refused", code, message }`.
+Returns `{ kind: "invoked", result, snapshotDigest?, profile?: "bulk", revision, replayed, copy?: { offline, savedAtMs, coverage?: "saved-pages", host?, signedOut?: true, updateFailed?: true }, place?: { kind: "here" } | { kind: "server", host } }` or `{ kind: "refused", code, message }`.
 
 #### `dohc dataset invoke`
 
@@ -3415,7 +3415,7 @@ Use describe to find approved operation IDs and whether each operation is readOn
 - `idempotencyKey`: `string`. Required.
 - `invocationId`: `UUID`
 
-Returns `{ kind: "invoked", result, profile?: "bulk", revision, replayed, copy?: { offline, savedAtMs, coverage?: "saved-pages", host?, signedOut?: true, updateFailed?: true }, place?: { kind: "here" } | { kind: "server", host } }` or `{ kind: "refused", code, message }`.
+Returns `{ kind: "invoked", result, snapshotDigest?, profile?: "bulk", revision, replayed, copy?: { offline, savedAtMs, coverage?: "saved-pages", host?, signedOut?: true, updateFailed?: true }, place?: { kind: "here" } | { kind: "server", host } }` or `{ kind: "refused", code, message }`.
 
 #### `dohc dataset invokeMany`
 

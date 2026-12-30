@@ -837,7 +837,7 @@ const madeBy = {
   account: z.string().max(200).nullable().optional(),
   onlyHere: z.literal(true).optional(),
 };
-export const DesktopDatasetRequest = z.union([
+const windowRequest = z.union([
   z.discriminatedUnion("action", [
     datasetAction({ ...uploadFields, bytes: rawBytes, ...madeBy }),
     datasetAction({ ...DATASET_RULE_OPTIONS.invokeMany.shape, ...madeBy }),
@@ -850,7 +850,15 @@ export const DesktopDatasetRequest = z.union([
       ...DATASET_RULE_OPTIONS.approveMigration.shape,
       onlyIfUnused: z.literal(true).optional(),
     }),
-    datasetAction({ ...DATASET_RULE_OPTIONS.invoke.shape, ...madeBy }),
+    datasetAction({
+      ...DATASET_RULE_OPTIONS.invoke.shape,
+      ...madeBy,
+      undoOf: identity.optional(),
+      historyUndo: z
+        .object({ revision: z.number().int().positive().safe(), digest: sha256 })
+        .strict()
+        .optional(),
+    }),
     historyRestoreRequest.extend({
       undoRemoval: identity.optional(),
       reviewRemovedField: z.literal(true).optional(),
@@ -880,9 +888,17 @@ export const DesktopDatasetRequest = z.union([
   DatasetCallRequest,
   z.discriminatedUnion("action", [
     ReceivedListRequest.options[0],
-    ReceivedListRequest.options[1].extend({ account: madeBy.account }),
+    ReceivedListRequest.options[1].extend({ account: madeBy.account, undoOf: identity.optional() }),
   ]),
 ]);
+export const DesktopDatasetRequest = windowRequest.refine(
+  (request) =>
+    request.action !== "invoke" ||
+    request.undoOf === undefined ||
+    (request.undoOf !== request.idempotencyKey &&
+      !("historyUndo" in request && request.historyUndo !== undefined)),
+  "Use a new retry key for Undo and choose only one edit to undo.",
+);
 export type DesktopDatasetRequest = z.infer<typeof DesktopDatasetRequest>;
 /** One for each table, and one for the actions that stop asking a person. */
 const preparationWarnings = z
@@ -977,6 +993,7 @@ export type DatasetCopyStatus = z.infer<typeof DatasetCopyStatus>;
 export const DatasetInvocationResult = z
   .object({
     result: z.custom<AppBackendJson>((value) => value !== undefined),
+    snapshotDigest: sha256.optional(),
     profile: z.literal("bulk").optional(),
     revision: z.number().int().nonnegative(),
     replayed: z.boolean(),
@@ -1020,6 +1037,8 @@ export const DatasetBatchOutcome = z
   .strict();
 const DatasetHistoryUndo = z
   .object({
+    /** Present only if this edit still identifies the current record. */
+    eventDigest: sha256.optional(),
     operationId: identity,
     ...revisionFields,
     recordId: z.union([z.string().min(1).max(512), z.number().int().safe()]),
@@ -1050,6 +1069,7 @@ export const DatasetHistoryPage = z
     olderRecordedAtMs: z.number().int().nullable().optional(),
     archived: z.boolean().optional(),
     headRevision: z.number().int().nonnegative(),
+    snapshotDigest: sha256.optional(),
     entries: z
       .array(
         z

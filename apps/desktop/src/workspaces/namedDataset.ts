@@ -6,7 +6,7 @@ import {
 import { recordedShareSelector } from "./shareViewRecords";
 import { SHARE_VIEW_REOPEN_MESSAGE, shareViewIdentityIsIntact } from "./shareViewMarker";
 import type { CloudCredentials } from "./cloudCredentialStore";
-import { readDatasetResponse } from "../ipc/readDatasetResponse";
+import { InvalidDatasetRequestError, readDatasetResponse } from "../ipc/readDatasetResponse";
 import { DatasetInvocationResult } from "@dohc/cli/dataset";
 import { parseDatasetDescription } from "@dohc/security-contract/dataset";
 import type { NamedDatasetPageCache } from "./namedDatasetCache";
@@ -118,8 +118,11 @@ export function createNamedDatasetData(input: {
   async function request<T>(
     read: (remote: OwnerDatasetData) => Promise<T>,
     savedPage?: { key: unknown; parse(value: unknown): T },
-    // Whether the caller asked for something other than what the refusal is about, so it must hear of it.
-    tellsRefusal = false,
+    options: {
+      // Whether the caller asked for something other than what the refusal is about, so it must hear of it.
+      tellsRefusal?: boolean;
+      undo?: boolean;
+    } = {},
   ) {
     current();
     const epoch = await cache.begin();
@@ -143,8 +146,18 @@ export function createNamedDatasetData(input: {
           if ([401, 403, 404, 409].includes(response.status)) {
             await cache.clear();
             if (response.status === 409) await readDatasetResponse(response, action, input.signal);
-            if (tellsRefusal) onAccessChanged?.();
+            if (options.tellsRefusal) onAccessChanged?.();
             throw Error("Collection access or rules changed. Reconnect and refresh this view.");
+          }
+          if (options.undo && response.status === 400) {
+            // Preserve the old relay's strict rejection for the invoke handler. A proxy's
+            // own 400 or an unreadable reply says nothing about whether Undo ran.
+            const signal = init.signal ?? input.signal;
+            await readDatasetResponse(response, action, signal).catch((error: unknown) => {
+              signal.throwIfAborted();
+              if (error instanceof InvalidDatasetRequestError) throw error;
+            });
+            signal.throwIfAborted();
           }
           if (!response.ok)
             throw Object.assign(
@@ -192,7 +205,7 @@ export function createNamedDatasetData(input: {
     const result = await request(
       (remote) => remote.describe(datasetId),
       { key: ["describe", datasetId], parse: parseDatasetDescription },
-      tellsRefusal,
+      { tellsRefusal },
     );
     return { dataset: result.value, copy: result.copy };
   };
@@ -216,6 +229,7 @@ export function createNamedDatasetData(input: {
         ? parseDatasetDescription(description)
         : (await inspectFor(invocation.datasetId, true)).dataset;
       const eligible =
+        invocation.undoOf === undefined &&
         dataset.revision === invocation.revision &&
         dataset.revisionSha256 === invocation.revisionSha256 &&
         dataset.operations.some(
@@ -235,7 +249,7 @@ export function createNamedDatasetData(input: {
           return invoked;
         },
         eligible ? { key, parse: (value) => DatasetInvocationResult.parse(value) } : undefined,
-        true,
+        { tellsRefusal: true, undo: invocation.undoOf !== undefined },
       );
       current();
       invocation.signal?.throwIfAborted();

@@ -109,10 +109,9 @@ it("offers Undo only on the card whose record changed", async () => {
   expect(within(screen.getByTestId("card-1")).queryByRole("button", button)).toBeNull();
   fireEvent.click(undo);
   await screen.findByText(decision);
-  expect(main.asked[1]?.input).toMatchObject({
-    id: 0,
-    expectedVersion: 4,
-    values: { Name: decision },
+  expect(main.asked[1]).toMatchObject({
+    undoOf: main.asked[0]!.idempotencyKey,
+    input: { id: 0, expectedVersion: 4, values: { Name: decision } },
   });
 });
 

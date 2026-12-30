@@ -5,8 +5,10 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  KeptOfflineWriteSchema,
   MAX_OFFLINE_WRITES_BYTES,
   MAX_OFFLINE_WRITES_PER_TABLE,
+  OfflineCollectionWritesDelta,
   type PersistedOfflineWrite,
 } from "../ipc/offlineCollectionWritesContract";
 import { createTestScratch } from "./testTemp";
@@ -202,6 +204,96 @@ describe("the list changes kept on this computer", () => {
   });
 });
 
+describe("offline Undo", () => {
+  const queued = {
+    ...write(2),
+    record: { id: "B19", key: "B19" },
+    name: "Blue mug",
+    values: { pickup: { value: "Mon AM", under: { ...field, fieldId: "pickup", name: "Pickup" } } },
+    undo: true,
+    undoOf: keyOf(40),
+    undoRevisionSha256: "a".repeat(64),
+  };
+  const request = {
+    ...sent(2).sentRequest!,
+    input: { id: "B19", expectedVersion: 2, values: { pickup: "Mon AM" } },
+    undoOf: queued.undoOf,
+    revisionSha256: queued.undoRevisionSha256,
+  };
+  const pending = { ...queued, sent: 2, uncertain: true as const, sentRequest: request };
+  const version = async () => JSON.parse(await readFile(join(dir, NEW), "utf8")).version;
+
+  it("keeps the original edit and exact retry across restarts, using v3 only while needed", async () => {
+    await open().save("t", OfflineCollectionWritesDelta.parse(put(queued, write(1))));
+    await restart();
+    const later = open({ hostEpoch: () => "epoch-b" });
+    expect(await later.read("t", signal)).toStrictEqual([
+      { ...write(1), hostEpoch: "epoch-a" },
+      { ...queued, hostEpoch: "epoch-a" },
+    ]);
+    expect(await version()).toBe(3);
+    await later.save("t", OfflineCollectionWritesDelta.parse(put(pending)));
+    await later.save("other", put(write(3)));
+    await restart();
+    expect(await version()).toBe(3);
+    expect(await open().read("t", signal)).toStrictEqual([
+      { ...write(1), hostEpoch: "epoch-a" },
+      { ...pending, hostEpoch: "epoch-a" },
+    ]);
+    await open().save("t", remove(2), { removeOnly: true });
+    await restart();
+    expect(await version()).toBe(2);
+    expect(await ids()).toEqual([1]);
+    expect(await ids(open(), "other")).toEqual([3]);
+  });
+
+  it("rejects partial or mismatched Undo details both from a window and on disk", () => {
+    for (const entry of [
+      { ...queued, undo: false },
+      { ...queued, kind: "create" },
+      { ...queued, record: null },
+      { ...queued, undoOf: queued.key },
+      { ...queued, undoOf: "bad" },
+      { ...queued, undoOf: undefined },
+      { ...queued, undoRevisionSha256: undefined },
+      { ...queued, undoRevisionSha256: "bad" },
+      { ...write(2), sentRequest: request },
+      { ...pending, sentRequest: { ...request, idempotencyKey: keyOf(9) } },
+      { ...pending, sentRequest: { ...request, undoOf: undefined } },
+      { ...pending, sentRequest: { ...request, undoOf: keyOf(9) } },
+      { ...pending, sentRequest: { ...request, revisionSha256: "b".repeat(64) } },
+    ]) {
+      expect(OfflineCollectionWritesDelta.safeParse({ put: [entry], remove: [] }).success).toBe(
+        false,
+      );
+      expect(KeptOfflineWriteSchema.safeParse({ ...entry, hostEpoch: null }).success).toBe(false);
+    }
+  });
+
+  it("preserves legacy Undo with and without a sent request alongside ordinary changes in v1 and v2", async () => {
+    const entries = [{ ...write(1), undo: true }, write(2), { ...sent(3), undo: true }];
+    const writes = entries.map(({ order: _, ...entry }) => entry);
+    const hostEpoch = "epoch-old";
+    await writeFile(
+      join(dir, OLD),
+      JSON.stringify({
+        version: 1,
+        binding: "owner",
+        tables: { t: { hostEpoch, writes } },
+      }),
+    );
+    const expected = entries.map((entry) => ({ ...entry, hostEpoch }));
+    expect(await open().read("t", signal)).toStrictEqual(expected);
+    expect(await version()).toBe(2);
+    await restart();
+    expect(await open().read("t", signal)).toStrictEqual(expected);
+    await open().save("other", put({ ...queued, key: keyOf(4) }));
+    await restart();
+    expect(await version()).toBe(3);
+    expect(await open().read("t", signal)).toStrictEqual(expected);
+  });
+});
+
 describe("the limits", () => {
   it("keep what fits and name each change that doesn't, with the limit and the count", async () => {
     const store = open();
@@ -347,7 +439,7 @@ describe("a file dohc can't read", () => {
   });
 
   it("stays where it is when a newer dohc wrote it", async () => {
-    const content = '{"version":3,"binding":"owner","tables":{}}';
+    const content = '{"version":4,"binding":"owner","tables":{}}';
     await writeFile(join(dir, NEW), content);
     await expect(open().save("t", put(write(1)))).rejects.toThrow("Update dohc");
     expect(await readdir(dir)).toEqual([NEW]);

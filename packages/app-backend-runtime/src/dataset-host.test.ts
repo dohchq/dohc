@@ -6,13 +6,16 @@ import {
 } from "@dohc/security-contract/dataset-operations";
 import { generateDatasetSchema } from "@dohc/security-contract/dataset-schema";
 import type { JsonValue } from "./protocol.js";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import type { DatasetDefinition } from "@dohc/security-contract/dataset";
+import {
+  describeDatasetRevision,
+  operationSourceToApprove,
+} from "@dohc/security-contract/dataset-artifacts";
+import { parseDatasetDefinition, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { createDatasetJournal } from "./journal.ts";
 import { createDatasetSupervisor } from "./supervisor.ts";
 import {
@@ -25,6 +28,10 @@ import {
 } from "./dataset-host.ts";
 import { createDatasetAttempts } from "./dataset-attempts.ts";
 import { recoveryManifestSha256 } from "./recovery.ts";
+import { parseRecoveryJournalRecord } from "./recovery-record.ts";
+import { updateOnlyProposal } from "./persistent-protocol.ts";
+import { decodeChangeset } from "./dataset-change-facts.ts";
+import { compileDatasetOperations } from "./dataset-compiler.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -392,24 +399,35 @@ it("never lets a link or named caller discover or run a webhook action", async (
   expect(f.host.history("owner", scope).entries).toEqual([]);
 });
 type Context = "owner" | "helper" | "friend";
-async function fixture(overrides: Partial<DatasetHostOptions<Context>> = {}, maxWorkers?: number) {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-dataset-host-"));
+async function fixture(
+  overrides: Partial<DatasetHostOptions<Context>> = {},
+  maxWorkers?: number,
+  reopen?: string,
+) {
+  const directory = reopen ?? (await mkdtemp(join(tmpdir(), "dohc-dataset-host-")));
+  if (!reopen)
+    cleanups.push(() =>
+      rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 }),
+    );
   const db = new DatabaseSync(join(directory, "host.sqlite"));
-  db.exec(
-    "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; CREATE TABLE permissions(user TEXT PRIMARY KEY,active INTEGER); INSERT INTO permissions VALUES('owner',1),('helper',1),('friend',1); COMMIT;",
-  );
+  db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
+  if (!reopen)
+    db.exec(
+      "BEGIN IMMEDIATE; CREATE TABLE permissions(user TEXT PRIMARY KEY,active INTEGER); INSERT INTO permissions VALUES('owner',1),('helper',1),('friend',1); COMMIT;",
+    );
   const transaction = transactions(db);
   const journal = createDatasetJournal({ db, transaction });
   const supervisor = await createDatasetSupervisor({
     journal,
-    directory: privateFolder(join(directory, "workers")),
+    directory: privateFolder(join(directory, reopen ? "new-workers" : "workers")),
     maxWorkers,
   });
-  cleanups.push(async () => {
+  const close = async () => {
+    if (!db.isOpen) return;
     await supervisor.close();
     db.close();
-    await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
-  });
+  };
+  cleanups.push(close);
   const host = createDatasetHost<Context>({
     db,
     transaction,
@@ -469,7 +487,18 @@ async function fixture(overrides: Partial<DatasetHostOptions<Context>> = {}, max
       idempotencyKey: "request",
       ...(appId ? { access: { kind: "app" as const, appId } } : {}),
     });
-  return { host, db, journal, supervisor, activate, invoke, binding, transaction };
+  return {
+    host,
+    db,
+    journal,
+    supervisor,
+    activate,
+    invoke,
+    binding,
+    transaction,
+    directory,
+    close,
+  };
 }
 
 it("requires an archived Collection and current owner review of both data and affected apps before permanent deletion", async () => {
@@ -623,73 +652,764 @@ it("pages owner-only saved-operation metadata without receipts, payloads, or pri
     "You do not have access to this Collection.",
   );
 });
-it("recovers an explicitly reversible edit from durable history and refuses undo after a later edit", async () => {
-  const f = await fixture();
-  const reversible = structuredClone(definition);
-  reversible.operations.find((operation) => operation.kind === "edit")!.reversible = true;
-  const sql =
-    "CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL,secret TEXT NOT NULL,version INTEGER NOT NULL);";
-  const source = `globalThis.operations={
-    create(ctx,input){ctx.db.execute('INSERT INTO items VALUES(?,?,?,1)',['record',input.value,'private']);return {id:'record',version:1};},
+it.each([
+  ["binary text", "id TEXT PRIMARY KEY NOT NULL", ""],
+  ["unproven key with NOCASE", "id TEXT PRIMARY KEY NOT NULL COLLATE NOCASE", ""],
+  ["unproven key with RTRIM", "id TEXT PRIMARY KEY NOT NULL COLLATE RTRIM", ""],
+  [
+    "unproven key with different column and index collations",
+    "id TEXT NOT NULL COLLATE NOCASE",
+    ", PRIMARY KEY(id COLLATE BINARY)",
+  ],
+  ["unproven key on another column", "id TEXT NOT NULL UNIQUE", ", PRIMARY KEY(secret)"],
+])(
+  "recovers an explicitly reversible edit from durable history with %s",
+  async (scenario, key, constraint) => {
+    const f = await fixture(undefined, 1);
+    const reversible = structuredClone(definition);
+    reversible.operations.find((operation) => operation.kind === "edit")!.reversible = true;
+    reversible.operations.push({
+      ...reversible.operations[0]!,
+      operationId: id(10),
+      name: "annotate",
+      kind: "action",
+      access: "owner",
+      fieldIds: [],
+    });
+    const sql = `CREATE TABLE items(${key},value TEXT NOT NULL,secret TEXT NOT NULL,version INTEGER NOT NULL${constraint});`;
+    // A different physical key must fail even when its value looks exactly like the record id.
+    const secret = constraint === ", PRIMARY KEY(secret)" ? "record" : "private";
+    const source = `globalThis.operations={
+    create(ctx,input){ctx.db.execute('INSERT INTO items VALUES(?,?,?,1)',['record',input.value,'${secret}']);return {id:'record',version:1};},
+    annotate(ctx){ctx.db.execute("UPDATE items SET secret='note' WHERE id='record'");return {};},
     edit(ctx,input){const row=ctx.db.query('SELECT value,version FROM items WHERE id=?',[input.id])[0];
       if(!row||row.version!==input.expectedVersion)ctx.refuse('conflict','The record changed.');
       ctx.db.execute('UPDATE items SET value=?,version=version+1 WHERE id=?',[input.values['${id(4)}'],input.id]);
       return {id:input.id,version:row.version+1,priorValues:{'${id(4)}':row.value}};}
   };`;
+    const revision = describeDatasetRevision({
+      definition: reversible,
+      revision: 1,
+      schemaSql: sql,
+      operationSource: source,
+    });
+    await f.host.activate("owner", {
+      workspaceId: scope.workspaceId,
+      revision,
+      schemaSql: sql,
+      operationSource: source,
+    });
+    const call = (
+      operationId: string,
+      input: import("./protocol.js").JsonValue,
+      idempotencyKey: string,
+    ) =>
+      f.host.invoke("owner", {
+        ...scope,
+        revision: 1,
+        revisionSha256: revision.revisionSha256,
+        operationId,
+        input,
+        idempotencyKey,
+      });
+    await call(id(6), { value: "Alice" }, "create");
+    await call(id(8), { id: "record", expectedVersion: 1, values: { [id(4)]: "Alicia" } }, "edit");
+    const reopened = createDatasetHost({
+      db: f.db,
+      transaction: f.transaction,
+      journal: f.journal,
+      supervisor: f.supervisor,
+      resolveAuthority() {
+        return { principalKey: "owner", caller: { kind: "owner", userId: "owner" } };
+      },
+      accountCreation() {},
+    });
+    const history = reopened.history("owner", scope);
+    expect(history.entries[1]!.undo).toBeUndefined();
+    const undo = history.entries[0]!.undo!;
+    expect(undo).toMatchObject({
+      recordId: "record",
+      expectedVersion: 2,
+      fields: [{ fieldId: id(4), name: "Value", value: "Alice" }],
+    });
+    expect(JSON.stringify(undo)).not.toContain("private");
+    const input = {
+      id: undo.recordId,
+      expectedVersion: undo.expectedVersion,
+      values: Object.fromEntries(undo.fields.map((field) => [field.fieldId, field.value])),
+    };
+    const digest = f.journal.cursorAt({ scope, revision: 2, authorize() {} })!.digest;
+    const reverse = () =>
+      reopened.invoke("owner", {
+        ...scope,
+        revision: 1,
+        revisionSha256: revision.revisionSha256,
+        operationId: undo.operationId,
+        input,
+        idempotencyKey: "undo",
+        historyUndo: { revision: 2, digest },
+      });
+    if (scenario !== "binary text") {
+      expect(undo).not.toHaveProperty("eventDigest");
+      await expect(reverse()).rejects.toMatchObject({ refusal: { code: "stale_record" } });
+      return;
+    }
+    expect(undo).toHaveProperty("eventDigest", digest);
+    await reverse();
+    await expect(call(undo.operationId, input, "stale-undo")).rejects.toMatchObject({
+      refusal: { code: "conflict" },
+    });
+    // The operation uses its own version convention. Without a known version
+    // column, even a change to another field on this record must block Undo.
+    expect(reopened.history("owner", scope).entries[0]!.undo).toHaveProperty("eventDigest");
+    await call(id(10), {}, "annotate");
+    expect(reopened.history("owner", scope).entries[1]!.undo).not.toHaveProperty("eventDigest");
+  },
+);
+
+async function historyFixture(
+  rules: DatasetDefinition,
+  schemaSql: string,
+  operationSource: string,
+) {
+  const f = await fixture({ compileOperations: compileDatasetOperations }, 1);
   const revision = describeDatasetRevision({
-    definition: reversible,
+    definition: rules,
     revision: 1,
-    schemaSql: sql,
-    operationSource: source,
+    schemaSql,
+    operationSource,
+  });
+  const key = { ...scope, datasetId: rules.datasetId };
+  await f.host.activate("owner", {
+    workspaceId: key.workspaceId,
+    revision,
+    schemaSql,
+    operationSource,
+  });
+  const operation = (name: string) => rules.operations.find((op) => op.name === name)!;
+  const invoke = (
+    name: string,
+    input: JsonValue,
+    historyUndo?: { revision: number; digest: string },
+    retry?: { idempotencyKey: string; undoOf?: string },
+  ) =>
+    f.host.invoke("owner", {
+      ...key,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationId: operation(name).operationId,
+      input,
+      idempotencyKey: crypto.randomUUID(),
+      ...retry,
+      historyUndo,
+    });
+  const edit = (name: string, recordId: string | number, value: string) =>
+    invoke(name, {
+      id: recordId,
+      expectedVersion: 1,
+      values: { [operation(name).fieldIds[0]!]: value },
+    });
+  const proof = (revision: number) => ({
+    revision,
+    digest: f.journal.cursorAt({ scope: key, revision, authorize() {} })!.digest,
+  });
+  const history = (revision: number) =>
+    f.host.history("owner", key).entries.find((entry) => entry.revision === revision)!.undo;
+  async function undo(revision: number, name: string, recordId: string | number, previous: string) {
+    const fieldId = operation(name).fieldIds[0]!;
+    const saved = proof(revision);
+    // Exercise the host with the actual journal cursor even if History lost the proof.
+    expect.soft(history(revision)).toMatchObject({
+      recordId,
+      expectedVersion: 2,
+      eventDigest: saved.digest,
+      fields: [{ fieldId, value: previous }],
+    });
+    return invoke(
+      name,
+      { id: recordId, expectedVersion: 2, values: { [fieldId]: previous } },
+      saved,
+    );
+  }
+  const rows = async (sql: string) => (await f.host.querySql("owner", { ...key, sql })).rows;
+  return { operation, invoke, edit, history, proof, undo, rows, journal: f.journal, key };
+}
+
+async function exampleHistory(folder: string, operations = "operations.js") {
+  const file = (name: string) =>
+    readFile(new URL(`../../../examples/${folder}/${name}`, import.meta.url), "utf8");
+  const rules = parseDatasetDefinition(JSON.parse(await file("dataset.json")), {
+    descriptorPath: `${folder}/dataset.json`,
+  });
+  const schemaSql = await file("schema.sql");
+  const operationSource = await file(operations);
+  return historyFixture(
+    rules,
+    schemaSql,
+    operationSourceToApprove({ definition: rules, schemaSql, operationSource }, null),
+  );
+}
+
+it("undoes the shipped Workshop Island wrapped rewrite on an integer primary key", async () => {
+  const island = await exampleHistory("workshop-island");
+  const word = island.operation("rewrite").fieldIds[0]!;
+  await island.invoke(
+    "rewrite",
+    { id: 2, expectedVersion: 1, values: { [word]: "timber" } },
+    undefined,
+    { idempotencyKey: "rewrite" },
+  );
+  await expect(
+    island.invoke(
+      "rewrite",
+      { id: "2", expectedVersion: 2, values: { [word]: "plank" } },
+      undefined,
+      { idempotencyKey: "wrong-key-type", undoOf: "rewrite" },
+    ),
+  ).rejects.toMatchObject({ refusal: { code: "stale_record" } });
+  const restored = await island.undo(1, "rewrite", 2, "plank");
+  expect(restored.result).toMatchObject({ id: 2, version: 3, priorValues: { [word]: "timber" } });
+});
+
+it("undoes the Workshop Island compass after the map and embers separately turn to ash", async () => {
+  const island = await exampleHistory("workshop-island");
+  await island.edit("rewrite", 7, "ash");
+  expect(island.history(1)).toHaveProperty("eventDigest", island.proof(1).digest);
+  await island.edit("rewrite", 8, "ash");
+  await island.edit("rewrite", 9, "ash");
+  const things =
+    "SELECT line,word,_record_version FROM things WHERE line BETWEEN 7 AND 9 ORDER BY line";
+  expect(await island.rows(things)).toEqual([
+    [7, "ash", 2],
+    [8, "ash", 2],
+    [9, "ash", 2],
+  ]);
+  await island.undo(1, "rewrite", 7, "compass");
+  expect(await island.rows(things)).toEqual([
+    [7, "compass", 3],
+    [8, "ash", 2],
+    [9, "ash", 2],
+  ]);
+});
+
+it("undoes a Workshop Island word without moving the thing back to the shelf", async () => {
+  const island = await exampleHistory("workshop-island");
+  await island.edit("rewrite", 7, "ash");
+  expect(island.history(1)).toHaveProperty("eventDigest", island.proof(1).digest);
+  await island.invoke("move", { line: 7, version: 2, from: "shelf", to: "pack" });
+  const compass = "SELECT word,place,_record_version FROM things WHERE line=7";
+  expect(await island.rows(compass)).toEqual([["ash", "pack", 2]]);
+  const [move] = island.journal.exportPage({
+    scope: island.key,
+    through: island.journal.head(island.key, () => {}).cursor,
+    afterRevision: 1,
+    authorize() {},
+  });
+  if (move?.kind !== "event") throw Error("Missing move.");
+  expect(updateOnlyProposal(move.proposalId)).toBe(true);
+  expect(parseRecoveryJournalRecord(JSON.parse(JSON.stringify(move)))).toEqual(move);
+  const legacy = move.proposalId.slice(3);
+  expect(() => parseRecoveryJournalRecord({ ...move, proposalId: legacy })).toThrow(
+    "digest differs",
+  );
+
+  await island.undo(1, "rewrite", 7, "compass");
+  expect(await island.rows(compass)).toEqual([["compass", "pack", 3]]);
+
+  // An older worker's plain ID cannot rule out a hidden replacement during
+  // this edit, either of its own row or of the compass.
+  const commit = island.journal.commitOperation;
+  vi.spyOn(island.journal, "commitOperation").mockImplementationOnce((input) =>
+    commit({ ...input, proposalId: crypto.randomUUID() }),
+  );
+  await island.edit("rewrite", 8, "ash");
+  expect(island.history(4)).not.toHaveProperty("eventDigest");
+  expect(island.history(3)).not.toHaveProperty("eventDigest");
+  await expect(
+    island.invoke(
+      "rewrite",
+      {
+        id: 7,
+        expectedVersion: 3,
+        values: { [island.operation("rewrite").fieldIds[0]!]: "ash" },
+      },
+      island.proof(3),
+    ),
+  ).rejects.toMatchObject({ refusal: { code: "stale_record" } });
+});
+
+it("undoes Family Supper setGuest on a table that checks the trimmed guest name", async () => {
+  const supper = await exampleHistory("family-supper/list");
+  await supper.edit("setGuest", 1, "Kai");
+  const seat = "SELECT guest,_record_version FROM places WHERE seat=1";
+  expect(await supper.rows(seat)).toEqual([["Kai", 2]]);
+  await supper.undo(1, "setGuest", 1, "Bea");
+  expect(await supper.rows(seat)).toEqual([["Bea", 3]]);
+});
+
+it.each([
+  { scenario: "after a generated create on another row", recordId: "B19" },
+  { scenario: "on a generated REAL primary key", recordId: 19 },
+])("undoes a custom reversible edit $scenario", async ({ recordId }) => {
+  const orders = structuredClone(definition);
+  if (typeof recordId === "number") orders.tables[0]!.fields[0]!.type = "number";
+  orders.operations[0]!.fieldIds = [id(3), id(4), id(5)];
+  orders.operations[0]!.access = "owner";
+  orders.operations[2]!.reversible = true;
+  const schemaSql = generateDatasetSchema(orders);
+  const operationSource = completeDatasetOperations({
+    definition: orders,
+    schemaSql,
+    operationSource: `globalThis.operations={edit(ctx,input){
+      const row=ctx.db.query('SELECT value,_record_version FROM items WHERE id=?',[input.id])[0];
+      if(!row || row._record_version!==input.expectedVersion)ctx.refuse('stale_record','The record changed.');
+      ctx.db.execute('UPDATE items SET value=?,_record_version=_record_version+1 WHERE id=?',[input.values['${id(4)}'],input.id]);
+      return {id:input.id,version:row._record_version+1,priorValues:{'${id(4)}':row.value}};
+    }};`,
+  });
+  const list = await historyFixture(orders, schemaSql, operationSource);
+  const create = (key: string | number, value: string) =>
+    list.invoke("create", { values: { [id(3)]: key, [id(4)]: value, [id(5)]: "private" } });
+  await create(recordId, "Monday");
+  await list.edit("edit", recordId, "Tuesday");
+  if (typeof recordId === "string") {
+    expect(list.history(2)).toHaveProperty("eventDigest", list.proof(2).digest);
+    await create("C20", "Friday");
+  } else {
+    expect(await list.rows("SELECT typeof(id) FROM items")).toEqual([["real"]]);
+  }
+  await list.undo(2, "edit", recordId, "Monday");
+  expect(await list.rows("SELECT id,value,_record_version FROM items ORDER BY id")).toEqual([
+    [recordId, "Monday", 3],
+    ...(typeof recordId === "string" ? [["C20", "Friday", 1]] : []),
+  ]);
+});
+
+it.each(["History", "grid"])("undoes a Stock orders status change via %s", async (surface) => {
+  const orders = await exampleHistory("stock-orders", "backend.ts");
+  const order = await orders.invoke("placeOrder", {
+    customerName: "Jo",
+    items: [{ itemId: "shirt-m", quantity: 1 }],
+  });
+  const { id } = order.result as { id: string };
+  const field = orders.operation("editOrderStatus").fieldIds[0]!;
+  const status = (expectedVersion: number, value: string) => ({
+    id,
+    expectedVersion,
+    values: { [field]: value },
+  });
+  const read = "SELECT status,version FROM orders";
+  await orders.invoke("editOrderStatus", status(1, "confirmed"), undefined, {
+    idempotencyKey: "confirm",
+  });
+  expect(await orders.rows(read)).toEqual([["confirmed", 2]]);
+  if (surface === "History") await orders.undo(2, "editOrderStatus", id, "pending");
+  else
+    await orders.invoke("editOrderStatus", status(2, "pending"), undefined, {
+      idempotencyKey: "reverse",
+      undoOf: "confirm",
+    });
+  expect(await orders.rows(read)).toEqual([["pending", 3]]);
+  expect(await orders.rows("SELECT quantity FROM order_items")).toEqual([[1]]);
+});
+
+it("restores a Reading list edit containing an unchanged title", async () => {
+  const books = await exampleHistory("my-corner/books");
+  const [title, page] = books.operation("editBook").fieldIds;
+  const edit = (expectedVersion: number, value: number) => ({
+    id: "03",
+    expectedVersion,
+    values: { [title!]: "Blue Hour Ferry", [page!]: value },
+  });
+  const current = "SELECT title,page,_record_version FROM books WHERE id='03'";
+  await books.invoke("editBook", edit(1, 96));
+  expect(await books.rows(current)).toEqual([["Blue Hour Ferry", 96, 2]]);
+  expect.soft(books.history(1)).toHaveProperty("eventDigest", books.proof(1).digest);
+  await books.invoke("editBook", edit(2, 84), books.proof(1));
+  expect(await books.rows(current)).toEqual([["Blue Hour Ferry", 84, 3]]);
+});
+
+it("refuses to undo an edit that replaced its own record", async () => {
+  const orders = structuredClone(definition);
+  orders.operations[0]!.fieldIds = [id(3), id(4), id(5)];
+  orders.operations[0]!.access = "owner";
+  orders.operations[2]!.reversible = true;
+  const schemaSql = generateDatasetSchema(orders);
+  const operationSource = completeDatasetOperations({
+    definition: orders,
+    schemaSql,
+    operationSource: `globalThis.operations={edit(ctx,input){
+      const row=ctx.db.query('SELECT value,_record_version FROM items WHERE id=?',[input.id])[0];
+      if(!row || row._record_version!==input.expectedVersion)ctx.refuse('stale_record','The record changed.');
+      ctx.db.execute('DELETE FROM items WHERE id=?',[input.id]);
+      ctx.db.execute('INSERT INTO items(id,value,secret,_record_version) VALUES(?,?,?,?)',[input.id,input.values['${id(4)}'],'Tray',row._record_version+1]);
+      return {id:input.id,version:row._record_version+1,priorValues:{'${id(4)}':row.value}};
+    }};`,
+  });
+  const list = await historyFixture(orders, schemaSql, operationSource);
+  await list.invoke("create", { values: { [id(3)]: "B19", [id(4)]: "Monday", [id(5)]: "Mug" } });
+  const edit = (expectedVersion: number, value: string) => ({
+    id: "B19",
+    expectedVersion,
+    values: { [id(4)]: value },
+  });
+  await list.invoke("edit", edit(1, "Tuesday"), undefined, { idempotencyKey: "first" });
+  expect.soft(list.history(2)).not.toHaveProperty("eventDigest");
+  const undo = edit(2, "Monday");
+  const stale = { refusal: { code: "stale_record" } };
+  await expect.soft(list.invoke("edit", undo, list.proof(2))).rejects.toMatchObject(stale);
+  await expect
+    .soft(list.invoke("edit", undo, undefined, { idempotencyKey: "grid", undoOf: "first" }))
+    .rejects.toMatchObject(stale);
+  expect(await list.rows("SELECT value,secret,_record_version FROM items")).toEqual([
+    ["Tuesday", "Tray", 2],
+  ]);
+});
+
+const replaceB19 = [
+  "DELETE FROM items WHERE id='B19'",
+  "INSERT INTO items (id,value,secret,_record_version) VALUES ('B19','Mon PM','Mug',2)",
+];
+const updateC20 = "UPDATE items SET secret='Cup' WHERE id='C20'";
+it.each([
+  {
+    scenario: "an authored replacement even when SQLite records no difference",
+    statements: replaceB19,
+    updatesOnly: false,
+    changed: [],
+  },
+  {
+    scenario: "an identical replacement hidden behind an unrelated update",
+    statements: [...replaceB19, updateC20],
+    updatesOnly: false,
+    changed: ["C20"],
+  },
+  {
+    scenario: "a version-only update",
+    statements: ["UPDATE items SET _record_version=_record_version+1 WHERE id='B19'"],
+    updatesOnly: true,
+    changed: ["B19"],
+  },
+  {
+    scenario: "an indirect change to the edited field at the same version",
+    trigger: `CREATE TRIGGER edit_value AFTER UPDATE OF secret ON items
+              BEGIN UPDATE items SET value='Tue AM' WHERE id='B19'; END;`,
+    statements: [updateC20],
+    updatesOnly: true,
+    changed: ["B19", "C20"],
+  },
+])(
+  "blocks History Undo across $scenario",
+  async ({ statements, trigger, updatesOnly, changed }) => {
+    const orders = structuredClone(definition);
+    orders.operations[0]!.fieldIds = [id(3), id(4), id(5)];
+    orders.operations[0]!.access = "owner";
+    orders.operations[2]!.reversible = true;
+    orders.operations.push({
+      ...orders.operations[0]!,
+      operationId: id(10),
+      name: "change",
+      kind: "action",
+      fieldIds: [],
+    });
+    const schemaSql = generateDatasetSchema(orders) + (trigger ?? "");
+    const operationSource = completeDatasetOperations({
+      definition: orders,
+      schemaSql,
+      operationSource: `globalThis.operations={change(ctx){
+      for (const sql of ${JSON.stringify(statements)}) ctx.db.execute(sql,[]);
+      return {};
+    }};`,
+    });
+    const list = await historyFixture(orders, schemaSql, operationSource);
+    const create = (key: string) =>
+      list.invoke("create", { values: { [id(3)]: key, [id(4)]: "Mon AM", [id(5)]: "Mug" } });
+    await create("B19");
+    if (statements.includes(updateC20)) await create("C20");
+    await list.edit("edit", "B19", "Mon PM");
+    const after = list.journal.head(list.key, () => {}).cursor;
+    const proof = list.proof(after.revision);
+    expect(list.history(after.revision)).toHaveProperty("eventDigest", proof.digest);
+    await list.invoke("change", {});
+    const event = list.journal.events({ scope: list.key, after, authorize() {} }).events[0]!;
+    expect(updateOnlyProposal(event.proposalId)).toBe(updatesOnly);
+    if (!changed.length) expect(event.changeset.byteLength).toBe(0);
+    const rows = [...decodeChangeset(event.changeset)];
+    expect(rows.map((row) => row.old[0]).sort()).toEqual(changed);
+    if (trigger) expect(rows.find((row) => row.old[0] === "B19")?.indirect).toBe(true);
+    expect(list.history(after.revision)).not.toHaveProperty("eventDigest");
+    await expect(
+      list.invoke("edit", { id: "B19", expectedVersion: 2, values: { [id(4)]: "Mon AM" } }, proof),
+    ).rejects.toMatchObject({ refusal: { code: "stale_record" } });
+  },
+);
+
+async function reversibleOrders(
+  overrides?: Partial<DatasetHostOptions<Context>>,
+  firstValue = "Mon AM",
+) {
+  const f = await fixture(overrides, 1);
+  const orders = structuredClone(definition);
+  orders.operations[0]!.fieldIds = [id(3), id(4), id(5)];
+  orders.operations[0]!.access = "owner";
+  orders.operations[2]!.reversible = true;
+  orders.operations[2]!.fieldIds = [id(4), id(5)];
+  orders.operations.push({
+    operationId: id(10),
+    name: "remove",
+    label: "Remove",
+    tableId: id(2),
+    kind: "delete",
+    access: "owner",
+    readOnly: false,
+    fieldIds: [],
+  });
+  const schemaSql = generateDatasetSchema(orders);
+  const operationSource = generateDatasetOperations(orders);
+  const revision = describeDatasetRevision({
+    definition: orders,
+    revision: 1,
+    schemaSql,
+    operationSource,
   });
   await f.host.activate("owner", {
     workspaceId: scope.workspaceId,
     revision,
-    schemaSql: sql,
-    operationSource: source,
+    schemaSql,
+    operationSource,
   });
-  const call = (
-    operationId: string,
-    input: import("./protocol.js").JsonValue,
-    idempotencyKey: string,
-  ) =>
+  const request = { ...scope, revision: 1, revisionSha256: revision.revisionSha256 };
+  const create = (slot: string, value: string, title: string) =>
     f.host.invoke("owner", {
-      ...scope,
-      revision: 1,
-      revisionSha256: revision.revisionSha256,
-      operationId,
-      input,
-      idempotencyKey,
+      ...request,
+      operationId: id(6),
+      idempotencyKey: title,
+      input: { values: { [id(3)]: slot, [id(4)]: value, [id(5)]: title } },
     });
-  await call(id(6), { value: "Alice" }, "create");
-  await call(id(8), { id: "record", expectedVersion: 1, values: { [id(4)]: "Alicia" } }, "edit");
-  const reopened = createDatasetHost({
-    db: f.db,
-    transaction: f.transaction,
-    journal: f.journal,
-    supervisor: f.supervisor,
-    resolveAuthority() {
-      return { principalKey: "owner", caller: { kind: "owner", userId: "owner" } };
+  const edit = (value: string, expectedVersion: number, idempotencyKey: string) => ({
+    ...request,
+    operationId: id(8),
+    idempotencyKey,
+    input: { id: "B19", expectedVersion, values: { [id(4)]: value } },
+  });
+  const proof = (revision: number) => ({
+    revision,
+    digest: f.journal.cursorAt({ scope, revision, authorize() {} })!.digest,
+  });
+  const read = (host = f.host) =>
+    host.invoke("owner", {
+      ...request,
+      operationId: id(9),
+      idempotencyKey: "read",
+      input: { limit: 50 },
+      includeSnapshot: true,
+    });
+  await create("B19", firstValue, "Blue mug");
+  return { f, request, create, edit, proof, read };
+}
+
+it("keeps a replacement intact on reopen when grid Undo targets an earlier record with the same key, version and value", async () => {
+  const { f, request, create, edit, read } = await reversibleOrders();
+  const original = edit("Mon PM", 1, id(11));
+  expect(await f.host.invoke("owner", original)).toMatchObject({
+    revision: 2,
+    result: { id: "B19", version: 2, priorValues: { [id(4)]: "Mon AM" } },
+  });
+  await f.host.invoke("owner", {
+    ...request,
+    operationId: id(10),
+    idempotencyKey: id(12),
+    input: { id: "B19", expectedVersion: 2 },
+  });
+  await create("B19", "Thu AM", "Oak tray");
+  await f.host.invoke("owner", edit("Mon PM", 1, id(13)));
+  const cursor = f.journal.head(scope, () => {}).cursor;
+  expect(cursor.revision).toBe(5);
+  const change = edit("Mon AM", 2, id(14));
+  const reversal = { ...change, undoOf: original.idempotencyKey };
+  const answer = await f.host.invoke("owner", reversal).catch((error: unknown) => error);
+  await f.close();
+  const reopened = await fixture(undefined, 1, f.directory);
+  expect(await read(reopened.host)).toMatchObject({
+    revision: 5,
+    snapshotDigest: cursor.digest,
+    result: {
+      rows: [{ id: "B19", version: 2, values: { [id(4)]: "Mon PM", [id(5)]: "Oak tray" } }],
     },
-    accountCreation() {},
   });
-  const history = reopened.history("owner", scope);
-  expect(history.entries[1]!.undo).toBeUndefined();
-  const undo = history.entries[0]!.undo!;
-  expect(undo).toMatchObject({
-    recordId: "record",
-    expectedVersion: 2,
-    fields: [{ fieldId: id(4), name: "Value", value: "Alice" }],
+  expect(answer).toMatchObject({ refusal: { code: "stale_record" } });
+  // Someone intentionally setting the same value on the replacement can still do so.
+  expect(await reopened.host.invoke("owner", change)).toMatchObject({
+    revision: 6,
+    result: { version: 3 },
   });
-  expect(JSON.stringify(undo)).not.toContain("private");
-  const input = {
-    id: undo.recordId,
-    expectedVersion: undo.expectedVersion,
-    values: Object.fromEntries(undo.fields.map((field) => [field.fieldId, field.value])),
-  };
-  await call(undo.operationId, input, "undo");
-  await expect(call(undo.operationId, input, "stale-undo")).rejects.toMatchObject({
-    refusal: { code: "conflict" },
+});
+
+it("lets a named editor undo a long edit past an unrelated write and recover the saved answer on retry", async () => {
+  const previous = "長".repeat(8_000);
+  const { f, request, create, edit, proof, read } = await reversibleOrders(undefined, previous);
+  f.host.setDataGrant("owner", {
+    ...scope,
+    principalKey: "helper",
+    grant: {
+      revision: 1,
+      revisionSha256: request.revisionSha256,
+      operationIds: [id(8)],
+      discover: true,
+    },
+  });
+  const original = edit("Mon PM", 1, id(11));
+  await f.host.invoke("helper", original);
+  expect(f.host.history("owner", scope).entries[0]!.undo).toBeUndefined();
+  await create("C20", "Wed PM", "Teapot");
+  const undo = { ...edit(previous, 2, id(12)), undoOf: original.idempotencyKey };
+  const stale = { refusal: { code: "stale_record" } };
+  await expect(f.host.invoke("owner", undo)).rejects.toMatchObject(stale);
+  await expect(
+    f.host.invoke("helper", { ...edit(previous, 2, id(12)), historyUndo: proof(2) }),
+  ).rejects.toMatchObject({ code: "not_authorized" });
+  await expect(
+    f.host.invoke("helper", { ...undo, input: { ...undo.input, values: { [id(4)]: "short" } } }),
+  ).rejects.toMatchObject(stale);
+  // A complete page of events still has to describe the worker's actual snapshot.
+  const page = f.journal.events({
+    scope,
+    after: f.journal.cursorAt({ scope, revision: 1, authorize() {} })!,
+    authorize() {},
+  });
+  vi.spyOn(f.journal, "events").mockReturnValueOnce({
+    ...page,
+    head: { ...page.head, digest: proof(2).digest },
+  });
+  await expect(f.host.invoke("helper", undo)).rejects.toMatchObject(stale);
+  const saved = await f.host.invoke("helper", undo);
+  expect(saved).toMatchObject({ revision: 4, replayed: false, result: { id: "B19", version: 3 } });
+  await f.close();
+  const reopened = await fixture(undefined, 1, f.directory);
+  expect(await read(reopened.host)).toMatchObject({
+    revision: 4,
+    result: {
+      rows: [
+        { id: "B19", version: 3, values: { [id(4)]: previous, [id(5)]: "Blue mug" } },
+        { id: "C20", version: 1, values: { [id(4)]: "Wed PM", [id(5)]: "Teapot" } },
+      ],
+    },
+  });
+  expect(await reopened.host.invoke("helper", undo)).toMatchObject({
+    revision: 4,
+    replayed: true,
+    result: saved.result,
+  });
+  for (const undoOf of [undefined, id(13)])
+    await expect(reopened.host.invoke("helper", { ...undo, undoOf })).rejects.toThrow(/retry key/);
+  reopened.host.setDataGrant("owner", { ...scope, principalKey: "helper", grant: null });
+  await expect(reopened.host.invoke("helper", undo)).rejects.toMatchObject({
+    code: "not_authorized",
+  });
+});
+
+it("keeps grid Undo exclusive to one person's exact edit even when their agent shares the owner key", async () => {
+  let agent = false;
+  const { f, edit, proof, create } = await reversibleOrders({
+    resolveAuthority: () => ({
+      principalKey: "owner",
+      caller: { kind: "owner", userId: "owner" },
+      ...(agent ? { agent: { depth: 0 } } : {}),
+    }),
+  });
+  const original = edit("Mon PM", 1, id(11));
+  const undo = { ...edit("Mon AM", 2, id(12)), undoOf: original.idempotencyKey };
+  await f.host.invoke("owner", original);
+  for (const invalid of [
+    { ...undo, undoOf: "" },
+    { ...undo, undoOf: "é".repeat(65) },
+    { ...undo, undoOf: undo.idempotencyKey },
+    { ...undo, historyUndo: proof(2) },
+    { ...undo, approved: true as const },
+  ])
+    await expect(f.host.invoke("owner", invalid)).rejects.toMatchObject({ code: "invalid" });
+  const stale = { refusal: { code: "stale_record" } };
+  for (const input of [
+    { ...undo.input, id: "C20" },
+    { ...undo.input, expectedVersion: 1 },
+    { ...undo.input, values: { ...undo.input.values, [id(5)]: "Another mug" } },
+  ])
+    await expect(f.host.invoke("owner", { ...undo, input })).rejects.toMatchObject(stale);
+  agent = true;
+  await expect(f.host.invoke("owner", undo)).rejects.toMatchObject({ code: "not_authorized" });
+  agent = false;
+  await create("C20", "Wed PM", "Teapot");
+  expect(await f.host.invoke("owner", undo)).toMatchObject({ revision: 4, result: { version: 3 } });
+  await expect(
+    f.host.invoke("owner", { ...edit("Mon AM", 2, id(12)), historyUndo: proof(2) }),
+  ).rejects.toThrow(/retry key/);
+  agent = true;
+  await f.host.invoke("owner", edit("Thu PM", 3, id(13)));
+  agent = false;
+  await expect(
+    f.host.invoke("owner", { ...edit("Mon AM", 4, id(14)), undoOf: id(13) }),
+  ).rejects.toMatchObject(stale);
+});
+
+it("ties History Undo to the original edit even when a replacement reuses its key, version and value", async () => {
+  const { f, request, create, edit, proof, read } = await reversibleOrders();
+  await f.host.invoke("owner", edit("Mon PM", 1, "original"));
+  const undo = { ...edit("Mon AM", 2, "undo"), historyUndo: proof(2) };
+  await f.host.invoke("owner", {
+    ...request,
+    operationId: id(10),
+    idempotencyKey: "remove",
+    input: { id: "B19", expectedVersion: 2 },
+  });
+  await create("B19", "Thu AM", "Oak tray");
+  await f.host.invoke("owner", edit("Mon PM", 1, "replacement"));
+  const stale = { refusal: { code: "stale_record" } };
+  await expect(f.host.invoke("owner", undo)).rejects.toMatchObject(stale);
+  const scan = vi.spyOn(f.journal, "events");
+  const history = f.host.history("owner", scope);
+  expect(scan).toHaveBeenCalledTimes(1);
+  expect(history).toMatchObject({ headRevision: 5, snapshotDigest: (await read()).snapshotDigest });
+  expect(history.entries[0]!.undo).toMatchObject({ eventDigest: proof(5).digest });
+  expect(history.entries[3]!.undo).toMatchObject({ fields: [{ value: "Mon AM" }] });
+  expect(history.entries[3]!.undo).not.toHaveProperty("eventDigest");
+  const fresh = { ...edit("Thu AM", 2, "fresh"), historyUndo: proof(5) };
+  for (const changed of [
+    { ...fresh, historyUndo: { ...proof(5), digest: proof(2).digest } },
+    { ...fresh, input: undo.input },
+    { ...fresh, input: { ...fresh.input, id: "C20" } },
+    { ...fresh, input: { ...fresh.input, expectedVersion: 1 } },
+    { ...fresh, operationId: id(10) },
+  ])
+    await expect(f.host.invoke("owner", changed)).rejects.toMatchObject(stale);
+  await create("C20", "Wed PM", "Teapot");
+  // The original event alone does not prove continuity through the current head.
+  const incomplete = f.journal.events({
+    scope,
+    after: f.journal.cursorAt({ scope, revision: 4, authorize() {} })!,
+    limit: 1,
+    authorize() {},
+  });
+  scan.mockReturnValueOnce(incomplete);
+  await expect(f.host.invoke("owner", fresh)).rejects.toMatchObject(stale);
+  vi.spyOn(f.journal, "cursorAt").mockReturnValueOnce(null);
+  await expect(f.host.invoke("owner", fresh)).rejects.toMatchObject(stale);
+  expect(await f.host.invoke("owner", fresh)).toMatchObject({ revision: 7, replayed: false });
+  const redo = { ...edit("Mon PM", 3, "redo"), historyUndo: proof(7) };
+  expect(await f.host.invoke("owner", redo)).toMatchObject({ revision: 8, replayed: false });
+  expect(await f.host.invoke("owner", fresh)).toMatchObject({ revision: 7, replayed: true });
+  await expect(f.host.invoke("owner", { ...fresh, historyUndo: proof(2) })).rejects.toThrow(
+    /retry key/,
+  );
+  await expect(f.host.invoke("owner", { ...fresh, historyUndo: undefined })).rejects.toThrow(
+    /retry key/,
+  );
+  expect(await read()).toMatchObject({
+    result: {
+      rows: [
+        { id: "B19", version: 4, values: { [id(4)]: "Mon PM", [id(5)]: "Oak tray" } },
+        { id: "C20", version: 1, values: { [id(4)]: "Wed PM" } },
+      ],
+    },
   });
 });
 
@@ -2774,6 +3494,8 @@ it("takes a batch only from the owner, and refuses a malformed one before any ro
   await expect(send("owner", [])).rejects.toThrow("at least one row");
   await expect(send("owner", [row("a"), row("a")])).rejects.toThrow("its own idempotencyKey");
   await expect(send("owner", [row("a"), row("")])).rejects.toThrow();
+  const reversal = { ...row("b"), undoOf: "original" };
+  await expect(send("owner", [row("a"), reversal])).rejects.toMatchObject({ code: "invalid" });
   await expect(send("owner", [row("a")], id(7))).rejects.toThrow("changes records");
   await expect(
     send(
