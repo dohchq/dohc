@@ -175,7 +175,12 @@ export function answerView(input: {
     current: shown !== null,
     answerable: verified !== null && takesAnswer(verified.question, answers),
     sendable: verified !== null,
-    cancel: () => editor.close(noticeId),
+    cancel: (cancelledText) => {
+      if (!visit || editor.state() !== visit) return;
+      // Another surface can edit the same question while this field still shows its old text.
+      if (cancelledText && editor.draft(visit) === cancelledText) editor.keepDraft(visit, "");
+      editor.close(noticeId);
+    },
     ...(open ? { open } : {}),
     submit: (body, option) =>
       visit

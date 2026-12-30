@@ -1,5 +1,5 @@
 import { chatMessage, queued } from "../server/testMessages";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { deferred } from "../server/testServer";
 import {
   clearedBy,
@@ -12,7 +12,7 @@ import { keptDisk } from "../server/testKeptDisk";
 import { createAnswerDrafts } from "./answerDrafts";
 import { questionId } from "./decisionStack";
 import type { ChatMessage, ChatThread } from "../server/workspaceReads";
-import { answerLookup, createNoticeEditor, type NoticeEditor } from "./noticeAnswers";
+import { answerLookup, answerView, createNoticeEditor, type NoticeEditor } from "./noticeAnswers";
 import { verifiedQuestion, type MessageTarget, type TargetRead } from "./noticeWrites";
 
 const SCOPE = { origin: "https://dohc.example", accountId: "u1" };
@@ -131,6 +131,61 @@ const visitOf = (editor: NoticeEditor) => {
 };
 
 describe("answering a Notice's question in its row", () => {
+  it("drops only the visible answer on Cancel reply, keeping drafts across navigation", async () => {
+    const disk = keptDisk();
+    const drafts = createAnswerDrafts({
+      store: disk.launch(),
+      signIn: { origin: SCOPE.origin, userId: SCOPE.accountId, isCurrent: () => true },
+      held: () => false,
+    });
+    await drafts.load();
+    const { editor, box } = harness(undefined, drafts);
+    const verified = verifiedQuestion(TARGET, readOf([question()]));
+    const open = () => {
+      expect(editor.open("relay:n1")).toBe(true);
+      return answerView({
+        noticeId: "relay:n1",
+        shown: verified,
+        verified,
+        showing: true,
+        named: TARGET,
+        answers: [],
+        editor,
+        visit: visitOf(editor),
+        actions: {
+          blocked: false,
+          problems: new Map(),
+          send: vi.fn(),
+          discard: vi.fn(),
+          discardReaction: vi.fn(),
+          discardUnreadable: vi.fn(),
+          copy: vi.fn(),
+        },
+      })!;
+    };
+    const first = open();
+    first.keepDraft("Porto album");
+    await drafts.save();
+    first.cancel("Porto album");
+    expect(editor.state()).toBeNull();
+    const second = open();
+    expect(second.draft()).toBe("");
+    await drafts.save();
+    expect(disk.sql("SELECT question FROM answer_drafts")).toEqual([]);
+
+    second.keepDraft("Porto album");
+    first.cancel("Porto album");
+    expect(second.draft()).toBe("Porto album");
+    second.cancel();
+    const resumed = open();
+    expect(resumed.draft()).toBe("Porto album");
+    drafts.set(questionId(TARGET), { selection: null, otherText: "Later thread edit" });
+    resumed.cancel("Porto album");
+    expect(open().draft()).toBe("Later thread edit");
+    expect(box.enqueued).toEqual([]);
+    await drafts.save();
+  });
+
   it("keeps Answer on the verified question while its draft loads, fails and retries", async () => {
     const disk = keptDisk();
     const key = questionId(TARGET);
