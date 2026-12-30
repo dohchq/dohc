@@ -669,7 +669,7 @@ export type ChatDensity = "stream" | "thread" | "narrow";
 
 // A day's line across the pane, with the day's name in the middle.
 const DAY_DIVIDER =
-  "mb-1.5 mt-2.5 flex items-center gap-3 text-[12px] font-medium text-subtle before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line";
+  "mt-2.5 flex items-center gap-3 text-[12px] font-medium text-subtle before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line";
 
 // A conversation keeps one column in the middle of a wide pane: the text's
 // 720px, its face and the insets. Rows, day lines, the working row and the
@@ -791,6 +791,8 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
   footer?: ReactElement | null;
   // Kept after the messages in tab order, even when it shares the date row.
   jumpToLatest?: ReactElement;
+  // True while the reader is following the end of the stream.
+  following?: boolean;
   // A stream sits at the bottom, above its composer, with a line for each day.
   // A thread reads from the top, without day lines.
   anchor?: "end" | "start";
@@ -1015,6 +1017,10 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
       const reactions = reactionsByMessage.get(message.id) ?? [];
       const open = props.openMessageId === message.id;
       const sizes = DENSITY[density];
+      // A narrow row's toolbar rises 30px above the author. Reserve
+      // its place under the date even when it only appears on focus.
+      const raisedToolbar =
+        density === "narrow" && props.reactionControls && message.deletedAtMs === undefined;
       const avatar = !continues && (
         <ChatAvatar
           presentation={message.presentation}
@@ -1048,7 +1054,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
               data-testid={`${props.testIdPrefix}-day`}
               data-day-divider={message.id}
               ref={observeDivider}
-              className={`${sizes.divider} ${DAY_DIVIDER}`}
+              className={`${sizes.divider} ${DAY_DIVIDER} ${raisedToolbar ? "mb-8" : "mb-1.5"}`}
             >
               {formatChatDay(message.createdAtMs)}
             </span>
@@ -1247,7 +1253,9 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
         }}
         // DOM scrollHeight rounds fractional row sizes to whole CSS pixels.
         maintainScrollAtEndThreshold={40.5 / Math.max(1, viewportHeight)}
-        maintainVisibleContentPosition
+        // Anchoring a visible row and following the end compete when the
+        // virtualizer remeasures rows on a zoomed canvas.
+        maintainVisibleContentPosition={!props.following}
         onLayout={(event) => setViewportHeight(event.nativeEvent.layout.height)}
         recycleItems={false}
         alwaysRender={pinned}

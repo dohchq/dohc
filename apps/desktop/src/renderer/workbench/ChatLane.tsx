@@ -332,6 +332,15 @@ export function ChatLane(props: {
   const widget = useSeenWidget();
   const conversation = `group:${channelId}`;
   const onLocalPost = room.onLocalPost;
+  // A pending send sits above the composer, outside the list. Scrolling
+  // before its saved row mounts can leave a whole day divider and message
+  // below the viewport. Only follow a send made from this composer.
+  const sentHere = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!sentHere.current || !messages.some((message) => message.id === sentHere.current)) return;
+    sentHere.current = null;
+    listRef.current?.scrollToEnd();
+  }, [messages]);
   const send = useCallback(() => {
     if (props.privateRoom && pending.sessionState !== "ready") return;
     const body = text.get().trim();
@@ -351,11 +360,11 @@ export function ChatLane(props: {
         ? { to: "chat", thread: threadId, channel: channelId }
         : { to: "chat-channel", channel: channelId },
     });
+    sentHere.current = id;
     widget?.mine(id);
     onLocalPost?.();
     text.set("");
     setPoll(null);
-    listRef.current?.scrollToEnd();
   }, [
     channelId,
     conversation,

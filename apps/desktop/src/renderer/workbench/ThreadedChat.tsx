@@ -545,6 +545,7 @@ export function ThreadedChat(props: {
             density={narrow ? "narrow" : "stream"}
             column={!narrow}
             jumpToLatest={jumpToLatest}
+            following={atEnd}
           />
           <div
             ref={watchGutter}

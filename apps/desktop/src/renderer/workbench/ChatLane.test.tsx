@@ -465,6 +465,46 @@ describe("ChatLane", () => {
     },
   );
 
+  it("follows a saved next-day send in the list, but leaves a reader in history on arrival", async () => {
+    const yesterday = new Date(2026, 0, 1, 23, 59).getTime();
+    const old = message({ body: "Yesterday's order", createdAtMs: yesterday });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old] });
+    const sent = deferred<{ message: ReturnType<typeof message> }>();
+    bridgeMock.sendChatMessage.mockReturnValueOnce(sent.promise);
+    render(lane());
+    await screen.findByText("Yesterday's order");
+    send("Add a bag");
+    const id = bridgeMock.sendChatMessage.mock.calls[0]![0].messageId;
+    const reply = message({ id, body: "Add a bag", createdAtMs: yesterday + 120_000 });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old, reply] });
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    await act(async () => sent.resolve({ message: reply }));
+    const row = (await screen.findByText("Add a bag")).closest("[data-message-id]");
+    expect(screen.getAllByTestId("chats-lane-day")).toHaveLength(2);
+    expect(scroll.mock.contexts).toContain(row);
+    const list = screen.getByRole("list");
+    Object.defineProperties(list, {
+      scrollHeight: { value: 220 },
+      clientHeight: { value: 90 },
+    });
+    list.scrollTop = 36;
+    fireEvent.scroll(list);
+    scroll.mockClear();
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [
+        old,
+        reply,
+        message({ id: "next", body: "Packed", createdAtMs: yesterday + 130_000 }),
+      ],
+    });
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 2 });
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    await screen.findByText("Packed");
+    expect(screen.getByRole("button", { name: "1 new message" })).toBeTruthy();
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
   it("marks the first unread message with a New divider when the lane opens", async () => {
     bridgeMock.listChannelThreads.mockResolvedValue({
       threads: [thread({ messageCount: 3, lastReadSequence: 1, unreadCount: 2 })],
