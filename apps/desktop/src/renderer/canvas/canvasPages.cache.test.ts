@@ -27,7 +27,7 @@ it("shares one list and one lookup between note cards in the same folder", () =>
   expect(packing).toBe(notes);
   expect(wikilinkLookup(packing)).toBe(wikilinkLookup(notes));
   expect(notes.find((page) => page.path === `${fair}/Packing.md`)?.link).toBe("Packing");
-  expect(notes.find((page) => page.path === "Packing.md")?.link).toBe("/Packing");
+  expect(notes.find((page) => page.path === "Packing.md")?.link).toBe("/Packing.md");
   expect(notes.map((page) => page.where)).toEqual(["Print fair", "Print fair", undefined]);
   expect(wikilinkTargets).toHaveBeenCalledTimes(1);
 });
@@ -38,7 +38,7 @@ it("gives cards in different folders links that read from their own folder", () 
   const top = canvasPages(files, [fair], "Packing.md", titles);
   const link = (pages: typeof top, path: string) => pages.find((page) => page.path === path)?.link;
   expect(link(inside, `${fair}/Packing.md`)).toBe("Packing");
-  expect(link(top, `${fair}/Packing.md`)).toBe(`${fair}/Packing`);
+  expect(link(top, `${fair}/Packing.md`)).toBe(`${fair}/Packing.md`);
   expect(link(top, "Packing.md")).toBe("Packing");
   // The same words open the note beside each card.
   expect(wikilinkLookup(inside).get("Packing")?.path).toBe(`${fair}/Packing.md`);
@@ -56,10 +56,10 @@ it("rebuilds for a new file list, other folders or other canvas titles", () => {
   const renamed = canvasPages(files, [fair], `${fair}/Notes.md`, new Map([[fair, "Shop"]]));
   expect(renamed[0]?.where).toBe("Shop");
   expect(wikilinkTargets).toHaveBeenCalledTimes(3);
-  // A folder named like a note makes its bare name ambiguous.
+  // The folder owns both Packing and the extensionless path. Keep .md to reach the note.
   const withFolder = canvasPages(files, [fair, `${fair}/Packing`], `${fair}/Notes.md`, titles);
   expect(withFolder.find((page) => page.path === `${fair}/Packing.md`)?.link).toBe(
-    `${fair}/Packing`,
+    `${fair}/Packing.md`,
   );
   expect(wikilinkTargets).toHaveBeenCalledTimes(4);
 });

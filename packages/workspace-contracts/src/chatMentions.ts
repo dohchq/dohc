@@ -124,12 +124,32 @@ export function scanMentionTokens(body: string, options: MentionScanOptions = {}
   return found;
 }
 
+// The candidates of each list read so far, by handle, and how many those are.
+const handleIndexes = new WeakMap<
+  readonly MentionCandidate[],
+  { readonly byHandle: Map<string, MentionCandidate>; read: number }
+>();
+
+// Reads each candidate's handle at most once per list, and only as far as a
+// name needs, so a body full of "@" names doesn't read the whole list for
+// each. The first candidate with a handle wins. A list must not change once
+// passed here.
 function resolveMentionCandidate(
   handle: string,
   candidates: readonly MentionCandidate[],
 ): MentionCandidate | null {
+  let index = handleIndexes.get(candidates);
+  if (!index) handleIndexes.set(candidates, (index = { byHandle: new Map(), read: 0 }));
+  const { byHandle } = index;
   const wanted = normalizeHandle(handle);
-  return candidates.find((candidate) => normalizeHandle(candidate.handle) === wanted) ?? null;
+  let found = byHandle.get(wanted);
+  while (!found && index.read < candidates.length) {
+    const candidate = candidates[index.read++]!;
+    const key = normalizeHandle(candidate.handle);
+    if (!byHandle.has(key)) byHandle.set(key, candidate);
+    if (key === wanted) found = candidate;
+  }
+  return found ?? null;
 }
 
 export function findMentions(

@@ -1,7 +1,7 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { File, FolderOpen, Headphones, Video } from "lucide-react";
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { LargeFileSync } from "../../ipc/bridgeContract";
 import { largeFileNote } from "./largeFileSyncWords";
 import { revealInFileManagerLabel } from "../../workspaces/explorerMenu";
@@ -11,9 +11,11 @@ import { assetUrl } from "../editor/imageSrc";
 import type { HeadingTarget, PageEditor, ScrollTarget } from "../MarkdownView";
 import { MediaFile } from "../MediaFile";
 import { ImageView } from "../ImageView";
-import { basenameOf } from "../path";
+import { useOrphanedDrafts } from "../orphanedDrafts";
+import { basenameOf, isHtmlPath } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
 import { useRequestSequence } from "../useRequestSequence";
+import { CanvasReadable, useOpenNear } from "./openNear";
 import { useSeenFile } from "./seenFile";
 import { chatFileLook } from "../workbench/chatFileLook";
 import type { PathAllows } from "../shell/pathAllows";
@@ -57,6 +59,8 @@ type Props = {
   onScrollConsumed?: (nonce: number) => void;
   // The file is over 10 MB, and other computers don't have it yet.
   sync?: LargeFileSync;
+  // The caller already follows the file's changes for its widget.
+  followed?: boolean;
 };
 
 type Listing = FileContext["files"];
@@ -132,6 +136,7 @@ export const CanvasFile = memo(function CanvasFile({
   headingTarget,
   scrollTarget,
   onScrollConsumed,
+  followed,
 }: Props) {
   const { workspaceId, files, open, openToEditFor } = ctx;
   const kind = fileKindForPath(path).displayKind;
@@ -145,7 +150,7 @@ export const CanvasFile = memo(function CanvasFile({
   const media = kind === "audio" || chatFileLook(path) === "video";
   const sharedMedia = media && !!refreshCauses;
   // Shared players report the same token they read to decide whether to reload.
-  useSeenFile(workspaceId, sharedMedia ? null : path, causes);
+  useSeenFile(workspaceId, sharedMedia || followed ? null : path, causes);
   const onOpenToEdit = useMemo(() => openToEditFor?.(path), [openToEditFor, path]);
   const onOpenPath = useCallback(
     (next: string, heading?: HeadingTarget) =>
@@ -217,11 +222,24 @@ function useRevealFile(ctx: FileContext, path: string) {
 }
 
 // Only the home's file widgets have this menu. Previews and received canvases render CanvasFile directly.
-export function FileWidget(props: Props) {
-  const reveal = useRevealFile(props.ctx, props.path);
+// `inUse` opens the file even while its card is out of view. `showing`: see `useOpenNear`. An open file
+// never closes again, so it keeps its edits, undo and cursor.
+export function FileWidget({
+  inUse,
+  showing,
+  ...props
+}: Props & { inUse: boolean; showing: boolean }) {
+  const { ctx, path } = props;
+  const reveal = useRevealFile(ctx, path);
+  const [opened, setOpened] = useState(typeof IntersectionObserver === "undefined");
+  const onOpen = useCallback(() => setOpened(true), []);
+  if (!opened && (inUse || isHtmlPath(path))) setOpened(true);
+  // Followed from here, so the canvas can count and point to a change in a file that is not open yet.
+  const { versionEpoch = 0, mountContentEpoch = 0 } = ctx;
+  useSeenFile(ctx.workspaceId, path, `${versionEpoch}:${props.revision}:${mountContentEpoch}`);
   return (
     <>
-      {!isSharedWithMePath(props.path) && (
+      {!isSharedWithMePath(path) && (
         <WidgetActions
           items={[
             {
@@ -234,8 +252,37 @@ export function FileWidget(props: Props) {
         />
       )}
       {props.sync && <p className="cv-file-sync">{largeFileNote(props.sync)}</p>}
-      <CanvasFile {...props} />
+      {opened ? (
+        <CanvasFile {...props} followed />
+      ) : (
+        <WaitingFile workspaceId={ctx.workspaceId} path={path} showing={showing} onOpen={onOpen} />
+      )}
     </>
+  );
+}
+
+// Stands in for a file until its card is first near the screen.
+function WaitingFile(props: {
+  workspaceId: string;
+  path: string;
+  showing: boolean;
+  onOpen: () => void;
+}) {
+  const { workspaceId, path, showing, onOpen } = props;
+  const card = useRef<HTMLDivElement>(null);
+  const page = fileKindForPath(path).displayKind === "markdown";
+  // Zoomed out too far to read, a page stays closed. Pictures and other files still say something.
+  const readable = useContext(CanvasReadable) || !page;
+  useOpenNear(card, showing, readable, onOpen);
+  const unsaved = useOrphanedDrafts(workspaceId, path).length > 0;
+  useLayoutEffect(() => {
+    if (unsaved) onOpen();
+  }, [unsaved, onOpen]);
+  return (
+    <div ref={card} className="cv-waiting" data-cv-waiting="" onDragEnter={onOpen}>
+      <span className="sr-only">Not open yet. Opens when you go to it.</span>
+      {page && <div className="cv-waiting-text" aria-hidden />}
+    </div>
   );
 }
 

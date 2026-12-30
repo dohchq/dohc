@@ -2333,6 +2333,17 @@ fn moment_is_merged(
     .map_err(DomainError::sql_corrupt)
 }
 
+// `+moment_id` drops the column's text affinity, so `replication_log_moment`
+// serves this. Without it SQLite reads every logged moment.
+const MOMENT_IS_LOCAL: &str = "SELECT NOT EXISTS ( \
+     SELECT 1 FROM moments m JOIN replication_log r \
+       ON r.workspace_id = m.workspace_id AND r.op_kind = 'moment.append' \
+      AND json_extract(r.payload_json, '$.momentId') = +m.moment_id \
+     WHERE m.workspace_id = ?1 AND m.moment_order = ?2 AND r.imported = 1 \
+       AND NOT EXISTS (SELECT 1 FROM replication_pending_refusals p \
+         WHERE p.workspace_id = r.workspace_id AND p.origin_id = r.origin_id \
+           AND p.origin_seq = r.origin_seq))";
+
 /// Whether a moment was committed on this computer, by the rule sync
 /// enrolment uses to decide which moments are this computer's to journal:
 /// no replication import wrote it, or its import was refused and the
@@ -2343,14 +2354,7 @@ fn moment_is_local(
     moment_order: i64,
 ) -> Result<bool, DomainError> {
     conn.query_row(
-        "SELECT NOT EXISTS ( \
-             SELECT 1 FROM moments m JOIN replication_log r \
-               ON r.workspace_id = m.workspace_id AND r.op_kind = 'moment.append' \
-              AND json_extract(r.payload_json, '$.momentId') = m.moment_id \
-             WHERE m.workspace_id = ?1 AND m.moment_order = ?2 AND r.imported = 1 \
-               AND NOT EXISTS (SELECT 1 FROM replication_pending_refusals p \
-                 WHERE p.workspace_id = r.workspace_id AND p.origin_id = r.origin_id \
-                   AND p.origin_seq = r.origin_seq))",
+        MOMENT_IS_LOCAL,
         params![workspace_id, moment_order],
         |row| row.get(0),
     )
@@ -3962,6 +3966,23 @@ pub fn reclaim_running_automations(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moment_is_known_as_local_from_its_log_entry_alone() {
+        let (_scratch, _, store) = dohc_engine_testkit::open_store();
+        let plan = store
+            .read_with(|conn| {
+                conn.prepare(&format!("EXPLAIN QUERY PLAN {MOMENT_IS_LOCAL}"))?
+                    .query_map(params!["ws", 1], |row| row.get::<_, String>(3))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            })
+            .expect("the plan")
+            .join("; ");
+        assert!(
+            plan.contains("replication_log_moment (workspace_id=? AND <expr>=?)"),
+            "{plan}"
+        );
+    }
 
     #[test]
     fn a_late_direct_creation_needs_both_a_new_arrival_and_a_new_source_time() {

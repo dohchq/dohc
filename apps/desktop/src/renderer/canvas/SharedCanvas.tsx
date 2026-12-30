@@ -73,8 +73,10 @@ type Props = {
   viewer: string | undefined | null;
   // Moves when a pull or a version change may have changed what the canvas shows.
   revision: number;
-  // Moves on every manual Refresh, sign-in and changed level, and soon after files change: the Room
-  // and apps check their access again.
+  refreshing: boolean;
+  hasEdit: boolean;
+  // The Room and apps check access after a foreground refresh, sign-in or changed level,
+  // and soon after files change.
   checks: number;
   // Moves with it except as files change, so a list reads its grant again. Each read counts against
   // the few requests the owner's server gives this person and their agent for a list.
@@ -127,9 +129,10 @@ function SharedAddress({ source }: { source: { url: string; profile: string } })
 
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
-  const { checks, listRevision, listSince, looked, signedIn, listGrants, roomChecks } = props;
+  const { refreshing, checks, listRevision, listSince, looked, signedIn, listGrants, roomChecks } =
+    props;
   const { refreshCauses, accessEnded, report, notice, onSwitchAccount } = props;
-  const { canArrange, pull, viewer } = props;
+  const { canArrange, pull, viewer, hasEdit } = props;
   const { collectionFolders, renderCollection } = props;
   const collectionAt = useCallback(
     (path: string) => {
@@ -420,6 +423,7 @@ export function SharedCanvas(props: Props) {
               viewWorkspaceId={workspaceId}
               folder={canvasFolder(canvasId)}
               room={linked}
+              questionCheck={{ revision: refreshing ? null : checks, hasEdit }}
               {...(roomUnchecked ? { unchecked: roomUnchecked } : {})}
               onError={report}
             />
@@ -471,6 +475,8 @@ export function SharedCanvas(props: Props) {
     [
       ctx,
       revision,
+      refreshing,
+      hasEdit,
       checks,
       listRevision,
       listSince,

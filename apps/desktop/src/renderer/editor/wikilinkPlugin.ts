@@ -13,8 +13,7 @@ export type WikilinkFile = {
    *  name/title or the body's first H1. May be null; fallbacks to
    *  the leaf of the path (e.g. `a`). */
   title?: string | null;
-  /** What to write between `[[` and `]]` to link this file from the open
-   *  note, when it is shorter than the path (see wikilinkTarget.ts). */
+  /** The target to write from the open note, without a display alias. */
   link?: string;
   /** The folder to show beside the name, in words, such as a canvas's
    *  title in place of its folder. */
@@ -136,9 +135,9 @@ function textblockWikilinkRanges(block: ProseMirrorNode, start: number): Wikilin
       ranges.push({
         from: start + pos + m.index,
         to: start + pos + m.index + m[0].length,
-        // Bare links historically resolve by stem across folders. Heading
-        // links instead need their explicit filename to disambiguate stems.
-        target: target.includes("#") ? target : target.replace(/\.md$/i, ""),
+        // Bare names resolve by stem. Explicit paths and headings may
+        // need the extension to distinguish the selected file.
+        target: /[/#]/.test(target) ? target : target.replace(/\.md$/i, ""),
         alias: label && unescape(label),
       });
     }
@@ -187,6 +186,7 @@ export function wikilinkFile(target: string, knownFiles: ReadonlyMap<string, Wik
   const path = target.split("#", 1)[0]!;
   return (
     knownFiles.get(path) ??
+    (path.includes("/") && /\.md$/i.test(path) ? knownFiles.get(path.slice(0, -3)) : undefined) ??
     knownFiles.get(path + ".md") ??
     foldedNames.get(knownFiles)?.get(path.toLowerCase()) ??
     undefined

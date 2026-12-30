@@ -533,6 +533,19 @@ export function createDatasetHandler<
             current();
             return { kind: "exported" as const, savedPath };
           }
+          if (
+            input.action === "invoke" &&
+            input.undoOf !== undefined &&
+            (agent || approvedUnder !== null)
+          )
+            throw new Error("Only a person editing the Collection can undo an edit.");
+          if (
+            input.action === "invoke" &&
+            "historyUndo" in input &&
+            input.historyUndo !== undefined &&
+            (agent || approvedUnder !== null || shareViewIsPresent(operation.workspace.shareView))
+          )
+            throw datasetOwnerOnlyError();
           if (shareViewIsPresent(operation.workspace.shareView)) {
             if (!dependencies.namedDataForWorkspace || !NAMED_ACTIONS.includes(input.action))
               throw datasetOwnerOnlyError();
@@ -597,6 +610,9 @@ export function createDatasetHandler<
                 assertTheirs();
                 const { place, ...invoked } = await data.invoke({ ...input, signal: invokeSignal });
                 current();
+                // A shared list can answer a read from saved pages after a failed request.
+                if (input.undoOf !== undefined && invoked.copy)
+                  throw new Error("A saved page can't confirm Undo. Reconnect and try again.");
                 return {
                   kind: "invoked" as const,
                   ...DatasetInvocationResult.parse(invoked),
@@ -1514,9 +1530,28 @@ export function createDatasetHandler<
             });
             const people = dependencies.historyPeople?.(caller, operation.workspace);
             if (!people) return { kind: "history" as const, ...result, entries };
+            const here = result.place?.kind === "here";
+            let roots: ReadonlyMap<string, string | null> = new Map();
+            if (here) {
+              const ids = new Set(
+                entries.flatMap(({ actor }) => (actor?.appId ? [actor.appId] : [])),
+              );
+              if (ids.size) {
+                try {
+                  roots = (await localHost()).historyAppRoots(input.datasetId, [...ids]);
+                } catch {
+                  // App metadata is optional. Keep History and its Undo actions available.
+                  current();
+                }
+              }
+            }
             const appRoot = async (publicationId: string) => {
-              const held = (await lookupLocalApps([publicationId]))?.get(publicationId);
-              if (held) return held.appRoot;
+              const root = roots.get(publicationId);
+              if (root !== undefined) return root;
+              if (!here) {
+                const held = (await lookupLocalApps([publicationId]))?.get(publicationId);
+                if (held) return held.appRoot;
+              }
               const shared = await dependencies.readShareLinkPublication?.(
                 operation.workspace,
                 publicationId,
@@ -1530,7 +1565,9 @@ export function createDatasetHandler<
               ...people,
               app: async (publicationId) => {
                 const root = await appRoot(publicationId);
-                return root === null ? null : root.slice(root.lastIndexOf("/") + 1);
+                if (root === null) return null;
+                const label = root.slice(root.lastIndexOf("/") + 1);
+                return label.length <= 256 ? label : null;
               },
             });
             current();
@@ -1918,6 +1955,9 @@ export function createDatasetHandler<
           // A call always goes without a yes first. The action refuses one that would not save, so a
           // person only answers for one that would, and a saved result needs no answer.
           const invoke = async (call: Parameters<typeof data.invoke>[0]) => {
+            // An approval would create a new call without the original edit's guard.
+            if (call.undoOf !== undefined || call.historyUndo !== undefined)
+              return data.invoke(call);
             const { datasetId, revision, revisionSha256, operationId, idempotencyKey } = call;
             const { workspaceId } = request;
             const { approvals } = dependencies;

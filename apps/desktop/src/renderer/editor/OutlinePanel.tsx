@@ -397,6 +397,10 @@ function OutlinePanelVisible({
   onDocTransactionRef,
 }: OutlinePanelVisibleProps) {
   const [activeIndex, setActiveIndex] = useState(-1);
+  const navRef = useRef<HTMLElement>(null);
+  // styles.css hides the outline in a narrow editor. Its own box says so
+  // without forcing a layout: display: none leaves no width.
+  const [visible, setVisible] = useState(typeof ResizeObserver === "undefined");
   const wordCount = useDebouncedWordCount(editor);
 
   // The active heading is kept by position, so an edit maps it to where its
@@ -426,13 +430,22 @@ function OutlinePanelVisible({
     };
   }, [editor, onDocTransactionRef]);
 
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined" || !navRef.current) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setVisible(entry.contentRect.width > 0);
+    });
+    observer.observe(navRef.current);
+    return () => observer.disconnect();
+  }, []);
+
   // The active heading is the last one at or before the document position
   // under the reading line. One hit test and a read of the headings beside
   // the hit find it each frame, so the cost does not grow with the note's
   // length. Every signal that can move content under that line schedules
-  // one frame.
+  // one frame. A hidden outline tracks nothing; showing it starts afresh.
   useEffect(() => {
-    if (editor.isDestroyed) return;
+    if (!visible || editor.isDestroyed) return;
     const scrollEl = findScrollParent(containerRef.current);
     if (!scrollEl) return;
 
@@ -552,10 +565,11 @@ function OutlinePanelVisible({
       resizeObserver?.disconnect();
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [editor, containerRef, outlineRef]);
+  }, [editor, containerRef, outlineRef, visible]);
 
   return (
     <nav
+      ref={navRef}
       className="dohc-outline"
       aria-label="Document outline"
       onKeyDown={(event) => {

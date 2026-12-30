@@ -129,19 +129,23 @@ fn prepared_owner_prefix_rechecks_a_restore_after_upload_progress() {
     else {
         panic!("unexpected crash");
     };
-    for (kind, payload) in [
-        ("chat.message.append", serde_json::json!({})),
+    // The second blob is in the second batch.
+    let chat = || ("chat.message.append", serde_json::json!({}));
+    let mut ops = vec![
+        chat(),
         (
             "ydoc.update",
             serde_json::json!({"versionId":"main","objectId":"owner","path":"owner.md","contentKind":"richdoc","lineageClaimId":observed.binding.lineage_claim_id,"updateBlobSha256":dohc_engine_storage::hex_sha256(&checkpoint)}),
         ),
-        ("chat.message.append", serde_json::json!({})),
-        ("chat.message.append", serde_json::json!({})),
+    ];
+    ops.resize_with(MAX_FILE_UPLOAD_BATCH, chat);
+    ops.push(
         (
             "moment.append",
             serde_json::json!({"versionId":"main","objectId":"other","path":"other.bin","payloadAfterContentKind":"binary","payloadAfterBlobSha256":second_blob,"payloadAfterByteLength":11}),
         ),
-    ] {
+    );
+    for (kind, payload) in ops {
         crate::journal_local_replication_op(
             &mut store, "ws", "local", "epoch-1", "stream-1", kind, &payload, 10, &NoFaults,
         )
@@ -162,9 +166,9 @@ fn prepared_owner_prefix_rechecks_a_restore_after_upload_progress() {
         Err(RelayError::Local(ref message)) if message == "prepared-upload-test-pause"
     ));
     let page = progress.page.as_ref().unwrap();
-    assert_eq!(page.ops.len(), 5);
-    assert_eq!(page.prefix.allowed_ops, 5);
-    assert_eq!(page.uploaded_ops, 4);
+    assert_eq!(page.ops.len(), MAX_FILE_UPLOAD_BATCH + 1);
+    assert_eq!(page.prefix.allowed_ops, MAX_FILE_UPLOAD_BATCH + 1);
+    assert_eq!(page.uploaded_ops, MAX_FILE_UPLOAD_BATCH);
     assert!(page.sending.is_none());
     assert_eq!(
         client

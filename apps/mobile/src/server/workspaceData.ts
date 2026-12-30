@@ -1,5 +1,6 @@
 import { sameFields } from "../sameFields";
 import type { ServerProblemKind } from "@dohc/interface-words/account";
+import { PHONE_CHAT_THREADS_MAX } from "@dohc/workspace-contracts/phone-reads";
 import { z } from "zod";
 import { canvasView } from "../canvas/connected/marker";
 import type { AccountState, SignIn } from "./account";
@@ -11,7 +12,7 @@ import { appOperations, PhoneApp } from "./phoneApps";
 import { collectionOperations, PhoneCollection } from "./phoneCollections";
 import { readDocumentCollections, DocumentCollectionSummary } from "./phoneDocumentCollections";
 import { readSketch, SketchReadResult } from "./phoneSketches";
-import { readLane } from "./readLane";
+import { nextOrder, readLane, type Turn } from "./readLane";
 import {
   cursorCovers,
   earlierCursor,
@@ -20,6 +21,7 @@ import {
   isCursor,
   laterCursor,
   markThreadRead,
+  readChangedChats,
   readChanges,
   readChats,
   readFileChats,
@@ -46,6 +48,7 @@ import {
   type Read,
   type StreamItem,
   type StreamLanes,
+  withBlocksOf,
 } from "./workspaceReads";
 import type { SavedList } from "./workspaceList";
 
@@ -133,6 +136,8 @@ export interface View<T> {
     client: ServerClient,
     workspaceId: string,
     signal: AbortSignal,
+    /** For a read the relay's copy answers. Without one, it goes as a read the person asked for. */
+    turn?: Turn,
     held?: T | null,
   ): Promise<
     Omit<Read<T>, "cursor"> & {
@@ -335,7 +340,12 @@ export const views = {
     codec: z.array(WorkspaceFile),
     read: readFiles,
     carry: (previous, next) =>
-      previous === null ? next : keep(previous, next, (file) => file.path, sameFile),
+      previous === null
+        ? next
+        : withBlocksOf(
+            next,
+            keep(previous, next, (file) => file.path, sameFile),
+          ),
     affectedBy: (changes, known) => changes.files !== undefined && !known.fileListKept,
   } satisfies View<readonly WorkspaceFile[]>,
   chats: {
@@ -405,7 +415,8 @@ export const views = {
       codec: StreamOrMissing.refine(
         (value) => value.kind === "missing" || value.groupId === groupId,
       ),
-      read: (client, workspaceId, signal) => readStream(client, workspaceId, groupId, signal),
+      read: (client, workspaceId, signal, turn) =>
+        readStream(client, workspaceId, groupId, signal, turn),
       carry(previous, next) {
         if (next.kind === "missing") return previous?.kind === "missing" ? previous : next;
         if (previous?.kind !== "stream") return next;
@@ -444,7 +455,8 @@ export const views = {
     return {
       id: `lanes:${groupId}`,
       codec: LanesOrMissing,
-      read: (client, workspaceId, signal) => readStreamLanes(client, workspaceId, groupId, signal),
+      read: (client, workspaceId, signal, turn) =>
+        readStreamLanes(client, workspaceId, groupId, signal, turn),
       affectedBy(changes, known) {
         if (changes.chats === undefined) return false;
         if (changes.chats.length === 0 || known.chats === null) return true;
@@ -462,8 +474,8 @@ export const views = {
     return {
       id: `thread:${threadId}`,
       codec: ThreadOrMissing,
-      read: (client, workspaceId, signal, held) =>
-        readThread(client, workspaceId, threadId, signal, held),
+      read: (client, workspaceId, signal, turn, held) =>
+        readThread(client, workspaceId, threadId, signal, turn, held),
       carry(previous, next) {
         if (next.kind === "missing") return previous?.kind === "missing" ? previous : next;
         if (previous?.kind !== "thread") return next;
@@ -491,7 +503,8 @@ export const views = {
       // It says which comments only the owner reads, which any change can end.
       mustConfirm: true,
       codec: FileChatsRead,
-      read: (client, workspaceId, signal) => readFileChats(client, workspaceId, path, signal),
+      read: (client, workspaceId, signal, turn) =>
+        readFileChats(client, workspaceId, path, signal, turn),
       threads: (value) => value.threads.map((thread) => thread.id),
       affectedBy(changes, known, value) {
         if (changes.chats !== undefined) return true;
@@ -521,7 +534,8 @@ export const views = {
     return {
       id: `page:${path}`,
       codec: PageRead,
-      read: (client, workspaceId, signal) => readPage(client, workspaceId, path, signal),
+      read: (client, workspaceId, signal, turn) =>
+        readPage(client, workspaceId, path, signal, turn),
       carry(previous, next) {
         if (next.kind !== "missing") return next;
         const last =
@@ -591,7 +605,8 @@ export const views = {
     return {
       id: `sketch:${path}`,
       codec: SketchReadResult,
-      read: (client, workspaceId, signal) => readSketch(client, workspaceId, path, signal),
+      read: (client, workspaceId, signal, turn) =>
+        readSketch(client, workspaceId, path, signal, turn),
       affectedBy(changes, known, value) {
         if (changes.files === undefined) return false;
         const changedSince = known.changedFileIdsSinceFiles;
@@ -1133,8 +1148,8 @@ export interface WorkspaceData {
   retry(view: View<unknown>): void;
   /**
    * Reads the view now, in place of any read on its way, as a pull to refresh asks. Settles once this read answers,
-   * whatever a later read does. After a write, pass `invalidate` to keep the
-   * old value marked stale until a read succeeds.
+   * whatever a later read does. If a later read replaces it during a wait after a busy answer, it settles with that
+   * one. After a write, pass `invalidate` to keep the old value marked stale until a read succeeds.
    */
   refresh(view: View<unknown>, options?: { invalidate: true }): Promise<void>;
   /**
@@ -1143,6 +1158,12 @@ export interface WorkspaceData {
    * reads it once if it is behind, whether or not a screen still shows it, and `pause` does too.
    */
   holdLive(view: View<PageRead>): () => void;
+  /**
+   * Until the returned release, a change the feed reports only marks the view stale: a write is under way, and its
+   * answer may say what the read would. The release reads the view if nothing has brought it up to date by then. Every
+   * other read still starts at once.
+   */
+  holdFeedReads(view: View<unknown>): () => void;
   /** Marks a view stale (or drops it) and reads it again if a screen is subscribed. */
   invalidate(view: View<unknown>, drop?: boolean): void;
   /** Keeps a value a screen learned outside a view's read. It goes whenever the store's reads do. */
@@ -1170,7 +1191,8 @@ export interface WorkspaceData {
    * Marks the account's place in a thread at a message a screen shows. A mark the server took, or one on its way, is
    * not sent again; one that failed, including the server's "Couldn't send", says nothing, and the next showing sends
    * it again. A 404 that still counts means the workspace may be gone, as for a read. Resolves once the mark settles,
-   * at once for one it doesn't send; it never rejects.
+   * at once for one it doesn't send; it never rejects. Marks go one at a time, after the reads that wait, and still go
+   * once their screen closes. One that waited MARK_WAITS_MS fails unsent.
    *
    * `clears`: the message is the thread's newest, from a screen the server has answered. The chats view then shows
    * the thread's unread count gone at once, once per mark. Once the server takes the mark, a chats read corrects it;
@@ -1188,14 +1210,21 @@ export const FEED_RETRY_MS = 1000;
 export const FEED_RETRY_MAX_MS = 30_000;
 export const FEED_FAILURES_SHOWN = 3;
 /**
- * A busy server (5xx) often answers a moment later, as a relay does while it warms up after a sign-in. An open view's
- * read that fails busy reads again this many times, after BUSY_RETRY_MS and then three times as long, still loading.
- * Only when those fail too does the view show the failure, and Try again. A 429 names its own wait, so it shows at once.
+ * A busy server (5xx) often answers a moment later. An open view's read that fails busy reads again after each of these
+ * waits, still loading: all of them while the relay says `server_busy`, as it does while it opens its copy of a
+ * workspace, and the first BUSY_RETRIES after any other 5xx. The view shows the failure, and Try again, once no wait is
+ * left or a read fails another way. A tap on Try again, a screen that opens a view no other screen shows, or a return
+ * to the app ends a wait, and the read goes at once. A 429 names its own wait, so it shows at once.
  */
+export const BUSY_WAITS_MS = [1000, 3000, 6000, 6000];
 export const BUSY_RETRIES = 2;
-export const BUSY_RETRY_MS = 1000;
 /** The shortest time between the background reads of a page while it is live. */
 export const LIVE_READ_MS = 5000;
+/**
+ * The longest a read mark waits to be sent. A mark reads what arrived in its thread meanwhile too, so one held up by a
+ * slow server or a locked phone is dropped, and the thread's next showing marks it.
+ */
+export const MARK_WAITS_MS = 25_000;
 export const PREFETCH_MAX = 10;
 export const PROBE_TIMEOUT_MS = 3000;
 export const SLOW_PROBE_TIMEOUT_MS = 7000;
@@ -1204,6 +1233,12 @@ let instances = 0;
 
 interface Entry {
   readonly view: View<unknown>;
+  /** When a screen last started showing it or a person asked for it, or 0. The newest reads first. */
+  order: number;
+  /** Its last screen closed since its latest read started, and nothing has asked for it again. */
+  left?: boolean;
+  /** How many callers of `refresh` wait for its read. */
+  awaited?: number;
   state: ViewState<unknown>;
   readonly listeners: Set<() => void>;
   stale: boolean;
@@ -1218,12 +1253,16 @@ interface Entry {
   readonly reads: ReturnType<typeof requestGenerations>;
   /** The latest screen or feed read, still on its way. */
   inFlight?: Promise<unknown> | null;
+  /** Ends the wait of a read that was refused as busy, so it goes again now. */
+  endWait?: (() => void) | null;
   /** A change came while `inFlight` was on its way: it reads again unless `inFlight` already covers it. */
   feedAgain?: boolean;
   /** Latest affecting feed cursor received while `inFlight` was on its way, or "mismatch" if incompatible. */
   feedAgainCursor?: string | "mismatch" | null;
   /** Everything behind `feedAgain` only wrote content, so a live page can wait its turn. */
   feedAgainPaced?: boolean;
+  /** How many writes hold back the feed's reads. */
+  feedHolds?: number;
   /** How many screens hold this page live. */
   liveHolds?: number;
   /** When the latest read started, in ms since the epoch. */
@@ -1306,12 +1345,55 @@ export function createWorkspaceData(options: {
     if (feedState.reach !== "offline") setReach("probing");
     startFeed(true);
   }
+  const endWaits = () => {
+    for (const target of entries.values())
+      if (stopped || target.listeners.size > 0) target.endWait?.();
+  };
   const failing = () =>
     [...entries.values()].filter(
       (t) => t.listeners.size > 0 && t.state.problem && !t.state.loading,
     );
-  const clearing = new Map<string, { messageId: string; taken: boolean }>();
+  const clearing = new Map<string, { mark: SentMark; taken: boolean }>();
   let chatsRead: readonly ChatGroup[] | null = null;
+  // The threads the feed named since `chatsRead`, so the feed's next read asks only for them, or null when only a whole
+  // read will do: a change named no thread, a read failed, or a screen marked the list stale.
+  let chatsChanged: Set<string> | null = null;
+  // The same since the latest chats read started, which becomes `chatsChanged` once that read lands.
+  let chatsChangedSinceRead: Set<string> | null = null;
+  let readsChangedChats = true;
+  function noteChangedChats(threadIds: readonly string[]) {
+    if (threadIds.length === 0) chatsChanged = chatsChangedSinceRead = null;
+    for (const id of threadIds) {
+      chatsChanged?.add(id);
+      chatsChangedSinceRead?.add(id);
+    }
+  }
+  /** The chats with only `changed` read again, or the whole list when the server or its answer calls for that. */
+  async function readChats(
+    changed: ReadonlySet<string>,
+    previous: readonly ChatGroup[],
+    from: string,
+    signal: AbortSignal,
+    turn: Turn,
+  ): Promise<Read<readonly ChatGroup[]>> {
+    try {
+      const { value, cursor: at } = await readChangedChats(
+        signIn.client,
+        workspaceId,
+        previous,
+        changed,
+        signal,
+        turn,
+      );
+      // It holds only the changes the feed has named, so it is no newer than the feed was as it started.
+      if (floorOf(at) === floorOf(from)) return { value, cursor: earlierCursor(at, from) };
+    } catch (error) {
+      if (!(error instanceof ServerError && ["refused", "invalid"].includes(error.problem)))
+        throw error;
+      if (error.status === 400) readsChangedChats = false;
+    }
+    return views.chats.read(signIn.client, workspaceId, signal, turn);
+  }
   const withCleared = (groups: readonly ChatGroup[] | null) =>
     clearing.size === 0
       ? groups
@@ -1334,15 +1416,15 @@ export function createWorkspaceData(options: {
     if (target && chatsRead) set(target, { ...target.state, value: withCleared(chatsRead) });
   }
   /** Shows the thread's count gone, if the chats showed one, and says whether it did. */
-  function clear(threadId: string, messageId: string) {
+  function clear(threadId: string, mark: SentMark) {
     if (!chatsRead?.some((group) => (group.unreadByThread[threadId] ?? 0) > 0)) return false;
-    clearing.set(threadId, { messageId, taken: false });
+    clearing.set(threadId, { mark, taken: false });
     showChats();
     return true;
   }
   function correct(threadId: string, messageId: string) {
     const found = clearing.get(threadId);
-    if (found?.messageId !== messageId) return;
+    if (found?.mark.messageId !== messageId) return;
     found.taken = true;
     const cleared = () => {
       if (!chatsRead || chatsRead.some((group) => (group.unreadByThread[threadId] ?? 0) > 0))
@@ -1353,9 +1435,9 @@ export function createWorkspaceData(options: {
     };
     if (cleared()) return;
     const inFlight = entries.get(views.chats.id)?.inFlight;
-    if (!inFlight) return void store.refresh(views.chats);
+    if (!inFlight) return void readAgain(views.chats);
     void inFlight.then(() => {
-      if (live() && clearing.get(threadId) === found && !cleared()) void store.refresh(views.chats);
+      if (live() && clearing.get(threadId) === found && !cleared()) void readAgain(views.chats);
     });
   }
   function seed(
@@ -1389,6 +1471,8 @@ export function createWorkspaceData(options: {
       target.prefetched = cached.prefetched;
       shown(target);
       noteCursor(cached.cursor);
+      // A saved list may predate post lanes. Refresh all threads once before applying feed deltas.
+      if (cached.view.id === views.chats.id) chatsChanged = null;
     }
     for (const meta of lazy) {
       if (meta.stale && meta.prefetched) continue;
@@ -1544,9 +1628,14 @@ export function createWorkspaceData(options: {
   const live = () => !stopped && signIn.isCurrent();
   // The message each thread's mark is on its way at, and the one the server last took, each with the messages shown up
   // to it and whether it cleared.
-  type SentMark = { messageId: string; shown: Set<string>; cleared: boolean };
+  type SentMark = { messageId: string; shown: Set<string>; cleared: boolean; madeAt: number };
   const sending = new Map<string, SentMark>();
   const marked = new Map<string, SentMark>();
+  const inTime = ({ madeAt }: SentMark) => {
+    const waitedMs = Date.now() - madeAt;
+    // A clock moved back can't say how long it was.
+    return waitedMs >= 0 && waitedMs < MARK_WAITS_MS;
+  };
   const isGone = (error: unknown) => error instanceof ServerError && error.problem === "not-found";
 
   /**
@@ -1578,6 +1667,7 @@ export function createWorkspaceData(options: {
         : { value: null, loading: restoring, problem: null, failures: 0 };
       found = {
         view,
+        order: 0,
         state,
         listeners: new Set(),
         stale: false,
@@ -1669,12 +1759,14 @@ export function createWorkspaceData(options: {
       | "person"
       | "feed"
       | { readonly signal: AbortSignal; readonly promote: () => boolean } = "person",
-    /** How many busy failures in a row this read follows (BUSY_RETRIES). */
+    /** How many busy failures in a row this read follows (BUSY_WAITS_MS). */
     attempt = 0,
   ): Promise<unknown> {
+    target.endWait?.();
     target.ahead = null;
     target.liveWait = null;
     target.closing = false;
+    target.left = false;
     target.readStartedAt = Date.now();
     if (typeof by === "string") {
       // A screen's or feed's read starts after every change reported so far, so it answers them all.
@@ -1696,12 +1788,41 @@ export function createWorkspaceData(options: {
       for (const [threadId, found] of retiring)
         if (clearing.get(threadId) === found) clearing.delete(threadId);
     };
+    // While it waits to be sent, a newer read or the last screen closing makes it pointless.
+    let unsent = false;
+    const turn: Turn = {
+      get order() {
+        return target.order;
+      },
+      stillWanted() {
+        const shows = !target.left || target.awaited || target.liveHolds || target.closing;
+        unsent = !target.reads.isLatest(request) || !shows;
+        return !unsent;
+      },
+    };
+    let ask = (signal: AbortSignal) =>
+      target.view.read(signIn.client, workspaceId, signal, turn, target.state.value);
+    if (target.view.id === views.chats.id) {
+      // A mark the server took shows once this read lands, so its thread is asked for too.
+      const changed = new Set([...(chatsChanged ?? []), ...retiring.map(([threadId]) => threadId)]);
+      const previous = chatsRead;
+      if (
+        by === "feed" &&
+        readsChangedChats &&
+        previous !== null &&
+        from !== null &&
+        chatsChanged !== null &&
+        changed.size > 0 &&
+        changed.size <= PHONE_CHAT_THREADS_MAX
+      )
+        ask = (signal) => readChats(changed, previous, from, signal, turn);
+      chatsChanged = null;
+      chatsChangedSinceRead = new Set();
+    }
     if (!isAhead) {
       target.hydrating = false;
       set(target, { ...target.state, loading: true });
     }
-    const ask = (signal: AbortSignal) =>
-      target.view.read(signIn.client, workspaceId, signal, target.state.value);
     const reading = ahead
       ? ask(ahead.signal)
       : lane.screen(() => ask(active?.signal ?? everything.signal), by === "person");
@@ -1763,6 +1884,12 @@ export function createWorkspaceData(options: {
           );
           filesChangedSinceRead = covered && answer.cursor !== null ? new Set() : null;
         }
+        if (target.view.id === views.chats.id)
+          chatsChanged = answer.missingChatLanes
+            ? null
+            : covered
+              ? new Set()
+              : chatsChangedSinceRead;
         retire();
         set(target, {
           value: received(target.view, value),
@@ -1783,6 +1910,13 @@ export function createWorkspaceData(options: {
         if (!live() || !target.reads.isLatest(request)) return;
         if (target.view.id === views.files.id) filesChangedSinceRead = null;
         if (isGone(error)) return gone();
+        if (unsent && error instanceof ServerError && error.problem === "cancelled") {
+          forget(target);
+          // A screen opened again just as it was given up.
+          if (target.listeners.size > 0) void read(target);
+          else if (target.stale) markStale(target);
+          return;
+        }
         if (retiring.length > 0) {
           retire();
           showChats();
@@ -1796,7 +1930,7 @@ export function createWorkspaceData(options: {
           error.status !== null &&
           error.status >= 500 &&
           problem === "server-busy" &&
-          attempt < BUSY_RETRIES &&
+          attempt < (error.code === "server_busy" ? BUSY_WAITS_MS.length : BUSY_RETRIES) &&
           target.listeners.size > 0
         ) {
           // Still loading, showing the value read before or else the one kept on disk. The read, and so a refresh, ends
@@ -1804,19 +1938,26 @@ export function createWorkspaceData(options: {
           const kept =
             target.state.value === null && target.onDisk ? cache.get(scope, target.view.id) : null;
           if (kept) applyCached(target, kept, { loading: true }, true);
-          return wait(BUSY_RETRY_MS * 3 ** attempt, everything.signal).then(
-            () => {
-              if (!live() || !target.reads.isLatest(request)) return;
-              if (target.listeners.size > 0)
-                return read(target, typeof by === "string" ? by : "person", attempt + 1);
-              set(target, {
-                ...target.state,
-                loading: false,
-                problem,
-                failures: target.state.failures + 1,
-              });
-            },
-            () => {},
+          const goAgain = (next: number) => () => {
+            if (!live()) return;
+            // Whoever waits for this read gets the one that replaced it.
+            if (!target.reads.isLatest(request)) return target.inFlight;
+            target.endWait = null;
+            if (target.listeners.size > 0)
+              return read(target, typeof by === "string" ? by : "person", next);
+            set(target, {
+              ...target.state,
+              loading: false,
+              problem,
+              failures: target.state.failures + 1,
+            });
+          };
+          const waiting = new AbortController();
+          target.endWait = () => waiting.abort();
+          // A wait that is cut short isn't used up: refused again, the read waits as long again.
+          return wait(BUSY_WAITS_MS[attempt]!, waiting.signal).then(
+            goAgain(attempt + 1),
+            goAgain(attempt),
           );
         }
         const fallback =
@@ -2039,6 +2180,8 @@ export function createWorkspaceData(options: {
 
   /** Drops the answer of a read in flight for a view no screen has open: it may predate the change. */
   function forget(target: Entry) {
+    target.endWait?.();
+    target.endWait = null;
     target.ahead = null;
     target.liveWait = null;
     target.closing = false;
@@ -2087,6 +2230,8 @@ export function createWorkspaceData(options: {
       }
       return;
     }
+    // Already marked stale, so the release reads it.
+    if (target.feedHolds && !now) return;
     // A clock moved back never makes the wait longer.
     const left =
       paced && target.liveHolds
@@ -2193,6 +2338,7 @@ export function createWorkspaceData(options: {
       )
         continue;
       if (!target.view.affectedBy(answer.changed, known, target.state.value)) continue;
+      if (target.view.id === views.chats.id) noteChangedChats(answer.changed.chats ?? []);
       if (target.listeners.size > 0 || (target.closing && target.inFlight && onlyContent)) {
         markOpenStale(target);
         reread(target, false, answer.cursor, onlyContent);
@@ -2200,6 +2346,21 @@ export function createWorkspaceData(options: {
       }
       forget(target);
       markStale(target);
+    }
+  }
+
+  async function readAgain(view: View<unknown>, invalidate = false) {
+    const target = entry(view);
+    if (restoring && restored) await restored;
+    // After a write the old value is only an offline fallback, even if
+    // this read fails, is superseded, or the app has just gone to sleep.
+    if (invalidate) markStale(target);
+    if (!live()) return;
+    target.awaited = (target.awaited ?? 0) + 1;
+    try {
+      await read(target);
+    } finally {
+      target.awaited -= 1;
     }
   }
 
@@ -2211,6 +2372,8 @@ export function createWorkspaceData(options: {
     subscribe(view, listener) {
       const target = entry(view);
       target.listeners.add(listener);
+      target.order = nextOrder();
+      target.left = false;
       if (target.listeners.size === 1) {
         // A read from before anything listened, as after a widget is saved, may be of another object at the same path.
         if (view.mustConfirm && (target.inFlight || target.state.readAt !== undefined)) {
@@ -2221,16 +2384,20 @@ export function createWorkspaceData(options: {
         }
         if (!(target.onDisk && hydrateTarget(target)) && !target.ahead?.promote() && due(target))
           void read(target);
+        else target.endWait?.();
       }
       shown(target);
       return () => {
         // It stays tracked, so the feed still marks its saved row.
-        if (target.listeners.delete(listener) && view.mustConfirm && target.listeners.size === 0)
-          forget(target);
+        if (!target.listeners.delete(listener) || target.listeners.size > 0) return;
+        target.left = true;
+        if (view.mustConfirm) forget(target);
       };
     },
     prefetch(view) {
       const target = entry(view);
+      target.order = nextOrder();
+      target.left = false;
       if (target.onDisk && hydrateTarget(target)) return;
       if (!target.ahead?.promote() && due(target)) void read(target);
     },
@@ -2265,21 +2432,18 @@ export function createWorkspaceData(options: {
     retry(view) {
       if (hasGone) return options.reopen?.();
       const target = entry(view);
+      target.order = nextOrder();
+      target.left = false;
       if (live() && !target.state.loading) void read(target);
+      else target.endWait?.();
     },
     refresh(view, refreshOptions) {
       if (hasGone) {
         options.reopen?.();
         return Promise.resolve();
       }
-      const target = entry(view);
-      const start = async () => {
-        // After a write the old value is only an offline fallback, even if
-        // this read fails, is superseded, or the app has just gone to sleep.
-        if (refreshOptions?.invalidate) markStale(target);
-        if (live()) await read(target);
-      };
-      return restoring && restored ? restored.then(start) : start();
+      entry(view).order = nextOrder();
+      return readAgain(view, refreshOptions?.invalidate);
     },
     holdLive(view) {
       const target = entry(view);
@@ -2296,7 +2460,23 @@ export function createWorkspaceData(options: {
         target.closing = Boolean(target.inFlight);
       };
     },
+    holdFeedReads(view) {
+      const target = entry(view);
+      target.feedHolds = (target.feedHolds ?? 0) + 1;
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        target.feedHolds! -= 1;
+        // A read on its way started after the change, or reads again for it.
+        if (target.feedHolds! > 0 || !live() || !target.stale || target.inFlight) return;
+        if (entries.get(view.id) !== target) return;
+        if (target.listeners.size > 0) void read(target, "feed");
+        else markStale(target);
+      };
+    },
     invalidate(view, drop = false) {
+      if (view.id === views.chats.id) chatsChanged = chatsChangedSinceRead = null;
       if (view.id.startsWith("page:")) tried.delete(view.id.slice("page:".length));
       if (restoring) {
         const prior = pendingInvalidations.get(view.id);
@@ -2352,6 +2532,7 @@ export function createWorkspaceData(options: {
     retryFailed() {
       if (!live()) return;
       for (const target of failing()) void read(target);
+      endWaits();
       if (feedFailing) store.retryFeed();
     },
     resume() {
@@ -2364,6 +2545,7 @@ export function createWorkspaceData(options: {
       for (const target of failed) void read(target);
       for (const target of entries.values())
         if (target.listeners.size > 0 && aged(target) && due(target)) void read(target);
+      endWaits();
       drain();
     },
     pause() {
@@ -2383,6 +2565,7 @@ export function createWorkspaceData(options: {
       leaveLane();
       stopFeed();
       everything.abort();
+      endWaits();
     },
     markRead(threadId, messageId, clears, shown = []) {
       if (!live()) return Promise.resolve();
@@ -2390,17 +2573,22 @@ export function createWorkspaceData(options: {
         (mark) => mark?.messageId === messageId && shown.every((id) => mark.shown.has(id)),
       );
       if (known) {
+        // The person is looking at these messages now, so a mark still waiting for them is good for as long again.
+        known.madeAt = Date.now();
         if (clears && !known.cleared) {
           known.cleared = true;
-          if (clear(threadId, messageId) && known === marked.get(threadId))
+          if (clear(threadId, known) && known === marked.get(threadId))
             correct(threadId, messageId);
         }
         return Promise.resolve();
       }
-      const own = { messageId, shown: new Set(shown), cleared: clears };
+      const own = { messageId, shown: new Set(shown), cleared: clears, madeAt: Date.now() };
       sending.set(threadId, own);
-      if (clears) clear(threadId, messageId);
-      return markThreadRead(signIn.client, workspaceId, threadId, messageId, everything.signal)
+      if (clears) clear(threadId, own);
+      const { signal } = everything;
+      return markThreadRead(signIn.client, workspaceId, threadId, messageId, signal, () =>
+        inTime(own),
+      )
         .then(
           () => {
             marked.set(threadId, own);
@@ -2409,7 +2597,7 @@ export function createWorkspaceData(options: {
           (error: unknown) => {
             // As a read's 404 does, one that still counts says the workspace may be gone from this phone.
             if (live() && isGone(error)) return gone();
-            if (!live() || clearing.get(threadId)?.messageId !== messageId) return;
+            if (!live() || clearing.get(threadId)?.mark !== own) return;
             clearing.delete(threadId);
             showChats();
           },

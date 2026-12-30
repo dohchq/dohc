@@ -88,8 +88,9 @@
 }
 :is([data-cv-paper=Lakeside],.cv-desk[data-cv-backdrop]) .cv-bar {padding:6px 8px 6px 13px}
 /* Not .cv-bar itself: the Workspace menu opens inside it and follows the app's scheme. */
-[data-cv-paper=Dusk] :is(.cv-brand,.cv-saving) {color-scheme:dark}
-[data-cv-paper=Dusk] :is(.cv-brand,.cv-saving) {color:var(--cv-ink)}
+[data-cv-paper=Dusk]:not([data-cv-backdrop]) :is(.cv-brand,.cv-saving,.cv-bar > .cv-icon) {
+  color-scheme:dark;color:var(--cv-ink);
+}
 [data-cv-paper=Dusk] .cv-add-button {color-scheme:dark}
 :is([data-cv-paper=Lakeside],.cv-desk[data-cv-backdrop]) .cv-saving:not(:empty) {background:var(--cv-glass);border-radius:12px;padding:5px 9px}
 :is([data-cv-paper=Lakeside],.cv-desk[data-cv-backdrop]) .cv-welcome {background:var(--cv-glass);inset:50% auto auto 50%;transform:translate(-50%,-50%);padding:24px;width:max-content;max-width:90%;height:auto;border-radius:20px}

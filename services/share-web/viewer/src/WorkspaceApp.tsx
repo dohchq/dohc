@@ -603,7 +603,7 @@ function MemberEntry({
         if (lists.unanswered) setError(SIGN_OUT_FAILED);
         return;
       }
-      const requests = lists.snapshot().changes.map((change) => change.request);
+      const requests = lists.unconfirmedChanges.map((change) => change.request);
       if (requests.every((request) => agreed?.has(request))) return then();
       if (!(await ask(signOutWords(requests.length, typing.current)))) return;
       agreed = new Set<unknown>(requests);
@@ -1159,8 +1159,9 @@ function MemberWorkspace({
     if (!lists.count) return guardLeave(go);
     // Another account isn't told what this one kept. With no answer, the page already says there's something.
     if (!(await lists.ready()) && (lists.away || !lists.unanswered)) return;
-    if (!lists.count) return guardLeave(go);
-    if (!(await ask(leaveWords(lists.count, tableDirty.current)))) return;
+    const count = lists.unconfirmedChanges.length;
+    if (!count) return guardLeave(go);
+    if (!(await ask(leaveWords(count, tableDirty.current)))) return;
     tableDirty.current = false;
     onCollectionDirty(false);
     setTableReset((n) => n + 1);

@@ -1410,24 +1410,32 @@ fn a_note_edited_before_the_answer_arrives() {
     moves_on(Kind::Note, true, Change::Edit, A, false);
 }
 
-/// Finding the machine that saved a question's other side reads one row, however
-/// long the log is.
+/// Finding the machine that saved a question's other side, and the update an
+/// arriving save follows, reads the moment's own row, however long the log is.
 #[test]
 fn an_earlier_save_is_found_by_its_index() {
     let d = devices(Kind::Text);
-    let plan = d.stores[A].read_with(|conn| {
-        conn.prepare(&format!(
-            "EXPLAIN QUERY PLAN SELECT {} FROM conflicts WHERE workspace_id=?1",
-            crate::moment_apply::SHOWS_AN_EARLIER_SAVE
-        ))?
-        .query_map(rusqlite::params!["ws", 2, 3, 4, "device-b", 6], |row| {
-            row.get::<_, String>(3)
-        })?
-        .collect::<Result<Vec<_>, _>>()
-    });
-    let plan = plan.expect("the plan").join("; ");
-    assert!(
-        plan.contains("replication_log_moment (workspace_id=? AND <expr>=?)"),
-        "{plan}"
+    let earlier_save = format!(
+        "SELECT {} FROM conflicts WHERE workspace_id=?1",
+        crate::moment_apply::SHOWS_AN_EARLIER_SAVE
     );
+    for sql in [
+        earlier_save.as_str(),
+        crate::moment_apply::HOLDS_LINEAGE_ARTIFACT,
+    ] {
+        let plan = d.stores[A].read_with(|conn| {
+            let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+            let unbound = vec![rusqlite::types::Null; statement.parameter_count()];
+            statement
+                .query_map(rusqlite::params_from_iter(unbound), |row| {
+                    row.get::<_, String>(3)
+                })?
+                .collect::<Result<Vec<_>, _>>()
+        });
+        let plan = plan.expect("the plan").join("; ");
+        assert!(
+            plan.contains("replication_log_moment (workspace_id=? AND <expr>=?)"),
+            "{plan}"
+        );
+    }
 }

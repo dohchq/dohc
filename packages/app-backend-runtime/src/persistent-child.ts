@@ -10,7 +10,6 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync, constants, type StatementSync } from "node:sqlite";
-import { randomUUID } from "node:crypto";
 import {
   datasetNumberText,
   migratedDatasetNumber,
@@ -33,6 +32,7 @@ import {
   checkSqlQuery,
   DEFAULT_WORKER_MEMORY_BYTES,
   digest,
+  newProposalId,
   openRequest,
   PersistentRuntimeError,
   reject,
@@ -44,6 +44,7 @@ import { assertReplayableSchema, authorizeMigration, verifyDatasetSchema } from 
 import { replayThroughShadow } from "./replay.js";
 import { createForeignKeyCheck } from "./foreign-key-check.js";
 import { createKeyChangeCorrection } from "./key-changes.js";
+import { DatasetChangeFactsError, decodeChangeset } from "./dataset-change-facts.js";
 import { sqliteFilePath } from "./sqlite-path.js";
 import { createMigrationPreviewReport, recoverColumn } from "./migration-preview-report.js";
 import { acquireWorkerLease } from "./worker-ownership.js";
@@ -320,6 +321,18 @@ const budgets: CpuBudgets = {
     ),
 };
 const { appCode, datasetCheck } = budgets;
+// A changeset alone cannot expose an identical delete and reinsert. Conversely
+// the authorizer alone does not see every implicit delete. Require both.
+function updatesOnly(changeset: Uint8Array): boolean {
+  try {
+    for (const row of decodeChangeset(changeset)) if (row.operation !== "update") return false;
+    return changeset.byteLength > 0;
+  } catch (error) {
+    if (error instanceof DatasetChangeFactsError) return false;
+    throw error;
+  }
+}
+
 /** Whether every foreign key holds after these events, reading only the rows they changed where that settles it. */
 const foreignKeysHoldAfter = (events: readonly Uint8Array[]) =>
   datasetCheck(databaseBytes(db!), () =>
@@ -706,6 +719,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
       attachedFileIds: string[],
       changeset: Uint8Array = EMPTY_CHANGESET,
       metrics: OperationMetrics | undefined,
+      updateOnly = false,
       typeRefused = false;
     try {
       if (command.guest.tables.some((table) => !config.tables.includes(table)))
@@ -728,6 +742,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
           command.profile,
         );
         typeRefused = evaluated.typeRefused;
+        updateOnly = evaluated.updateOnly;
         return {
           // The checked copy has the guest's keys and values, so its JSON is the guest's,
           // unless the guest escaped a character differently.
@@ -745,10 +760,11 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     }
     if (!db.isTransaction) reject("invalid_changeset", "The prepared operation transaction ended.");
     let changesetSha256 = EMPTY_CHANGESET_SHA256;
-    const proposalId = randomUUID();
+    let proposalId: string;
     if (readOnly) {
       if (attachedFileIds.length)
         reject("invalid_state", "A Collection action that only reads tried to change records.");
+      proposalId = newProposalId(false);
       rollback();
     } else {
       if (typeRefused) {
@@ -782,6 +798,9 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
           ),
         );
       changesetSha256 = digest(changeset);
+      proposalId = newProposalId(
+        updateOnly && datasetCheck(changeset.byteLength, () => updatesOnly(changeset)),
+      );
       pending = { id: proposalId, changesetSha256, changeset };
     }
     return {

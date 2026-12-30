@@ -6,9 +6,12 @@ import { createTextDraft, useTextDraft, type TextDraft } from "./textDraft";
 type LaneProps = ComponentProps<typeof ChatLane>;
 // The Room keeps the lane's unsent message, its poll and each reply's draft.
 export function RoomLane(
-  props: Omit<LaneProps, "draft" | "room"> & { room?: Partial<LaneProps["room"]> },
+  props: Omit<LaneProps, "draft" | "room"> & {
+    room?: Partial<LaneProps["room"]>;
+    answersDraft?: TextDraft;
+  },
 ) {
-  const { room, ...rest } = props;
+  const { room, answersDraft, ...rest } = props;
   const text = useTextDraft();
   const answers = useTextDraft();
   const [poll, setPoll] = useState<ComposerPollDraft | null>(null);
@@ -21,7 +24,7 @@ export function RoomLane(
   return (
     <ChatLane
       {...rest}
-      draft={{ text, answers, poll, onPollChange: setPoll }}
+      draft={{ text, answers: answersDraft ?? answers, poll, onPollChange: setPoll }}
       room={{ title: "Trip", picker: null, picture: null, replyDraft, ...room }}
     />
   );

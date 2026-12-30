@@ -31,8 +31,8 @@ pub const SYNC_REFUSALS_CHANGED_EVENT: &str = "sync.refusalsChanged";
 /// ordinary notice, which a full queue sheds.
 pub const CAPTURE_INITIAL_SETTLED_EVENT: &str = "capture.initialSettled";
 
-/// Wake-up after a fresh import commits more files. A caller refused because
-/// its file was not captured yet opens it again. Delivered like
+/// Wake-up when a fresh import commits files or a retry scan keeps hashing.
+/// Waiting callers can retry, though their file may still be pending. Delivered like
 /// `capture.initialSettled`, which still follows the whole import.
 pub const CAPTURE_IMPORT_PROGRESS_EVENT: &str = "capture.importProgress";
 
@@ -176,7 +176,7 @@ impl EngineEvents {
         self.emit_workspace_wake(CAPTURE_INITIAL_SETTLED_EVENT, workspace);
     }
 
-    /// Announce that `workspace`'s fresh import committed more files.
+    /// Announce progress during `workspace`'s fresh import.
     pub(crate) fn emit_import_progress(&self, workspace: &str) {
         self.emit_workspace_wake(CAPTURE_IMPORT_PROGRESS_EVENT, workspace);
     }

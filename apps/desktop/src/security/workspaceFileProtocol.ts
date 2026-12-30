@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { contentToken } from "../workspaces/fileTokens";
 
 const ADMITTED_HEADER = "x-dohc-admitted";
 
@@ -58,6 +59,13 @@ export function createWorkspaceFileProtocol<Workspace>({
           relPath,
           expectedObjectId,
         );
+        // A tracked object can be edited in place between a comparison's check and image load.
+        const expected = url.searchParams.get("contentToken");
+        if (
+          expected !== null &&
+          (!expectedObjectId || !mediaType.startsWith("image/") || contentToken(bytes) !== expected)
+        )
+          return new Response("Not found", { status: 404 });
         // A Uint8Array VIEW over the Buffer's memory — not a second full copy.
         // (Node Buffers are ArrayBuffer-backed; the cast narrows the generic
         // ArrayBufferLike that TS 5.9 infers from .buffer.)

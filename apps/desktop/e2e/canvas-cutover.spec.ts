@@ -415,14 +415,20 @@ test("@canvas-cutover @canvas-cutover-home existing home with zero canvases open
     await expect(historyModal).toHaveCount(0);
     await closeSettingsIfOpen(reopened);
 
-    // Create a canvas.
+    // Start with the existing file, then check an independent empty canvas.
+    const preview = await openHomeFile(reopened, "notes/legacy.md");
+    await preview.getByRole("button", { name: "Start canvas with this file" }).click();
+    const linked = reopened.locator('[data-current-canvas] [data-cv-kind="file"]');
+    await expect(linked).toContainText("Updated in canvas.");
+    await expect(reopened.locator(".cv-saving")).toBeEmpty();
     await reopened.getByRole("button", { name: "New canvas", exact: true }).click();
+    await expect(reopened.locator("[data-current-canvas] .cv-welcome")).toBeVisible();
     const addButton = reopened.getByRole("button", { name: "Add", exact: true });
     await expect(addButton).toBeVisible({ timeout: 15_000 });
     const independent = await openHomeFile(reopened, "notes/legacy.md");
     await expect(independent.getByTestId("markdown-editor")).toContainText("Updated in canvas.");
     await closeHomeFile(reopened);
-    await expect(reopened.locator('[data-cv-kind="file"]')).toHaveCount(0);
+    await expect(linked).toHaveCount(0);
 
     await reopened.getByRole("button", { name: "History", exact: true }).click();
     const scoped = reopened.getByRole("region", { name: "Canvas changes" });

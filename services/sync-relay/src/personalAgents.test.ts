@@ -1,4 +1,5 @@
 import { PERSONAL_AGENTS_PER_ACCOUNT_LIMIT } from "./storage/personalAgents";
+import { CHAT_HISTORY_SCAN_BYTES } from "./storage/log";
 import type { StorageContext } from "./storage/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
@@ -13,6 +14,7 @@ import type {
 } from "@dohc/workspace-auth/credentialFence";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 
+import { AGENT_CHAT_WAIT_MAX_RESPONSE_BYTES } from "./agentChatRoutes";
 import { PERSONAL_WRITE_WORKSPACE_HEADER } from "./collectionWriteRoutes";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { pkceS256Challenge } from "./linkSecurity";
@@ -20,6 +22,7 @@ import { pkceS256Challenge } from "./linkSecurity";
 import type { PersonalRunningEntry } from "./personalAgents";
 import { startPersonalAgentListener } from "./personalLiveDocumentRoutes.test-helper";
 import {
+  ownerBrowserOrigin,
   personalAgentOrigin,
   personalCollectionOrigin,
   PERSONAL_MESSAGE_ID_PREFIX,
@@ -29,6 +32,7 @@ import type { createSyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 
 import {
+  appendChatOps,
   appendLog,
   chatChannelCreate,
   chatMessageAppend,
@@ -660,10 +664,16 @@ function fromComputer(f: Fixture, workspaceId: string, ops: ChatOp[]): void {
   f.activity.wakeLog(workspaceId);
 }
 
-function ownerSays(messageId: string, threadId: string, body: string): ChatOp {
+function ownerSays(
+  messageId: string,
+  threadId: string,
+  body: string,
+  parentMessageId?: string,
+): ChatOp {
   return chatMessageAppend(messageId, threadId, body, {
     authorUserId: OWNER,
     authorDisplayName: "Ada",
+    ...(parentMessageId === undefined ? {} : { parentMessageId }),
   });
 }
 
@@ -1138,6 +1148,11 @@ describe("a post in a received canvas's Room", () => {
 });
 
 describe("a personal agent in a canvas Room", () => {
+  function expectNoParent(message: Record<string, unknown>) {
+    expect(message).not.toHaveProperty("parentMessageId");
+    expect(message).not.toHaveProperty("parentRelaySeq");
+  }
+
   it("follows the question's file through a rename and never substitutes the old path's new occupant", async () => {
     const f = await fixture();
     const { read, agent } = await canvasRoom(f);
@@ -1216,7 +1231,7 @@ describe("a personal agent in a canvas Room", () => {
       ownerSays("answer", threadId, "B\n\nKeep the newer photos"),
       { opKind: "chat.decision.set", payload: { ...poll, ...resolved, atMs: 5 } },
       { opKind: "chat.decision.set", payload: { ...poll, state: "open", atMs: 4 } },
-      ownerSays("later", threadId, "For another draft I prefer A"),
+      ownerSays("later", threadId, "For another draft I prefer A", "answer"),
     ]);
     const page = async (before?: number | null) =>
       (await ok(
@@ -1234,6 +1249,15 @@ describe("a personal agent in a canvas Room", () => {
     expect(reply).toMatchObject({
       relaySeq: question!.resolvedByRelaySeq,
       body: "B\n\nKeep the newer photos",
+    });
+    expect(payloadOf(logOf(f, WS_A).at(-1)!)).toMatchObject({
+      messageId: "later",
+      parentMessageId: "answer",
+    });
+    expect.soft(recent.messages[0]).toMatchObject({
+      messageId: "later",
+      parentMessageId: "answer",
+      parentRelaySeq: reply!.relaySeq,
     });
 
     expect(
@@ -1253,13 +1277,271 @@ describe("a personal agent in a canvas Room", () => {
     expect(remaining).not.toHaveProperty("resolvedByMessageId");
     expect(remaining).not.toHaveProperty("resolvedByRelaySeq");
     expect(remaining).not.toHaveProperty("chosenOption");
+    expectNoParent(after.messages.find((m) => m.messageId === "later")!);
+  });
+
+  it("omits both reply coordinates for missing, ambiguous, deleted or other-thread messages", async () => {
+    const f = await fixture();
+    const { read } = await canvasRoom(f);
+    const thread = "thread-room";
+    fromComputer(f, WS_A, [
+      chatThreadCreate("other-thread", ROOM, { lane: "chat" }),
+      ownerSays("elsewhere", "other-thread", "B"),
+      ownerSays("twice", thread, "B"),
+      ownerSays("twice", thread, "A"),
+      ownerSays("live", thread, "B"),
+      ownerSays("gone", thread, "A", "live"),
+      ownerSays("missing", thread, "A", "absent"),
+      ownerSays("crossed", thread, "A", "elsewhere"),
+      ownerSays("self", thread, "A", "self"),
+      ownerSays("ambiguous", thread, "A", "twice"),
+      ownerSays("duplicate", thread, "first"),
+      ownerSays("duplicate", thread, "second", "live"),
+      ownerSays(" bad ", thread, "B"),
+      ownerSays("malformed", thread, "A", " bad "),
+    ]);
+    expect(
+      f.storage.deleteWorkspaceMessage({
+        workspaceId: WS_A,
+        threadId: thread,
+        messageId: "gone",
+        actor: { kind: "account", userId: OWNER },
+        nowMs: 10,
+      }).ok,
+    ).toBe(true);
+    const page = (await ok(await read())) as ChatPage;
+    expect(ids(page)).toEqual([
+      "malformed",
+      " bad ",
+      "duplicate",
+      "duplicate",
+      "ambiguous",
+      "self",
+      "crossed",
+      "missing",
+      "gone",
+      "live",
+      "twice",
+      "twice",
+      "elsewhere",
+    ]);
+    expect(page.messages.find((m) => m.messageId === "gone")).toMatchObject({
+      body: null,
+      deletedAtMs: 10,
+    });
+    page.messages.forEach(expectNoParent);
+  });
+
+  it("keeps the owner's browser reply to their agent only in a private Room", async () => {
+    const f = await fixture();
+    const { agent, read } = await canvasRoom(f);
+    const parent = PERSONAL_MESSAGE_ID_PREFIX + "question";
+    const thread = "thread-room";
+    appendChatOps(
+      f.storage,
+      WS_A,
+      [
+        chatMessageAppend(parent, thread, "Which photo?", {
+          authorKind: "agent",
+          authorUserId: OWNER,
+          authorAgentId: agent.agentId,
+          agentConnectionId: agent.connectionId,
+          authorDisplayName: "Helper",
+        }),
+      ],
+      personalAgentOrigin(agent.agentId),
+    );
+    appendChatOps(
+      f.storage,
+      WS_A,
+      [ownerSays("browser", thread, "A", parent)],
+      ownerBrowserOrigin(OWNER),
+    );
+    const page = (await ok(await read())) as ChatPage;
+    expect(page.messages).toMatchObject([
+      { messageId: "browser", parentMessageId: parent, parentRelaySeq: page.messages[1]!.relaySeq },
+      { messageId: parent, authorKind: "agent" },
+    ]);
+    fromComputer(f, WS_A, [
+      chatChannelCreate("wire-team"),
+      chatThreadCreate("team", "wire-team", { lane: "chat" }),
+      ownerSays("first", "team", "Which photo?"),
+      ownerSays("next", "team", "B", "first"),
+    ]);
+    const group = (await ok(
+      await tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: "wire-team" }),
+    )) as ChatPage;
+    expect(ids(group)).toEqual(["next", "first"]);
+    group.messages.forEach(expectNoParent);
+  });
+
+  it("finds a late parent but never links across a restore in either direction", async () => {
+    const f = await fixture();
+    const { read } = await canvasRoom(f);
+    const thread = "thread-room";
+    fromComputer(f, WS_A, [ownerSays("old", thread, "B"), ownerSays("reply", thread, "A", "late")]);
+    const history = async () => ((await ok(await read())) as ChatPage).messages;
+    expectNoParent((await history())[0]!);
+    fromComputer(f, WS_A, [ownerSays("late", thread, "B")]);
+    const [parent, reply] = await history();
+    expect.soft(reply).toMatchObject({
+      messageId: "reply",
+      parentMessageId: "late",
+      parentRelaySeq: parent!.relaySeq,
+    });
+    expect(
+      f.storage.rotateWorkspaceIdentity({
+        workspaceId: WS_A,
+        ownerUserId: OWNER,
+        replicationEpoch: "restored",
+        streamIdentity: "new-stream",
+        rotatedAtMs: 20,
+      }),
+    ).toBe("rotated");
+    fromComputer(f, WS_A, [
+      ownerSays("late", thread, "Replacement"),
+      ownerSays("new", thread, "A", "old"),
+    ]);
+    const restored = await history();
+    expect(restored.map((m) => m.messageId)).toEqual(["new", "late", "late", "reply", "old"]);
+    restored.forEach(expectNoParent);
+  });
+
+  it("charges a repeated parent once and keeps the question when the reply budget runs out", async () => {
+    const f = await fixture();
+    const { agent } = await canvasRoom(f);
+    const threadId = "thread-room";
+    const parent = (id: string) =>
+      chatMessageAppend(id, threadId, "B", {
+        authorUserId: OWNER,
+        pad: "x".repeat(CHAT_HISTORY_SCAN_BYTES / 2),
+      });
+    fromComputer(f, WS_A, [
+      parent("first"),
+      parent("second"),
+      ownerSays("question", threadId, "Which photo?", "first"),
+      {
+        opKind: "chat.decision.set",
+        payload: { threadId, messageId: "question", state: "open", atMs: 5 },
+      },
+      ownerSays("one", threadId, "A", "second"),
+      ownerSays("two", threadId, "Keep the photos.", "second"),
+    ]);
+    const read = async (before?: number | null, limit = 3) =>
+      (await ok(
+        await tool(f, agent, "chat", {
+          workspaceId: WS_A,
+          channelWireId: ROOM,
+          limit,
+          before,
+        }),
+      )) as ChatPage;
+    const recent = await read();
+    const older = await read(recent.olderCursor);
+    expect(older.messages[0]).toMatchObject({ messageId: "second" });
+    const link = { parentMessageId: "second", parentRelaySeq: older.messages[0]!.relaySeq };
+    expect(recent.messages).toMatchObject([
+      link,
+      link,
+      { messageId: "question", decisionState: "open" },
+    ]);
+    const question = recent.messages[2]!;
+    expectNoParent(question);
+
+    // Reading the open question alone restores its link to the other answer.
+    const single = await read(Number(question.relaySeq) + 1, 1);
+    const [first] = (await read(older.olderCursor)).messages;
+    expect(first).toMatchObject({ messageId: "first" });
+    expect(single.messages).toEqual([
+      { ...question, parentMessageId: "first", parentRelaySeq: first!.relaySeq },
+    ]);
+  });
+
+  it("keeps a page of replies within the byte limit and resumes without losing a message", async () => {
+    const f = await fixture();
+    const { agent } = await canvasRoom(f);
+    const thread = "thread-room";
+    const replies = Array.from({ length: 90 }, (_, index) => `reply-${index}`);
+    const body = "x".repeat(6_000);
+    fromComputer(f, WS_A, [
+      ownerSays("answer", thread, "B"),
+      ...replies.map((id) => ownerSays(id, thread, body, "answer")),
+    ]);
+    const page = async (before?: number | null, limit = 100) => {
+      const response = await tool(f, agent, "chat", {
+        workspaceId: WS_A,
+        channelWireId: ROOM,
+        limit,
+        before,
+      });
+      expect((await response.clone().arrayBuffer()).byteLength).toBeLessThanOrEqual(
+        AGENT_CHAT_WAIT_MAX_RESPONSE_BYTES,
+      );
+      return (await ok(response)) as ChatPage;
+    };
+    const first = await page();
+    expect(first.olderCursor).toBe(first.messages.at(-1)!.relaySeq);
+    const second = await page(first.olderCursor);
+    expect(second.olderCursor).toBeNull();
+    expect([...ids(first), ...ids(second)]).toEqual([...replies.toReversed(), "answer"]);
+    expect([...first.messages, ...second.messages].slice(0, -1).every((m) => m.body === body)).toBe(
+      true,
+    );
+
+    // A message whose body cannot fit even on its own page cannot supply readable evidence.
+    fromComputer(f, WS_A, [
+      ownerSays("oversized", thread, "x".repeat(AGENT_CHAT_WAIT_MAX_RESPONSE_BYTES), "answer"),
+      ownerSays("small", thread, "A", "oversized"),
+    ]);
+    const small = await page();
+    expect(ids(small)).toEqual(["small"]);
+    const large = await page(small.olderCursor);
+    expect(large.messages[0]).toMatchObject({
+      messageId: "oversized",
+      body: null,
+      bodyTooLarge: true,
+    });
+    expectNoParent(small.messages[0]!);
+    expectNoParent(large.messages[0]!);
+
+    // Measure the existing frame and decision. Leave enough for the cursor reserve,
+    // but too little for a parent. The question and its answer link must still fit.
+    const poll = (messageId: string, text: string, parent?: string) => [
+      ownerSays(messageId, thread, text, parent),
+      {
+        opKind: "chat.decision.set",
+        payload: {
+          threadId: thread,
+          messageId,
+          state: "resolved",
+          atMs: 5,
+          options: ["A", "B"],
+          chosenOption: "B",
+          resolvedByMessageId: "answer",
+        },
+      },
+    ];
+    fromComputer(f, WS_A, poll("test", "x"));
+    const frame = Buffer.byteLength(JSON.stringify(await page(undefined, 1)));
+    const full = "x".repeat(AGENT_CHAT_WAIT_MAX_RESPONSE_BYTES - frame - 24);
+    fromComputer(f, WS_A, poll("poll", full, "reply-0"));
+    const [question] = (await page(undefined, 2)).messages;
+    expect(question!.body === full).toBe(true);
+    expect(question).toMatchObject({
+      decisionState: "resolved",
+      chosenOption: "B",
+      resolvedByMessageId: "answer",
+    });
+    expectNoParent(question!);
+    // Even a single-message reread cannot fit this link alongside the decision.
+    expect((await page(Number(question!.relaySeq) + 1, 1)).messages).toEqual([question]);
   });
 
   it("learns nothing of where other people posted in it", async () => {
     const f = await fixture();
     const { agent } = await canvasRoom(f);
     await expectHiddenChatUnseen(f.storage, WS_A, {
-      seen: (id) => ownerSays(id, "thread-room", "hello"),
+      seen: (id) => ownerSays(id, "thread-room", "hello", "hidden-0"),
       hidden: (id, pad) =>
         chatMessageAppend(id, "thread-room", "from Ben", { authorUserId: BEN, pad }),
       windows: 1,
@@ -1288,7 +1570,7 @@ describe("a personal agent in a canvas Room", () => {
       }),
     );
     fromComputer(f, WS_A, [
-      ownerSays("shared", "thread-room", "@Helper while shared"),
+      ownerSays("shared", "thread-room", "@Helper while shared", "from-ben"),
       {
         opKind: "chat.decision.set",
         payload: {
@@ -1311,6 +1593,7 @@ describe("a personal agent in a canvas Room", () => {
     expect(await roomChat()).toEqual(["shared", "private"]);
     const history = await ok(await read());
     expect(JSON.stringify(history)).not.toContain("from-ben");
+    expect(JSON.stringify(history)).not.toContain("parentRelaySeq");
     expect(JSON.stringify(history)).not.toContain("chosenOption");
     fromComputer(f, WS_A, [ownerSays("after", "thread-room", "@Helper after")]);
     expect(ids(await waitOnce(f, agent, { cursor: answer.cursor }))).toEqual(["after"]);

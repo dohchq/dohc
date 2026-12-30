@@ -1,6 +1,7 @@
 import type { OutboxRecord } from "../conversation/conversationWrites";
 import { stagedChoice, type PollDraft } from "../conversation/pollDrafts";
 import type { OpenQuestionStore } from "../server/openQuestions";
+import { threadRoute } from "../workspace/threadRoute";
 import type { AnswerDrafts } from "./answerDrafts";
 import type { NoticeEditor } from "./noticeAnswers";
 import {
@@ -111,6 +112,23 @@ export type StackView = {
       readonly list: "checking" | "failed" | "cut" | "whole";
     }
 );
+
+/** Open continues a text draft in its thread. The route carries only the verified target. */
+export function questionRoute(
+  target: MessageTarget,
+  open: VerifiedQuestion | null,
+  drafts: AnswerDrafts,
+) {
+  const { workspaceId, threadId, messageId } = target;
+  const id = questionId(target);
+  // Only an empty string confirms there's no draft. Keep the question selected through a failed read.
+  const resume =
+    open?.question.options.length === 0 && questionId(open.target) === id && drafts.text(id) !== "";
+  return threadRoute(workspaceId, threadId, {
+    message: messageId,
+    ...(resume ? { answer: messageId } : {}),
+  });
+}
 
 /** The person has nothing left to answer, as far as the server and this phone know. */
 export const allClear = (view: StackView) =>
@@ -335,7 +353,7 @@ export function createDecisionStack(options: {
     const checkingDrafts =
       held === "loading" || (!now.confirmed && now.problem === null && !now.unsupported);
     const recovery = drafts.keys().filter((id) => {
-      if (drafts.damaged(id)) return true;
+      if (drafts.damaged(id) || drafts.copyOnly(id)) return true;
       if (checkingDrafts) return false;
       const target = met.get(id);
       if (!listed.has(id) || done.has(id) || held === "failed") return true;

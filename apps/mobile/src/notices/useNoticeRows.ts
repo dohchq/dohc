@@ -141,6 +141,8 @@ export function useNoticeRows(notices: readonly PhoneNotice[], onLosing: (height
     for (const id of back) heights.current.delete(id);
     if (back.length > 0) returning.current = { ids: new Set(back), until: Date.now() + GAP_MS };
     // Before the list commits: a plain write would reach the UI thread after the rows had already jumped.
+    // Never start an animation in here, nor set a value that an animated style reads: both ask for a frame, which can
+    // deadlock Android while a view mounts (software-mansion/react-native-reanimated#11539).
     if (moves.length > 0 && !reduced)
       runOnUISync((by: readonly number[]) => {
         "worklet";

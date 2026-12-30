@@ -22,7 +22,7 @@ import {
 } from "./protocol.js";
 import { AppBackendLimitError, appBackendLimit } from "@dohc/security-contract/app-backend";
 import type { AppOperationRefusal, ChildRequest } from "./protocol.js";
-import type { OperationMetrics } from "./persistent-protocol.js";
+import { quote, type OperationMetrics } from "./persistent-protocol.js";
 
 export type GuestRequest = Omit<
   Extract<ChildRequest, { kind: "evaluate" }>,
@@ -55,6 +55,7 @@ export const unsafeFunctions: ReadonlySet<string> = new Set([
 const tableFunctions = ["json_each", "json_tree"];
 const persistentRowidTables = new WeakMap<DatabaseSync, ReadonlySet<string>>();
 const persistentPageIndexes = new WeakMap<DatabaseSync, ReadonlySet<string>>();
+const updateColumns = new WeakMap<DatabaseSync, ReadonlyMap<string, ReadonlySet<string>>>();
 const denials = new WeakMap<DatabaseSync, string>();
 const notAllowed = "App operations can't run this kind of SQL statement.";
 const implicitRowid =
@@ -283,9 +284,56 @@ export function isRowidAlias(
   );
 }
 
+// Only these columns can be updated without replacing a record. SQLite can
+// delete a conflicting row for UPDATE OR REPLACE without authorizing a DELETE.
+function recordPreservingColumns(
+  db: DatabaseSync,
+  columnsByTable: ReadonlyMap<string, ReadonlySet<string>>,
+  primaryKeys: ReadonlyMap<string, string>,
+): Map<string, Set<string>> {
+  const allowed = new Map<string, Set<string>>();
+  try {
+    for (const [table, names] of columnsByTable) {
+      // Foreign key actions need a delete or a change to the referenced
+      // primary or unique key. Exclude those columns, not unrelated edits
+      // such as a status change on an order with cascading line items.
+      const primary = primaryKeys.get(table);
+      if (!primary) continue;
+      const safe = new Set(names);
+      safe.delete(primary);
+      for (const index of db.prepare(`PRAGMA index_list("${table}")`).all()) {
+        if (index.unique === 0 || index.origin === "pk") continue;
+        // Partial indexes, expressions and generated columns have unknown dependencies.
+        if (index.unique !== 1 || index.partial !== 0 || typeof index.name !== "string") {
+          safe.clear();
+          break;
+        }
+        const columns = db
+          .prepare(`PRAGMA index_xinfo(${quote(index.name)})`)
+          .all()
+          .filter((column) => column.key === 1);
+        if (
+          !columns.length ||
+          columns.some((column) => typeof column.name !== "string" || !names.has(column.name))
+        ) {
+          safe.clear();
+          break;
+        }
+        for (const column of columns) safe.delete(String(column.name));
+      }
+      allowed.set(table.toLowerCase(), safe);
+    }
+  } catch {
+    // Failure to inspect metadata withholds the witness without rejecting the operation.
+    allowed.clear();
+  }
+  return allowed;
+}
+
 interface AuthorizerState {
   writable: boolean;
   sessionIntrospection: boolean;
+  updateOnly: boolean;
 }
 export function authorize(
   db: DatabaseSync,
@@ -304,6 +352,7 @@ export function authorize(
   const state: AuthorizerState = {
     writable: initializing || request.readOnly === false,
     sessionIntrospection: false,
+    updateOnly: persistentConnection && request.readOnly === false && updateColumns.has(db),
   };
   const deny = (reason: string) => {
     denials.set(db, reason);
@@ -350,6 +399,13 @@ export function authorize(
       action === constants.SQLITE_UPDATE ||
       action === constants.SQLITE_DELETE
     ) {
+      // Monotonic for the entire operation, including triggers, reused
+      // statements and statements whose errors the guest catches.
+      state.updateOnly &&=
+        action === constants.SQLITE_UPDATE &&
+        second !== null &&
+        !/^(rowid|oid|_rowid_)$/i.test(second) &&
+        updateColumns.get(db)?.get(table)?.has(second) === true;
       if (
         persistentConnection &&
         action === constants.SQLITE_UPDATE &&
@@ -738,6 +794,7 @@ interface Evaluated {
   resultJson: string;
   attachedFileIds: string[];
   metrics: OperationMetrics;
+  updateOnly: boolean;
   /** Whether a STRICT table refused a value's type. The caller must then check indexes before saving. */
   typeRefused: boolean;
 }
@@ -752,11 +809,11 @@ export async function evaluate(
     db.setAuthorizer(null);
     const tables = new Set<string>();
     const primaryKeys = new Map<string, string>();
+    const columnsByTable = new Map<string, Set<string>>();
     for (const table of options.schemaTables ?? request.tables) {
-      const primary = db
-        .prepare(`PRAGMA table_info("${table}")`)
-        .all()
-        .filter((column) => Number(column.pk) > 0);
+      const columns = db.prepare(`PRAGMA table_info("${table}")`).all();
+      columnsByTable.set(table, new Set(columns.map((column) => String(column.name))));
+      const primary = columns.filter((column) => Number(column.pk) > 0);
       if (isRowidAlias(db, table, primary)) tables.add(table.toLowerCase());
       if (primary.length === 1) primaryKeys.set(table, String(primary[0].name));
     }
@@ -788,6 +845,7 @@ export async function evaluate(
     }
     persistentPageIndexes.set(db, indexes);
     persistentRowidTables.set(db, tables);
+    updateColumns.set(db, recordPreservingColumns(db, columnsByTable, primaryKeys));
   }
   const authState = authorize(db, request, options),
     persistent = Boolean(options.persistentConnection);
@@ -1195,6 +1253,7 @@ function run(
       ),
       attachedFileIds: [...attachedFileIds],
       metrics: { statementCount: statements, rowsRead },
+      updateOnly: authState.updateOnly,
       typeRefused,
     };
     cleanExit = true;

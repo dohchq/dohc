@@ -7,11 +7,14 @@ import { z } from "zod";
 import type { ReportedAgent } from "@dohc/interface-words/notices";
 import { each, isFields, okAnswer, parse, segment, text, type Model } from "./api";
 import { createSharedFlights, REQUEST_TIMEOUT_MS, ServerError, type ServerClient } from "./client";
+import { asked, type Turn } from "./readLane";
 
 /** A read's value, and the feed's cursor for what the server's copy had synced when it answered. */
 export interface Read<T> {
   readonly value: T;
   readonly cursor: string;
+  /** An older server left out thread lanes. The next chat refresh must read all of them. */
+  readonly missingChatLanes?: true;
 }
 
 /** A cursor as the server writes one: the log floor, the log and the live-edit journal. */
@@ -34,6 +37,8 @@ export function operation<T>(
   args: object,
   read: (result: unknown) => T | null,
   signal: AbortSignal,
+  /** For an operation the relay's copy answers. */
+  turn?: Turn,
 ): Promise<Read<T>> {
   return client.send(
     "POST",
@@ -48,8 +53,36 @@ export function operation<T>(
       return value === null ? null : { value, cursor: answer.cursor };
     },
     args,
-    { signal },
+    { signal, turn },
   );
+}
+
+/**
+ * Asks with `known`, what this phone holds, and reads whole when the server refuses it, as one put back to an older
+ * build does, or when its answer doesn't fit. A whole answer from that build has no tags, so this asks it only once. An
+ * answer that was cut off fails like any other: the whole one is far longer, and what the phone holds is still right.
+ */
+async function askKnown<T>(
+  ask: (args: object, read: (result: unknown) => T | null) => Promise<Read<T>>,
+  known: unknown,
+  changed: (result: unknown) => T | null,
+  whole: (result: unknown) => T | null,
+): Promise<Read<T>> {
+  let unfit = false;
+  try {
+    return await ask({ known }, (result) => {
+      const value = isFields(result) && "changed" in result ? changed(result) : whole(result);
+      unfit = value === null;
+      return value;
+    });
+  } catch (error) {
+    if (
+      !(error instanceof ServerError) ||
+      (error.status !== 400 && !(unfit && error.problem === "invalid"))
+    )
+      throw error;
+  }
+  return ask({}, whole);
 }
 
 export const WorkspaceFile = z.object({
@@ -60,32 +93,97 @@ export const WorkspaceFile = z.object({
 });
 export type WorkspaceFile = Model<typeof WorkspaceFile>;
 
-/** Every file in the workspace, in lexical order, as the desktop lists them. */
+/**
+ * The server's tags for the blocks of a list it answered, by the list. They stay in memory, so a list restored from the
+ * cache, or made any other way than from an answer, has none and is read whole.
+ */
+const fileBlocks = new WeakMap<readonly WorkspaceFile[], FileBlocks>();
+interface FileBlocks {
+  readonly size: number;
+  readonly tags: readonly string[];
+  readonly counts: readonly number[];
+}
+/** `to`, which has the same files as `from`, with the tags of `from`. */
+export function withBlocksOf(from: readonly WorkspaceFile[], to: readonly WorkspaceFile[]) {
+  const blocks = fileBlocks.get(from);
+  if (blocks) fileBlocks.set(to, blocks);
+  else fileBlocks.delete(to);
+  return to;
+}
+
+const workspaceFile = ({ path, objectId }: { path: string; objectId: string }): WorkspaceFile => ({
+  path,
+  objectId,
+  page: fileKindForPath(path).displayKind === "markdown",
+});
+
+function wholeFiles(result: unknown) {
+  const answer = parse(PHONE_READS.listFiles, result);
+  if (!answer?.ok) return null;
+  const files = answer.files.map(workspaceFile);
+  const { blocks } = answer;
+  if (
+    blocks &&
+    blocks.counts.length === blocks.tags.length &&
+    blocks.counts.reduce((sum, each) => sum + each, 0) === files.length
+  )
+    fileBlocks.set(files, blocks);
+  return { settled: answer.settled === true, files };
+}
+
+/** The whole list from the blocks that changed and the ones `held` has, or null when they don't make one. */
+function changedFiles(held: readonly WorkspaceFile[], blocks: FileBlocks, result: unknown) {
+  const answer = parse(PHONE_READS.listFilesChanges, result);
+  if (!answer) return null;
+  const starts: number[] = [];
+  let start = 0;
+  for (const each of blocks.counts) {
+    starts.push(start);
+    start += each;
+  }
+  const files: WorkspaceFile[] = [];
+  const tags: string[] = [];
+  const counts: number[] = [];
+  for (const block of answer.changed) {
+    const kept = typeof block === "number";
+    const tag = kept ? blocks.tags[block] : block.tag;
+    if (tag === undefined) return null;
+    const found = kept
+      ? held.slice(starts[block], starts[block]! + blocks.counts[block]!)
+      : block.files.map(workspaceFile);
+    for (const file of found) files.push(file);
+    if (files.length > answer.total) return null;
+    tags.push(tag);
+    counts.push(found.length);
+  }
+  if (files.length !== answer.total || new Set(tags).size !== tags.length) return null;
+  fileBlocks.set(files, { size: answer.size, tags, counts });
+  return { settled: answer.settled === true, files };
+}
+
+/**
+ * Every file in the workspace, in lexical order, as the desktop lists them. Given the list this phone `held`, tagged by
+ * the server, it asks for only the blocks of files that changed and puts the rest from `held` with them.
+ */
 export async function readFiles(
   client: ServerClient,
   workspaceId: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
+  held?: readonly WorkspaceFile[] | null,
 ): Promise<Read<readonly WorkspaceFile[]> & { readonly unsettled?: true }> {
-  const read = await operation(
-    client,
-    workspaceId,
-    "listFiles",
-    {},
-    (result) => {
-      const answer = parse(PHONE_READS.listFiles, result);
-      return answer?.ok
-        ? {
-            settled: answer.settled === true,
-            files: answer.files.map(({ path, objectId }) => ({
-              path,
-              objectId,
-              page: fileKindForPath(path).displayKind === "markdown",
-            })),
-          }
-        : null;
-    },
-    signal,
-  );
+  const ask = (args: object, answer: (result: unknown) => ReturnType<typeof wholeFiles>) =>
+    operation(client, workspaceId, "listFiles", args, answer, signal, turn);
+  const blocks = held ? fileBlocks.get(held) : undefined;
+  const read =
+    held && blocks?.tags.length
+      ? await askKnown(
+          ask,
+          { size: blocks.size, tags: blocks.tags },
+          (result) => changedFiles(held, blocks, result),
+          wholeFiles,
+        )
+      : await ask({}, wholeFiles);
   return {
     value: read.value.files,
     cursor: read.cursor,
@@ -127,23 +225,105 @@ export const ChatGroup = z.object({
 export type ChatGroup = Model<typeof ChatGroup>;
 
 /** The workspace's groups, person chats and agent chats, with the account's unread counts. A phone's read never creates General. */
-export function readChats(
+export async function readChats(
   client: ServerClient,
   workspaceId: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
 ): Promise<Read<readonly ChatGroup[]>> {
-  return operation(
+  const read = await operation(
     client,
     workspaceId,
     "groupsFull",
     {},
     (result) => {
       const answer = parse(PHONE_READS.groupsFull, result);
-      const groups = answer?.ok ? answer.groups.map(chatGroup) : null;
-      return groups?.every((group) => group !== null) ? groups : null;
+      if (!answer?.ok) return null;
+      const groups = answer.groups.map(chatGroup);
+      if (!groups.every((group) => group !== null)) return null;
+      return { groups, missingChatLanes: missingLanes(answer.groups) };
     },
     signal,
+    turn,
   );
+  return {
+    value: read.value.groups,
+    cursor: read.cursor,
+    ...(read.value.missingChatLanes ? { missingChatLanes: true } : {}),
+  };
+}
+
+const missingLanes = (groups: readonly GroupAnswer[]) =>
+  groups.some((group) => group.threads.some((thread) => thread.lane === undefined));
+
+/**
+ * `previous` with only the threads in `changed` read again. The server answers every Group, so a rename, a new order or
+ * a deleted Group shows too. Rejects as `invalid` when the answer doesn't add up to a whole list: a Group `previous`
+ * lacks, or one whose thread count says something else changed. A server too old for the argument refuses with a 400.
+ */
+export function readChangedChats(
+  client: ServerClient,
+  workspaceId: string,
+  previous: readonly ChatGroup[],
+  changed: ReadonlySet<string>,
+  signal: AbortSignal,
+  turn: Turn,
+): Promise<Read<readonly ChatGroup[]>> {
+  return operation(
+    client,
+    workspaceId,
+    "groupsFull",
+    { threads: [...changed] },
+    (result) => {
+      const answer = parse(PHONE_READS.groupsFull, result);
+      if (!answer?.ok || missingLanes(answer.groups)) return null;
+      const before = new Map(previous.map((group) => [group.id, group]));
+      const groups = answer.groups.map((group) => {
+        const last = before.get(group.id);
+        const next = chatGroup(group);
+        const merged = last && next && mergeThreads(last, next, changed);
+        return merged && merged.threadIds.length === group.threadCount ? merged : null;
+      });
+      return groups.every((group) => group !== null) ? groups : null;
+    },
+    signal,
+    turn,
+  );
+}
+
+/** `next`, which lists only the threads in `changed`, with every other thread of `last`. */
+function mergeThreads(
+  last: ChatGroup,
+  next: ChatGroup,
+  changed: ReadonlySet<string>,
+): ChatGroup | null {
+  const ids = (from: readonly string[] = [], to: readonly string[] = []) => [
+    ...to,
+    ...from.filter((id) => !changed.has(id)),
+  ];
+  const byThread = <V>(
+    from: Readonly<Record<string, V>> = {},
+    to: Readonly<Record<string, V>> = {},
+  ) =>
+    Object.fromEntries([
+      ...Object.entries(to),
+      ...Object.entries(from).filter(([id]) => !changed.has(id)),
+    ]);
+  const postThreadIds = ids(last.postThreadIds, next.postThreadIds);
+  const unreadByThread = byThread(last.unreadByThread, next.unreadByThread);
+  const unreadCount = Object.values(unreadByThread).reduce((sum, count) => sum + count, 0);
+  if (!Number.isSafeInteger(unreadCount)) return null;
+  return {
+    ...next,
+    threadIds: ids(last.threadIds, next.threadIds),
+    ...(postThreadIds.length > 0
+      ? { postThreadIds, postTitles: byThread(last.postTitles, next.postTitles) }
+      : {}),
+    unreadCount,
+    unreadThreadIds: ids(last.unreadThreadIds, next.unreadThreadIds),
+    unreadByThread,
+    messagesByThread: byThread(last.messagesByThread, next.messagesByThread),
+  };
 }
 
 type GroupAnswer = Extract<z.output<typeof PHONE_READS.groupsFull>, { ok: true }>["groups"][number];
@@ -327,6 +507,7 @@ export function readStream(
   workspaceId: string,
   groupId: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
 ): Promise<Read<GroupStream | MissingChat>> {
   return operation<GroupStream | MissingChat>(
     client,
@@ -355,6 +536,7 @@ export function readStream(
       };
     },
     signal,
+    turn,
   );
 }
 
@@ -368,14 +550,16 @@ const StreamLanes = z.object({
 export type StreamLanes = Model<typeof StreamLanes>;
 export const LanesOrMissing = z.union([StreamLanes, MissingChat]);
 
-const streamContextFlights = new WeakMap<
-  ServerClient,
-  ReturnType<typeof createSharedFlights<unknown>>
->();
+interface StreamContexts {
+  readonly flights: ReturnType<typeof createSharedFlights<unknown>>;
+  /** Who shares each request. */
+  readonly readers: Map<string, { readonly turn: Turn; readonly signal: AbortSignal }[]>;
+}
+const streamContexts = new WeakMap<ServerClient, StreamContexts>();
 
 /**
  * Shares one in-flight `POST /sync/<ws>/ops/chatContext` (`{ group }`) request
- * between concurrent stream-lanes and wake-context readers.
+ * between concurrent stream-lanes and wake-context readers. It takes the turn of whichever still wants it and goes first.
  */
 export async function fetchSharedStreamContext<T>(
   client: ServerClient,
@@ -383,26 +567,50 @@ export async function fetchSharedStreamContext<T>(
   groupId: string,
   parse: (body: unknown) => T | null,
   signal: AbortSignal,
+  turn: Turn,
   fresh = false,
 ): Promise<T> {
-  const send = (sharedSignal: AbortSignal) =>
+  const send = (sharedSignal: AbortSignal, sharedTurn: Turn) =>
     client.send(
       "POST",
       `/sync/${segment(workspaceId)}/ops/chatContext`,
       (body) => (body === undefined ? null : body),
       { group: groupId },
-      { signal: sharedSignal },
+      { signal: sharedSignal, turn: sharedTurn },
     );
   let raw: unknown;
   if (fresh) {
-    raw = await send(signal);
+    raw = await send(signal, turn);
   } else {
-    let flights = streamContextFlights.get(client);
-    if (!flights) {
-      flights = createSharedFlights<unknown>();
-      streamContextFlights.set(client, flights);
-    }
-    raw = await flights.get(JSON.stringify([workspaceId, groupId]), signal, send);
+    const { flights, readers } = streamContexts.get(client) ?? {
+      flights: createSharedFlights<unknown>(),
+      readers: new Map(),
+    };
+    streamContexts.set(client, { flights, readers });
+    const key = JSON.stringify([workspaceId, groupId]);
+    const own = { turn, signal };
+    const answer = flights.get(key, signal, (sharedSignal) => {
+      const sharing = [own];
+      readers.set(key, sharing);
+      const wanting = () =>
+        sharing.filter((each) => !each.signal.aborted && each.turn.stillWanted?.() !== false);
+      return send(sharedSignal, {
+        get order() {
+          return Math.max(...wanting().map((each) => each.turn.order));
+        },
+        stillWanted() {
+          if (wanting().length > 0) return true;
+          // A reader that comes after this starts a request of its own.
+          flights.drop(key);
+          return false;
+        },
+      }).finally(() => {
+        if (readers.get(key) === sharing) readers.delete(key);
+      });
+    });
+    const sharing = readers.get(key);
+    if (sharing && !sharing.includes(own)) sharing.push(own);
+    raw = await answer;
   }
   const parsed = parse(raw);
   if (parsed === null) throw new ServerError("invalid", 200);
@@ -418,6 +626,7 @@ export function readStreamLanes(
   workspaceId: string,
   groupId: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
 ): Promise<Read<StreamLanes | MissingChat>> {
   return fetchSharedStreamContext<Read<StreamLanes | MissingChat>>(
     client,
@@ -437,6 +646,7 @@ export function readStreamLanes(
       return value && { value, cursor: answer.cursor };
     },
     signal,
+    turn,
   );
 }
 
@@ -513,10 +723,11 @@ function changedThread(
     )
       return null;
     for (const message of found) messages.push(message);
+    if (messages.length > total) return null;
     tags.push(tag);
   }
   // With every block full but the last, this also proves the size `held` was cut by.
-  if (messages.length !== total) return null;
+  if (messages.length !== total || new Set(tags).size !== tags.length) return null;
   return {
     kind: "thread",
     id: thread.id,
@@ -535,24 +746,19 @@ export async function readThread(
   workspaceId: string,
   threadId: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
   held?: ChatThread | MissingChat | null,
 ): Promise<Read<ChatThread | MissingChat>> {
   const read = (args: object, answer: (result: unknown) => ChatThread | MissingChat | null) =>
-    operation(client, workspaceId, "chat", { threadId, ...args }, answer, signal);
+    operation(client, workspaceId, "chat", { threadId, ...args }, answer, signal, turn);
   if (held?.kind === "thread" && held.blocks?.tags.length && tagsFit(held.messages, held.blocks)) {
     const { blocks } = held;
-    try {
-      return await read({ known: blocks.tags }, (result) =>
-        isFields(result) && "changed" in result
-          ? changedThread({ ...held, blocks }, result)
-          : wholeThread(result),
-      );
-    } catch (error) {
-      // A server put back to an older build refuses `known`. Its whole answer has no tags, so this asks it only once.
-      const whole =
-        error instanceof ServerError && (error.status === 400 || error.problem === "invalid");
-      if (!whole) throw error;
-    }
+    return askKnown(
+      read,
+      blocks.tags,
+      (result) => changedThread({ ...held, blocks }, result),
+      wholeThread,
+    );
   }
   return read({}, wholeThread);
 }
@@ -565,6 +771,7 @@ export function readFileChats(
   workspaceId: string,
   path: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
 ): Promise<Read<FileChatsRead>> {
   return operation<FileChatsRead>(
     client,
@@ -578,13 +785,16 @@ export function readFileChats(
       return { fileObjectId, threads };
     },
     signal,
+    turn,
   );
 }
 
 /**
- * Marks the account's place in a thread at a message the phone showed. The server moves the mark only forward, so a
- * repeat, or an older one, changes nothing. Resolves once the server took it, or a missing thread or message, which it
- * answers as reads do; rejects on any other answer.
+ * Marks the account's place in a thread at a message the phone showed. The server moves the mark only forward, but every
+ * mark also reads the older messages that arrived late, so one that failed goes again only when its thread shows again:
+ * its reply may be all that was lost. Resolves once the server took it, or a missing thread or message, which it answers
+ * as reads do; rejects on any other answer. It goes after every read that waits for a place, one mark at a time, if it
+ * is `stillWanted` by then.
  */
 export function markThreadRead(
   client: ServerClient,
@@ -592,6 +802,7 @@ export function markThreadRead(
   threadId: string,
   messageId: string,
   signal: AbortSignal,
+  stillWanted?: () => boolean,
 ): Promise<void> {
   return client.send(
     "POST",
@@ -602,7 +813,7 @@ export function markThreadRead(
       return answer.result.ok === true || missingChat(answer.result) ? undefined : null;
     },
     { threadId, messageId },
-    { signal },
+    { signal, turn: { order: 0, alone: true, stillWanted } },
   );
 }
 
@@ -624,6 +835,7 @@ export function readPage(
   workspaceId: string,
   path: string,
   signal: AbortSignal,
+  turn: Turn = asked(),
 ): Promise<Read<PageRead>> {
   return operation<PageRead>(
     client,
@@ -639,6 +851,7 @@ export function readPage(
       return { kind: "page", markdown, ...(objectId === undefined ? {} : { objectId }) };
     },
     signal,
+    turn,
   );
 }
 

@@ -1,9 +1,18 @@
-import { chatWords } from "@dohc/interface-words/notices";
+import { documentWords } from "@dohc/interface-words/documents";
+import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
-import { useContext, useMemo, useState, type Ref } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View, type ViewInstance } from "react-native";
+import { useContext, useMemo, useState, useSyncExternalStore, type Ref } from "react";
+import {
+  AccessibilityInfo,
+  ActivityIndicator,
+  StyleSheet,
+  Text,
+  View,
+  type ViewInstance,
+} from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useBackCloses } from "../backCloses";
+import { ProblemLine } from "../account/ProblemLine";
 import { Composer } from "../conversation/Composer";
 import type { Lanes } from "../conversation/conversationWrites";
 import { DecisionCard, statusOf } from "../conversation/DecisionCard";
@@ -34,6 +43,8 @@ import { symbolFallback } from "../symbolFallback";
 
 /** Every answer is a reply, and never a post. */
 const REPLY_LANES: Lanes = { post: false, send: true };
+const noSubscribe = () => () => undefined;
+const ready = () => "ready" as const;
 
 /** Where the question stands, under a collapsed row's text. VoiceOver hears it in the row's label. */
 export function AnswerStatus({ answer }: { answer: NoticeAnswerView }) {
@@ -120,18 +131,21 @@ export function NoticeAnswer({
   const polls = decision.options.length > 0;
   const drafts = useContext(PollDrafts);
   const stacked = stackedAs !== undefined;
+  const storage = answer.draftStorage;
+  const status = useSyncExternalStore(storage?.subscribe ?? noSubscribe, storage?.state ?? ready);
+  const text = open && !polls ? answer.draft() : "";
   const body = question?.body;
   const linked = useMemo(() => (stacked && body ? linkedQuestion(body) : null), [stacked, body]);
   const pollDraftKey = stackedAs ?? (open ? `notice:${editing}:${question.id}` : undefined);
   // Text left when another answer won, or before its question was read again.
   const fieldless = !open || (polls && choices.blocked && decision.state.kind !== "open");
-  const left = stacked && fieldless && answer.marks.length === 0 ? answer.draft().trim() : "";
+  const left = stacked && fieldless && answer.marks.length === 0 ? answer.draft()?.trim() : "";
   const cancelPoll = () => {
     if (pollDraftKey) drafts?.clear(pollDraftKey);
     void KeyboardController.dismiss();
     answer.cancel();
   };
-  useBackCloses(open && polls && !stacked, cancelPoll);
+  useBackCloses(open && !stacked && (polls || text === null), polls ? cancelPoll : answer.cancel);
   return (
     <View style={styles.answer}>
       {question && (open || stacked) ? (
@@ -204,7 +218,23 @@ export function NoticeAnswer({
           discardsPending
         />
       ))}
-      {open && !polls ? (
+      {text === null ? (
+        <>
+          <ReplyContext to={to} onCancel={() => answer.cancel()} />
+          {status === "loading" ? (
+            <ActivityIndicator size="small" accessibilityLabel={documentWords.loading} />
+          ) : (
+            <ProblemLine
+              text={
+                status === "read-failed"
+                  ? noticesWords.draftsUnavailable
+                  : noticesWords.draftDamaged
+              }
+              onRetry={status === "read-failed" ? () => void storage?.load() : undefined}
+            />
+          )}
+        </>
+      ) : open && !polls ? (
         <Composer
           key={editing}
           placeholder={replyLabel(to)}
@@ -214,7 +244,7 @@ export function NoticeAnswer({
           replies
           replyTo={to}
           closed={answer.answerable || !answer.current ? null : chatWords.answerClosed}
-          initialText={answer.draft()}
+          initialText={text}
           {...(stacked ? {} : { onCancelReply: answer.cancel })}
           onSubmit={(_kind, body) => answer.submit(body)}
           onText={answer.keepDraft}

@@ -59,7 +59,8 @@ export function useCanvasSources(
   useLayoutEffect(() => () => clear("canvas-browser"), [actions, clear]);
   useLayoutEffect(() => (visible ? actions?.start() : undefined), [actions, visible]);
   useLayoutEffect(() => {
-    if (visible) void actions?.refresh();
+    // A return starts with no record read, so it reads them all.
+    if (visible) void actions?.refresh(true);
   }, [actions, visible, files, reach]);
   useEffect(
     () => (visible && actions && data ? data.subscribeChanges(actions.follow) : undefined),

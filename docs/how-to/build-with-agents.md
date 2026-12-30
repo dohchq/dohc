@@ -69,6 +69,14 @@ Select the number on **All canvases** to review questions across your home, incl
 
 When a Room question in **Needs you** contains a record link, select it to check the details before answering. On a phone, unfinished answers stay on that device. Reopening a draft never sends it. If someone else answers first, you can still copy your text or discard the draft.
 
+## Hand a visual review to another agent
+
+Put the previous and proposed pictures side by side. Give each a distinct filename. On a page beside them, name the editable source and the build you reviewed. If a preview matters, include the address you want to pass on. A running preview can change at the same address. Use the Sketch to point to a detail you want to keep.
+
+Ask your own agent to read the canvas with `dohc canvas show --json` or `dohc_read_canvas`. Match each widget by its ID and work reference. A visible picture or Markdown page in the open version can have a home-relative `filePath`. Read the current page with `dohc_read_document` and the Sketch with `dohc_read_drawing`. Check the build and pictures again before editing. The widget revision tracks the placement. It cannot tell you which build you saw.
+
+Canvas reads leave out browser addresses. In a private Room, your agent can match a web widget's ID to an open page's `placementId` with `dohc_browser_status`. Give a Room agent the exact file paths it needs separately. If a source has moved or the version differs, confirm which one to use before making that change.
+
 ## Answer on your phone and pick up with another agent
 
 Use a private Room in a workspace you own that syncs with dohc Drive or a compatible self-hosted server. Try this with two seating plans for the same dinner.
@@ -79,6 +87,12 @@ Use a private Room in a workspace you own that syncs with dohc Drive or a compat
 4. Ask another personal agent connected to the server, “Find my answer in the dinner Room. Read both plans and tell me what you'd change. Leave Guests alone.” **View** access to this workspace is enough. The agent should report both your choice of B and the exception for Ada.
 
 The files show their current contents. If a plan has changed or is missing, check it again before using the answer. Your answer doesn't start the second agent or give it permission to edit.
+
+### Change part of your answer
+
+Reply directly to your earlier answer in the Room. For example, “Use A after all. Keep Ada by the window.” If two questions used the same choices, name the plan you mean. Ask the agent to check the revised draft. Save new versions under distinct names so you can still inspect the files you chose from.
+
+The original vote stays in the conversation. A desktop agent you ask in that reply can follow the answer back to its question. In `dohc chat show`, `answer in` points to the original answer. The count beside it covers the direct replies shown. Check the surrounding discussion too. A follow-up may point to the first message in the thread. A reply can also be a question or a comment.
 
 ## Let an agent work on a copy
 

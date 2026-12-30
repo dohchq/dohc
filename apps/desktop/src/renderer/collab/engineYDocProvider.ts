@@ -191,7 +191,7 @@ interface EngineYDocBindOptions {
   ) => void;
 }
 
-// Text ships on the next turn. Drawing updates share a 32 ms batching window.
+// Drawing updates share a 32 ms batching window.
 const SCENE_UPDATE_FLUSH_DELAY_MS = 32;
 // Local IPC normally answers in one turn. A quarter-second retry avoids a hot
 // loop during an outage while recovering a brief renderer/main handoff quickly.
@@ -208,11 +208,23 @@ export class EngineYDocDeliveryStalledError extends Error {
   }
 }
 
-const timeoutBatchScheduler: EngineYDocBatchScheduler = {
+const defaultBatchScheduler: EngineYDocBatchScheduler = {
   schedule(callback, delayMs) {
+    // Batch synchronous typing, but dispatch it before the next task can
+    // deliver an agent edit. Respect delays for drawings and paused saves.
+    if (delayMs === 0) {
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (!cancelled) callback();
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
     return globalThis.setTimeout(callback, delayMs);
   },
   cancel(handle) {
+    if (typeof handle === "function") return handle();
     globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>);
   },
 };
@@ -270,7 +282,7 @@ interface EngineYDocSession {
 // returned binding's `doc` is ready for the Collaboration extension.
 export async function bindEngineYDoc(
   transport: EngineYDocTransport,
-  batchScheduler: EngineYDocBatchScheduler = timeoutBatchScheduler,
+  batchScheduler: EngineYDocBatchScheduler = defaultBatchScheduler,
   options: EngineYDocBindOptions = {},
 ): Promise<EngineYDocBinding> {
   const replacementsBeforeOpen: LineageReplacement[] = [];

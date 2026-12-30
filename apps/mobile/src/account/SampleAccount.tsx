@@ -10,7 +10,6 @@ import {
   sampleScope,
 } from "../conversation/sample";
 import { createDraftStore } from "../conversation/drafts";
-import { createAnswerDrafts } from "../notices/answerDrafts";
 import { createUnsentCaptures } from "../home/unsentCapture";
 import { demoMode } from "../demo";
 import { createAgentStates } from "../agents/agentState";
@@ -96,6 +95,7 @@ const sampleStores = (
   notices = createSampleNoticeStore(demoMode),
   questions = createSampleQuestions(demoMode, sampleOutbox),
   wakes = createSampleWakes(demoMode),
+  drafts = createDraftStore(),
 ): AccountStores => ({
   account: inert("account"),
   signIn,
@@ -124,8 +124,8 @@ const sampleStores = (
   alerts: null,
   workspaceList: null,
   cacheRows: inert("cache"),
-  drafts: createDraftStore(),
-  answerDrafts: createAnswerDrafts(null),
+  drafts,
+  answerDrafts: drafts.answersFor(signIn),
   tappedReplies: inert("replies typed in alerts"),
   unsentCaptures: createUnsentCaptures(),
   sketchDrafts: inert<SketchDrafts>("unsaved sketches", {

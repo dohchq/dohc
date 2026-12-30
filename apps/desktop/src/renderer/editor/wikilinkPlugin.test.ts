@@ -21,10 +21,12 @@ function stateFor(texts: string[], files: () => ReadonlyMap<string, WikilinkFile
 describe("wikilinkPlugin incremental decorations", () => {
   it.each([
     { written: "Plan.md#Steps", target: "Plan.md#Steps", title: "Root plan" },
+    { written: "/Plan.md", target: "/Plan.md", title: "Root plan" },
+    { written: "other/Plan.md", target: "other/Plan.md", title: "Other plan" },
     { written: "Plan.md", target: "Plan", title: "Other plan" },
   ])("preserves navigation for [[$written]] from a third folder", ({ written, target, title }) => {
-    const files = [{ path: "other/Plan.md", title: "Other plan" }];
-    if (written.includes("#")) files.push({ path: "Plan.md", title: "Root plan" });
+    const files: WikilinkFile[] = [{ path: "other/Plan.md", title: "Other plan" }];
+    if (title === "Root plan") files.push({ path: "Plan.md", link: "/Plan", title: "Root plan" });
     const known = wikilinkLookup(files);
     const state = stateFor([`See [[${written}]]`], () => known);
     const view = new EditorView(null, { state });

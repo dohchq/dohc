@@ -6,7 +6,7 @@ import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useWorkspaces } from "../chats/Workspaces";
 import type { PhoneWorkspace } from "../chats/types";
 import { ActionPill } from "../notices/ActionPill";
-import type { ServerClient } from "../server/client";
+import { requestGenerations, type ServerClient } from "../server/client";
 import { listDeletedFiles } from "../server/deletedFiles";
 import { editableStem, parentFolder } from "../server/fileWrites";
 import { serverName } from "../server/origin";
@@ -51,7 +51,8 @@ function DeletedList({ workspace }: { workspace: PhoneWorkspace }) {
   const { data } = useAccountStores();
   const { restore } = useFileLifecycle(workspace);
   const read = useCallback(
-    (client: ServerClient) => listDeletedFiles(client, workspace.id, null),
+    (client: ServerClient, signal: AbortSignal) =>
+      listDeletedFiles(client, workspace.id, null, signal),
     [workspace.id],
   );
   const deleted = useServerList(signIn, read);
@@ -67,12 +68,15 @@ function DeletedList({ workspace }: { workspace: PhoneWorkspace }) {
     [workspace.id],
   );
 
+  const [older] = useState(() => requestGenerations());
+  useEffect(() => older.abort, [older]);
   const showOlder = (before: number) =>
     act(OLDER, async () => {
-      await listDeletedFiles(signIn.client, workspace.id, before).then((older) => {
+      const { signal } = older.nextAbortable();
+      await listDeletedFiles(signIn.client, workspace.id, before, signal).then((more) => {
         deleted.update((page) =>
           page.nextBefore === before
-            ? { files: [...page.files, ...older.files], nextBefore: older.nextBefore }
+            ? { files: [...page.files, ...more.files], nextBefore: more.nextBefore }
             : page,
         );
       }, deleted.fail);

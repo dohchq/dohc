@@ -6,6 +6,7 @@ use crate::error::Error;
 use crate::event::SubdocsEvent;
 use crate::id_set::DeleteSet;
 use crate::slice::ItemSlice;
+use crate::stored_items::holds_its_length;
 use crate::types::{Path, PathSegment, TypeRef};
 use crate::update::PendingUpdate;
 use crate::updates::encoder::{Encode, Encoder};
@@ -308,12 +309,15 @@ impl Store {
             links = self.linked_by.get(&slice.ptr).cloned();
         }
 
+        // dohc: these cuts do not go through `BlockStore::split_block`.
+        let mut exact = true;
         let mut index = None;
         let mut ptr = if slice.adjacent_left() {
             slice.ptr
         } else {
             let mut i = blocks.find_index(id.clock).unwrap();
             if let Some(new) = slice.ptr.splice(slice.start, OffsetKind::Utf16) {
+                exact = holds_its_length(&slice.ptr) && holds_its_length(&new);
                 if let Some(source) = links.clone() {
                     let dest = self
                         .linked_by
@@ -340,6 +344,7 @@ impl Store {
                 blocks.find_index(last_id.clock).unwrap()
             };
             let new = ptr.splice(slice.len(), OffsetKind::Utf16).unwrap();
+            exact = exact && holds_its_length(&ptr) && holds_its_length(&new);
             if let Some(source) = links {
                 let dest = self
                     .linked_by
@@ -349,6 +354,9 @@ impl Store {
             }
             blocks.insert(i + 1, Block::Item(new));
             //todo: txn merge blocks insert?
+        }
+        if !exact {
+            self.blocks.lose_clocks();
         }
 
         ptr

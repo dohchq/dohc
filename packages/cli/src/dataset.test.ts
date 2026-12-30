@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { executeCli } from "./index";
 import { parseCliResult } from "./protocol";
 import {
+  CliDatasetRequest,
   DatasetRequest,
   DatasetResult,
   DesktopDatasetRequest,
@@ -51,6 +52,38 @@ const cursor = {
   digest: "b".repeat(64),
 };
 describe("dataset CLI", () => {
+  it("accepts the original edit key only on a single window invoke by path or by id", () => {
+    const call = {
+      workspaceId: "workspace",
+      operationId: id(4),
+      revision: 1,
+      revisionSha256: "a".repeat(64),
+    };
+    const change = { input: { id: "B19", expectedVersion: 2 }, idempotencyKey: id(5) };
+    const undoOf = id(6);
+    for (const address of [{ datasetPath: "equipment/dataset.json" }, { datasetId: id(1) }]) {
+      const request = { action: "invoke", ...address, ...call, ...change, undoOf };
+      expect(DesktopDatasetRequest.parse(request)).toEqual(request);
+      expect(CliDatasetRequest.safeParse(request).success).toBe(false);
+      for (const invalid of [null, {}, "", "edit", change.idempotencyKey])
+        expect(DesktopDatasetRequest.safeParse({ ...request, undoOf: invalid }).success).toBe(
+          false,
+        );
+      const historyUndo = { revision: 2, digest: "b".repeat(64) };
+      expect(DesktopDatasetRequest.safeParse({ ...request, historyUndo }).success).toBe(false);
+    }
+    const batch = {
+      ...call,
+      action: "invokeMany",
+      datasetPath: "equipment/dataset.json",
+      rows: [change],
+    };
+    expect(DesktopDatasetRequest.safeParse({ ...batch, undoOf }).success).toBe(false);
+    expect(
+      DesktopDatasetRequest.safeParse({ ...batch, rows: [{ ...change, undoOf }] }).success,
+    ).toBe(false);
+  });
+
   it("keeps unused-field checks on the desktop window's existing migration requests", () => {
     for (const request of [
       {

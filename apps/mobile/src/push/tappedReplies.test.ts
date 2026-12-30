@@ -2,7 +2,6 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { signOutBody } from "../account/signOutBody";
 import { createDraftStore } from "../conversation/drafts";
 import { createUnsentCaptures } from "../home/unsentCapture";
-import { createAnswerDrafts } from "../notices/answerDrafts";
 import { createAccount } from "../server/account";
 import { createOutbox } from "../server/outbox";
 import { pendingSignOuts, readGeneration, saveRegistration } from "../server/pushRegistration";
@@ -54,7 +53,11 @@ async function launch(options: { keychain?: () => boolean; unread?: RegExp } = {
   };
   const kept = () =>
     Object.fromEntries(
-      disk.sql("SELECT chat_id, text FROM message_drafts").map((row) => [row.chat_id, row.text]),
+      disk
+        .sql(
+          "SELECT json_extract(question, '$[1]') AS chat_id, json_extract(draft, '$.otherText') AS text FROM answer_drafts",
+        )
+        .map((row) => [row.chat_id, row.text]),
     );
   return { disk, store, account, outbox, drafts, tapped, signedIn, kept };
 }
@@ -96,7 +99,7 @@ it("gives nothing back to a sign-in after a Sign out, even to the same account",
     againMs: 10,
   });
   onTestFinished(tapped.follow(account));
-  f.disk.failCommits = { match: /message_drafts/, lands: false };
+  f.disk.failCommits = { match: /answer_drafts/, lands: false };
   tapped.hold(alert("r1", "t1", "Tuesday"));
   await vi.waitFor(() => expect(tapped.state().unsaved?.text).toBe("Tuesday"));
   // As AccountProvider's Sign out does.
@@ -120,7 +123,7 @@ it("forgets them at Sign out, and keeps no other account's", async () => {
   const signIn = f.signedIn()!;
   f.tapped.hold(alert("r1", "t1", "Theirs", { owner: ownerOf({ ...OWNER, userId: "u-2" }) }));
   await vi.waitFor(() => expect(f.tapped.words("r1", signIn)).toBeNull());
-  f.disk.failCommits = { match: /message_drafts/, lands: false };
+  f.disk.failCommits = { match: /answer_drafts/, lands: false };
   f.tapped.hold(alert("r2", "t2", "Friday", { owner: ownerOf(OWNER) }));
   await vi.waitFor(() => expect(f.tapped.state().unsaved?.text).toBe("Friday"));
   f.tapped.dismiss(["r2"]);
@@ -174,7 +177,8 @@ it("shows the words when saving them stalls after a slow look at whose they are"
     generation: () => read,
     againMs: 30,
   });
-  onTestFinished(tapped.follow(f.account));
+  const account = stubAccount(f.account.state());
+  onTestFinished(tapped.follow(account));
   tapped.hold(alert("r1", "t1", "Tuesday"));
   await vi.waitFor(() => expect(tapped.state()).toEqual({ unread: ["r1"], unsaved: null }));
   const release = f.disk.holdCommits();
@@ -182,6 +186,10 @@ it("shows the words when saving them stalls after a slow look at whose they are"
   await vi.waitFor(() =>
     expect(tapped.state()).toEqual({ unread: [], unsaved: { id: "r1", text: "Tuesday" } }),
   );
+  // A slow save can still belong to the last account while the next one opens.
+  account.move({ status: "signed-in", signIn: { ...f.signedIn()!, userId: "u-2" } });
+  expect(tapped.state().unsaved).toBeNull();
+  account.move(f.account.state());
   release();
   await vi.waitFor(() => expect(f.kept()).toEqual({ t1: "Tuesday" }));
   expect(tapped.state()).toEqual({ unread: [], unsaved: null });
@@ -201,7 +209,7 @@ it("says a reply isn't in a draft yet until the drafts count it", async () => {
   expect(await counted()).toEqual([true, 0]);
 
   // Its draft holds the words before they are on disk.
-  f.disk.failCommits = { match: /message_drafts/, lands: false };
+  f.disk.failCommits = { match: /answer_drafts/, lands: false };
   f.disk.failReads = null;
   await vi.waitFor(async () => expect(await counted()).toEqual([false, 1]));
   expect(f.kept()).toEqual({});
@@ -214,7 +222,7 @@ it("says a reply isn't in a draft yet until the drafts count it", async () => {
 it("warns about a staged answer, a recovered reply and a share together at Sign out", async () => {
   const f = await launch();
   const signIn = f.signedIn()!;
-  const answerDrafts = createAnswerDrafts({ store: f.store, signIn, held: f.outbox.holding });
+  const answerDrafts = f.drafts.answersFor(signIn);
   await answerDrafts.load();
   answerDrafts.set(JSON.stringify(["w1", "t2", "q2"]), { selection: null, otherText: "Friday" });
   f.tapped.hold(alert("r1", "t1", "Tuesday"));
@@ -222,7 +230,6 @@ it("warns about a staged answer, a recovered reply and a share together at Sign 
   const empty = { count: async () => 0 };
   const stores = {
     sketchDrafts: empty,
-    answerDrafts,
     pageDrafts: empty,
     keptChanges: empty,
     keptShares: { count: async () => 1 },
@@ -235,14 +242,14 @@ it("warns about a staged answer, a recovered reply and a share together at Sign 
   const warning = await signOutBody(signIn, stores);
   expect(warning).toContain("2 messages haven't been sent");
   expect(warning).toContain("1 item you shared to dohc hasn't been added");
-  for (const unavailable of [null, { count: async () => null }]) {
-    expect(await signOutBody(signIn, { ...stores, answerDrafts: unavailable })).toContain(
-      "could not check this phone",
-    );
-  }
+  f.disk.failReads = /answer_drafts/;
+  const unread = createDraftStore({ store: f.store, held: f.outbox.holding });
+  expect(await signOutBody(signIn, { ...stores, drafts: unread })).toContain(
+    "could not check this phone",
+  );
 });
 
-it.each(["draft only", "withheld", "separate draft", "failed discard"])(
+it.each(["draft only", "withheld", "separate draft", "failed discard", "conflicting answer"])(
   "counts a reply once when tapped while Sign out counts shared files (%s)",
   async (scenario) => {
     const f = await launch();
@@ -268,12 +275,18 @@ it.each(["draft only", "withheld", "separate draft", "failed discard"])(
       f.tapped.hold(alert("r2", "t2", "Tuesday"));
       await vi.waitFor(() => expect(f.tapped.words("r2", signIn)).toBe("Tuesday"));
     }
+    const conflict = scenario === "conflicting answer";
+    if (conflict) {
+      const answers = f.drafts.answersFor(signIn);
+      await answers.load();
+      answers.set(JSON.stringify(["w1", "t1", "q1"]), { selection: null, otherText: "Wednesday" });
+      await answers.save();
+    }
     let finish!: (count: number) => void;
     const files = new Promise<number>((resolve) => (finish = resolve));
     const empty = { count: async () => 0 };
     const stores = {
       sketchDrafts: empty,
-      answerDrafts: empty,
       pageDrafts: empty,
       keptChanges: empty,
       keptShares: { count: () => files },
@@ -284,7 +297,7 @@ it.each(["draft only", "withheld", "separate draft", "failed discard"])(
       unsentCaptures: createUnsentCaptures(),
     };
     const warning = signOutBody(signIn, stores);
-    const separate = scenario === "separate draft";
+    const separate = scenario === "separate draft" || conflict;
     const expected = separate ? "2 messages haven't been sent" : "1 message hasn't been sent";
     expect((await f.drafts.signOutCounts(signIn)).unsent).toBe(separate ? 1 : 0);
     const release = f.disk.holdCommits();
@@ -304,8 +317,11 @@ it.each(["draft only", "withheld", "separate draft", "failed discard"])(
     } finally {
       release();
     }
-    await vi.waitFor(() => expect(f.tapped.words("r1", signIn)).toBe("Tuesday"));
+    await vi.waitFor(() =>
+      expect(f.tapped.words("r1", signIn)).toEqual(conflict ? { copy: "Tuesday" } : "Tuesday"),
+    );
     f.tapped.release("r1");
+    expect(f.tapped.hold(alert("r1", "t1", "Tuesday"))).toBe(false);
     expect(f.outbox.state().records).toHaveLength(scenario === "failed discard" ? 1 : 0);
     expect(await signOutBody(signIn, stores)).toContain(expected);
   },

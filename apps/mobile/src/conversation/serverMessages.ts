@@ -10,11 +10,12 @@ import { continuesRun } from "@dohc/workspace-contracts/conversation";
 import { chatWords } from "@dohc/interface-words/notices";
 import { accountDisplayNameOf } from "@dohc/security-contract/share-discussion";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import { accountAuthorName } from "@dohc/workspace-contracts/names";
+import { accountAuthorName, cutText } from "@dohc/workspace-contracts/names";
 import { postText } from "@dohc/workspace-contracts/post-text";
 import type {
   ChatAttachment,
   ChatMessage,
+  ChatThread,
   GroupStream,
   StreamItem,
   StreamPosition,
@@ -108,7 +109,91 @@ export const localAuthor = (accountName: string | null | undefined): Author =>
       : accountAuthorName(accountDisplayNameOf(accountName)),
   );
 
-// A read that keeps an unchanged message's object keeps its drawn message too, so its row doesn't draw again. A
+// Times, dates, prices and choices like Yes/No can all appear in a short answer.
+const address = /:\/\/|mailto:|\S@|\\|(?:^|[\s(<~.])\/\S|[\p{L}\d-]\.\p{L}{2,}/iu;
+const canQuote = (text: string, message: ChatMessage) =>
+  !address.test(text) &&
+  text !== message.authorUserId &&
+  text !== message.id &&
+  text !== message.threadId;
+
+// A bounded prefix keeps the work per reply small even when many replies quote one long message.
+// Drop complete links via the chat parser, then any token cut short at the edge of the prefix.
+function replyExcerpt(message: ChatMessage, limit: number): string {
+  const words = bodySegments(message.body.slice(0, 512), [])
+    .map((part) => ("text" in part ? part.text : " "))
+    .join("")
+    .replace(/@\[[^\r\n]*/gu, " ")
+    .replace(/\[([^[\]\r\n]+)\]\(\S+/gu, "$1")
+    .split(/\s+/u)
+    .filter((word) => word && canQuote(word, message));
+  return cutText(words.join(" "), limit);
+}
+
+function parentLabel(parent: ChatMessage | undefined, question: ChatMessage | undefined): string {
+  if (!parent) return `${chatWords.reply} · ${chatWords.workLinkUnavailable}`;
+  const author = accountDisplayNameOf(parent.authorName);
+  const name = author && !author.includes("@[") && canQuote(author, parent) ? author : "";
+  const source = question && (replyExcerpt(question, 48) || chatWords.answer);
+  const excerpt = replyExcerpt(parent, question ? 20 : 80);
+  const target = excerpt ? `“${excerpt}”` : name || (parent.body ? chatWords.workLink : "");
+  const label = target ? chatWords.replyTo(target) : chatWords.reply;
+  return [source, label, excerpt && name].filter(Boolean).join(" · ");
+}
+
+/**
+ * Index the full thread once for its rows and controls. A poll answer can sit beside its question.
+ * A unique resolution identifies a quoted “B” unless another question may sit below that answer.
+ */
+export function threadMessages(thread: ChatThread | null) {
+  const byId = new Map<string, ChatMessage>();
+  const duplicates = new Set<string>();
+  const questions = new Map<string, ChatMessage | null>();
+  for (const entry of thread?.messages ?? []) {
+    if (byId.has(entry.id)) duplicates.add(entry.id);
+    byId.set(entry.id, entry);
+    const answer = entry.resolvedByMessageId;
+    if (entry.needsDecision && entry.decisionState === "resolved" && answer !== null) {
+      questions.set(answer, questions.has(answer) ? null : entry);
+    }
+  }
+  const shown: Shown = (id) => byId.get(id);
+  const visible = (entry: ChatMessage | null | undefined) =>
+    entry &&
+    entry.threadId === thread?.id &&
+    entry.deletedAtMs === undefined &&
+    !duplicates.has(entry.id)
+      ? entry
+      : undefined;
+  // A reply to an ancestor can discuss a nested poll. Deletion clears the poll fields, so
+  // tombstones count too. Keep just the quote for each ancestor, visiting it once across all chains.
+  const visited = new Set<string>();
+  for (const entry of thread?.messages ?? []) {
+    if (entry.threadId !== thread?.id) continue;
+    if (!entry.needsDecision && entry.deletedAtMs === undefined) continue;
+    let id = entry.parentMessageId;
+    while (id !== null && !visited.has(id)) {
+      visited.add(id);
+      const ancestor = byId.get(id);
+      if (!ancestor || ancestor.threadId !== entry.threadId) break;
+      questions.delete(id);
+      id = ancestor.parentMessageId;
+    }
+  }
+  const bases =
+    thread?.messages.map((entry) => {
+      const id = entry.parentMessageId;
+      if (id === null || entry.deletedAtMs !== undefined) return serverMessage(entry, null, shown);
+      const parent = id !== entry.id && visible(entry) ? visible(byId.get(id)) : undefined;
+      const question = visible(questions.get(id));
+      const source =
+        question && question.id !== id && question.id !== entry.id ? question : undefined;
+      return serverMessage(entry, null, shown, parentLabel(parent, source));
+    }) ?? null;
+  return { byId, shown, bases };
+}
+
+// A read that keeps an unchanged message's object and reply context keeps its drawn message too. A
 // question or poll is drawn again each time: its card shows the replies the read has.
 const plainMessages = new WeakMap<
   ChatMessage,
@@ -120,13 +205,14 @@ export function serverMessage(
   entry: ChatMessage,
   replies: { count: number; lastMs: number } | null,
   shown?: Shown,
+  replyContext?: string,
 ): Message {
-  if (entry.decisionState !== null) return drawnMessage(entry, replies, shown);
+  if (entry.decisionState !== null) return drawnMessage(entry, replies, shown, replyContext);
   ensureFormats();
   const key = `${formatOffset}:${replies ? `${replies.count}:${replies.lastMs}` : ""}`;
   const kept = plainMessages.get(entry);
-  if (kept && kept.key === key) return kept.message;
-  const message = drawnMessage(entry, replies, shown);
+  if (kept && kept.key === key && kept.message.replyContext === replyContext) return kept.message;
+  const message = drawnMessage(entry, replies, shown, replyContext);
   plainMessages.set(entry, { key, message });
   return message;
 }
@@ -135,6 +221,7 @@ function drawnMessage(
   entry: ChatMessage,
   replies: { count: number; lastMs: number } | null,
   shown?: Shown,
+  replyContext?: string,
 ): Message {
   const deleted = entry.deletedAtMs !== undefined;
   const decision = deleted ? null : decisionOf(entry, [], shown);
@@ -152,6 +239,7 @@ function drawnMessage(
       authorUserId: entry.authorUserId,
     },
     body: deleted ? [] : [{ text: entry.body }],
+    ...(!deleted && replyContext ? { replyContext } : {}),
     ...(!deleted && entry.attachments.length > 0 ? { attachments: entry.attachments } : {}),
     ...(deleted ? { deleted: true as const } : {}),
     ...(replies ? { replies: { count: replies.count, last: timeOf(replies.lastMs) } } : {}),

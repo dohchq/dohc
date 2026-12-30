@@ -335,6 +335,8 @@ export function RelayShareDialog(props: {
   const canvas = target.kind === "paths" ? target.canvas : undefined;
   const canvasLists = useCanvasShareLists(props.workspaceId, held ? null : (canvas?.id ?? null));
   const [invitedRevision, setInvitedRevision] = useState(0);
+  // Once this invitation is retried, its row owns the email status, even after a copy.
+  const [initialEmailGrant, setInitialEmailGrant] = useState<string | null>(null);
   const [appsGrantId, setAppsGrantId] = useState<string | null>(null);
   // Each open brings its own canvas, also while this dialog shows.
   useEffect(() => {
@@ -472,6 +474,7 @@ export function RelayShareDialog(props: {
               workspaceId={props.workspaceId}
               target={target}
               retiredGrantIds={local.retired}
+              showInitialEmailStatus={initialEmailGrant !== null}
               canvasLists={canvasLists}
               sharesRevision={`${invitedRevision} ${linkPane.linkHolders}`}
               onSent={() => {
@@ -479,6 +482,7 @@ export function RelayShareDialog(props: {
                 reloadInvited();
               }}
               onCreated={({ browserInvitation, ...person }) => {
+                setInitialEmailGrant(person.grantId);
                 local.keep({ ...person, email: person.name, generation: 1 });
                 if (!browserInvitation && invitationCanBeBrowserLink(person.access, target))
                   setInvitedByCodeOnly((current) => ({
@@ -522,6 +526,11 @@ export function RelayShareDialog(props: {
                       workspaceId={props.workspaceId}
                       target={target}
                       person={person}
+                      onResend={
+                        initialEmailGrant === person.grantId
+                          ? () => setInitialEmailGrant(null)
+                          : undefined
+                      }
                       checking={uncheckedPeople.includes(person)}
                       shareRemovals={props.shareRemovals}
                       shareCodeToo={
@@ -605,13 +614,14 @@ function InvitedPersonRow(props: {
   checking: boolean;
   shareRemovals: ShareRemovalNotices | undefined;
   shareCodeToo: boolean;
+  onResend: (() => void) | undefined;
   onEnded: () => void;
   onCodeOnly: () => void;
   onAccessChanged: (changed: ChangedAccess) => void;
   onRemoved: () => void;
   onRestored: () => void;
 }) {
-  const { person, workspaceId, shareRemovals } = props;
+  const { person, workspaceId, shareRemovals, onResend } = props;
   const appCanvas = props.target.kind === "paths" && props.target.canvas;
   const { appsOpen, setAppsOpen } = props;
   const canvas = props.target.kind === "paths" && sharesCanvas(props.target.paths);
@@ -630,6 +640,9 @@ function InvitedPersonRow(props: {
   const [copiedLast, setCopiedLast] = useState<InvitationPart>("invitation");
   const copied = copiedLast === "invitation" ? invitationCopy : secondCopy;
   const resend = useInvitationResend(workspaceId, person, "on-row");
+  useEffect(() => {
+    if (resend.words !== null) onResend?.();
+  }, [resend.words, onResend]);
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const shown = useRef(false);

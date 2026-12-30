@@ -1,7 +1,6 @@
 import { accountWords } from "@dohc/interface-words/account";
 import type { DraftStore } from "../conversation/drafts";
 import { countUnsent, type UnsentCaptures } from "../home/unsentCapture";
-import type { AnswerDrafts } from "../notices/answerDrafts";
 import type { SignIn } from "../server/account";
 import type { Outbox } from "../server/outbox";
 
@@ -12,7 +11,6 @@ export async function signOutBody(
   stores: {
     sketchDrafts: Count;
     drafts: Pick<DraftStore, "signOutCounts">;
-    answerDrafts: Pick<AnswerDrafts, "count"> | null;
     pageDrafts: Count;
     keptChanges: Count;
     keptShares: { count(): Promise<number | null> } | null;
@@ -23,9 +21,8 @@ export async function signOutBody(
   },
 ) {
   const { tappedReplies, outbox, keptShares } = stores;
-  const [sketches, answers, pages, listChanges, shares] = await Promise.all([
+  const [sketches, pages, listChanges, shares] = await Promise.all([
     stores.sketchDrafts.count(signIn).catch(() => null),
-    stores.answerDrafts?.count() ?? null,
     stores.pageDrafts.count(signIn).catch(() => null),
     stores.keptChanges.count(signIn).catch(() => null),
     keptShares ? keptShares.count() : 0,
@@ -38,9 +35,7 @@ export async function signOutBody(
     unplaced || tappedReplies.unplaced() ? null : outbox.signOutCounts(drafts?.replies);
   const captures = stores.captureQueue.signOutCount();
   return accountWords.signOutBody(
-    counts && drafts && answers !== null
-      ? { ...counts, unsent: counts.unsent + drafts.unsent + answers }
-      : null,
+    counts && drafts ? { ...counts, unsent: counts.unsent + drafts.unsent } : null,
     captures === null ? null : captures + countUnsent(stores.unsentCaptures, signIn),
     sketches,
     pages,

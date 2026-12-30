@@ -9,7 +9,7 @@ import { memoryStore, serveSessionEnd, testServer, deferred, type Answer } from 
 import {
   cacheScope,
   createReadCache,
-  BUSY_RETRIES,
+  BUSY_WAITS_MS,
   createWorkspaceData,
   views,
   type ReadCache,
@@ -105,6 +105,19 @@ describe("saving views", () => {
       "page:4.md",
       "page:3.md",
     ]);
+  });
+
+  it("counts each view's exact bytes, wherever its emoji fall", async () => {
+    const disk = keptDisk();
+    const { files } = launch(disk);
+    const emoji = "😀".repeat(20_000);
+    files.write(SCOPE_A, () => ({
+      views: [saved("page:even.md", emoji), saved("page:odd.md", `會\ud800${emoji}`)],
+    }));
+    await files.flush();
+    const rows = disk.cache.sql("SELECT bytes, length(CAST(value AS BLOB)) AS real FROM view_rows");
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row.bytes).toBe(row.real);
   });
 });
 
@@ -892,7 +905,7 @@ describe("persistent feed watermark and batched stale writes", () => {
       signIn,
       workspaceId: "ws-a",
       cache: second.cache,
-      // A busy read tries again at once (BUSY_RETRIES), so the failure lands here without real waits.
+      // A busy read tries again at once (BUSY_WAITS_MS), so the failure lands here without real waits.
       sleep: async () => {},
     });
     data.resume();
@@ -1164,7 +1177,7 @@ describe("persistent feed watermark and batched stale writes", () => {
       data.subscribe(views.page("a.md"), () => {});
       feedChange.resolve(feed({ cursor: "0.11.0", changed: { files: ["obj-1"] } }));
       await vi.waitFor(() => expect(data.state(views.page("a.md")).failures).toBe(1));
-      expect(docCalls).toBe(1 + BUSY_RETRIES);
+      expect(docCalls).toBe(1 + BUSY_WAITS_MS.length);
       expect(data.state(views.page("a.md")).value).toBeNull();
       expect(second.cache.get(scope, "page:a.md")).toBeUndefined();
 
@@ -1180,7 +1193,7 @@ describe("persistent feed watermark and batched stale writes", () => {
           failures: 1,
         }),
       );
-      expect(docCalls).toBe(1 + BUSY_RETRIES);
+      expect(docCalls).toBe(1 + BUSY_WAITS_MS.length);
       data.stop();
     }
   });

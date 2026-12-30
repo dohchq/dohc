@@ -16,6 +16,7 @@ const entry = (revision: number) => ({
   attachmentCount: 1,
 });
 const reversal = {
+  eventDigest: "d".repeat(64),
   operationId: "00000000-0000-4000-8000-000000000002",
   revision: 1,
   revisionSha256: "b".repeat(64),
@@ -62,6 +63,123 @@ function HistoryOwner(
 }
 afterEach(cleanup);
 describe("CollectionHistoryPanel", () => {
+  it("compares only the verified snapshot and blocks an edit whose key was reused", async () => {
+    const tableId = "booths";
+    const name = {
+      fieldId: "name",
+      name: "Name",
+      type: "text",
+      required: false,
+      unique: false,
+    } as const;
+    const stand = { ...name, fieldId: "stand", name: "Stand" };
+    const undo = {
+      ...reversal,
+      recordId: "7",
+      expectedVersion: 2,
+      fields: [{ fieldId: stand.fieldId, name: stand.name, value: "D17" }],
+    };
+    const rules = {
+      revisionSha256: undo.revisionSha256,
+      operations: [{ operationId: undo.operationId, name: "records.edit", kind: "edit", tableId }],
+    } as const;
+    const props = {
+      workspaceId: "a",
+      datasetId,
+      name: "Booths",
+      rules,
+      onLoad: async () => ({
+        datasetId,
+        headRevision: 10,
+        snapshotDigest: "e".repeat(64),
+        entries: [{ ...entry(8), operation: "records.edit", undo }],
+        nextBeforeRevision: null,
+      }),
+      onUndo: vi.fn(),
+      onClose: vi.fn(),
+      onError: vi.fn(),
+    };
+    function rows(
+      id: string | number,
+      version: number,
+      values = { name: "Press East", stand: "D21" },
+    ) {
+      return new Map([[JSON.stringify(id), { id, version, values }]]);
+    }
+    const records = {
+      tableId,
+      fields: [name, stand],
+      rows: rows("7", 4),
+      snapshotDigest: "e".repeat(64),
+    };
+    const view = render(<HistoryOwner {...props} records={records} />);
+    fireEvent.click(await screen.findByText("Edited Stand"));
+    const button = () => screen.getByRole("button", { name: "Undo edit" });
+    expect(button().hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText(/newer version.*blocks Undo/)).toBeTruthy();
+    expect(screen.getByRole("table", { name: 'Record ID "7"' })).toBeTruthy();
+    expect(screen.getByRole("cell", { name: '"D17"' })).toBeTruthy();
+    expect(screen.queryByText(/Press East|D21|After/)).toBeNull();
+    fireEvent.click(button());
+    expect(props.onUndo).not.toHaveBeenCalled();
+
+    for (const other of [
+      { ...records, snapshotDigest: "f".repeat(64) },
+      { ...records, snapshotDigest: undefined },
+      { ...records, tableId: "other" },
+      { ...records, rows: new Map() },
+      { ...records, rows: rows(7, 4) },
+      { ...records, rows: rows("7", 1) },
+    ]) {
+      view.rerender(<HistoryOwner {...props} records={other} />);
+      expect(button().hasAttribute("disabled")).toBe(false);
+      expect(screen.queryByText(/newer version.*blocks Undo/)).toBeNull();
+    }
+    view.rerender(
+      <HistoryOwner
+        {...props}
+        records={records}
+        rules={{ ...rules, revisionSha256: "c".repeat(64) }}
+      />,
+    );
+    expect(button().hasAttribute("disabled")).toBe(false);
+
+    const saved = rows("7", undo.expectedVersion, { name: "Press", stand: "D2" });
+    for (const snapshotDigest of [undefined, "f".repeat(64)]) {
+      view.rerender(
+        <HistoryOwner {...props} records={{ ...records, rows: saved, snapshotDigest }} />,
+      );
+      expect(screen.queryByText(/Press|D2|After/)).toBeNull();
+      expect(screen.getByRole("table", { name: 'Record ID "7"' })).toBeTruthy();
+    }
+    view.rerender(<HistoryOwner {...props} records={{ ...records, rows: saved }} />);
+    expect(button().hasAttribute("disabled")).toBe(false);
+    expect(screen.getByRole("table", { name: "Press" })).toBeTruthy();
+    expect(screen.getByRole("cell", { name: '"D2"' })).toBeTruthy();
+
+    view.rerender(
+      <HistoryOwner
+        {...props}
+        key="reopened"
+        records={{ ...records, rows: saved }}
+        onLoad={async () => ({
+          ...(await props.onLoad()),
+          entries: [
+            { ...entry(8), operation: "records.edit", undo: { ...undo, eventDigest: undefined } },
+          ],
+        })}
+      />,
+    );
+    fireEvent.click(await screen.findByText("Edited Stand"));
+    expect(screen.queryByText(/Press|D2|After/)).toBeNull();
+    expect(screen.getByRole("table", { name: 'Record ID "7"' })).toBeTruthy();
+    expect(screen.getByRole("cell", { name: '"D17"' })).toBeTruthy();
+    expect(screen.getByText(/Undo is unavailable/)).toBeTruthy();
+    expect(button().hasAttribute("disabled")).toBe(true);
+    fireEvent.click(button());
+    expect(props.onUndo).not.toHaveBeenCalled();
+  });
+
   it("invalidates an old revision's pending undo without replaying it", async () => {
     const onError = vi.fn(),
       onChanged = vi.fn();
@@ -100,8 +218,11 @@ describe("CollectionHistoryPanel", () => {
     expect(screen.queryByRole("complementary")).toBeNull();
   });
 
-  it("shows prior values and reverses with the saved record version through the approved operation", async () => {
-    const onUndo = vi.fn(async () => {}),
+  it("keeps the event and retry key when an approved Undo loses its reply", async () => {
+    const onUndo = vi
+        .fn<Parameters<typeof useCollectionHistoryUndo>[0]["invoke"]>()
+        .mockRejectedValueOnce(Error("Lost reply"))
+        .mockResolvedValue(undefined),
       onChanged = vi.fn();
     const onLoad = vi.fn(async () => ({
       datasetId,
@@ -125,7 +246,10 @@ describe("CollectionHistoryPanel", () => {
     expect(prior).toBeTruthy();
     fireEvent.click(screen.getByText("submit", { selector: "summary span" }));
     fireEvent.click(screen.getByRole("button", { name: "Undo edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
+    expect(onUndo).toHaveBeenCalledTimes(2);
+    expect(onUndo.mock.calls[1]![0]).toEqual(onUndo.mock.calls[0]![0]);
     expect(onUndo).toHaveBeenCalledWith(
       {
         workspaceId: "a",
@@ -133,6 +257,7 @@ describe("CollectionHistoryPanel", () => {
         revision: 1,
         revisionSha256: reversal.revisionSha256,
         operationId: reversal.operationId,
+        historyUndo: { revision: 3, digest: reversal.eventDigest },
         idempotencyKey: expect.any(String),
         input: {
           id: "record",

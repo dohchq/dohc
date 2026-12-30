@@ -25,6 +25,27 @@ afterEach(() => {
   sent.length = 0;
 });
 
+it("counts queue time against the original deadline on an edit retry", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  vi.stubGlobal(Symbol.for("dohc.workspaceEngineClient.defaultRichdocSeedBuilder"), undefined);
+  const projection = createDocumentProjectionWorker();
+  const read = projection.run({ kind: "read-settled", markdown: "read" });
+  const edit = projection.run(
+    {
+      kind: "edit",
+      state: new Uint8Array(),
+      edit: { replacement: "Next." },
+      keepBlocks: true,
+    },
+    performance.now() + 4000,
+  );
+  const result = edit.catch(() => performance.now());
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(await result).toBe(4_000);
+  expect(await read).toBe("read");
+  expect(sent).toEqual(["read-settled"]);
+});
+
 it.each([1, 2])("counts time behind %i reads toward the note seed deadline", async (reads) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   vi.stubGlobal(Symbol.for("dohc.workspaceEngineClient.defaultRichdocSeedBuilder"), undefined);

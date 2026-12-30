@@ -2,6 +2,10 @@ import { inspect } from "node:util";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { DiscussionActivityHub } from "../../sync-relay/src/discussionActivity";
 import {
+  appendLog,
+  chatChannelCreate,
+  chatMessageAppend,
+  chatThreadCreate,
   claimWorkspace,
   closeTestStorages,
   createShare,
@@ -10,6 +14,7 @@ import {
   linkSecret,
   RELAY_EXCHANGE_KEY,
   request,
+  sequenced,
   testHandler,
   testStorage,
 } from "../../sync-relay/src/testing";
@@ -99,10 +104,10 @@ async function stack() {
   });
   const send: ShareWebSend = (path, init = {}) =>
     app.handle(new Request(ORIGIN + path, { ...init, headers: { host: HOST, ...init.headers } }));
-  const mcp = (path: string, token?: string) =>
+  const mcp = (path: string, token?: string, body = TOOLS_LIST) =>
     send(path, {
       method: "POST",
-      body: TOOLS_LIST,
+      body,
       headers: {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
@@ -143,6 +148,7 @@ async function stack() {
   }
 
   return {
+    relay,
     send,
     mcp,
     open,
@@ -161,6 +167,147 @@ async function stack() {
     },
   };
 }
+
+it.each([
+  { parent: "layout", nested: false },
+  { parent: "caption", nested: false },
+  { parent: "layout", nested: true },
+])(
+  "keeps a private Room reply under the $parent answer across pages (nested caption $nested)",
+  async ({ parent, nested }) => {
+    const s = await stack();
+    const agent = await signInPersonalAgent({
+      send: s.send,
+      origin: ORIGIN,
+      workspaceId: TRIP,
+      account: ADA,
+    });
+    const channel = "wire-room",
+      threadId = "thread-room";
+    const human = { authorUserId: ADA.userId, authorDisplayName: ADA.name };
+    const poll = (messageId: string, body: string) => {
+      const resolvedByMessageId = `answer-${messageId}`;
+      const question = { threadId, messageId, options: ["A", "B"] };
+      // A poll choice sits beside its question under the same conversation root.
+      const place = nested && messageId === "caption" ? { parentMessageId: "answer-layout" } : {};
+      return [
+        chatMessageAppend(messageId, threadId, body, {
+          authorUserId: ADA.userId,
+          authorKind: "agent",
+          ...place,
+        }),
+        { opKind: "chat.decision.set", payload: { ...question, state: "open", atMs: 4 } },
+        chatMessageAppend(resolvedByMessageId, threadId, "B", { ...human, ...place }),
+        {
+          opKind: "chat.decision.set",
+          payload: {
+            ...question,
+            state: "resolved",
+            atMs: 5,
+            chosenOption: "B",
+            resolvedByMessageId,
+          },
+        },
+      ];
+    };
+    // In the two flat histories only the reply's parent changes.
+    const parentMessageId = `answer-${parent}`;
+    const correction = nested ? "Actually A" : "Actually A, keep the photos.";
+    await appendLog(
+      s.relay,
+      ADA.userId,
+      TRIP,
+      sequenced([
+        chatChannelCreate(channel, {
+          folderPath: "canvas-11111111-2222-4333-8444-555555555555",
+          type: "chat",
+        }),
+        chatThreadCreate(threadId, channel, { lane: "chat" }),
+        ...poll("layout", "Which layout?"),
+        ...poll("caption", "Which caption?"),
+        chatMessageAppend("follow-up", threadId, correction, { ...human, parentMessageId }),
+      ]),
+    );
+
+    type Page = {
+      messages: Array<{ messageId: string; relaySeq: number }>;
+      olderCursor: number | null;
+    };
+    const read = async (limit: number, before?: number | null) => {
+      const response = await s.mcp(
+        new URL(agent.resource).pathname,
+        agent.accessToken,
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "dohc_read_channel",
+            arguments: { workspace: TRIP, channel, limit, before },
+          },
+        }),
+      );
+      expect(response.status).toBe(200);
+      const { result } = (await response.json()) as {
+        result: { structuredContent: Page; content: { text: string }[] };
+      };
+      expect(result.structuredContent).toMatchObject({ ok: true, workspace: TRIP, channel });
+      expect(JSON.parse(result.content[0]!.text)).toEqual(result.structuredContent);
+      return result.structuredContent;
+    };
+    const recent = await read(1);
+    expect(recent.messages).toMatchObject([{ threadId, messageId: "follow-up", body: correction }]);
+    const caption = await read(2, recent.olderCursor);
+    const layout = await read(2, caption.olderCursor);
+    expect(layout.olderCursor).toBeNull();
+    for (const [messageId, page] of [
+      ["caption", caption],
+      ["layout", layout],
+    ] as const) {
+      const resolvedByMessageId = `answer-${messageId}`;
+      expect(page.messages).toMatchObject([
+        { threadId, messageId: resolvedByMessageId, body: "B" },
+        {
+          threadId,
+          messageId,
+          decisionState: "resolved",
+          chosenOption: "B",
+          resolvedByMessageId,
+          resolvedByRelaySeq: page.messages[0]!.relaySeq,
+        },
+      ]);
+    }
+    const answer = (parent === "layout" ? layout : caption).messages[0]!;
+    expect((await read(1, answer.relaySeq + 1)).messages).toEqual([answer]);
+    const context = { parentMessageId, parentRelaySeq: answer.relaySeq };
+    expect(recent.messages[0]).toMatchObject(context);
+
+    const listed = await s.mcp(new URL(agent.resource).pathname, agent.accessToken);
+    const { result } = (await listed.json()) as {
+      result: { tools: Array<{ name: string; description: string }> };
+    };
+    const guidance = result.tools.find((tool) => tool.name === "dohc_read_channel")!.description;
+    expect(guidance).toMatch(/newest page even after a direct lookup/i);
+    expect(guidance).toMatch(
+      /pages can omit parent fields\. Before ruling out .*reread it alone with before = its relaySeq \+ 1 and limit = 1/i,
+    );
+    expect(guidance.length).toBeLessThanOrEqual(2048);
+    if (nested) {
+      // Only the layout was resolved by this parent, yet "Actually A" could refer
+      // to the caption. Fetching the parent directly skips both caption messages.
+      expect(caption.messages).toMatchObject([context, context]);
+      expect(guidance).toMatch(
+        /under that answer.*scope remains unclear.*ask which.*leave affected work untouched/i,
+      );
+    } else {
+      // Identical labels in separate branches don't make a direct reply ambiguous.
+      for (const message of [...layout.messages, ...caption.messages])
+        expect(message).not.toHaveProperty("parentMessageId");
+      expect(guidance).toMatch(/only one question fits.*draft alone.*conditions/i);
+      expect(guidance).toMatch(/elsewhere in the same thread.*same labels/i);
+    }
+  },
+);
 
 it("starts the address's workspace at Edit and every other at None, and offers None, View, Comment and Edit", async () => {
   const s = await stack();

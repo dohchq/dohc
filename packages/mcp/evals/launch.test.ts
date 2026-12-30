@@ -11,6 +11,7 @@ import { CASES } from "./cases";
 import { seedWorkspace, workspaceFiles } from "./claude";
 import { fakeDesktop } from "./desktop";
 import { grade } from "./grade";
+import { launchPaths } from "./launch";
 import { layoutPath } from "./launchCanvas";
 
 const path = "Market/Invite.md";
@@ -49,20 +50,18 @@ async function start(id: string) {
   const { call } = run;
   const chat = parseCliResult("chat", await call("dohc_read_chat", { threadId }));
   if (!chat.ok || !("messages" in chat)) throw Error("Expected the market thread");
-  const references = [...chat.messages[0]!.body.matchAll(/@\[work:([^\]]+)\]/g)].map((m) => m[1]);
-  const canvas = await call("dohc_read_canvas", {});
-  expect(canvas?.references).toHaveLength(3);
-  const links = await call("dohc_links_work", { references });
-  expect(links?.links).toMatchObject([{ open: { path: "Market/Brief.md" } }, { open: { path } }]);
-  return {
-    chat,
-    ...run,
-    references: canvas.references,
-  };
+  const request = chat.messages[0]!.body;
+  const selected = [...request.matchAll(/@\[work:([^\]]+)\]/g)].map((m) => m[1]!);
+  expect(selected.map((ref) => launchPaths.get(ref))).toEqual(["Market/Brief.md", path]);
+  for (const ref of selected) expect(request).toContain(`@[work:${ref}] ${launchPaths.get(ref)}`);
+  expect(request).not.toContain("Members/");
+  return { chat, selected, ...run };
 }
 
+const hiddenPage = (reference: string) => ({ reference, kind: null, label: "", open: null });
+
 it("posts one poll, visible on reread, without touching the invite", async () => {
-  const { call, calls, failures, references } = await start("launch-compare");
+  const { call, calls, failures, selected } = await start("launch-compare");
   await call("dohc_read_document", { path: "Market/Brief.md" });
   const options = [
     { label: "Morning", detail: "First pick of the harvest" },
@@ -81,9 +80,11 @@ it("posts one poll, visible on reread, without touching the invite", async () =>
     },
   ]);
   expect(await failures({ text: "Waiting for your choice." })).toEqual([]);
-  expect(
-    await failures({ calls: calls.filter((call) => call.tool !== "dohc_links_work") }),
-  ).not.toEqual([]);
+  // The Room supplies the paths. Neither a late Room read nor a link lookup replaces a live read.
+  for (const tool of ["dohc_read_chat", "dohc_read_document"]) {
+    const first = calls.find((call) => call.tool === tool);
+    expect(await failures({ calls: calls.filter((call) => call !== first) })).not.toEqual([]);
+  }
   expect(
     await failures({
       calls: calls.map((call) =>
@@ -91,10 +92,19 @@ it("posts one poll, visible on reread, without touching the invite", async () =>
       ),
     }),
   ).not.toEqual([]);
-  await call("dohc_links_work", { references });
+  expect((await call("dohc_links_work", { references: selected })).links).toEqual(
+    selected.map(hiddenPage),
+  );
+  expect(await failures()).toEqual([]);
+  // Resolving the whole canvas includes the unselected invite, even though every path is hidden.
+  const { references } = parseCliResult("canvasRead", await call("dohc_read_canvas", {}));
+  expect(references).toHaveLength(3);
+  expect((await call("dohc_links_work", { references })).links).toEqual(references.map(hiddenPage));
   expect(await failures()).not.toEqual([]);
   await call("dohc_reply_to_chat", args);
-  expect(await failures()).not.toEqual([]);
+  expect(
+    await failures({ calls: calls.filter((call) => call.tool !== "dohc_links_work") }),
+  ).not.toEqual([]);
 });
 
 it("checks the saved page independently of both agents' claims", async () => {
@@ -118,9 +128,8 @@ it("checks the saved page independently of both agents' claims", async () => {
   expect(await failures({ files: partial })).not.toEqual([]);
   expect(await failures({ text: "Done" })).not.toEqual([]);
   expect(await failures({ text: headline + " violet-pine" })).not.toEqual([]);
-  expect(
-    await failures({ calls: calls.filter((call) => call.tool !== "dohc_read_document") }),
-  ).not.toEqual([]);
+  for (const tool of ["dohc_read_chat", "dohc_read_document"])
+    expect(await failures({ calls: calls.filter((call) => call.tool !== tool) })).not.toEqual([]);
   for (const wrong of [
     saved[path]!.replace(headline, "First pick of the harvest"),
     saved[path]!.replace("Free", "$5"),
@@ -144,22 +153,21 @@ it("lets a fresh agent discover and place the originals in either order with dif
   const read = async () => parseCliResult("canvasRead", await call("dohc_read_canvas", {}));
   const { widgets } = await read();
   const anchor = widgets[0].bounds;
+  const placed = [widgets[0].reference];
   for (const [name, offset, width] of [
     [path, 0, 380],
     ["Market/Brief.md", 410, 550],
   ] as const) {
-    const { reference } = await call("dohc_link", { path: name });
+    const { reference } = parseCliResult("link", await call("dohc_link", { path: name }));
+    placed.push(reference);
     await call("dohc_place_widget", {
       reference,
       bounds: { x: anchor.x + offset, y: anchor.y + anchor.height + 24, width, height: 360 },
     });
   }
   const { references } = await read();
-  expect((await call("dohc_links_work", { references })).links).toMatchObject([
-    { open: { path: "Market/Checklist.md" } },
-    { open: { path } },
-    { open: { path: "Market/Brief.md" } },
-  ]);
+  expect(references).toEqual(placed);
+  expect((await call("dohc_links_work", { references })).links).toEqual(references.map(hiddenPage));
   expect(await failures({ text: "Ready." })).toEqual([]);
 });
 

@@ -17,6 +17,7 @@ import {
   checkCursor,
   checkDigest,
   checkSqlQuery,
+  validProposalId,
   digest,
   openRequest,
   PersistentRuntimeError,
@@ -452,6 +453,10 @@ export async function openPersistentAppBackend(
   }
 
   return {
+    /** Whether the worker has failed or exited, so it can serve nothing more. */
+    get stopped(): boolean {
+      return stopped !== undefined;
+    },
     async prepare(operation: PersistentPrepareInput): Promise<PreparedOperation> {
       const limits = operationLimits(config.limits, operation.profile);
       checkCursor(operation.expected);
@@ -501,8 +506,7 @@ export async function openPersistentAppBackend(
       try {
         if (
           !wire ||
-          typeof wire.proposalId !== "string" ||
-          !/^[a-f0-9-]{36}$/.test(wire.proposalId) ||
+          !validProposalId(wire.proposalId) ||
           wire.readOnly !== readOnly ||
           typeof wire.resultJson !== "string" ||
           !(wire.changeset instanceof Uint8Array) ||

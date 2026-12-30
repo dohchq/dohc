@@ -185,6 +185,7 @@ describe("which Notice offers Answer", () => {
       listedRead([question({ authorKind: "automation" })]),
       listedRead([question({ needsDecision: false, decisionState: null })]),
       listedRead([question({ decisionState: "resolved" })]),
+      listedRead([question({ deletedAtMs: 42 })]),
       // A message that reads like a question, but asks no decision.
       listedRead([message({ authorKind: "agent", body: "Which return train should I use?" })]),
     ])

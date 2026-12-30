@@ -8,12 +8,13 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { createRef, Profiler, useState } from "react";
+import { createRef, Profiler, useContext, useRef, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
 import type { StageProps } from "./CanvasStage.testSupport";
 import { widgetSize } from "./canvasPlacement";
+import { CanvasReadable, useOpenNear } from "./openNear";
 import { fitCamera, viewport, world } from "./stageGeometry";
 import type { Bounds, MoveInput, Placement } from "./types";
 import { playSound } from "../sound";
@@ -1026,6 +1027,105 @@ it("glides to a zoom, saving the goal at once and moving on the first frame", ()
   expect(rendered).not.toHaveBeenCalled();
   act(() => void vi.advanceTimersByTime(130));
   expect(container.hasAttribute("data-cv-moving")).toBe(false);
+});
+
+const many = (count: number) =>
+  Array.from({ length: count }, (_, i) => ({ ...placements[0]!, id: `${i}`, z: 0 }));
+
+it("counts as too far out to read only on a canvas of more than 100 widgets", () => {
+  const Note = () => (useContext(CanvasReadable) ? "opens" : "waits");
+  const at = (count: number) => (
+    <CanvasStage
+      {...stageDefaults}
+      placements={many(count)}
+      camera={{ x: 0, y: 0, zoom: 0.1 }}
+      renderBody={(p) => p.id === "0" && <Note />}
+    />
+  );
+  const view = render(at(100));
+  expect(screen.getByText("opens")).toBeTruthy();
+  view.rerender(at(101));
+  expect(screen.getByText("waits")).toBeTruthy();
+  view.rerender(at(100));
+  expect(screen.getByText("opens")).toBeTruthy();
+});
+
+it("opens the very tall note a peek ends on, and nothing on the way out or back", () => {
+  vi.useFakeTimers();
+  let looks = 0;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {
+        looks += 1;
+      }
+      disconnect() {}
+    },
+  );
+  const readable: boolean[] = [];
+  function Note() {
+    const card = useRef<HTMLDivElement>(null);
+    const [open, setOpen] = useState(false);
+    const near = useContext(CanvasReadable);
+    if (readable.at(-1) !== near) readable.push(near);
+    useOpenNear(card, true, near, () => setOpen(true));
+    return open ? <p>Its text</p> : <div ref={card} data-cv-waiting="" />;
+  }
+  const tall = { ...placements[0]!, bounds: { ...stock, height: 20_000 } };
+  const onFocus = vi.fn();
+  const camera = { x: 0, y: 0, zoom: 1 };
+  render(
+    <CanvasStage
+      {...stageDefaults}
+      placements={[tall, ...many(100)]}
+      camera={camera}
+      onFocus={onFocus}
+      renderBody={(p) => p.id === "stock" && <Note />}
+    />,
+  );
+  const stage = screen.getByRole("region", { name: "Canvas" });
+  stage.getBoundingClientRect = () => new DOMRect(0, 0, 900, 700);
+  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
+  // Whether notes could open at the zooms in between that are close enough to read.
+  let between: (boolean | undefined)[] = [];
+  const frames = () => {
+    between = [];
+    for (let i = 0; i < 60; i++) {
+      act(() => void vi.advanceTimersToNextFrame());
+      const zoom = Number(/scale\((.*)\)/.exec(plane.style.transform)![1]);
+      if (zoom > 0.25 && zoom < 1) between.push(readable.at(-1));
+    }
+  };
+  const peek = () => {
+    fireEvent.keyDown(stage, { key: "z", code: "KeyZ" });
+    act(() => void vi.advanceTimersByTime(180));
+    frames();
+  };
+  const release = () => fireEvent.keyUp(stage, { key: "z", code: "KeyZ" });
+  stage.focus();
+  looks = 0;
+
+  // Let go over nothing: only the view it comes back to is looked at.
+  peek();
+  expect(new Set(between)).toEqual(new Set([false]));
+  release();
+  frames();
+  expect(new Set(between)).toEqual(new Set([false]));
+  expect(readable).toEqual([true, false, true]);
+  expect(looks).toBe(1);
+  expect(screen.queryByText("Its text")).toBeNull();
+
+  peek();
+  fireEvent.pointerMove(stage, { clientX: 100, clientY: 100 });
+  fireEvent.pointerMove(stage, { clientX: 450, clientY: 350 });
+  expect(stage.querySelector(".cv-peek-label")?.textContent).toBe("stock");
+  release();
+  expect(stage.querySelector(".cv-peek-label")?.textContent).toBe("");
+  expect(screen.getByText("Its text")).toBeTruthy();
+  frames();
+  expect(readable.at(-1)).toBe(false);
+  expect(onFocus).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(stage);
 });
 
 it("counts repeated zooms from the goal, not from the middle of the glide", () => {

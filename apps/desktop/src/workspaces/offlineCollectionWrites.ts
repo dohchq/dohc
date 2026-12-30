@@ -20,14 +20,14 @@ const FILE = "list-changes.json";
 /** The file before each change had its own epoch and number. An older dohc reads only this one, so the newer format has its own name. */
 const OLD_FILE = "offline-writes.json";
 const SET_ASIDE = "list-changes.unreadable-";
-const VERSION = 2;
+const VERSION = 3;
 /** Past the most dohc writes, so it never takes its own file for a damaged one. */
 const READ_LIMIT = MAX_OFFLINE_WRITES_FILE_BYTES + 1024 * 1024;
 
 const TableId = z.string().min(1).max(200);
 const StoredFileSchema = z
   .object({
-    version: z.literal(VERSION),
+    version: z.literal([2, VERSION]),
     binding: z.string().min(1),
     tables: z.record(TableId, z.array(KeptOfflineWriteSchema)),
   })
@@ -236,7 +236,15 @@ export function createOfflineCollectionWriteStore(options: {
       options.authorize();
       await rm(filePath, { force: true });
     } else {
-      const serialized = JSON.stringify({ version: VERSION, binding: options.binding, tables });
+      // An older dohc leaves v3 alone, but would set a v2 file with unknown Undo fields aside.
+      const guarded = Object.values(tables).some((writes) =>
+        writes.some((write) => write.undoOf !== undefined),
+      );
+      const serialized = JSON.stringify({
+        version: guarded ? VERSION : 2,
+        binding: options.binding,
+        tables,
+      });
       await atomicReplaceFile(
         filePath,
         (path) => writeFile(path, serialized, { flag: "wx", mode: 0o600 }),

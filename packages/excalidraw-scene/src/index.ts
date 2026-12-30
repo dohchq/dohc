@@ -291,6 +291,25 @@ export function lostElementRevisions<T extends ElementRevisionIdentity>(
   });
 }
 
+/**
+ * A sketch's elements after a Save, from those the phone held, those it sent, and what the server says differs from the
+ * two. The server runs this too, and answers with the whole scene unless it gives exactly the server's elements. Phones
+ * already installed run it, so another way to combine them needs another answer.
+ */
+export function applySavedElements(
+  held: readonly ElementSnapshot[],
+  sent: readonly ElementSnapshot[],
+  changed: readonly ElementSnapshot[],
+  removed: readonly string[],
+): ElementSnapshot[] {
+  const placed = new Map([...sent, ...changed].map((e) => [e.id, e]));
+  const gone = new Set(removed);
+  return mergeElements(
+    held.filter((e) => !placed.has(e.id) && !gone.has(e.id)),
+    [...placed.values()].filter((e) => !e.isDeleted && !gone.has(e.id)).sort(compareElementOrder),
+  );
+}
+
 export function validateSceneElements(elements: readonly unknown[]): ElementSnapshot[] {
   return elements.map(validateElement);
 }

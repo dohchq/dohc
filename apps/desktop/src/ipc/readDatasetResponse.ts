@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { readBoundedBytes, readBoundedJson } from "@dohc/service-http";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import {
@@ -10,6 +11,17 @@ import {
   DATASET_BATCH_RESPONSE_BYTES,
   parseAppBackendFile,
 } from "@dohc/security-contract/app-backend";
+
+/** The relay's strict invoke parser rejected a field before dispatching the operation. */
+export class InvalidDatasetRequestError extends Error {
+  readonly status = 400;
+}
+
+const INVALID_DATASET_REQUEST = {
+  ok: false,
+  code: "bad_request",
+  error: "Invalid dataset request.",
+};
 
 /** The answer readDatasetResponse reads for a request to the server's Collection routes or an app's change routes, or null for another route. */
 export function datasetResponseAction(path: string): string | null {
@@ -80,6 +92,12 @@ export async function readDatasetResponse(
             ? DATASET_BATCH_RESPONSE_BYTES
             : APP_BACKEND_RESULT_BYTES + 4096;
   const value: unknown = await readBoundedJson(response, limit, signal);
+  if (
+    response.status === 400 &&
+    action === "invoke" &&
+    isDeepStrictEqual(value, INVALID_DATASET_REQUEST)
+  )
+    throw new InvalidDatasetRequestError(INVALID_DATASET_REQUEST.error);
   if (profile === "bulk" && response.ok && value && typeof value === "object" && "result" in value)
     return { ...value, profile };
   if (response.status === 409 && (action === "invoke" || action === "external")) {

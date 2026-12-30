@@ -295,7 +295,7 @@ test("an agent's edit merges into a document the person is typing in", async ({}
           ok: true,
           path: "notes/plan.md",
           changed: true,
-          warning: expect.stringContaining("Someone may be changing this document"),
+          warning: expect.stringContaining("change or remove your text"),
         });
       }
     } finally {

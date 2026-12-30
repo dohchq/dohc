@@ -63,13 +63,19 @@ export function accessOptions(
 const stillOffered = (offered: CanvasListsRead["collections"], picked: readonly string[]) =>
   picked.filter((path) => offered.some((list) => list.path === path));
 
-function whyNoEmail(
-  result: Pick<CreateRelayShareResult, "invitationEmail" | "invitationEmailLimit">,
-): string {
-  const limit = result.invitationEmailLimit;
-  if (result.invitationEmail === "limit" && limit)
-    return `No email sent: ${limit.sent} of ${limit.limit} invitation emails used in the last ${limit.windowHours} ${limit.windowHours === 1 ? "hour" : "hours"}.`;
-  if (result.invitationEmail === "failed") return "dohc could not send the email.";
+export function invitationEmailLimitWords({
+  sent,
+  limit,
+  windowHours,
+}: NonNullable<CreateRelayShareResult["invitationEmailLimit"]>): string {
+  return `No email sent. You used ${sent} of ${limit} invitation email attempts in the last ${windowHours} ${windowHours === 1 ? "hour" : "hours"}.`;
+}
+
+function whyNoEmail(result: CreateRelayShareResult): string {
+  if (result.invitationEmail === "limit" && result.invitationEmailLimit)
+    return invitationEmailLimitWords(result.invitationEmailLimit);
+  if (result.invitationEmail === "failed")
+    return "dohc could not send the email. In a minute, choose Resend invitation from their access menu.";
   return "Copy the invitation and send it to them.";
 }
 
@@ -79,6 +85,7 @@ export function EmailShareForm(props: {
   // People whose invitation this form no longer offers to copy: their access
   // was removed here, or it ended.
   retiredGrantIds?: readonly string[];
+  showInitialEmailStatus?: boolean;
   // With a canvas target: the lists on it that the owner can include.
   canvasLists?: CanvasListsRead;
   // Changes whenever this dialog changes who has the target, by email or link.
@@ -113,6 +120,7 @@ export function EmailShareForm(props: {
     share: { recipientEmail: string; access: ShareAccess };
   } | null>(null);
   const invited = made && !props.retiredGrantIds?.includes(made.result.grantId) ? made : null;
+  const initialEmail = props.showInitialEmailStatus === false ? null : invited?.result;
   const emailId = useId();
   const errorId = useId();
   const form = useRef<HTMLDivElement>(null);
@@ -422,7 +430,7 @@ export function EmailShareForm(props: {
       >
         <p role="status" className="m-0 min-w-48 flex-1 text-[12px] leading-4 text-muted">
           {invited ? (
-            invited.result.invitationEmail === "sent" ? (
+            initialEmail?.invitationEmail === "sent" ? (
               <>
                 Email invitation sent to{" "}
                 <span className="break-words text-ink">{invited.result.recipientEmail}</span>.
@@ -430,8 +438,8 @@ export function EmailShareForm(props: {
             ) : (
               <>
                 Invited{" "}
-                <span className="break-words text-ink">{invited.result.recipientEmail}</span>.{" "}
-                {whyNoEmail(invited.result)}
+                <span className="break-words text-ink">{invited.result.recipientEmail}</span>.
+                {initialEmail ? ` ${whyNoEmail(initialEmail)}` : null}
               </>
             )
           ) : null}

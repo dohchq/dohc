@@ -61,9 +61,8 @@ function sharedFor(
   return next;
 }
 
-// The notes a canvas note can link to with `[[`, each with the shortest link
-// that reaches it from `source` and its canvas's name in place of its folder.
-// Folders count as names a bare link could mean, so a link stays unambiguous.
+// Show canvas names in the picker. Only a page beside the source can use
+// a bare name, and even there a folder may already own that name.
 export function canvasPages(
   files: readonly WorkspaceFileEntry[],
   folders: readonly string[] | undefined,

@@ -709,13 +709,13 @@ it("keeps a saved move on a board when the connection drops while a Refresh is o
   expect(drawn.statuses!.get("4", "status")?.value).toBe("Done");
 });
 it("moves a card back once its move has saved, when Undo is pressed before that", async () => {
-  const edits: { input: AppBackendJson; answer: (result: AppBackendJson) => void }[] = [];
-  setup(({ operationId, input }: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
-    if (operationId === "edit")
+  const edits: { request: TransactionalInvoke; answer: (result: AppBackendJson) => void }[] = [];
+  setup((request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+    if (request.operationId === "edit")
       return new Promise((resolve) =>
-        edits.push({ input: input!, answer: (result) => resolve({ result }) }),
+        edits.push({ request, answer: (result) => resolve({ result }) }),
       );
-    const group = (input as Record<string, AppBackendJson>).group as { value: string };
+    const group = (request.input as Record<string, AppBackendJson>).group as { value: string };
     const rows =
       group.value === "Todo"
         ? [{ id: 4, version: 7, values: { name: "Task", status: "Todo" } }]
@@ -728,9 +728,11 @@ it("moves a card back once its move has saved, when Undo is pressed before that"
   expect(fireEvent.keyDown(move, { key: "z", ctrlKey: true })).toBe(false);
   expect(edits).toHaveLength(1);
   await act(async () => edits[0]!.answer({ id: 4, version: 8, priorValues: { status: "Todo" } }));
-  expect(edits.slice(1).map(({ input }) => input)).toEqual([
-    { id: 4, expectedVersion: 8, values: { status: "Todo" } },
-  ]);
+  expect(edits).toHaveLength(2);
+  expect(edits[1]!.request).toMatchObject({
+    undoOf: edits[0]!.request.idempotencyKey,
+    input: { id: 4, expectedVersion: 8, values: { status: "Todo" } },
+  });
 });
 it("does not move offline records and refuses an authored read that ignores board filtering", async () => {
   const invoke = vi.fn(async () => ({

@@ -20,6 +20,8 @@
     scrollbar-color: var(--cv-line) transparent;
   }
 
+  & [data-comparison-actions] > button {scroll-margin-block: 2px}
+
   & [data-message-id] > .group {
     padding-block: 5px;
     border-radius: 10px;

@@ -5,6 +5,7 @@ import {
 } from "@dohc/security-contract/approval-provenance";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { JournalError } from "@dohc/app-backend-runtime/dataset-error";
 import {
   APP_BACKEND_BULK_LIMITS,
   AppBackendLimitError,
@@ -17,6 +18,7 @@ import {
   type ReclaimCheckpointStagesInput,
 } from "./checkpoint-storage.js";
 export type { CheckpointStage, CheckpointStageAllocation } from "./checkpoint-storage.js";
+export { JournalError };
 
 export interface JournalDb {
   exec(sql: string): void;
@@ -105,15 +107,6 @@ export interface MaterializationAllocation {
 /** A `conflict` for a retry key that already saved different values. The relay tells it apart by this text. */
 export const RETRY_KEY_USED = "This retry key was already used for different values.";
 
-export class JournalError extends Error {
-  constructor(
-    readonly code: "conflict" | "invalid" | "inactive" | "corrupt",
-    message: string,
-  ) {
-    super(message);
-    this.name = "JournalError";
-  }
-}
 type Authorize = () => unknown;
 /** Rolls back a batch at a row whose retry key was saved after the row ran. */
 const ALREADY_SAVED = new JournalError("conflict", "This change is already saved.");
@@ -366,6 +359,15 @@ export interface DatasetJournal {
     payloadSha256: string;
     authorize: Authorize;
   }): JournalReceipt | null;
+  /** The verified event a caller's key committed, without replaying its result. */
+  receiptOperation(input: {
+    scope: DatasetScope;
+    callerKey: string;
+    idempotencyKey: string;
+    authorize: Authorize;
+  }):
+    | ({ operation: string } & Pick<DatasetCursor, "revision" | "digest" | "approvedRevisionHash">)
+    | null;
   /**
    * Which of these keys already have a receipt, looked up together. It says
    * only that one exists: `receipt` checks it against its event and payload.
@@ -883,12 +885,11 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       return corrupt("A saved change in this Collection's history is damaged.");
     }
   }
-  function readReceipt(
+  function receiptEvent(
     key: DatasetScope,
     callerKey: string,
     idempotencyKey: string,
-    payloadSha256: string,
-  ): JournalReceipt | null {
+  ): JournalEvent | null {
     const row = stmt(
       "SELECT payload_sha256,revision,result_json FROM dohc_dataset_receipts WHERE workspace_id=? AND dataset_id=? AND caller_key=? AND idempotency_key=?",
     ).get(key.workspaceId, key.datasetId, callerKey, idempotencyKey);
@@ -901,7 +902,17 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       event.resultJson !== row.result_json
     )
       return corrupt("This retry's saved result does not match the Collection's history.");
-    if (row.payload_sha256 !== payloadSha256) throw new JournalError("conflict", RETRY_KEY_USED);
+    return event;
+  }
+  function readReceipt(
+    key: DatasetScope,
+    callerKey: string,
+    idempotencyKey: string,
+    payloadSha256: string,
+  ): JournalReceipt | null {
+    const event = receiptEvent(key, callerKey, idempotencyKey);
+    if (!event) return null;
+    if (event.payloadSha256 !== payloadSha256) throw new JournalError("conflict", RETRY_KEY_USED);
     return {
       revision: event.cursor.revision,
       payloadSha256: event.payloadSha256,
@@ -1848,6 +1859,21 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         callback(authorize);
         active(storedHead(key));
         return readReceipt(key, callerKey, idempotencyKey, payloadSha256);
+      });
+    },
+    receiptOperation(input) {
+      const key = scope(input.scope);
+      return read(() => {
+        callback(input.authorize);
+        active(storedHead(key));
+        const event = receiptEvent(
+          key,
+          text(input.callerKey, 1024),
+          text(input.idempotencyKey, 128),
+        );
+        if (!event) return null;
+        const { revision, digest, approvedRevisionHash } = event.cursor;
+        return { operation: event.operation, revision, digest, approvedRevisionHash };
       });
     },
     receiptKeys(input) {

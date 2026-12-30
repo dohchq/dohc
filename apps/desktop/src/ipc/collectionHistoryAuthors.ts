@@ -11,7 +11,7 @@ export interface CollectionHistoryNames {
   prepare(userIds: readonly string[]): void;
   person(userId: string): string;
   agent(agentId: string): string;
-  /** The app's folder name while this workspace still holds or shares it, else null. */
+  /** The app's folder name from a held, locally retained, or eligible shared publication. */
   app(publicationId: string): Promise<string | null>;
 }
 

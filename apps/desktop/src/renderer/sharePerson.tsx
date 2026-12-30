@@ -12,7 +12,7 @@ import { shareAccessRank } from "@dohc/security-contract/share-selector";
 import type { ResendRelayShareInvitationResult, ShareAccess } from "../ipc/bridgeContract";
 import { AutomationShareNote, useAutomationShareCheck } from "./automationShareCheck";
 import { bridge } from "./bridge";
-import { accessOptions } from "./EmailShareForm";
+import { accessOptions, invitationEmailLimitWords } from "./EmailShareForm";
 import { ipcErrorMessage } from "./ipcError";
 import type { RelayShareTarget } from "./RelayShareDialog";
 import {
@@ -290,18 +290,16 @@ export function invitationResendWords(answer: ResendRelayShareInvitationResult):
       return "Email invitation sent.";
     case "unavailable":
       return "This server does not send email.";
-    case "limit": {
-      const { sent, limit, windowHours } = answer.invitationEmailLimit;
-      return `No email sent: ${sent} of ${limit} invitation emails used in the last ${windowHours} ${windowHours === 1 ? "hour" : "hours"}.`;
-    }
     case "recent":
-      return "Sent recently. Wait a minute before trying again.";
+      return "Try again one minute after the last email attempt.";
+    case "limit":
+      return invitationEmailLimitWords(answer.invitationEmailLimit);
     case "failed":
-      return "dohc could not send the email.";
+      return "dohc could not send the email. Try again in a minute.";
   }
 }
 
-type InvitationResendState = ResendRelayShareInvitationResult | "sending";
+type InvitationResendState = (ResendRelayShareInvitationResult & { problem?: string }) | "sending";
 const invitationResends = new Map<string, InvitationResendState>();
 const invitationResendRows = new Map<string, Set<() => void>>();
 
@@ -341,7 +339,14 @@ function resendInvitation(resend: InvitationResend): void | false {
     .resendRelayShareInvitation({ workspaceId, shareId: person.shareId, grantId })
     .then(
       (answer) => ({ answer, cause: undefined }),
-      (cause: unknown) => ({ answer: { invitationEmail: "failed" as const }, cause }),
+      // A refused request does not tell us that the server attempted email.
+      (cause: unknown) => ({
+        answer: {
+          invitationEmail: "failed" as const,
+          problem: ipcErrorMessage(cause, "dohc could not confirm the invitation email."),
+        },
+        cause,
+      }),
     )
     .then(({ answer, cause }) => {
       setInvitationResend(grantId, answer);
@@ -391,7 +396,7 @@ export function useInvitationResend(
         ? null
         : state === "sending"
           ? SENDING_INVITATION
-          : invitationResendWords(state),
+          : (state.problem ?? invitationResendWords(state)),
     forget: () => {
       if (invitationResends.has(grantId) && invitationResends.get(grantId) !== "sending")
         setInvitationResend(grantId, null);

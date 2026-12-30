@@ -792,7 +792,11 @@ doesn't take back an app the phone already has.
 - On Android, an app shares the web renderer process with dohc's page editor.
   Browser rules separate them, but a Chromium exploit would not be contained.
 - On Android, the launch cookie lives in the app's shared cookie jar until the
-  launch expires. Each launch has its own host and needs the launch's proof.
+  last open app closes, when dohc clears that jar and the web cache. In case
+  Android ended dohc before that was done, it clears them again 5 s after the
+  next start, or once an app opened before then closes. This is best effort:
+  Android doesn't say when the cache is gone. Each launch has its own host and
+  needs the launch's proof.
 
 ## A phone opens a named canvas invitation
 
@@ -1223,8 +1227,34 @@ people posted while the Room was shared.
 In a private Room, `dohc_read_channel` can link a question to the human owner's answer. The relay
 orders decisions across all writers before checking the winning writer and thread. It withholds a
 choice unless the exact reply is still visible in the same thread after the last restore. Match
-`resolvedByMessageId` and `resolvedByRelaySeq` to the reply and keep its full conditions. If the
-question or reply is unavailable, leave work that depends on it alone. A decision grants no access.
+`resolvedByMessageId` and `resolvedByRelaySeq` to the reply and keep its full conditions.
+If the answer is unavailable, don’t act on the label alone. Leave work that depends on a
+missing question or answer untouched. A decision grants no access.
+
+Only private Room chat history on personal MCP can also return a reply’s `parentMessageId` and
+`parentRelaySeq` together. The relay verifies both messages in the same read transaction. Each
+must be unique, live and readable by this account in the same thread since the last restore.
+The parent can arrive later in sync. A missing or ambiguous match or a lookup or page limit can
+leave both fields out. The reference carries no parent content and grants no access.
+
+The parent records where a reply was stored. Fetch it in the same channel with
+`before = parentRelaySeq + 1` and `limit = 1`. Verify the thread, ID and sequence. For a correction,
+read from the newest page even after a direct lookup. Match both parent fields to the exact
+answer and the question it resolved. Check that answer’s branch for other possible subjects.
+Other questions elsewhere in the thread can reuse the same labels.
+
+Pages can omit parent fields. Before ruling out another plausible question without them,
+even an open one, reread it alone with `before = its relaySeq + 1` and `limit = 1`. Verify the
+same thread, message ID and sequence. A fresh lookup budget can recover a missing link.
+A large question can still leave no space for it. Missing fields alone cannot establish a
+separate branch.
+
+A direct lookup can skip a caption poll under a layout answer. In that branch, “Actually A”
+could refer to either poll. If another question sits under the answer, questions share an
+answer, scope remains unclear or needed evidence is missing, deleted or too large, ask which
+question the person means and leave affected work untouched. If only one question fits,
+apply the correction and its conditions to that draft alone. Preserve each recorded vote and
+report the exact correction separately.
 
 The question's optional `currentFiles` lists readable attachments by current Main path and digest.
 The relay follows the tracked object, never a saved path hint. It can omit files, including when a

@@ -251,6 +251,7 @@ async function drawOnCanvas(
   );
   if (
     !result.ok ||
+    !("elements" in result) ||
     result.lostElementIds.length ||
     current() !== objectId ||
     (await hasOpenTextConflict(files, workspaceId, "main", path))

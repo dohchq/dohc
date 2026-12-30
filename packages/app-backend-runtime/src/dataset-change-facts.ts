@@ -297,6 +297,25 @@ function columnIndex(columns: readonly string[], name: string): number {
   return columns.findIndex((column) => column.toLowerCase() === lower);
 }
 
+/** Map the approved fields to the physical column order shared by all changes to a table. */
+export function changesetColumns(approved: DatasetTable, columns: readonly string[]): TableMap {
+  if (
+    columns.some((column) => typeof column !== "string" || column.length === 0) ||
+    new Set(columns.map((column) => column.toLowerCase())).size !== columns.length
+  ) {
+    fail(`The fields reported for ${approved.sqlName} do not match its changes.`);
+  }
+  const primaryKey = columnIndex(columns, approved.primaryKey);
+  const fields = datasetColumnFields(approved).map((field) => ({
+    field,
+    column: columnIndex(columns, field.sqlColumn),
+  }));
+  if (primaryKey < 0 || fields.some(({ column }) => column < 0))
+    fail(`The fields reported for ${approved.sqlName} lack an approved field.`);
+  const version = columnIndex(columns, VERSION_COLUMN);
+  return { table: approved, primaryKey, version: version < 0 ? null : version, fields };
+}
+
 function tableMap(
   definition: DatasetDefinition,
   row: ChangesetRow,
@@ -308,23 +327,9 @@ function tableMap(
   );
   if (!approved)
     fail(`The saved change edits ${table}, which the Collection's approved rules do not have.`);
-  if (
-    !Array.isArray(columns) ||
-    columns.length !== row.primaryKey.length ||
-    columns.some((column) => typeof column !== "string" || column.length === 0) ||
-    new Set(columns.map((column) => column.toLowerCase())).size !== columns.length
-  ) {
+  if (!Array.isArray(columns) || columns.length !== row.primaryKey.length)
     fail(`The fields reported for ${table} do not match its changes.`);
-  }
-  const primaryKey = columnIndex(columns, approved.primaryKey);
-  const fields = datasetColumnFields(approved).map((field) => ({
-    field,
-    column: columnIndex(columns, field.sqlColumn),
-  }));
-  if (primaryKey < 0 || fields.some(({ column }) => column < 0))
-    fail(`The fields reported for ${table} lack an approved field.`);
-  const version = columnIndex(columns, VERSION_COLUMN);
-  const map = { table: approved, primaryKey, version: version < 0 ? null : version, fields };
+  const map = changesetColumns(approved, columns);
   checkKey(map, row);
   return map;
 }
@@ -370,7 +375,7 @@ function jsonArray(value: string, name: string, exact = true): AppBackendJson[] 
 // A stored value as the field's type reads it, the way generated operations
 // decode rows: a checkbox is 0 or 1, and a multi-select or a to-many relation
 // is a JSON array in text.
-function fieldValue(field: DatasetColumnField, value: ChangesetValue): AppBackendJson {
+export function fieldValue(field: DatasetColumnField, value: ChangesetValue): AppBackendJson {
   if (value === null) return null;
   if (value instanceof Uint8Array) fail(`${field.name} holds bytes, which no field type can hold.`);
   const number = typeof value === "bigint" ? integer(value, field.name) : value;

@@ -72,7 +72,9 @@ mod tests {
         RelayError,
     };
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     /// Stands in for the 30 seconds a request has.
@@ -261,5 +263,148 @@ mod tests {
                 assert!(started.elapsed() < TIMEOUT, "{:?}", started.elapsed());
             });
         });
+    }
+
+    /// An upload of `files` files of one byte, whose server holds its answers
+    /// until `together` have come.
+    struct Upload {
+        files: u8,
+        together: usize,
+        /// What it answers the first file that comes, the second, and so on.
+        status: fn(usize) -> u16,
+    }
+
+    /// Runs `uploads` against one server with one token. Returns what each came
+    /// to, the most files the server held at once, and how many came.
+    fn upload_all(token: &str, uploads: &[Upload]) -> Vec<(Result<(), RelayError>, usize, usize)> {
+        #[derive(Default)]
+        struct Counts {
+            held: usize,
+            most: usize,
+            came: usize,
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let counts = (Mutex::new(Counts::default()), Condvar::new());
+        let done = AtomicBool::new(false);
+        let serve = |mut stream: TcpStream, upload: &Upload| {
+            let mut byte = [0];
+            loop {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let Ok(1) = stream.read(&mut byte) else {
+                        return;
+                    };
+                    head.push(byte[0]);
+                }
+                stream.read_exact(&mut byte).unwrap();
+                let (counts, came) = &counts;
+                let mut now = counts.lock().unwrap();
+                now.held += 1;
+                now.most = now.most.max(now.held);
+                now.came += 1;
+                let status = (upload.status)(now.came);
+                came.notify_all();
+                let (now, waited) = came
+                    .wait_timeout_while(now, TIMEOUT, |now| now.came < upload.together)
+                    .unwrap();
+                assert!(!waited.timed_out(), "only {} came", now.came);
+                // Time for one too many to come.
+                let grace = Duration::from_millis(20);
+                let (mut now, _) = came
+                    .wait_timeout_while(now, grace, |now| now.came <= upload.together)
+                    .unwrap();
+                now.held -= 1;
+                drop(now);
+                let body = match status {
+                    503 => r#"{"code":"server_busy"}"#,
+                    _ => r#"{"ok":true}"#,
+                };
+                let length = body.len();
+                let head = format!("HTTP/1.1 {status} It\r\ncontent-length: {length}\r\n");
+                let answer = format!("{head}content-type: application/json\r\n\r\n{body}");
+                stream.write_all(answer.as_bytes()).unwrap();
+            }
+        };
+        let run = |upload: &Upload| {
+            let requests: Vec<_> = (0..upload.files)
+                .map(|file| BlobUploadRequest {
+                    workspace_id: "ws".into(),
+                    replication_epoch: "epoch".into(),
+                    stream_identity: "stream".into(),
+                    sha256: hex_sha256(&[file]),
+                    bytes: vec![file],
+                })
+                .collect();
+            *counts.0.lock().unwrap() = Counts::default();
+            done.store(false, Ordering::SeqCst);
+            let sent = std::thread::scope(|scope| {
+                let (listener, serve, done) = (&listener, &serve, &done);
+                scope.spawn(move || {
+                    for stream in listener.incoming() {
+                        if done.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let stream = stream.unwrap();
+                        scope.spawn(move || serve(stream, upload));
+                    }
+                });
+                // Its connections close with it, and one more ends the listener.
+                let url = format!("http://{address}");
+                let sent = HttpRelayTransport::new_insecure_loopback_for_tests(url, token)
+                    .unwrap()
+                    .upload_files_cancellable(&requests, || false);
+                done.store(true, Ordering::SeqCst);
+                TcpStream::connect(address).unwrap();
+                sent
+            });
+            let counts = counts.0.lock().unwrap();
+            (sent, counts.most, counts.came)
+        };
+        uploads.iter().map(run).collect()
+    }
+
+    #[test]
+    fn eight_files_go_at_once_and_four_for_a_while_after_a_refusal() {
+        const ALL: fn(usize) -> u16 = |_| 200;
+        const NONE: fn(usize) -> u16 = |_| 503;
+        let upload = |files, together, status| Upload {
+            files,
+            together,
+            status,
+        };
+        let busy = || Err(RelayError::ServerBusy);
+        // The refusal of a single file changes nothing.
+        let mut uploads = vec![upload(1, 1, NONE), upload(16, 8, ALL), upload(16, 8, NONE)];
+        let mut expected = vec![(busy(), 1, 1), (Ok(()), 8, 16), (busy(), 8, 8)];
+        // 512 files go four at once, whether or not some are refused.
+        uploads.push(upload(16, 4, NONE));
+        expected.push((busy(), 4, 4));
+        for _ in 1..32 {
+            uploads.push(upload(16, 4, ALL));
+            expected.push((Ok(()), 4, 16));
+        }
+        uploads.push(upload(16, 8, ALL));
+        expected.push((Ok(()), 8, 16));
+        assert_eq!(upload_all("refused", &uploads), expected);
+    }
+
+    #[test]
+    fn an_upload_reports_the_failure_that_matters_most() {
+        let failure = |token, status| {
+            let upload = Upload {
+                files: 8,
+                together: 8,
+                status,
+            };
+            upload_all(token, &[upload]).remove(0).0
+        };
+        let unauthorized = Err(RelayError::Unauthorized);
+        let first = |came| if came == 1 { 401 } else { 503 };
+        assert_eq!(failure("first", first), unauthorized);
+        let last = |came| if came == 8 { 401 } else { 500 };
+        assert_eq!(failure("last", last), unauthorized);
+        let one = |came| if came == 8 { 500 } else { 503 };
+        assert_eq!(failure("other", one), Err(RelayError::ServerInternal));
     }
 }

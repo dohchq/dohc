@@ -222,7 +222,9 @@ export function SharedCanvasList(props: Props) {
     );
   const shown = value?.read;
   const invoke = async (input: TransactionalInvoke, signal: AbortSignal) => {
-    const reads = dataset.operations.find((op) => op.operationId === input.operationId)?.readOnly;
+    const reads =
+      input.undoOf === undefined &&
+      dataset.operations.find((op) => op.operationId === input.operationId)?.readOnly;
     if (reads) {
       // A read this soon after another belongs with it, as a board's next column.
       recordsCost.current =

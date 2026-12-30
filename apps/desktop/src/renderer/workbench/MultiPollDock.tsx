@@ -39,13 +39,21 @@ export interface BatchPollDraft {
   text: string;
 }
 
-// Keep only the person's words and option positions. Switching away from a
+// Keep the person's words and option positions. Switching away from a
 // choice hides its note, including from the send path, until it is picked again.
 const ChoiceIndex = z.number().int().nonnegative();
 const UnsentAnswer = z.object({
   choice: z.union([ChoiceIndex, z.literal("other")]).optional(),
   notes: z.record(z.string().regex(/^\d+$/), z.string()),
   other: z.string(),
+  // The reply may reach disk before the decision or its acknowledgement.
+  attempt: z
+    .object({
+      messageId: z.string(),
+      chosenOption: z.string().optional(),
+      replyRoot: z.string().optional(),
+    })
+    .optional(),
 });
 type UnsentAnswer = z.infer<typeof UnsentAnswer>;
 
@@ -67,6 +75,23 @@ function readAnswers(saved: string): z.infer<typeof UnsentAnswers> {
 }
 const saveAnswers = (answers: TextDraft, next: z.infer<typeof UnsentAnswers>) =>
   answers.set(Object.keys(next).length > 0 ? JSON.stringify(next) : "");
+
+// A phone can resolve the poll while this Room is closed. Keep the words
+// attached to their options, even those hidden by a later selection.
+export function writtenPollAnswers(
+  draft: UnsentAnswer | undefined,
+  options: readonly string[] = [],
+) {
+  if (!draft) return [];
+  const words: string[] = [];
+  for (const [index, note] of Object.entries(draft.notes)) {
+    if (!note.trim()) continue;
+    const label = options[Number(index)];
+    words.push(label ? choiceReplyBody(label, note) : note);
+  }
+  if (draft.other.trim()) words.push(draft.other);
+  return words;
+}
 
 // Once a poll has a comparison, both views use the same answer. Preserve
 // notes on the other options without ever adding them to the selected reply.
@@ -105,6 +130,22 @@ function openDrafts(
     }
   }
   return open;
+}
+
+// One reply can answer several questions. Record its ID before leaving the
+// renderer so a restart can match each question to the same saved reply.
+export function beginPollSend(
+  answers: TextDraft,
+  targets: readonly ChatResolveTarget[],
+  replyId: string,
+  replyRoot?: string,
+) {
+  const next = readAnswers(answers.get());
+  for (const { messageId, chosenOption } of targets) {
+    const draft = next[messageId] ?? { notes: {}, other: "" };
+    next[messageId] = { ...draft, attempt: { messageId: replyId, chosenOption, replyRoot } };
+  }
+  saveAnswers(answers, next);
 }
 
 // Clears the answers a send took, once it saved. The Room may have closed and
@@ -329,17 +370,47 @@ export function useBatchPolls(input: {
   resetKey: string;
   // Holds the unsent answers, so they outlast the view.
   answers: TextDraft;
+  replyDraft?: (messageId: string) => TextDraft;
   inlineNotes?: boolean;
   locked?: boolean;
   messages: readonly ChatMessageRecord[];
   decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>;
   isExcluded?: (message: ChatMessageRecord) => boolean;
 }) {
-  const { resetKey, answers, inlineNotes, locked, messages, decisionsByMessage, isExcluded } =
-    input;
+  const {
+    resetKey,
+    answers,
+    replyDraft,
+    inlineNotes,
+    locked,
+    messages,
+    decisionsByMessage,
+    isExcluded,
+  } = input;
   const [sticky, setSticky] = useState<StickyBatchAnchor | null>(null);
   const saved = useSyncExternalStore(answers.subscribe, answers.get, answers.get);
   const stored = useMemo(() => readAnswers(saved), [saved]);
+  const posted = useMemo(() => {
+    const found = new Map<
+      string,
+      NonNullable<UnsentAnswer["attempt"]> & { reply: ChatMessageRecord }
+    >();
+    const attempts = Object.entries(stored).filter(([, draft]) => draft.attempt);
+    if (!attempts.length) return found;
+    const replies = new Map(messages.map((m) => [m.id, m]));
+    for (const [id, { attempt }] of attempts) {
+      if (!attempt) continue;
+      const reply = replies.get(attempt.messageId);
+      if (
+        reply &&
+        reply.deletedAtMs === undefined &&
+        reply.threadId === decisionsByMessage.get(id)?.threadId &&
+        (!attempt.replyRoot || reply.parentMessageId === attempt.replyRoot)
+      )
+        found.set(id, { ...attempt, reply });
+    }
+    return found;
+  }, [stored, messages, decisionsByMessage]);
   const drafts = useMemo(
     () => openDrafts(stored, decisionsByMessage),
     [decisionsByMessage, stored],
@@ -355,13 +426,17 @@ export function useBatchPolls(input: {
 
   const { open, polls, stickyMatched } = useMemo(() => {
     if (locked) return { open: [], polls: [] as BatchPollItem[], stickyMatched: false };
-    const open = openTopLevelPolls(messages, decisionsByMessage, isExcluded);
+    const open = openTopLevelPolls(
+      messages,
+      decisionsByMessage,
+      (m) => posted.has(m.id) || !!isExcluded?.(m),
+    );
     if (sticky) {
       const kept = stickyBatchPolls(messages, open, sticky);
       if (kept.length > 0) return { open, polls: kept, stickyMatched: true };
     }
     return { open, polls: latestBatchPolls(messages, open), stickyMatched: false };
-  }, [decisionsByMessage, isExcluded, locked, messages, sticky]);
+  }, [decisionsByMessage, isExcluded, locked, messages, posted, sticky]);
   const active = polls.length >= 2 || stickyMatched;
   const pollIds = useMemo(
     () => new Set(active ? polls.map((poll) => poll.message.id) : []),
@@ -381,6 +456,7 @@ export function useBatchPolls(input: {
       if (closed.current) return;
       const next = readAnswers(answers.get());
       const draft: UnsentAnswer = next[messageId] ?? { notes: {}, other: "" };
+      delete draft.attempt;
       edit(draft);
       if (draft.choice === undefined && !draft.other && !Object.keys(draft.notes).length)
         delete next[messageId];
@@ -390,11 +466,27 @@ export function useBatchPolls(input: {
     [answers],
   );
   useEffect(() => {
-    const resolved = Object.keys(readAnswers(saved)).filter(
-      (id) => decisionsByMessage.get(id)?.state === "resolved",
-    );
-    if (resolved.length) takeAnswers(answers, resolved)();
-  }, [answers, decisionsByMessage, saved]);
+    if (answers.get() !== saved) return;
+    const next = { ...stored };
+    let changed = false;
+    for (const [id, draft] of Object.entries(stored)) {
+      const decision = decisionsByMessage.get(id);
+      const sent = posted.get(id);
+      // Written answers live in the thread composer. Reconcile it once,
+      // without erasing a follow-up typed while the answer was saving.
+      if (replyDraft && sent?.replyRoot && !decision?.options?.length) {
+        const text = replyDraft(sent.replyRoot);
+        if (text.get().trim() === sent.reply.body) text.set("");
+        next[id] = { ...draft, attempt: { messageId: sent.messageId } };
+        changed = true;
+      }
+      if (decision?.state === "resolved" && (sent || !writtenPollAnswers(draft).length)) {
+        delete next[id];
+        changed = true;
+      }
+    }
+    if (changed) saveAnswers(answers, next);
+  }, [answers, replyDraft, decisionsByMessage, saved, stored, posted]);
 
   useEffect(() => {
     setSticky(null);
@@ -521,6 +613,7 @@ export function useBatchPolls(input: {
     active,
     pollIds,
     stored,
+    posted,
     drafts,
     activeId: activeId ?? polls[0]?.message.id ?? "",
     collapsed,

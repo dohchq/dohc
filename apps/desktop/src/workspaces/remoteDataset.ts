@@ -32,12 +32,13 @@ import {
 import { verifyDatasetArtifacts } from "@dohc/security-contract/dataset-artifacts";
 import {
   APP_BACKEND_CATCH_UP_HEADER,
+  DATASET_HISTORY_SNAPSHOT_HEADER,
   type AppBackendFile,
 } from "@dohc/security-contract/app-backend";
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
 import { DatasetInactiveError } from "@dohc/app-backend-runtime/dataset-error";
 import type { RecoveryImportReceipt } from "@dohc/app-backend-runtime/recovery-install";
-import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
+import { AppBackendRuntimeError, isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import type {
   LocalDatasetBatch,
   LocalDatasetHost,
@@ -50,6 +51,7 @@ import { credentialScopedOperation } from "./credentialScopedOperation";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 import { RelaySessionError } from "../mainChatIpcHandlers";
 import { LET_GO, NothingSent } from "../ipc/changeAccount";
+import { InvalidDatasetRequestError } from "../ipc/readDatasetResponse";
 import { abortable } from "../window/browserSessionControl";
 import { wasLetGo } from "./offlineCollectionWrites";
 import { retryAfterMs } from "./retryAfter";
@@ -345,7 +347,7 @@ export function createRemoteDatasetData(input: {
         signal,
         method: body === undefined ? "GET" : "POST",
         ...(body === undefined
-          ? {}
+          ? { headers }
           : bytes
             ? {
                 // A file goes as its bytes, with what it is in a header.
@@ -388,8 +390,20 @@ export function createRemoteDatasetData(input: {
     return result;
   };
   const invoke: OwnerDatasetData["invoke"] = async (invocation) => {
-    const { datasetId, revision, revisionSha256, operationId, idempotencyKey, after, agent } =
-      invocation;
+    const {
+      datasetId,
+      revision,
+      revisionSha256,
+      operationId,
+      idempotencyKey,
+      undoOf,
+      after,
+      agent,
+    } = invocation;
+    if (undoOf !== undefined && (agent || invocation.approved || invocation.historyUndo))
+      throw new Error("Only a person editing the Collection can undo an edit.");
+    if (invocation.historyUndo !== undefined && (agent || input.shareId !== undefined))
+      throw new Error("Only the Collection owner can undo an edit in History.");
     // Nothing waits between this and the request, so what a window let go of by now never leaves this computer.
     if (wasLetGo(idempotencyKey)) throw new NothingSent(LET_GO);
     const { catchUp, ...result } = z.record(z.string(), z.unknown()).parse(
@@ -401,14 +415,30 @@ export function createRemoteDatasetData(input: {
           operationId,
           input: invocation.input,
           idempotencyKey,
+          undoOf,
+          historyUndo: invocation.historyUndo,
           ...sentAgent(agent),
           ...(invocation.approved ? { approved: true } : {}),
         },
         invocation.signal,
-        after === undefined || input.shareId !== undefined
-          ? {}
-          : { [APP_BACKEND_CATCH_UP_HEADER]: JSON.stringify(after) },
-      ),
+        {
+          ...(after === undefined || input.shareId !== undefined
+            ? {}
+            : { [APP_BACKEND_CATCH_UP_HEADER]: JSON.stringify(after) }),
+          ...(input.shareId === undefined && !agent
+            ? { [DATASET_HISTORY_SNAPSHOT_HEADER]: "1" }
+            : {}),
+        },
+      ).catch((error: unknown) => {
+        // Before undoOf, the relay's strict body check rejected the request before invoking.
+        // A lost or malformed answer still needs an exact retry with both keys.
+        if (undoOf !== undefined && error instanceof InvalidDatasetRequestError)
+          throw new AppBackendRuntimeError({
+            code: "undo_unsupported",
+            message: "Update the server to use Undo. Check the record before editing again.",
+          });
+        throw error;
+      }),
     );
     // The change is committed whatever the journal holds; the copy catches up later without it.
     const journal = DatasetCatchUp.safeParse(catchUp);
@@ -584,7 +614,9 @@ export function createRemoteDatasetData(input: {
         limit: pageLimit.parse(page.limit),
       });
       const result = DatasetHistoryPage.parse(
-        await request(`${path(page.datasetId)}/history${query}`, undefined, page.signal),
+        await request(`${path(page.datasetId)}/history${query}`, undefined, page.signal, {
+          [DATASET_HISTORY_SNAPSHOT_HEADER]: "1",
+        }),
       );
       if (
         result.datasetId !== page.datasetId ||

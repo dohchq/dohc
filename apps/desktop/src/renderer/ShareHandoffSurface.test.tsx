@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
@@ -206,22 +206,77 @@ describe("a canvas invitation", () => {
     subjectName: "Launch plan",
     roomShareId: "room-share",
   };
+  const removal = { found: false, removed: { message: "The owner removed your access." } };
 
-  it("keeps the invitation when opening fails, so the person can press again", async () => {
-    bridgeMock.getRelayReceivedShare.mockResolvedValue({ found: true, share: canvas });
-    bridgeMock.openSharedView.mockRejectedValueOnce(new Error("Check your connection."));
-    const onOpened = vi.fn();
-    render(
-      <ShareHandoffSurface
-        status={done}
-        onWorkspaceReady={() => {}}
-        onBack={() => {}}
-        onOpened={onOpened}
-      />,
+  function showInvitation() {
+    const callbacks = { onOpened: vi.fn(), onWorkspaceReady: vi.fn(), onBack: vi.fn() };
+    const card = (status: typeof done) => <ShareHandoffSurface status={status} {...callbacks} />;
+    const { rerender } = render(card(done));
+    return { ...callbacks, replace: (status: typeof done) => rerender(card(status)) };
+  }
+
+  it("retires the invitation when access ends before the first open", async () => {
+    bridgeMock.getRelayReceivedShare
+      .mockResolvedValueOnce({ found: true, share: canvas })
+      .mockResolvedValueOnce(removal);
+    bridgeMock.openSharedView.mockRejectedValueOnce(
+      new Error("This share ended before it could be opened. Ask the owner to share again."),
     );
+    const { onOpened, onWorkspaceReady } = showInvitation();
+    expect((await screen.findByTestId("canvas-invitation")).textContent).toContain(
+      "You can view it.",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Open canvas" }));
+    const alert = await screen.findByRole("alert");
+    expect(document.body.textContent).not.toContain("You can view it.");
+    expect(screen.queryByRole("button", { name: "Open canvas" })).toBeNull();
+    expect(alert.textContent).toBe(removal.removed.message);
+    expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
+    expect(bridgeMock.getRelayReceivedShare.mock.calls).toEqual([
+      [{ shareId: done.shareId }],
+      [{ shareId: done.shareId }],
+    ]);
+    expect(onOpened).not.toHaveBeenCalled();
+    expect(onWorkspaceReady).not.toHaveBeenCalled();
+  });
+
+  it("keeps the invitation retryable when both the open and the recheck are offline", async () => {
+    bridgeMock.getRelayReceivedShare
+      .mockResolvedValueOnce({ found: true, share: canvas })
+      .mockRejectedValueOnce(new TypeError("fetch failed"));
+    bridgeMock.openSharedView.mockRejectedValueOnce(new Error("Check your connection."));
+    const { onOpened } = showInvitation();
     await userEvent.click(await screen.findByRole("button", { name: "Open canvas" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Check your connection.");
+    expect(document.body.textContent).not.toContain("You can view it.");
     expect(onOpened).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Open canvas" }));
+    await waitFor(() => expect(onOpened).toHaveBeenCalledOnce());
+  });
+
+  it.each([
+    [
+      "the guest switches accounts",
+      { ...done, invitation: { ...invitation, email: "pat@dohc.test" } },
+    ],
+    ["a fresh handoff names the same share", { ...done, statusId: "next" }],
+  ] as const)("ignores a late removal when %s", async (_, next) => {
+    const recheck = Promise.withResolvers<typeof removal>();
+    bridgeMock.getRelayReceivedShare
+      .mockResolvedValueOnce({ found: true, share: canvas })
+      .mockReturnValueOnce(recheck.promise)
+      .mockResolvedValueOnce({ found: true, share: { ...canvas, access: "comment" } });
+    bridgeMock.openSharedView.mockRejectedValueOnce(new Error("Could not open the canvas."));
+    const { replace, onOpened } = showInvitation();
+    await userEvent.click(await screen.findByRole("button", { name: "Open canvas" }));
+    await waitFor(() => expect(bridgeMock.getRelayReceivedShare).toHaveBeenCalledTimes(2));
+    replace(next);
+    expect((await screen.findByTestId("canvas-invitation")).textContent).toContain(
+      "You can comment on it.",
+    );
+    await act(async () => recheck.resolve(removal));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(bridgeMock.openSharedView).toHaveBeenCalledOnce();
     await userEvent.click(screen.getByRole("button", { name: "Open canvas" }));
     await waitFor(() => expect(onOpened).toHaveBeenCalledOnce());
   });

@@ -21,7 +21,7 @@ export function JumpToLatest(props: {
   const { count, heard } = props.arrivals;
   const arrived = count > 0 ? `${count} ${count === 1 ? "new message" : "new messages"}` : "";
   return (
-    <div className="relative h-0">
+    <div data-chat-latest className="relative h-0">
       <span role="status" aria-live="polite" className="sr-only">
         {/* Keyed so a second message from the same author is read too. */}
         {arrived ||
@@ -37,7 +37,7 @@ export function JumpToLatest(props: {
           className={`dohc-popover dohc-pop-in absolute bottom-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full border border-line bg-panel px-2.5 py-1 text-[12px] font-medium transition-colors hover:bg-hover hover:text-ink active:bg-selected ${arrived ? "text-ink tabular-nums" : "text-muted"} ${PRESS}`}
         >
           <ArrowDown size={13} aria-hidden />
-          {arrived || chatWords.latest}
+          <span>{arrived || chatWords.latest}</span>
         </button>
       ) : null}
     </div>

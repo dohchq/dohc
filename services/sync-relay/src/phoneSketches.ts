@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   EXCALIDRAW_EXPORTABLE_APP_STATE,
   SceneCodecError,
+  applySavedElements,
   applySceneDelta,
   assertRestorableElement,
   canonicalPortableScene,
@@ -10,6 +12,7 @@ import {
   isExcalidrawAssetMimeType,
   lostElementRevisions,
   repairImportedIndices,
+  stableJson,
   validateSceneElements,
   type ElementSnapshot,
   type JsonObject,
@@ -43,6 +46,8 @@ import { MAX_SHARE_PATH_CHARS } from "@dohc/security-contract/share-selector";
 import type { SyncRelayStorage } from "./storage";
 
 export const SAVE_SKETCH_MAX_BODY_BYTES = 4 * 1024 * 1024;
+/** Naming the scene a phone holds takes nothing from what it can save. */
+export const SKETCH_REVISION_BODY_BYTES = `,"revision":"${"r".repeat(43)}"`.length;
 const MAX_SKETCH_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_HYDRATED_ASSET_BYTES = 24 * 1024 * 1024;
 const MAX_SAVE_ELEMENTS = 10_000;
@@ -85,6 +90,8 @@ export interface SketchScenePayload {
   readonly files: Readonly<Record<string, HydratedSketchFile>>;
   readonly missingAssets: number;
   readonly readOnly?: boolean;
+  /** Names exactly this scene, with every picture in it. Only a scene with live history has one, for a Save to name. */
+  readonly revision?: string;
 }
 export type SketchReadResult =
   | SketchScenePayload
@@ -93,23 +100,46 @@ export type SketchReadResult =
       readonly refusal: "missing" | "too-large" | "invalid";
       readonly reason: string;
     };
+/** The sketch is still the scene the phone said it holds. */
+interface UnchangedSketch {
+  readonly ok: true;
+  readonly unchanged: true;
+  readonly revision: string;
+}
 export type SketchCreateResult =
   | { readonly ok: true; readonly path: string; readonly objectId: string }
   | { readonly ok: false; readonly refusal: "exists"; readonly reason: string };
+interface LostElements {
+  readonly lostElementIds: readonly string[];
+  readonly lostVersions?: Readonly<Record<string, number>>;
+}
+/** What the scene has now that the one at `base` and the elements sent don't give (`applySavedElements`). */
+interface SavedDelta {
+  readonly ok: true;
+  readonly path: string;
+  readonly objectId: string;
+  readonly base: string;
+  readonly revision: string;
+  readonly changed: readonly ElementSnapshot[];
+  readonly removed: readonly string[];
+  readonly appState: JsonObject;
+}
 export type SketchSaveResult =
-  | (SketchScenePayload & {
-      readonly lostElementIds: readonly string[];
-      readonly lostVersions?: Readonly<Record<string, number>>;
-    })
+  | (SketchScenePayload & LostElements)
+  | (SavedDelta & LostElements)
   | {
       readonly ok: false;
-      readonly refusal: "missing" | "object-changed" | "invalid";
+      readonly refusal: "missing" | "object-changed" | "invalid" | "stale";
       readonly reason: string;
     };
-export type PhoneSketchResult = SketchReadResult | SketchCreateResult | SketchSaveResult;
+export type PhoneSketchResult =
+  | SketchReadResult
+  | UnchangedSketch
+  | SketchCreateResult
+  | SketchSaveResult;
 
 type ParsedRequest =
-  | { readonly operation: "readSketch"; readonly path: string }
+  | { readonly operation: "readSketch"; readonly path: string; readonly revision?: string }
   | { readonly operation: "createSketch"; readonly path: string; readonly requestId: string }
   | {
       readonly operation: "saveSketch";
@@ -117,32 +147,39 @@ type ParsedRequest =
       readonly objectId: string;
       readonly requestId: string;
       readonly elements: readonly unknown[];
+      /** The scene the phone holds. The Save is refused, with nothing saved, unless the sketch is still that one. */
+      readonly revision?: string;
     };
 
 const missingSketch = (path: string) =>
   ({ ok: false, refusal: "missing", reason: `No sketch at ${path}.` }) as const;
 const invalidSketch = (path: string, reason = `${path} is not a valid Excalidraw sketch.`) =>
   ({ ok: false, refusal: "invalid", reason }) as const;
+const staleSketch = (path: string) =>
+  ({ ok: false, refusal: "stale", reason: `${path} has changed. Read it again.` }) as const;
 const isNonNegInt = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
 function parseSketchRequest(operation: PhoneSketchOperation, args: unknown): ParsedRequest {
   const allowed =
     operation === "readSketch"
-      ? ["path"]
+      ? ["path", "revision"]
       : operation === "createSketch"
         ? ["path", "requestId"]
-        : ["path", "objectId", "requestId", "elements"];
+        : ["path", "objectId", "requestId", "elements", "revision"];
   const r = asRecord(args);
   if (
     !r ||
     Object.keys(r).some((k) => !allowed.includes(k)) ||
     typeof r.path !== "string" ||
-    r.path.length > MAX_SHARE_PATH_CHARS
+    r.path.length > MAX_SHARE_PATH_CHARS ||
+    (r.revision !== undefined &&
+      (typeof r.revision !== "string" || !/^[\w-]{43}$/u.test(r.revision)))
   ) {
     throw badRequest(`the arguments do not fit ${operation}`);
   }
-  if (operation === "readSketch") return { operation, path: r.path };
+  const held = r.revision === undefined ? {} : { revision: r.revision };
+  if (operation === "readSketch") return { operation, path: r.path, ...held };
   if (isCanvasDrawing(r.path)) throw badRequest("Use the canvas to edit this drawing.");
   if (!isOperationId(r.requestId)) throw badRequest(`the arguments do not fit ${operation}`);
   if (operation === "createSketch") {
@@ -170,6 +207,7 @@ function parseSketchRequest(operation: PhoneSketchOperation, args: unknown): Par
     objectId: r.objectId,
     requestId: r.requestId,
     elements: r.elements,
+    ...held,
   };
 }
 
@@ -458,25 +496,56 @@ async function closeSession(provider: SceneSession, close: boolean): Promise<voi
   }
 }
 
-async function foldHydratedScene(
-  files: VersionedLiveAdapter,
-  workspaceId: string,
-  path: string,
-  objectId: string,
-  provider: SceneSession,
-) {
+/** A session's scene as a phone is given it, but for its pictures' bytes. */
+function foldShown(path: string, objectId: string, provider: SceneSession) {
   const scene = foldScene(provider.doc);
-  const hydrated = await hydrateSceneAssets(files, workspaceId, provider.artifactAssets ?? []);
+  const elements = scene.elements.filter((e) => !e.isDeleted);
+  const assets = [...(provider.artifactAssets ?? [])];
+  const revision = createHash("sha256")
+    .update(stableJson([path, objectId, scene.appState, assets]))
+    .update(JSON.stringify(elements))
+    .digest("base64url");
+  return { scene, path, objectId, elements, assets, revision };
+}
+type ShownScene = ReturnType<typeof foldShown>;
+
+async function hydrateShown(files: VersionedLiveAdapter, workspaceId: string, shown: ShownScene) {
+  const { path, objectId, elements, scene, assets, revision } = shown;
+  const hydrated = await hydrateSceneAssets(files, workspaceId, assets);
   return {
-    scene,
-    payload: {
-      ok: true as const,
-      path,
-      objectId,
-      elements: scene.elements.filter((e) => !e.isDeleted),
-      appState: scene.appState,
-      ...hydrated,
-    },
+    ok: true as const,
+    path,
+    objectId,
+    elements,
+    appState: scene.appState,
+    ...hydrated,
+    revision,
+  };
+}
+
+/** What a phone that held `base` and sent `sent` lacks of `now`, or null unless that gives it exactly `now`. */
+function savedDelta(
+  base: ShownScene,
+  sent: readonly ElementSnapshot[],
+  now: ShownScene,
+): SavedDelta | null {
+  // A new picture's bytes come only with the whole scene.
+  if (!isDeepStrictEqual(base.assets, now.assets)) return null;
+  const has = new Map([...base.elements, ...sent].map((e) => [e.id, e]));
+  const changed = now.elements.filter((e) => !isDeepStrictEqual(has.get(e.id), e));
+  const kept = new Set(now.elements.map((e) => e.id));
+  const removed = [...has.values()].filter((e) => !e.isDeleted && !kept.has(e.id)).map((e) => e.id);
+  if (!isDeepStrictEqual(applySavedElements(base.elements, sent, changed, removed), now.elements))
+    return null;
+  return {
+    ok: true,
+    path: now.path,
+    objectId: now.objectId,
+    base: base.revision,
+    revision: now.revision,
+    changed,
+    removed,
+    appState: now.scene.appState,
   };
 }
 
@@ -529,7 +598,8 @@ async function readSketchInCopy(
   workspaceId: string,
   path: string,
   signal: AbortSignal,
-): Promise<SketchReadResult> {
+  held?: string,
+): Promise<SketchReadResult | UnchangedSketch> {
   const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
   const version = await files.getActiveVersion({ workspaceId });
   const objectId = version ? await resolveObjectId(files, workspaceId, path, signal) : null;
@@ -543,9 +613,11 @@ async function readSketchInCopy(
   if (opened.kind === "open") {
     try {
       if (opened.provider.head === "absent") return missingSketch(path);
-      if (opened.provider.lineage === "existing")
-        return (await foldHydratedScene(files, workspaceId, path, objectId, opened.provider))
-          .payload;
+      if (opened.provider.lineage === "existing") {
+        const shown = foldShown(path, objectId, opened.provider);
+        if (shown.revision === held) return { ok: true, unchanged: true, revision: held };
+        return await hydrateShown(files, workspaceId, shown);
+      }
     } finally {
       await closeSession(opened.provider, false);
     }
@@ -667,10 +739,14 @@ async function applyDeltaInSession(
   requestId: string,
   summary: string,
   append?: AppendStrokes,
-): Promise<ElementSnapshot[]> {
+  held?: string,
+): Promise<{ written: ElementSnapshot[]; base: ShownScene } | null> {
   let released = false;
   try {
-    const scene = foldScene(provider.doc);
+    // Nothing is waited for between this and the delta, so the edits go on the scene the phone held or not at all.
+    const base = foldShown(openOpts.path, openOpts.expectedObjectId, provider);
+    const { scene } = base;
+    if (held !== undefined && base.revision !== held) return null;
     if (append) elements = await append(scene.elements);
     validateDeltaInput(elements, new Set(Object.keys(scene.assets)));
     const delta = applySceneDelta(provider.doc, elements);
@@ -704,7 +780,7 @@ async function applyDeltaInSession(
       await closeSession(provider, delta.update !== null || wasUnsettled);
       released = true;
     }
-    return delta.written;
+    return { written: delta.written, base };
   } finally {
     if (!released) await closeSession(provider, false);
   }
@@ -747,13 +823,22 @@ export async function saveSketchInCopy(
   const initial = await openScene(replica, { ...openOpts, seedAbsentLineage: false });
   if (initial.kind !== "open") return invalidSketch(input.path);
 
-  let written: ElementSnapshot[] = [];
+  let applied: Awaited<ReturnType<typeof applyDeltaInSession>>;
   if (initial.provider.head === "absent") {
     await closeSession(initial.provider, false);
     return missingSketch(input.path);
   }
+  // Before the edits are looked at or the live history is claimed, so that a refused Save changes nothing.
+  if (
+    input.revision !== undefined &&
+    (initial.provider.lineage !== "existing" ||
+      foldShown(input.path, input.objectId, initial.provider).revision !== input.revision)
+  ) {
+    await closeSession(initial.provider, false);
+    return staleSketch(input.path);
+  }
   if (initial.provider.lineage === "existing" && initial.provider.lineageClaimId) {
-    written = await applyDeltaInSession(
+    applied = await applyDeltaInSession(
       replica,
       initial.provider,
       openOpts,
@@ -761,6 +846,7 @@ export async function saveSketchInCopy(
       input.requestId,
       summary,
       append,
+      input.revision,
     );
   } else {
     const existingAssets =
@@ -800,7 +886,7 @@ export async function saveSketchInCopy(
       await closeSession(seeded.provider, false);
       return missingSketch(input.path);
     }
-    written = await applyDeltaInSession(
+    applied = await applyDeltaInSession(
       replica,
       seeded.provider,
       openOpts,
@@ -808,8 +894,12 @@ export async function saveSketchInCopy(
       input.requestId,
       summary,
       append,
+      input.revision,
     );
   }
+
+  if (!applied) return staleSketch(input.path);
+  const { written, base } = applied;
 
   // Publish and pull concurrent desktop edits before judging winners against post-publication state.
   await replica.sync(signal);
@@ -843,17 +933,16 @@ export async function saveSketchInCopy(
   }
   try {
     if (post.provider.head === "absent") return missingSketch(input.path);
-    const { scene, payload } = await foldHydratedScene(
-      files,
-      workspaceId,
-      input.path,
-      input.objectId,
-      post.provider,
-    );
+    const now = foldShown(input.path, input.objectId, post.provider);
+    const { scene } = now;
     const lost = fileConflict ? written : lostElementRevisions(scene, written);
     const winners = new Map(scene.elements.map((e) => [e.id, e]));
+    const delta =
+      input.revision === undefined || fileConflict
+        ? null
+        : savedDelta(base, input.elements as readonly ElementSnapshot[], now);
     return {
-      ...payload,
+      ...(delta ?? (await hydrateShown(files, workspaceId, now))),
       lostElementIds: lost.map((e) => e.id),
       ...(lost.length > 0 ? { lostVersions: buildLostVersions(lost, winners) } : {}),
     };
@@ -898,7 +987,7 @@ export async function runPhoneSketchOperation(
         await authorize();
         const result = await untilAborted<PhoneSketchResult>(
           parsed.operation === "readSketch"
-            ? readSketchInCopy(replica, input.workspaceId, parsed.path, signal)
+            ? readSketchInCopy(replica, input.workspaceId, parsed.path, signal, parsed.revision)
             : parsed.operation === "createSketch"
               ? createSketchInCopy(
                   replica,

@@ -155,6 +155,8 @@ it("isolates unreadable rows, keeping their contents until an explicit discard",
   expect(drafts.summary()).toBe(3);
   expect(drafts.damaged(id("one"))).toBe(true);
   expect(drafts.damaged("bad")).toBe(true);
+  const copy = drafts.recover(id("one"), "Tuesday", "r1");
+  expect(drafts.get(copy!)?.otherText).toBe("Tuesday");
   drafts.set(id("one"), poll);
   drafts.clear(id("one"));
   const send = vi.fn();
@@ -275,6 +277,8 @@ it("won't send a replaced pick or submit twice while reopening, and keeps a late
   expect(await drafts.submit(key, send, "Friday", "Friday")).toEqual({ kind: "blocked" });
   expect(send).not.toHaveBeenCalled();
   const pending = drafts.submit(key, send, "Tuesday", "Tuesday");
+  const copy = drafts.recover(key, "Friday", "r2");
+  expect(drafts.get(copy!)?.otherText).toBe("Friday");
   expect(await drafts.submit(key, send, "Tuesday", "Tuesday")).toEqual({ kind: "blocked" });
   drafts.set(key, custom);
   gate.resolve();
@@ -282,7 +286,13 @@ it("won't send a replaced pick or submit twice while reopening, and keeps a late
   expect(send).toHaveBeenCalledTimes(1);
   await drafts.save();
   disk.crash();
-  expect((await launch(disk)).get(key)).toEqual(custom);
+  const restored = await launch(disk);
+  expect(restored.get(key)).toEqual(custom);
+  expect(restored.get(copy!)?.otherText).toBe("Friday");
+  restored.clear(key);
+  expect(restored.recover(key, "Friday", "r2")).toBe(copy);
+  expect(restored.get(key)).toBeUndefined();
+  await restored.save();
 });
 
 it("keeps a failed submission for the next launch and drops it once the outbox takes it", async () => {

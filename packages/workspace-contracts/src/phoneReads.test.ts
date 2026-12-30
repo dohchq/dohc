@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { PHONE_READS } from "./phoneReads";
+import { PHONE_READS, PhoneFilesKnown, PhoneThreadKnown } from "./phoneReads";
 
 it("opens a record by its exact key and leaves unknown or incomplete destinations unavailable", () => {
   const address = { datasetId: "design", tableId: "decisions" };
@@ -25,4 +25,10 @@ it("opens a record by its exact key and leaves unknown or incomplete destination
     { ...record, recordId: 1, kind: "future" },
   ])
     expect(read(destination)).toEqual({ [listRef]: table, [recordRef]: null });
+});
+
+it("refuses too many tags by their number alone, without checking each one", () => {
+  const tags = Array(5_000).fill("not a tag");
+  expect(PhoneThreadKnown.safeParse(tags).error?.issues).toHaveLength(1);
+  expect(PhoneFilesKnown.safeParse({ size: 16, tags }).error?.issues).toHaveLength(1);
 });

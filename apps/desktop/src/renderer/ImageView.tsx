@@ -177,6 +177,7 @@ export function ImageView({ url, path }: { url: string; path: string }) {
           <div
             data-testid="image-backdrop-frame"
             data-backdrop={backdrop}
+            data-pending-state={dims ? undefined : ""}
             style={backdrop === "checker" ? CHECKER_STYLE : undefined}
             className={`m-auto flex min-h-12 min-w-12 items-center justify-center rounded border border-line p-2 ${frameClass} ${dims ? "" : "invisible"}`}
           >

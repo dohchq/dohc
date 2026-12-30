@@ -26,6 +26,7 @@ import { Dimensions, Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useAccountStores, useSignIn } from "../account/AccountProvider";
+import { questionId } from "../notices/decisionStack";
 import { roomLanes } from "../canvas/room/room";
 import { canWriteFiles } from "../server/fileWrites";
 import { serverName } from "../server/origin";
@@ -55,6 +56,7 @@ import {
 } from "../workspace/ListStates";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import { Composer, ComposerProblem, dockOffset, outboxProblem } from "./Composer";
+import { AnswerComposer, ThreadReply } from "./AnswerComposer";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
 import {
   answerRecords,
@@ -102,6 +104,7 @@ import {
   serverMessage,
   segmentWords,
   streamUnread,
+  threadMessages,
   threadUnread,
   withLinks,
 } from "./serverMessages";
@@ -795,7 +798,7 @@ function WritableThread({
   } = useScreenWrites(threadId);
   const problemText = useProblemText();
   const view = useMemo(() => views.thread(threadId), [threadId]);
-  const value = useView(view).state.value;
+  const { value, fromCache, stale } = useView(view).state;
   const thread = value?.kind === "thread" ? value : null;
   // A post's thread takes its answers at its top. Which it is comes from the lane the chat list names for it, however
   // the thread was opened. One no chat lists, as a file's, is no post, but only once a current read of the list says
@@ -803,7 +806,6 @@ function WritableThread({
   const { state: chatsState, retry: retryChats } = useView(views.chats);
   const chats = chatsState.value;
   const group = chats?.find((each) => each.threadIds.includes(threadId)) ?? null;
-  const files = useChatFiles(useFileFolder(group));
   const phase = useEnsureThreadListed(
     threadId,
     chats,
@@ -819,6 +821,7 @@ function WritableThread({
   // The message a reply goes under, or the question it answers, never both.
   const [chosen, setChosen] = useState<string | null>(answerId === null ? replyId : null);
   const [answering, setAnswering] = useState<string | null>(answerId);
+  const files = useChatFiles(useFileFolder(group), answering);
   const drafts = useDraftLanes(threadId);
   const picked = chosen !== null || answering !== null;
   // Only a message the read shows is named and replied under: one it doesn't is never guessed at. A chosen message the
@@ -837,23 +840,28 @@ function WritableThread({
   // shows it, the context and text stay with Send off, until the person cancels Answer, chooses another message or
   // leaves. A deleted question is one the read no longer shows.
   const question = useMemo(() => {
-    if (answering === null) return null;
+    if (answering === null || workspaceId === null) return null;
     const messages = thread?.messages ?? [];
-    const entry = messages.find((each) => each.id === answering && each.deletedAtMs === undefined);
+    const entry = messages.find(
+      (each) =>
+        each.id === answering && each.threadId === threadId && each.deletedAtMs === undefined,
+    );
     const to: ReplyTo = entry
       ? { name: entry.authorName, excerpt: entry.body, answers: true }
       : UNSHOWN_QUESTION;
     return {
       id: answering,
+      key: questionId({ workspaceId, threadId, messageId: answering }),
       target: answerTarget(
         entry,
         answersByQuestion?.get(answering),
         parentsIn(byIdOf(messages)),
-        post,
+        // A restored thread can still show a question another device has closed.
+        fromCache || stale ? null : post,
       ),
       to,
     };
-  }, [answering, thread, answersByQuestion, post]);
+  }, [answering, thread, answersByQuestion, post, workspaceId, threadId, fromCache, stale]);
   // A failed read of the chat list shows in the composer while it keeps an answer off, chosen or offered by an open
   // question in the thread, with its cause and Try again. The outbox's own problem comes first.
   const answersWait =
@@ -933,27 +941,37 @@ function WritableThread({
         onLayoutHeight: (height: number) => void,
         _title: string,
         mentions: readonly PhoneMentionCandidate[] | null,
-      ) => (
-        <Composer
-          placeholder={chatWords.reply}
-          lanes={REPLY_LANES}
-          blocked={
-            blocked ??
-            (question?.target.kind === "waiting" || (question === null && replyTarget === null)
-              ? "loading"
-              : null)
-          }
-          problem={problem}
-          replies
-          replyTo={question?.to ?? parent}
-          closed={question?.target.kind === "closed" ? chatWords.answerClosed : null}
-          {...drafts.composer("reply", submit)}
-          onCancelReply={cancelReply}
-          onLayoutHeight={onLayoutHeight}
-          mentions={mentions}
-          files={files}
-        />
-      ),
+      ) => {
+        const props = {
+          placeholder: chatWords.reply,
+          lanes: REPLY_LANES,
+          problem,
+          replies: true,
+          onCancelReply: cancelReply,
+          onLayoutHeight,
+          mentions,
+          files,
+        };
+        return question ? (
+          <AnswerComposer
+            {...props}
+            key={question.key}
+            draftKey={question.key}
+            replyTo={question.to}
+            blocked={blocked ?? (question.target.kind === "waiting" ? "loading" : null)}
+            closed={question.target.kind === "closed" ? chatWords.answerClosed : null}
+            onSubmit={submit}
+          />
+        ) : (
+          <ThreadReply
+            {...props}
+            blocked={blocked ?? (replyTarget === null ? "loading" : null)}
+            replyTo={parent}
+            drafts={drafts}
+            onSubmit={submit}
+          />
+        );
+      },
     [blocked, problem, question, replyTarget, parent, cancelReply, submit, files, drafts],
   );
   const threadWrites = useMemo<ScreenWrites>(
@@ -1329,12 +1347,7 @@ function Thread({
     [],
   );
   useFreshRead(view, visible && state.fromCache === true, retry);
-  const byId = useMemo(() => byIdOf(thread?.messages ?? []), [thread]);
-  const shown = useMemo(() => shownById(thread?.messages ?? []), [thread]);
-  const bases = useMemo(
-    () => thread?.messages.map((entry) => serverMessage(entry, null, shown)) ?? null,
-    [thread, shown],
-  );
+  const { byId, shown, bases } = useMemo(() => threadMessages(thread), [thread]);
   const decorate = writes?.message;
   const messages = useMemo(
     () =>

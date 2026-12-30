@@ -7,6 +7,7 @@ import {
 } from "../ipc/errorWords";
 import { sameArtifactAssetDescriptor } from "../renderer/excalidrawAssets";
 import { engineSaveState } from "./engineYDocSaveState";
+import { DOCUMENT_PROJECTION_DEADLINE_MS } from "./documentProjection";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants } from "node:fs";
 import { join } from "node:path";
@@ -285,6 +286,7 @@ interface EngineYDocIpcOwnedSession {
   noteDeletedOutside(): void;
   noteMovedOutside(): Promise<void>;
   noteEditReceived(seq: number): void;
+  hasQueuedTyping(): boolean;
   isClean(): boolean;
   close: WorkspaceEngineYDocProviderSession["close"];
 }
@@ -378,17 +380,20 @@ export interface LiveDocumentEditOrigin {
 
 export interface LiveDocumentEdit {
   allowLossySourceSha256?: string;
+  /** An append follows the new end of the note. It has no passage to relocate. */
+  append?: boolean;
   workspaceId: string;
   /** Validated and normalized; resolved again to the path sessions use. */
   path: string;
   /**
    * The update that makes the edit against `state`, the document's encoded
    * current state, or null for no change. `keepBlocks` says someone may be
-   * typing in the document.
+   * typing in the document. A concurrent change can require a second
+   * projection against fresh state before either update is admitted.
    */
   change(
     state: Uint8Array,
-    options: { keepBlocks: boolean; headSha256?: string | null },
+    options: { keepBlocks: boolean; headSha256?: string | null; deadline?: number },
   ): Promise<Uint8Array | null>;
   /**
    * Throws when the document at the resolved `path` is a lossy note
@@ -403,7 +408,7 @@ export interface LiveDocumentEdit {
  * What an edit did. `warning` says the text is saved but someone may be
  * changing the same blocks: an editor holds the document, or it syncs to other
  * devices or share recipients. Their change can reach the document after the
- * edit and still remove its text, as between two people typing.
+ * edit and still combine with or remove its text, as between two people typing.
  */
 export interface LiveDocumentEditOutcome {
   path: string;
@@ -412,9 +417,8 @@ export interface LiveDocumentEditOutcome {
 }
 
 export const DOCUMENT_EDIT_SHARED_WARNING =
-  "The edit is saved. Someone may be changing this document at the same moment, and a change " +
-  "they make to the same blocks before your edit reaches them can still remove its text. Read " +
-  "the document to check it is there.";
+  "The edit is saved. Someone typing in the same place can still change or remove your text. " +
+  "Read the document again to check the result.";
 
 export interface LiveSessionEditTarget {
   workspaceId: string;
@@ -433,7 +437,13 @@ export interface LiveSessionEditTarget {
 export type LiveSessionEdit<T> = (
   provider: EngineYDocSessionProvider,
   path: string,
-  session: { held: boolean; shared: boolean; assertSame(): void; show(update: Uint8Array): void },
+  session: {
+    held: boolean;
+    shared: boolean;
+    hasQueuedTyping?(): boolean;
+    assertSame(): void;
+    show(update: Uint8Array): void;
+  },
 ) => Promise<T>;
 
 /** Main-side reads and edits of live documents, for doors other than the editor. */
@@ -793,6 +803,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
         let lastSaveState: EngineYDocSaveStateName | null = null;
         let confirmedSavedSeq = 0;
         let highestReceivedSeq = 0;
+        let retiredThrough = 0;
         let currentReadOnlyCause: ReadOnlyTransitionCause = "reconnecting";
         let pendingShare = false;
         const emit = (event: SessionEvent): void => {
@@ -900,6 +911,9 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
               publish(() => signals.remoteUpdate({ update, ...(head ? { head } : {}) }));
             },
             onLineageReplaced: (update, recoveredPaths, head) => {
+              // Queued updates to the retired document may never arm a save.
+              // Discard them from the typing check only, never certify a save.
+              retiredThrough = highestReceivedSeq;
               lastEvent = null;
               lastSaveState = "settling";
               publish(() =>
@@ -997,6 +1011,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           noteEditReceived(seq: number) {
             if (seq > highestReceivedSeq) highestReceivedSeq = seq;
           },
+          hasQueuedTyping: () => highestReceivedSeq > Math.max(retiredThrough, saveSeq.dirtySeq),
           isClean: () =>
             !owned.deleted &&
             !owned.objectChanged &&
@@ -1401,6 +1416,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
       async (provider, resolved, session) =>
         await applyDocumentEdit(provider, resolved, input, {
           keepBlocks: session.held || session.shared || provider.lineageClaimId != null,
+          hasQueuedTyping: session.hasQueuedTyping,
           assertSame: session.assertSame,
           show: session.show,
         }),
@@ -1596,6 +1612,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
     return await apply(owned.provider, path, {
       held: true,
       shared: false,
+      hasQueuedTyping: owned.hasQueuedTyping,
       assertSame,
       show: (update) => {
         owned.show(update);
@@ -2143,13 +2160,126 @@ const OPEN_REFUSALS_THAT_HOLD_EDITING: readonly {
 export const DOCUMENT_EDIT_PENDING_WARNING =
   "Saved locally. The shared file update is pending. Do not repeat this edit.";
 
-// Admit the edit before reporting a pending owner draft as saved. The editor
-// receives the admitted update, merged with what the person typed meanwhile.
+type DocumentEditSession = {
+  keepBlocks: boolean;
+  hasQueuedTyping: (() => boolean) | undefined;
+  assertSame(): void;
+  show(update: Uint8Array): void;
+};
+
+// Finding the same words exactly once again need not mean the same passage.
+// A replacement must still remove the same Yjs items. For a pure insertion,
+// compare the two neighbors of the gap where the new text starts.
+function sameEditTarget(before: Uint8Array, after: Uint8Array): boolean {
+  const a = Y.decodeUpdate(before);
+  const b = Y.decodeUpdate(after);
+  if (!Y.equalDeleteSets(a.ds, b.ds)) return false;
+  if (a.ds.clients.size > 0) return true;
+  const left = a.structs[0];
+  const right = b.structs[0];
+  return (
+    left instanceof Y.Item &&
+    right instanceof Y.Item &&
+    (left.origin !== null || left.rightOrigin !== null) &&
+    Y.compareIDs(left.origin, right.origin) &&
+    Y.compareIDs(left.rightOrigin, right.rightOrigin)
+  );
+}
+
+// The worker checks the whole Markdown match but returns only the characters
+// that differ. A stale change from 18 to 16 applied over 19 can leave 196.
+// Recheck once against concurrent typing, only before admitting any bytes.
+async function admitDocumentEdit(
+  provider: EngineYDocSessionProvider,
+  path: string,
+  input: LiveDocumentEdit,
+  session: DocumentEditSession,
+  settleCapacity: (consent: string) => Promise<void>,
+): Promise<Uint8Array | null> {
+  const deadline = performance.now() + DOCUMENT_PROJECTION_DEADLINE_MS;
+  let settledCapacity = false;
+  let retriedTyping = false;
+  let firstUpdate: Uint8Array | undefined;
+  const checkDeadline = () => {
+    if (performance.now() >= deadline) {
+      throw new Error(
+        `Preparing the edit to ${path} took too long. Nothing was applied. Read the document again before trying again.`,
+      );
+    }
+  };
+  for (;;) {
+    // Take the snapshot after any typing already received has had its
+    // turn on the journal chain. Returning null journals nothing.
+    if (session.hasQueuedTyping?.()) await provider.applyDecidedLocalUpdate(() => null);
+    session.assertSame();
+    checkDeadline();
+    const doc = provider.doc;
+    let changed = false;
+    const markChanged = () => {
+      changed = true;
+    };
+    // A deletion alone doesn't advance the Yjs state vector.
+    doc.on("update", markChanged);
+    try {
+      const update = await input.change(Y.encodeStateAsUpdate(doc), {
+        keepBlocks: session.keepBlocks,
+        headSha256: provider.headSha256,
+        deadline,
+      });
+      session.assertSame();
+      if (update === null) return null;
+      if (!input.append && firstUpdate && !sameEditTarget(firstUpdate, update)) {
+        throw new Error(
+          `The text to edit in ${path} is now in a different place. Nothing was applied. Read the document again.`,
+        );
+      }
+      firstUpdate ??= update;
+      let stale = false;
+      let accepted: boolean;
+      try {
+        accepted = await provider.applyDecidedLocalUpdate(
+          (current) => {
+            session.assertSame();
+            checkDeadline();
+            // A renderer update received behind this operation is already
+            // queued, even though its text isn't in the canonical doc yet.
+            stale = changed || current !== doc || !!session.hasQueuedTyping?.();
+            return stale ? null : update;
+          },
+          undefined,
+          { ...input.origin, idempotencyKey: randomUUID() },
+        );
+      } catch (error) {
+        if (settledCapacity || !input.allowLossySourceSha256 || !isYdocAuthorCapacityRefusal(error))
+          throw error;
+        settledCapacity = true;
+        session.assertSame();
+        await settleCapacity(input.allowLossySourceSha256);
+        session.assertSame();
+        // A definite refusal can roll back into a replacement doc. Prepare
+        // fresh bytes without spending the single retry for typing.
+        continue;
+      }
+      if (accepted) return update;
+      if (!stale) throw new Error(`The engine did not accept the edit to ${path}.`);
+      if (retriedTyping) break;
+      retriedTyping = true;
+    } finally {
+      doc.off("update", markChanged);
+    }
+  }
+  throw new Error(
+    `${path} kept changing while dohc prepared the edit. Nothing was applied. Read the document again before trying again.`,
+  );
+}
+
+// Only the admitted edit reaches the editor and settlement. A failed
+// settlement must never trigger a second edit.
 async function applyDocumentEdit(
   provider: EngineYDocSessionProvider,
   path: string,
   input: LiveDocumentEdit,
-  session: { keepBlocks: boolean; assertSame(): void; show(update: Uint8Array): void },
+  session: DocumentEditSession,
 ): Promise<AppliedEdit> {
   const savedToHost = provider.savedToHost;
   const settleNow =
@@ -2160,33 +2290,16 @@ async function applyDocumentEdit(
         return undefined;
       }));
   if (!settleNow) throw new Error(`${path} cannot take an edit from here.`);
-  const update = await input.change(Y.encodeStateAsUpdate(provider.doc), {
-    keepBlocks: session.keepBlocks,
-    headSha256: provider.headSha256,
-  });
+  const update = await admitDocumentEdit(
+    provider,
+    path,
+    input,
+    session,
+    async (allowLossySourceSha256) => {
+      await settleNow.call(provider, { allowLossySourceSha256 });
+    },
+  );
   if (update === null) return { changed: false };
-  session.assertSame();
-  const options = { ...input.origin, idempotencyKey: randomUUID() };
-  const append = () =>
-    provider.applyDecidedLocalUpdate(
-      () => {
-        session.assertSame();
-        return update;
-      },
-      undefined,
-      options,
-    );
-  let accepted: boolean;
-  try {
-    accepted = await append();
-  } catch (error) {
-    if (!input.allowLossySourceSha256 || !isYdocAuthorCapacityRefusal(error)) throw error;
-    session.assertSame();
-    await settleNow.call(provider, { allowLossySourceSha256: input.allowLossySourceSha256 });
-    session.assertSame();
-    accepted = await append();
-  }
-  if (!accepted) throw new Error(`The engine did not accept the edit to ${path}.`);
   let pending = false;
   session.show(update);
   try {

@@ -1,5 +1,6 @@
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { z } from "zod";
+import { createCopyTurns, type Turn } from "./readLane";
 
 // Requests to the person's dohc server. Every request names the server's origin and carries the sign-in's Bearer
 // token, never a cookie, because the server refuses account requests that carry one. A request belongs to one
@@ -339,6 +340,12 @@ export interface SendOptions {
   readonly timeoutMs?: number;
   /** True for long-poll requests held on the server, so their wait never counts as slow-link latency. */
   readonly held?: boolean;
+  /**
+   * For a read of the relay's copy of a workspace, which serves only a few at once: it waits its turn before it is sent,
+   * and the wait counts toward neither its timeout nor the link's latency. A long-poll never has one, nor does any write
+   * but a read mark.
+   */
+  readonly turn?: Turn;
 }
 
 export interface BytesOptions extends SendOptions {
@@ -476,6 +483,7 @@ export function createServerClient(options: {
   readonly timeoutMs?: number;
   readonly openSocket?: OpenSocket;
 }): ServerClient {
+  const copyTurn = createCopyTurns();
   let slow = false;
   let slowStreak = 0;
   let fastStreak = 0;
@@ -517,6 +525,8 @@ export function createServerClient(options: {
     request?: SendOptions & { readonly ifNoneMatch?: string | null },
   ): Promise<ConditionalResult<T>> =>
     withScopedSignals([options.signal, request?.signal], async (signal) => {
+      const free = request?.turn && (await copyTurn(request.turn, signal));
+      if (free === null) throw new ServerError("cancelled");
       const started = Date.now();
       let ttfbMs: number | null = null;
       let answer: { readonly status: number; readonly body: unknown; readonly etag: string | null };
@@ -532,9 +542,11 @@ export function createServerClient(options: {
           },
           onHeaders: () => {
             ttfbMs = Date.now() - started;
+            free?.();
           },
         });
       } catch (error) {
+        free?.();
         if (error instanceof ServerError && error.problem === "offline")
           observe(Date.now() - started, true, request?.held);
         throw error;

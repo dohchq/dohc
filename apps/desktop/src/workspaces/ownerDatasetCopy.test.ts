@@ -279,6 +279,9 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       operationSource,
     });
     const read = { ...pinned, operationId: id(6), input: {}, idempotencyKey: "read" };
+    await expect(
+      copy.data(remote, source, signal).invoke({ ...read, undoOf: id(9) }),
+    ).rejects.toBeInstanceOf(NothingSent);
     expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject({
       result: [{ id: 1, name: "Mom" }],
       copy: { offline: true },

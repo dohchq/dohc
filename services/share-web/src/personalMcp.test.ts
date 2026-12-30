@@ -159,7 +159,7 @@ it("lists the workspaces from the reach check that starts each request", async (
   expect(f.calls).toEqual([]);
 });
 
-it("keeps the exact answer link in private Room history", async () => {
+it("keeps the exact answer and reply links in private Room history", async () => {
   const question = message(1, {
     decisionState: "resolved",
     options: ["A", "B"],
@@ -168,17 +168,37 @@ it("keeps the exact answer link in private Room history", async () => {
     resolvedByRelaySeq: 2,
     currentFiles: [{ path: "Final.md", blobSha256: "a".repeat(64) }],
   });
+  const reply = message(3, {
+    body: "Actually A, keep the photos.",
+    parentMessageId: "message-2",
+    parentRelaySeq: 2,
+  });
   const client = await fixture({
-    answer: () => Response.json({ ok: true, messages: [question], olderCursor: null }),
-  }).connect();
-  expect(
-    structured(
-      await client.callTool({
-        name: "dohc_read_channel",
-        arguments: { workspace: "fundraiser", channel: "room" },
+    answer: () =>
+      Response.json({
+        ok: true,
+        messages: [
+          message(6, { parentMessageId: "message-2" }),
+          message(5, { parentRelaySeq: 2 }),
+          message(4, { parentMessageId: "message-2", parentRelaySeq: 0 }),
+          { ...reply, parentBody: "B", authorUserId: "owner" },
+          question,
+        ],
+        olderCursor: null,
       }),
-    ),
-  ).toMatchObject({ messages: [question] });
+  }).connect();
+  const result = await client.callTool({
+    name: "dohc_read_channel",
+    arguments: { workspace: "fundraiser", channel: "room" },
+  });
+  expect(JSON.parse(textOf(result))).toEqual(structured(result));
+  expect(structured(result)?.messages).toEqual([
+    message(6),
+    message(5),
+    message(4),
+    reply,
+    question,
+  ]);
 });
 
 const VIEW_ONLY = {
