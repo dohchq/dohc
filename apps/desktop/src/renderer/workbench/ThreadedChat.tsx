@@ -229,7 +229,7 @@ export function ThreadedChat(props: {
   useImperativeHandle(
     listRef,
     () => ({
-      scrollToEnd: () => streamListRef.current?.scrollToEnd(),
+      scrollToEnd: (options) => streamListRef.current?.scrollToEnd(options),
       getScrollableNode: () => streamListRef.current?.getScrollableNode() ?? null,
       scrollToMessage: (messageId) => {
         const rootId = threads.rootOf(messageId);

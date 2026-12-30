@@ -465,6 +465,71 @@ describe("ChatLane", () => {
     },
   );
 
+  it("follows the first saved row while a second send is still queued", async () => {
+    const old = message({ body: "Old order" });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old] });
+    const first = deferred<{ message: ReturnType<typeof message> }>();
+    const second = deferred<{ message: ReturnType<typeof message> }>();
+    bridgeMock.sendChatMessage
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    render(lane());
+    await screen.findByText("Old order");
+    send("Add a bag");
+    send("Make it two");
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    const id = bridgeMock.sendChatMessage.mock.calls[0]![0].messageId;
+    const reply = message({ id, body: "Add a bag", createdAtMs: old.createdAtMs + 120_000 });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old, reply] });
+    await act(async () => first.resolve({ message: reply }));
+    expect(screen.getByTestId("chats-lane-pending-row").textContent).toContain("Make it two");
+    const firstRow = (await screen.findByText("Add a bag")).closest("[data-message-id]");
+    expect(scroll.mock.contexts).toContain(firstRow);
+    scroll.mockClear();
+    const next = message({
+      id: bridgeMock.sendChatMessage.mock.calls[1]![0].messageId,
+      body: "Make it two",
+      createdAtMs: reply.createdAtMs + 1000,
+    });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old, reply, next] });
+    await act(async () => second.resolve({ message: next }));
+    expect(scroll.mock.contexts).toContain(
+      (await screen.findByText("Make it two")).closest("[data-message-id]"),
+    );
+  });
+
+  it("stays in history when the reader scrolls up before their own send saves", async () => {
+    const old = message({ body: "Old order" });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old] });
+    const sent = deferred<{ message: ReturnType<typeof message> }>();
+    bridgeMock.sendChatMessage.mockReturnValueOnce(sent.promise);
+    render(lane());
+    await screen.findByText("Old order");
+    const list = screen.getByRole("list");
+    Object.defineProperties(list, {
+      scrollHeight: { value: 220 },
+      clientHeight: { value: 90 },
+    });
+    list.scrollTop = 130;
+    fireEvent.scroll(list);
+    send("Add a bag");
+    await screen.findByTestId("chats-lane-pending-row");
+    list.scrollTop = 36;
+    fireEvent.scroll(list);
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    const id = bridgeMock.sendChatMessage.mock.calls[0]![0].messageId;
+    const reply = message({ id, body: "Add a bag", createdAtMs: old.createdAtMs + 120_000 });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old, reply] });
+    await act(async () => sent.resolve({ message: reply }));
+    const latest = await screen.findByRole("button", { name: "1 new message" });
+    expect(scroll).not.toHaveBeenCalled();
+    fireEvent.click(latest);
+    expect(scroll).toHaveBeenCalledOnce();
+  });
+
   it("follows a saved next-day send in the list, but leaves a reader in history on arrival", async () => {
     const yesterday = new Date(2026, 0, 1, 23, 59).getTime();
     const old = message({ body: "Yesterday's order", createdAtMs: yesterday });
@@ -769,20 +834,10 @@ describe("ChatLane", () => {
           },
         ]),
       );
-    const view = list.mock.calls.at(-1)![0].onViewableItemsChanged!;
+    const view = list.mock.calls.at(-1)![0].onFirstVisibleItemChanged!;
     const showTop = (index: number) => {
       const item = messages[index]!;
-      const row = { item, index, containerId: index, key: item.id, isViewable: true };
-      act(() =>
-        view({
-          start: index,
-          end: index,
-          startBuffered: 0,
-          endBuffered: 2,
-          viewableItems: [row],
-          changed: [row],
-        }),
-      );
+      act(() => view({ item, index, key: item.id }));
     };
     const pinned = () => screen.queryByTestId("chats-lane-sticky-day")?.textContent;
     showTop(0);

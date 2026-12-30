@@ -334,12 +334,13 @@ export function ChatLane(props: {
   const onLocalPost = room.onLocalPost;
   // A pending send sits above the composer, outside the list. Scrolling
   // before its saved row mounts can leave a whole day divider and message
-  // below the viewport. Only follow a send made from this composer.
-  const sentHere = useRef<string | null>(null);
+  // below the viewport. Follow the send that just saved, even when
+  // another is queued, unless the reader has scrolled into history.
+  const savedPost = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (!sentHere.current || !messages.some((message) => message.id === sentHere.current)) return;
-    sentHere.current = null;
-    listRef.current?.scrollToEnd();
+    if (!savedPost.current || !messages.some((message) => message.id === savedPost.current)) return;
+    savedPost.current = null;
+    listRef.current?.scrollToEnd({ onlyIfFollowing: true });
   }, [messages]);
   const send = useCallback(() => {
     if (props.privateRoom && pending.sessionState !== "ready") return;
@@ -360,7 +361,6 @@ export function ChatLane(props: {
         ? { to: "chat", thread: threadId, channel: channelId }
         : { to: "chat-channel", channel: channelId },
     });
-    sentHere.current = id;
     widget?.mine(id);
     onLocalPost?.();
     text.set("");
@@ -381,6 +381,7 @@ export function ChatLane(props: {
   usePendingSaved((saved) => {
     const rootId = saved.conversation.startsWith("reply:") ? saved.conversation.slice(6) : null;
     if (saved.conversation !== conversation && !messages.some((each) => each.id === rootId)) return;
+    if (saved.conversation === conversation) savedPost.current = saved.id;
     const message =
       saved.message && rootId ? { ...saved.message, parentMessageId: rootId } : saved.message;
     show({

@@ -2,7 +2,7 @@ import { chatWords, DEFAULT_REACTION_EMOJIS } from "@dohc/interface-words/notice
 import { EMOJI_DATA } from "../editor/emojiData";
 import { AgentBadge } from "./AgentBadge";
 import { AutomationBadge } from "./AutomationBadge";
-import { LegendList, type LegendListRef, type OnViewableItemsChanged } from "@legendapp/list/react";
+import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
   formatChatDay,
   formatChatTime,
@@ -737,7 +737,7 @@ const messageKeyExtractor = (message: ChatMessageRecord) => message.id;
 // keep every prop referentially stable across unrelated renders (drafts,
 // typing indicators) for the memo to hold.
 export interface ChatMessageListHandle {
-  scrollToEnd: () => void;
+  scrollToEnd: (options?: { onlyIfFollowing?: boolean }) => void;
   scrollToMessage: (messageId: string) => boolean;
   // The scrolling element while the list is mounted, for hosts that follow
   // the reader's position.
@@ -828,7 +828,8 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
   useImperativeHandle(
     props.listRef,
     () => ({
-      scrollToEnd: () => {
+      scrollToEnd: (options) => {
+        if (options?.onlyIfFollowing && props.following === false) return;
         void list.current?.scrollToEnd({ animated: false });
       },
       scrollToMessage(messageId) {
@@ -839,7 +840,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
       },
       getScrollableNode: () => list.current?.getScrollableNode() ?? null,
     }),
-    [indexes],
+    [indexes, props.following],
   );
   // Legend tells us which message is first in view. Only the first message
   // of a day can still have its divider on screen. Watch that edge without
@@ -862,17 +863,16 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
     const inline = startsDay && !dividers.current.get(message.id)?.clipped;
     setTopDay(inline ? null : formatChatDay(message.createdAtMs));
   }, []);
-  const onViewableItemsChanged = useCallback<
-    NonNullable<OnViewableItemsChanged<ChatMessageRecord>>
-  >(
-    (info) => {
-      const id = info.viewableItems[0]?.item.id ?? null;
+  // A row touching the edge with no visible pixels still counts as
+  // viewable to Legend. The first visible item excludes it.
+  const onFirstVisibleItemChanged = useCallback(
+    ({ key: id }: { key: string }) => {
       if (id === topMessageId.current) return;
       topMessageId.current = id;
       // A jump can carry a divider from below the viewport to above it
       // without crossing an intersection threshold. Ask for a fresh entry.
       const observer = dividerObserver.current;
-      const divider = id === null ? undefined : dividers.current.get(id)?.node;
+      const divider = dividers.current.get(id)?.node;
       if (observer && divider) {
         observer.unobserve(divider);
         observer.observe(divider);
@@ -1225,7 +1225,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
         extraData={listExtraData}
         keyExtractor={messageKeyExtractor}
         renderItem={renderMessage}
-        onViewableItemsChanged={anchor === "end" ? onViewableItemsChanged : undefined}
+        onFirstVisibleItemChanged={anchor === "end" ? onFirstVisibleItemChanged : undefined}
         // Legend initially measures transformed rectangles. Room rows must
         // be positioned in layout pixels, before the canvas applies its zoom.
         onItemSizeChanged={({ itemKey, size }) => {
