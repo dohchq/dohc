@@ -15,7 +15,7 @@ import { ChatImagePreview } from "../../workbench/ChatImagePreview";
 import type { WaitingQuestion } from "./needsYouStack";
 import "./comparison.css";
 
-type Pair = { tokens: (string | null)[]; version: string; readId: string };
+type Pair = { tokens: (string | null)[]; version: string | null; readId: string };
 
 type Props = {
   workspaceId: string;
@@ -63,9 +63,12 @@ export function Comparison(props: Props) {
   const pair = useWorkspaceQuery(session, {
     key: JSON.stringify(frames),
     load: async () => {
-      const { tokens } = await bridge().fileTokens({ workspaceId, paths });
-      if (tokens.length !== 2 || tokens.some((value) => !value || !/^[a-f0-9]{32}$/.test(value)))
-        return null;
+      const { tokens: raw } = await bridge().fileTokens({ workspaceId, paths });
+      if (raw.length !== 2) return null;
+      // Each verified file can be inspected. Only a complete pair can be chosen or sent.
+      const tokens = raw.map((value) => (value && /^[a-f0-9]{32}$/.test(value) ? value : null));
+      const readId = crypto.randomUUID();
+      if (tokens.includes(null)) return { tokens, version: null, readId };
       // Follow a rename but never substitute a different attachment or swap the option labels.
       const version = await sha256(
         JSON.stringify(
@@ -77,7 +80,7 @@ export function Comparison(props: Props) {
           ]),
         ),
       );
-      return { tokens, version, readId: crypto.randomUUID() };
+      return { tokens, version, readId };
     },
   });
   useRevisionChange(props.revision, pair.retry);
@@ -109,11 +112,11 @@ export function Comparison(props: Props) {
   const previous = answered ? replyId && reviewedPair(workspaceId, questionId, replyId) : reviewed;
   const changed = !!previous && previous !== shown?.version;
   const review =
-    !answered && props.selected !== undefined && (!shown || previous !== shown.version);
+    !answered && props.selected !== undefined && (!shown?.version || previous !== shown.version);
 
   // Recheck both files while holding the shared Room send lock. Nothing has been posted yet.
   async function confirm(id: string) {
-    if (!shown) return false;
+    if (!shown?.version) return false;
     const request = new AbortController();
     check.current = request;
     const result = await bridge()
@@ -149,7 +152,7 @@ export function Comparison(props: Props) {
       retry={retry}
       confirm={confirm}
       notice={
-        shown === undefined ? null : !shown ? (
+        shown === undefined ? null : !shown?.version ? (
           <p role="alert">
             Couldn’t verify both images.{" "}
             <SecondaryButton onClick={() => void retry()}>Try again</SecondaryButton>
@@ -196,13 +199,13 @@ function Pictures(
   useLayoutEffect(() => {
     inspect(null);
     setLoaded({});
-  }, [pair?.version]);
+  }, [pair?.tokens[0], pair?.tokens[1]]);
   const choiceIndex = frames.findIndex(({ option }) => option === selected);
   const choice = frames[choiceIndex];
   const choiceId = choice && `${id}-option-${choiceIndex}`;
   const images = frames.map(({ path, objectId }, index) => {
     const status = loaded[index];
-    const ready = status?.ok && status.pair.version === pair?.version;
+    const ready = status?.ok && status.pair.tokens[index] === pair?.tokens[index];
     const attempt = ready ? status.pair : pair;
     return {
       path,
@@ -210,7 +213,7 @@ function Pictures(
       ready,
       failed: status?.pair === pair && !status?.ok,
       // Give a retry its own URL so the browser can't reuse a pending request.
-      src: attempt
+      src: attempt?.tokens[index]
         ? assetUrl(props.workspaceId, path, objectId) +
           "&contentToken=" +
           attempt.tokens[index] +
@@ -219,9 +222,9 @@ function Pictures(
         : "",
     };
   });
-  const enabled = !!send && !sending && !!pair && images.every((image) => image.ready);
+  const enabled = !!send && !sending && !!pair?.version && images.every((image) => image.ready);
   const canSend = enabled && !!choice && !props.review;
-  const current = pair && preview !== null ? images[preview] : undefined;
+  const current = preview !== null ? images[preview] : undefined;
   useLayoutEffect(() => {
     if (!focus || !root.current) return;
     const button =
@@ -256,7 +259,7 @@ function Pictures(
     props.cancel();
   }
   function pick(index: number, byKey = false) {
-    if (!enabled || !pair) return;
+    if (!enabled || !pair?.version) return;
     const frame = frames[index]!;
     if (selected !== frame.option || props.review) {
       chosenByKey.current = byKey;
@@ -342,7 +345,7 @@ function Pictures(
                 <span className="cv-compare-image">
                   {pair === undefined ? (
                     "Loading…"
-                  ) : !pair || failed ? (
+                  ) : !pair || !image.src || failed ? (
                     "Preview unavailable"
                   ) : (
                     <img
@@ -372,7 +375,7 @@ function Pictures(
                   </span>
                 </span>
               </button>
-              {!pair ? null : failed ? (
+              {!image.src ? null : failed ? (
                 <SecondaryButton
                   className="absolute top-2 right-2"
                   onClick={() => {
@@ -436,13 +439,13 @@ function Pictures(
       )}
       {props.open && props.notice}
       {props.children}
-      {current && preview !== null && (
+      {current?.src && preview !== null && (
         <ChatImagePreview
           current={current}
           close={() => inspect(null)}
           sequence={{
-            index: preview,
-            count: images.length,
+            index: pair?.version ? preview : 0,
+            count: pair?.version ? images.length : 1,
             move: (step) => inspect((preview + step + images.length) % images.length),
           }}
         />

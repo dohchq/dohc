@@ -64,7 +64,9 @@ function comparison(channel = "launch", answers = createTextDraft(), fromBadge =
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    fileTokens: vi.fn(async () => ({ tokens: ["a".repeat(32), "b".repeat(32)] })),
+    fileTokens: vi.fn(async (): Promise<{ tokens: (string | null)[] }> => ({
+      tokens: ["a".repeat(32), "b".repeat(32)],
+    })),
     listOpenQuestions: vi.fn(async () => ({
       truncated: false,
       questions: answered
@@ -428,6 +430,75 @@ it.each(["same canvas", "another canvas", "Answer here"])(
       paths: ["sun.png", "moon.png"],
       imageObjectIds: ["sun", "moon"],
     });
+  },
+);
+
+it.each([
+  { inRoom: false, missing: 1, unavailable: "gone" },
+  { inRoom: true, missing: 0, unavailable: null },
+])(
+  "keeps the surviving picture when one file is unavailable on disk (in Room $inRoom)",
+  async ({ inRoom, missing, unavailable }) => {
+    const { desk, panel, user } = await review(inRoom);
+    const paths = ["sun.png", "moon.png"];
+    const names = ["Daylight", "Night"];
+    const remaining = 1 - missing;
+    const tokens: (string | null)[] = ["a".repeat(32), "b".repeat(32)];
+    async function replace(side: number, token: string | null) {
+      tokens[side] = token;
+      desk.desktop.fileTokens.mockResolvedValue({ tokens: [...tokens] });
+      await desk.changed([paths[side]!]);
+    }
+    await user.keyboard("2");
+    const note = panel.getByRole("textbox");
+    fireEvent.change(note, { target: { value: "Keep the skyline" } });
+    const reviewed = desk.drafts.chat(desk.id).comparison;
+    await replace(missing, unavailable);
+    await panel.findByText(/verify both images/i);
+    expect(panel.queryAllByRole("img").map((image) => image.getAttribute("alt"))).toEqual([
+      paths[remaining],
+    ]);
+    const survivor = panel.getByAltText(paths[remaining]!);
+    expect(survivor.getAttribute("src")).toContain("contentToken=" + tokens[remaining]);
+    fireEvent.load(survivor);
+    expect(panel.queryByRole("button", { name: "Inspect " + names[missing] })).toBeNull();
+    await user.click(panel.getByRole("button", { name: "Inspect " + names[remaining] }));
+    const preview = await screen.findByRole("dialog", { name: paths[remaining] });
+    expect(within(preview).queryByRole("button", { name: "Next image" })).toBeNull();
+    await user.keyboard("{Escape}");
+    for (const name of names) {
+      const button = panel.getByRole("button", { name: "Choose " + name });
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      expect(button.getAttribute("aria-pressed")).toBe("false");
+      fireEvent.click(button);
+    }
+    const send = panel.getByRole("button", { name: "Send answer" });
+    expect(send.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(send);
+    fireEvent.keyDown(note, { key: "Enter", ctrlKey: true });
+    expect(desk.desktop.sendChatMessage).not.toHaveBeenCalled();
+    expect(desk.drafts.chat(desk.id).comparison).toBe(reviewed);
+    expect(localStorage.getItem("dohc:comparison:home")).toBeNull();
+    await replace(remaining, "d".repeat(32));
+    await waitFor(() =>
+      expect(panel.getByAltText(paths[remaining]!).getAttribute("src")).toContain(
+        tokens[remaining],
+      ),
+    );
+    await replace(missing, "e".repeat(32));
+    await panel.findByText(/choose again/i);
+    for (const image of panel.getAllByRole("img")) fireEvent.load(image);
+    expect(panel.getAllByRole("img")).toHaveLength(2);
+    expect(send.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(panel.getByRole("button", { name: "Choose Night" }));
+    expect(panel.getByDisplayValue("Keep the skyline")).toBe(note);
+    desk.desktop.sendChatMessage.mockResolvedValueOnce({ message: { id: "answer" } });
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(desk.desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ body: "Night\n\nKeep the skyline" }),
+      ),
+    );
   },
 );
 
