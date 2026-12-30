@@ -168,13 +168,22 @@ it("writes a new app that passes its own check, and never over files", async () 
 it("makes nothing for a new app it could not build", async () => {
   await symlink(temporary, join(root, "link"), "junction");
   const before = await readdir(root);
+  if (process.platform === "darwin") {
+    // The absolute folder path fits macOS's 1,023 bytes, but app.publish.json won't.
+    const available = 1023 - Buffer.byteLength(join(root, "tasks"));
+    const part = "a".repeat(Math.floor(available / 4) - 1);
+    const folder = join(part, part, part, part, "tasks");
+    const attempt = start(folder, "--root", ".", "--new", "--check");
+    expect(await attempt.done).toBe(2);
+    expect(attempt.errors[0]).toContain("path is too long");
+  }
   for (const refused of [
     ["tasks (1)"],
     ["tasks.env"],
     ["a".repeat(129)],
     ["link"],
     ["tasks", "--root", "personal-control-tower"],
-    // Its folder fits in a path. Its files would not.
+    // The folder fits dohc's relative path limit. Its files would not.
     [`${`${"a".repeat(252)}/`.repeat(4)}tasks`, "--root", "."],
   ])
     expect([refused[0], await start(...refused, "--new", "--check").done]).toEqual([refused[0], 2]);
