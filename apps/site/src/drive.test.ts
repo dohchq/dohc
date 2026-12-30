@@ -52,10 +52,14 @@ it("types on the laptop, then shows the finished line on the desktop", () => {
   expect(laptop.value).toBe(desktop.value);
   expect(finished.startsWith(laptop.value)).toBe(true);
   expect(laptop.value).not.toBe(finished);
+  expect(section.dataset.car).toBe("laptop");
+  arrive();
   while (laptop.value !== finished) vi.advanceTimersByTime(50);
   expect(desktop.value).not.toBe(finished);
   vi.runAllTimers();
   expect(desktop.value).toBe(finished);
+  expect(section.dataset.car).toBe("desktop");
+  expect(section.dataset.load).toBeUndefined();
   expect(section.dataset.typing).toBeUndefined();
 });
 
@@ -63,7 +67,8 @@ it("sends what you type on either computer to the other", () => {
   start(".computers", startComputers);
   const laptop = get<HTMLTextAreaElement>(".laptop textarea");
   const desktop = get<HTMLTextAreaElement>(".desktop textarea");
-  vi.advanceTimersByTime(2000);
+  arrive();
+  vi.advanceTimersByTime(1500);
   desktop.focus();
   expect(laptop.value).toContain("Bring price cards");
   desktop.value = "From the desktop";
