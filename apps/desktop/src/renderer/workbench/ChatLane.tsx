@@ -24,18 +24,14 @@ import {
   extractChatFileReferences,
   type MentionCandidate,
 } from "@dohc/workspace-contracts/chat-mentions";
-import {
-  MessageGoneLine,
-  type ChatMessageListHandle,
-  type ChatReactionControls,
-} from "./chatMessages";
+import { MessageGoneLine, type ChatReactionControls } from "./chatMessages";
 import { useSeenWidget } from "../canvas/seen";
 import { decisionOn, decisionImages, type DecisionCard } from "@dohc/workspace-contracts/canvas";
 import { CompareOnCanvas, QuestionAttachments } from "../canvas/needsYou/QuestionAttachments";
 import { GhostButton, RetryRow } from "../ui/controls";
 import { FailedRunLine, failedRunEnd, WaitingLine, type ChatWorking } from "./ChatThreadPanel";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
-import { ThreadedChat } from "./ThreadedChat";
+import { ThreadedChat, type ThreadedChatHandle } from "./ThreadedChat";
 import { RunFiles, useRunFiles } from "./RunFiles";
 import { useMessageDelete } from "./messageDelete";
 import {
@@ -202,7 +198,8 @@ export function ChatLane(props: {
   const token = useRef(0);
   // Only a run seen at work here settles, so opening a Room never replays one.
   const seenRuns = useRef(new Set<string>());
-  const listRef = useRef<ChatMessageListHandle | null>(null);
+  const listRef = useRef<ThreadedChatHandle | null>(null);
+  const savedPost = useRef<string | null>(null);
   const failureLine = useRef<HTMLElement | null>(null);
   const composerHandle = useRef<MentionComposerHandle>(null);
   const focusComposer = room.focusComposer;
@@ -249,6 +246,7 @@ export function ChatLane(props: {
     return () => {
       token.current += 1;
       seenRuns.current.clear();
+      savedPost.current = null;
     };
   }, [channelId, workspaceId]);
 
@@ -336,11 +334,10 @@ export function ChatLane(props: {
   // before its saved row mounts can leave a whole day divider and message
   // below the viewport. Follow the send that just saved, even when
   // another is queued, unless the reader has scrolled into history.
-  const savedPost = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!savedPost.current || !messages.some((message) => message.id === savedPost.current)) return;
     savedPost.current = null;
-    listRef.current?.scrollToEnd({ onlyIfFollowing: true });
+    listRef.current?.scrollToEnd("follow");
   }, [messages]);
   const send = useCallback(() => {
     if (props.privateRoom && pending.sessionState !== "ready") return;
@@ -365,6 +362,7 @@ export function ChatLane(props: {
     onLocalPost?.();
     text.set("");
     setPoll(null);
+    listRef.current?.scrollToEnd("resume");
   }, [
     channelId,
     conversation,

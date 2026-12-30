@@ -465,6 +465,38 @@ describe("ChatLane", () => {
     },
   );
 
+  it("jumps from history on Enter and follows a send that saves before the scroll event", async () => {
+    const old = message({ body: "Old order" });
+    bridgeMock.listChatMessages.mockResolvedValue({ messages: [old] });
+    bridgeMock.sendChatMessage.mockImplementationOnce(
+      async ({ messageId }: SendChatMessagePayload) => {
+        const reply = message({
+          id: messageId,
+          body: "Add a bag",
+          createdAtMs: old.createdAtMs + 120_000,
+        });
+        bridgeMock.listChatMessages.mockResolvedValue({ messages: [old, reply] });
+        return { message: reply };
+      },
+    );
+    render(lane());
+    await screen.findByText("Old order");
+    const list = screen.getByRole("list");
+    Object.defineProperties(list, {
+      scrollHeight: { value: 220 },
+      clientHeight: { value: 90 },
+    });
+    list.scrollTop = 36;
+    fireEvent.scroll(list);
+    const scroll = vi.mocked(Element.prototype.scrollIntoView);
+    scroll.mockClear();
+    send("Add a bag");
+    expect(scroll).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.getAllByTestId("chats-lane-message")).toHaveLength(2));
+    const row = screen.getByText("Add a bag").closest("[data-message-id]");
+    expect(scroll.mock.contexts).toContain(row);
+  });
+
   it("follows the first saved row while a second send is still queued", async () => {
     const old = message({ body: "Old order" });
     bridgeMock.listChatMessages.mockResolvedValue({ messages: [old] });

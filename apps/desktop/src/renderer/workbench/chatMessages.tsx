@@ -689,6 +689,7 @@ export const DENSITY = {
     name: "text-[14px]",
     text: "max-w-[720px]",
     toolbar: "-top-3.5 right-3",
+    toolbarGap: "mb-3.5",
   },
   thread: {
     row: "grid-cols-[36px_minmax(0,1fr)] gap-x-3 mx-1 px-3",
@@ -697,6 +698,7 @@ export const DENSITY = {
     name: "text-[14px]",
     text: "",
     toolbar: "-top-3.5 right-3",
+    toolbarGap: "mb-3.5",
   },
   narrow: {
     row: "grid-cols-[28px_minmax(0,1fr)] gap-x-2.5 mx-1 px-2",
@@ -705,6 +707,7 @@ export const DENSITY = {
     name: "text-[13px]",
     text: "",
     toolbar: "-top-[30px] right-2",
+    toolbarGap: "mb-8",
   },
 } as const;
 
@@ -737,7 +740,7 @@ const messageKeyExtractor = (message: ChatMessageRecord) => message.id;
 // keep every prop referentially stable across unrelated renders (drafts,
 // typing indicators) for the memo to hold.
 export interface ChatMessageListHandle {
-  scrollToEnd: (options?: { onlyIfFollowing?: boolean }) => void;
+  scrollToEnd: () => void;
   scrollToMessage: (messageId: string) => boolean;
   // The scrolling element while the list is mounted, for hosts that follow
   // the reader's position.
@@ -828,8 +831,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
   useImperativeHandle(
     props.listRef,
     () => ({
-      scrollToEnd: (options) => {
-        if (options?.onlyIfFollowing && props.following === false) return;
+      scrollToEnd: () => {
         void list.current?.scrollToEnd({ animated: false });
       },
       scrollToMessage(messageId) {
@@ -840,7 +842,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
       },
       getScrollableNode: () => list.current?.getScrollableNode() ?? null,
     }),
-    [indexes, props.following],
+    [indexes],
   );
   // Legend tells us which message is first in view. Only the first message
   // of a day can still have its divider on screen. Watch that edge without
@@ -1017,10 +1019,9 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
       const reactions = reactionsByMessage.get(message.id) ?? [];
       const open = props.openMessageId === message.id;
       const sizes = DENSITY[density];
-      // A narrow row's toolbar rises 30px above the author. Reserve
-      // its place under the date even when it only appears on focus.
-      const raisedToolbar =
-        density === "narrow" && props.reactionControls && message.deletedAtMs === undefined;
+      // A side thread can leave even a wide layout's toolbar over
+      // the date. Reserve its space before hover or focus reveals it.
+      const controls = message.deletedAtMs === undefined ? props.reactionControls : undefined;
       const avatar = !continues && (
         <ChatAvatar
           presentation={message.presentation}
@@ -1054,7 +1055,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
               data-testid={`${props.testIdPrefix}-day`}
               data-day-divider={message.id}
               ref={observeDivider}
-              className={`${sizes.divider} ${DAY_DIVIDER} ${raisedToolbar ? "mb-8" : "mb-1.5"}`}
+              className={`${sizes.divider} ${DAY_DIVIDER} ${controls ? sizes.toolbarGap : "mb-1.5"}`}
             >
               {formatChatDay(message.createdAtMs)}
             </span>
@@ -1163,12 +1164,12 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
                   />
                 ) : null}
                 {props.renderMessageFooter?.(message)}
-                {props.reactionControls && message.deletedAtMs === undefined ? (
+                {controls ? (
                   <MessageReactions
                     testIdPrefix={props.testIdPrefix}
                     messageId={message.id}
                     records={reactions}
-                    controls={props.reactionControls}
+                    controls={controls}
                     toolbarClassName={sizes.toolbar}
                     toolbarActions={props.rowActions?.(message)}
                   />
