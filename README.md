@@ -17,7 +17,7 @@
 Your files and app source live in a folder on your computer. You can work offline without an account, a server or an agent.
 
 > [!NOTE]
-> dohc is in **early alpha**. Start with a new folder or a copy of your work. The canvas requires desktop 0.5.0 or later, or a [build from source](#build-from-source). [Read the upgrade guide](docs/how-to/upgrade-to-0.5.0.md) before opening an existing folder.
+> dohc is in **early alpha**. Start with a new folder or a copy of your work. The canvas requires desktop 0.5.0 or later, or a [build from source](#build-from-source). Before updating, [back up your dohc folders and check what changes](docs/how-to/upgrade-to-0.5.0.md).
 
 ## Features
 
