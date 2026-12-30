@@ -8,7 +8,11 @@ import { asRecord } from "@dohc/workspace-core";
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import { isCanvasLayoutPath } from "../canvasPaths";
 import { isOwnAgentMessage } from "../chatMessageInterest";
-import { isOwnerLogOrigin } from "../relayLogInputs";
+import {
+  isOwnerLogOrigin,
+  LINK_CHAT_ORIGIN_PREFIX,
+  SHARE_MEMBER_ORIGIN_PREFIX,
+} from "../relayLogInputs";
 import { decisionApplies, MAIN_VERSION_ID } from "../shareFilter";
 import { shownThreadPaths, threadPathsInTransaction } from "./accountFeed";
 import type { StorageContext } from "./context";
@@ -282,6 +286,45 @@ function questionFiles(
   return files.length ? files : undefined;
 }
 
+function roomAppend(row: Record<string, unknown>) {
+  return {
+    relaySeq: Number(row.relay_seq),
+    originId: String(row.origin_id),
+    opKind: "chat.message.append",
+    payloadJson: String(row.payload_json),
+  };
+}
+
+// Bound raw candidates before checking admission. Two appends since the last
+// restore make the ID ambiguous, even if only one made it onto the current page.
+export function roomReplyEndpoint(
+  storage: StorageContext,
+  input: { workspaceId: string; threadId: string; messageId: string; floor: number },
+  budget: { bytes: number },
+) {
+  const { workspaceId, threadId, messageId, floor } = input;
+  if (storage.messageDeleted(workspaceId, threadId, messageId)) return null;
+  const rows = storage.db
+    .prepare(
+      `SELECT origin_id, octet_length(payload_json) AS bytes
+       FROM sync_relay_log INDEXED BY idx_push_message_identity
+       WHERE workspace_id = ? AND json_extract(payload_json, '$.threadId') = ?
+         AND json_extract(payload_json, '$.messageId') = ? AND relay_seq > ?
+         AND op_kind = 'chat.message.append' AND json_valid(payload_json) LIMIT 2`,
+    )
+    .all(workspaceId, threadId, messageId, floor);
+  if (rows.length !== 1) return null;
+  // A former guest's message must not spend the page's allowance for the owner's replies.
+  const origin = String(rows[0]!.origin_id);
+  if (origin.startsWith(SHARE_MEMBER_ORIGIN_PREFIX) || origin.startsWith(LINK_CHAT_ORIGIN_PREFIX))
+    return null;
+  const bytes = Number(rows[0]!.bytes);
+  if (bytes > budget.bytes) return null;
+  budget.bytes -= bytes;
+  const row = earliestAppend(storage, workspaceId, threadId, messageId, floor);
+  return row ? roomAppend(row) : null;
+}
+
 // Only for an already readable owner message in a private Room. A message ID can reappear
 // after restore, so bind both ends to the current log, including the exact sequence to read.
 export function roomDecision(
@@ -300,12 +343,7 @@ export function roomDecision(
     if (!row) return null;
     budget.remaining -= cost(row.payload_json, DECISION_BYTES);
     if (budget.remaining < 0) return null;
-    return {
-      relaySeq: Number(row.relay_seq),
-      originId: String(row.origin_id),
-      opKind: "chat.message.append",
-      payloadJson: String(row.payload_json),
-    };
+    return roomAppend(row);
   };
   const question = current(messageId);
   if (question?.relaySeq !== relaySeq || !isOwnerLogOrigin(question.originId)) return null;

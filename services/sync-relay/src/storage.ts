@@ -165,7 +165,7 @@ import {
 import * as automationHostStorage from "./storage/automationHosts";
 import * as automationWorkspaceStorage from "./storage/automationWorkspaces";
 import * as accountWorkspaceStorage from "./storage/accountWorkspaces";
-import { listOpenQuestions, roomDecision } from "./storage/openQuestions";
+import { listOpenQuestions, roomDecision, roomReplyEndpoint } from "./storage/openQuestions";
 import * as operationRecordStorage from "./storage/operationRecords";
 import * as chatWakeStorage from "./storage/chatWakes";
 import * as accountFeedStorage from "./storage/accountFeed";
@@ -1460,6 +1460,13 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     budget: Parameters<typeof roomDecision>[2],
   ) {
     return roomDecision(this, message, budget);
+  }
+
+  roomReplyEndpoint(
+    input: Parameters<typeof roomReplyEndpoint>[1],
+    budget: Parameters<typeof roomReplyEndpoint>[2],
+  ) {
+    return roomReplyEndpoint(this, input, budget);
   }
 
   showsOnPhone(userId: string, workspaceId: string) {
