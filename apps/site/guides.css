@@ -215,9 +215,13 @@ article > .doc-meta { display: none; }
 .prompts > div > section > h3 { font: 700 28px/1.15 var(--font-display); letter-spacing: -.025em; }
 .prompts > div > section > p { margin: 5px 0 20px; color: var(--muted); line-height: 1.5; }
 .prompts .cx-still { border-radius: 16px; box-shadow: 0 0 0 1px var(--line); }
-.prompts .code-bar { margin-top: 18px; }
+.prompts .code-bar { position: sticky; top: var(--nav-size); z-index: 1; margin-top: 18px; }
 .prompts .code-bar button { min-height: 34px; padding-inline: 16px; }
-.prompts pre { padding: 18px 20px 20px; }
+.prompts .prompt pre { margin-bottom: 0; padding: 18px 20px 20px; border-bottom: 0; border-radius: 0; }
+.prompts .prompt pre code { display: block; }
+.prompt:has([aria-expanded='false']) pre code { max-height: 119px; overflow: hidden; mask: linear-gradient(#000 45%, transparent); }
+.prompt-more { width: 100%; min-height: 44px; padding: 0 20px; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px; background: var(--panel); color: var(--ink); font-size: 14px; font-weight: 600; text-align: left; }
+.prompt-more:hover { background: var(--panel-2); }
 .prompts .doc-prose pre code { font-family: ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
 
 /* A canvas with its guide underneath. */

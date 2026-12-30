@@ -129,5 +129,16 @@ it("shows one prompt at a time and follows its list, the address and find in pag
   expect(location.hash).toBe(links[4]!.hash);
   panels[2]!.dispatchEvent(new Event("beforematch"));
   expect(showing()).toEqual([[links[2]!.hash], [links[2]!.hash]]);
+  const text = panels[2]!.querySelector("pre code")!;
+  const more = panels[2]!.querySelector(".prompt-more")!;
+  const full = () => [more.getAttribute("aria-expanded"), more.textContent];
+  expect(full()).toEqual(["false", "Show full prompt"]);
+  (more as HTMLElement).click();
+  expect(full()).toEqual(["true", "Show less"]);
+  (more as HTMLElement).click();
+  expect(full()).toEqual(["false", "Show full prompt"]);
+  text.scrollTop = 40;
+  text.dispatchEvent(new Event("scroll"));
+  expect(full()).toEqual(["true", "Show less"]);
   history.replaceState(null, "", "/");
 });

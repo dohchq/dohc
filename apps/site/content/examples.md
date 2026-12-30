@@ -6,6 +6,16 @@ Try four coding tools on Pocket Garden, a plant-watering app. Agent replies are 
 
 {{labs}}
 
+## Try a canvas in your browser
+
+Move things around and edit a list. Reload to start over. To keep a canvas, download the files and send the setup prompt to [your AI agent](/docs/build-with-agents).
+
+{{canvases}}
+
+## Pages and lists only
+
+{{plain-canvases}}
+
 ## Prompts for your agent
 
 Open a new canvas in dohc, paste a prompt into [your agent](/docs/build-with-agents) and answer its questions to build one around how you work.
@@ -149,16 +159,6 @@ Dig into the real job instead of reaching for a generic template. Ask about a pr
 
 Before building, pitch the simplest canvas that fits (which notes, which lists as a table, board, or calendar, and any small app) and wait for my go-ahead. When you build it, fill it with my real work rather than placeholders, and leave a short note on how to pick it back up next time.
 ```
-
-## Try a canvas in your browser
-
-Move things around and edit a list. Reload to start over. To keep a canvas, download the files and send the setup prompt to [your AI agent](/docs/build-with-agents).
-
-{{canvases}}
-
-## Pages and lists only
-
-{{plain-canvases}}
 
 ## Example apps
 

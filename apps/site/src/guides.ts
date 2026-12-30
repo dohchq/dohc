@@ -106,6 +106,24 @@ function setupPrompts(root: HTMLElement) {
     });
   // Find in page can match a prompt that isn't showing.
   for (const panel of panels) panel.addEventListener("beforematch", () => open(panel.id));
+  for (const more of root.querySelectorAll<HTMLButtonElement>(".prompt-more")) {
+    const prompt = more.parentElement!;
+    const text = prompt.querySelector("pre code")!;
+    const expand = (on: boolean) => {
+      more.setAttribute("aria-expanded", String(on));
+      more.textContent = on ? "Show less" : "Show full prompt";
+      text.scrollTop = 0;
+    };
+    more.addEventListener("click", () => {
+      const on = more.getAttribute("aria-expanded") === "false";
+      expand(on);
+      if (!on && prompt.getBoundingClientRect().top < 0) prompt.scrollIntoView();
+    });
+    // Find in page and text selection scroll to words that are cut off.
+    text.addEventListener("scroll", () => {
+      if (text.scrollTop) expand(true);
+    });
+  }
   function follow() {
     const panel = panels.find(({ id }) => `#${id}` === location.hash);
     if (!panel) return;

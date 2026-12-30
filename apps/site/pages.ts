@@ -623,9 +623,9 @@ function promptPicker(body: string) {
       );
       const panels = parts.map(
         ({ id, title, line, prompt, still }, i) =>
-          `<section id="${id}" aria-labelledby="${id}-title"${i ? ' hidden="until-found"' : ""}><h3 id="${id}-title">${title}</h3>${line}${still}<div class="doc-prose">${prompt}</div></section>`,
+          `<section id="${id}" aria-labelledby="${id}-title"${i ? ' hidden="until-found"' : ""}><h3 id="${id}-title">${title}</h3>${line}${still}<div class="doc-prose prompt">${prompt}<button type="button" class="prompt-more" aria-expanded="false">Show full prompt</button></div></section>`,
       );
-      return `${intro}</div><div class="prompts"><nav aria-label="Prompts">${links.join("")}</nav><div>${panels.join("")}</div></div><noscript><style>.prompts>div>section[hidden]{display:block;content-visibility:visible;margin-top:56px}</style></noscript><div class="doc-prose">`;
+      return `${intro}</div><div class="prompts"><nav aria-label="Prompts">${links.join("")}</nav><div>${panels.join("")}</div></div><noscript><style>.prompts>div>section[hidden]{display:block;content-visibility:visible;margin-top:56px}.prompt pre code{max-height:none!important;mask:none!important}.prompt-more{display:none}</style></noscript><div class="doc-prose">`;
     },
   );
 }
