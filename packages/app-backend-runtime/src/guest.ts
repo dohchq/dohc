@@ -292,17 +292,11 @@ function recordPreservingColumns(
   primaryKeys: ReadonlyMap<string, string>,
 ): Map<string, Set<string>> {
   const allowed = new Map<string, Set<string>>();
-  const passive = (action: unknown) => action === "NO ACTION" || action === "RESTRICT";
   try {
     for (const [table, names] of columnsByTable) {
-      // A parent update can write another table via a foreign key action.
-      if (
-        db
-          .prepare(`PRAGMA foreign_key_list("${table}")`)
-          .all()
-          .some((key) => !passive(key.on_update) || !passive(key.on_delete))
-      )
-        return new Map();
+      // Foreign key actions need a delete or a change to the referenced
+      // primary or unique key. Exclude those columns, not unrelated edits
+      // such as a status change on an order with cascading line items.
       const primary = primaryKeys.get(table);
       if (!primary) continue;
       const safe = new Set(names);

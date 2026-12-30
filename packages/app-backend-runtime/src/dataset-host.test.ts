@@ -31,6 +31,7 @@ import { recoveryManifestSha256 } from "./recovery.ts";
 import { parseRecoveryJournalRecord } from "./recovery-record.ts";
 import { updateOnlyProposal } from "./persistent-protocol.ts";
 import { decodeChangeset } from "./dataset-change-facts.ts";
+import { compileDatasetOperations } from "./dataset-compiler.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -771,7 +772,7 @@ async function historyFixture(
   schemaSql: string,
   operationSource: string,
 ) {
-  const f = await fixture(undefined, 1);
+  const f = await fixture({ compileOperations: compileDatasetOperations }, 1);
   const revision = describeDatasetRevision({
     definition: rules,
     revision: 1,
@@ -834,14 +835,14 @@ async function historyFixture(
   return { operation, invoke, edit, history, proof, undo, rows, journal: f.journal, key };
 }
 
-async function exampleHistory(folder: string) {
+async function exampleHistory(folder: string, operations = "operations.js") {
   const file = (name: string) =>
     readFile(new URL(`../../../examples/${folder}/${name}`, import.meta.url), "utf8");
   const rules = parseDatasetDefinition(JSON.parse(await file("dataset.json")), {
     descriptorPath: `${folder}/dataset.json`,
   });
   const schemaSql = await file("schema.sql");
-  const operationSource = await file("operations.js");
+  const operationSource = await file(operations);
   return historyFixture(
     rules,
     schemaSql,
@@ -982,6 +983,34 @@ it.each([
     [recordId, "Monday", 3],
     ...(typeof recordId === "string" ? [["C20", "Friday", 1]] : []),
   ]);
+});
+
+it.each(["History", "grid"])("undoes a Stock orders status change via %s", async (surface) => {
+  const orders = await exampleHistory("stock-orders", "backend.ts");
+  const order = await orders.invoke("placeOrder", {
+    customerName: "Jo",
+    items: [{ itemId: "shirt-m", quantity: 1 }],
+  });
+  const { id } = order.result as { id: string };
+  const field = orders.operation("editOrderStatus").fieldIds[0]!;
+  const status = (expectedVersion: number, value: string) => ({
+    id,
+    expectedVersion,
+    values: { [field]: value },
+  });
+  const read = "SELECT status,version FROM orders";
+  await orders.invoke("editOrderStatus", status(1, "confirmed"), undefined, {
+    idempotencyKey: "confirm",
+  });
+  expect(await orders.rows(read)).toEqual([["confirmed", 2]]);
+  if (surface === "History") await orders.undo(2, "editOrderStatus", id, "pending");
+  else
+    await orders.invoke("editOrderStatus", status(2, "pending"), undefined, {
+      idempotencyKey: "reverse",
+      undoOf: "confirm",
+    });
+  expect(await orders.rows(read)).toEqual([["pending", 3]]);
+  expect(await orders.rows("SELECT quantity FROM order_items")).toEqual([[1]]);
 });
 
 it("restores a Reading list edit containing an unchanged title", async () => {

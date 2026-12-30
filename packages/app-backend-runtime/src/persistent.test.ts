@@ -120,22 +120,26 @@ describe("persistent dataset worker", () => {
     });
   });
 
-  it("withholds the update-only witness when foreign keys can write records", async () => {
+  it("distinguishes an ordinary edit from changes to a referenced key", async () => {
     await fixture(async ({ open }) => {
       const worker = await open({
         schemaSql: `CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT,
           parent INTEGER REFERENCES items(id) ON UPDATE CASCADE);
-          INSERT INTO items VALUES(1,'one',NULL);`,
+          INSERT INTO items VALUES(1,'one',NULL),(2,'two',1);`,
       });
-      const prepared = await worker.prepare({
-        ...operation(),
-        source: `globalThis.operations={run(ctx){
-          ctx.db.execute("UPDATE items SET value='changed' WHERE id=1");
-          return true;
-        }}`,
-      });
-      expect(updateOnlyProposal(prepared.proposalId)).toBe(false);
-      await worker.discard(prepared.proposalId);
+      const witnessed = async (assignment: string) => {
+        const prepared = await worker.prepare({
+          ...operation(),
+          source: `globalThis.operations={run(ctx){
+            ctx.db.execute("UPDATE items SET ${assignment} WHERE id=1");
+            return true;
+          }}`,
+        });
+        await worker.discard(prepared.proposalId);
+        return updateOnlyProposal(prepared.proposalId);
+      };
+      expect(await witnessed("id=3")).toBe(false);
+      expect(await witnessed("value='changed'")).toBe(true);
     });
   });
 
