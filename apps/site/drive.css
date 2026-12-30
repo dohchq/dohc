@@ -62,12 +62,12 @@
 .car i { position: absolute; inset: 0; --frames: url('/car.png'); scale: -1 1; }
 [data-theme='dark'] .car::after { content: ''; position: absolute; left: 97%; top: calc(var(--cp) * 6); width: calc(var(--cp) * 52); height: calc(var(--cp) * 15); background: url('/lamplight.png') 0 0 / 100% 100%; pointer-events: none; }
 @media (prefers-reduced-motion: no-preference) {
-  :is(.verge, .tar, .shoulder) { animation: past .38s linear infinite; }
-  .trees { animation: past 2.8s linear infinite; }
-  .opening .sky-ridge { animation: past 60s linear infinite; }
-  .opening .sky-ridge + .sky-ridge { animation-duration: 16s; }
-  :is(.car, .trailer) i::before { animation: wheels .1s steps(2) infinite; }
-  .car { animation: bump 1s steps(1) infinite; }
+  :is(.verge, .tar, .shoulder) { animation: past .85s linear infinite; }
+  .trees { animation: past 6.3s linear infinite; }
+  .opening .sky-ridge { animation: past 135s linear infinite; }
+  .opening .sky-ridge + .sky-ridge { animation-duration: 36s; }
+  :is(.car, .trailer) i::before { animation: wheels .22s steps(2) infinite; }
+  .car { animation: bump 2.2s steps(1) infinite; }
   .opening[data-away] :is(.road i, .sky-ridge, .car),
   .opening[data-away] :is(.car, .trailer) i::before { animation-play-state: paused; }
 }
