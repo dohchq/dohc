@@ -293,7 +293,7 @@ export function createPictureFiles(
           throw error;
         }
         const { value, etag } = answer;
-        // iOS answers a small file's 304 from its own cache, as a 200 with the same ETag.
+        // A 200 can still be the file kept here, with the same ETag, as when a cache on the way answers.
         const same = load().find((each) => here(each) && each.etag === etag);
         if (same && intact(same)) return show(same);
 
