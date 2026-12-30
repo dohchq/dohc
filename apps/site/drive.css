@@ -5,13 +5,48 @@
 
 /* The Drive page: your computers, a friend, then your customers, from morning to night. */
 
-.opening { margin-top: calc(-1 * var(--nav-size)); padding-top: calc(var(--nav-size) + clamp(34px, 3.4vw, 64px)); }
+.opening { margin-top: calc(-1 * var(--nav-size)); padding-top: calc(var(--nav-size) + clamp(10px, 1.2vw, 34px)); }
 .opening h1 { font-size: clamp(46px, 6vw, 98px); }
 .opening .sky-light { top: calc(var(--nav-size) + 14px); }
 .opening .waitlist { width: min(calc(100% - 40px), 460px); max-width: none; margin: 26px auto 0; }
 .opening .btn-primary { color: #fffaf0; background: #101f2b; }
 .opening .btn-primary:hover { background: #2b3a46; }
 [data-theme='dark'] .opening .btn-primary { color: #101526; background: #fff9ed; }
+
+/* ---------- the road, in place of the desk ---------- */
+
+/* The computers shrink a little so the road shows on the first screen. */
+.opening .computers { z-index: 1; width: min(92%, 1160px, max(860px, 160svh - 640px)); margin-top: 18px; padding-bottom: 0; }
+.opening .computers::before { display: none; }
+.opening .desktop { margin-bottom: 0; }
+.opening .desktop .screen { aspect-ratio: 1.74; }
+.opening .desktop .screen-grid { grid-template-columns: 1.55fr 1fr; }
+@media (min-width: 801px) {
+  .opening .laptop .screen { aspect-ratio: 1.5; }
+  .opening .laptop .screen-grid { grid-template-columns: 2.2fr 1fr; gap: 10px; }
+}
+@media (min-width: 1101px) and (max-width: 1699px), (min-width: 1101px) and (max-height: 1000px) {
+  .two-computers.opening { --px: 3px; }
+  .opening .desktop { width: 55.5%; }
+  .opening .laptop { width: 46%; }
+  .opening .desktop .screen-note textarea { font-size: 16px; }
+  .opening .laptop .screen-note :is(textarea, p) { padding: 9px 11px; font-size: 15px; }
+}
+.opening { --verge: #3f8a5a; --tar: #5d6278; --fleck: #6b7087; --paint: #fff4c8; --bank: calc(var(--px) * 16); --road: calc(var(--px) * 26); --floor: calc(var(--road) + var(--bank) + 1vw); }
+[data-theme='dark'] .opening { --verge: #1d2450; --tar: #171a3c; --fleck: #21254e; --paint: #a9a3cf; }
+.road { position: relative; height: var(--road); margin-top: calc(var(--px) * 5); image-rendering: pixelated; background: linear-gradient(var(--paint) 0 0) 0 calc(var(--px) * 2) / 100% var(--px) no-repeat, linear-gradient(var(--paint) 0 0) 0 calc(100% - var(--px) * 2) / 100% var(--px) no-repeat, repeating-linear-gradient(90deg, var(--paint) 0 calc(var(--px) * 14), transparent 0 calc(var(--px) * 32)) 0 calc(var(--px) * 15) / 100% calc(var(--px) * 2) no-repeat, var(--tar); }
+.road::before { content: ''; position: absolute; inset: auto 0 100%; height: calc(var(--bank) + var(--px) * 5); background: var(--verge); mask: url('/grass.png') 0 0 / calc(var(--px) * 128) calc(var(--px) * 8) repeat-x, linear-gradient(#000 0 0) 0 100% / 100% calc(100% - var(--px) * 7) no-repeat; }
+.road::after { content: ''; position: absolute; inset: calc(var(--px) * 4) 0 calc(var(--px) * 3); background: var(--fleck); mask: url('/gravel.png') 0 0 / calc(var(--px) * 128) calc(var(--px) * 24); }
+.car { position: absolute; z-index: 2; left: 0; bottom: calc(var(--px) * 8); width: calc(var(--px) * 46); height: calc(var(--px) * 17); background: url('/car.png') 0 0 / 200% 100%; translate: 44vw; scale: -1 1; }
+[data-theme='dark'] .car::before { content: ''; position: absolute; right: 97%; bottom: calc(var(--px) * -2); width: calc(var(--px) * 60); height: calc(var(--px) * 13); background: linear-gradient(-90deg, #ffe9a8a8, #ffe9a800); clip-path: polygon(100% 40%, 0 0, 0 100%, 80% 100%); }
+@media (prefers-reduced-motion: no-preference) {
+  /* It's already on its way when the page opens. */
+  .car { animation: drive 14s -2.5s linear infinite, wheels .18s steps(2) infinite; }
+  [data-away] .car { animation-play-state: paused; }
+}
+@keyframes drive { from { translate: calc(var(--px) * -110); } 88%, to { translate: calc(100vw + var(--px) * 4); } }
+@keyframes wheels { to { background-position: 200% 0; } }
+
 .overnight .section-lede { max-width: 32em; margin-inline: auto; padding-inline: 20px; color: inherit; }
 :is(.afternoon, .evening) h2 { margin-bottom: 0; }
 :is(.afternoon, .evening) .section-lede { margin-block: 20px clamp(28px, 2.8vw, 44px); }
@@ -119,6 +154,7 @@
   .opening h1 { font-size: clamp(30px, 10vw, 62px); }
   .opening .sky-light { top: calc(var(--nav-size) + 10px); }
   .opening .sky .cloud { top: calc(var(--nav-size) + 28px); }
+  .opening .computers { width: min(94%, 520px); }
 }
 @media (max-width: 760px) {
   .link { grid-template-columns: minmax(0, 1fr); justify-items: center; }

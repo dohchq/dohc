@@ -52,14 +52,11 @@ it("types on the laptop, then shows the finished line on the desktop", () => {
   expect(laptop.value).toBe(desktop.value);
   expect(finished.startsWith(laptop.value)).toBe(true);
   expect(laptop.value).not.toBe(finished);
-  expect(section.dataset.car).toBe("laptop");
   arrive();
   while (laptop.value !== finished) vi.advanceTimersByTime(50);
   expect(desktop.value).not.toBe(finished);
   vi.runAllTimers();
   expect(desktop.value).toBe(finished);
-  expect(section.dataset.car).toBe("desktop");
-  expect(section.dataset.load).toBeUndefined();
   expect(section.dataset.typing).toBeUndefined();
 });
 

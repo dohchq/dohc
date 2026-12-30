@@ -27,8 +27,12 @@ function computers(live: boolean) {
                 ? `<textarea aria-label="Launch notes on your ${where}" spellcheck="false" autocomplete="off" rows="3">${NOTE}</textarea><p class="screen-caret" aria-hidden="true"></p>`
                 : `<p>${NOTE}</p>`
             }</div></div>
-            <div class="screen-print"><b>Last Ferry</b><img src="/ferry-print.webp" width="344" height="430" alt="${live && where === "desktop" ? "A white ferry crossing in front of a red sun" : ""}"${lazy}></div>
-            <div class="screen-print"><b>Lemon Season</b><img src="/lemons-print.webp" width="344" height="430" alt="${live && where === "desktop" ? "Three lemons on a blue and white plate" : ""}"${lazy}></div>
+            <div class="screen-print"><b>Last Ferry</b><img src="/ferry-print.webp" width="344" height="430" alt="${live && where === "desktop" ? "A white ferry crossing in front of a red sun" : ""}"${lazy}></div>${
+              live
+                ? ""
+                : `
+            <div class="screen-print"><b>Lemon Season</b><img src="/lemons-print.webp" width="344" height="430" alt=""${lazy}></div>`
+            }
           </div>
         </div>`;
   return `<div class="computers"${
@@ -43,7 +47,7 @@ function computers(live: boolean) {
       <div class="laptop">
         <div class="case">${screen("laptop")}</div>
         <i class="deck"></i>
-      </div>${live ? '\n      <i class="car" aria-hidden="true"><i></i></i>' : ""}
+      </div>
     </div>`;
 }
 

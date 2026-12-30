@@ -60,18 +60,6 @@
 .laptop .screen-grid { grid-template-columns: 1.55fr 1fr; gap: 12px; }
 .laptop .screen-print + .screen-print { display: none; }
 
-/* The car from the valley takes each edit to the other computer. It parks in front
-   of each. */
-.computers:has(.car) { container-type: inline-size; padding-bottom: 50px; }
-.car { position: absolute; left: calc(29.75% - var(--px) * 23); bottom: 20px; width: calc(var(--px) * 46); height: calc(var(--px) * 17); background: url('/car.png') 0 0 / 200% 100%; image-rendering: pixelated; transition: translate .45s ease-in-out; }
-[data-car='laptop'] .car { translate: 48cqw; scale: -1 1; }
-[data-load] .car { transition-duration: .9s; }
-[data-driving] .car { animation: wheels .18s steps(2) infinite; }
-.car i { position: absolute; left: calc(var(--px) * 20); bottom: calc(var(--px) * 16); width: calc(var(--px) * 12); height: calc(var(--px) * 9); background: url('/car-note.png') 0 0 / 100% 100%; }
-.computers:not([data-load]) .car i { opacity: 0; translate: 0 -10px; }
-.car i { transition: opacity .15s, translate .15s; }
-@keyframes wheels { to { background-position: 200% 0; } }
-
 @media (min-width: 1700px) {
   .computers { width: 1320px; }
   .two-computers { --px: 4px; }
@@ -99,8 +87,6 @@
   .computers { flex-direction: column; align-items: center; width: min(94%, 520px); padding-bottom: 16px; }
   .desktop { width: 100%; margin: 0; }
   .laptop { width: 92%; margin: -26px 0 0; }
-  .car { left: 8%; bottom: 18px; }
-  [data-car='laptop'] .car { translate: calc(84cqw - var(--px) * 46); }
   .desktop .screen { aspect-ratio: 1.65; }
   .laptop .screen { aspect-ratio: 1.65; }
   .screen { padding: 4px 12px 14px; }
