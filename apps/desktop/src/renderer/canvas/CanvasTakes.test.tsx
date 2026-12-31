@@ -53,7 +53,7 @@ function setup(selected: TakeNote[], texts: string[]) {
     describeWorkReferences: async () => ({ links }),
     listChatChannels: async () => ({ channels: [room] }),
   });
-  const ctx = canvasContext({ folder: "canvas-1", directOpen: true });
+  const ctx = canvasContext({ folder: "canvas-1", title: "Greenhouse", directOpen: true });
   ctx.channel = { ...ctx.channel, id: room.id };
   const close = vi.fn();
   const show = () =>
@@ -83,7 +83,19 @@ it("offers Compare only for distinct, owned Markdown sources", () => {
 });
 
 it("settles only this editor, survives a racing filename and places a separate copy beside it", async () => {
-  const text = "---\r\nseason: May\r\n---\r\n\r\n# Bring seeds 🌱\r\n";
+  const text = [
+    "---",
+    "season: May",
+    "---",
+    "",
+    "# Bring seeds 🌱",
+    "[Web](https://example.org) [Here](#beds) [Home](/Map.md)",
+    "`![Example](photo.png)`",
+    "~~~",
+    "[Example](./Plan.md)",
+    "~~~",
+    "",
+  ].join("\r\n");
   const { ctx, show, createWorkspaceFile, retryEngineYDocSave, readWorkspaceText } = setup(
     [a],
     [text],
@@ -137,6 +149,55 @@ it("settles only this editor, survives a racing filename and places a separate c
   }
 });
 
+it("pauses a private cross-folder copy before relative images can point somewhere else", async () => {
+  const text = '![Map](<images/May map.png> "May")\r\n\r\n`[Example](./Plan.md)`\r\n';
+  const { ctx, show, createWorkspaceFile } = setup([a], [text]);
+  show();
+  const check = await screen.findByText(/relative links and images/i);
+  expect(check.textContent).toContain("Archive");
+  expect(screen.queryByText(/Anyone with access/)).toBeNull();
+  expect(createWorkspaceFile).not.toHaveBeenCalled();
+  expect(button("Create copy").getAttribute("aria-describedby")).toBe(check.id);
+  fireEvent.click(button("Create copy"));
+  await waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
+  expect(createWorkspaceFile).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ relativePath: b.source.path, initialText: text }),
+  );
+});
+
+it("shows the folders of namesakes and checks the chosen paths in Compare and Preview", async () => {
+  const folder = "canvas-17c25a28-9316-491c-b559-462341037bf0";
+  const first = "[Beds][plan]\n\n[plan]: ../Beds.md#May\n\nMorning\n";
+  const second = "[Beds][plan]\n\n[plan]: ./Seeds.md\n\nEvening\n";
+  const { ctx, show, createWorkspaceFile } = setup(
+    [note(folder + "/Spring/Garden.md"), note("canvas-1/Garden.md", 340)],
+    [first, second],
+  );
+  ctx.canvasTitles = new Map([[folder, "Almanac"]]);
+  const { container } = show();
+  await screen.findByRole("heading", { name: "Garden · Almanac/Spring" });
+  expect(screen.getByRole("heading", { name: "Garden · Greenhouse" })).toBeTruthy();
+  expect(container.innerHTML).not.toContain(folder);
+  expect(screen.getByText(/relative links and images/i)).toBeTruthy();
+  fireEvent.click(button("Use B for change 1"));
+  expect(screen.queryByText(/relative links and images/i)).toBeNull();
+  fireEvent.click(button("Use all B"));
+  expect(screen.queryByText(/relative links and images/i)).toBeNull();
+  fireEvent.click(button("Use A for change 1"));
+  fireEvent.click(button("Preview"));
+  expect(button("Revisit change 1 from A").title).toContain("Almanac/Spring");
+  expect(screen.getByText(/relative links and images/i)).toBeTruthy();
+  expect(createWorkspaceFile).not.toHaveBeenCalled();
+  fireEvent.click(button("Create new note"));
+  await waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
+  expect(createWorkspaceFile).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      relativePath: "canvas-1/Garden · Mix.md",
+      initialText: first.replace("Morning", "Evening"),
+    }),
+  );
+});
+
 it("never makes a stale or partial copy when settlement fails or the retry reads a prefix", async () => {
   const { show, links, retryEngineYDocSave, readWorkspaceText, createWorkspaceFile } = setup(
     [a],
@@ -156,14 +217,21 @@ it("never makes a stale or partial copy when settlement fails or the retry reads
 });
 
 it("compares an insertion with an empty note and lets Escape leave without creating anything", async () => {
-  const { show, close, room, createWorkspaceFile } = setup([a, b], ["", "![Map](./map.png)\n"]);
+  const hidden = "canvas-915b8f99-d7a9-4a5a-a295-cd1c94475caf";
+  const { show, close, room, createWorkspaceFile } = setup(
+    [note(hidden + "/Map.md"), note("canvas-1/Map.md", 340)],
+    ["", "![Map](./map.png)\n"],
+  );
   room.roomShared = true;
   const { container } = show();
   await screen.findByRole("button", { name: "Use B for change 1" });
+  expect(screen.getByText("Another canvas")).toBeTruthy();
+  expect(container.innerHTML).not.toContain(hidden);
   expect(screen.queryByRole("button", { name: /Keep both/ })).toBeNull();
   expect(screen.getByText(/Anyone with access/)).toBeTruthy();
   fireEvent.click(button("Use all B"));
   fireEvent.click(button("Preview"));
+  expect(screen.queryByText(/relative links and images/i)).toBeNull();
   expect(container.querySelector("img")).toBeNull();
   expect(screen.getByText("![Map](./map.png)")).toBeTruthy();
   fireEvent.keyDown(document, { key: "Escape" });
@@ -172,12 +240,16 @@ it("compares an insertion with an empty note and lets Escape leave without creat
 });
 
 it("checks sharing again and retires a pending creation without retrying in another workspace", async () => {
-  const { ctx, room, createWorkspaceFile, show } = setup([a], ["Private plan"]);
+  const { ctx, room, createWorkspaceFile, show } = setup(
+    [a],
+    ["Private plan for [[June|next month]]"],
+  );
   room.roomShared = true;
   const save = Promise.withResolvers<{ path: string }>();
   createWorkspaceFile.mockReturnValueOnce(save.promise);
   const view = show();
   await screen.findByText(/Anyone with access/);
+  expect(screen.getByText(/relative links and images/i)).toBeTruthy();
   expect(createWorkspaceFile).not.toHaveBeenCalled();
   fireEvent.click(button("Create copy"));
   expect(createWorkspaceFile).toHaveBeenCalledOnce();

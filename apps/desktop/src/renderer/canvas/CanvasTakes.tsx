@@ -1,5 +1,5 @@
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import { ArrowDown, ArrowUp, Check, Columns2, CopyPlus, Eye, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Columns2, CopyPlus, Eye, Link2, Plus, X } from "lucide-react";
 import {
   useEffect,
   useLayoutEffect,
@@ -20,6 +20,7 @@ import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { canTakeNotes, type TakeNote } from "./canvasTakesModel";
 import { compareNotes, composeNote, type Passage, type PickSide } from "./canvasTakeDiff";
+import { checkTakeLinks } from "./canvasTakeLinks";
 import {
   NoteUnavailable,
   readTakeNotes,
@@ -124,7 +125,11 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
   }
 
   const snapshots = read.value?.snapshots;
-  const automatic = copying && ctx.directOpen && read.value?.direct;
+  const checkLinks = useMemo(
+    () => copying && snapshots && checkTakeLinks(snapshots),
+    [copying, snapshots],
+  );
+  const automatic = copying && ctx.directOpen && read.value?.direct && !checkLinks;
   useEffect(() => {
     if (automatic && snapshots) void create(snapshots[0]!.text);
   }, [automatic, snapshots]);
@@ -133,7 +138,7 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
   if (copying && ctx.directOpen && !slow && !read.error && !failed && (!snapshots || automatic))
     return (
       <span className="sr-only" role="status">
-        Creating a separate note…
+        Reading the latest edits…
       </span>
     );
 
@@ -200,6 +205,7 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
                 Make a separate, editable copy of <bdi>{snapshots[0]!.title}</bdi> in{" "}
                 <bdi>{ctx.title}</bdi>. {access}
               </p>
+              {checkLinks && <LinkNotice snapshots={snapshots} />}
               {problem}
               <footer>
                 <button className="cv-btn" disabled={saving} onClick={close}>
@@ -207,6 +213,7 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
                 </button>
                 <button
                   className="cv-primary"
+                  aria-describedby={checkLinks ? "cv-take-links" : undefined}
                   disabled={busy}
                   onClick={() => create(snapshots[0]!.text)}
                 >
@@ -222,6 +229,20 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
         </>
       )}
     </Overlay>
+  );
+}
+
+function LinkNotice({ snapshots }: { snapshots: Snapshot[] }) {
+  const [folder, other] = snapshots.filter((note) => note.moved).map((note) => note.folder);
+  return (
+    <div className="cv-take-links" role="status">
+      <Link2 size={16} aria-hidden />
+      <div id="cv-take-links">
+        Relative links and images from{" "}
+        {other && other !== folder ? "other folders" : <bdi title={folder}>{folder}</bdi>} keep
+        their paths and may need updating in the new note.
+      </div>
+    </div>
   );
 }
 
@@ -278,7 +299,12 @@ function Compare({
   const [preview, setPreview] = useState(false);
   const revisit = useRef<"A" | "B" | undefined>(undefined);
   const list = useRef<HTMLDivElement>(null);
-  const { text, pieces } = useMemo(() => composeNote(parts, choices), [parts, choices]);
+  const mix = useMemo(() => composeNote(parts, choices), [parts, choices]);
+  const { text, pieces } = mix;
+  const checkLinks = useMemo(
+    () => changes > 0 && checkTakeLinks(snapshots, mix),
+    [changes, snapshots, mix],
+  );
   const bytes = useMemo(() => utf8ByteLength(text), [text]);
   const tooBig = bytes > WORKSPACE_TEXT_EDITOR_MAX_BYTES;
   const canCombine = parts.some(
@@ -370,7 +396,7 @@ function Compare({
                       aria-label={"Revisit change " + (origin.change + 1) + " from " + origin.side}
                       title={
                         "From " +
-                        snapshots[origin.side === "A" ? 0 : 1]!.title +
+                        snapshots[origin.side === "A" ? 0 : 1]!.label +
                         " · Revisit this change"
                       }
                       onClick={() => {
@@ -394,13 +420,23 @@ function Compare({
               {sides.map((side, index) => (
                 <div key={side} data-side={side}>
                   <b>{side}</b>
-                  <h3 title={snapshots[index]!.title}>{snapshots[index]!.title}</h3>
+                  <h3
+                    id={"cv-take-heading-" + side}
+                    aria-label={snapshots[index]!.label}
+                    title={snapshots[index]!.label}
+                  >
+                    <bdi>{snapshots[index]!.title}</bdi>
+                    {snapshots[index]!.detail && (
+                      <small dir="auto">{snapshots[index]!.detail}</small>
+                    )}
+                  </h3>
                   {!!changes && (
                     <button
                       className="cv-btn"
                       disabled={busy}
                       aria-pressed={choices.every((choice) => choice === side)}
                       aria-label={"Use all " + side}
+                      aria-describedby={"cv-take-heading-" + side}
                       title={"Use " + side + " for every change"}
                       onClick={() => setChoices(choices.map(() => side))}
                     >
@@ -483,6 +519,7 @@ function Compare({
           </>
         )}
       </div>
+      {checkLinks && <LinkNotice snapshots={snapshots} />}
       {problem}
       {tooBig && (
         <div className="cv-take-problem" role="alert">
@@ -510,7 +547,12 @@ function Compare({
               {preview ? <Columns2 size={15} /> : <Eye size={15} />}
               {preview ? "Compare" : "Preview"}
             </button>
-            <button className="cv-primary" disabled={busy || tooBig} onClick={() => create(text)}>
+            <button
+              className="cv-primary"
+              aria-describedby={checkLinks ? "cv-take-links" : undefined}
+              disabled={busy || tooBig}
+              onClick={() => create(text)}
+            >
               <CopyPlus size={16} />
               {saving ? "Creating…" : "Create new note"}
             </button>

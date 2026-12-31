@@ -1,3 +1,4 @@
+import { isCanvasFolder } from "@dohc/workspace-contracts/canvas";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { truncateName } from "@dohc/workspace-contracts/names";
 import { leadingFrontmatter } from "@dohc/ydoc-projection/frontmatter";
@@ -5,19 +6,57 @@ import { isMain } from "../../canvasLayout";
 import { isPathTaken } from "../../ipc/errorWords";
 import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "../../workspaces/workspaceTextLimits";
 import { bridge } from "../bridge";
+import { basenameOf, dirnameOf } from "../path";
 import { editorHoldsDraft } from "../pendingEditorDrafts";
 import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
+import { canvasFolderLabel } from "./canvasPages";
 import type { TakeNote } from "./canvasTakesModel";
 import type { CanvasContext } from "./types";
 
 export class NoteUnavailable extends Error {}
 
-async function readNote(workspaceId: string, note: TakeNote, signal: AbortSignal) {
-  const { path } = note.source;
-  const title = fileDisplayName(path);
+function sourceFolder(ctx: CanvasContext, path: string) {
+  const folder = dirnameOf(path);
+  const root = folder.split("/", 1)[0]!;
+  if (root === ctx.folder) return ctx.title + folder.slice(root.length);
+  const label = canvasFolderLabel(folder, ctx.canvasTitles);
+  if (label) return label;
+  return isCanvasFolder(root) ? "Another canvas" + folder.slice(root.length) : folder || "Home";
+}
+
+function describeNotes(ctx: CanvasContext, notes: readonly TakeNote[]) {
+  const sources = notes.map(({ source: { path } }) => ({
+    path,
+    title: fileDisplayName(path),
+    folder: sourceFolder(ctx, path),
+    moved: dirnameOf(path) !== ctx.folder,
+  }));
+  return sources.map((source, index) => {
+    const other = sources[1 - index];
+    const { title, folder, path } = source;
+    let detail = other?.title === title ? folder : undefined;
+    if (detail && detail === other?.folder) {
+      // Two extensions can share a stem. When even canvas titles match,
+      // distinguish by position without revealing the hidden folder ids.
+      if (basenameOf(path) !== basenameOf(other.path)) detail += " / " + basenameOf(path);
+      else {
+        const vertical = notes[0]!.bounds.x === notes[1]!.bounds.x;
+        detail += " · " + (vertical ? ["Upper", "Lower"] : ["Left", "Right"])[index];
+      }
+    }
+    return { ...source, detail, label: detail ? title + " · " + detail : title };
+  });
+}
+
+async function readNote(
+  workspaceId: string,
+  source: ReturnType<typeof describeNotes>[number],
+  signal: AbortSignal,
+) {
+  const { path, label } = source;
   const file = { workspaceId, path };
   const unsaved = new NoteUnavailable(
-    "Save or recover the edits in “" + title + "” before trying again.",
+    "Save or recover the edits in “" + label + "” before trying again.",
   );
   // Flush just this editor, then ask the engine to settle its Y.Doc. A closed
   // note has no session to settle. Never fall back to disk on a failed save.
@@ -34,14 +73,14 @@ async function readNote(workspaceId: string, note: TakeNote, signal: AbortSignal
   if (read.truncated)
     throw new NoteUnavailable(
       "Only part of “" +
-        title +
+        label +
         "” was read. The editor reads up to " +
         WORKSPACE_TEXT_EDITOR_MAX_BYTES.toLocaleString() +
         " bytes.",
     );
-  if (read.notUtf8) throw new NoteUnavailable("Save “" + title + "” as UTF-8 first.");
+  if (read.notUtf8) throw new NoteUnavailable("Save “" + label + "” as UTF-8 first.");
   if (await editorHoldsDraft({ ...file, save: false })) throw unsaved;
-  return { path, title, text: read.text };
+  return { ...source, text: read.text };
 }
 
 export type Snapshot = Awaited<ReturnType<typeof readNote>>;
@@ -57,7 +96,9 @@ export async function readTakeNotes(
   signal: AbortSignal,
 ) {
   const { workspaceId } = ctx;
-  const snapshots = await Promise.all(notes.map((note) => readNote(workspaceId, note, signal)));
+  const snapshots = await Promise.all(
+    describeNotes(ctx, notes).map((source) => readNote(workspaceId, source, signal)),
+  );
   signal.throwIfAborted();
   // A warm widget can keep its old path through a failed lookup. It must
   // still point at the same file before we show or copy anything from it.
