@@ -100,6 +100,18 @@ it("leaves international addresses and adjacent URL queries out of corrections",
   }
   const adjacent = "[Map](https://a.test),Pier";
   expect(prosePlaces(adjacent, "Pier")).toEqual([adjacent.indexOf("Pier")]);
+
+  const text = "Email Pier@café.test. Meet at Pier.\n";
+  const doc = markdownToYDoc(text, CURRENT_READING);
+  try {
+    const wording = { before: "Pier", after: "Dock" };
+    expect(() => previewUpdate(doc, text, text.indexOf("Pier"), wording)).toThrow();
+    const plan = previewUpdate(doc, text, text.lastIndexOf("Pier"), wording);
+    Y.applyUpdate(doc, plan.update);
+    expect(yDocToArtifactMarkdown(doc)).toBe("Email Pier@café.test. Meet at Dock.\n");
+  } finally {
+    doc.destroy();
+  }
 });
 
 it("keeps crossed-out exceptions separate from live text after a link", () => {

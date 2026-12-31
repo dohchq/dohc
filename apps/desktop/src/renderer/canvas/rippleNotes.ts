@@ -29,13 +29,21 @@ export class ReviewProblem extends Error {}
 
 const excluded = 1;
 const uncertain = 2;
+const maxTildesPerBlock = 4_096;
 
 // CommonMark has no strike nodes. Let the editor's lexer pair the marks
 // within each block, before a bare URL can swallow a closing ~~ and the
 // punctuation after it. Only raw token lengths count as file offsets.
 function protectStrikes(text: string, from: number, to: number, mask: Uint8Array) {
   const block = text.slice(from, to);
-  if (!block.includes("~")) return;
+  // Each unmatched opener can make the lexer search the rest of the block
+  // again. Allow a run sheet with 1,000 struck phrases in one paragraph.
+  const tildes = block.match(/~/g)?.length ?? 0;
+  if (!tildes) return;
+  if (tildes > maxTildesPerBlock) {
+    mask.fill(uncertain, from, to);
+    return `One block has ${tildes.toLocaleString()} tildes. Review supports up to ${maxTildesPerBlock.toLocaleString()} per block.`;
+  }
   function cover(tokens: Token[], at: number, end: number): boolean {
     for (const token of tokens) {
       const next = at + token.raw.length;
@@ -74,15 +82,21 @@ function protectInline(text: string, protectedText: Uint8Array) {
     } else if (close && !open.has(close) && protectedText[at] !== excluded) open.set(close, at);
   }
 
-  const url = /(?<![\w+.-])(?:[a-z][\w+.-]*:\/\/|www\.|mailto:)[^\s<>"`]+/gi;
-  // A bare email needs a domain. In "Doors@4 PM" the time is prose.
-  const email = /(?<![\w+.-])[\w+.-]+@[\w-]+(?:\.[\w-]*[a-z\d])+/gi;
-  for (const pattern of [url, email]) {
-    for (const match of text.matchAll(pattern)) {
-      if (protectedText[match.index] !== excluded)
-        protectedText.fill(excluded, match.index, match.index + match[0].length);
-    }
+  // Scan prefixes separately. A URL inside [Map](https://a.test) must
+  // neither swallow a following ,slack:// link nor hide adjacent prose.
+  const url = /(?<![\w+.-])(?:[a-z][\w+.-]*:\/\/|www\.|mailto:)/gi;
+  const tail = /[^\s<>"`]+/y;
+  for (const { 0: prefix, index: at } of text.matchAll(url)) {
+    if (protectedText[at] === excluded) continue;
+    tail.lastIndex = at + prefix.length;
+    if (tail.test(text)) protectedText.fill(excluded, at, tail.lastIndex);
   }
+  // Keep Unicode letters and combining marks in file coordinates. Require
+  // a dotted domain so the time in "Doors@4 PM" remains ordinary prose.
+  const email =
+    /(?<![\p{L}\p{M}\p{N}_+.-])[\p{L}\p{M}\p{N}_+.-]+@[\p{L}\p{M}\p{N}_-]+(?:\.[\p{L}\p{M}\p{N}_-]+)+/gu;
+  for (const match of text.matchAll(email))
+    protectedText.fill(excluded, match.index, match.index + match[0].length);
 
   const delimiters = /\\[\s\S]|\$\$?|\r?\n[ \t]*\r?\n/g;
   for (const { 0: token, index: at } of text.matchAll(delimiters)) {
@@ -102,7 +116,10 @@ function protectInline(text: string, protectedText: Uint8Array) {
   }
 }
 
-function reviewProse(text: string, phrase: string) {
+function reviewProse(
+  text: string,
+  phrase: string,
+): { places: number[]; partial: boolean; limit?: string } {
   if (!text.includes(phrase)) return { places: [], partial: false };
   const bom = text.startsWith("\uFEFF") ? 1 : 0;
   const header = bom + (leadingFrontmatter(text.slice(bom))?.text.length ?? 0);
@@ -110,6 +127,7 @@ function reviewProse(text: string, phrase: string) {
   const protectedText = new Uint8Array(text.length);
   protectedText.fill(excluded, 0, header);
   let partial = false;
+  let limit: string | undefined;
   let tag: string | undefined;
   function visit(node: Nodes) {
     if (node.type === "html") {
@@ -160,7 +178,7 @@ function reviewProse(text: string, phrase: string) {
           partial = true;
           return;
         }
-        protectStrikes(text, from + header, to + header, protectedText);
+        limit = protectStrikes(text, from + header, to + header, protectedText) ?? limit;
       }
       node.children.forEach(visit);
     } else if (node.position) {
@@ -177,7 +195,7 @@ function reviewProse(text: string, phrase: string) {
     partial = true;
     return false;
   });
-  return { places, partial: partial || !!tag };
+  return { places, partial: partial || !!tag, limit };
 }
 
 // Source offsets, including frontmatter, are the indices in the saved file.
@@ -308,11 +326,15 @@ export async function scanNotes(
     );
   // Match the actual changed line on each side, even if both phrases
   // also occur elsewhere. Time lens measures its offsets with LF endings.
-  if (
-    !prosePlaces(change.past.replace(/\r\n?/g, "\n"), before).includes(change.oldAt) ||
-    !prosePlaces(source.text.replace(/\r\n?/g, "\n"), after).includes(change.newAt)
-  )
-    throw new ReviewProblem("Choose a change in ordinary note text, outside links and code.");
+  for (const [text, phrase, at] of [
+    [change.past, before, change.oldAt],
+    [source.text, after, change.newAt],
+  ] as const) {
+    const { places, limit } = reviewProse(text.replace(/\r\n?/g, "\n"), phrase);
+    if (limit) throw new ReviewProblem(limit);
+    if (!places.includes(at))
+      throw new ReviewProblem("Choose a change in ordinary note text, outside links and code.");
+  }
 
   const matches: MatchedNote[] = [];
   const skipped: { page: StoryFile; reason: string }[] = [];
@@ -325,17 +347,21 @@ export async function scanNotes(
       targets.slice(i, i + 4).map(async (page) => {
         try {
           const note = await readSaved(workspaceId, page, signal);
-          const { places, partial } = reviewProse(note.text, before);
+          const { places, partial, limit } = reviewProse(note.text, before);
           let match: MatchedNote | undefined;
           if (places.length) {
             const objectId = await identify(workspaceId, page, signal);
             if (objectId === source.objectId) throw new ReviewProblem("Same as the original note");
-            const manual = await manualReason(note, change.wording);
+            // Projecting even a different match would lex the entire note again.
+            const manual = limit ?? (await manualReason(note, change.wording));
             signal.throwIfAborted();
             match = { ...note, objectId, places: places.map((at) => ({ at })), manual };
           }
-          if (partial)
-            skipped.push({ page, reason: "Partial review. Some formatting hid possible matches." });
+          if (limit || partial)
+            skipped.push({
+              page,
+              reason: `Partial review. ${limit ?? "Some formatting hid possible matches."}`,
+            });
           checked++;
           return match;
         } catch (error) {

@@ -108,6 +108,16 @@ it("reports a paragraph full of unmatched strikes and keeps nearby prose read-on
   expect(skipped).toEqual([
     { page: page("Flyer"), reason: expect.stringMatching(/^Partial review.*tildes/) },
   ]);
+
+  const latest = change.latest + "\n" + paragraph;
+  files.set("Plan.md", latest);
+  try {
+    await expect(scanNotes(ctx, { ...change, latest }, [], signal)).rejects.toThrow(
+      matches[0]!.manual,
+    );
+  } finally {
+    files.set("Plan.md", change.latest);
+  }
 });
 
 it("uses a lossy source, stops at the limit and still permits Undo", async () => {
@@ -139,7 +149,9 @@ it("refuses before saving when the editor cannot undo the first of several times
   expect(target.manual).toBeUndefined();
   expect(target.places[0]!.at).toBe(text.indexOf("4 PM"));
   const saving = vi.fn();
-  await expect(changeOne(ctx, change, source, target, 0, signal, saving)).rejects.toThrow(/isolate/);
+  await expect(changeOne(ctx, change, source, target, 0, signal, saving)).rejects.toThrow(
+    /isolate/,
+  );
   expect(saving).not.toHaveBeenCalled();
   expect(files.get("Flyer.md")).toBe(text);
 });

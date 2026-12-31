@@ -123,9 +123,28 @@ function changedProse(before: ProseMirrorNode, after: ProseMirrorNode): boolean 
   return changed;
 }
 
+function reverse({ before, after }: Wording) {
+  return { before: after, after: before };
+}
+
+function updateFor(state: Uint8Array, markdown: string, offset: number, wording: Wording) {
+  const body = leadingFrontmatter(markdown)?.text.length ?? 0;
+  const edit = singleEdit(markdown, offset, wording, body);
+  if (!edit) throw new ReviewProblem(manual);
+  const update = documentEditUpdate(state, edit, { keepBlocks: true });
+  if (!update) throw new ReviewProblem(manual);
+  return update;
+}
+
 // The saved artifact can differ from the editing representation. Require a
 // dry run to reproduce every other character, including the final newline.
-export function previewUpdate(doc: Y.Doc, text: string, at: number, wording: Wording) {
+export function previewUpdate(
+  doc: Y.Doc,
+  text: string,
+  at: number,
+  wording: Wording,
+  undo = false,
+) {
   const limit = editLimit(text, wording);
   if (limit) throw new ReviewProblem(limit);
   const markdown = documentMarkdownOf(doc);
@@ -134,24 +153,32 @@ export function previewUpdate(doc: Y.Doc, text: string, at: number, wording: Wor
   // The editor searches LF text, including any context needed to distinguish
   // duplicates. Compare the saved artifact against the original file spelling.
   const offset = text.slice(0, at).replaceAll("\r\n", "\n").length;
-  const body = leadingFrontmatter(markdown)?.text.length ?? 0;
-  const edit = singleEdit(markdown, offset, wording, body);
-  if (!edit) throw new ReviewProblem(manual);
   const expected = text.slice(0, at) + wording.after + text.slice(at + wording.before.length);
   const state = Y.encodeStateAsUpdate(doc);
-  const update = documentEditUpdate(state, edit, { keepBlocks: true });
-  if (!update) throw new ReviewProblem(manual);
+  const update = updateFor(state, markdown, offset, wording);
   const trial = new Y.Doc();
   try {
     declareBodySequence(trial);
     Y.applyUpdate(trial, state);
     Y.applyUpdate(trial, update);
+    const original = editorBody(doc);
     if (
       yDocToArtifactMarkdown(trial) !== expected ||
       !prosePlaces(expected, wording.after).includes(at) ||
-      !changedProse(editorBody(doc), editorBody(trial))
+      !changedProse(original, editorBody(trial))
     )
       throw new ReviewProblem(manual);
+    // The new wording may be unique even when the old wording needed
+    // context. Recompute Undo on the edited copy, using the same writer.
+    if (!undo) {
+      const next = documentMarkdownOf(trial);
+      if (next !== expected.replaceAll("\r\n", "\n") || isLossyMarkdown(expected))
+        throw new ReviewProblem(manual);
+      const back = updateFor(Y.encodeStateAsUpdate(trial), next, offset, reverse(wording));
+      Y.applyUpdate(trial, back);
+      if (yDocToArtifactMarkdown(trial) !== text || !original.eq(editorBody(trial)))
+        throw new ReviewProblem(manual);
+    }
     return { update, expected };
   } finally {
     trial.destroy();
@@ -168,9 +195,8 @@ export async function changeOne(
   saving: () => void,
 ): Promise<MatchedNote> {
   const place = target.places[index]!;
-  const { before, after } = change.wording;
   const undo = place.decision === "changed";
-  const wording = undo ? { before: after, after: before } : change.wording;
+  const wording = undo ? reverse(change.wording) : change.wording;
   if (!undo && target.manual) throw new ReviewProblem(target.manual);
   if (
     place.decision === "kept" ||
@@ -229,7 +255,7 @@ export async function changeOne(
     stillMain();
     current(original, source, "source");
     const bound = current(editing, target, "target");
-    const { update, expected } = previewUpdate(bound.doc, target.text, place.at, wording);
+    const { update, expected } = previewUpdate(bound.doc, target.text, place.at, wording, undo);
     saving();
     submitted = true;
     Y.applyUpdate(bound.doc, update, "time-lens");
