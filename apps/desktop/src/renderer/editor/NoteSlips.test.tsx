@@ -244,7 +244,12 @@ it("hides a warm canvas's draft and recovers it under the original identity on r
   show({ path: "Other.md" });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(disk.rows()).toMatchObject([
-    { workspaceId: "workspace-1", path: "Plan.md", versionId: "first", text: "For here only\n\nTwo\n" },
+    {
+      workspaceId: "workspace-1",
+      path: "Plan.md",
+      versionId: "first",
+      text: "For here only\n\nTwo\n",
+    },
   ]);
   await open();
   fireEvent.change(screen.getByDisplayValue("One"), { target: { value: "Private" } });

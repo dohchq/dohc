@@ -18,7 +18,7 @@ test("@canvas-story preview without writing and keep an existing story intact", 
     await start.click();
     const dialog = page.getByRole("dialog", { name: "Table for Two" });
     const slider = dialog.getByRole("slider");
-    await expect(slider).toHaveValue("50");
+    await expect(slider).toHaveValue("100");
     await page.screenshot({ path: test.info().outputPath("story.png"), animations: "disabled" });
     await slider.press("Home");
     await expect(slider).toHaveValue("0");
@@ -37,13 +37,19 @@ test("@canvas-story preview without writing and keep an existing story intact", 
     await start.click();
     await button("Add 5 files").click();
     await expect(dialog).toBeHidden();
-    await expect(
-      page.getByTestId("workspace-shell-notice").filter({ hasText: "02 and 03, then choose" }),
-    ).toBeVisible();
     await expect(canvas.locator('[data-cv-kind="file"]')).toHaveCount(5);
     await expect(
       canvas.getByTestId("markdown-editor").filter({ hasText: "noodle shop" }),
     ).toHaveCount(1);
+    await expect(button("Compare the two shifts")).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("ready.png"), animations: "disabled" });
+    await button("Compare the two shifts").click();
+    await expect(page.getByRole("dialog", { name: "Compare images" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await button("Mix the endings").click();
+    await expect(page.getByRole("dialog", { name: "Compare notes" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(button("Mix the endings")).toHaveCount(0);
     const story = join(folder, "Table for Two 2");
     const kit = join(desktopRoot, "../../examples/after-dark");
     const names = (await readdir(kit)).filter((name) => /^0[1-5] /.test(name)).sort();

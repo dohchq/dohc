@@ -2047,7 +2047,7 @@ function CanvasStageInner(props: Props) {
                 <kbd>{window.dohcDesktop?.platform === "darwin" ? "⇧⌘C" : "Ctrl+Shift+C"}</kbd>
               </>
             ) : (
-              props.dropLabel ?? "Add to canvas"
+              (props.dropLabel ?? "Add to canvas")
             )}
           </span>
         </div>

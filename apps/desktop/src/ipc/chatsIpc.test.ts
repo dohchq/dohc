@@ -748,16 +748,25 @@ describe("listChatChannels Room sharing", () => {
 
   it("returns the Room's file scope immediately, including shares that already reach the folder", async () => {
     const h = fixture();
-    const create = () => h.invoke(chatOperations.createChatChannel.channel, {
-      workspaceId: "workspace", name: "Shop", folderPath: FOLDER, type: "chat",
-    });
-    await expect(create()).resolves.toMatchObject({channel:{fileLinks:{kind:"any"}}});
+    const create = () =>
+      h.invoke(chatOperations.createChatChannel.channel, {
+        workspaceId: "workspace",
+        name: "Shop",
+        folderPath: FOLDER,
+        type: "chat",
+      });
+    await expect(create()).resolves.toMatchObject({ channel: { fileLinks: { kind: "any" } } });
     Object.assign(h.workspace, {
       shareRoster: {
-        grants: [pathGrant([FOLDER])], links: [], formerGrants: [], endedGrants: [], version: 1, listedAtMs: 1,
+        grants: [pathGrant([FOLDER])],
+        links: [],
+        formerGrants: [],
+        endedGrants: [],
+        version: 1,
+        listedAtMs: 1,
       },
     });
-    await expect(create()).resolves.toMatchObject({channel:{roomShared:true}});
+    await expect(create()).resolves.toMatchObject({ channel: { roomShared: true } });
   });
 
   it("marks a Room shared while any share reaches its canvas, and not once none does", async () => {

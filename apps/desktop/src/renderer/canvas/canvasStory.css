@@ -5,6 +5,41 @@
   overflow: hidden;
 }
 
+.cv-story-suggestion {
+  position: absolute;
+  display: flex;
+  z-index: 11;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  padding: 4px;
+  border-radius: 22px;
+  -webkit-app-region: no-drag;
+  & button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 32px;
+    min-width: 32px;
+    border-radius: 18px;
+    color: var(--cv-muted);
+    cursor: pointer;
+    &:hover { background: var(--cv-hover); }
+    &:first-child {
+      color: var(--cv-card);
+      background: var(--cv-ink);
+      padding-inline: 14px 8px;
+      white-space: nowrap;
+      font-weight: 550;
+      &:hover { opacity: .85; }
+    }
+  }
+}
+@media (max-width: 1020px) {
+  .cv-story-suggestion {top:auto;bottom:80px}
+}
+
 .cv-story-picture {
   position: relative;
   align-self: center;

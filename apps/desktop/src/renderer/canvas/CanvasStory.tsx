@@ -11,10 +11,10 @@ import { createStory, morningPicture, nightPicture } from "./canvasStoryFiles";
 import type { CanvasContext } from "./types";
 import "./canvasStory.css";
 
-type Props = { ctx: CanvasContext; close: () => void };
+type Props = { ctx: CanvasContext; close: () => void; added(paths: string[]): void };
 
 function Portrait() {
-  const [split, setSplit] = useState(50);
+  const [split, setSplit] = useState(100);
   const scene =
     split === 50
       ? "Tess and Jun touch cups. The steam makes a heart."
@@ -37,7 +37,7 @@ function Portrait() {
         value={split}
         onChange={(event) => setSplit(event.currentTarget.valueAsNumber)}
       />
-      <span aria-hidden style={{ left: split + "%" }}>
+      <span aria-hidden style={{ left: `clamp(18px, ${split}%, 100% - 18px)` }}>
         <ChevronsLeftRight size={18} />
       </span>
     </div>
@@ -51,7 +51,7 @@ export function CanvasStory(props: Props) {
   return <StoryDialog key={key} {...props} />;
 }
 
-function StoryDialog({ ctx, close }: Props) {
+function StoryDialog({ ctx, close, added }: Props) {
   const session = useWorkspaceSession();
   const { workspaceId, channel } = ctx;
   const intro = useId();
@@ -104,7 +104,7 @@ function StoryDialog({ ctx, close }: Props) {
     if (signal.aborted) return;
     ctx.refresh();
     ctx.open(paths.map((path) => ({ kind: "file", path })));
-    ctx.notice("Shift-click the titles of 02 and 03, then choose Compare.");
+    added(paths);
     close();
   }
 

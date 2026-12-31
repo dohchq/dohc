@@ -4961,6 +4961,7 @@ const CanvasLayer = memo(function CanvasLayer({
   const [edges, setEdges] = useState<readonly PlayEdge[]>([]);
   type Tool = "play" | "lens" | "story" | readonly Placement[];
   const [opened, setOpened] = useState<{ tool: Tool; epoch?: number } | null>(null);
+  const [story, setStory] = useState<{ paths: string[]; endings: boolean; epoch?: number }>();
   const tool = opened?.tool;
   const toolsHere =
     visible &&
@@ -4980,6 +4981,16 @@ const CanvasLayer = memo(function CanvasLayer({
     !threadsError &&
     !placements.length;
   const offerStory = canType && canLinkInRoom(record.channel);
+  // An optional shortcut through the five files we just placed. Leave no
+  // marker or lesson state behind in the canvas or in the files.
+  const storyHere = story && visible && canAsk && story.epoch === contextForCard.versionEpoch;
+  if (story && !storyHere) setStory(undefined);
+  const pair =
+    storyHere && toolsHere && !tool && !sheetOpenHere && placements.length === story.paths.length
+      ? (story.endings ? story.paths.slice(3) : story.paths.slice(1, 3)).flatMap((path) =>
+          placements.filter((p) => p.source?.kind === "file" && p.source.path === path),
+        )
+      : [];
   const firstLetter = useCallback(
     (firstLetter: string) => {
       void createMarkdown(contextForCard, { firstLetter });
@@ -5649,7 +5660,34 @@ const CanvasLayer = memo(function CanvasLayer({
         />
       )}
       {available && tool === "story" && (
-        <LazyCanvasStory key={toolKey} ctx={contextForCard} close={closeTool} />
+        <LazyCanvasStory
+          key={toolKey}
+          ctx={contextForCard}
+          close={closeTool}
+          added={(paths) => setStory({ paths, endings: false, epoch: contextForCard.versionEpoch })}
+        />
+      )}
+      {story && pair.length === 2 && (
+        <div className="cv-story-suggestion cv-glass">
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            onClick={() => {
+              setTool(pair);
+              setStory(story.endings ? undefined : { ...story, endings: true });
+            }}
+          >
+            {story.endings ? "Mix the endings" : "Compare the two shifts"}{" "}
+            <ChevronRight size={15} />
+          </button>
+          <button
+            type="button"
+            aria-label="Dismiss story suggestion"
+            onClick={() => setStory(undefined)}
+          >
+            <X size={14} />
+          </button>
+        </div>
       )}
       {available && tool === "lens" && (
         <LazyCanvasTimeLens

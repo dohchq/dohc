@@ -124,8 +124,11 @@ test("@canvas-passage copy only selected words by drag or keyboard and leave pla
       const dataTransfer = new DataTransfer();
       dataTransfer.setData("text/plain", "blue lantern");
       dataTransfer.setData("text/html", "<p>blue lantern</p>");
-      return ["dragover", "drop"].map((type) =>
-        !stage.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer })),
+      return ["dragover", "drop"].map(
+        (type) =>
+          !stage.dispatchEvent(
+            new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }),
+          ),
       );
     });
     expect(accepted).toEqual([false, false]);

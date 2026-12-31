@@ -68,14 +68,14 @@ export function startPassage(
   if (!source) return;
   const { view, note } = source;
   const handle = target.closest<HTMLElement>(".dohc-block-handle");
-  if (!handle && target.closest("a, img, input, textarea, button, [contenteditable=false]"))
-    return;
+  if (!handle && target.closest("a, img, input, textarea, button, [contenteditable=false]")) return;
   // The handle stops propagation. Listen on it after it sets the NodeSelection,
   // or on the editor after ProseMirror starts dragging a text selection.
   (handle ?? view.dom).addEventListener(
     "dragstart",
     (start) => {
-      if (start !== event || start.defaultPrevented || !start.dataTransfer || !view.dragging) return;
+      if (start !== event || start.defaultPrevented || !start.dataTransfer || !view.dragging)
+        return;
       const passage = selectedPassage(view, note);
       if (!passage || !view.dragging.slice.eq(view.state.selection.content())) return;
       const marker = "application/x-dohc-passage-" + crypto.randomUUID();
