@@ -22,7 +22,10 @@ type Props = {
 function page(before: string | null, after: string | null) {
   // Never pair two independently truncated pages. A missing tail could look
   // like a real deletion. Current and Proposed can still show them in windows.
-  for (const [side, text] of [["Current", before], ["Proposed", after]] as const) {
+  for (const [side, text] of [
+    ["Current", before],
+    ["Proposed", after],
+  ] as const) {
     if (!text) continue;
     if (text.length > CONFLICT_PREVIEW_MAX_CHARS)
       return `Peel fits ${CONFLICT_PREVIEW_MAX_CHARS.toLocaleString("en-US")} characters per side. ${side} has ${text.length.toLocaleString("en-US")}.`;
@@ -61,7 +64,13 @@ function Line({ row, side }: { row: PeelRow; side: "current" | "proposed" }) {
       {text.slice(start)}
       {row.showEnding && (
         <small>
-          {ending === "\r\n" ? "CRLF" : ending === "\r" ? "CR" : ending === "\n" ? "LF" : "No newline"}
+          {ending === "\r\n"
+            ? "CRLF"
+            : ending === "\r"
+              ? "CR"
+              : ending === "\n"
+                ? "LF"
+                : "No newline"}
         </small>
       )}
     </span>
@@ -221,8 +230,12 @@ export function PrivateCopyPeel(props: Props) {
           </button>
           {props.move && (
             <div className="pc-peel-path">
-              <span data-side="current" aria-hidden={proposed}>{props.move.from}</span>
-              <span data-side="proposed" aria-hidden={!proposed}>{props.move.to}</span>
+              <span data-side="current" aria-hidden={proposed}>
+                {props.move.from}
+              </span>
+              <span data-side="proposed" aria-hidden={!proposed}>
+                {props.move.to}
+              </span>
             </div>
           )}
           <span
@@ -242,7 +255,9 @@ export function PrivateCopyPeel(props: Props) {
             Keep applies to {props.others + 1} files together
             {unlisted > 0 && ` · ${unlisted} unlisted`}
           </summary>
-          <div className="max-h-28 overflow-auto pl-3 whitespace-pre-wrap">{props.linked.join("\n")}</div>
+          <div className="max-h-28 overflow-auto pl-3 whitespace-pre-wrap">
+            {props.linked.join("\n")}
+          </div>
         </details>
       )}
       <div className="pc-peel-choices">
@@ -261,10 +276,7 @@ export function PrivateCopyPeel(props: Props) {
               ? "Same text"
               : "Empty file"}
           {stops.length > 1 && (
-            <IconButton
-              aria-label="Next change"
-              onClick={() => setStop((stop + 1) % stops.length)}
-            >
+            <IconButton aria-label="Next change" onClick={() => setStop((stop + 1) % stops.length)}>
               <ChevronRight size={14} />
             </IconButton>
           )}
