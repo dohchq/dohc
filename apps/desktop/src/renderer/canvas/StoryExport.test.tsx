@@ -5,9 +5,11 @@ import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { canvasContext } from "./canvasContext.testSupport";
 import { StoryExport } from "./StoryExport";
 import type { StoryFile } from "./storyFiles";
+import * as picture from "./storyPicture";
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -21,8 +23,7 @@ function stop(id: string): StoryFile {
   };
 }
 
-function open() {
-  const stops = ["Ferry", "Diary", "Harbor"].map(stop);
+function choose(stops = ["Ferry", "Diary", "Harbor"].map(stop)) {
   const edges = [
     { from: "Harbor", to: "Ferry", label: "Cross the bay" },
     { from: "Harbor", to: "Diary", label: "Discarded branch" },
@@ -63,9 +64,14 @@ function open() {
     </WorkspaceSessionProvider>,
   );
   expect(readWorkspaceText).not.toHaveBeenCalled();
+  return { room, rules, readWorkspaceText, exportDocumentFile };
+}
+
+function open() {
+  const view = choose();
   for (const name of [/Ferry/, /Harbor/]) fireEvent.click(screen.getByRole("checkbox", { name }));
   fireEvent.click(screen.getByRole("button", { name: "Review copy" }));
-  return { room, rules, readWorkspaceText, exportDocumentFile };
+  return view;
 }
 
 it("saves the reviewed snapshots and renumbers only the selected branches", async () => {
@@ -102,3 +108,82 @@ it.each(["share", "excluded", "redacted"] as const)(
     expect(exportDocumentFile).not.toHaveBeenCalled();
   },
 );
+
+const button = (name: string) => screen.getByRole("button", { name });
+
+it("gathers a fast reverse stroke, then reviews and verifies only the surviving path", async () => {
+  const { rules, readWorkspaceText, exportDocumentFile } = choose();
+  fireEvent.click(button("Select all"));
+  expect(readWorkspaceText).not.toHaveBeenCalled();
+  fireEvent.click(button("Last Light"));
+  const field = await screen.findByRole("group", { name: "Story cards" });
+  field.setPointerCapture = vi.fn();
+  vi.spyOn(field.closest("section")!, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 300, 100),
+  );
+  for (const [i, name] of ["Ferry", "Diary", "Harbor"].entries()) {
+    const card = new DOMRect(i * 100, 0, 90, 80);
+    vi.spyOn(button(name), "getBoundingClientRect").mockReturnValue(card);
+  }
+  function point(type: string, x: number) {
+    const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: 40 });
+    Object.defineProperties(event, { isPrimary: { value: true }, pointerId: { value: 1 } });
+    fireEvent(field, event);
+  }
+  point("pointerdown", 40);
+  point("pointermove", 240);
+  point("lostpointercapture", 240);
+  expect(button("Ferry").getAttribute("aria-pressed")).toBe("false");
+  point("pointerdown", 240);
+  point("pointerup", 40);
+  const end = () => screen.getByRole("slider", { name: "Last stop in the copy" });
+  expect(end().getAttribute("aria-valuetext")).toBe("3 of 3 · Ferry");
+  fireEvent.change(end(), { target: { value: "2" } });
+  fireEvent.click(button("Review copy"));
+  expect(screen.getAllByRole("article").map((a) => a.querySelector("bdi")?.textContent)).toEqual([
+    "Harbor",
+    "Diary",
+  ]);
+  fireEvent.click(button("Back"));
+  expect(end().getAttribute("aria-valuetext")).toBe("2 of 3 · Diary");
+  fireEvent.click(button("Review copy"));
+  rules.push({ path: "Private/Ferry.md", export: "excluded" });
+  readWorkspaceText.mockResolvedValue({ text: "Later change" });
+  fireEvent.click(button("Save HTML file"));
+  await waitFor(() => expect(exportDocumentFile).toHaveBeenCalledOnce());
+  const saved = exportDocumentFile.mock.calls[0]![0];
+  expect(saved).toMatchObject({ playable: { paths: ["Private/Harbor.md", "Private/Diary.md"] } });
+  expect(saved.content).toContain('data-start="0"');
+  expect(saved.content).toContain('href="#s1" data-stop="02"><bdi>Diary</bdi>');
+  expect(saved.content).not.toMatch(/Cross the bay|Discarded branch|Ferry|seals|Later change/);
+  expect(readWorkspaceText).toHaveBeenCalledTimes(3);
+});
+
+it("previews the chosen sides, skips unchecked files and rechecks access", async () => {
+  const stops = ["Dawn", "Dusk", "Harbor", "Diary"].map(stop);
+  for (const file of stops.slice(0, 2)) file.source.path = file.id + ".png";
+  const encode = vi.spyOn(picture, "storyPicture").mockResolvedValue("data:image/png;base64,AA==");
+  const { room, readWorkspaceText, exportDocumentFile } = choose(stops);
+  for (const name of [/Dawn/, /Dusk/, /Harbor/]) {
+    fireEvent.click(screen.getByRole("checkbox", { name }));
+  }
+  fireEvent.click(button("Last Light"));
+  await screen.findByRole("button", { name: "Harbor" });
+  expect(encode).toHaveBeenCalledTimes(2);
+  expect(readWorkspaceText).toHaveBeenCalledTimes(1);
+  expect(readWorkspaceText.mock.calls[0]![0].relativePath).toBe("Private/Harbor.md");
+  for (const name of ["Harbor", "Dusk.png", "Dawn.png"]) fireEvent.click(button(name));
+  fireEvent.click(button("Gather 3"));
+  const split = screen.getByRole("slider", { name: "Preview the opening comparison" });
+  fireEvent.change(split, { target: { value: "60" } });
+  expect(split.getAttribute("aria-valuetext")).toBe("60% Dusk.png, 40% Dawn.png");
+  fireEvent.click(button("Review copy"));
+  expect(screen.getAllByRole("img").map((img) => img.getAttribute("alt"))).toEqual([
+    "Dusk.png",
+    "Dawn.png",
+  ]);
+  room.roomShared = true;
+  fireEvent.click(button("Save HTML file"));
+  await screen.findByRole("alert");
+  expect(exportDocumentFile).not.toHaveBeenCalled();
+});
