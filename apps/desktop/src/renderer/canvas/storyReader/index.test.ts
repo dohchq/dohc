@@ -136,13 +136,49 @@ it("changes the picture pick without adding a second vote or losing the reader�
   expect(draft.value).toBe("My pick is “Booth”.\nPlease add the time.");
   find("#pick-right").click();
   expect(draft.value).toBe("My pick is “Pier”.\nPlease add the time.");
-  // Starting over with a quotation must not make it an editable vote again.
-  draft.value = "";
+});
+
+it("tracks the generated line through edits above it but never rewrites a pasted vote", () => {
+  const find = open({
+    title: "Which poster?",
+    start: 0,
+    stops: [note("Handbill"), picture("Booth"), picture("Pier")],
+  });
+  const draft = find("#draft") as HTMLTextAreaElement;
+  const edit = (from: number, to: number, value: string) => {
+    draft.setSelectionRange(from, to);
+    draft.dispatchEvent(new reader.Event("beforeinput"));
+    draft.setRangeText(value);
+    draft.dispatchEvent(new reader.Event("input"));
+  };
+  find("#pick-right").click();
+  edit(0, 0, "For the window.\n");
+  edit(8, 14, "door");
+  edit(draft.value.length, draft.value.length, " ");
+  edit(draft.value.length - 1, draft.value.length, "");
+  find("#pick-left").click();
+  expect(draft.value).toBe("For the door.\nMy pick is “Booth”.");
+  edit(0, draft.value.length, "For the door.\nMy pick is “Booth”.\nThat was Sam’s vote.");
+  find("#pick-right").click();
+  expect(draft.value).toBe(
+    "For the door.\nMy pick is “Booth”.\nThat was Sam’s vote.\n\nMy pick is “Pier”.",
+  );
+});
+
+it("can still change the choice after deleting an accidental keystroke", () => {
+  const find = open({
+    title: "Which poster?",
+    start: 0,
+    stops: [note("Handbill"), picture("Booth"), picture("Pier")],
+  });
+  const draft = find("#draft") as HTMLTextAreaElement;
+  find("#pick-right").click();
+  draft.value += " ";
   draft.dispatchEvent(new reader.Event("input"));
-  draft.value = "My pick is “Pier”.\nThat was Sam’s vote.";
+  draft.value = draft.value.trimEnd();
   draft.dispatchEvent(new reader.Event("input"));
   find("#pick-left").click();
-  expect(draft.value).toBe("My pick is “Pier”.\nThat was Sam’s vote.\n\nMy pick is “Booth”.");
+  expect(draft.value).toBe("My pick is “Booth”.");
 });
 
 it("copies a note only on request and downloads just the edited Markdown", async () => {

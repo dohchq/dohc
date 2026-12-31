@@ -256,20 +256,49 @@
     get("save").disabled = !draft.value.trim();
   }
 
-  // Replace only our own sentence. A comment on the next line belongs to the reader.
-  // A title is plain text, even in the Markdown that leaves this tab.
+  // Track the line we inserted, never search for it in the reader's own words.
   let lastPick;
+  let edit;
+  draft.onbeforeinput = () => {
+    edit = { from: draft.selectionStart, to: draft.selectionEnd, length: draft.value.length };
+  };
+  draft.oninput = () => {
+    if (!draft.value) lastPick = undefined;
+    if (lastPick && edit) {
+      const { start, text } = lastPick;
+      // A replacement can start with the same sentence, for example a pasted quotation.
+      if (edit.from <= start && edit.to >= start + text.length) lastPick = undefined;
+      else if (edit.to <= start) lastPick.start += draft.value.length - edit.length;
+    }
+    edit = undefined;
+    changed();
+  };
+
+  function unchangedPick(value) {
+    if (!lastPick) return false;
+    const { start, text } = lastPick;
+    const end = start + text.length;
+    return (
+      (start === 0 || value[start - 1] === "\n") &&
+      value.slice(start, end) === text &&
+      (end === value.length || value[end] === "\n")
+    );
+  }
+
   function choose(label) {
     const title = label.replace(/[\\`*_~[\]<>]/g, "\\$&");
-    const before = lastPick?.before ?? draft.value;
-    const comment = lastPick ? draft.value.slice(lastPick.text.length) : "";
-    const gap = before && !before.endsWith("\n\n") ? (before.endsWith("\n") ? "\n" : "\n\n") : "";
-    const text = before + gap + `My pick is “${title}”.`;
-    if (draft.value !== text + comment) {
-      draft.value = text + comment;
-      lastPick = { before, text };
-      changed();
+    const text = `My pick is “${title}”.`;
+    const value = draft.value;
+    if (unchangedPick(value)) {
+      const { start } = lastPick;
+      if (text !== lastPick.text) draft.setRangeText(text, start, start + lastPick.text.length);
+      lastPick.text = text;
+    } else {
+      const gap = value && !value.endsWith("\n\n") ? (value.endsWith("\n") ? "\n" : "\n\n") : "";
+      lastPick = { start: value.length + gap.length, text };
+      draft.value = value + gap + text;
     }
+    if (value !== draft.value) changed();
     write();
     draft.setSelectionRange(draft.value.length, draft.value.length);
     draft.scrollTop = draft.scrollHeight;
@@ -307,11 +336,6 @@
     draft.value = pages[get("source").value].querySelector(".prose").dataset.source;
     changed();
     draft.focus();
-  };
-  draft.oninput = () => {
-    if (lastPick && draft.value !== lastPick.text && !draft.value.startsWith(lastPick.text + "\n"))
-      lastPick = undefined;
-    changed();
   };
   get("save").onclick = () => {
     const text = draft.value;
