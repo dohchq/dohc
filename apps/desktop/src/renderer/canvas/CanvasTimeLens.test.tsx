@@ -220,6 +220,59 @@ it("names a single save’s preimage honestly and keeps the reading open after a
   expect(close).not.toHaveBeenCalled();
 });
 
+it("reaches and recovers the text before the oldest edit even after later saves", async () => {
+  const { api, lens, open } = setup();
+  const first = "Find the lighthouse.";
+  api.readEngineMoment.mockImplementation(async ({ momentId }) =>
+    momentId === newest.id
+      ? detail(newest, now)
+      : { moment: { ...older, beforeText: first, afterText: before } },
+  );
+  render(lens());
+  await screen.findByDisplayValue(lost);
+  const earlier = screen.getByRole("button", { name: "Earlier save" });
+  expect(earlier.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(earlier);
+  await screen.findByDisplayValue(first);
+  expect(screen.getByRole("slider").getAttribute("aria-valuetext")).toMatch(/^Before /);
+  fireEvent.click(screen.getByRole("button", { name: "Recover passage as note" }));
+  await waitFor(() => expect(open).toHaveBeenCalledOnce());
+  expect(api.createWorkspaceFile).toHaveBeenCalledWith(
+    expect.objectContaining({ initialText: first }),
+  );
+});
+
+it("keeps the same saved passage and selection as new edits arrive, but retires both on replacement", async () => {
+  const { api, lens, activity } = setup();
+  render(lens());
+  const text = await screen.findByDisplayValue(lost);
+  fireEvent.select(text, { target: { selectionStart: 10, selectionEnd: 22 } });
+  const fresh = save("fresh");
+  api.listEngineMoments.mockResolvedValue({
+    activeVersionId: "main",
+    moments: [fresh, newest, older],
+    nextCursor: null,
+  });
+  api.readEngineMoment.mockImplementation(async ({ momentId }) =>
+    momentId === fresh.id
+      ? detail(fresh, "Opening.\nBring the white sail.\nEnd.")
+      : momentId === newest.id
+        ? detail(newest, now)
+        : detail(older, before),
+  );
+  activity({ workspaceId: "home", paths: [path], pathSetChanged: false });
+  await screen.findByDisplayValue("Bring the white sail.");
+  const selected = screen.getByDisplayValue(lost) as HTMLTextAreaElement;
+  expect(selected.value.slice(selected.selectionStart, selected.selectionEnd)).toBe("blue lantern");
+  expect(screen.getByRole("button", { name: "Recover selection as note" })).toBeTruthy();
+  api.listFileChats.mockResolvedValue({ fileObjectId: "replacement", threads: [] });
+  activity({ workspaceId: "home", paths: [path], pathSetChanged: true });
+  expect(screen.queryByDisplayValue(lost)).toBeNull();
+  await screen.findByText(/No saved page text|no longer available/);
+  expect(screen.queryByText("Recover selection as note")).toBeNull();
+  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+});
+
 it("keeps separate edits apart and never offers a clipped passage from a large diff", () => {
   expect(compareSaves("A\r\nB\r\nC", "X\nB\nY").passages).toEqual([
     { past: "A", latest: "X" },
