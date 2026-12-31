@@ -126,8 +126,8 @@ export function FileSetPicker({
           );
         })}
         <p>
-          Matched by {sets.by} in these results. Gaps mark a type most sets have. Switch to Files
-          to pick individually.
+          Matched by {sets.by} in these results. Gaps mark a type most sets have. Switch to Files to
+          pick individually.
         </p>
       </div>
     </>

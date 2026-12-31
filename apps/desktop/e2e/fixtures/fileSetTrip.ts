@@ -12,7 +12,8 @@ const stops = [
     time: "09:30",
     note: "Ask the ferry crew where to tie up. Leave space for the mail boat.",
     colors: ["#a6dce6", "#fff6d7", "#174160"],
-    shape: "M0 252 H384 V368 H0Z M0 204 H260 V218 H0Z M72 218 H88 V252 H72Z M230 218 H246 V252 H230Z",
+    shape:
+      "M0 252 H384 V368 H0Z M0 204 H260 V218 H0Z M72 218 H88 V252 H72Z M230 218 H246 V252 H230Z",
   },
   {
     name: "Market",
