@@ -10,7 +10,6 @@ import {
   openWorkspaceFromFirstRun,
   placeCanvasFile,
   placeCanvasTable,
-  seedWorkspaceManifest,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -19,7 +18,6 @@ test("@home-map five canvases, one List, two views and a way back", async ({}, i
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
   try {
-    await seedWorkspaceManifest(workspace, "home-map-e2e");
     await writeWorkspaceFiles(workspace, [
       { path: "Ink colours.md", contents: "# Ink colours\n\nOchre and indigo." },
       { path: "Floor plan.md", contents: "# Floor plan\n\nPrints by the door." },
@@ -128,7 +126,9 @@ test("@home-map five canvases, one List, two views and a way back", async ({}, i
     await search.fill("last year");
     await expect(map.getByRole("region")).toHaveCount(1);
     await search.press("Enter");
+    await expect(map).toBeHidden();
     await expect(canvasWidget(page, "Last year")).toHaveAttribute("data-cv-active", "");
+    await expect(button("Home map")).toBeFocused();
     await expect(tab("Last market")).toHaveCount(0);
     await button("Home map").click();
     await button("List widgets on Stall").click();
