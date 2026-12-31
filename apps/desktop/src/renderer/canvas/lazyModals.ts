@@ -15,6 +15,10 @@ export const LazyCanvasPlay = preloadableDialog(
   () => import("./CanvasPlay").then((mod) => mod.CanvasPlay),
   "Play canvas",
 );
+export const LazyCanvasStory = preloadableDialog(
+  () => import("./CanvasStory").then((mod) => mod.CanvasStory),
+  "Table for Two",
+);
 export const LazyCanvasTimeLens = preloadableDialog(
   () => import("./CanvasTimeLens").then((mod) => mod.CanvasTimeLens),
   "Time lens",

@@ -23,6 +23,7 @@ import {
   ArrowLeft,
   Images,
   ArrowUpRight,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -218,6 +219,7 @@ import {
   LazyCanvasData,
   LazyCanvasHistory,
   LazyCanvasPlay,
+  LazyCanvasStory,
   LazyCanvasTakes,
   LazyCanvasImageCompare,
   LazyCanvasTimeLens,
@@ -4954,7 +4956,7 @@ const CanvasLayer = memo(function CanvasLayer({
   const [drew, setDrew] = useState(drawingHere);
   if (drawingHere && !drew) setDrew(true);
   const [edges, setEdges] = useState<readonly PlayEdge[]>([]);
-  type Tool = "play" | "lens" | readonly Placement[];
+  type Tool = "play" | "lens" | "story" | readonly Placement[];
   const [opened, setOpened] = useState<{ tool: Tool; epoch?: number } | null>(null);
   const tool = opened?.tool;
   const toolsHere =
@@ -4974,6 +4976,7 @@ const CanvasLayer = memo(function CanvasLayer({
     !threadsPending &&
     !threadsError &&
     !placements.length;
+  const offerStory = canType && canLinkInRoom(record.channel);
   const firstLetter = useCallback(
     (firstLetter: string) => {
       void createMarkdown(contextForCard, { firstLetter });
@@ -4987,6 +4990,7 @@ const CanvasLayer = memo(function CanvasLayer({
     toolsHere &&
     !sheetOpenHere &&
     opened?.epoch === contextForCard.versionEpoch &&
+    (tool !== "story" || offerStory) &&
     (!selectedFiles ||
       selectedFiles.every((file) =>
         placements.some(
@@ -5641,6 +5645,9 @@ const CanvasLayer = memo(function CanvasLayer({
           close={closeTool}
         />
       )}
+      {available && tool === "story" && (
+        <LazyCanvasStory key={toolKey} ctx={contextForCard} close={closeTool} />
+      )}
       {available && tool === "lens" && (
         <LazyCanvasTimeLens
           key={toolKey}
@@ -5726,7 +5733,7 @@ const CanvasLayer = memo(function CanvasLayer({
             onRoomSettings={contextForCard.openSettings}
             onDropFiles={onDropFiles}
             onNewNote={onNewNote}
-            onFirstLetter={canType ? firstLetter : undefined}
+            onFirstLetter={canType && !tool ? firstLetter : undefined}
             onPaste={onPaste}
             dropLabel={"Copy to " + record.layout.title}
             renderTitle={renderTitle}
@@ -5744,6 +5751,19 @@ const CanvasLayer = memo(function CanvasLayer({
       )}
       {!placements.length && !threadsPending && !drawingHere && (
         <div className="cv-welcome">
+          {offerStory && (
+            <button
+              type="button"
+              className="cv-story-start"
+              aria-haspopup="dialog"
+              onClick={() => setTool("story")}
+            >
+              <span>
+                <BookOpen size={14} />
+                Try a story
+              </span>
+            </button>
+          )}
           <h2>{record.layout.title}</h2>
           <div className="cv-welcome-actions">
             {offerThreads && (

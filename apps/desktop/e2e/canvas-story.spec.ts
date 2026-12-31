@@ -13,6 +13,8 @@ test("@canvas-story preview without writing and keep an existing story intact", 
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     await button("Create folder and canvas").click();
     const start = button("Try a story");
+    await expect(start).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("welcome.png"), animations: "disabled" });
     await start.click();
     const dialog = page.getByRole("dialog", { name: "Table for Two" });
     const slider = dialog.getByRole("slider");
