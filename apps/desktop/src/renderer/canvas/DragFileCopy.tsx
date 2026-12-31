@@ -4,6 +4,7 @@ import { FileType, GripVertical, LocateFixed, X } from "lucide-react";
 import type { DragEvent } from "react";
 import { dragIdentity, isCanvasDragFile } from "../../canvasFileDrag";
 import type { DragCanvasFilePayload } from "../../ipc/contracts/files";
+import { isActionRefused } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { assetUrl } from "../editor/imageSrc";
 import { ipcErrorMessage } from "../ipcError";
@@ -68,7 +69,7 @@ export function DragFileCopy({
   const name = basenameOf(path);
   const hint = `Drag a copy of ${name} into another app. Esc cancels.`;
   const detail =
-    "The copy includes metadata and lasts until you quit dohc. Save any edits separately.";
+    "This read-only copy includes metadata. Use Save As to keep edits before you quit dohc.";
   const props = {
     draggable: true,
     "data-cv-drag-copy": key,
@@ -81,8 +82,10 @@ export function DragFileCopy({
       void bridge()
         .dragCanvasFile(input)
         .catch((error: unknown) => {
-          if (requests.isCurrent(request))
-            ctx.report(ipcErrorMessage(error, `Couldn’t drag a copy of ${name}.`), error);
+          if (!requests.isCurrent(request)) return;
+          const message = ipcErrorMessage(error, `Couldn’t drag a copy of ${name}.`);
+          if (isActionRefused(error)) ctx.notice(message);
+          else ctx.report(message, error);
         });
     },
   };
@@ -113,7 +116,7 @@ export function DragFileCopy({
           )}
           <span>
             <bdi>{name}</bdi>
-            <small>Drag into another app</small>
+            <small>Drag a read-only copy</small>
           </span>
           <LocateFixed size={16} aria-hidden />
         </button>

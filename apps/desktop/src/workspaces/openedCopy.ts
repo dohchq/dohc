@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 // Only the real folders in this profile. Never follow a redirect out of it.
@@ -28,10 +28,16 @@ export async function stageDragCopy(run: string, path: string, bytes: Buffer) {
     (/\.jpe?g$/i.test(path) && bytes.subarray(0, 3).equals(Buffer.from("ffd8ff", "hex")));
   if (!matches) throw new Error("This file doesn’t match its PDF, PNG or JPEG extension.");
   const folder = await openedCopyFolder(run);
-  const file = join(folder, basename(path));
+  // Every window's import screen already excludes .dohc after realpath.
+  // Moving the named file into a normal folder makes it importable again.
+  const staging = join(folder, ".dohc");
+  const file = join(staging, basename(path));
   const discard = () => rm(folder, { force: true, recursive: true }).catch(() => undefined);
   try {
+    await mkdir(staging, { mode: 0o700 });
     await writeFile(file, bytes, { flag: "wx", mode: 0o600 });
+    // An editor may open the temporary file in place. Ask it to use Save As.
+    await chmod(file, 0o444);
     return { file, discard };
   } catch (error) {
     await discard();

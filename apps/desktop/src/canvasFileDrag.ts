@@ -6,6 +6,12 @@ export function isCanvasDragFile(path: string) {
   return /\.(?:pdf|png|jpe?g)$/i.test(path) && !path.split("/").some((s) => s.startsWith("."));
 }
 
+// stageDragCopy keeps the original basename in a private folder. The
+// preload only uses this to cancel a returning drop, never to grant access.
+export function isStagedDragCopy(path: string) {
+  return /[\\/]open-[^\\/]+[\\/]\.dohc[\\/][^\\/]+$/i.test(path);
+}
+
 export function dragIdentity(input: DragCanvasFilePayload) {
   return JSON.stringify([
     input.workspaceId,

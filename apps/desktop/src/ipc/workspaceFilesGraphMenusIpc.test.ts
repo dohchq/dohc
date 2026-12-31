@@ -12,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
+import { isStagedDragCopy } from "../canvasFileDrag";
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import { marker, newCanvas, print } from "@dohc/workspace-contracts/canvas";
 import { MAX_PICKED_IMAGES } from "./bridgeContract";
@@ -166,14 +167,15 @@ async function harness(versionId = "main") {
     bounds: { x: 0, y: 0, width: 460, height: 325 },
     z: 1,
   });
-  async function placePicture() {
+  async function placeFile(
+    bytes = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    ),
+  ) {
     const path = join(rootPath, marker(canvas.id));
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, print(canvas));
-    const bytes = Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-      "base64",
-    );
     await writeFile(join(rootPath, drag.path), bytes);
     return bytes;
   }
@@ -304,7 +306,7 @@ async function harness(versionId = "main") {
     markedCopies,
     reveal,
     drag,
-    placePicture,
+    placeFile,
     startDrag,
     pressed,
     registered,
@@ -315,12 +317,16 @@ async function harness(versionId = "main") {
 describe("registered workspace file handlers", () => {
   it("drags a separate named snapshot and keeps the original even if the recipient moves it", async () => {
     const h = await harness();
-    const bytes = await h.placePicture();
+    const bytes = await h.placeFile();
     const { channel } = workspaceFileOperations.dragCanvasFile;
     await h.invoke(channel, { ...h.drag, expectedObjectId: "object-" + h.drag.path });
     const [copy] = h.startDrag.mock.calls[0]!;
     expect(basename(copy)).toBe(h.drag.path);
     expect(isInside(h.markedCopies.folder, copy)).toBe(true);
+    expect((await stat(copy)).mode & 0o222).toBe(0);
+    await expect(writeFile(copy, "edited in place")).rejects.toMatchObject({
+      code: expect.stringMatching(/^(EPERM|EACCES)$/),
+    });
     expect(await readFile(copy)).toEqual(bytes);
     await rename(copy, join(await createTestScratch("drop-"), h.drag.path));
     expect(await readFile(join(h.workspace.rootPath, h.drag.path))).toEqual(bytes);
@@ -331,11 +337,47 @@ describe("registered workspace file handlers", () => {
     await h.invoke(channel, h.drag);
     const [cancelled] = h.startDrag.mock.calls[2]!;
     await expect(stat(cancelled)).rejects.toMatchObject({ code: "ENOENT" });
+    h.startDrag.mockImplementationOnce(() => {
+      throw new Error("Missing drag icon");
+    });
+    await expect(h.invoke(channel, h.drag)).rejects.toThrow("icon");
+    const [failed] = h.startDrag.mock.calls[3]!;
+    await expect(stat(failed)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readFile(second)).toEqual(bytes);
     await removeMarkedCopies(h.markedCopies);
     await expect(stat(second)).rejects.toMatchObject({ code: "ENOENT" });
     expect(h.openPath).not.toHaveBeenCalled();
     expect(h.saveDialog).not.toHaveBeenCalled();
+  });
+
+  it("refuses a staged PDF in another window but accepts the saved copy", async () => {
+    const from = await harness();
+    const to = await harness();
+    from.drag.path = "Floor plan (2).PDF";
+    const bytes = Buffer.alloc(2 * 1024 * 1024, " ");
+    bytes.write("%PDF-1.7\n");
+    bytes.write("%%EOF\n", bytes.length - 6);
+    await from.placeFile(bytes);
+    await from.invoke(workspaceFileOperations.dragCanvasFile.channel, from.drag);
+    const [copy] = from.startDrag.mock.calls[0]!;
+    expect(basename(copy)).toBe(from.drag.path);
+    expect(isStagedDragCopy(copy)).toBe(true);
+    const drop = (path: string) =>
+      to.invoke(workspaceFileOperations.importWorkspaceFiles.channel, {
+        workspaceId: to.workspace.workspaceId,
+        droppedPaths: [path],
+        canvas: true,
+      });
+    await expect(drop(copy)).resolves.toMatchObject({
+      imported: [],
+      skippedSources: [{ path: from.drag.path, reason: "workspace-data" }],
+    });
+    const saved = join(await createTestScratch("saved-"), from.drag.path);
+    await rename(copy, saved);
+    await expect(drop(saved)).resolves.toMatchObject({ imported: [from.drag.path], skipped: 0 });
+    expect(sha256Hex(await readFile(join(to.workspace.rootPath, from.drag.path)))).toBe(
+      sha256Hex(bytes),
+    );
   });
 
   it("skips staging on release and rechecks file origin if a received workspace appeared during the read", async () => {
@@ -344,7 +386,7 @@ describe("registered workspace file handlers", () => {
     const nested = join(h.workspace.rootPath, "Studio");
     await mkdir(nested);
     h.drag.path = "Studio/" + h.drag.path;
-    const bytes = await h.placePicture();
+    const bytes = await h.placeFile();
     const head = { path: h.drag.path, objectId: "object-" + h.drag.path, sha256: sha256Hex(bytes) };
     h.readLocalAssetHead.mockImplementationOnce(async () => {
       h.pressed.mockReturnValue(false);
@@ -370,7 +412,7 @@ describe("registered workspace file handlers", () => {
     const h = await harness();
     const { channel } = workspaceFileOperations.dragCanvasFile;
     const { drag } = h;
-    await h.placePicture();
+    await h.placeFile();
     await expect(h.invoke(channel, drag, false)).rejects.toThrow("untrusted");
     for (const changed of [
       { workspaceId: "foreign" },
@@ -408,7 +450,7 @@ describe("registered workspace file handlers", () => {
     h.workspace.shareView = {} as Workspace["shareView"];
     await expect(h.invoke(channel, drag)).rejects.toThrow("private");
     const other = await harness("draft");
-    await other.placePicture();
+    await other.placeFile();
     await expect(other.invoke(channel, other.drag)).rejects.toThrow("Main");
     expect(h.startDrag).not.toHaveBeenCalled();
     expect(other.startDrag).not.toHaveBeenCalled();
@@ -418,7 +460,7 @@ describe("registered workspace file handlers", () => {
     const h = await harness();
     const { rootPath } = h.workspace;
     const { channel } = workspaceFileOperations.dragCanvasFile;
-    const bytes = await h.placePicture();
+    const bytes = await h.placeFile();
     await mkdir(join(rootPath, ".dohc"), { recursive: true });
     const files = join(rootPath, ".dohc/files.toml");
     await writeFile(files, '[[rule]]\npath = "Site plan.png"\ntracked = false');

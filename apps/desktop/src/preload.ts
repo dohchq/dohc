@@ -114,7 +114,12 @@ const operations = operationTablesBridge(invoke);
 const bridge: DohcDesktopBridge = {
   ...windowEventBridge(windowEvents, subscribe),
   ...operations,
-  dragCanvasFile: canvasDragGesture(document, operations.dragCanvasFile),
+  dragCanvasFile: canvasDragGesture(
+    document,
+    operations.dragCanvasFile,
+    (file) => webUtils.getPathForFile(file),
+    process.platform,
+  ),
   platform: process.platform,
   isAlpha: isAlphaBuildFromArgv(process.argv),
   ...machineProfileFromArgv(process.argv),
