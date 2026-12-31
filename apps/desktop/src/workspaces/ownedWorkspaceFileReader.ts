@@ -135,7 +135,10 @@ export function createOwnedWorkspaceFileReader(input: {
     const prepared = await prepareRead(path);
     // A picture selected for export must be the visible local path we checked.
     // Decide on the same prepared read so a link cannot redirect it afterwards.
-    if (restrictTo === "exact-local" && (prepared.kind !== "local" || prepared.source.path !== path))
+    if (
+      restrictTo === "exact-local" &&
+      (prepared.kind !== "local" || prepared.source.path !== path)
+    )
       throw new Error("Choose the original picture in this home, outside any received share.");
     if (prepared.kind === "local") {
       const source = await prepared.source.readAsset();

@@ -120,7 +120,9 @@ test("@canvas-round-trip compare an offline reader’s reply", async ({ page: re
     await button("Fit to canvas").click();
     await cameraStill(page);
     for (const title of ["Postcard", "Reply"]) {
-      await canvasWidget(page, title).locator(".cv-grip").click({ modifiers: ["Shift"] });
+      await canvasWidget(page, title)
+        .locator(".cv-grip")
+        .click({ modifiers: ["Shift"] });
     }
     await button("Compare").click();
     const comparison = page.getByRole("dialog", { name: "Compare notes" });

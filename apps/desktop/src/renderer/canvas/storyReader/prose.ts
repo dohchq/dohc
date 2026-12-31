@@ -18,7 +18,7 @@ export function prose(markdown: string, title: string): string {
   const lines = markdown.trim().split(/\r\n?|\n/);
   const lead = lines[0]?.match(/^#\s+(.+)/);
   const blocks = [`<h2 dir="auto">${lead ? inline(lead[1]!) : escapeHtml(title)}</h2>`];
-  for (let i = lead ? 1 : 0; i < lines.length; ) {
+  for (let i = lead ? 1 : 0; i < lines.length;) {
     const line = lines[i++]!;
     if (!line.trim()) continue;
     const heading = line.match(/^#{1,6}\s+(.+)/);
