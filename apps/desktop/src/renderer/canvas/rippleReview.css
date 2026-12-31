@@ -1,0 +1,170 @@
+.cv-ripple-find {
+  display:flex;
+  gap:9px;
+  align-items:center;
+  padding:10px 13px;
+  text-align:left;
+  font-size:13px;
+  font-weight:600;
+  background:color-mix(in srgb,var(--present) 9%,var(--cv-card));
+  color:var(--present);
+  border-radius:12px;
+  cursor:pointer;
+  & svg {flex:none}
+  & span {overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+  &:hover:enabled {box-shadow:inset 0 0 0 1px currentColor}
+}
+.cv-ripple-return {
+  position:absolute;
+  z-index:11;
+  top:14px;
+  left:50%;
+  transform:translateX(-50%);
+  display:flex;
+  align-items:center;
+  gap:4px;
+  padding:4px;
+  border-radius:18px;
+  white-space:nowrap;
+  -webkit-app-region:no-drag;
+  & .cv-ripple-find {
+    background:var(--cv-ink);
+    color:var(--cv-card);
+    &:hover:enabled {opacity:.85}
+  }
+  & button:focus-visible {outline:2px solid var(--cv-accent)}
+}
+@media (max-width:1020px) {
+  .cv-ripple-return {top:auto;bottom:80px}
+}
+.cv-time.cv-ripple {
+  --dock:min(470px, max(390px, 38vw), calc(100vw - 24px));
+  --fresh:color-mix(in srgb,var(--present) 13%,var(--cv-card));
+  overflow-wrap:anywhere;
+  & .cv-time-desk {--top:max(48px, calc((100vh - 740px) / 2))}
+  & :is(small, .cv-ripple-summary p, details) {
+    font-size:12px;
+    line-height:1.4;
+    color:var(--cv-muted);
+  }
+  & summary {color:var(--past);cursor:pointer}
+  & p[role="alert"] {color:var(--past);font-size:13px;font-weight:600}
+  & footer {display:flex;align-items:center;gap:12px;justify-content:space-between}
+  & footer .cv-btn {background:var(--cv-card)}
+}
+.cv-ripple-change {
+  & > div {display:flex;align-items:center;gap:10px;margin-top:6px}
+  & svg {flex:none;color:var(--cv-muted)}
+  & ins, & del {
+    user-select:text;
+    font:19px/1.3 Georgia,serif;
+    padding:5px 10px;
+    border-radius:9px;
+    overflow:auto;
+    max-height:15vh;
+    white-space:pre-wrap;
+  }
+  & del {background:var(--amber);color:var(--past);text-decoration-thickness:1px}
+  & ins {background:var(--fresh);color:var(--present);text-decoration:none}
+}
+.cv-ripple-summary {
+  display:grid;
+  gap:4px;
+  & strong {font-size:14px;font-weight:600}
+  & details {max-height:18vh;overflow:auto}
+  & .cv-ripple-unchecked {
+    display:flex;
+    align-items:baseline;
+    justify-content:space-between;
+    gap:8px;
+    & summary {font-weight:600}
+    & .cv-btn {flex:none;color:var(--present);background:var(--fresh);font-size:12px}
+  }
+}
+.cv-ripple-field {position:absolute;inset:0;overflow:hidden}
+.cv-ripple-frame {
+  position:absolute;
+  color:var(--past);
+  outline:2px solid currentColor;
+  outline-offset:2px;
+  box-shadow:0 0 0 2px var(--rim);
+  pointer-events:none;
+  &[data-resolved] {color:var(--present)}
+  & button {
+    position:absolute;
+    top:-13px;
+    left:12px;
+    white-space:nowrap;
+    box-shadow:0 3px 12px var(--cv-depth);
+    font-size:12px;
+    font-weight:600;
+    background:var(--amber);
+    border-radius:20px;
+    padding:5px 11px;
+    cursor:pointer;
+    pointer-events:auto;
+    &:hover {outline:1px solid currentColor}
+  }
+  &[data-resolved] button {background:var(--fresh)}
+}
+.cv-ripple .cv-ripple-list {
+  flex:1 1 auto;
+  min-height:145px;
+  overflow:auto;
+  overscroll-behavior:contain;
+  scroll-padding-block:4px;
+  & section {
+    background:var(--cv-card);
+    padding:12px 15px;
+    border-radius:15px;
+    & + section {margin-top:9px}
+  }
+  & h3 {display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600}
+  & :is(.cv-ripple-manual, [role=alert]) {margin-top:8px;font-size:13px}
+  & h3 .cv-btn {margin-left:auto;flex:none;color:var(--cv-muted)}
+  & h3 span {
+    display:grid;
+    place-items:center;
+    flex:none;
+    width:22px;
+    height:22px;
+    background:var(--amber);
+    color:var(--past);
+    font-size:12px;
+    border-radius:50%;
+  }
+  & .cv-btn {min-height:30px;font-size:12px;padding-inline:9px;gap:5px}
+}
+.cv-ripple-hit {
+  & + & {margin-top:10px;border-top:1px solid var(--cv-line)}
+  & p {white-space:pre-wrap;user-select:text;font:16px/1.45 Georgia,serif}
+  & mark {background:var(--amber);color:var(--past);border-radius:3px;outline:2px solid var(--amber)}
+  &[data-decision="changed"] mark {background:var(--fresh);color:var(--present);outline-color:var(--fresh)}
+  &[data-decision="kept"] mark {color:inherit;background:none;outline:none}
+  &:not([data-decision]) .cv-btn:first-child:not(:only-child) {
+    color:var(--present);
+    background:var(--fresh);
+    &:hover:enabled {box-shadow:inset 0 0 0 1px currentColor}
+  }
+}
+.cv-ripple-open {
+  display:flex;
+  align-items:center;
+  gap:5px;
+  padding:7px 0;
+  font-size:11px;
+  color:var(--cv-muted);
+  cursor:pointer;
+  &:hover:enabled {text-decoration:underline}
+}
+.cv-ripple-actions {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  margin-top:9px;
+  gap:6px;
+  & strong {display:flex;align-items:center;gap:5px;color:var(--present);font-size:12px}
+}
+@media (forced-colors:active) {
+  .cv-ripple-frame,.cv-ripple-hit mark {outline:2px solid Highlight}
+}

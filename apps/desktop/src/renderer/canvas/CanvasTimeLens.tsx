@@ -9,6 +9,7 @@ import {
   PanelLeft,
   PanelRight,
   RefreshCw,
+  Search,
   X,
 } from "lucide-react";
 import {
@@ -36,6 +37,10 @@ import { useShownWorkspaceId } from "../workspace/workspaceSession";
 import { canvasFolderLabel } from "./canvasPages";
 import { canLinkInRoom } from "./CanvasRoom";
 import { canSaveSibling, checkTakeLinks } from "./canvasTakeLinks";
+import { RippleReview, type ReviewMemory } from "./RippleReview";
+import { otherNotes, type Ripple } from "./rippleNotes";
+import { changedWording } from "./rippleWords";
+import { canPack } from "./storyFiles";
 import { world } from "./stageGeometry";
 import {
   compareSaves,
@@ -114,19 +119,63 @@ function Lens({ ctx, placements, camera, title, activeId, close }: Props) {
   });
   const [generation, refresh] = useState(0);
   const [revision, reread] = useState(0);
-  const scope = JSON.stringify([page?.id, page?.reference, path, generation]);
+  const [review, setReview] = useState<{
+    room: string;
+    change: Ripple;
+    memory: ReviewMemory;
+    view: "review" | "saves" | "line";
+  }>();
+  const scope = JSON.stringify([ctx.channel.id, page?.id, page?.reference, path, generation]);
+  const privateHere = ctx.directOpen && canLinkInRoom(ctx.channel);
+  // Reading a match changes the active widget. Only the original file and
+  // canvas determine whether this review is still available.
+  const original =
+    review &&
+    privateHere &&
+    review.room === ctx.channel.id &&
+    pages.find(
+      (p) =>
+        p.reference === review.change.source.reference &&
+        p.source.path === review.change.source.source.path &&
+        canPack(p),
+    );
+  if (review && !original) setReview(undefined);
+  function begin(change: Ripple) {
+    const prior = review?.change;
+    const same =
+      prior &&
+      prior.source.reference === change.source.reference &&
+      prior.source.source.path === change.source.source.path &&
+      saveKey(prior.save) === saveKey(change.save) &&
+      prior.latest === change.latest &&
+      prior.oldAt === change.oldAt &&
+      prior.newAt === change.newAt &&
+      prior.wording.before === change.wording.before &&
+      prior.wording.after === change.wording.after;
+    pick(change.source.id);
+    setReview({
+      room: ctx.channel.id,
+      change,
+      memory: same && review ? review.memory : { choices: new Map() },
+      view: "review",
+    });
+  }
   const recovery = useLensRecovery(ctx, close, JSON.stringify([scope, revision]));
   const { workspaceId } = ctx;
   useEffect(() => {
     const api = bridge();
+    function accessChanged() {
+      setReview(undefined);
+      refresh((n) => n + 1);
+    }
     const stop = api.onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== workspaceId) return;
       const named = event.paths ?? event.namedPaths;
       if (named?.some((p) => WORKSPACE_POLICY_PATHS.some((rule) => p.toLowerCase() === rule)))
-        refresh((n) => n + 1);
+        accessChanged();
       else if (!event.paths || (path && event.paths.includes(path))) reread((n) => n + 1);
     });
-    const account = api.onCloudSessionChanged(() => refresh((n) => n + 1));
+    const account = api.onCloudSessionChanged(accessChanged);
     return () => {
       stop();
       account();
@@ -148,6 +197,47 @@ function Lens({ ctx, placements, camera, title, activeId, close }: Props) {
     point ?? (bounds && { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
   const offPage = point && !pageAt(pages, world(camera, point));
   const swap = left ? "Move controls right" : "Move controls left";
+
+  const resume = review && original && (
+    <button
+      className="cv-ripple-find"
+      disabled={recovery.busy}
+      onClick={() => {
+        pick(original.id);
+        setReview({ ...review, view: "review" });
+      }}
+    >
+      <Search size={16} aria-hidden />
+      Return to review
+    </button>
+  );
+  if (review && original && review.view === "line") {
+    return (
+      <div className="cv-ripple-return cv-glass">
+        {resume}
+        <button className="cv-icon" aria-label="Close review" onClick={close}>
+          <X size={16} />
+        </button>
+      </div>
+    );
+  }
+  if (review && original && review.view === "review") {
+    const targets = otherNotes(review.change.source, pages);
+    return (
+      <RippleReview
+        ctx={ctx}
+        change={review.change}
+        memory={review.memory}
+        targets={targets}
+        camera={camera}
+        title={title}
+        left={left}
+        readLine={() => setReview({ ...review, view: "line" })}
+        back={() => setReview({ ...review, view: "saves" })}
+        close={close}
+      />
+    );
+  }
 
   return (
     <Overlay
@@ -220,6 +310,7 @@ function Lens({ ctx, placements, camera, title, activeId, close }: Props) {
             <X size={18} />
           </button>
         </header>
+        {resume}
         {!page || !center ? (
           <p role="status" className="cv-time-empty">
             Add a Markdown page from this home to see its saves. You can also make a note and come
@@ -248,6 +339,9 @@ function Lens({ ctx, placements, camera, title, activeId, close }: Props) {
                 camera={camera}
                 glass={{ field, center, left, offPage: !!offPage }}
                 recovery={recovery}
+                review={
+                  privateHere && canPack(page) && otherNotes(page, pages).length ? begin : undefined
+                }
               />
             )}
           </>
@@ -268,6 +362,7 @@ type Reading = {
   camera: Camera;
   glass: Glass;
   recovery: ReturnType<typeof useLensRecovery>;
+  review?: (change: Ripple) => void;
 };
 
 function Timeline(props: Reading) {
@@ -464,6 +559,27 @@ function Comparison(props: ComparisonProps) {
     if (document.activeElement === document.body) field.focus({ preventScroll: true });
   }, [range, offset]);
   const text = selection || earlier;
+  const canFind = !!(
+    props.review &&
+    part &&
+    save.moment.path === page.source.path &&
+    earlier.trim() &&
+    recent.trim()
+  );
+  // A hand-picked replacement belongs only to that exact Then selection.
+  const [replacement, setReplacement] = useState<{ range: SavedRange; from: number; to: number }>();
+  const picked = range && replacement?.range === range ? replacement : undefined;
+  const choices = useMemo(() => {
+    if (!canFind) return [];
+    if (!range) return changedWording.choices(earlier, recent);
+    const wording = changedWording(
+      earlier,
+      recent,
+      { from: range.start - offset, to: range.end - offset },
+      picked,
+    );
+    return wording ? [wording] : [];
+  }, [canFind, earlier, recent, range, offset, picked]);
   const bytes = useMemo(() => utf8ByteLength(text), [text]);
   const limit = WYSIWYG_MARKDOWN_THRESHOLD_BYTES;
   const what = selection ? "selection" : part ? "passage" : "page";
@@ -608,13 +724,45 @@ function Comparison(props: ComparisonProps) {
           <strong>Latest save</strong>
           <textarea
             aria-label="Latest saved text"
-            readOnly
+            aria-readonly="true"
+            readOnly={!canFind}
+            ref={canFind ? keepText : undefined}
             spellCheck={false}
             value={recent}
             placeholder={part ? "Removed since this save" : "Empty page"}
+            onChange={(event) => {
+              event.currentTarget.value = recent;
+            }}
+            onSelect={({ currentTarget: t }) => {
+              if (!canFind || !range) return;
+              setReplacement(
+                t.selectionStart === t.selectionEnd
+                  ? undefined
+                  : { range, from: t.selectionStart, to: t.selectionEnd },
+              );
+            }}
           />
         </label>
       </div>
+      {!!choices.length && part && (
+        <PhrasePicker
+          key={"phrase-" + String(!!range) + change}
+          choices={choices}
+          disabled={recovery.busy}
+          find={(wording) => {
+            if (canPack(page))
+              props.review?.({
+                source: page,
+                save,
+                past,
+                latest,
+                wording,
+                oldAt: part.offset + wording.from,
+                newAt: part.latestOffset + (wording.latestFrom ?? wording.from),
+              });
+          }}
+        />
+      )}
       {links ? (
         <p className="cv-time-hint" id={linkHint} role="status">
           {beside
@@ -622,7 +770,7 @@ function Comparison(props: ComparisonProps) {
             : "The new note will be in this canvas’s folder. Relative links and images may open different files."}
         </p>
       ) : (
-        <p className="cv-time-hint">{hint}</p>
+        <p className="cv-time-hint">{canFind ? phraseHint(choices, !!range, !!picked) : hint}</p>
       )}
       {!!index &&
         (bytes > limit ? (
@@ -633,6 +781,70 @@ function Comparison(props: ComparisonProps) {
         ) : (
           <PullOut {...pull} />
         ))}
+    </>
+  );
+}
+
+type Phrase = NonNullable<ReturnType<typeof changedWording>>;
+
+function phraseHint(choices: Phrase[], selected: boolean, paired: boolean) {
+  if (selected && choices.length) {
+    const { before, after } = choices[0]!;
+    return (
+      <>
+        <bdi>{before}</bdi> → <bdi>{after}</bdi>. Select words in Latest save to adjust.
+      </>
+    );
+  }
+  if (choices.length) return "Select words in Then to adjust the phrase or recover a passage.";
+  if (paired) return "Select whole words on one line in each save. Include units with numbers.";
+  if (selected) return "Select the matching phrase in Latest save to search other notes.";
+  return "To search other notes, select a phrase in Then and its replacement in Latest save.";
+}
+
+function PhrasePicker({
+  choices,
+  disabled,
+  find,
+}: {
+  choices: Phrase[];
+  disabled: boolean;
+  find(wording: Phrase): void;
+}) {
+  const [index, choose] = useState(-1);
+  const wording = choices[choices.length === 1 ? 0 : index];
+  return (
+    <>
+      {choices.length > 1 && (
+        <select
+          aria-label="Change to find in other notes"
+          value={index}
+          disabled={disabled}
+          onChange={(event) => choose(Number(event.currentTarget.value))}
+        >
+          <option value={-1} disabled>
+            Choose a phrase to find in other notes
+          </option>
+          {choices.map((choice, i) => (
+            <option key={choice.from} value={i}>
+              {choice.before} → {choice.after}
+            </option>
+          ))}
+        </select>
+      )}
+      {wording && (
+        <button
+          className="cv-ripple-find"
+          aria-label={"Find “" + wording.before + "” in other notes"}
+          disabled={disabled}
+          onClick={() => find(wording)}
+        >
+          <Search size={16} aria-hidden />
+          <span>
+            Find “<bdi>{wording.before}</bdi>” in other notes
+          </span>
+        </button>
+      )}
     </>
   );
 }
