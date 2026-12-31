@@ -8,6 +8,7 @@ import { revealInFileManagerLabel } from "../../workspaces/explorerMenu";
 import { bridge } from "../bridge";
 import { documentVersionKey } from "../documentVersionKey";
 import { assetUrl } from "../editor/imageSrc";
+import { PrivatePaper, type PaperSource } from "../editor/useSlipHost";
 import type { HeadingTarget, PageEditor, ScrollTarget } from "../MarkdownView";
 import { MediaFile } from "../MediaFile";
 import { ImageView } from "../ImageView";
@@ -229,8 +230,9 @@ export function FileWidget({
   inUse,
   showing,
   onTryPicture,
+  paper,
   ...props
-}: Props & { inUse: boolean; showing: boolean; onTryPicture?: () => void }) {
+}: Props & { inUse: boolean; showing: boolean; onTryPicture?: () => void; paper?: PaperSource }) {
   const { ctx, path } = props;
   const reveal = useRevealFile(ctx, path);
   const [opened, setOpened] = useState(typeof IntersectionObserver === "undefined");
@@ -267,7 +269,9 @@ export function FileWidget({
       {props.sync && <p className="cv-file-sync">{largeFileNote(props.sync)}</p>}
       {opened && office && <OfficeActions ctx={ctx} path={path} />}
       {opened ? (
-        <CanvasFile {...props} followed />
+        <PrivatePaper.Provider value={paper ?? null}>
+          <CanvasFile {...props} followed />
+        </PrivatePaper.Provider>
       ) : (
         <WaitingFile workspaceId={ctx.workspaceId} path={path} showing={showing} onOpen={onOpen} />
       )}

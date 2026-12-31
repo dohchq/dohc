@@ -1,0 +1,105 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  --ink: #203a36;
+  --teal: #106552;
+  --muted: #50665f;
+  --line: #c1d0c5;
+  --paper: #fffef8;
+  margin: 0;
+  color: var(--ink);
+  background: radial-gradient(#ccd6ce 0.8px, transparent 1px) 0 0 / 16px 16px, #edf0e9;
+  font: 15px/1.5 system-ui, sans-serif;
+}
+main {
+  display: grid;
+  grid-template-areas: "head head" "page table";
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 24px;
+  width: min(1150px, 94%);
+  margin: clamp(24px, 5vw, 60px) auto;
+  align-items: start;
+}
+header { grid-area: head; }
+.brand, .bar { display: flex; align-items: center; gap: 10px; color: var(--teal); flex-wrap: wrap; }
+small {
+  margin-left: auto;
+  border: 1px solid;
+  padding: 3px 14px;
+  border-radius: 50%;
+  rotate: -7deg;
+  font: 12px/1.6 monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+}
+h1 { font: 400 clamp(36px, 6vw, 64px)/1.1 Georgia, serif; letter-spacing: -0.04em; margin: 24px 0 8px; }
+h2 { font: 600 18px/1.35 system-ui, sans-serif; margin: 0; }
+p { margin: 0; overflow-wrap: anywhere; }
+header p { font-size: 17px; }
+.hint { margin: 10px 0; color: var(--muted); font-size: 13px; }
+section { padding: clamp(16px, 3vw, 30px); border-radius: 6px; box-shadow: 0 8px 24px -12px #203a364f; }
+#page { grid-area: page; background: var(--paper); }
+#table { grid-area: table; background: white; position: sticky; top: 16px; max-height: calc(100dvh - 32px); overflow: auto; }
+#table h2 { margin-bottom: 12px; }
+button {
+  font: inherit;
+  background: var(--teal);
+  color: white;
+  border: none;
+  border-radius: 8px;
+  padding: 9px 16px;
+  cursor: pointer;
+}
+button:hover { filter: brightness(1.15); }
+button:disabled { color: var(--muted); background: #e5ebe5; cursor: default; }
+:focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; }
+.light { background: #e5efe6; color: var(--teal); }
+#choose, #save { margin-top: 16px; }
+#print { margin-left: auto; }
+canvas { display: block; max-width: 100%; max-height: 45vh; margin: 16px auto; }
+details { margin-top: 20px; padding-top: 14px; border-top: 1px dashed var(--line); }
+summary { font-weight: 600; cursor: pointer; color: var(--teal); }
+label { display: block; margin-top: 12px; }
+textarea { width: 100%; padding: 10px; border: 1px solid var(--line); margin: 10px 0; resize: vertical; font: 14px/1.6 monospace; }
+[role="status"]:not(:empty) { margin-top: 16px; color: var(--teal); font-weight: 600; }
+#review { margin-top: 22px; }
+ol { margin: 0; padding: 0; list-style: none; }
+li { display: flex; align-items: center; gap: 16px; padding: 14px 0; border-top: 1px dashed var(--line); }
+li p { font: 18px/1.5 Georgia, serif; white-space: pre-wrap; min-width: 0; }
+#order span { color: var(--teal); font: 13px/1.5 monospace; min-width: 6ch; }
+#slips { margin-top: 20px; }
+#slips button {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  justify-items: center;
+  padding: 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  font: 12px/1.4 monospace;
+  background: white;
+  color: var(--ink);
+}
+#slips button:hover { outline: 1px solid var(--teal); }
+@media screen {
+  #slips button[aria-pressed="true"] { border-color: var(--teal); background: #e5efe6; }
+  #slips button[aria-pressed="true"] b { position: relative; }
+  #slips button[aria-pressed="true"] b::after { content: "✓"; color: var(--teal); position: absolute; top: 100%; left: 50%; transform: translateX(-50%); }
+}
+#slips img { width: 22mm; height: 22mm; }
+#slips b { font-size: 17px; grid-column: 2; grid-row: 1 / 3; padding-inline: 5px; }
+@media screen and (max-width: 800px) {
+  main { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "table" "page"; }
+  #table { position: static; max-height: none; }
+}
+@page { size: portrait; margin: 12mm; }
+@media print {
+  body { background: white; color: black; }
+  main, #page { display: block; margin: 0; padding: 0; width: auto; box-shadow: none; background: white; }
+  header, #tools, #table { display: none; }
+  #slips { margin: 0; }
+  #slips li { break-inside: avoid; border-color: #777; }
+  #slips button { outline: none !important; filter: none; color: black; border-color: transparent; }
+}
+.measuring #slips { width: 180mm; }

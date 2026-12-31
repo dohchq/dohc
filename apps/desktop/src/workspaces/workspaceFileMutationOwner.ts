@@ -398,13 +398,15 @@ export function createWorkspaceFileMutationOwner<
       return await runAdmittedMutation(
         event,
         request,
-        async ({ input, workspace, receivedShare }) => {
+        async ({ input, workspace, receivedShare, capture }) => {
           if (receivedShare) throw new Error(SHARE_VIEW_EMPTY_FOLDER_REFUSAL);
           assertWritableWorkspace(workspace);
           return withStaleSensitiveWorkspaceOperation(workspace.rootPath, async () => {
-            const path = await createFolder(workspace.rootPath, input.relativePath, {
-              exclusive: input.exclusive,
-            });
+            const create = () =>
+              createFolder(workspace.rootPath, input.relativePath, {
+                exclusive: input.exclusive,
+              });
+            const path = await inCreateVersion(capture, input.expectedVersionId, create);
             dependencies.onPathSetChanged?.(workspace.workspaceId);
             return CreateWorkspaceFileResult.parse({ path });
           });
@@ -869,6 +871,25 @@ async function saveTextAs(
   }
 }
 
+// Directory creation is already a mutation, including parents made while
+// preparing a file. Only hold the capture chain for the disk operation here.
+async function inCreateVersion<T>(
+  capture: MutationCapture | null,
+  expectedVersionId: string | undefined,
+  operation: () => Promise<T>,
+): Promise<T> {
+  if (expectedVersionId === undefined) return operation();
+  if (!capture) throw historyUnavailable();
+  return capture.withOpenVersion(
+    async (open) => {
+      if (open === null) throw historyUnavailable();
+      if (open !== expectedVersionId) throw new AuthoredVersionChangedError();
+      return operation();
+    },
+    { confirmInitial: true },
+  );
+}
+
 // Creates the person's new file through the engine, or on the disk where the
 // engine does not record it. Answers the path as spelled and normalized.
 async function createFileAs(
@@ -880,7 +901,9 @@ async function createFileAs(
   signal: AbortSignal,
 ): Promise<string> {
   const { relativePath, initialText, exclusive, expectedVersionId } = input;
-  const { normalized, target } = await prepareNewFile(rootPath, relativePath, initialText);
+  const { normalized, target } = await inCreateVersion(capture, expectedVersionId, () =>
+    prepareNewFile(rootPath, relativePath, initialText),
+  );
   const create = () => createFile(rootPath, relativePath, initialText, { exclusive });
   try {
     const path = await withOrderedWorkspaceTargetPathInLease(rootPath, lease, target, async () => {
@@ -893,10 +916,7 @@ async function createFileAs(
       if (expectedVersionId === undefined) return null;
       // A new file has no previous hash to check. Keep the file's turn and the
       // confirmed version through the disk create when History couldn't take it.
-      if (!capture) throw historyUnavailable();
-      return capture.withOpenVersion(async (open) => {
-        if (open === null) throw historyUnavailable();
-        if (open !== expectedVersionId) throw new AuthoredVersionChangedError();
+      return inCreateVersion(capture, expectedVersionId, async () => {
         await stillChecked(rootPath, target);
         return create();
       });

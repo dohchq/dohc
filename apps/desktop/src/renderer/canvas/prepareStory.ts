@@ -1,5 +1,6 @@
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
+import { CURRENT_READING, markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { isMain } from "../../canvasLayout";
 import { bridge } from "../bridge";
 import { canLinkInRoom } from "./CanvasRoom";
@@ -7,7 +8,7 @@ import { playRoute, type PlayEdge } from "./canvasPlayModel";
 import { readTakeNotes, sections } from "./canvasTakeNotes";
 import type { PortableStory, StoryStop } from "./portableStory";
 import { storyPicture } from "./storyPicture";
-import { ownedPage } from "./timeLens";
+import { ownedPage, pageSaves, savedText } from "./timeLens";
 import type { CanvasContext } from "./types";
 import { canPack, type StoryFile } from "./storyFiles";
 
@@ -32,6 +33,7 @@ export async function verifyStoryFiles(
   ctx: CanvasContext,
   files: readonly StoryFile[],
   signal: AbortSignal,
+  purpose: "play" | "export" = "export",
 ) {
   if (
     !ctx.directOpen ||
@@ -53,7 +55,11 @@ export async function verifyStoryFiles(
   if (activeVersionId !== "main" || !room || !canLinkInRoom(room) || visibility.status !== "ready")
     throw Error("Couldn’t confirm this canvas is private and available. Open it again to check.");
   const visible = prepareVisibilityPolicy(visibility.rules, visibility.ignoresCase);
-  const present = new Set(listing.files.filter((f) => f.kind === "file").map((f) => f.path));
+  const present = new Set(
+    listing.files
+      .filter((f) => f.kind === "file" && visible(f.path).visibility === "visible")
+      .map((f) => f.path),
+  );
   for (let i = 0; i < files.length; i += 16) {
     signal.throwIfAborted();
     const batch = files.slice(i, i + 16);
@@ -68,7 +74,9 @@ export async function verifyStoryFiles(
     } of batch) {
       const link = links.find((l) => l.reference === reference);
       const policy = visible(path);
-      if (policy.visibility !== "visible" || policy.export !== "included")
+      if (policy.visibility !== "visible")
+        throw Error("A file is no longer visible. Check the canvas and choose again.");
+      if (purpose === "export" && policy.export !== "included")
         throw Error(
           "This home leaves “" +
             fileDisplayName(path) +
@@ -83,6 +91,44 @@ export async function verifyStoryFiles(
         throw Error("A file moved or became unavailable. Check the canvas and choose again.");
     }
   }
+  // Keep uses this same listing to check the new page's name and privacy.
+  return { present, policy: visible, folders: listing.folders ?? ctx.folders };
+}
+
+// A local note can be seeded again from its Markdown on the next launch.
+// Use the saved revision that survives that transition. Don't bind a print
+// to the previous save while the words on screen are still settling.
+export async function paperRevision(
+  ctx: CanvasContext,
+  file: StoryFile,
+  signal: AbortSignal,
+  objectId: string,
+  markdown: string,
+) {
+  await verifyStoryFiles(ctx, [file], signal);
+  const { workspaceId } = ctx;
+  const unavailable = Error("Wait for this note to finish saving, then try again.");
+  const result = await bridge().listEngineMoments({ workspaceId, objectId, limit: 50 });
+  signal.throwIfAborted();
+  if ("status" in result || result.activeVersionId !== "main") throw unavailable;
+  const moment = pageSaves(result.moments, objectId)[0];
+  if (!moment || moment.path !== file.source.path) throw unavailable;
+  const detail = await bridge().readEngineMoment({ workspaceId, momentId: moment.id });
+  signal.throwIfAborted();
+  if ("status" in detail && detail.status === "policy-unreadable") throw unavailable;
+  const saved = savedText({ moment }, detail.moment);
+  if (saved == null) throw unavailable;
+  // The original file may still have its own spelling or no final newline.
+  // Compare it as the editor reads it, without rewriting the original bytes.
+  if (saved !== markdown) {
+    const reopened = markdownToYDoc(saved, CURRENT_READING);
+    try {
+      if (yDocToMarkdown(reopened) !== markdown) throw unavailable;
+    } finally {
+      reopened.destroy();
+    }
+  }
+  return moment.id;
 }
 
 export async function prepareStory(
