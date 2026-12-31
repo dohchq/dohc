@@ -34,7 +34,15 @@ import { dirnameOf } from "../path";
 import { useShownWorkspaceId } from "../workspace/workspaceSession";
 import { canvasFolderLabel } from "./canvasPages";
 import { world } from "./stageGeometry";
-import { compareSaves, onScreen, ownedPage, pageAt, type LensPage, type Save } from "./timeLens";
+import {
+  compareSaves,
+  onScreen,
+  ownedPage,
+  pageAt,
+  saveKey,
+  type LensPage,
+  type Save,
+} from "./timeLens";
 import { useLensRecovery, useTimeLensHistory } from "./useTimeLens";
 import type { Camera, CanvasContext, Placement, Point } from "./types";
 import "./timeLens.css";
@@ -102,20 +110,18 @@ function Lens({ ctx, placements, camera, title, activeId, close }: Props) {
     return bounds.x + bounds.width / 2 > window.innerWidth / 2;
   });
   const [generation, refresh] = useState(0);
+  const [revision, reread] = useState(0);
   const scope = JSON.stringify([page?.id, page?.reference, path, generation]);
-  const recovery = useLensRecovery(ctx, close, scope);
+  const recovery = useLensRecovery(ctx, close, JSON.stringify([scope, revision]));
   const { workspaceId } = ctx;
   useEffect(() => {
     const api = bridge();
     const stop = api.onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== workspaceId) return;
-      if (
-        !event.paths ||
-        event.paths.some(
-          (p) => p === path || WORKSPACE_POLICY_PATHS.some((rule) => p.toLowerCase() === rule),
-        )
-      )
+      const named = event.paths ?? event.namedPaths;
+      if (named?.some((p) => WORKSPACE_POLICY_PATHS.some((rule) => p.toLowerCase() === rule)))
         refresh((n) => n + 1);
+      else if (!event.paths || (path && event.paths.includes(path))) reread((n) => n + 1);
     });
     const account = api.onCloudSessionChanged(() => refresh((n) => n + 1));
     return () => {
@@ -232,6 +238,7 @@ function Lens({ ctx, placements, camera, title, activeId, close }: Props) {
             {!recovery.blocked && (
               <Timeline
                 key={scope}
+                revision={revision}
                 workspaceId={workspaceId}
                 page={page}
                 name={title(page)}
@@ -251,6 +258,7 @@ function Lens({ ctx, placements, camera, title, activeId, close }: Props) {
 
 type Glass = { field: HTMLDivElement | null; center: Point; left: boolean; offPage: boolean };
 type Reading = {
+  revision: number;
   workspaceId: string;
   page: LensPage;
   name: string;
@@ -261,8 +269,13 @@ type Reading = {
 
 function Timeline(props: Reading) {
   const { page, workspaceId, recovery, glass } = props;
-  const history = useTimeLensHistory(workspaceId, page.source.path);
-  const { points, choose, index, save, message, older, latest, past } = history;
+  const history = useTimeLensHistory(workspaceId, page.source.path, props.revision);
+  const { points, index, save, message, older, latest, past } = history;
+  const [range, select] = useState<SavedRange>();
+  function choose(next: number) {
+    if (next !== index) select(undefined);
+    history.choose(next);
+  }
   const end = points.length - 1;
   const busy = recovery.busy;
   const amount = useRef(0);
@@ -270,9 +283,13 @@ function Timeline(props: Reading) {
   const scrubber = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
     const input = scrubber.current;
-    if (end > 0 && input?.closest(".cv-time") === document.activeElement)
+    if (
+      end > 0 &&
+      (input?.closest(".cv-time") === document.activeElement ||
+        (!range && document.activeElement === document.body))
+    )
       input?.focus({ preventScroll: true });
-  }, [end]);
+  }, [end, range]);
   function wheel(event: WheelEvent | globalThis.WheelEvent) {
     if (event.ctrlKey || busy || end <= 0) return;
     const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
@@ -362,8 +379,10 @@ function Timeline(props: Reading) {
         </>
       ) : (
         <Comparison
-          key={index}
+          key={saveKey(save)}
           {...props}
+          range={range?.key === saveKey(save) ? range : undefined}
+          select={select}
           save={save}
           past={past}
           latest={latest}
@@ -375,7 +394,17 @@ function Timeline(props: Reading) {
   );
 }
 
+type SavedRange = {
+  key: string;
+  start: number;
+  end: number;
+  direction: HTMLTextAreaElement["selectionDirection"];
+  whole: boolean;
+};
+
 type ComparisonProps = Reading & {
+  range?: SavedRange;
+  select(range?: SavedRange): void;
   save: Save;
   past: string;
   latest: string;
@@ -394,19 +423,43 @@ function keepText(input: HTMLTextAreaElement | null) {
 }
 
 function Comparison(props: ComparisonProps) {
-  const { past, latest, save, index, end, glass, recovery, page, name, camera } = props;
+  const { past, latest, save, index, end, glass, recovery, page, name, camera, range, select } =
+    props;
   const { passages, large } = useMemo(() => compareSaves(past, latest), [past, latest]);
-  const [whole, setWhole] = useState(false);
-  const [change, setChange] = useState(() =>
-    Math.max(
-      0,
-      passages.findIndex((p) => p.past.trim()),
-    ),
+  // Edits to the latest page can split or merge a diff. Anchor a selection
+  // to the saved page, falling back to full text when the diff no longer
+  // contains it. No selected text is carried across the access recheck.
+  const [initial] = useState(
+    () =>
+      range &&
+      passages.findIndex((p) => range.start >= p.offset && range.end <= p.offset + p.past.length),
   );
-  const [selection, select] = useState("");
+  const [whole, setWhole] = useState(!!range?.whole || initial === -1);
+  const [change, setChange] = useState(() =>
+    initial !== undefined && initial >= 0
+      ? initial
+      : Math.max(
+          0,
+          passages.findIndex((p) => p.past.trim()),
+        ),
+  );
   const part = !whole && passages[change];
   const earlier = part ? part.past : past;
   const recent = part ? part.latest : latest;
+  const offset = part ? part.offset : 0;
+  const selection = range
+    ? earlier.replace(/\r\n?/g, "\n").slice(range.start - offset, range.end - offset)
+    : "";
+  const input = useRef<HTMLTextAreaElement | null>(null);
+  useLayoutEffect(() => {
+    const field = input.current;
+    if (!range || !field) return;
+    const start = range.start - offset;
+    const end = range.end - offset;
+    if (field.selectionStart !== start || field.selectionEnd !== end)
+      field.setSelectionRange(start, end, range.direction);
+    if (document.activeElement === document.body) field.focus({ preventScroll: true });
+  }, [range, offset]);
   const text = selection || earlier;
   const bytes = useMemo(() => utf8ByteLength(text), [text]);
   const limit = WYSIWYG_MARKDOWN_THRESHOLD_BYTES;
@@ -454,7 +507,7 @@ function Comparison(props: ComparisonProps) {
             aria-pressed={!whole}
             onClick={() => {
               setWhole(false);
-              select("");
+              select();
             }}
           >
             Changes
@@ -464,7 +517,7 @@ function Comparison(props: ComparisonProps) {
             aria-pressed={whole}
             onClick={() => {
               setWhole(true);
-              select("");
+              select();
             }}
           >
             Full page
@@ -481,7 +534,7 @@ function Comparison(props: ComparisonProps) {
                 disabled={!change}
                 onClick={() => {
                   setChange(change - 1);
-                  select("");
+                  select();
                 }}
               >
                 <ChevronUp size={16} />
@@ -493,7 +546,7 @@ function Comparison(props: ComparisonProps) {
                 disabled={change === passages.length - 1}
                 onClick={() => {
                   setChange(change + 1);
-                  select("");
+                  select();
                 }}
               >
                 <ChevronDown size={16} />
@@ -510,7 +563,10 @@ function Comparison(props: ComparisonProps) {
             <textarea
               aria-label="Earlier text"
               aria-readonly="true"
-              ref={keepText}
+              ref={(field) => {
+                input.current = field;
+                return keepText(field);
+              }}
               spellCheck={false}
               value={earlier}
               placeholder="No text here yet"
@@ -518,7 +574,17 @@ function Comparison(props: ComparisonProps) {
                 event.currentTarget.value = earlier;
               }}
               onSelect={({ currentTarget: t }) =>
-                select(earlier.replace(/\r\n?/g, "\n").slice(t.selectionStart, t.selectionEnd))
+                select(
+                  t.selectionStart === t.selectionEnd
+                    ? undefined
+                    : {
+                        key: saveKey(save),
+                        start: offset + t.selectionStart,
+                        end: offset + t.selectionEnd,
+                        direction: t.selectionDirection,
+                        whole: !part,
+                      },
+                )
               }
             />
           </label>

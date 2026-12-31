@@ -60,6 +60,9 @@ export function pageSaves(moments: EngineMomentRecord[], objectId: string) {
 
 export type Save = { moment: EngineMomentRecord; before?: boolean };
 
+export const saveKey = ({ moment, before }: Save) =>
+  JSON.stringify([moment.objectId, moment.id, !!before]);
+
 // The detail IPC doesn't normally include an object id. Bind its answer to
 // the exact permitted summary that was chosen, even after a rename.
 export function savedText(save: Save, detail: EngineMomentDetailRecord | null) {
@@ -79,7 +82,7 @@ export function savedText(save: Save, detail: EngineMomentDetailRecord | null) {
   return detail.afterBinary ? null : detail.afterText;
 }
 
-export type Passage = { past: string; latest: string };
+export type Passage = { past: string; latest: string; offset: number };
 
 // Keep the two sides of one edit together. Recoverable text must be a real,
 // contiguous passage. Never copy a diff's omission markers or treat the first
@@ -90,16 +93,22 @@ export function compareSaves(past: string, latest: string) {
   if (diff.degraded || diff.hiddenLines) return { passages, large: true };
   let removed: string[] = [];
   let added: string[] = [];
+  // Textarea offsets count UTF-16 units with every line ending normalized to LF.
+  let offset = 0;
   function flush() {
-    const passage = { past: removed.join("\n"), latest: added.join("\n") };
+    const passage = { past: removed.join("\n"), latest: added.join("\n"), offset };
     if (passage.past.trim() || passage.latest.trim()) passages.push(passage);
+    if (removed.length) offset += passage.past.length + 1;
     removed = [];
     added = [];
   }
   for (const line of diff.lines) {
     if (line.kind === "removed") removed.push(line.text);
     else if (line.kind === "added") added.push(line.text);
-    else flush();
+    else {
+      flush();
+      offset += line.text.length + 1;
+    }
   }
   flush();
   return { passages, large: false };

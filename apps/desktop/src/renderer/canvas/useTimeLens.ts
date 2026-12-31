@@ -13,7 +13,7 @@ import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { canLinkInRoom } from "./CanvasRoom";
 import { holdTypeAhead } from "./typeAhead";
-import { pageSaves, savedText, type Save } from "./timeLens";
+import { pageSaves, savedText, saveKey, type Save } from "./timeLens";
 import type { CanvasContext, Point } from "./types";
 
 const hidden = "History is hidden until dohc can read this home’s access rules.";
@@ -28,22 +28,29 @@ function visibilityFor(listing: ListWorkspaceFilesResult, path: string) {
   return policy(path).visibility === "visible" ? policy : null;
 }
 
-type Slice = { cursor: HistoryCursor; prior: EngineMomentRecord[]; objectId: string };
+type Slice = {
+  cursor: HistoryCursor;
+  prior: EngineMomentRecord[];
+  objectId: string;
+  revision: number;
+  depth: number;
+};
 
-// Mounted for one resolved page. Only read bodies for the newest save and
-// the one under the playhead, regardless of how many pages are on screen.
-export function useTimeLensHistory(workspaceId: string, path: string) {
+// Only the endpoints and the save under the playhead need bodies. Across
+// ordinary saves retain the playhead's identity, never the old text.
+export function useTimeLensHistory(workspaceId: string, path: string, revision: number) {
   const session = useWorkspaceSession();
-  const [slice, setSlice] = useState<Slice>();
-  const [chosen, choose] = useState<number>();
+  const [loaded, setSlice] = useState<Slice>();
+  const slice = loaded?.revision === revision ? loaded : undefined;
+  const [chosen, pin] = useState<string>();
   const timeline = useWorkspaceQuery(session, {
-    key: JSON.stringify([path, slice?.cursor]),
+    key: JSON.stringify([path, revision, slice?.cursor]),
     load: async (signal) => {
       const listing = await bridge().listWorkspaceFiles({ workspaceId, filePath: path });
       const visible = visibilityFor(listing, path);
       if (!visible) return { message: "This page is unavailable or hidden." };
       // File Inspector resolves an owned file's stable id through the same read.
-      for (const delay of [0, 100, 250, 500, 1000]) {
+      retry: for (const delay of [0, 100, 250, 500, 1000]) {
         if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
         signal.throwIfAborted();
         const file = await bridge().listFileChats({ workspaceId, path });
@@ -52,24 +59,41 @@ export function useTimeLensHistory(workspaceId: string, path: string) {
         const objectId = file.fileObjectId;
         if (!objectId) return { message: "History hasn’t recorded this page yet." };
         if (slice && slice.objectId !== objectId) return { message: unavailable };
-        const result = await bridge().listEngineMoments({
-          workspaceId,
-          objectId,
-          limit: 50,
-          ...(slice && { cursor: slice.cursor }),
-        });
-        signal.throwIfAborted();
-        if ("status" in result) {
-          if (result.status === "updating") continue;
-          return { message: hidden };
-        }
-        if (result.activeVersionId !== "main") return { message: unavailable };
-        const saves = [...(slice?.prior ?? []), ...pageSaves(result.moments, objectId)].filter(
+        let cursor = slice?.cursor;
+        let depth = slice?.depth ?? 0;
+        const saves = [...(slice?.prior ?? [])].filter(
           (m) => visible(m.path).visibility === "visible",
         );
-        const more = result.nextCursor
-          ? { cursor: result.nextCursor, prior: saves, objectId }
-          : undefined;
+        // A new save invalidates the cursor fence. Seek only as far as the
+        // reader has already gone, plus one page for a shifted boundary.
+        do {
+          const result = await bridge().listEngineMoments({
+            workspaceId,
+            objectId,
+            limit: 50,
+            ...(cursor && { cursor }),
+          });
+          signal.throwIfAborted();
+          if ("status" in result) {
+            if (result.status === "updating") continue retry;
+            return { message: hidden };
+          }
+          if (result.activeVersionId !== "main") return { message: unavailable };
+          saves.push(
+            ...pageSaves(result.moments, objectId).filter(
+              (m) => visible(m.path).visibility === "visible",
+            ),
+          );
+          cursor = result.nextCursor ?? undefined;
+          depth++;
+        } while (
+          !slice &&
+          cursor &&
+          depth <= (loaded?.depth ?? 0) + 1 &&
+          chosen &&
+          !saves.some((moment) => saveKey({ moment }) === chosen)
+        );
+        const more = cursor ? { cursor, prior: saves, objectId, revision, depth } : undefined;
         const head = saves[0];
         if (!head) return { message: "No saved page text here yet.", more };
         const read = await bridge().readEngineMoment({ workspaceId, momentId: head.id });
@@ -77,23 +101,42 @@ export function useTimeLensHistory(workspaceId: string, path: string) {
         const latest = savedText({ moment: head }, read.moment);
         if (latest === null) return { message: unavailable };
         const points: Save[] = saves.map((moment) => ({ moment }));
+        if (more) return { points, latest, more };
         // A home can start recording with an edit. Its preimage has no
         // timestamp of its own, so explicitly label it "Before".
-        const before = savedText({ moment: head, before: true }, read.moment);
-        if (!more && points.length === 1 && before !== null && before !== latest)
-          points.push({ moment: head, before: true });
-        return { points, latest, before, more };
+        const oldest = saves[saves.length - 1]!;
+        signal.throwIfAborted();
+        const first =
+          oldest === head
+            ? read
+            : await bridge().readEngineMoment({ workspaceId, momentId: oldest.id });
+        if ("status" in first && first.status === "policy-unreadable") return { message: hidden };
+        const after = savedText({ moment: oldest }, first.moment);
+        const before = savedText({ moment: oldest, before: true }, first.moment);
+        if (before !== null && before !== after) points.push({ moment: oldest, before: true });
+        return { points, latest, before, after, oldest };
       }
       return { message: catchingUp };
     },
   });
   const data = timeline.value;
   const points = data?.points ?? [];
-  const index = Math.min(chosen ?? 1, Math.max(0, points.length - 1));
+  const pinned = points.findIndex((p) => saveKey(p) === chosen);
+  const index = pinned >= 0 ? pinned : points.length > 1 ? 1 : 0;
   const save = points[index];
+  useLayoutEffect(() => {
+    if (save) pin(saveKey(save));
+  }, [save]);
+  const cached = save?.before
+    ? data?.before
+    : index === 0
+      ? data?.latest
+      : save?.moment === data?.oldest
+        ? data?.after
+        : undefined;
   const body = useWorkspaceQuery(session, {
-    key: JSON.stringify([path, save?.moment.id, save?.before, index === 0]),
-    manual: !save || index === 0 || save.before,
+    key: JSON.stringify([path, revision, save && saveKey(save), cached !== undefined]),
+    manual: !save || cached !== undefined,
     load: async (signal) => {
       // Scrubbing quickly should not send an IPC for every tick crossed.
       await new Promise((resolve) => setTimeout(resolve, 55));
@@ -106,7 +149,7 @@ export function useTimeLensHistory(workspaceId: string, path: string) {
     },
   });
   const blocked = body.value?.blocked;
-  const past = save?.before ? data?.before : index === 0 ? data?.latest : body.value?.text;
+  const past = cached !== undefined ? cached : body.value?.text;
   const message =
     timeline.error || body.error
       ? "Could not load the saved text."
@@ -118,7 +161,7 @@ export function useTimeLensHistory(workspaceId: string, path: string) {
     points: blocked ? [] : points,
     save: blocked ? undefined : save,
     index,
-    choose,
+    choose: (next: number) => pin(saveKey(points[next]!)),
     message,
     latest: blocked ? undefined : data?.latest,
     past,
