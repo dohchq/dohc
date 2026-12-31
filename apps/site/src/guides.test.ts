@@ -40,6 +40,9 @@ it("finds exact commands before pages mentioning them, including in long referen
 });
 
 it("finds instructions in everyday questions and exact tools in the command reference", () => {
+  expect(matches(index, "Keep this path")[0]?.url).toBe(
+    "/docs/canvas-story#keep-this-path-or-save-a-copy",
+  );
   expect(matches(index, "How do I share a canvas?")[0]?.url).toBe(
     "/docs/canvas#share-a-canvas-by-link",
   );
