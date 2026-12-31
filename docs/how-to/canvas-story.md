@@ -70,12 +70,12 @@ On a private local canvas in Main, place two notes describing possible steps and
 
 ### Keep this path or save a copy
 
-Choose **Play path** and follow a crossing. At the last stop, decide what you want to keep.
+In the desktop development build, choose **Play path** and follow a crossing. At the last stop, decide what you want to keep.
 
 - **Keep this path** makes an editable page on your canvas. Check the links and reasons under **Show Markdown**, name the page and choose **Create page**. You can pair that page with another route note in **Find a path**.
 - **Save this path** offers the stops you visited in order for an offline reader. Choose which files to include and check the copy. The two route notes and their instructions stay behind.
 
-In Piano by sea, [catch the last tug](../../examples/piano-by-sea/README.md#catch-the-last-tug) by pairing your saved crossing with the crew’s note for the trip home.
+In Piano by sea, choose **Keep this path** for the trip out. Pair that page with the crew’s note to [catch the last tug home](../../examples/piano-by-sea/README.md#catch-the-last-tug).
 
 The back arrow beside the map leaves the path and returns to normal Play.
 
