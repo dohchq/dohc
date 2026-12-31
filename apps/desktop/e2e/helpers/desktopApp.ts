@@ -346,6 +346,13 @@ export async function launchDesktopApp(input: {
 
     const launchedApp = app;
     const launchedProcess = processHandle;
+    if (process.platform === "darwin") {
+      await launchedApp.evaluate(({ app }) => {
+        app.on("before-quit", () => console.log("[quit-probe] before-quit"));
+        app.on("will-quit", () => console.log("[quit-probe] will-quit"));
+        app.on("quit", () => console.log("[quit-probe] quit"));
+      });
+    }
     await writeFile(
       join(artifacts, "instance.json"),
       JSON.stringify(
@@ -373,11 +380,30 @@ export async function launchDesktopApp(input: {
               .catch(() => undefined);
           }
         } finally {
+          const closeStarted = performance.now();
           try {
             await closeElectronApplication(launchedApp, launchedProcess, DESKTOP_CLOSE_GRACE_MS);
           } finally {
             stdoutLines.end();
             stderrLines.end();
+            if (process.platform === "darwin") {
+              const events = logs
+                .filter(
+                  (row) =>
+                    row.source === "main" && /^\[(?:quit-probe\]|desktop\] quit:)/.test(row.text),
+                )
+                .map((row) => row.text.trim());
+              console.log(
+                "[quit-probe]",
+                JSON.stringify({
+                  pid: launchedProcess.pid,
+                  elapsed: Math.round(performance.now() - closeStarted),
+                  code: launchedProcess.exitCode,
+                  signal: launchedProcess.signalCode,
+                  events,
+                }),
+              );
+            }
             launchedProcess.stdout?.off("data", onStdoutData);
             launchedProcess.stderr?.off("data", onStderrData);
             await test

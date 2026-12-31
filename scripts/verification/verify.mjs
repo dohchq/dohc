@@ -1426,8 +1426,72 @@ export async function verify(args) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename)
-  verify(process.argv.slice(2)).catch((error) => {
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
+  await verify(process.argv.slice(2)).catch((error) => {
     console.error(error.message);
     process.exitCode = 1;
   });
+
+  // Temporary release investigation. Add isolated checks after the standard
+  // hosted trial has recorded its own verdict. Keep any earlier failure.
+  if (
+    process.platform === "darwin" &&
+    process.env.GITHUB_WORKFLOW === "Hosted platform trial" &&
+    process.argv[2] === "pr" &&
+    process.argv.includes("js")
+  ) {
+    console.log("[quit-probe] standalone desktop journeys start");
+    try {
+      await run(
+        ...pnpm([
+          "qa:e2e",
+          "--",
+          "canvas-cutover.spec.ts:449",
+          "canvas-cutover.spec.ts:738",
+          "canvas-cutover.spec.ts:774",
+          "--retries=0",
+          "--workers=1",
+        ]),
+      );
+      console.log("[quit-probe] standalone desktop journeys passed");
+    } catch (error) {
+      console.error("[quit-probe] standalone desktop journeys failed", error.message);
+      process.exitCode = 1;
+    }
+    console.log("[quit-probe] building unsigned package for isolated edit and quit checks");
+    await run(...pnpm(["build:desktop"]));
+    await withBuildBudget((budget) =>
+      run(
+        ...pnpm([
+          "--filter",
+          "@dohc/desktop",
+          "run",
+          "build:engine",
+          "--target",
+          "aarch64-apple-darwin",
+        ]),
+        { env: { ...budget, CARGO_BUILD_JOBS: "1" } },
+      ),
+    );
+    await run(
+      ...pnpm([
+        "--filter",
+        "@dohc/desktop",
+        "exec",
+        "electron-builder",
+        "--mac",
+        "dir",
+        "--arm64",
+        "--publish",
+        "never",
+        "-c.publish.channel=latest",
+        "-c.mac.identity=null",
+      ]),
+      { env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: "false" } },
+    );
+    await run(process.execPath, [
+      "scripts/mac-quit-probe.mjs",
+      "apps/desktop/release/mac-arm64/dohc.app/Contents/MacOS/dohc",
+    ]);
+  }
+}
