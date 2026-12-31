@@ -1135,6 +1135,36 @@ export const DohcTableRowHeight = Extension.create({
 // list. `nested: true` widens it to `paragraph block*`. Every dohc
 // schema registers this extension so the editor and the conversions agree.
 export const DohcTaskItem = TaskItem.extend({
+  addKeyboardShortcuts() {
+    const shortcuts = this.parent?.();
+    return {
+      ...shortcuts,
+      Enter: ({ editor }) => {
+        const { state, view } = editor;
+        const { empty, $from } = state.selection;
+        const item = $from.depth >= 2 ? $from.node(-1) : null;
+        if (
+          !empty ||
+          $from.parentOffset !== 0 ||
+          item?.type !== this.type ||
+          !item.attrs.checked ||
+          $from.index(-1) !== 0 ||
+          $from.parent.content.size === 0
+        )
+          return shortcuts?.Enter?.({ editor }) ?? false;
+
+        // Splitting here leaves a checked blank and moves all the text to an unchecked item.
+        // Insert the blank before the task so its check and caret stay with the text.
+        const blank = this.type.createAndFill();
+        if (!blank) return false;
+        const tr = state.tr.insert($from.before(-1), blank);
+        if (state.storedMarks) tr.setStoredMarks(state.storedMarks);
+        view.dispatch(tr.scrollIntoView());
+        return true;
+      },
+    };
+  },
+
   renderMarkdown: (node, helpers, context) =>
     renderItemBlocks(
       node,

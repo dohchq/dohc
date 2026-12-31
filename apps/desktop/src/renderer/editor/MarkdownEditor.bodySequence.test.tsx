@@ -298,6 +298,33 @@ describe("MarkdownEditor on a format-2 note", () => {
     expect(incomingText(editor)).toEqual([]);
   });
 
+  it("keeps a completed task checked when adding a line above the list", async () => {
+    const tasks = "- [x] Sweep balcony\n- [ ] Refill water\n";
+    const ydoc = note(tasks);
+    render(<LiveEditor ydoc={ydoc} />);
+    const editor = await editorIn();
+    const enterAtStart = () => {
+      act(() => {
+        editor.commands.setTextSelection(0);
+      });
+      key(editor, { key: "Enter", ctrlKey: false });
+    };
+
+    enterAtStart();
+    expect(screen.getAllByRole<HTMLInputElement>("checkbox").map((box) => box.checked)).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    expect(editor.state.selection.$from.parent.textContent).toBe("Sweep balcony");
+
+    enterAtStart();
+    act(() => {
+      editor.commands.insertContent("Evening");
+    });
+    expect(yDocToMarkdown(ydoc)).toBe(`Evening\n\n${tasks}`);
+  });
+
   it("writes edits to the sequence, and undoes them by key and from the Edit menu", async () => {
     const ydoc = note("# Plan\n\nPack");
     render(<LiveEditor ydoc={ydoc} />);
