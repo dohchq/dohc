@@ -1,0 +1,100 @@
+import { expect, it } from "vitest";
+import { inkScene } from "./canvasInk";
+import { playEdges, playRoute, readingOrder } from "./canvasPlayModel";
+import { arrowMark, mark } from "./drawingScene.fixture";
+import type { Placement } from "./types";
+
+const widget = (id: string, x: number, y = 0): Placement => ({
+  id,
+  reference: id,
+  bounds: { x, y, width: 300, height: 200 },
+  z: 1,
+  source: { kind: "file", path: id + ".md" },
+});
+
+it("reads only accepted widget arrows, including their labels and actual direction", () => {
+  const folder = "canvas-Fair";
+  const cards = [widget("gate", 0), widget("stall", 500)];
+  const binding = {
+    version: 1,
+    folder,
+    start: { id: "gate", u: 1, v: 0.5 },
+    end: { id: "stall", u: 0, v: 0.5 },
+  };
+  const arrow = (over = {}, change = {}) =>
+    arrowMark([300, 100], [500, 100], {
+      customData: { dohc: { ...binding, ...change } },
+      ...over,
+    });
+  const reversed = arrow({ startArrowhead: "arrow", endArrowhead: null });
+  const twoWay = arrow({ startArrowhead: "arrow" });
+  const scene = [
+    reversed,
+    twoWay,
+    mark("text", { containerId: reversed.id, text: "To the\n entrance" }),
+    mark("text", {
+      containerId: twoWay.id,
+      text: "Draft",
+      customData: { dohc: { version: 1, folder, suggestion: "pending" } },
+    }),
+    mark("text", { containerId: twoWay.id, text: "Invisible", opacity: 0 }),
+    arrow({}, { suggestion: "pending" }),
+    arrow({}, { folder: "other" }),
+    arrow({}, { end: { ...binding.end, id: "removed" } }),
+    arrow({}, { end: undefined }),
+    arrow({ isDeleted: true }),
+    arrow({ opacity: 0 }),
+    arrow({ endBinding: { elementId: "shape" } }),
+  ];
+  expect(playEdges(inkScene(scene, cards, folder), scene)).toEqual([
+    { from: "stall", to: "gate", label: "To the entrance" },
+    { from: "gate", to: "stall" },
+    { from: "stall", to: "gate" },
+  ]);
+});
+
+it("starts at an arrow root, folds duplicates, and doesn't invent links at a dead end", () => {
+  const cards = [
+    widget("extra", -500),
+    widget("left", 0),
+    widget("right", 500),
+    widget("gate", 0, 300),
+  ];
+  const edges = [
+    { from: "gate", to: "right" },
+    { from: "gate", to: "left" },
+    { from: "gate", to: "left", label: "Scenic" },
+    { from: "gate", to: "gate" },
+    { from: "extra", to: "missing" },
+  ];
+  const route = playRoute(readingOrder(cards), cards, edges);
+  expect(route.start?.id).toBe("gate");
+  expect(route.paths.get("gate")).toEqual([
+    { from: "gate", to: "left", label: "Scenic" },
+    { from: "gate", to: "right" },
+  ]);
+  expect(route.paths.has("left")).toBe(false);
+});
+
+it("reads uneven rows, follows moves and skips private, missing and relinked widgets", () => {
+  const cards: Placement[] = [
+    widget("right", 400, -18),
+    widget("below", -120, 240),
+    widget("left", 0, 0),
+    widget("relabeled", 330),
+    { ...widget("private", -200), privateThread: true },
+    { ...widget("room", -200), source: { kind: "room" } },
+    { ...widget("absent", -200), source: null },
+    { ...widget("secret", -200), source: { kind: "browser", url: "", profile: "incognito" } },
+  ];
+  const moved = widget("right", 400, 800);
+  const route = playRoute(
+    readingOrder(cards),
+    [...cards, moved, { ...widget("relabeled", 330), reference: "different" }],
+    [{ from: "room", to: "below" }],
+  );
+  expect(route.spatial).toBe(true);
+  expect(route.stops.map((p) => p.id)).toEqual(["left", "right", "below"]);
+  expect(route.stops[1]).toBe(moved);
+  expect(route.paths.get("left")).toEqual([{ from: "left", to: "right" }]);
+});

@@ -1,0 +1,122 @@
+import { expect, test, type Locator } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { canvasFolder, inkPath, marker } from "@dohc/workspace-contracts/canvas";
+import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import {
+  cameraStill,
+  cleanupDesktopWorkspace,
+  createCanvas,
+  createTempWorkspace,
+  placeCanvasFile,
+  writeWorkspaceFiles,
+} from "./helpers/workspace";
+
+test("@canvas-play a layout becomes a choice on drawing arrows, and Play leaves it intact", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    const files = [
+      { path: "Crossing.md", contents: "# Crossing\n\nWhich way to the market?\n" },
+      { path: "Ferry.md", contents: "# Ferry\n\nThe next boat leaves at noon.\n" },
+      { path: "Bridge.md", contents: "# Bridge\n\nTake the path past the mill.\n" },
+    ];
+    await writeWorkspaceFiles(workspace, files);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Open an existing folder").click();
+    const title = await createCanvas(page);
+    const canvas = page.locator("[data-current-canvas]");
+    const id = (await canvas.getAttribute("data-current-canvas"))!;
+    const crossing = await placeCanvasFile(page, "Crossing.md");
+    const ferry = await placeCanvasFile(page, "Ferry.md");
+    const bridge = await placeCanvasFile(page, "Bridge.md");
+    await button("Workspace menu").click();
+    await page.getByRole("menuitem", { name: "Tidy all widgets" }).click();
+    await cameraStill(page);
+    await button("Fit to canvas").click();
+    await cameraStill(page);
+    await button("Zoom out").click();
+    await cameraStill(page);
+    const plane = canvas.locator(".cv-plane");
+    const camera = () => plane.evaluate((el) => getComputedStyle(el).transform);
+    const active = () =>
+      canvas
+        .locator("[data-cv-active]")
+        .evaluateAll((els) => els.map((el) => el.getAttribute("data-cv-id")));
+    const before = await camera();
+    const selected = await active();
+    const entry = button("Play canvas");
+    const play = page.getByRole("dialog", { name: "Play " + title, exact: true });
+    await entry.click();
+    await expect(play.getByRole("status")).toContainText("1 of 3");
+    await expect(play.getByText(/Draw arrows/)).toBeVisible();
+    await expect(canvas.locator('[data-cv-kind="room"]')).toBeHidden();
+    await cameraStill(page);
+    expect(await camera()).not.toEqual(before);
+    await page.keyboard.press("ArrowRight");
+    await expect(play.getByRole("status")).toContainText("2 of 3");
+    await page.keyboard.press("Escape");
+    await expect(entry).toBeFocused();
+    await cameraStill(page);
+    expect(await camera()).toEqual(before);
+    expect(await active()).toEqual(selected);
+
+    // Snap to the right edges away from Excalidraw's palette and controls.
+    await button("Draw on canvas").click();
+    const drawing = canvas.getByRole("img", { name: "Canvas drawing" });
+    await expect(drawing).toHaveAttribute("data-editing");
+    await cameraStill(page);
+    async function connect(to: Locator, fraction: number) {
+      await page.keyboard.press("a");
+      await expect(canvas.getByTestId("toolbar-arrow")).toHaveAttribute("aria-pressed", "true");
+      const from = (await crossing.boundingBox())!;
+      const dest = (await to.boundingBox())!;
+      await page.mouse.move(from.x + from.width, from.y + from.height * fraction);
+      await page.mouse.down();
+      await page.mouse.move(dest.x + dest.width, dest.y + dest.height / 2, { steps: 12 });
+      await page.mouse.up();
+    }
+    await connect(ferry, 0.3);
+    await expect(drawing).toHaveAttribute("data-marks", "1");
+    await connect(bridge, 0.7);
+    await expect(drawing).toHaveAttribute("data-marks", "2");
+    await button("Done drawing").click();
+    await expect(drawing).not.toHaveAttribute("data-editing");
+    const read = (path: string) => readFile(join(workspace.rootPath, path), "utf8");
+    const ink = inkPath(canvasFolder(id));
+    await expect
+      .poll(async () => {
+        const saved = await read(ink).catch(() => "");
+        return saved.match(/"customData":\s*\{\s*"dohc"/g)?.length;
+      })
+      .toBe(2);
+    const contents = () => Promise.all([marker(id), ink, ...files.map((f) => f.path)].map(read));
+    const original = await contents();
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await entry.click();
+    await expect(play.getByRole("status")).toContainText("Crossing");
+    await expect(button("Go to Ferry")).toBeVisible();
+    await expect(button("Go to Bridge")).toBeVisible();
+    await page.keyboard.press("ArrowRight");
+    await expect(button("Go to Ferry")).toBeFocused();
+    await page.keyboard.press("2");
+    await expect(bridge).toHaveAttribute("data-cv-active");
+    await expect(bridge).toContainText("path past the mill");
+    await expect(bridge).toBeInViewport({ ratio: 0.99 });
+    await button("Try another path").click();
+    await button("Go to Ferry").click();
+    await expect(ferry).toHaveAttribute("data-cv-active");
+    await page.keyboard.press("ArrowLeft");
+    await expect(crossing).toHaveAttribute("data-cv-active");
+    await button("Exit Play").click();
+    await expect(entry).toBeFocused();
+    await cameraStill(page);
+    expect(await contents()).toEqual(original);
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
