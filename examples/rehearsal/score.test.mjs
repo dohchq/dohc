@@ -107,6 +107,7 @@ test("the owner-only binding keeps separate, pageable takes in SQLite and refuse
     },
   };
   const { keep, takes } = runInNewContext(source("./list/operations.js") + "\noperations");
+  assert.equal(takes(ctx, { latest: true }), null);
   const take = { plan: pier, choice: 2, note: "Use the boats." };
   for (const choice of [1, 3, -1, 2.8, "bad"]) {
     assert.throws(() => keep(ctx, { ...take, choice }), /invalid_choice/);
@@ -124,4 +125,7 @@ test("the owner-only binding keeps separate, pageable takes in SQLite and refuse
   assert.equal(run(takes(ctx, { id: 1 })).finish, pier.limit);
   assert.equal(takes(ctx, { id: 1 }).note, "Use the boats.");
   assert.equal(run(takes(ctx, { id: 13 })).finish, pier.limit + 10);
+  const latest = takes(ctx, { latest: true });
+  assert.equal(latest.id, 13);
+  assert.equal(run(latest).finish, pier.limit + 10);
 });

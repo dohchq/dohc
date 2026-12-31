@@ -22,7 +22,7 @@ Dates like `2025-02-14` in filenames, a front matter `date` field, Markdown head
 
 **Keep & print** shows the exact Markdown that **Copy Markdown** puts on the clipboard. If automatic copy fails, copy the text in **Your edition**. Save it as plain Markdown before closing. It includes the title, ink, selected text, visible date labels and dedication. Source filenames, discarded passages and undo history stay behind. Hiding date labels leaves any dates written in the passages themselves.
 
-A friend with the app can choose **Paste text**, paste the Markdown as written and choose **Open text**. **Add my notes** lets them choose their own material, pick an inside page and replace a passage. They can send the revised Markdown back. Neither person needs the other's archive.
+A friend with the app can choose **Paste text**, paste the Markdown as written and choose **Open text**. To keep the edition in dohc, paste it into an empty page. Copy all its paragraphs back into Second Look to reopen it. **Add my notes** lets the next reader pick an inside page and replace a passage with one of their own. They can send the revised Markdown back. Neither person needs the other's archive.
 
 For paper, match **A4** or **US Letter** in the app and print dialog. Choose landscape, one-sided, no margins or headers. Check for one sheet with four panels across and two down. The top row prints upside down on purpose. Open **How to fold it** for the center cut and folds. Keep a Markdown copy if the host has no print dialog.
 

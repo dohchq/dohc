@@ -45,6 +45,12 @@ it("stages both sources, repeats a lost ticket response once and separates a vis
 
   const desk = await approve("host");
   const guest = await approve("guest");
+  await expect(desk("desk", { practice: true })).resolves.toMatchObject({
+    result: { paths: [[0, 1, 2], [1, 2], [2]], slots: [1, 2, null] },
+  });
+  await expect(desk("desk")).resolves.toMatchObject({
+    result: { stage: "draft", version: 1, hands: [] },
+  });
   await expect(guest("desk")).rejects.toThrow(/not approved/);
   await expect(desk("desk", {}, true)).rejects.toThrow();
   await expect(guest("invitation", { ticket: null }, true)).resolves.toMatchObject({

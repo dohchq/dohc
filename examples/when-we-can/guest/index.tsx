@@ -171,7 +171,7 @@ function Reply({ plan, send }: { plan: Invitation; send: (offer?: Offer) => void
               "Your offer could light one more lantern."
             )
           ) : choices.length ? (
-            "This would be a backup. A starred job could light another lantern."
+            "Those jobs are covered. A starred job could light another lantern."
           ) : (
             <>
               <Spark />

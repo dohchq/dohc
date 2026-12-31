@@ -32,9 +32,22 @@ function difference(score, ghost) {
   return Math.abs(minutes) + (minutes < 0 ? " min shorter" : " min longer");
 }
 
-export function mount(root, store) {
+export async function mount(root, store) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let state = initial({ plan: pier, choice: null });
+  root.textContent = "Opening rehearsal…";
+  const warning = el("div", "error");
+  warning.setAttribute("role", "alert");
+  try {
+    const saved = await store.read({ latest: true });
+    if (saved) {
+      run(saved);
+      state = initial(saved, saved.id);
+    }
+  } catch {
+    warning.textContent =
+      "Couldn’t open your latest take. Showing the pier example. Try Kept takes.";
+  }
   let score;
   let ghost;
   let timer;
@@ -197,7 +210,7 @@ export function mount(root, store) {
     transport,
     el("div", "columns", el("div", "pressure", direction, sweep), order),
   );
-  root.replaceChildren(nav, desk, status);
+  root.replaceChildren(nav, warning, desk, status);
 
   function stop() {
     clearInterval(timer);
@@ -210,6 +223,7 @@ export function mount(root, store) {
   }
 
   function change(nextState) {
+    warning.textContent = "";
     past.push(state);
     future.length = 0;
     state = nextState;

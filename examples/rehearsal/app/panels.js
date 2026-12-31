@@ -267,8 +267,9 @@ export function keepTake(store, score, onSaved) {
       onSaved(id, note.value);
     } catch (e) {
       box.error.textContent =
-        e.refusal?.message ??
-        "Save unconfirmed. Retry here or check Kept takes before saving again.";
+        e.uncertain === false
+          ? e.message
+          : "Save unconfirmed. Retry here or check Kept takes before saving again.";
       save.disabled = note.disabled = false;
     }
   });

@@ -1,6 +1,10 @@
 // Keep each snapshot intact. Two open desks can branch from the same take
 // without either overwriting the other. Page through titles, then read one.
 function takes(ctx, input) {
+  if (input?.latest) {
+    const [row] = ctx.db.query("SELECT id, score, note FROM takes ORDER BY id DESC LIMIT 1");
+    return row ? { ...JSON.parse(row.score), id: row.id, note: row.note } : null;
+  }
   const { id, before } = input ?? {};
   if (id !== undefined) {
     if (!Number.isSafeInteger(id)) ctx.refuse("invalid_take", "Choose a take.");

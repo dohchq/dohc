@@ -157,7 +157,7 @@ function change(ctx, input, withdrawing) {
   let stage = plan.stage;
   if (withdrawing) {
     check(ctx, row?.edition === plan.edition && row.choices, "There is no current offer.");
-    if (stage === "confirmed" && arrange(ctx, plan).slots.some((hand) => hand.id === row.id))
+    if (stage === "confirmed" && arrange(ctx, plan).slots.some((hand) => hand?.id === row.id))
       stage = "reopened";
     ctx.db.execute(
       "UPDATE offers SET nickname=NULL, choices=NULL, agreed=NULL, _record_version=_record_version+1 WHERE id=?",
@@ -212,7 +212,24 @@ function change(ctx, input, withdrawing) {
 }
 
 globalThis.operations = {
-  desk(ctx) {
+  desk(ctx, input) {
+    // Try the real matcher without opening the draft or writing any offers.
+    if (input?.practice === true) {
+      const hands = [
+        { id: 1, nickname: "Bo", choices: [0, 1] },
+        { id: 2, nickname: "Kai", choices: [1, 2] },
+      ];
+      const { slots, paths } = match(3, hands);
+      return {
+        title: "Rooftop cinema",
+        details:
+          "Bo can bring a projector or hang the sheet. Kai can hang the sheet or make popcorn. What could Jo do?",
+        jobs: ["Bring a projector", "Hang a sheet", "Make popcorn"],
+        hands,
+        paths,
+        slots: slots.map((hand) => hand?.id ?? null),
+      };
+    }
     const plan = current(ctx);
     const { info, hands, slots, paths } = arrange(ctx, plan);
     return {
@@ -286,7 +303,8 @@ globalThis.operations = {
         ? {
             nickname: row.nickname,
             choices: JSON.parse(row.choices),
-            assignment: plan.stage === "confirmed" ? slots.findIndex((h) => h.id === row.id) : null,
+            assignment:
+              plan.stage === "confirmed" ? slots.findIndex((h) => h?.id === row.id) : null,
           }
         : null,
       previous: !mine && row?.agreed ? { ...publicTerms(row.agreed), edition: row.edition } : null,

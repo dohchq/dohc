@@ -186,6 +186,15 @@ async function load(files, paste = "") {
       notes.push({ name: file.name, text });
     }
     const edition = notes.length === 1 && reopen(notes[0].text);
+    if (
+      !edition &&
+      notes.length === 1 &&
+      /^\s*\\?# [^\r\n]+\s+(?:\*|&#42;)Second Look · /.test(notes[0].text)
+    ) {
+      throw Error(
+        "This looks like an incomplete book. Copy the full edition, or remove its Second Look line to read it as notes.",
+      );
+    }
     if (edition) {
       if (adding) throw Error("That’s another book. Choose notes to add to this one.");
       openBook(

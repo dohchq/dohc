@@ -29,7 +29,7 @@ async function exercise(mount) {
     );
     check(target && !target.disabled, "Unavailable button " + name);
     target.click();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await Promise.resolve();
   };
   const has = (selector, value) =>
     check(document.querySelector(selector)?.textContent.includes(value), "Expected " + value);
@@ -38,9 +38,13 @@ async function exercise(mount) {
     input.value = value;
     input.dispatchEvent(new Event("input"));
   };
-  mount(document.querySelector("#root"), {
+  await mount(document.querySelector("#root"), {
     key: () => String(++serial),
     keep: async (take, key) => {
+      if (take.note === "Too long")
+        throw Object.assign(new Error("Limit 65,536 bytes. Received 70,000 bytes."), {
+          uncertain: false,
+        });
       if (!attempt) {
         attempt = key;
         rows.push(take);
@@ -49,16 +53,25 @@ async function exercise(mount) {
       check(key === attempt, "Retry changed the request key");
       return { id: 1 };
     },
-    read: async ({ id }) =>
-      id
-        ? rows[id - 1]
-        : { rows: rows.map((r, i) => ({ name: r.plan.name, note: r.note, id: i + 1 })) },
+    read: async ({ id, latest }) =>
+      latest
+        ? null
+        : id
+          ? rows[id - 1]
+          : { rows: rows.map((r, i) => ({ name: r.plan.name, note: r.note, id: i + 1 })) },
     copy: async () => {
       throw new Error("Clipboard unavailable");
     },
   });
   await click("Play tomorrow");
-  await new Promise((resolve) => setTimeout(resolve, 2600));
+  await new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector(".direction .option")) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(document.querySelector(".direction"), { childList: true });
+  });
   has(".time", "18:57");
   await click("Wait it out");
   scrub(70);
@@ -79,9 +92,12 @@ async function exercise(mount) {
   has(".current", "Shadow ballet");
   check(!rows.length, "Rehearsing saved without a request");
   await click("Keep take");
+  document.querySelector("dialog input").value = "Too long";
+  await click("Save to kept takes");
+  has("dialog .error", "Limit 65,536 bytes. Received 70,000 bytes.");
   document.querySelector("dialog input").value = "Have the boats ready";
   await click("Save to kept takes");
-  has(".error", "Save unconfirmed");
+  has("dialog .error", "Save unconfirmed");
   await click("Save to kept takes");
   has(".controls", "Kept #1");
   await click("Shorten hold by five minutes");

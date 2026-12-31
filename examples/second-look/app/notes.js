@@ -233,13 +233,25 @@ export function markdown(book) {
   return parts.join("\n\n") + "\n";
 }
 
+// A dohc page treats a plain-text paste as literal text. Copying those
+// paragraphs back out adds one layer of Markdown escapes and references.
+const pageEscapes = { amp: "&", lt: "<", gt: ">", "#42": "*", "#92": "\\", "#95": "_", "#96": "`" };
+function fromPage(line) {
+  return line.replace(
+    /\\([\\#])|&(amp|lt|gt|#42|#92|#95|#96);/g,
+    (_, mark, entity) => mark ?? pageEscapes[entity],
+  );
+}
+
 // Accept only a complete edition. A partial match must not quietly throw
 // away the rest of someone's ordinary journal when they paste it.
 export function reopen(text) {
-  const lines = text
+  let lines = text
     .trim()
     .split(/\r?\n/)
     .filter((s) => s.trim());
+  if (lines[0]?.startsWith("\\# ") && lines[1]?.startsWith("&#42;Second Look · "))
+    lines = lines.map(fromPage);
   const ink = inks.find((name) => lines[1] === `*Second Look · ${name}*`);
   if (!ink || !lines[0]?.startsWith("# ")) return null;
   const title = unquote(lines[0].slice(2));

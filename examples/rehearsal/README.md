@@ -32,7 +32,9 @@ Mark the cues that can still happen during the interruption. A blocked cue pause
 
 ## What survives closing
 
-**Save plan** keeps an undecided version. **Keep take** includes the response when there is one. Both append to the private [Collection](list/dataset.json). **Kept takes** lets you open any version or use it as a ghost against the current show. The tapes line up by elapsed time, even across different start times. An undecided version displays the wait path. Each open starts on the example. Unsaved edits, the playhead, undo history and the selected ghost last only in the current window.
+**Save plan** keeps an undecided version. **Keep take** includes the response when there is one. Both append to the private [Collection](list/dataset.json). Rehearsal opens on your most recently saved take. Choose **Kept takes → Open pier example** to try the original show again.
+
+**Kept takes** lets you open any version or use it as a ghost against the current show. The tapes line up by elapsed time, even across different start times. An undecided version displays the wait path. Unsaved edits, the playhead, undo history and the selected ghost last only in the current window.
 
 ## Check offline
 

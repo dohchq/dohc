@@ -11,14 +11,16 @@ import {
 import "./desk.css";
 
 type Terms = { title: string; details: string; jobs: string[] };
-type Plan = Terms & {
+type Match = Terms & {
+  hands: { id: number; nickname: string; choices: number[] }[];
+  slots: (number | null)[];
+  paths: (number[] | null)[];
+};
+type Plan = Match & {
   id: number;
   version: number;
   edition: number;
   stage: "draft" | "open" | "reopened" | "confirmed";
-  hands: { id: number; nickname: string; choices: number[] }[];
-  slots: (number | null)[];
-  paths: (number[] | null)[];
 };
 type Edit = { base: Plan; values: Terms };
 type Write = { operation: string; input: object; key: string };
@@ -60,6 +62,66 @@ function Lanterns({ total, covered }: { total: number; covered: number }) {
   );
 }
 
+function Practice({ back }: { back: () => void }) {
+  const { data, error } = useDatasetQuery<Match>("desk", { practice: true }, { live: false });
+  const [offer, choose] = useState<number>();
+  const path = data?.paths[offer ?? 0];
+  return (
+    <>
+      <div className="row">
+        <span className="eyebrow">Practice · Nothing is saved or sent</span>
+        <button className="link back" onClick={back}>
+          Back to draft
+        </button>
+      </div>
+      {error ? (
+        <p role="alert">Couldn’t open the example. Return to your draft and try again.</p>
+      ) : !data || !path ? (
+        <p role="status">Setting up the cinema…</p>
+      ) : (
+        <>
+          <header>
+            <div>
+              <h1>{data.title}</h1>
+              <p>{data.details}</p>
+            </div>
+            <Lanterns total={3} covered={offer === undefined ? 2 : 3} />
+          </header>
+          <div className="columns">
+            <section>
+              <h2>Try Jo’s offer</h2>
+              <div className="ideas">
+                {data.jobs.map((job, i) => (
+                  <button key={job} aria-pressed={offer === i} onClick={() => choose(i)}>
+                    {job}
+                  </button>
+                ))}
+              </div>
+              <p>Choose a job, even one that’s already taken.</p>
+            </section>
+            <aside aria-live="polite">
+              <h2>{offer === undefined ? "One more hand" : "Everyone fits"}</h2>
+              <div className="flow">
+                <p>
+                  {offer === undefined ? "If Jo brings the projector…" : "Jo · " + data.jobs[offer]}
+                </p>
+                {path.slice(1).map((to, i) => (
+                  <p key={to}>
+                    ↳ {data.hands.find((hand) => hand.id === data.slots[path[i]])?.nickname}{" "}
+                    {offer === undefined ? "could switch to" : "switches to"} <b>{data.jobs[to]}</b>
+                  </p>
+                ))}
+                {path.length === 1 && <p>Bo and Kai keep their original jobs.</p>}
+                <strong>Every job would fit.</strong>
+              </div>
+            </aside>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
 function Editor({
   plan,
   edit,
@@ -74,6 +136,8 @@ function Editor({
   const base = edit?.base ?? plan;
   const { title, details, jobs } = edit?.values ?? plan;
   const open = base.stage !== "draft";
+  const [practice, trySwap] = useState(false);
+  if (practice && !open && plan.stage === "draft") return <Practice back={() => trySwap(false)} />;
   const stale = base.version !== plan.version;
   const sameTerms =
     open && plan.stage !== "draft" && base.id === plan.id && base.edition === plan.edition;
@@ -88,6 +152,11 @@ function Editor({
           <span className="eyebrow">{open ? "Private edits" : "Private draft"}</span>
           <h1>{open ? "Change the invitation" : title.trim() || "What if we…"}</h1>
           <p>One job each. We’re only in if we can do it together.</p>
+          {!open && (
+            <button className="practice" onClick={() => trySwap(true)}>
+              Try a swap
+            </button>
+          )}
         </div>
         <Lanterns total={jobs.length} covered={0} />
       </header>
@@ -234,6 +303,44 @@ function Handoff({ text }: { text: string }) {
   );
 }
 
+// Keep the first complete match on screen for comparison. A live update can
+// swap every job without changing the count. Never retarget a focused button.
+function ConfirmJobs({ plan, act }: { plan: Plan; act: Action }) {
+  const names = plan.slots.map((id) => {
+    const hand = plan.hands.find((h) => h.id === id)!;
+    return `${hand.nickname} · #${hand.id}`;
+  });
+  const [reviewed, review] = useState(names);
+  const changes = names.flatMap((name, i) =>
+    name === reviewed[i] ? [] : [`${plan.jobs[i]} — ${reviewed[i]} → ${name}`],
+  );
+  if (changes.length)
+    return (
+      <>
+        <h2 role="status">The match changed</h2>
+        {changes.map((change) => (
+          <p key={change}>{change}</p>
+        ))}
+        <button className="primary review" onClick={() => review(names)}>
+          Review new match
+        </button>
+      </>
+    );
+  return (
+    <>
+      <h2>Make it a plan?</h2>
+      <p>
+        Each person will see just their job or that they’re off duty. If an assigned guest
+        withdraws, the plan reopens for everyone.
+      </p>
+      <button key="confirm" className="primary confirm" onClick={() => act("confirmPlan")}>
+        Confirm these jobs
+      </button>
+      <p>Nothing gets sent. Ask friends to check back in Count me in.</p>
+    </>
+  );
+}
+
 function Board({ plan, act, revise }: { plan: Plan; act: Action; revise: () => void }) {
   const { title, details, jobs, slots, hands, paths, stage, edition } = plan;
   const on = stage === "confirmed";
@@ -371,17 +478,7 @@ function Board({ plan, act, revise }: { plan: Plan; act: Action; revise: () => v
               </div>
             </>
           ) : !on ? (
-            <>
-              <h2>Make it a plan?</h2>
-              <p>
-                Each person will see just their job or that they’re off duty. If an assigned guest
-                withdraws, the plan reopens for everyone.
-              </p>
-              <button className="primary confirm" onClick={() => act("confirmPlan")}>
-                Confirm these jobs
-              </button>
-              <p>Nothing gets sent. Ask friends to check back in Count me in.</p>
-            </>
+            <ConfirmJobs plan={plan} act={act} />
           ) : (
             <>
               <h2>The handoff</h2>

@@ -15,12 +15,12 @@ The examples work offline. You can try them without an account, a terminal or an
 | [Flip](flip/README.md) | `flip` | Drag partway to peek. Let go at **Release to return**. | A two-sided reminder you can turn over on another canvas. |
 | [Second Look](second-look/README.md) | `second-look` | Choose **Try the example**, then **blue**. Watch the ferry journal become a book about a coat, a bicycle and a pair of doors. | An eight-page book to fold from one sheet, or Markdown a friend can add to. |
 | [Rehearsal](rehearsal/README.md) | `rehearsal` | **Play tomorrow** and **Wait it out** when the ferry interrupts. **Try another choice** and bring the shadow ballet forward. | A cue sheet that gets the show home ten minutes earlier, with every act intact. |
-| [When we can](when-we-can/README.md) | `when-we-can` | Choose **Open invitation** in the host app. Add **Count me in** and offer to bring a projector or hang a sheet. | A plan that gives each volunteer one job when everyone’s offers fit. |
+| [When we can](when-we-can/README.md) | `when-we-can` | Choose **Try a swap**, then **Bring a projector**. Watch two friends switch jobs and light the last lantern. | A confirmed plan with one volunteer for each job. |
 
 ## Make it yours
 
 Try a door sign in Flip, paste a few lines of your own into Second Look or rehearse tomorrow’s meeting. For a group, start with the two When we can views on one computer. Opening the invitation creates no public link.
 
-Removing a widget leaves its source and lists in your home. Save a Rehearsal take before closing, and copy your Second Look edition somewhere safe. That book stays in the window until you copy or print it.
+Removing a widget leaves its source and lists in your home. Opening more apps can close an older view. Save a Flip drawing or a Rehearsal take before switching away. In Second Look use **Keep & print → Copy Markdown** and paste the edition into a page to keep it.
 
 Each folder contains editable source and a guide. You can copy, change and share the examples under the [MIT license](LICENSE). Include the license when you pass the code on.

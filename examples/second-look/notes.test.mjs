@@ -106,4 +106,24 @@ test("the recipient gets editable pages without source names, hidden dates or di
   assert.doesNotMatch(undated, /2025/);
   assert.equal(markdown(reopen(undated)), undated);
   assert.equal(reopen(undated + "\nMore notes after the book."), null);
+
+  // A multi-paragraph copy from a dohc page after pasting an edition as plain text.
+  const page = String.raw`\# Wind \\&amp; rain
+
+&#42;Second Look · Lagoon&#42;
+
+\## 01 · 2025-06-10
+
+&gt; The baker wears a blue coat.
+
+\## Back cover
+
+&gt; For \\&#42;you\\&#42;.`;
+  const fromPage = reopen(page);
+  assert.equal(fromPage.title, book.title);
+  assert.equal(fromPage.ink, book.ink);
+  assert.equal(fromPage.pages[0].text, "The baker wears a blue coat.");
+  assert.equal(fromPage.pages[0].date, "2025-06-10");
+  assert.equal(fromPage.dedication, book.dedication);
+  assert.equal(reopen(page + "\nMore notes after the book."), null);
 });

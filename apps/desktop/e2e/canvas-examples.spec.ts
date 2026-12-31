@@ -185,7 +185,8 @@ test("@canvas-examples another canvas recovers the on-time rehearsal and its cre
     const widget = await placeCanvasApp(desktop.page, "rehearsal/app");
     const view = widget.getByTestId("app-view-webview");
     const crew = appFrame(view, desktop.app);
-    await expect.poll(() => crew.text("header .secondary")).toBe("Kept takes");
+    await expect.poll(() => crew.text(".summary strong")).toBe("Finish 19:45 · On time");
+    await expect.poll(() => crew.text(".controls > .secondary")).toBe("Kept #1");
     await crew.click("header .secondary");
     const saved = 'dialog[open] [aria-label="Open take 1"]';
     await expect.poll(() => crew.text(saved)).toBe("Open");
@@ -247,6 +248,12 @@ test("@canvas-examples a third hand unlocks a screening and stepping back reopen
   await tryExample("when-we-can", "host", async (desktop) => {
     const host = await openApp(desktop, "when-we-can/host");
     await expect.poll(() => host.text(".actions .primary:enabled")).toBe("Open invitation");
+    await host.click(".practice");
+    await expect.poll(() => host.text(".flow")).toContain("Bo could switch to Hang a sheet");
+    await host.click(".ideas button");
+    await expect.poll(() => host.text(".flow")).toContain("Kai switches to Make popcorn");
+    await host.click(".back");
+    await expect.poll(() => host.text(".actions .primary:enabled")).toBe("Open invitation");
     await host.click(".actions .primary");
     await expect.poll(() => host.text(".row h2")).toBe("3 more hands");
     const guest = await openApp(desktop, "when-we-can/guest", false);
@@ -278,10 +285,22 @@ test("@canvas-examples a third hand unlocks a screening and stepping back reopen
     await offer("Jo", [1]);
     await host.click(".bar button");
     await expect.poll(() => host.text(".confirm:enabled")).toBe("Confirm these jobs");
+    await runInApp(desktop.app, host.view, 'document.querySelector(".confirm").focus()');
+    // Jo changes jobs. Coverage stays full but all three people move.
+    await guest.click(".receipt .primary");
+    await guest.click(".choice:nth-child(3) input");
+    await guest.click(".choice:nth-child(1) input");
+    await guest.click(".response .primary");
+    await expect.poll(() => guest.text(".receipt li")).toBe("Make popcorn");
+    await host.click(".bar button");
+    await expect.poll(() => host.text(".review")).toBe("Review new match");
+    expect(await host.text(".confirm")).toBeNull();
+    await host.click(".review");
+    await expect.poll(() => host.text(".confirm:enabled")).toBe("Confirm these jobs");
     await host.click(".confirm");
     await expect.poll(() => host.text(".row h2")).toBe("It’s on!");
     await guest.click(".refresh");
-    await expect.poll(() => guest.text(".receipt h2")).toBe("Bring a projector");
+    await expect.poll(() => guest.text(".receipt h2")).toBe("Make popcorn");
     expect(await guest.text("body")).not.toContain("Kai");
     await guest.click(".receipt .quiet");
     await expect.poll(() => guest.text(".status strong")).toBe("One more hand");
