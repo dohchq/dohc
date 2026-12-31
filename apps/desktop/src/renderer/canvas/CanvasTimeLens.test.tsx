@@ -1,0 +1,237 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type {
+  EngineMomentRecord,
+  ReadEngineMomentResult,
+  WorkspaceActivityEvent,
+} from "../../ipc/bridgeContract";
+import { deferred } from "../../testing/deferred";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { CanvasTimeLens } from "./CanvasTimeLens";
+import { compareSaves, onScreen, pageAt, type LensPage } from "./timeLens";
+import type { CanvasContext } from "./types";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+const path = "Studio/Signal.md";
+const page: LensPage = {
+  id: "signal",
+  bounds: { x: 200, y: 100, width: 410, height: 380 },
+  z: 2,
+  source: { kind: "file", path },
+};
+const camera = { x: 50, y: -10, zoom: 0.5 };
+const room = { id: "room", fileLinks: { kind: "any" } };
+const save = (id: string): EngineMomentRecord => ({
+  id,
+  path,
+  versionId: "main",
+  objectId: "signal-id",
+  operation: "write",
+  recordedAtMs: 1000,
+  momentOrder: 1,
+  origin: "ydoc",
+});
+const newest = save("newest");
+const older = { ...save("older"), path: "Drafts/Signal.md" };
+const lost = "Bring the blue lantern.";
+const before = "Opening.\n" + lost + "\nEnd.";
+const now = "Opening.\nBring the red boat.\nEnd.";
+const detail = (m: EngineMomentRecord, afterText: string): ReadEngineMomentResult => ({
+  moment: { ...m, afterText, beforeText: null },
+});
+
+function setup() {
+  const events = new Set<(e: WorkspaceActivityEvent) => void>();
+  const api = {
+    platform: "win32",
+    listWorkspaceFiles: vi.fn(async () => ({
+      files: [{ path, kind: "file" }],
+      visibility: { status: "ready", rules: [] },
+    })),
+    listFileChats: vi.fn(async () => ({ fileObjectId: "signal-id", threads: [] })),
+    listEngineMoments: vi.fn(async () => ({
+      activeVersionId: "main",
+      moments: [
+        newest,
+        { ...save("secret"), protected: true },
+        { ...save("renamed"), objectId: "another-object" },
+        { ...save("elsewhere"), versionId: "draft" },
+        older,
+      ],
+      nextCursor: null,
+    })),
+    readEngineMoment: vi.fn(
+      async ({ momentId }: { momentId: string }): Promise<ReadEngineMomentResult> =>
+        momentId === "newest" ? detail(newest, now) : detail(older, before),
+    ),
+    listChatChannels: vi.fn(async () => ({ channels: [room] })),
+    createWorkspaceFile: vi.fn(async ({ relativePath }: { relativePath: string }) => ({
+      path: relativePath,
+    })),
+    onWorkspaceActivity: (listen: (e: WorkspaceActivityEvent) => void) => {
+      events.add(listen);
+      return () => events.delete(listen);
+    },
+    onCloudSessionChanged: () => () => {},
+  };
+  vi.stubGlobal("dohcDesktop", api);
+  const open = vi.fn();
+  const close = vi.fn();
+  const notice = vi.fn();
+  const lens = (workspaceId = "home", placements = [page]) => (
+    <WorkspaceSessionProvider workspaceId={workspaceId}>
+      <CanvasTimeLens
+        ctx={
+          {
+            workspaceId,
+            folder: "canvas-a",
+            channel: room,
+            files: placements.map((p) => ({ path: p.source.path, kind: "file" })),
+            folders: [],
+            refresh: vi.fn(),
+            notice,
+            open,
+          } as unknown as CanvasContext
+        }
+        placements={placements}
+        camera={camera}
+        title={() => "Signal"}
+        close={close}
+      />
+    </WorkspaceSessionProvider>
+  );
+  return {
+    api,
+    open,
+    close,
+    notice,
+    lens,
+    activity: (e: WorkspaceActivityEvent) =>
+      act(() => {
+        for (const listen of events) listen(e);
+      }),
+  };
+}
+
+it("recovers a selected part across a rename, skipping protected, replaced and draft moments and retrying a name race", async () => {
+  const { api, open, close, notice, lens } = setup();
+  api.createWorkspaceFile.mockRejectedValueOnce(
+    Object.assign(new Error("Taken"), { code: "EEXIST" }),
+  );
+  render(lens());
+  const text = await screen.findByDisplayValue(lost);
+  expect(api.listEngineMoments).toHaveBeenCalledWith({
+    workspaceId: "home",
+    objectId: "signal-id",
+    limit: 50,
+  });
+  expect(api.readEngineMoment.mock.calls.map(([p]) => p.momentId)).toEqual(["newest", "older"]);
+  expect(screen.getByDisplayValue("Bring the red boat.")).toBeTruthy();
+  fireEvent.select(text, { target: { selectionStart: 10, selectionEnd: 22 } });
+  fireEvent.click(screen.getByRole("button", { name: "Recover selection as note" }));
+  await waitFor(() => expect(open).toHaveBeenCalledOnce());
+  const recovered = "canvas-a/Recovered Signal 2.md";
+  expect(api.createWorkspaceFile).toHaveBeenLastCalledWith({
+    workspaceId: "home",
+    relativePath: recovered,
+    initialText: "blue lantern",
+    expectedVersionId: "main",
+    exclusive: true,
+  });
+  expect(open).toHaveBeenCalledWith({ kind: "file", path: recovered }, { x: 630, y: 100 }, "edit");
+  expect(close).toHaveBeenCalledOnce();
+  expect(notice).toHaveBeenCalledOnce();
+});
+
+it("refuses a newly shared canvas, then a withdrawn moment, with no write or false success", async () => {
+  const { api, open, close, notice, lens } = setup();
+  render(lens());
+  const recover = await screen.findByRole("button", { name: "Recover passage as note" });
+  api.listChatChannels.mockResolvedValueOnce({
+    channels: [{ ...room, fileLinks: { kind: "shared" } }],
+  });
+  fireEvent.click(recover);
+  expect((await screen.findByRole("alert")).textContent).toContain("private");
+  api.readEngineMoment.mockResolvedValueOnce({ status: "untracked", moment: null });
+  fireEvent.click(recover);
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("access rules"));
+  expect(screen.queryByDisplayValue(lost)).toBeNull();
+  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
+  expect(notice).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+});
+
+it("retires late text when rules change and a pending recovery when switching homes", async () => {
+  const { api, lens, activity } = setup();
+  const waiting = deferred<ReadEngineMomentResult>();
+  api.readEngineMoment
+    .mockResolvedValueOnce(detail(newest, now))
+    .mockReturnValueOnce(waiting.promise);
+  const view = render(lens());
+  await waitFor(() => expect(api.readEngineMoment).toHaveBeenCalledTimes(2));
+  api.listWorkspaceFiles.mockResolvedValueOnce({
+    files: [],
+    visibility: { status: "unavailable", rules: [] },
+  });
+  activity({ paths: [".dohc/files.toml"] });
+  await screen.findByText(/unavailable or hidden/);
+  await act(async () => waiting.resolve(detail(older, before)));
+  expect(screen.queryByDisplayValue(lost)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh saves" }));
+  const recover = await screen.findByRole("button", { name: "Recover passage as note" });
+  const pending = deferred<{ channels: (typeof room)[] }>();
+  api.listChatChannels.mockReturnValueOnce(pending.promise);
+  fireEvent.click(recover);
+  await waitFor(() => expect(api.listChatChannels).toHaveBeenCalledOnce());
+  view.rerender(lens("other-home", []));
+  await act(async () => pending.resolve({ channels: [room] }));
+  expect(api.createWorkspaceFile).not.toHaveBeenCalled();
+  expect(screen.queryByDisplayValue(lost)).toBeNull();
+});
+
+it("names a single save’s preimage honestly and keeps the reading open after a failed create", async () => {
+  const { api, lens, open, close } = setup();
+  api.listEngineMoments.mockResolvedValue({
+    activeVersionId: "main",
+    moments: [newest],
+    nextCursor: null,
+  });
+  api.readEngineMoment.mockResolvedValue({
+    moment: { ...newest, beforeText: before, afterText: now },
+  });
+  api.createWorkspaceFile.mockRejectedValue(new Error("Write rejected"));
+  render(lens());
+  await screen.findByDisplayValue(lost);
+  expect(screen.getByRole("slider").getAttribute("aria-valuetext")).toMatch(/^Before /);
+  fireEvent.click(screen.getByRole("button", { name: "Full page" }));
+  expect((screen.getByLabelText("Earlier text") as HTMLTextAreaElement).value).toBe(before);
+  fireEvent.click(screen.getByRole("button", { name: "Recover page as note" }));
+  await screen.findByRole("alert");
+  expect(api.createWorkspaceFile).toHaveBeenCalledWith(
+    expect.objectContaining({ initialText: before }),
+  );
+  expect(open).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+});
+
+it("keeps separate edits apart and never offers a clipped passage from a large diff", () => {
+  expect(compareSaves("A\r\nB\r\nC", "X\nB\nY").passages).toEqual([
+    { past: "A", latest: "X" },
+    { past: "C", latest: "Y" },
+  ]);
+  expect(compareSaves("Long\n".repeat(1000), "Short\n".repeat(1000))).toEqual({
+    passages: [],
+    large: true,
+  });
+});
+
+it("targets the frontmost page under a panned, zoomed glass", () => {
+  expect(onScreen(page.bounds, camera)).toEqual({ x: 150, y: 40, width: 205, height: 190 });
+  expect(pageAt([page, { ...page, z: 1, id: "behind" }], { x: 300, y: 200 })).toBe(page);
+});
