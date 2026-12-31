@@ -97,7 +97,7 @@ test("@canvas-time-lens drag a lost passage from a linked page into its own edit
     const note = canvasWidget(page, "Recovered Signal").getByTestId("markdown-editor");
     await expect(note).toContainText("blue lantern");
     await expect(note).not.toContainText("Bring the");
-    await note.click();
+    await expect(note).toBeFocused({ timeout: 4000 });
     await page.keyboard.press(LINE_END);
     await page.keyboard.type(" Keep this.");
     const notePath = join(workspace.rootPath, canvasFolder(canvasId), "Recovered Signal.md");

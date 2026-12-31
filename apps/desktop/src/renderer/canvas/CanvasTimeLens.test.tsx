@@ -9,11 +9,13 @@ import type {
 import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasTimeLens } from "./CanvasTimeLens";
+import { endTypeAhead } from "./typeAhead";
 import { compareSaves, onScreen, pageAt, type LensPage } from "./timeLens";
 import type { CanvasContext } from "./types";
 
 afterEach(() => {
   cleanup();
+  endTypeAhead();
   vi.unstubAllGlobals();
 });
 
@@ -143,7 +145,12 @@ it("recovers a selected part across a rename, skipping protected, replaced and d
     expectedVersionId: "main",
     exclusive: true,
   });
-  expect(open).toHaveBeenCalledWith({ kind: "file", path: recovered }, { x: 630, y: 100 }, "edit");
+  expect(open).toHaveBeenCalledWith(
+    { kind: "file", path: recovered },
+    { x: 630, y: 100 },
+    "edit",
+    expect.objectContaining({ note: { workspaceId: "home", versionId: "main", path: recovered }, blank: false }),
+  );
   expect(close).toHaveBeenCalledOnce();
   expect(notice).toHaveBeenCalledOnce();
 });

@@ -42,6 +42,7 @@ test("@canvas-takes copy a live note, compare two versions and keep an editable 
     await widgetMenu(original, "Try another version");
     const copy = "Garden · Take 2";
     await expect(editor(copy)).toContainText("And gloves.");
+    await expect(editor(copy)).toBeFocused({ timeout: 4000 });
     await cameraStill(page);
     await append(copy, "Open the greenhouse.", " At seven.");
     await append(copy, "Bring seeds. And gloves.", " And a tray.");
@@ -62,6 +63,7 @@ test("@canvas-takes copy a live note, compare two versions and keep an editable 
     await expect(dialog).toBeHidden();
     const mix = "Garden · Mix";
     await expect(editor(mix)).toContainText("At seven.");
+    await expect(editor(mix)).toBeFocused({ timeout: 4000 });
     await append(mix, "Bring seeds. And gloves.", " And lunch.");
     await expect.poll(() => read(mix)).toContain("And lunch.");
     expect(await read(mix)).not.toContain("And a tray.");

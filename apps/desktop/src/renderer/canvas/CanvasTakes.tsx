@@ -75,20 +75,7 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
   const [slow, setSlow] = useState(false);
   const copying = notes.length === 1;
   const write = useRef<AbortController | null>(null);
-  const [trigger] = useState(() => document.activeElement);
-  const created = useRef(false);
   useLayoutEffect(() => () => write.current?.abort(), []);
-  useEffect(
-    () => () => {
-      // Escape returns to the trigger. After creating, let the new editor take
-      // focus, even if Overlay restored the selection button in its cleanup.
-      if (created.current && trigger instanceof HTMLElement)
-        queueMicrotask(() => {
-          if (document.activeElement === trigger) trigger.blur();
-        });
-    },
-    [trigger],
-  );
   useEffect(() => {
     if (!copying) return;
     const timer = setTimeout(() => setSlow(true), 350);
@@ -123,7 +110,6 @@ function TakeSession({ ctx, notes, close }: Pick<Props, "ctx" | "close"> & { not
     const at = copying
       ? { x: x + width + 20, y }
       : { x, y: Math.max(...notes.map(({ bounds }) => bounds.y + bounds.height)) + 20 };
-    created.current = true;
     ctx.refresh();
     close();
     const hold = holdTypeAhead({ workspaceId: ctx.workspaceId, versionId: "main", path }, !text);

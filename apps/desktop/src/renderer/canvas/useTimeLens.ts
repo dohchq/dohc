@@ -12,6 +12,7 @@ import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { canLinkInRoom } from "./CanvasRoom";
+import { holdTypeAhead } from "./typeAhead";
 import { pageSaves, savedText, type Save } from "./timeLens";
 import type { CanvasContext, Point } from "./types";
 
@@ -221,7 +222,8 @@ export function useLensRecovery(ctx: CanvasContext, close: () => void, scope: st
         if (controller.signal.aborted) return;
         ctx.refresh();
         close();
-        ctx.open({ kind: "file", path: file.path }, request.at, "edit");
+        const hold = holdTypeAhead({ workspaceId, versionId: "main", path: file.path }, false);
+        ctx.open({ kind: "file", path: file.path }, request.at, "edit", hold);
         ctx.notice("Recovered text in a new note. The original is unchanged.");
       },
       (error: unknown) => {
