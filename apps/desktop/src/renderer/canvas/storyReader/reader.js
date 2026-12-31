@@ -266,7 +266,7 @@
   function remember(value) {
     drafts.length = current + 1;
     drafts.push({ value, pick: lastPick });
-    // Bound the extra in-tab memory. For older edits, leave the text alone.
+    // Bound the extra in-tab memory even if the reader starts from a long note.
     let size = 0;
     for (let i = drafts.length - 1; i >= 0; i--) {
       size += drafts[i].value.length;
@@ -278,7 +278,7 @@
     current = drafts.length - 1;
   }
   draft.onbeforeinput = () => {
-    edit = { from: draft.selectionStart, to: draft.selectionEnd, length: draft.value.length };
+    edit = { from: draft.selectionStart, to: draft.selectionEnd, value: draft.value };
   };
   draft.oninput = ({ inputType }) => {
     const value = draft.value;
@@ -286,20 +286,31 @@
       const step = inputType === "historyUndo" ? -1 : 1;
       let index = current + step;
       while (drafts[index] && drafts[index].value !== value) index += step;
-      lastPick = drafts[index]?.pick;
-      if (drafts[index]) current = index;
-      else {
-        drafts.length = 0;
+      if (drafts[index]) {
+        current = index;
+        lastPick = drafts[index].pick;
+      } else {
+        // One Undo can span hundreds of keystrokes in a comment. Keep a
+        // still-intact line at its known position. Never reclaim a lost one.
+        const previous = edit?.value ?? drafts[current]?.value;
+        if (!previous || !unchangedPick(previous, lastPick) || !unchangedPick(value, lastPick))
+          lastPick = undefined;
         current = -1;
+        remember(value);
       }
     } else if (lastPick || drafts.length) {
       if (lastPick && edit) {
         const { start, text } = lastPick;
-        // Replacing a selection can put a lookalike quote in our line.
-        if (edit.from < edit.to && edit.from < start + text.length && edit.to > start)
+        // A pasted quote can replace a selection or fill in a deleted line.
+        const selected = edit.from < edit.to && edit.to > start;
+        const pasted = inputType === "insertFromPaste" || value.length - edit.value.length > 1;
+        if (
+          edit.from < start + text.length &&
+          (selected || (pasted && edit.from >= start && !unchangedPick(edit.value, lastPick)))
+        )
           lastPick = undefined;
         else if (edit.to <= start) {
-          const shifted = start + value.length - edit.length;
+          const shifted = start + value.length - edit.value.length;
           if (shifted >= 0 && value.startsWith(text, shifted)) lastPick = { start: shifted, text };
         }
       }

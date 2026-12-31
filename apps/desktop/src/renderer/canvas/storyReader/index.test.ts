@@ -216,6 +216,33 @@ it("does not claim a pasted vote restored after the reader deleted the original"
   expect(draft.value).toBe(quote + "\n\nMy pick is “Booth”.");
 });
 
+it("keeps an untouched choice when one Undo spans a long comment", () => {
+  const { draft, edit, find } = pickPier();
+  const pick = draft.value;
+  edit(pick.length, pick.length, "\n");
+  for (let i = 0; i < 600; i++) edit(draft.value.length, draft.value.length, "a");
+  edit(pick.length + 1, draft.value.length, "", "historyUndo");
+  find("#pick-left").click();
+  expect(draft.value).toBe("My pick is “Booth”.\n");
+});
+
+it("leaves a pasted quotation in place after backspacing down to the period", () => {
+  const { draft, edit, find } = pickPier();
+  const quote = draft.value + "\nThat was Sam’s vote";
+  while (draft.value.length > 1) {
+    const end = draft.value.length - 1;
+    draft.setSelectionRange(end, end);
+    draft.dispatchEvent(
+      new reader.InputEvent("beforeinput", { inputType: "deleteContentBackward" }),
+    );
+    draft.value = draft.value.slice(0, end - 1) + ".";
+    draft.dispatchEvent(new reader.InputEvent("input", { inputType: "deleteContentBackward" }));
+  }
+  edit(0, 0, quote, "insertFromPaste");
+  find("#pick-left").click();
+  expect(draft.value).toBe(quote + ".\n\nMy pick is “Booth”.");
+});
+
 it("copies a note only on request and downloads just the edited Markdown", async () => {
   const original = "# Jun,\n\n**Supper?**";
   const find = open({ title: "Letters", start: 0, stops: [note("Late", original), note("Early")] });
