@@ -31,6 +31,7 @@ import { createOwnedWorkspaceFileReader } from "../workspaces/ownedWorkspaceFile
 import { listFiles } from "../workspaces/workspaceFiles";
 import { workspaceWriteRefusal } from "../workspaces/shareWriteGate";
 import { createTestScratch } from "../workspaces/testTemp";
+import { testRoomHome } from "../workspaces/testRoomHome";
 import { systemMarkedCopies, type MarkedCopies } from "../workspaces/markedCopies";
 import { isInside } from "../security/pathContainment";
 
@@ -184,6 +185,9 @@ async function harness(versionId = "main") {
     listWorkspaces: () => registered,
     ensureOwnedProjectionCurrent: repair,
     withVersionLock: (_, work) => work(versionId),
+    roomHome: () => testRoomHome(workspace),
+    exportRoom: async (_, channelId) =>
+      channelId === "room" ? { wireId: "channel_wire_home", folder: "canvas-1" } : null,
     renderHtmlToPdf: renderPdf,
     notifyRenderer: notify,
     largeFiles,
@@ -235,6 +239,7 @@ async function harness(versionId = "main") {
     shareFiles,
     invoke,
     openDialog,
+    saveDialog,
     listing,
     listings,
     healthy,
@@ -255,6 +260,55 @@ async function harness(versionId = "main") {
 }
 
 describe("registered workspace file handlers", () => {
+  it.each(["redacted", "shared", "version", "changed folder", "ready", "regular"])(
+    "checks the playable copy again after picking a location (%s)",
+    async (change) => {
+      const h = await harness(change === "version" ? "spare" : "main");
+      const { rootPath, workspaceId } = h.workspace;
+      const destination = join(await createTestScratch("playable-"), "Review.html");
+      await writeFile(destination, "Existing file");
+      for (const path of ["A.md", "B.png"]) await writeFile(join(rootPath, path), "body");
+      h.saveDialog.mockImplementationOnce(async () => {
+        if (change === "redacted" || change === "regular") {
+          await mkdir(join(rootPath, ".dohc"), { recursive: true });
+          await writeFile(
+            join(rootPath, ".dohc/visibility.toml"),
+            '[[rule]]\npath = "B.png"\nexport = "redacted"',
+          );
+        } else if (change === "shared") {
+          h.workspace.sharedChannels = [
+            {
+              shareId: "s",
+              channelWireId: "channel_wire_home",
+              access: "read-write",
+              granterEmail: null,
+              relayUrl: "https://relay.test",
+              recipientUserId: "owner",
+            },
+          ];
+        }
+        return { canceled: false, filePath: destination };
+      });
+      const playable = {
+        paths: ["A.md", "B.png"],
+        channelId: "room",
+        folder: change === "changed folder" ? "canvas-2" : "canvas-1",
+      };
+      const save = h.invoke(workspaceFileOperations.exportDocumentFile.channel, {
+        workspaceId,
+        kind: "html",
+        suggestedName: "Review",
+        content: "Reviewed",
+        ...(change !== "regular" && { playable }),
+      });
+      const success = change === "ready" || change === "regular";
+      if (success) await expect(save).resolves.toEqual({ path: destination });
+      else await expect(save).rejects.toThrow(/private|export|Main/);
+      expect(h.saveDialog).toHaveBeenCalledOnce();
+      expect(await readFile(destination, "utf8")).toBe(success ? "Reviewed" : "Existing file");
+    },
+  );
+
   it("rechecks both tracked objects before a comparison can use their file tokens", async () => {
     const h = await harness();
     const paths = ["sun.png", "moon.png"];

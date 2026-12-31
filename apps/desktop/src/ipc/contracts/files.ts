@@ -217,6 +217,15 @@ const EXPORT_DOCUMENT_SUGGESTED_NAME = z
 export const ExportDocumentFilePayload = z.object({
   workspaceId: WORKSPACE_ID,
   suggestedName: EXPORT_DOCUMENT_SUGGESTED_NAME,
+  // This describes the reviewed selection. The Room and its sharing state
+  // come from the open home after the native picker returns.
+  playable: z
+    .object({
+      channelId: OPAQUE_ID,
+      folder: PATH_STRING,
+      paths: z.array(PATH_STRING).min(1),
+    })
+    .optional(),
   // kind "markdown": the raw document markdown, written verbatim.
   // kind "html"/"pdf": the rendered, self-contained HTML document — for a PDF
   // export this is the source main prints, not the output bytes. Bounded

@@ -89,7 +89,7 @@ export function documentPreviews<Sender>() {
     const format = extname(path).toLowerCase().slice(1);
     const pictureType = input.picture ? mediaTypeForExtension(path) : null;
     if (pictureType !== null) {
-      if (!format || !/^image\//.test(pictureType))
+      if (!format || !pictureType.startsWith("image/"))
         throw new Error("Choose a supported picture to include in the export.");
     } else if (!["doc", "docx", "xls", "xlsx", "pdf"].includes(format))
       throw new Error("This file type has no document preview.");

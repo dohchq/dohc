@@ -30,6 +30,7 @@ import {
 } from "../workspaces/shareViewFiles";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { writableLocalHome } from "../workspaces/shareWriteGate";
+import { roomSharing, type Room, type RoomWorkspace } from "../workspaces/room";
 import { shareMountRegistryIsPresent, storedShareMounts } from "../workspaces/shareViewFilesTarget";
 import { refuseImportIntoShareProjection } from "../workspaces/shareMounts";
 import {
@@ -139,6 +140,8 @@ export function createWorkspaceFilesIpc<
   listWorkspaces(): Pick<RegistryEntry, "workspaceId" | "rootPath" | "shareView">[];
   ensureOwnedProjectionCurrent(workspace: Workspace, path: string): Promise<void>;
   renderHtmlToPdf(html: string): Promise<Uint8Array>;
+  exportRoom?(workspace: Workspace, channelId: string): Promise<Room | null>;
+  roomHome?(workspaceId: string): RoomWorkspace | null;
   notifyRenderer(input: { workspaceId: string }): void;
   /** Runs a read with the open version, and refuses when that changes meanwhile (`atOneVersion`). */
   withVersionLock?: <Result>(
@@ -184,6 +187,26 @@ export function createWorkspaceFilesIpc<
   } = dependencies;
   const previews = documentPreviews<Sender>();
   const fileTokens = createFileTokens();
+  async function checkExportPaths(workspace: Workspace, paths: string[], picture = false) {
+    const visibility = await readWorkspaceListingVisibility(workspace);
+    if (visibility.status !== "ready")
+      throw new Error("Check this home’s visibility rules before exporting.");
+    const classify = prepareVisibilityPolicy(visibility.rules, visibility.ignoresCase);
+    for (const path of paths) {
+      const policy = classify(path);
+      if (
+        isSharedWithMePath(path) ||
+        classifyEngineFilePathForRead(path, process.platform).kind !== "tracked" ||
+        policy.visibility !== "visible" ||
+        policy.export !== "included"
+      )
+        throw new Error(
+          picture
+            ? "Choose a visible picture this home allows you to export."
+            : "A file can no longer be exported. Review the selection and try again.",
+        );
+    }
+  }
   // Native dialogs cannot be driven by Playwright, so every dialog-backed IPC
   // gets one seam of the same shape: a DOHC_TEST_* env var holding a JSON array
   // of absolute paths, honored only in an unpackaged test build. Shared so the
@@ -497,6 +520,41 @@ export function createWorkspaceFilesIpc<
           }
           const { writeFile } = await import("node:fs/promises");
           operation.assertCurrent();
+          const { playable } = input;
+          if (playable) {
+            const { workspace } = operation;
+            const { exportRoom, roomHome } = dependencies;
+            if (
+              input.kind !== "html" ||
+              !writableLocalHome(workspace) ||
+              !withVersionLock ||
+              !exportRoom ||
+              !roomHome
+            )
+              throw new Error("Open a private local canvas on Main to export a playable copy.");
+            // Read only the current permissions. The approved contents may
+            // differ from a newer edit. Finish the version check before writing.
+            const room = await withVersionLock(workspace, async (versionId) => {
+              if (versionId !== "main") throw new Error("Open Main to export a playable copy.");
+              const room = await exportRoom(workspace, playable.channelId);
+              operation.assertCurrent();
+              await checkExportPaths(workspace, playable.paths);
+              return room;
+            });
+            operation.assertCurrent();
+            const home = roomHome(workspace.workspaceId);
+            if (
+              !room ||
+              room.folder !== playable.folder ||
+              !home ||
+              home.remote ||
+              home.pausedRemote ||
+              roomSharing(home, room) !== "private"
+            )
+              throw new Error(
+                "Couldn’t confirm this canvas is still private. Review the copy again.",
+              );
+          }
           if (input.kind === "pdf") {
             const pdf = await renderHtmlToPdf(input.content);
             operation.assertCurrent();
@@ -696,17 +754,7 @@ export function createWorkspaceFilesIpc<
             throw new Error("Open a private local home on Main to export pictures.");
           return withVersionLock(workspace, async (versionId) => {
             if (versionId !== "main") throw new Error("Open Main to export pictures.");
-            const visibility = await readWorkspaceListingVisibility(workspace);
-            if (visibility.status !== "ready")
-              throw new Error("Check this home’s visibility rules before exporting pictures.");
-            const policy = prepareVisibilityPolicy(visibility.rules, visibility.ignoresCase)(path);
-            if (
-              isSharedWithMePath(path) ||
-              classifyEngineFilePathForRead(path, process.platform).kind !== "tracked" ||
-              policy.visibility !== "visible" ||
-              policy.export !== "included"
-            )
-              throw new Error("Choose a visible picture this home allows you to export.");
+            await checkExportPaths(workspace, [path], true);
             operation.assertCurrent();
             const read = await dependencies.readOwnedWorkspaceAssetFor(
               workspace,

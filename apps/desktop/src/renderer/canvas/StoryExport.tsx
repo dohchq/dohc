@@ -205,6 +205,11 @@ function Review({
       const { path } = await bridge().exportDocumentFile({
         workspaceId: ctx.workspaceId,
         kind: "html",
+        playable: {
+          channelId: ctx.channel.id,
+          folder: ctx.folder,
+          paths: files.map(({ source }) => source.path),
+        },
         content,
         suggestedName: pageFileStem(story.title, bridge().platform),
       });
@@ -236,6 +241,14 @@ function Review({
         ) : (
           <>
             <h3 dir="auto">{story.title}</h3>
+            {story.stops.some(
+              ({ body }) => body.kind !== "image" && /!\[|<img\b/i.test(body.markdown),
+            ) && (
+              <p role="note">
+                Pictures inside notes stay behind. Their links are included as text. To send a
+                picture, place it on the canvas and select it separately.
+              </p>
+            )}
             {story.stops.map(({ title, body, exits }, i) => (
               <article key={files[i]!.id}>
                 <h4>

@@ -34,7 +34,7 @@ function open() {
   const readWorkspaceText = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
     text:
       "---\nowner: personal property\n---\n\nLook out for " +
-      (relativePath.includes("Ferry") ? "seals" : "ships"),
+      (relativePath.includes("Ferry") ? "seals\n\n![Pier](pier.png)" : "ships"),
   }));
   const exportDocumentFile = vi.fn(async (_input: { content: string }) => ({
     path: "At sea.html",
@@ -71,10 +71,18 @@ function open() {
 it("saves the reviewed snapshots and renumbers only the selected branches", async () => {
   const { readWorkspaceText, exportDocumentFile } = open();
   await screen.findByText("Look out for ships");
+  expect(screen.getByText(/pictures inside notes/i)).toBeTruthy();
   readWorkspaceText.mockResolvedValue({ text: "New private edit" });
   fireEvent.click(screen.getByRole("button", { name: "Save HTML file" }));
   await waitFor(() => expect(exportDocumentFile).toHaveBeenCalledOnce());
   const html = exportDocumentFile.mock.calls[0]![0].content;
+  expect(exportDocumentFile.mock.calls[0]![0]).toMatchObject({
+    playable: {
+      channelId: "room",
+      folder: "canvas-1",
+      paths: ["Private/Ferry.md", "Private/Harbor.md"],
+    },
+  });
   expect(html).toContain("Look out for seals");
   expect(html).toContain("Cross the bay");
   expect(html).toContain('data-start="1"');
