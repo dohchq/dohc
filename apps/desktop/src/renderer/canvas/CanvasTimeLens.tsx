@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -33,6 +34,8 @@ import { dialogPanel, Overlay } from "../Overlay";
 import { dirnameOf } from "../path";
 import { useShownWorkspaceId } from "../workspace/workspaceSession";
 import { canvasFolderLabel } from "./canvasPages";
+import { canLinkInRoom } from "./CanvasRoom";
+import { canSaveSibling, checkTakeLinks } from "./canvasTakeLinks";
 import { world } from "./stageGeometry";
 import {
   compareSaves,
@@ -239,7 +242,7 @@ function Lens({ ctx, placements, camera, title, activeId, close }: Props) {
               <Timeline
                 key={scope}
                 revision={revision}
-                workspaceId={workspaceId}
+                ctx={ctx}
                 page={page}
                 name={title(page)}
                 camera={camera}
@@ -259,7 +262,7 @@ function Lens({ ctx, placements, camera, title, activeId, close }: Props) {
 type Glass = { field: HTMLDivElement | null; center: Point; left: boolean; offPage: boolean };
 type Reading = {
   revision: number;
-  workspaceId: string;
+  ctx: CanvasContext;
   page: LensPage;
   name: string;
   camera: Camera;
@@ -268,8 +271,8 @@ type Reading = {
 };
 
 function Timeline(props: Reading) {
-  const { page, workspaceId, recovery, glass } = props;
-  const history = useTimeLensHistory(workspaceId, page.source.path, props.revision);
+  const { page, ctx, recovery, glass } = props;
+  const history = useTimeLensHistory(ctx.workspaceId, page.source.path, props.revision);
   const { points, index, save, message, older, latest, past } = history;
   const [range, select] = useState<SavedRange>();
   function choose(next: number) {
@@ -464,6 +467,17 @@ function Comparison(props: ComparisonProps) {
   const bytes = useMemo(() => utf8ByteLength(text), [text]);
   const limit = WYSIWYG_MARKDOWN_THRESHOLD_BYTES;
   const what = selection ? "selection" : part ? "passage" : "page";
+  const { ctx } = props;
+  const linkHint = useId();
+  const savedFolder = dirnameOf(save.moment.path);
+  const moving = index > 0 && bytes <= limit && savedFolder !== ctx.folder;
+  const links = useMemo(() => moving && checkTakeLinks([{ text, moved: true }]), [text, moving]);
+  // A renamed page may have left this folder long ago. Never recreate an
+  // old folder or write to it on the strength of a historical path alone.
+  const beside =
+    links &&
+    savedFolder === dirnameOf(page.source.path) &&
+    canSaveSibling(ctx, page.source.path, canLinkInRoom(ctx.channel));
   const author =
     save.moment.personAuthorName ??
     save.moment.agentAuthorName ??
@@ -472,7 +486,7 @@ function Comparison(props: ComparisonProps) {
     save.moment.automationAuthor?.name;
   const { bounds } = page;
   function recover(at: Point = { x: bounds.x + bounds.width + 20, y: bounds.y }) {
-    recovery.recover({ save, path: page.source.path, title: name, text, at });
+    recovery.recover({ save, path: page.source.path, title: name, text, at, beside });
   }
   const pull = {
     camera,
@@ -480,6 +494,7 @@ function Comparison(props: ComparisonProps) {
     text,
     disabled: recovery.busy || !text.trim(),
     label: "Recover " + what + " as note",
+    describedBy: links ? linkHint : undefined,
     recover,
   };
   const hint = !end
@@ -600,7 +615,15 @@ function Comparison(props: ComparisonProps) {
           />
         </label>
       </div>
-      <p className="cv-time-hint">{hint}</p>
+      {links ? (
+        <p className="cv-time-hint" id={linkHint} role="status">
+          {beside
+            ? "The new note will be saved beside the original so relative links and images keep their paths."
+            : "The new note will be in this canvas’s folder. Relative links and images may open different files."}
+        </p>
+      ) : (
+        <p className="cv-time-hint">{hint}</p>
+      )}
       {!!index &&
         (bytes > limit ? (
           <p role="alert">
@@ -691,6 +714,7 @@ function PullOut({
   field,
   disabled,
   label,
+  describedBy,
   text,
   recover,
   fromGlass,
@@ -699,6 +723,7 @@ function PullOut({
   field: HTMLDivElement | null;
   disabled: boolean;
   label: string;
+  describedBy?: string;
   text: string;
   fromGlass?: boolean;
   recover(at?: Point): void;
@@ -752,6 +777,7 @@ function PullOut({
       ) : (
         <button
           className="cv-time-pull"
+          aria-describedby={describedBy}
           disabled={disabled}
           title="Click to place beside the original or drag onto the canvas"
           {...gesture}

@@ -8,9 +8,11 @@ import type {
 import { isPathTaken } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
+import { dirnameOf } from "../path";
 import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { canSaveSibling } from "./canvasTakeLinks";
 import { canLinkInRoom } from "./CanvasRoom";
 import { holdTypeAhead } from "./typeAhead";
 import { pageSaves, savedText, saveKey, type Save } from "./timeLens";
@@ -175,6 +177,7 @@ type Recovery = {
   title: string;
   text: string;
   at: Point;
+  beside: boolean;
 };
 
 async function createNote(ctx: CanvasContext, request: Recovery, signal: AbortSignal) {
@@ -182,9 +185,10 @@ async function createNote(ctx: CanvasContext, request: Recovery, signal: AbortSi
     [...ctx.files.map((f) => f.path), ...ctx.folders].map((p) => p.toLowerCase()),
   );
   const stem = pageFileStem("Recovered " + request.title, bridge().platform, "Recovered note");
+  const folder = request.beside ? dirnameOf(request.path) : ctx.folder;
   for (;;) {
     signal.throwIfAborted();
-    const relativePath = nextPagePath(ctx.folder, stem, used, bridge().platform);
+    const relativePath = nextPagePath(folder, stem, used, bridge().platform);
     try {
       return await bridge().createWorkspaceFile({
         workspaceId: ctx.workspaceId,
@@ -235,10 +239,19 @@ export function useLensRecovery(ctx: CanvasContext, close: () => void, scope: st
           message:
             "No note created. This page or its access rules changed. Refresh to check again.",
         };
-      if (!room || !canLinkInRoom(room))
+      const privateRoom = !!room && canLinkInRoom(room);
+      if (!privateRoom)
         return {
           blocked: false,
           message: "No note created. Recovery needs a canvas that dohc can confirm is private.",
+        };
+      if (
+        request.beside &&
+        (dirnameOf(path) !== dirnameOf(save.moment.path) || !canSaveSibling(ctx, path, privateRoom))
+      )
+        return {
+          blocked: false,
+          message: "No note created. The original folder is no longer available for recovery.",
         };
       return null;
     },
