@@ -181,7 +181,7 @@ it("drops a withdrawn destination from an open received map and leaves out autho
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-function crossing(received = false, rules: {path:string; export:"excluded"}[] = []) {
+function crossing(received = false, rules: { path: string; export: "excluded" }[] = []) {
   const ctx = canvasContext({ folder: "canvas-1", directOpen: true });
   ctx.channel = { ...ctx.channel, id: "room", fileLinks: { kind: "any" } };
   const stops = ["Piano", "Fish Market", "Shipyard", "Lighthouse", "Vans", "Boats"].map((name, i) =>
@@ -260,7 +260,7 @@ it("joins the two sample notes without using a shortcut in ink, then plays eithe
 });
 
 it("plays a local-only stop but keeps it out of a saved path", async () => {
-  crossing(false, [{path:"Shipyard.md",export:"excluded"}]);
+  crossing(false, [{ path: "Shipyard.md", export: "excluded" }]);
   await suggest();
   fireEvent.click(button("Compare links"));
   await screen.findByText("Only together");

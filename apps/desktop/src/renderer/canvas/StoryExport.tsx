@@ -297,7 +297,12 @@ function Review({
     return (
       <LastLight
         story={reading.value}
-        initial={cut ?? { order: path.map((id) => positions.get(id)!).filter((i) => i !== undefined), end: 0 }}
+        initial={
+          cut ?? {
+            order: path.map((id) => positions.get(id)!).filter((i) => i !== undefined),
+            end: 0,
+          }
+        }
         back={(draft) => {
           rememberPath(draft.order.map((i) => sources[i]!.id));
           setStep("files");

@@ -67,10 +67,14 @@ test("@canvas-play-path two notes connect real cards without changing the files"
     await button("Save this path").click();
     const copy = page.getByRole("dialog", { name: "Save playable copy" });
     await expect(copy.getByRole("checkbox")).toHaveCount(3);
-    await expect(copy.getByRole("checkbox", {checked:true})).toHaveCount(0);
+    await expect(copy.getByRole("checkbox", { checked: true })).toHaveCount(0);
     await copy.getByRole("button", { name: "Select all" }).click();
     await button("Review copy").click();
-    await expect(copy.getByRole("article").locator("h4 bdi")).toHaveText(["Piano", "Fish Market", "Lighthouse"]);
+    await expect(copy.getByRole("article").locator("h4 bdi")).toHaveText([
+      "Piano",
+      "Fish Market",
+      "Lighthouse",
+    ]);
     await button("Save HTML file").click();
     await expect(copy).toBeHidden();
     const html = await readFile(saved, "utf8");

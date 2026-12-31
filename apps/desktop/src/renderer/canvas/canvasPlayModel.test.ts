@@ -106,7 +106,9 @@ it("keeps distinct instructions for the same leg from either route note", () => 
   const boat = { ...leg, label: "Boat · quay closed" };
   const taxi = { ...leg, label: "Boat · water taxi" };
   const paths = comparePaths([van], [boat, boat, taxi])!;
-  expect(paths.edges).toEqual([{ ...leg, label: "Van · tail lift / Boat · quay closed / Boat · water taxi" }]);
+  expect(paths.edges).toEqual([
+    { ...leg, label: "Van · tail lift / Boat · quay closed / Boat · water taxi" },
+  ]);
   expect(paths.first.get("pier")).toBe(1);
   expect(paths.second.get("pier")).toBe(1);
 });

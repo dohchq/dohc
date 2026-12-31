@@ -387,7 +387,11 @@ export function CanvasPlay(props: Props) {
               type="button"
               className={path ? "cv-btn cv-play-find" : "cv-icon"}
               aria-label={path ? "Save this path" : "Save playable copy"}
-              title={path ? "Choose files from the path you took" : "Save playable copy for anyone to open offline"}
+              title={
+                path
+                  ? "Choose files from the path you took"
+                  : "Save playable copy for anyone to open offline"
+              }
               aria-haspopup="dialog"
               onClick={() => setExporting(true)}
             >
@@ -543,7 +547,12 @@ export function CanvasPlay(props: Props) {
         </footer>
       </Overlay>
       {exporting && home && (
-        <ExportDialog ctx={home} stops={path ? trail.map(at) : stops} edges={path ? [] : edges} close={() => setExporting(false)} />
+        <ExportDialog
+          ctx={home}
+          stops={path ? trail.map(at) : stops}
+          edges={path ? [] : edges}
+          close={() => setExporting(false)}
+        />
       )}
       {finding && home && pathKey && (
         <PathDialog

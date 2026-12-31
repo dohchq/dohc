@@ -26,7 +26,7 @@ function distances(edges: readonly PlayEdge[], start: string, blocked?: Readonly
 // Ordinary Play presents one choice per destination. Keep the advice
 // from both notes when they describe the same step.
 function combineSteps(steps: PlayEdge[]): PlayEdge[] {
-  const groups = Map.groupBy(steps, ({from, to}) => JSON.stringify([from, to]));
+  const groups = Map.groupBy(steps, ({ from, to }) => JSON.stringify([from, to]));
   return [...groups.values()].map((group) => {
     const first = group[0]!;
     if (group.length === 1) return first;

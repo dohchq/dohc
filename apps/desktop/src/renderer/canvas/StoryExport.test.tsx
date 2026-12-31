@@ -226,6 +226,25 @@ it("undoes Start over by keyboard and sends the edited path on Back", async () =
   expect(back).toHaveBeenCalledWith({ order: [1, 2], end: 0 });
 });
 
+it("remembers drawn cards by identity after going back for another file", async () => {
+  choose();
+  for (const name of [/Ferry/, /Harbor/]) fireEvent.click(screen.getByRole("checkbox", { name }));
+  fireEvent.click(button("Arrange and trim"));
+  fireEvent.click(await screen.findByRole("button", { name: "Harbor" }));
+  fireEvent.click(button("Ferry"));
+  fireEvent.click(button("Back"));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Diary/ }));
+  fireEvent.click(button("Arrange and trim"));
+  fireEvent.click(await screen.findByRole("button", { name: "Diary" }));
+  fireEvent.click(button("Gather 3"));
+  fireEvent.click(button("Review copy"));
+  expect(screen.getAllByRole("article").map((a) => a.querySelector("bdi")?.textContent)).toEqual([
+    "Harbor",
+    "Ferry",
+    "Diary",
+  ]);
+});
+
 it("previews the chosen sides, skips unchecked files and rechecks access", async () => {
   const stops = ["Dawn", "Dusk", "Harbor", "Diary"].map(stop);
   for (const file of stops.slice(0, 2)) file.source.path = file.id + ".png";
