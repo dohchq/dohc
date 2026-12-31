@@ -2067,6 +2067,8 @@ it("keeps the picture wall as one undoable layout change with both originals int
   await waitFor(() => expect(cardsOf(home)).toEqual([a, { ...b, reference: candidate }]));
   expect(home.known.get(candidate)).toBe("Bay/Seventh.jpg");
   const notice = noticeOf("Changed the picture. Both files stayed in their folders.");
+  // File sets stays mounted behind the wall. A leftover portal blocks typing and paste.
+  await waitFor(() => expect(wall.isConnected).toBe(false));
   fireEvent.click(within(notice).getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(cardsOf(home)).toEqual([a, b]));
   expect(home.writes.map((w) => w.relativePath)).toEqual([

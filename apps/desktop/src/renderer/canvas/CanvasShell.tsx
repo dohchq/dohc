@@ -6105,7 +6105,7 @@ const CanvasLayer = memo(function CanvasLayer({
         stageRef &&
         cards.length === record.layout.cards.length && (
           <CanvasFileSets
-            key={toolKey}
+            key={`sets:${toolKey}`}
             suppressed={
               !toolsHere ||
               sheetOpenHere ||
