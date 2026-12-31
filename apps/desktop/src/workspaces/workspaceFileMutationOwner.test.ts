@@ -290,6 +290,22 @@ describe("WorkspaceFileMutationOwner", () => {
     expect(test.requireWorkspace).not.toHaveBeenCalled();
   });
 
+  it("reserves an app folder only while the requested version is open", async () => {
+    const test = await harness();
+    const reserve = () =>
+      test.owner.createFolder(trustedEvent, {
+        workspaceId: test.workspace.workspaceId,
+        relativePath: "tickets",
+        exclusive: true,
+        expectedVersionId: "main",
+      });
+    test.setCapture({ withOpenVersion: async (work) => work("draft") });
+    await expect(reserve()).rejects.toThrow();
+    await expect(access(join(test.rootPath, "tickets"))).rejects.toMatchObject({ code: "ENOENT" });
+    test.setCapture({ withOpenVersion: async (work) => work("main") });
+    await expect(reserve()).resolves.toEqual({ path: "tickets" });
+  });
+
   it("creates files and folders, writes text, and writes assets locally", async () => {
     const test = await harness();
 
@@ -952,6 +968,27 @@ describe("a person's own file writes", () => {
     }
     const changed = { status: "version-changed" };
 
+    it("confirms a fresh engine's open version before reserving a folder", async () => {
+      const { test, engine, stop } = await setup();
+      const reserve = (relativePath: string) =>
+        test.owner.createFolder(trustedEvent, {
+          workspaceId: test.workspace.workspaceId,
+          relativePath,
+          expectedVersionId: "main",
+          exclusive: true,
+        });
+      try {
+        await expect(reserve("tickets")).resolves.toEqual({ path: "tickets" });
+        await engine.createVersion("Draft");
+        await expect(reserve("other")).rejects.toThrow("workspace version changed");
+        await expect(access(join(test.rootPath, "other"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      } finally {
+        await stop();
+      }
+    });
+
     it("keeps reads behind the guarded disk create while History is unavailable", async () => {
       const test = await harness();
       const relativePath = "canvas.dohc.json";
@@ -997,6 +1034,7 @@ describe("a person's own file writes", () => {
           daemon.down = state === "down";
           await expect(create("main", "wrong")).rejects.toThrow("workspace version changed");
           await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+          await expect(access(dirname(path))).rejects.toMatchObject({ code: "ENOENT" });
           const attempts = await Promise.allSettled([
             create(activeVersionId, "one"),
             create(activeVersionId, "two"),
@@ -1071,6 +1109,17 @@ describe("a person's own file writes", () => {
           await expect(save("draft")).rejects.toThrow("History is unavailable");
           expect(await onDisk()).toBe("first");
           // A new marker has no matching file hash to allow an unconfirmed Main.
+          await expect(
+            test.owner.createFolder(trustedEvent, {
+              workspaceId: test.workspace.workspaceId,
+              relativePath: "tickets",
+              exclusive: true,
+              expectedVersionId: "main",
+            }),
+          ).rejects.toThrow("History is unavailable");
+          await expect(access(join(test.rootPath, "tickets"))).rejects.toMatchObject({
+            code: "ENOENT",
+          });
           await expect(
             test.owner.createFile(trustedEvent, {
               workspaceId: test.workspace.workspaceId,
