@@ -30,7 +30,7 @@ The ferry crew want to hear the concert. How will they get back to the shipyard 
 
 1. Play the crossing through **Fish Market**. At **Lighthouse**, choose **Keep this path**. Name the page **Outward**, check **Show Markdown**, then choose **Create page**.
 2. Add a meeting time to the end of the first bullet in **Outward**. Check that **Vans** still reads as it did.
-3. Add [Homeward](Homeward.md) from the Library to the same canvas. Choose **Play canvas → Find a path**, pick **Outward** and **Homeward**, then **Compare links**.
+3. Choose **+** to open the Library. Search for [Homeward.md](Homeward.md) and select it to add it to the same canvas. Choose **Play canvas → Find a path**, pick **Outward** and **Homeward**, then **Compare links**.
 4. Set **Start** to **Piano** and **Destination** to **Shipyard**. Look for **3 steps** under **Only together**. Play the path. Can you see your meeting time and the name of the tug?
 
 To send a reader the story instead, **Save this path** offers the stops you visited in order. Select the ones you want and review the copy. The instructions from the route notes stay behind. Your drawing stays as it was.
