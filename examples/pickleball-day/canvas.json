@@ -1,0 +1,78 @@
+{
+  "name": "Pickleball fundraiser",
+  "lists": [
+    "pickleball-day/lists/dataset.json",
+    "fundraiser/dataset.json"
+  ],
+  "widgets": [
+    {
+      "title": "Fundraiser",
+      "link": {
+        "path": "fundraiser"
+      },
+      "place": {
+        "bounds": {
+          "x": 0,
+          "y": 0,
+          "width": 760,
+          "height": 760
+        }
+      }
+    },
+    {
+      "title": "Schedule",
+      "link": {
+        "path": "pickleball-day/lists",
+        "tableId": "83fc370f-2202-53fb-ae3f-0216913880e7"
+      },
+      "place": {
+        "view": {
+          "kind": "table",
+          "sort": {
+            "fieldId": "4f16d25d-06bf-5c39-8b23-550155082f22",
+            "direction": "asc"
+          }
+        },
+        "bounds": {
+          "x": 790,
+          "y": 0,
+          "width": 710,
+          "height": 385
+        }
+      }
+    },
+    {
+      "title": "Volunteers",
+      "link": {
+        "path": "pickleball-day/lists",
+        "tableId": "4b6413e2-4497-543d-a6bd-6570ba3a704f"
+      },
+      "place": {
+        "view": {
+          "kind": "board",
+          "field": "acd6245f-06f8-56e7-bb46-11ff53fc3c48"
+        },
+        "bounds": {
+          "x": 790,
+          "y": 415,
+          "width": 710,
+          "height": 440
+        }
+      }
+    },
+    {
+      "title": "Event plan",
+      "link": {
+        "path": "pickleball-day/Event plan.md"
+      },
+      "place": {
+        "bounds": {
+          "x": 1530,
+          "y": 0,
+          "width": 420,
+          "height": 560
+        }
+      }
+    }
+  ]
+}

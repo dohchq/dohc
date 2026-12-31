@@ -9,6 +9,8 @@
     "**/dist/**",
     "**/out/**",
     // The Rust crates own their scripts, generators, and fixtures. Some are pinned by hash.
-    "crates/**"
+    "crates/**",
+    // dohc generates these and recognizes them by their exact content.
+    "examples/*/lists/operations.js"
   ]
 }

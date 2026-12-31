@@ -1,0 +1,84 @@
+{
+  "name": "Product launch",
+  "lists": [
+    "product/lists/dataset.json",
+    "team-roadmap/roadmap/dataset.json"
+  ],
+  "widgets": [
+    {
+      "title": "Spec",
+      "link": {
+        "path": "product/Spec.md"
+      },
+      "place": {
+        "bounds": {
+          "x": 0,
+          "y": 0,
+          "width": 460,
+          "height": 640
+        }
+      }
+    },
+    {
+      "title": "Roadmap",
+      "link": {
+        "path": "team-roadmap/roadmap-pm"
+      },
+      "place": {
+        "bounds": {
+          "x": 490,
+          "y": 0,
+          "width": 900,
+          "height": 640
+        }
+      }
+    },
+    {
+      "title": "Triage",
+      "link": {
+        "path": "team-roadmap/eng-triage"
+      },
+      "place": {
+        "bounds": {
+          "x": 1420,
+          "y": 0,
+          "width": 760,
+          "height": 640
+        }
+      }
+    },
+    {
+      "title": "Feedback",
+      "link": {
+        "path": "product/lists",
+        "tableId": "4a4b52a2-00af-51e0-a1ae-49145e5aeae9"
+      },
+      "place": {
+        "view": {
+          "kind": "board",
+          "field": "aed7b74b-ca1c-5518-92d9-3775936b503a"
+        },
+        "bounds": {
+          "x": 0,
+          "y": 670,
+          "width": 800,
+          "height": 440
+        }
+      }
+    },
+    {
+      "title": "Progress",
+      "link": {
+        "path": "team-roadmap/exec-rollup"
+      },
+      "place": {
+        "bounds": {
+          "x": 830,
+          "y": 670,
+          "width": 560,
+          "height": 560
+        }
+      }
+    }
+  ]
+}

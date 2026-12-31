@@ -1,0 +1,274 @@
+{
+  "formatVersion": 2,
+  "datasetId": "7b1f0e52-6a3c-4d0e-9f51-2c8a4e6d1a01",
+  "name": "Lisbon trip",
+  "tables": [
+    {
+      "name": "Guests",
+      "sqlName": "guests",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Name",
+          "sqlColumn": "name",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Status",
+          "sqlColumn": "status",
+          "type": "select",
+          "options": [
+            "Invited",
+            "Going",
+            "Can't come"
+          ]
+        },
+        {
+          "name": "Arrives",
+          "sqlColumn": "arrives",
+          "type": "date"
+        },
+        {
+          "name": "Paid",
+          "sqlColumn": "paid",
+          "type": "checkbox"
+        }
+      ]
+    },
+    {
+      "name": "Itinerary",
+      "sqlName": "itinerary",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Plan",
+          "sqlColumn": "plan",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Day",
+          "sqlColumn": "day",
+          "type": "date"
+        },
+        {
+          "name": "Time",
+          "sqlColumn": "time",
+          "type": "text"
+        },
+        {
+          "name": "Status",
+          "sqlColumn": "status",
+          "type": "select",
+          "options": [
+            "Idea",
+            "Booked"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Expenses",
+      "sqlName": "expenses",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Expense",
+          "sqlColumn": "expense",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Paid by",
+          "sqlColumn": "paid_by",
+          "type": "text"
+        },
+        {
+          "name": "Amount",
+          "sqlColumn": "amount",
+          "type": "number"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "listGuests",
+      "label": "Read guests",
+      "table": "guests",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "name",
+        "status",
+        "arrives",
+        "paid"
+      ]
+    },
+    {
+      "name": "addGuest",
+      "label": "Add a guest",
+      "table": "guests",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "name",
+        "status",
+        "arrives",
+        "paid"
+      ]
+    },
+    {
+      "name": "editGuest",
+      "label": "Change a guest",
+      "table": "guests",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "name",
+        "status",
+        "arrives",
+        "paid"
+      ]
+    },
+    {
+      "name": "deleteGuest",
+      "label": "Delete a guest",
+      "table": "guests",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    },
+    {
+      "name": "listItinerary",
+      "label": "Read itinerary",
+      "table": "itinerary",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "plan",
+        "day",
+        "time",
+        "status"
+      ]
+    },
+    {
+      "name": "addPlan",
+      "label": "Add a plan",
+      "table": "itinerary",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "plan",
+        "day",
+        "time",
+        "status"
+      ]
+    },
+    {
+      "name": "editPlan",
+      "label": "Change a plan",
+      "table": "itinerary",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "plan",
+        "day",
+        "time",
+        "status"
+      ]
+    },
+    {
+      "name": "deletePlan",
+      "label": "Delete a plan",
+      "table": "itinerary",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    },
+    {
+      "name": "listExpenses",
+      "label": "Read expenses",
+      "table": "expenses",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "expense",
+        "paid_by",
+        "amount"
+      ]
+    },
+    {
+      "name": "addExpense",
+      "label": "Add an expense",
+      "table": "expenses",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "expense",
+        "paid_by",
+        "amount"
+      ]
+    },
+    {
+      "name": "editExpense",
+      "label": "Change an expense",
+      "table": "expenses",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "expense",
+        "paid_by",
+        "amount"
+      ]
+    },
+    {
+      "name": "deleteExpense",
+      "label": "Delete an expense",
+      "table": "expenses",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    }
+  ]
+}

@@ -1,38 +1,45 @@
-# Get started
+# Get started with dohc
 
-dohc keeps your notes, data, and apps in a folder on your computer. You can use it offline without an account.
+dohc is a free desktop app. Give each project a canvas for its notes, files, lists and apps. Your work lives in a folder on your computer. You can start offline, without an account or an AI agent.
+
+## Try the Lisbon trip
+
+Leo just paid his deposit. Check **Leo** in **Guests**. The trip planner goes from **2 of 4** to **3 of 4** because it reads the same list. Uncheck Leo to undo it.
+
+[Open the full demo](/#demo) and choose **Lisbon trip** at the bottom to see the list beside the plan and the group chat.
 
 ## Open a folder
 
-1. [Build dohc from source](https://github.com/dohchq/dohc#build-from-source). The v0.4.0 download predates the canvas.
-2. Choose **Open an existing folder**, pick an empty folder, then choose **New canvas**.
-3. Choose **Add**, then **Note**. Write down a few places to visit.
+1. [Download dohc](/#downloads) and open it.
+2. Check where your work will go. To pick another name or location, choose **Change**, then **Save changes**.
+3. Choose **Create folder and canvas**. You'll see a blank dotted canvas with a **+** button.
+4. Choose **+ → Note**. Write a reminder like “Pick up the keys at 4”.
 
-Look inside the canvas folder. Your note is a Markdown file you can open in any text editor.
+dohc saves the note as a Markdown file in the canvas folder. You can open it in any text editor.
 
-> **Bringing your own notes?** Use a copy first. dohc is in alpha and may change the formatting when you save.
+> **Bringing your own notes?** Start with a copy. dohc is in alpha and saving a note can change its Markdown formatting.
 
-## Try a personal app
+Choose **Open an existing folder** on the welcome screen or **dohc → Settings → Open folder** from a canvas. If there are no canvases yet, choose **New canvas**.
 
-An app can work with the same data you edit in dohc. Try it in the [Lisbon demo](/#demo).
+## What are you working on?
 
-1. Open **Trip planner** and mark Priya's deposit as paid.
-2. Open **Guests**. The **Paid** box next to Priya is now checked.
+- **A trip.** [Make a packing list](/docs/canvas#make-a-packing-list). For a group trip, [paste this prompt into your agent](/examples#plan-a-group-trip).
+- **A small shop.** [Paste this prompt into your agent](/examples#run-a-small-shop) to track stock and orders.
+- **An event.** [Make a signup form](/docs/app-backend#create-the-collection-first) without writing code. Or [ask your agent to make a seating plan](/docs/build-with-agents) you can rearrange yourself.
 
-**Guests** is a Collection, a set of records you can edit as a table. The planner can update those records because its owner gave it permission.
-
-## Make your own
-
-- [Run an example](/examples) with sample data. You can change any of the code.
-- [Build with an agent](/docs/build-with-agents) if you'd rather describe what you want.
-- [Connect a Collection](/docs/app-backend) to give your app a place to save data.
+You can [answer an agent's question](/docs/canvas#needs-you) while you work on another canvas. For a bigger change, [let an agent work on a private copy](/docs/build-with-agents#let-an-agent-work-on-a-copy) and choose which files to bring back.
 
 ## Share your work
 
-Local apps stay on your computer. To let friends use one in a browser, [publish it to a share link](/docs/share-an-app). While [dohc Drive](/#drive) is paused, you'll need [your own server](/docs/self-host).
+[Invite someone to a canvas](/docs/canvas#invite-someone) to work together. If guests only need a form, [publish the app](/docs/share-an-app) and give them its browser link. Both need [your own server](/docs/self-host) while [dohc Drive](/#drive) is paused.
+
+## Find or recover your work
+
+- [Recover a note or undo an edit](/docs/canvas#undo-a-change-or-restore-a-file) using History.
+- [Find a missing widget or list](/docs/troubleshooting) without making a second copy.
 
 ## Requirements and privacy
 
-- Check [which computers can run apps](/docs/desktop-capabilities).
-- Learn [what an app can access](/engineering/sandboxed-personal-apps).
-- Choose [which reports dohc sends](/docs/usage-and-error-reports).
+- [Check your computer](/docs/desktop-capabilities) before running apps.
+- [See how apps use your lists](/docs/runtime). Apps can send data they read over the internet. [Review their access](/engineering/sandboxed-personal-apps) before approving them.
+- [Choose which reports dohc sends](/docs/usage-and-error-reports).

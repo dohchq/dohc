@@ -35,52 +35,6 @@ const mount = async (selector) => {
   await Promise.resolve();
 };
 
-it("reveals the planner's Collection permissions at the workbench", async () => {
-  await mount(fixture.querySelector(".garage").hash);
-  const bench = document.querySelector(".bench");
-  const access = document.getElementById(bench.getAttribute("aria-controls"));
-  expect(access.hidden).toBe(true);
-  bench.click();
-  expect(bench.getAttribute("aria-expanded")).toBe("true");
-  expect(access.hidden).toBe(false);
-  const manifest = await import("./demo-apps/trip-planner/app.publish.json");
-  const grants = Object.fromEntries(
-    Object.values(manifest.default.datasets).map(({ datasetPath, operations }) => [
-      datasetPath,
-      operations,
-    ]),
-  );
-  const labels = { "Read and edit": ["list", "edit"], "Read only": ["list"], "No access": [] };
-  for (const row of access.querySelectorAll("dl div")) {
-    const path = row.querySelector("dt").textContent.toLowerCase() + "/dataset.json";
-    expect(labels[row.querySelector("dd").textContent]).toEqual(grants[path] ?? []);
-  }
-  bench.click();
-  expect(access.hidden).toBe(true);
-  expect(bench.getAttribute("aria-expanded")).toBe("false");
-});
-
-it("shows only the selected example and its corresponding guide", async () => {
-  await mount("#ideas");
-  const choices = document.querySelectorAll(".idea-picker button");
-  const visibleGuides = () =>
-    Array.from(document.querySelectorAll(".idea:not([hidden]) a"), (link) =>
-      link.getAttribute("href"),
-    );
-  expect(visibleGuides()).toEqual(["/examples/wayfarer"]);
-  for (const [index, name] of [
-    [1, "little-shop"],
-    [2, "shortlist"],
-    [0, "wayfarer"],
-  ]) {
-    choices[index].click();
-    expect(visibleGuides()).toEqual([`/examples/${name}`]);
-    expect([...choices].filter((button) => button.getAttribute("aria-pressed") === "true")).toEqual(
-      [choices[index]],
-    );
-  }
-});
-
 describe("download architecture", () => {
   it.each([
     [undefined, "mac", "https://example.com/arm64.dmg", false],

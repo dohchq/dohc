@@ -10,6 +10,8 @@
     "../../examples/my-corner/**/*.tsx",
     "../../examples/shortlist/**/*.ts",
     "../../examples/shortlist/**/*.tsx",
+    "../../examples/trip/trip-planner/*",
+    "../../examples/print-shop/sales-dashboard/*",
     "../../examples/wayfarer/**/*.ts",
     "../../examples/wayfarer/**/*.tsx"
   ]

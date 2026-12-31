@@ -1,0 +1,73 @@
+{
+  "name": "Print shop",
+  "lists": [
+    "print-shop/lists/dataset.json"
+  ],
+  "widgets": [
+    {
+      "title": "Sales dashboard",
+      "link": {
+        "path": "print-shop/sales-dashboard"
+      },
+      "place": {
+        "bounds": {
+          "x": 0,
+          "y": 0,
+          "width": 420,
+          "height": 470
+        }
+      }
+    },
+    {
+      "title": "Orders",
+      "link": {
+        "path": "print-shop/lists",
+        "tableId": "0c29b3a2-af16-57f8-976d-ebb7f09a5e2b"
+      },
+      "place": {
+        "view": {
+          "kind": "board",
+          "field": "693d6f3f-f720-5a94-bc72-98cbd745c9b5"
+        },
+        "bounds": {
+          "x": 450,
+          "y": 0,
+          "width": 800,
+          "height": 470
+        }
+      }
+    },
+    {
+      "title": "Print fair",
+      "link": {
+        "path": "print-shop/Print fair.md"
+      },
+      "place": {
+        "bounds": {
+          "x": 0,
+          "y": 500,
+          "width": 420,
+          "height": 520
+        }
+      }
+    },
+    {
+      "title": "Stock",
+      "link": {
+        "path": "print-shop/lists",
+        "tableId": "7e4ad628-7303-50d0-b19f-ec3d2cf89299"
+      },
+      "place": {
+        "view": {
+          "kind": "table"
+        },
+        "bounds": {
+          "x": 450,
+          "y": 500,
+          "width": 800,
+          "height": 330
+        }
+      }
+    }
+  ]
+}

@@ -3,23 +3,23 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>dohc | A home for your personal apps</title>
-<meta name="description" content="Build and share apps with your AI agent and keep them locally on your computer." />
+<title>dohc | A canvas for you and your AI agents</title>
+<meta name="description" content="dohc is a free and open-source desktop app where you can keep notes, files, lists and small apps side by side on a canvas for you and your AI agents to work on." />
 <link rel="canonical" href="https://dohc.computer/" />
-<meta property="og:title" content="dohc | A home for your personal apps" />
-<meta property="og:description" content="Build and share apps with your AI agent and keep them locally on your computer." />
+<meta property="og:title" content="dohc | A canvas for you and your AI agents" />
+<meta property="og:description" content="dohc is a free and open-source desktop app where you can keep notes, files, lists and small apps side by side on a canvas for you and your AI agents to work on." />
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://dohc.computer/" />
 <meta property="og:site_name" content="dohc" />
 <meta property="og:image" content="https://dohc.computer/og-image.png" />
 <meta property="og:image:width" content="2400" />
 <meta property="og:image:height" content="1260" />
-<meta property="og:image:alt" content="dohc. A home for your personal apps. A red coupe sits outside a mountain garage." />
+<meta property="og:image:alt" content="dohc. A canvas for you and your AI agents. A red coupe outside a mountain garage at dusk." />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="dohc | A home for your personal apps" />
-<meta name="twitter:description" content="Build and share apps with your AI agent and keep them locally on your computer." />
+<meta name="twitter:title" content="dohc | A canvas for you and your AI agents" />
+<meta name="twitter:description" content="dohc is a free and open-source desktop app where you can keep notes, files, lists and small apps side by side on a canvas for you and your AI agents to work on." />
 <meta name="twitter:image" content="https://dohc.computer/og-image.png" />
-<meta name="twitter:image:alt" content="dohc. A home for your personal apps. A red coupe sits outside a mountain garage." />
+<meta name="twitter:image:alt" content="dohc. A canvas for you and your AI agents. A red coupe outside a mountain garage at dusk." />
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -36,8 +36,8 @@
       "@id": "https://dohc.computer/#app",
       "name": "dohc",
       "url": "https://dohc.computer/",
-      "description": "Build and share apps with your AI agent and keep them locally on your computer.",
-      "applicationCategory": "DeveloperApplication",
+      "description": "dohc is a free and open-source desktop app where you can keep notes, files, lists and small apps side by side on a canvas for you and your AI agents to work on.",
+      "applicationCategory": "ProductivityApplication",
       "operatingSystem": "Windows x64, macOS (Apple silicon), Linux x64",
       "isAccessibleForFree": true,
       "offers": {
@@ -56,13 +56,13 @@
 }
 </script>
 <link rel="icon" type="image/png" href="/favicon.png" />
-<link rel="preload" href="/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="preload" href="/day.png" as="image" fetchpriority="high" media="(min-width: 601px) and (prefers-color-scheme: light)" />
 <link rel="preload" href="/night.png" as="image" fetchpriority="high" media="(min-width: 601px) and (prefers-color-scheme: dark)" />
-<link rel="preload" href="/day-small.png" as="image" fetchpriority="high" media="(max-width: 600px) and (prefers-color-scheme: light)" />
-<link rel="preload" href="/night-small.png" as="image" fetchpriority="high" media="(max-width: 600px) and (prefers-color-scheme: dark)" />
-<link rel="stylesheet" href="styles.css" />
-<!-- demo-ssr-properties -->
+<link rel="preload" href="/day-small.webp" as="image" fetchpriority="high" media="(max-width: 600px) and (prefers-color-scheme: light)" />
+<link rel="preload" href="/night-small.webp" as="image" fetchpriority="high" media="(max-width: 600px) and (prefers-color-scheme: dark)" />
+<link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin />
+<link rel="stylesheet" href="/styles.css" />
+<link rel="stylesheet" href="/home.css" />
 <script>
   // Set theme before first paint to avoid a flash.
   (function () {
@@ -80,221 +80,333 @@
 <body class="home">
 
 <svg class="os-symbols" aria-hidden="true">
+  <symbol id="cloud" viewBox="0 0 96 20"><path fill="var(--cloud-shade)" d="M44 8h9v1H44zM40 9h17v1H40zM38 10h21v1H38zM36 11h25v1H36zM35 12h27v1H35zM34 13h29v1H34zM25 14h39v1H25zM22 15h50v1H22zM19 16h57v1H19zM22 17h30v1H22z"/><path fill="var(--cloud)" d="M44 1h9v1H44zM40 2h17v1H40zM38 3h21v1H38zM36 4h25v1H36zM35 5h27v1H35zM34 6h29v1H34zM25 7h39v1H25zM22 8h22v1H22zM53 8h19v1H53zM19 9h21v1H19zM57 9h19v1H57zM18 10h20v1H18zM59 10h20v1H59zM16 11h20v1H16zM61 11h20v1H61zM16 12h19v1H16zM62 12h24v1H62zM15 13h19v1H15zM63 13h26v1H63zM14 14h11v1H14zM64 14h27v1H64zM14 15h8v1H14zM72 15h20v1H72zM4 16h15v1H4zM76 16h16v1H76zM60 18h24v1H60z"/></symbol>
+  <symbol id="wisp" viewBox="0 0 60 12"><path fill="var(--cloud-shade)" d="M30 3h9v1H30zM26 4h17v1H26zM24 5h21v1H24zM15 6h31v1H15zM11 7h36v1H11zM9 8h42v1H9zM10 9h24v1H10z"/><path fill="var(--cloud)" d="M30 0h9v1H30zM26 1h17v1H26zM24 2h21v1H24zM15 3h15v1H15zM39 3h7v1H39zM11 4h15v1H11zM43 4h4v1H43zM9 5h15v1H9zM45 5h6v1H45zM8 6h7v1H8zM46 6h8v1H46zM7 7h4v1H7zM47 7h9v1H47zM2 8h7v1H2zM51 8h5v1H51zM30 10h22v1H30z"/></symbol>
+  <symbol id="dohc-mark" viewBox="0 0 96 104"><path d="M48 10C62.5 10 73 19.5 73 33C73 37.9 71.6 41.3 69.5 45Q68.8 46.3 70.1 47C80.1 52.3 86 61.6 86 73C86 88.6 74 99.5 57.5 99.5C46.4 99.5 37.7 95.6 26 87.4L16 80.4Q12.1 77.7 10.9 73.1C8 62.6 8.2 53.2 10.5 44C15.6 23.6 29.6 10 48 10Z" fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round"/><circle cx="38" cy="57.5" r="10" fill="currentColor"/></symbol>
   <symbol id="os-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 21h14"/></symbol>
   <symbol id="os-windows" viewBox="0 0 24 24"><path d="M2 3.35 10.1 2.24v8.52H2V3.35Zm9.1-1.25L22 .6v10.16H11.1V2.1ZM2 12h8.1v8.52L2 19.4V12Zm9.1 0H22v10.16l-10.9-1.5V12Z"/></symbol>
   <symbol id="os-apple" viewBox="0 0 24 24"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></symbol>
-  <symbol id="os-linux" viewBox="0 0 24 24"><path d="M12.504 0c-.155 0-.315.008-.48.021-4.226.333-3.105 4.807-3.17 6.298-.076 1.092-.3 1.953-1.05 3.02-.885 1.051-2.127 2.75-2.716 4.521-.278.832-.41 1.684-.287 2.489a.424.424 0 0 0-.11.135c-.26.268-.45.6-.663.839-.199.199-.485.267-.797.4-.313.136-.658.269-.864.68-.09.189-.136.394-.132.602 0 .199.027.4.055.536.058.399.116.728.04.97-.249.68-.28 1.145-.106 1.484.174.334.535.47.94.601.81.2 1.91.135 2.774.6.926.466 1.866.67 2.616.47.526-.116.97-.464 1.208-.946.587-.003 1.23-.269 2.26-.334.699-.058 1.574.267 2.577.2.025.134.063.198.114.333l.003.003c.391.778 1.113 1.132 1.884 1.071.771-.06 1.592-.536 2.257-1.306.631-.765 1.683-1.084 2.378-1.503.348-.199.629-.469.649-.853.023-.4-.2-.811-.714-1.376v-.097l-.003-.003c-.17-.2-.25-.535-.338-.926-.085-.401-.182-.786-.492-1.046h-.003c-.059-.054-.123-.067-.188-.135a.357.357 0 0 0-.19-.064c.431-1.278.264-2.55-.173-3.694-.533-1.41-1.465-2.638-2.175-3.483-.796-1.005-1.576-1.957-1.56-3.368.026-2.152.236-6.133-3.544-6.139zm.529 3.405h.013c.213 0 .396.062.584.198.19.135.33.332.438.533.105.259.158.459.166.724v.045a1.807 1.807 0 0 1-.152.661.953.953 0 0 1-.213.335c-.104-.045-.198-.064-.284-.133a1.312 1.312 0 0 0-.22-.066c.05-.06.146-.133.183-.198.053-.128.082-.264.088-.402a1.21 1.21 0 0 0-.061-.42c-.045-.134-.101-.2-.183-.333-.084-.066-.167-.132-.267-.132-.093 0-.176.03-.262.132a.8.8 0 0 0-.205.334 1.18 1.18 0 0 0-.09.419c.002.089.008.179.02.267-.193-.067-.438-.135-.607-.202a1.635 1.635 0 0 1-.018-.22 1.772 1.772 0 0 1 .15-.788c.082-.22.232-.406.43-.533a.985.985 0 0 1 .594-.2zm-2.962.059h.036c.142 0 .27.048.399.135.146.129.264.288.344.465.09.199.14.4.153.667.007.134.006.2-.002.266v.08c-.03.007-.056.018-.083.024-.152.055-.274.135-.393.2.012-.09.013-.18.003-.267-.012-.133-.04-.2-.082-.333a.613.613 0 0 0-.166-.267.248.248 0 0 0-.204-.064c-.071.006-.13.04-.186.132a.552.552 0 0 0-.12.27.944.944 0 0 0-.023.345c.012.135.037.2.08.334.046.134.098.2.166.268.01.009.02.018.034.024-.07.057-.117.07-.176.136a.304.304 0 0 1-.131.068 2.62 2.62 0 0 1-.275-.402 1.772 1.772 0 0 1-.155-.687 1.759 1.759 0 0 1 .08-.668 1.43 1.43 0 0 1 .283-.535c.128-.133.26-.2.418-.2zm1.37 1.706c.332 0 .733.065 1.216.399.293.2.523.269 1.055.468.255.136.405.266.478.399a.571.571 0 0 1 .016.339c-.123.31-.516.643-1.063.842-.268.135-.501.333-.775.465-.276.135-.588.292-1.012.267a1.139 1.139 0 0 1-.448-.067 3.566 3.566 0 0 1-.322-.198c-.195-.135-.363-.332-.612-.465-.4-.246-.616-.512-.686-.71-.07-.268-.005-.47.193-.6.224-.135.38-.271.483-.336.104-.074.143-.102.178-.134.169-.202.436-.47.839-.601.139-.036.294-.065.466-.065zm2.8 2.142c.358 1.417 1.196 3.475 1.735 4.473.286.534.855 1.659 1.102 3.024.156-.005.33.018.513.064.646-1.671-.546-3.467-1.089-3.966-.22-.2-.232-.335-.123-.335.59.534 1.365 1.572 1.646 2.757.13.535.16 1.104.021 1.67.067.028.135.06.205.067 1.032.534 1.413.938 1.23 1.537-.06-.003-.12 0-.196-.043.151-.467-.182-.825-1.065-1.224-.915-.4-1.646-.336-1.77.465-.008.043-.013.066-.018.135-.068.023-.139.053-.209.064-.43.268-.662.669-.793 1.187-.13.533-.17 1.156-.205 1.872-.02.334-.17.838-.319 1.35-1.5 1.072-3.58 1.538-5.348.334a2.645 2.645 0 0 0-.402-.533 1.45 1.45 0 0 0-.275-.333c.182 0 .338-.03.465-.067a.615.615 0 0 0 .314-.334c.108-.267 0-.697-.345-1.163-.345-.467-.931-.995-1.788-1.521-.63-.4-.986-.87-1.15-1.396-.165-.534-.143-1.085-.015-1.645.245-1.07.873-2.11 1.274-2.763.107-.065.037.135-.408.974-.396.751-1.14 2.497-.122 3.854a8.123 8.123 0 0 1 .647-2.876c.564-1.278 1.743-3.504 1.836-5.268.048.036.217.135.289.202.218.133.38.333.59.465.21.201.477.335.876.335.449.003.767-.131 1.034-.265.29-.134.52-.334.745-.4.467-.135.835-.402 1.044-.7zm2.185 8.958c.037.6.343 1.245.882 1.377.588.134 1.434-.333 1.791-.765l.211-.01c.315-.007.577.01.85.271.208.199.305.53.391.876.085.4.154.78.409 1.066.486.527.645.906.639 1.151-.015.262-.185.396-.498.595-.63.401-1.746.712-2.457 1.57-.618.737-1.37 1.14-2.036 1.191-.664.053-1.237-.2-1.574-.898-.21-.4-.12-1.025.056-1.69.176-.668.428-1.344.463-1.897.037-.714.076-1.335.195-1.814.12-.465.308-.797.686-1.006zm-10.814.049h.01c.053 0 .105.005.157.014.376.055.706.333 1.023.752l.91 1.664c.243.533.754 1.064 1.192 1.64.434.598.77 1.131.729 1.576-.057.744-.48 1.148-1.125 1.294-.645.135-1.52.002-2.395-.464-.968-.536-2.118-.469-2.857-.602-.369-.066-.61-.2-.723-.4-.11-.2-.113-.602.125-1.237.117-.334.03-.752-.027-1.118-.055-.401-.083-.71.043-.94.16-.334.396-.4.69-.533.294-.135.64-.202.917-.472.256-.268.445-.601.668-.838.19-.201.38-.336.663-.336z"/></symbol>
 </svg>
 
 <!-- site-header -->
 <main id="top">
 
   <section class="hero" aria-labelledby="headline">
-    <h1 id="headline">A home for your<br>personal apps.</h1>
-    <p>Turn a list into an app. Work on it yourself, with friends, or with your own AI agent. Keep it all in one folder on your computer.</p>
+    <h1 id="headline">A canvas for you<br>and your AI agents</h1>
+    <p>dohc is a free and open-source desktop app where you can keep notes, files, lists and small apps side&nbsp;by&nbsp;side on a canvas for you and your AI agents to work on.</p>
     <div class="hero-cta" data-download-control>
       <a class="btn btn-primary download-primary" data-download-primary href="#downloads">
         <svg class="download-os-icon" aria-hidden="true"><use data-download-primary-icon href="#os-download"/></svg>
         <span data-download-primary-label>Download dohc</span>
       </a>
-      <a class="btn try" href="#demo">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3 20 13l-7 1-3 7Z"/></svg>
-        Try the demo
-      </a>
+      <a class="btn try" href="#demo">Try the demo</a>
     </div>
     <div class="valley">
-      <a class="garage" href="#under-the-hood"><span>Look under the hood</span></a>
-    </div>
-  </section>
-  <section class="demo-section" id="demo" aria-label="Interactive dohc workspace demo">
-    <div class="demo-stage">
-      <div id="desktop-demo" role="group" aria-label="Interactive demo of the dohc desktop app"><!-- demo-ssr-shadow --></div>
-      <!-- demo-ssr-sync -->
-    </div>
-  </section>
-
-  <section class="section trip" id="onboard" aria-labelledby="trip-title">
-    <div class="section-head">
-      <h2 id="trip-title">Start with a folder</h2>
-      <p class="section-lede">Make a signup form for the trip. Each answer adds someone to your guest list.</p>
-      <p>Want a planner too? Ask your agent to build one on the same list.</p>
-      <a href="/docs/app-backend#create-the-collection-first">Make your first form</a>
-    </div>
-    <div class="ticket">
-      <img src="/tram.png" alt="A yellow Lisbon tram beside the Tagus" width="544" height="240" loading="lazy" decoding="async" />
-      <div class="ticket-stub">
-        <div class="ticket-title"><h3>Lisbon trip</h3><span>Live demo</span></div>
-        <div id="trip-actions"><!-- demo-ssr-trip-actions --></div>
-      </div>
-    </div>
-  </section>
-
-  <section class="section under" id="under-the-hood" aria-labelledby="under-title">
-    <h2 id="under-title">What can the app see?</h2>
-    <button type="button" class="bench" aria-expanded="false" aria-controls="access">
-      <span class="engine-art">
-        <img class="block" src="/inline-six.png" width="248" height="218" alt="Twin-cam engine on a workbench" loading="lazy" decoding="async" />
-        <img class="covers" src="/cam-covers.png" width="248" height="218" alt="" loading="lazy" decoding="async" />
-        <img class="cat" src="/awake.png" width="26" height="11" alt="" loading="lazy" decoding="async" />
-      </span>
-      <span class="btn"><span>Lift the covers</span><span>Lower the covers</span></span>
-    </button>
-    <div class="section-head">
-      <div class="ownership">
-        <p class="section-lede">You decide. The planner can edit your guest list, but it can't see your expenses.</p>
-        <p>Mark a deposit as paid in the planner and the guest list updates too.</p>
-      </div>
-      <div id="access" hidden>
-        <p class="section-lede">What Trip planner can access</p>
-        <dl>
-          <div><dt>Guests</dt><dd>Read and edit</dd></div>
-          <div><dt>Bookings</dt><dd>Read only</dd></div>
-          <div><dt>Expenses</dt><dd>No access</dd></div>
-        </dl>
-      </div>
-      <a href="/docs/app-backend">How permissions work</a>
-    </div>
-  </section>
-
-  <section class="section" id="drive" aria-labelledby="sharing-title">
-    <div class="section-head">
-      <img src="/mailbox.png" alt="" width="76" height="76" loading="lazy" decoding="async" />
-      <h2 id="sharing-title">Share it with friends</h2>
-      <p class="section-lede">Drop a link in the group chat. Everyone can check the bookings in their browser without installing dohc.</p>
-      <p>Host the app on your own server and keep it online for friends.</p>
-      <a href="/docs/self-host#publish-apps">Enable publishing on your server</a>
-    </div>
-    <div class="drive-offer" aria-labelledby="drive-title">
-      <div class="drive-offer-heading">
-        <h3 id="drive-title">dohc Drive</h3>
-        <span class="drive-status">Service paused</span>
-      </div>
-      <p>Drive sync, sharing and published apps are offline, even if you have an invite. You can still work locally.</p>
-      <form class="waitlist" data-waitlist method="post" action="https://app.loops.so/api/newsletter-form/cmuegff8m01nl0j182sc6dixh">
-        <div class="waitlist-field">
-          <label class="visually-hidden" for="waitlist-email">Email address</label>
-          <input id="waitlist-email" name="email" type="email" autocomplete="email" required placeholder="you@example.com" />
-          <input type="hidden" name="source" value="Drive waitlist" />
-          <button class="btn btn-primary" type="submit">Get updates</button>
+      <div class="scene"><div class="painting">
+        <div class="sky-life" aria-hidden="true">
+          <svg class="cloud" viewBox="0 0 96 20" shape-rendering="crispEdges"><use href="#cloud"/></svg>
+          <svg class="cloud wisp" viewBox="0 0 60 12" shape-rendering="crispEdges"><use href="#wisp"/></svg>
+          <svg class="cloud wisp" viewBox="0 0 60 12" shape-rendering="crispEdges"><use href="#wisp"/></svg>
+          <i class="stars"></i><i class="stars"></i>
         </div>
-        <p class="waitlist-status" data-waitlist-status role="status" tabindex="-1"></p>
-      </form>
-      <p class="drive-updates">We’ll email you when Drive is available again. <a href="/privacy#drive-updates">Privacy</a></p>
+        <div class="smoke" aria-hidden="true"><i></i></div>
+        <i class="headlight" aria-hidden="true"></i>
+        <a class="garage" href="#under-the-hood"><span>The dohc runtime</span></a>
+      </div></div>
+    </div>
+  </section>
+  <section class="demo-section" id="demo" aria-labelledby="demo-title" data-demo>
+    <h2 id="demo-title" class="visually-hidden">Try dohc with coding agents and at a print fair</h2>
+    <!-- canvas-demo -->
+  </section>
+  <p class="demo-foot"><a href="/examples">See more examples</a></p>
+
+  <section class="overnight" id="agents" aria-labelledby="agents-title" data-phase="morning" data-demo>
+    <div class="sky" aria-hidden="true">
+      <i class="sky-band"></i><i class="sky-band"></i><i class="sky-band"></i>
+      <i class="stars"></i><i class="stars"></i>
+      <i class="sky-light"></i><i class="sky-light"></i>
+      <svg class="cloud" viewBox="0 0 96 20" shape-rendering="crispEdges"><use href="#cloud"/></svg>
+      <svg class="cloud" viewBox="0 0 60 12" shape-rendering="crispEdges"><use href="#wisp"/></svg>
+      <i class="sky-ridge"></i><i class="sky-ridge"></i>
+    </div>
+    <h2 id="agents-title">Ask tonight.<br>Decide in the morning.</h2>
+    <div class="launch">
+      <div class="launch-bar"><span><svg aria-hidden="true"><use href="#dohc-mark"/></svg>Print launch</span><time>Thu 8:05 am</time></div>
+      <div class="launch-grid">
+        <div class="launch-column">
+          <article class="card card-notes"><h3>Launch notes</h3><div class="card-body"><p>friday launch</p><p>new prints!</p><p>need page, post, email</p><p>cover? what time?</p></div></article>
+          <article class="card card-prints"><h3>Prints</h3><div class="card-body"><img src="/lemons-thumb.webp" width="216" height="270" alt="Three lemons on a blue and white plate" loading="lazy"><img src="/night-thumb.webp" width="216" height="270" alt="A black cat on a roof under the full moon" loading="lazy"></div></article>
+          <article class="card card-list"><h3>Checklist</h3><ul class="card-body"><li data-done>Check prices</li><li data-done>Build the page</li><li data-done>Draft the post</li><li data-done>Write the email</li><li>Apply your choices</li></ul></article>
+        </div>
+        <article class="card card-page"><h3>Launch page</h3><div class="card-body"><p>Low Tide Prints</p><div class="cover"><img data-print="lemons" src="/lemons-print.webp" width="344" height="430" alt="" loading="lazy"><img data-print="night" src="/night-print.webp" width="344" height="430" alt="" loading="lazy"></div><strong>New prints out <span data-when>Friday</span></strong><small>See the catalogue</small></div></article>
+        <div class="launch-column">
+          <article class="card card-post"><h3>Social post</h3><div class="card-body"><div class="cover"><img data-print="lemons" src="/lemons-print.webp" width="344" height="430" alt="" loading="lazy"><img data-print="night" src="/night-print.webp" width="344" height="430" alt="" loading="lazy"></div><p><span data-lead>Here’s a first look.</span> New prints out <span data-when>Friday</span>.</p></div></article>
+          <article class="card card-mail"><h3>Email</h3><div class="card-body"><strong>A first look at <span data-name>our new prints</span></strong><p>New prints go on sale <span data-when>Friday</span>.</p></div></article>
+        </div>
+        <article class="card card-room"><h3>Room <em>Needs you</em></h3><div class="card-body">
+          <p class="room-ask">Get Friday’s print launch ready. Leave the final choices to me.</p>
+          <ol class="room-log"><li>Built the launch page</li><li>Drafted the social post</li><li>Checked the prices</li><li>Wrote the email</li></ol>
+          <div class="room-choices">
+            <fieldset disabled><legend>Which print goes on the cover?</legend><div><button type="button" aria-pressed="false" data-cover="lemons"><img src="/lemons-thumb.webp" width="216" height="270" alt="" loading="lazy">Lemon Season</button><button type="button" aria-pressed="false" data-cover="night"><img src="/night-thumb.webp" width="216" height="270" alt="" loading="lazy">Night Watch</button></div></fieldset>
+            <fieldset disabled><legend>When do the prints go on sale?</legend><div><button type="button" aria-pressed="false" data-when="Friday morning">Friday morning</button><button type="button" aria-pressed="false" data-when="Friday evening">Friday evening</button></div></fieldset>
+            <p role="status" data-says="Your page, post and email are ready to review."></p>
+          </div>
+          <div class="room-type" aria-hidden="true"><span></span><svg viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></svg></div>
+        </div></article>
+      </div>
+      <span class="pointer" aria-hidden="true"><svg viewBox="0 0 20 22"><path d="m2 2 15 9-7 1.500-3.500 7z"/></svg>Claude</span>
+      <span class="pointer" aria-hidden="true"><svg viewBox="0 0 20 22"><path d="m2 2 15 9-7 1.500-3.500 7z"/></svg>Codex</span>
+    </div>
+    <ol class="steps">
+      <li><button type="button" data-step="evening" aria-pressed="false">You ask</button></li>
+      <li><button type="button" data-step="night" aria-pressed="false">Your agents get to work</button></li>
+      <li><button type="button" data-step="morning" aria-pressed="true">You decide</button></li>
+    </ol>
+    <p class="overnight-foot"><a href="/docs/build-with-agents">Connect your own agent</a></p>
+  </section>
+
+  <section class="under" id="under-the-hood" data-theme="dark" aria-labelledby="under-title">
+    <div class="section-head">
+      <h2 id="under-title">Need an app?<br>Ask your agent.</h2>
+      <p class="section-lede">Your agent builds it. It runs on your computer using dohc’s own runtime.</p>
+      <p class="wish"><span>Make me a calculator for print bundles. Take 10% off for 3 or more.</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4M5 11l7-7 7 7"/></svg></p>
+      <a href="/docs/runtime">How the runtime works</a>
+    </div>
+    <div class="engine-art">
+      <img class="backdrop" src="/bench.png" width="340" height="268" loading="lazy" alt="">
+      <img class="block" src="/inline-six.png" width="248" height="218" alt="A red six-cylinder engine on a workbench in a garage at night." loading="lazy" decoding="async" />
+      <img class="covers" src="/cam-covers.png" width="248" height="218" alt="" loading="lazy" decoding="async" />
+      <span class="fire"></span>
+      <button type="button" aria-label="Start the engine"></button>
+    </div>
+    <div class="calc" role="group" aria-labelledby="calc-title">
+      <h3 id="calc-title">Print calculator</h3>
+      <div class="calc-count"><button type="button" aria-label="Fewer prints">−</button><span data-count>3 prints</span><button type="button" aria-label="More prints">+</button></div>
+      <p class="calc-total" role="status">Total <b>$75.60</b></p>
+      <p class="calc-off" data-says="10% off for 3 or more prints">10% off for 3 or more prints</p>
     </div>
   </section>
 
-  <section class="section ideas" id="ideas" aria-labelledby="ideas-title">
-    <h2 id="ideas-title">What would you put on your canvas?</h2>
-    <p class="section-lede">Try a working example with your own plans. Keep the parts you like and change the rest.</p>
-    <div class="idea-picker" role="group" aria-label="Choose an example">
-      <button type="button" aria-pressed="true" aria-controls="journey">Travel</button>
-      <button type="button" aria-pressed="false" aria-controls="shop">Shop</button>
-      <button type="button" aria-pressed="false" aria-controls="choose">Friends</button>
+  <section class="folder" id="folder" data-theme="dark" aria-labelledby="folder-title">
+    <img class="window" src="/library.png" width="1080" height="270" alt="A cat asleep by a book and a mug at the window" loading="lazy" decoding="async" />
+    <div class="desk">
+      <div class="section-head">
+        <h2 id="folder-title">Your canvas works<br>even without Wi-Fi.</h2>
+        <p class="section-lede">Everything on the canvas lives on your computer and works offline without an account.</p>
+      </div>
+      <button class="router" type="button"><i aria-hidden="true"></i><span data-on="Wi-Fi is on">Wi-Fi is off</span></button>
+      <div class="offline">
+        <div class="work">
+          <p class="work-bar"><svg aria-hidden="true"><use href="#dohc-mark"/></svg>Print launch</p>
+          <div class="work-grid">
+            <div class="work-note"><h3>Launch notes</h3><div><textarea aria-label="Launch notes" spellcheck="false" autocomplete="off" data-from="10" data-to="9">Doors open at 9
+Hang Night Watch by the door
+Put price cards on the table</textarea><p class="work-caret" aria-hidden="true"></p></div></div>
+            <div class="work-print"><h3>Lemon Season</h3><img src="/lemons-print.webp" width="344" height="430" alt="Three lemons on a blue and white plate" loading="lazy"></div>
+          </div>
+        </div>
+        <div class="files">
+          <p class="files-bar"><svg viewBox="0 0 14 11" shape-rendering="crispEdges" aria-hidden="true"><path fill="#ba8f43" d="M0 1h6v1h8v9H0z"/><path fill="#ffdd95" d="M0 3h14v8H0z"/></svg>Print launch</p>
+          <ul>
+            <li data-saved><svg viewBox="0 0 10 12" shape-rendering="crispEdges" aria-hidden="true"><path fill="#fff1cb" d="M0 0h7v3h3v9H0z"/><path fill="#ba8f43" d="M7 0h1v1h1v1h1v1H7zM2 5h6v1H2zM2 7h6v1H2zM2 9h4v1H2z"/></svg>Launch notes.md <small>Saved just now</small></li>
+            <li><img src="/lemons-thumb.webp" width="216" height="270" alt="" loading="lazy">Lemon Season.png</li>
+            <li><img src="/night-thumb.webp" width="216" height="270" alt="" loading="lazy">Night Watch.png</li>
+            <li><svg viewBox="0 0 14 11" shape-rendering="crispEdges" aria-hidden="true"><path fill="#ba8f43" d="M0 1h6v1h8v9H0z"/><path fill="#ffdd95" d="M0 3h14v8H0z"/></svg>Print calculator</li>
+          </ul>
+        </div>
+      </div>
+      <p class="type-hint"><a href="/docs">Get started with dohc</a></p>
     </div>
-    <article class="idea" id="journey">
-      <img src="/wayfarer.png" loading="lazy" width="1925" height="1206" alt="A route through Kyoto beside a tea reservation and the decision from a friends’ ballot" />
-      <div class="section-head">
-        <h3>Can we still make noon tea?</h3>
-        <p>The train is running late. Try a different route through Kyoto and check it against the arrival time on your booking.</p>
-        <a href="/examples/wayfarer">Try Wayfarer locally</a>
-      </div>
-    </article>
-    <article class="idea" id="shop" hidden>
-      <img src="/little-shop.png" loading="lazy" width="1925" height="1206" alt="A print shelf, stock and sales tables and a packing list on the Shop canvas" />
-      <div class="section-head">
-        <h3>One print left</h3>
-        <p>Sell it at the fair. Back on your Shop canvas, the shelf and sales book already know.</p>
-        <a href="/examples/little-shop">Try Little Shop locally</a>
-      </div>
-    </article>
-    <article class="idea" id="choose" hidden>
-      <img src="/shortlist.png" loading="lazy" width="1925" height="1206" alt="A private shortlist and the ballot friends can use on their phones" />
-      <div class="section-head">
-        <h3>What works for everyone?</h3>
-        <p>Make a shortlist, see how friends would vote and keep your planning canvas private. Publish just the ballot when you’re ready.</p>
-        <a href="/examples/shortlist">Try Shortlist locally</a>
-      </div>
-    </article>
-    <a class="all-examples" href="/examples">See all examples →</a>
   </section>
 
-  <section class="section" id="downloads" aria-labelledby="downloads-title">
-    <div class="downloads-inner">
-      <div class="downloads-heading">
-        <h2 id="downloads-title">Download dohc</h2>
-        <p class="section-lede">dohc is free and works offline without an account.<br>It's still in alpha, so use a copy of your files.</p>
-        <p class="section-lede">The v0.4.0 download predates the canvas. <a href="https://github.com/dohchq/dohc#build-from-source">Build dohc from source</a> to try the canvas examples.</p>
+  <section class="overnight afternoon" id="drive" aria-labelledby="sharing-title" data-level="edit" data-done>
+    <div class="sky" aria-hidden="true">
+      <i class="sky-band"></i><i class="sky-band"></i><i class="sky-band"></i>
+      <i class="sky-light"></i>
+      <svg class="cloud" viewBox="0 0 96 20" shape-rendering="crispEdges"><use href="#cloud"/></svg>
+      <svg class="cloud" viewBox="0 0 60 12" shape-rendering="crispEdges"><use href="#wisp"/></svg>
+      <i class="sky-ridge"></i><i class="sky-ridge"></i>
+    </div>
+    <h2 id="sharing-title">Invite a friend.<br>Choose what they can do.</h2>
+    <div class="launch">
+      <div class="launch-bar"><span><svg aria-hidden="true"><use href="#dohc-mark"/></svg>Print launch</span><span class="crew" role="img" aria-label="You and Maya"><i>Y</i><i>M</i></span></div>
+      <div class="party">
+        <div class="side">
+          <article class="card card-notes"><h3>Launch notes</h3><div class="card-body"><p>friday launch</p><p>new prints!</p><p>need page, post, email</p><p>doors open at 9</p></div></article>
+          <article class="card card-prints"><h3>Prints</h3><div class="card-body"><img src="/lemons-thumb.webp" width="216" height="270" alt="Three lemons on a blue and white plate" loading="lazy"><img src="/night-thumb.webp" width="216" height="270" alt="A black cat on a roof under the full moon" loading="lazy"></div></article>
+        </div>
+        <article class="card card-page"><h3>Launch page</h3><div class="card-body"><div class="cover"><img src="/lemons-print.webp" width="344" height="430" alt="" loading="lazy"><img src="/night-print.webp" width="344" height="430" alt="" loading="lazy"></div><p>Low Tide Prints</p><strong><span data-title data-before="New prints out Friday">Night Watch and friends, out Friday</span></strong><small>See the catalogue</small></div></article>
       </div>
+      <div class="says"><b><i>M</i>Maya</b>Can we put Night Watch first? My cat insists.</div>
+      <span class="pointer" aria-hidden="true"><svg viewBox="0 0 20 22"><path d="m2 2 15 9-7 1.500-3.500 7z"/></svg>Maya</span>
+    </div>
+    <ol class="steps">
+      <li><button type="button" data-level-step="view" aria-pressed="false">Can view</button></li>
+      <li><button type="button" data-level-step="comment" aria-pressed="false">Can comment</button></li>
+      <li><button type="button" data-level-step="edit" aria-pressed="true">Can edit</button></li>
+    </ol>
+    <div class="drive-offer" data-theme="dark">
+      <img class="mailbox" src="/mailbox.png" width="36" height="36" alt="" loading="lazy" decoding="async" />
+      <div class="drive-state">
+        <h3>dohc Drive</h3>
+        <p class="drive-status">Service paused</p>
+        <p>Sync, sharing and published apps on Drive are offline, even with an invite. You can still work locally.</p>
+        <p>To sync, share or publish apps, you’ll need your own server. Self-hosting is free. <a href="/docs/self-host">Set up your server</a></p>
+      </div>
+      <div class="drive-news">
+        <form class="waitlist" data-waitlist method="post" action="https://app.loops.so/api/newsletter-form/cmuegff8m01nl0j182sc6dixh">
+          <div class="waitlist-field">
+            <label class="visually-hidden" for="waitlist-email">Email address</label>
+            <input id="waitlist-email" name="email" type="email" autocomplete="email" required placeholder="you@example.com" />
+            <input type="hidden" name="source" value="Drive waitlist" />
+            <button class="btn btn-primary" type="submit">Get updates</button>
+          </div>
+          <p class="waitlist-status" data-waitlist-status role="status" tabindex="-1"></p>
+        </form>
+        <p class="drive-updates">We'll email you when Drive is back. <a href="/privacy#drive-updates">Privacy</a></p>
+      </div>
+    </div>
+  </section>
 
+  <section class="ideas" id="ideas" aria-labelledby="ideas-title">
+    <div class="section-head">
+      <h2 id="ideas-title">Canvases to try</h2>
+      <p class="section-lede">Try one in your browser, or paste a prompt into your agent to make your own.</p>
+      <a href="/examples">See all examples</a>
+    </div>
+    <div class="wall">
+      <ul>
+        <li class="idea">
+          <div class="idea-crop"><!-- still-trip --></div>
+          <h3><a href="/examples/trip">Group trip</a></h3>
+          <p>See who’s coming and split the costs.</p>
+        </li>
+        <li class="idea">
+          <div class="idea-crop"><!-- still-house-move --></div>
+          <h3><a href="/examples/house-move">House move</a></h3>
+          <p>Split the work and track what’s in each box.</p>
+        </li>
+        <li class="idea">
+          <div class="idea-crop"><!-- still-job-search --></div>
+          <h3><a href="/examples/job-search">Job search</a></h3>
+          <p>Keep track of applications and interviews.</p>
+        </li>
+        <li class="idea">
+          <div class="idea-crop"><!-- still-print-shop --></div>
+          <h3><a href="/examples/print-shop">Print shop</a></h3>
+          <p>Pack orders and see what’s running low.</p>
+        </li>
+      </ul>
+      <ul>
+        <li class="idea">
+          <div class="idea-crop"><!-- still-pickleball-day --></div>
+          <h3><a href="/examples/pickleball-day">Pickleball fundraiser</a></h3>
+          <p>Sign up players and plan the day.</p>
+        </li>
+        <li class="idea">
+          <div class="idea-crop"><!-- still-content-calendar --></div>
+          <h3><a href="/examples/content-calendar">Content calendar</a></h3>
+          <p>Schedule posts and see what’s ready to publish.</p>
+        </li>
+        <li class="idea">
+          <div class="idea-crop"><!-- still-product --></div>
+          <h3><a href="/examples/product">Product launch</a></h3>
+          <p>Keep the spec, feedback and roadmap together.</p>
+        </li>
+        <li class="idea">
+          <div class="idea-crop"><!-- still-photoshoot --></div>
+          <h3><a href="/examples/photoshoot">Photoshoot</a></h3>
+          <p>Plan shots and let clients pick their favorites.</p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="nightfall" id="downloads" data-theme="dark" aria-labelledby="downloads-title">
+    <div class="section">
+    <div class="section-head">
+      <h2 id="downloads-title">Download dohc</h2>
+      <p class="section-lede">dohc is free and works offline without an account. It’s still in alpha, so use a copy of your files.</p>
+    </div>
+    <div>
       <div class="download-grid">
         <a class="download-card" data-download-card="windows-x64" href="https://github.com/dohchq/dohc/releases">
           <svg class="download-card-icon" aria-hidden="true"><use href="#os-windows"/></svg>
           <span class="download-card-heading">
             <strong>Windows</strong>
-            <span class="download-card-spec">x64 · unsigned</span>
+            <span class="download-card-spec">x64, unsigned installer</span>
           </span>
-          <span class="download-card-action">Download <svg viewBox="0 0 24 24" aria-hidden="true" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 21h14"/></svg></span>
+          <span class="download-card-action">Download</span>
         </a>
         <a class="download-card" data-download-card="mac" href="https://github.com/dohchq/dohc/releases">
           <svg class="download-card-icon" aria-hidden="true"><use href="#os-apple"/></svg>
           <span class="download-card-heading">
             <strong>macOS</strong>
-            <span class="download-card-spec">Apple silicon · macOS 13.5+</span>
+            <span class="download-card-spec">Apple silicon, macOS 13.5 or later</span>
           </span>
-          <span class="download-card-action">Download <svg viewBox="0 0 24 24" aria-hidden="true" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 21h14"/></svg></span>
+          <span class="download-card-action">Download</span>
         </a>
         <a class="download-card" data-download-card="linux-x64" href="https://github.com/dohchq/dohc/releases">
-          <svg class="download-card-icon" aria-hidden="true"><use href="#os-linux"/></svg>
+          <svg class="download-card-icon" aria-hidden="true"><use href="/linux.svg#os-linux"/></svg>
           <span class="download-card-heading">
             <strong>Linux</strong>
-            <span class="download-card-spec">x64 · .deb</span>
+            <span class="download-card-spec">x64, .deb package</span>
           </span>
-          <span class="download-card-action">Download <svg viewBox="0 0 24 24" aria-hidden="true" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 21h14"/></svg></span>
+          <span class="download-card-action">Download</span>
         </a>
       </div>
-
       <div class="downloads-meta">
         <a data-download-asset="linux-rpm" href="https://github.com/dohchq/dohc/releases">Linux .rpm</a>
-        <span aria-hidden="true">·</span>
         <a data-download-asset="linux-appimage" href="https://github.com/dohchq/dohc/releases">Linux AppImage</a>
-        <span aria-hidden="true">·</span>
         <a href="https://github.com/dohchq/dohc/releases">View all releases</a>
       </div>
+    </div>
 
-      <div class="downloads-help">
-        <h3>Before you install</h3>
-        <details>
-          <summary>Can I use my own notes?</summary>
-          <p>Yes. Open a folder of Markdown files in dohc. Saving a note can change its formatting.</p>
-        </details>
-        <details>
-          <summary>Can I undo an agent's changes?</summary>
-          <p>Open History to see what changed in a file and restore an earlier version.</p>
-        </details>
-        <details>
-          <summary>Do I need a paid AI plan?</summary>
-          <p>No. You can write notes and <a href="/examples#try-an-example-locally">run example apps</a> without an agent. If you connect one, its provider may charge you.</p>
-        </details>
-        <details>
-          <summary>Can an app send my data elsewhere?</summary>
-          <p>Yes. An app can send data it reads over the internet. Check <a href="/docs/app-backend">what it asks to read</a> before you approve it.</p>
-        </details>
-        <details>
-          <summary>Can I run apps on Linux?</summary>
-          <p>Yes. For apps that use Collections, you need x64 Linux 5.13 or later with Landlock enabled.</p>
-        </details>
-        <details>
-          <summary>Why does Windows show a warning?</summary>
-          <p>Nightly builds are unsigned. In SmartScreen, select More info, then Run anyway.</p>
-        </details>
-      </div>
+    <h3 class="downloads-questions">Before you install</h3>
+    <div class="downloads-help">
+      <details>
+        <summary>Can I use dohc on my phone?</summary>
+        <p>The iOS and Android apps are still in development. You can open a <a href="/docs/share-an-app">published app</a> in your phone’s browser.</p>
+      </details>
+      <details>
+        <summary>Can I open my existing notes in dohc?</summary>
+        <p>Yes. Open a folder of Markdown files. Start with a copy, since saving a note can change its formatting.</p>
+      </details>
+      <details>
+        <summary>Can I restore a file an agent changed?</summary>
+        <p>Yes. Open History, find the change and select <strong>Restore earlier state</strong>.</p>
+      </details>
+      <details>
+        <summary>Do I need a paid AI plan?</summary>
+        <p>No. You can write notes, make lists and <a href="/examples">run example apps</a> without an agent. If you connect one, its provider may charge you.</p>
+      </details>
+      <details>
+        <summary>Can an app send my data elsewhere?</summary>
+        <p>Yes. An app can send anything it reads over the internet. Check its code and <a href="/docs/app-backend">the access it requests</a> before you approve it.</p>
+      </details>
+      <details>
+        <summary>Can I run apps on Linux?</summary>
+        <p>Yes. You need x64 Linux with kernel 5.13 or later and Landlock enabled.</p>
+      </details>
+      <details>
+        <summary>Why does Windows show a warning?</summary>
+        <p>The installer is unsigned, so Windows can't verify who made it. If you downloaded it from <a href="https://github.com/dohchq/dohc/releases">dohc's releases on GitHub</a>, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+      </details>
+    </div>
+    </div>
+    <div class="night-valley" aria-hidden="true">
+      <i class="stars"></i><i class="stars"></i>
+      <picture><source media="(max-width: 600px)" srcset="/night-small.webp"><img src="/night.png" width="640" height="400" alt="" loading="lazy" decoding="async"></picture>
+      <div class="smoke"><i></i></div>
+      <i class="headlight"></i>
     </div>
   </section>
 
 </main>
 <!-- site-footer -->
 
-<script type="module" src="/src/main.tsx"></script>
+<script type="module" src="/src/main.ts"></script>
 <script type="module" src="site.js"></script>
 <script type="module" src="/src/navigation.ts"></script>
 <script type="module" src="/src/analytics.ts"></script>

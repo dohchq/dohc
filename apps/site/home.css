@@ -1,0 +1,486 @@
+/* Comes first, so the rules below can place the widgets. */
+@import "./canvas.css";
+@import "./overnight.css";
+@import "./scenes.css";
+
+/* The home page. Shared rules are in styles.css, the live canvas in canvas.css. */
+
+.hero {
+  position: relative;
+  isolation: isolate;
+  text-align: center;
+  padding: clamp(22px, 2.2vw, 42px) 20px calc(clamp(95px, 9.5vw, 178px) + clamp(0px, 25vw - 575px, 70px));
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Keep the #demo scroll target still, even during the opening animation. */
+  .demo-section .cx-stage { animation: bring-canvas .8s .1s cubic-bezier(.2,.75,.22,1) backwards; }
+}
+@keyframes bring-canvas { from { transform: translateY(38px); } }
+
+.valley {
+  position: absolute;
+  inset: calc(-1 * var(--nav-size)) 0 auto;
+  z-index: -1;
+  background-color: var(--sky-top);
+}
+.scene { position: absolute; inset: 0; overflow: clip; }
+/* Always at its own proportions, so every pixel stays square. */
+.painting {
+  position: absolute;
+  inset: auto 0 0;
+  aspect-ratio: 640 / 400;
+  background: var(--sky) 0 0 / 100% 100% no-repeat;
+  image-rendering: pixelated;
+}
+.garage {
+  position: absolute;
+  left: 74%;
+  top: 46%;
+  width: 19%;
+  height: 20%;
+  display: flex;
+  justify-content: center;
+  text-decoration: none;
+}
+.garage span {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  padding: 5px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--panel);
+  color: var(--ink);
+  opacity: 0;
+  pointer-events: none;
+}
+.garage span::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: calc(50% - 6px);
+  border: 6px solid transparent;
+  border-top-color: var(--panel);
+}
+.garage:focus-visible span { opacity: 1; }
+@media (hover: hover) {
+  .garage:hover span { opacity: 1; }
+}
+.valley::after {
+  content: '';
+  position: absolute;
+  inset: 99.9% 0 auto;
+  height: 11.25vw;
+  background: var(--forest);
+  mask: url('/fade.png') 0 0 / 1.25vw 11.25vw repeat-x;
+  image-rendering: pixelated;
+}
+
+/* Small signs of life in the valley. Positions are shares of the 640 by 400
+   painting, so they stay on the chimney and the car at every width. */
+.sky-life { position: absolute; inset: 0 0 45%; overflow: clip; pointer-events: none; }
+.cloud { position: absolute; left: 0; top: 15%; width: 15vw; animation: drift 92s linear -22s infinite; }
+.wisp { top: 47%; width: 9.375vw; animation-duration: 124s; animation-delay: -95s; }
+.wisp + .wisp { top: 31%; animation-duration: 150s; animation-delay: -61s; }
+.stars, .headlight { display: none; }
+[data-theme='dark'] :is(.stars, .headlight) { display: block; }
+.stars { position: absolute; top: 0; left: 0; width: max(2px, .16vw); aspect-ratio: 1; color: #fff6dd; box-shadow: 8vw 9vw, 21vw 3vw, 33vw 13vw, 47vw 2vw, 61vw 7vw, 72vw 3vw, 91vw 11vw, 15vw 17vw; animation: twinkle 5s steps(5) infinite; }
+.stars + .stars { box-shadow: 4vw 4vw, 13vw 12vw, 28vw 7vw, 40vw 9vw, 55vw 4vw, 67vw 12vw, 79vw 14vw, 96vw 5vw; animation-delay: -2.5s; }
+.smoke { position: absolute; left: 85.77%; top: 46%; width: 3.44%; aspect-ratio: 22 / 38; translate: 0 -100%; overflow: clip; pointer-events: none; }
+.smoke i { display: block; width: 2400%; height: 100%; background: var(--smoke) 0 0 / 100% 100%; image-rendering: pixelated; animation: puff 6s steps(24) infinite; }
+.headlight { position: absolute; left: 60.5%; top: 60.5%; width: 14.5%; height: 13%; pointer-events: none; opacity: .7; background: url('/headlight.png') 0 0 / 100% 100%; image-rendering: pixelated; transition: opacity .4s; }
+.painting:has(.garage:is(:hover, :focus-visible)) .headlight { opacity: 1; }
+@keyframes drift { from { transform: translateX(-20vw); } to { transform: translateX(105vw); } }
+@keyframes twinkle { 50% { opacity: .15; } }
+@keyframes puff { to { transform: translateX(-100%); } }
+
+/* Catch the light on two ripples, a few seconds apart. */
+@media (prefers-reduced-motion: no-preference) {
+  .painting::before, .painting::after {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    left: 47%;
+    top: 60.8%;
+    width: clamp(10px, 1.6%, 32px);
+    height: 2px;
+    background: #fffde5;
+    opacity: 0;
+    animation: glint 9s ease-in-out infinite;
+  }
+  .painting::after { left: 53%; top: 63%; animation-delay: -5s; }
+  [data-theme='dark'] .painting::before, [data-theme='dark'] .painting::after { background: #ffdcce; }
+}
+/* `main.ts` marks the parts of the page that are out of sight. */
+[data-away] :is(.cloud, .stars, .smoke i),
+[data-away] :is(.painting, .router i)::before,
+[data-away] :is(.painting, .cx-card, .room-type, .work-caret, .wish span)::after { animation-play-state: paused !important; }
+
+/* The valley falls behind as the page moves on, with the clouds furthest away. */
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: scroll()) {
+    .painting, .sky-life { animation: fall-behind linear both; animation-timeline: scroll(); animation-range: 0 100vh; }
+    .painting { --fall: 9vh; }
+    .sky-life { --fall: 12vh; }
+  }
+}
+@keyframes fall-behind { to { transform: translateY(var(--fall)); } }
+@keyframes glint {
+  0% { opacity: 0; transform: translateX(-20%) scaleX(.3); }
+  14% { opacity: .85; transform: none; }
+  32%, 100% { opacity: 0; transform: translateX(25%) scaleX(.5); }
+}
+
+.hero p {
+  font-size: clamp(18px, 1.46vw, 22px);
+  font-weight: 400;
+  letter-spacing: -.015em;
+  line-height: 1.48;
+  max-width: 33em;
+  margin: 24px auto 0;
+  text-wrap: balance;
+}
+.hero-cta { width: fit-content; max-width: 100%; margin-inline: auto; display: flex; justify-content: center; gap: 12px; margin-top: 28px; }
+.try { background: #fffdf8; border-color: #20355538; color: #12202f; }
+.try:hover { background: #fff; }
+[data-theme='dark'] .try { background: #1b2247; border-color: #ffffff52; color: var(--ink); }
+[data-theme='dark'] .try:hover { background: #262e5b; }
+.demo-section {
+  position: relative;
+  width: min(91%, 1380px);
+  height: clamp(575px, 76svh, 700px);
+  margin: auto;
+  overflow: hidden;
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px #0e18273d, 0 14px 28px -14px #04102780;
+}
+[data-theme='dark'] .demo-section { box-shadow: 0 0 0 1px #ffffff33, 0 14px 28px -14px #000c; }
+
+/* The painting grows with the window. Wide windows crop some sky to keep the car
+   above the demo, and the page covers the forest before the demo ends. */
+@media (min-width: 1001px) {
+  .valley {
+    --crop: clamp(0px, 27.9vw - 372px, 12.8vw - 26px);
+    height: min(73.75vw - var(--crop), 100% + var(--nav-size) + .8 * clamp(575px, 76svh, 700px));
+    background: linear-gradient(var(--sky-top) 50%, var(--forest) 50%);
+  }
+  .painting { inset: calc(-1 * var(--crop)) 0 auto; }
+  .valley::after { inset: auto 0 0; background: var(--bg); transform: scaleY(-1); }
+}
+@media (max-width: 1000px) {
+  .demo-section { width: 94%; height: clamp(500px, 58vw, 610px); }
+}
+@media (min-width: 601px) and (max-width: 1000px) {
+  .hero { padding-bottom: calc(13vw + 62px); }
+  .valley { height: calc(100% + var(--nav-size) + 17vw); }
+  .scene { top: auto; height: 62.5vw; }
+  .hero p { max-width: 26em; }
+  .sky-life { bottom: 60%; }
+}
+@media (min-width: 601px) and (max-width: 910px) {
+  .hero-cta .btn { padding-inline: 12px; font-size: 14px; }
+}
+@media (max-width: 780px) {
+  .hero { padding-top: 28px; }
+  h1 { font-size: clamp(38px, 7.7vw, 60px); }
+  .hero p { max-width: 25em; font-size: 17px; }
+}
+@media (max-width: 720px) {
+  .demo-section { height: 610px; }
+}
+@media (max-width: 600px) {
+  .hero { padding: 34px 14px clamp(160px, 46vw, 280px); }
+  .valley { height: calc(113% + var(--nav-size)); }
+  .painting { aspect-ratio: 280 / 438; background-image: var(--sky-small); }
+  .painting::before { left: 16%; top: 80.8%; }
+  .painting::after { left: 23%; top: 82.5%; }
+  .garage { left: 56%; top: 67%; width: 32%; height: 18%; }
+  .smoke { left: 76.7%; top: 67%; width: 7.86%; }
+  .headlight { left: 24.8%; top: 80.4%; width: 33.2%; height: auto; aspect-ratio: 93 / 52; }
+  .cloud { top: 20%; width: 34.3vw; }
+  .wisp { display: none; }
+  h1 { font-size: clamp(34px, 10.2vw, 56px); line-height: 1.03; }
+  .hero p { max-width: 23em; font-size: 16px; padding-inline: 4px; margin-top: 18px; }
+  .hero-cta { gap: 8px; margin-top: 22px; flex-wrap: wrap; }
+  .hero-cta .btn { padding: 10px 14px; font-size: 14px; min-height: 46px; border-radius: 10px; gap: 6px; }
+  .demo-section { width: calc(100% - 24px); }
+}
+@media (max-width: 420px) {
+  .hero-cta .btn { padding: 9px 11px; font-size: 13px; }
+}
+@media (max-width: 350px) {
+  .hero-cta .btn { font-size: 12px; padding-inline: 8px; }
+  .hero-cta .btn svg { width: 15px; }
+}
+
+.download-primary[aria-busy='true'], .download-card[aria-busy='true'] { cursor: progress; }
+/* A build GitHub has not published: the control stays, quiet, and goes nowhere. */
+.download-primary[data-unavailable], .download-card[data-unavailable] .download-card-action { opacity: 0.55; cursor: default; }
+.download-os-icon { width: 18px; height: 18px; flex: none; fill: currentColor; stroke: none; }
+.download-primary .download-os-icon { width: 17px; height: 17px; }
+
+.download-card {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto auto;
+  gap: 0 18px;
+  align-items: center;
+  padding-block: 20px;
+  border-top: 1px solid var(--line);
+  text-decoration: none;
+}
+.download-card:last-child { border-bottom: 1px solid var(--line); }
+.download-card:focus-visible { outline-offset: 2px; }
+.download-card-icon { width: 26px; height: 26px; fill: currentColor; }
+.download-card strong { display: block; font: 700 24px/1.2 var(--font-display); }
+.download-card-spec { color: var(--muted); font-size: 15px; }
+.download-card-match { grid-area: 1 / 3; color: var(--muted); font-size: 15px; }
+.download-card-action { grid-area: 1 / 4; padding: 9px 16px; border: 1px solid color-mix(in srgb, var(--ink) 45%, transparent); border-radius: 10px; font-weight: 600; font-size: 15px; transition: background-color .15s, color .15s; }
+.download-card:is(.is-preferred, :hover) .download-card-action { border-color: var(--ink); background: var(--ink); color: var(--bg); }
+.download-card.is-preferred:hover .download-card-action { border-color: #fff; background: #fff; }
+.downloads-meta { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 18px; font-size: 15px; }
+.downloads-meta a { color: var(--muted); }
+.downloads-meta a:hover { color: var(--ink); }
+.waitlist { margin-top: 30px; max-width: 420px; }
+.waitlist-field {
+  display: flex;
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
+  border-radius: 10px;
+  background: var(--panel);
+  transition: border-color 0.14s ease-out;
+}
+.waitlist-field:focus-within { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.waitlist-field input {
+  flex: 1;
+  min-width: 0;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 400 15px/1.4 var(--font-sans);
+  outline: none;
+}
+.waitlist-field input::placeholder { color: var(--subtle); }
+.waitlist-field .btn { flex: none; padding: 10px 16px; font-size: 13px; }
+.waitlist-field .btn[aria-disabled='true'] { cursor: progress; }
+.waitlist-status:focus { outline: none; }
+.waitlist-status:empty { margin: 0; }
+.waitlist-status { margin-top: 10px; color: var(--subtle); font-size: 13px; line-height: 1.5; }
+.waitlist[data-state='error'] .waitlist-status { color: var(--ink); }
+.waitlist[data-state='joined'] .waitlist-field { display: none; }
+.waitlist[data-state='joined'] .waitlist-status { margin-top: 0; color: var(--ink); font-size: 15px; }
+
+@media (max-width: 680px) {
+  .download-card { grid-template-columns: 24px minmax(0, 1fr) auto; column-gap: 14px; }
+  .download-card-icon { width: 22px; height: 22px; }
+  .download-card-spec { display: block; font-size: 14px; line-height: 1.4; }
+  .download-card-match { grid-area: 2 / 2; font-size: 14px; }
+  .download-card-action { grid-column: 3; }
+}
+
+/* ---------- home sections ---------- */
+
+main { overflow-x: clip; }
+
+.section { width: min(90%, 1240px); margin-inline: auto; padding-block: clamp(76px, 7.6vw, 122px); }
+main h2 {
+  font-size: clamp(42px, 5vw, 80px);
+  line-height: 1;
+}
+.section-lede { margin-top: 22px; max-width: 33em; font-size: clamp(17px, 1.46vw, 22px); line-height: 1.5; letter-spacing: -.015em; color: var(--muted); }
+.section-head > a, .demo-foot a {
+  color: var(--link);
+  font-weight: 600;
+  text-decoration-thickness: 1.5px;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 5px;
+}
+.section-head > a { display: inline-block; margin-top: 24px; font-size: 17px; }
+:is(.section-head > a, .demo-foot a):hover { text-decoration-color: currentColor; }
+main img { image-rendering: pixelated; }
+
+/* Little Shop. The same three prints appear on the counter and the customer page. */
+.demo-foot { position: relative; margin: 27px 20px 0; font-size: 17px; text-align: center; }
+.cx:not([data-open="fair"]) [data-hint="fair"], .cx:not([data-open="garden"]) [data-hint="garden"] { display: none; }
+.cx .cx-hint { border: none; font-size: 15px; padding: 7px 16px; border-radius: 18px; font-weight: 520; background: var(--cx-card); box-shadow: 0 0 0 1px var(--cx-line), 0 5px 14px -6px var(--cx-depth); }
+.cx .cx-hint:hover { color: var(--cx-accent); }
+.cx-no-rows { padding: 18px; color: var(--cx-muted); }
+.cx-body:has(> [data-app="print-shelf"], > [data-app="catalogue"]) { container-type: inline-size; }
+.cx-app[data-app="print-shelf"] { padding: 22px; }
+.stall { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 20px; }
+.stall-print { min-width: 0; position: relative; }
+.stall-print img { display: block; width: 100%; height: auto; border-radius: 4px; box-shadow: 0 4px 10px -3px var(--cx-depth); }
+.stall-print strong, .stall-print span { display: block; }
+.stall-print strong { font-weight: 630; font-size: 17px; margin-top: 12px; letter-spacing: -.035em; }
+.stall-print span { margin: 2px 0 11px; font-size: 14px; color: var(--cx-muted); }
+.stall-print button, .receipt button { padding: 0 12px; min-height: 39px; font-weight: 610; font-size: 14px; border-radius: 12px; color: var(--cx-card); background: var(--cx-ink); border: 0; transition: scale .14s, background .2s; }
+.stall-print button { width: 100%; }
+.stall-print button:hover:enabled { background: var(--cx-accent); }
+.stall-print button:active:enabled, .receipt button:active { scale: .96; }
+.stall-print button:disabled { background: var(--cx-hover); color: var(--cx-muted); cursor: default; }
+.stall-print:has(:disabled) img { filter: saturate(.55); }
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  .stall-print img { transition: transform .2s ease-out; }
+  .stall-print:has(button:enabled:is(:hover, :focus-visible)) img { transform: translateY(-4px) rotate(-1.5deg); }
+}
+@container (min-width: 461px) {
+  .stall-print:has(:disabled)::after {
+    content: 'Sold';
+    position: absolute;
+    inset: 29% auto auto 50%;
+    color: #a92215;
+    background: #fff8ebf0;
+    border: 3px double;
+    border-radius: 6px;
+    padding: 2px 12px;
+    font-size: 22px;
+    font-weight: 810;
+    line-height: 1.25;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    rotate: -12deg;
+    translate: -50% -50%;
+    animation: print-stamp .32s cubic-bezier(.2,.85,.3,1.3);
+  }
+}
+@keyframes print-stamp { from { scale: 1.6; opacity: 0; } }
+
+.receipt { display: flex; align-items: center; justify-content: space-between; margin-top: 17px; padding-top: 10px; gap: 6px; min-height: 46px; border-top: 1px dashed var(--cx-line); }
+.receipt span:last-child { color: var(--cx-muted); }
+.receipt button { color: var(--cx-accent); background: var(--cx-hover); min-height: 34px; }
+.cx-app[data-app="catalogue"] { height: 100%; padding: 0; }
+.lookbook { background: #fff4db; color: #142e46; text-align: center; min-height: 100%; padding: 19px 25px; }
+.lookbook h3 { font: italic 600 34px/1.05 Georgia,serif; letter-spacing: -.06em; color: inherit; margin: 0 0 15px; }
+.lookbook img { width: 152px; height: auto; display: block; margin: auto; padding: 6px; background: #fffdfa; box-shadow: 0 5px 12px #43301630; rotate: -3deg; }
+.price-list { margin-top: 20px; font-size: 15px; }
+.price-list div { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid #142e4626; padding: 8px 0; gap: 4px; }
+.price-list b { font-weight: 630; }
+.price-list [data-out] b { color: #a4331b; animation: cx-arrive .42s both; }
+@container (max-width: 460px) {
+  .cx-app[data-app="print-shelf"] { padding: 9px 12px; }
+  .stall { grid-template-columns: 1fr; gap: 0; }
+  .stall-print { display: flex; align-items: center; gap: 9px; padding: 8px 0; }
+  .stall-print + .stall-print { border-top: 1px solid var(--cx-line); }
+  .stall-print img { width: 42px; }
+  .stall-print strong { margin: 0; font-size: 14px; letter-spacing: -.035em; }
+  .stall-print span { margin: 1px 0 0; font-size: 13px; }
+  .stall-print button { margin-left: auto; width: auto; padding-inline: 9px; font-size: 13px; }
+  .receipt { margin-top: 2px; font-size: 13px; padding-top: 7px; }
+}
+@container (max-width: 330px) {
+  .lookbook { display: flex; align-items: center; gap: 12px; padding: 10px 12px; }
+  .lookbook h3 { display: none; }
+  .lookbook img { width: 60px; padding: 3px; }
+  .price-list { flex: 1; font-size: 13px; margin-top: 0; }
+  .price-list div { padding-block: 4px; }
+  .price-list div:first-child { border: 0; }
+}
+@media (max-width: 720px) {
+  .cx[data-open="fair"] .cx-top .cx-brand { display: none; }
+  .cx .cx-hint { font-size: 13px; min-height: 38px; padding: 2px 10px; max-width: calc(100% - 89px); }
+  .cx[data-open="fair"] .cx-card:is([data-widget="shelf"], [data-widget="catalogue"]) { width: clamp(264px,calc(94vw - 32px),320px); }
+  .cx[data-open="fair"] .cx-card[data-widget="shelf"], .cx[data-open="fair"] .cx-card[data-widget="catalogue"] { max-width: calc(100vw - 56px); }
+}
+
+@media (min-width: 721px) and (max-width: 1000px) {
+  .cx .stall-print button { font-size: 19px; min-height: 55px; }
+  .stall-print img { width: 86%; margin-inline: auto; }
+  .stall-print strong { font-size: 21px; }
+  .stall-print span, .price-list, .receipt, .receipt button { font-size: 18px; }
+  .cx .cx-grip { font-size: 19px; }
+}
+@media (max-width: 720px) {
+  .cx[data-open="shop"] .cx-table th img { display: none; }
+  .cx[data-open="shop"] .cx-table :is(td, th) { padding-inline: 6px !important; }
+  .demo-section .cx-tabs button { padding-inline: 8px; font-size: 13px; }
+}
+@media (max-width: 480px) {
+  .demo-section .cx-tabs i { display: none; }
+  .demo-section .cx-foot { gap: 6px; inset-inline: 7px; }
+  .demo-section .cx-actions { gap: 5px; }
+  .demo-section .cx-tabs button { padding-inline: 6px; }
+}
+@media (max-width: 375px) {
+  .demo-section .cx-foot { inset-inline: 4px; }
+  .demo-section .cx-dock { padding: 2px; }
+  .demo-section .cx-foot :is(.cx-add, .cx-icon) { width: 32px; height: 36px; }
+  .demo-section :is(.cx-tabs, .cx-actions) { gap: 1px; }
+  .demo-section .cx-tabs button { padding-inline: 5px; font-size: 12px; }
+}
+
+/* Close enough to read, like leaning in to a wall of prints. */
+.idea-crop { overflow: hidden; aspect-ratio: 4 / 3; border-radius: 10px; }
+.idea-crop .cx { scale: 1.5; transform-origin: 0 0; }
+.idea > :is(h3, p) { margin-inline: 10px; }
+.idea > h3 { margin-top: 16px; font-size: 24px; line-height: 1.15; }
+.idea > p { margin-top: 4px; color: var(--cx-muted); }
+
+.idea a { text-decoration: none; }
+.idea a::before { content: ''; position: absolute; inset: 0; border-radius: 16px; }
+.idea:hover a { text-decoration: underline; }
+.idea a:focus-visible { outline: none; }
+.idea a:focus-visible::before { outline: 2px solid var(--ink); outline-offset: 4px; }
+
+/* Downloads and questions: titles on the left, lists on the right. */
+#downloads > .section { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; gap: clamp(64px, 7vw, 120px) 7%; }
+.downloads-questions { font-size: clamp(28px, 2.6vw, 40px); line-height: 1.1; }
+.downloads-help details { border-top: 1px solid var(--line); }
+.downloads-help details:last-child { border-bottom: 1px solid var(--line); }
+.downloads-help summary { list-style: none; display: flex; justify-content: space-between; align-items: center; gap: 18px; padding: 17px 0; cursor: pointer; font-weight: 600; font-size: 17px; }
+.downloads-help summary::-webkit-details-marker { display: none; }
+.downloads-help summary::after { content: '+'; font-size: 22px; font-weight: 400; line-height: 1; }
+.downloads-help details[open] summary::after { content: '−'; }
+.downloads-help details p { color: var(--muted); max-width: 60ch; margin-bottom: 22px; }
+
+@media (max-width: 900px) {
+  .waitlist { max-width: none; }
+}
+@media (max-width: 760px) {
+  .section { padding-block: 62px; }
+  main h2 { font-size: clamp(32px, 10.4vw, 56px); }
+  .waitlist-field { flex-direction: column; }
+  .waitlist-field input { height: 48px; flex: none; width: 100%; }
+  .waitlist-field .btn { min-height: 46px; }
+}
+
+/* ---------- a wall of canvases at sunset ---------- */
+
+.ideas { position: relative; padding-top: clamp(76px, 7.6vw, 122px); background: url('/sunset.png') 0 100% / 256px 1000px repeat-x; image-rendering: pixelated; }
+[data-theme='dark'] .ideas { background-image: url('/sunset-night.png'); }
+.ideas .section-head { width: min(90%, 1240px); margin-inline: auto; }
+.wall { view-timeline: --wall; margin-top: clamp(40px, 4.4vw, 68px); padding-bottom: 60px; }
+.wall > ul { --card: clamp(300px, 30vw, 540px); display: flex; gap: clamp(18px, 1.8vw, 30px); padding: 13px 5vw; list-style: none; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding-inline: 5vw; }
+.idea { flex: none; width: var(--card); scroll-snap-align: start; position: relative; padding: 9px 9px 20px; border-radius: 16px; color: var(--cx-ink); background: var(--cx-card); box-shadow: 0 0 0 1px var(--cx-line), 0 5px 12px -6px #3b0f2a90; }
+@media (max-width: 760px) { .wall > ul { --card: 78vw; } }
+
+/* ---------- night falls on the valley ---------- */
+
+.nightfall { position: relative; overflow: clip; color: var(--ink); background: url('/dusk.png') 0 0 / 256px 1000px repeat-x #0c122f; image-rendering: pixelated; }
+[data-theme='dark'] .nightfall { background-image: url('/dusk-night.png'); }
+.nightfall > .section { position: relative; padding-block: clamp(190px, 17vw, 270px) 0; }
+.nightfall :is(.section-lede, .downloads-meta a, .download-card-spec, .download-card-match) { color: #e4ddf3; }
+.night-valley { position: relative; margin-top: 24px; pointer-events: none; }
+.night-valley img { display: block; width: 100%; height: auto; }
+.nightfall > .section { z-index: 1; }
+.home .footer { margin-top: 0; background: #10142d; }
+@media (max-width: 600px) {
+  .nightfall > .section { padding-top: 150px; }
+  .night-valley { margin-top: -14vw; }
+}
+
+@media (max-width: 1080px) {
+  #downloads > .section { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+  .downloads-questions { margin-top: 28px; }
+}
+
+/* On a desktop the wall slides by as you scroll. A finger or the keyboard moves it instead. */
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (min-width: 761px) {
+  @supports (animation-timeline: view()) {
+    .wall { overflow-x: clip; }
+    .wall > ul:not([data-held]) { width: max-content; overflow: visible; padding-inline: 0; animation: slide linear both; animation-timeline: --wall; animation-range: cover 5% cover 95%; }
+    .wall > ul + ul { animation-direction: reverse; }
+  }
+}
+@keyframes slide { from { transform: translateX(5vw); } to { transform: translateX(calc(95vw - 100%)); } }

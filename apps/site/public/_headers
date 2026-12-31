@@ -15,3 +15,26 @@
 
 /*.svg
   Cache-Control: public, max-age=2592000, stale-while-revalidate=31536000
+
+# Long enough to open a page the browser fetched while the pointer was on its link, and
+# too short for many visitors to open one from before a deploy, whose scripts are gone.
+/
+  Cache-Control: private, max-age=10, must-revalidate
+
+/privacy
+  Cache-Control: private, max-age=10, must-revalidate
+
+/docs
+  Cache-Control: private, max-age=10, must-revalidate
+
+/docs/*
+  Cache-Control: private, max-age=10, must-revalidate
+
+/examples
+  Cache-Control: private, max-age=10, must-revalidate
+
+/examples/*
+  Cache-Control: private, max-age=10, must-revalidate
+
+/engineering/*
+  Cache-Control: private, max-age=10, must-revalidate

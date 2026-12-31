@@ -1,0 +1,9 @@
+{
+  "version": 5,
+  "entryPath": "index.tsx",
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "print-shop/lists/dataset.json",
+    "operations": ["listOrders", "listStock", "editPrint"]
+  }
+}

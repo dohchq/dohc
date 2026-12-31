@@ -22,7 +22,7 @@ For a related-record field, first [offer choices for it](#offer-choices-for-a-re
 If the workspace syncs with a server, dohc creates the Collection on that server.
 Each of your computers then uses the same records. Giving a person access or publishing an app moves nothing.
 A change shows at once and waits for the server to confirm it. If the server refuses the change, dohc says why and shows the saved value.
-Each computer keeps a copy of the records it opened. Offline, you can read that copy, but dohc refuses changes until the server is reachable again.
+Each computer keeps a copy of the records it opened. A signed-in owner with a working copy can queue row changes offline. The server checks them when the computer reconnects. People you invite can read saved pages offline and need to reconnect to edit.
 If sync is paused, the Collections stay on the server.
 If the workspace has no server, its Collections stay on one computer.
 

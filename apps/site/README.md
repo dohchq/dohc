@@ -1,17 +1,35 @@
 # dohc marketing site
 
-The dohc marketing site is mostly plain HTML and CSS, with one deliberately
-real product surface: the interactive demo mounts real dohc views and the
-desktop app's WYSIWYG editor inside an isolated shadow root. The demo's bridge
-(`src/demoDesktopBridge.ts`) answers the calls those views make, in the
-browser.
+The site uses plain HTML, CSS and a little TypeScript.
 
-`src/renderer` holds the old workbench views that only the demo mounts: the
-Chats view, Explorer, Graph, Search, the palettes and the editor tabs. They
-moved here from `apps/desktop/src/renderer`, which now mounts the canvas
-instead, and keep its folder layout. They and the rest of the demo import
-everything else from the desktop renderer by relative path. Their tests run
-with the desktop's renderer test setup (`vite.config.ts`).
+The canvas on the home page is a small demo written for this site in `src/canvas`.
+It doesn't use the desktop app's code. The build renders the first canvas into the
+HTML, so it shows before any script loads. Everything people do in it stays in
+memory until they reload the page.
+
+| File | What it holds |
+| --- | --- |
+| `content.ts` | The sample canvases, lists and wording |
+| `view.ts` | The functions that draw a canvas as HTML, in the build and in the browser |
+| `canvas.ts` | Moving, adding and removing widgets, drawing and switching canvases |
+| `store.ts` | The guest list, print stock and sales book shared by the widgets |
+
+Print fair and Shop share the stock and sales book. The prints are WebP previews of the
+artwork in `examples/little-shop/catalogue`.
+
+`src/overnight.ts` runs the print launch below the demo: you ask in the evening, agents work
+through the night and you decide in the morning. It's scripted. The HTML holds the finished
+morning, so the section also works without the script or motion.
+
+`src/scenes.ts` runs three shorter scenes the same way. Each plays once when you reach it, then
+hands over to you:
+
+- **Garage:** you ask for an app, the engine builds it and the calculator works.
+- **Desk:** the Wi-Fi goes off and the note still saves to its file. You can type in the note and
+  press the router.
+- **Friend:** Maya looks, comments and edits. Pick a level to see what it allows.
+
+When the desktop canvas changes, check that the demo still matches it.
 
 ## Run locally
 
@@ -34,8 +52,8 @@ Discord invite with `Cache-Control: no-store`. Other methods on those paths
 return `405` with `Allow: GET, HEAD`.
 
 The [Site deploy workflow](../../.github/workflows/site-deploy.yml)
-tests, builds and deploys it after a change on `main` reaches the site, the
-desktop source its demo imports, or a shared package.
+tests, builds and deploys it after a change on `main` reaches the site,
+the docs or the examples.
 
 The workflow runs only while the repository variable `SITE_DEPLOY_ENABLED` is
 `true`. A build job without secrets tests and builds the site. A deploy job
@@ -62,21 +80,49 @@ workflow pins.
 
 ## Design
 
-The site uses local Inter and IBM Plex Mono fonts.
-The site's accent follows the desktop palette.
+Headings use Familjen Grotesk and everything else uses Inter. `fonts/` holds the Latin files from
+Fontsource, trimmed to the weights the site uses: 400 to 820 for Inter and 700 for Familjen
+Grotesk. Fonts are most of what a phone waits for on the home page, so keep them small.
+The site's accent follows the desktop palette. Dots mark a canvas, so pages don't have them.
+
+`styles.css` holds the colors and everything the pages share. `canvas.css` styles the demo
+and the widgets around the home page. `overnight.css` styles the print launch, including its own sky and
+canvas colors for each time of day. `scenes.css` styles the garage, the desk and the friend.
+`home.css` styles the rest of the home page.
+
+The home page is a day in the valley, and each part of it is a place. It starts with the
+morning valley, stops at the garage and the desk by the window, and ends with a sunset and the
+valley at night. Each scene shows one job in two short lines, so you understand it before you read on.
 
 The valley uses one pixel illustration per theme and a separate composition for narrow screens.
-The car links to the workbench. Lifting the covers reveals Trip planner's Collection
-permissions. The Lisbon shortcuts open real tabs in the demo once it mounts.
+The garage links to the engine. It starts once the request beside it is typed, and again when you
+click it. The cylinders fire in a straight six's real order, one frame of `sparks.png` each.
+`router.png` holds four frames: off, then one, two and three waves.
+`garage-wall.png` continues the wall beside the engine, and `desk.png` continues the desk below
+the window. The four `sunset` and `dusk` images are 64-pixel sky tiles, shown at four times their size.
+`smoke.png` holds 24 frames of chimney smoke. `fade.png` breaks the forest up into the page.
+Behind the print launch, `sun.png` and `moon.png` are pictures. `hills.png`, `pines.png` and
+`fade-short.png` are masks that CSS colors for the time of day.
+Draw new scene art at one pixel to 1/640 of the page width, so it matches the paintings.
+
+Movement follows the scroll position with CSS. The page also works without it, for someone who
+prefers less motion or whose browser lacks scroll timelines.
 The site header and footer come from `pages.ts`. Vite inserts them at the markers in
 the home, privacy, and 404 pages. The generated pages use the same markup.
 
 ## Guides and examples
 
 The docs and examples use the route list in `pages.ts`. The site builds each guide as HTML
-and Markdown. Search loads a local index of the rendered sections when someone opens it.
+and Markdown. Vite inlines `guides.css` only on these pages. The overview uses the same sample guests as the home page.
+Search loads a local index of the rendered sections when someone reaches for it.
+
+Browsers download a page as soon as the pointer reaches its link, and run none of its scripts until
+someone opens it.
+Animate `opacity` and transforms, which stay smooth while the page is busy. `src/main.ts` marks
+scenes off screen with `data-away`, and `home.css` pauses their endless animations.
+The prompts are in `content/examples.md`. `pages.ts` puts each one under a picture of a canvas.
 The examples gallery and the setup steps share the app names, folder names and descriptions
 in `pages.ts`. Each walkthrough continues in `content/examples/`.
 
-The Vite plugin uses Git to package each app folder from the current commit with the repository
+The Vite plugin uses Git to package each app folder from the current commit with the examples’ MIT
 license. Build from a Git checkout. Uncommitted example edits stay out of the downloads.

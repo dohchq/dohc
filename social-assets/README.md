@@ -10,7 +10,7 @@ Upload the avatars for the organization profile and `dohc-social-banner.png` for
 
 ## Desktop screenshots
 
-The [README capture](../apps/desktop/e2e/readme-shots.spec.ts) opens the website demo's Lisbon trip in a disposable workspace, uses the Lakeside canvas style and captures it in light and dark. Run `pnpm qa:prepare`, then run the capture from the repository root in Bash.
+The [README capture](../apps/desktop/e2e/readme-shots.spec.ts) opens the [Lisbon trip example](../examples/trip) in a disposable workspace, uses the Lakeside canvas style and captures it in light and dark. Run `pnpm qa:prepare`, then run the capture from the repository root in Bash.
 
 ```sh
 README_SHOT_DIR="$PWD/.agent-artifacts/readme" pnpm qa:e2e -- --grep "@readme-shots" &&

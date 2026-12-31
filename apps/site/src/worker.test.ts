@@ -277,3 +277,19 @@ it("negotiates text/markdown for /docs and /examples while preserving 304 revali
   );
   expect(missing.status).toBe(404);
 });
+
+it("sends the examples that became prompts to the closest prompt", async () => {
+  const location = async (path: string) => {
+    const response = await worker.fetch(new Request(`https://dohc.computer${path}`), {
+      ASSETS: assets,
+    });
+    return response.status === 301 ? response.headers.get("location") : response.status;
+  };
+  expect(await location("/examples/wayfarer")).toBe("/examples#plan-a-group-trip");
+  expect(await location("/examples/shortlist/")).toBe("/examples#plan-a-group-trip");
+  expect(await location("/examples/little-shop.md")).toBe("/examples.md#run-a-small-shop");
+  expect(await location("/examples/family-supper")).toBe("/examples#seat-dinner-guests");
+  expect(await location("/examples/my-corner")).toBe("/examples#prompts-for-your-agent");
+  expect(await location("/examples/wayfarer?ref=x")).toBe("/examples?ref=x#plan-a-group-trip");
+  expect(await location("/examples/trip")).toBe(200);
+});

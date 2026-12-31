@@ -1,0 +1,94 @@
+{
+  "formatVersion": 2,
+  "datasetId": "49efa768-6ae7-4518-b40b-d26c3095860e",
+  "name": "Photoshoot",
+  "tables": [
+    {
+      "name": "Shot list",
+      "sqlName": "shot_list",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Shot",
+          "sqlColumn": "shot",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Place",
+          "sqlColumn": "place",
+          "type": "text"
+        },
+        {
+          "name": "Status",
+          "sqlColumn": "status",
+          "type": "select",
+          "options": [
+            "Planned",
+            "Shot",
+            "Edited"
+          ]
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "listShotList",
+      "label": "Read shot list",
+      "table": "shot_list",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "shot",
+        "place",
+        "status"
+      ]
+    },
+    {
+      "name": "addShot",
+      "label": "Add a shot",
+      "table": "shot_list",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "shot",
+        "place",
+        "status"
+      ]
+    },
+    {
+      "name": "editShot",
+      "label": "Change a shot",
+      "table": "shot_list",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "shot",
+        "place",
+        "status"
+      ]
+    },
+    {
+      "name": "deleteShot",
+      "label": "Delete a shot",
+      "table": "shot_list",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    }
+  ]
+}
