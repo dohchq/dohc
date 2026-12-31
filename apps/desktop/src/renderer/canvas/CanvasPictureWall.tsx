@@ -39,7 +39,10 @@ export function CanvasPictureWall(props: Props) {
     return null;
   return (
     <PortalOverlays.Provider value>
-      <Wall key={JSON.stringify([shown, ctx.folder, ctx.channel.id, ctx.versionEpoch])} {...props} />
+      <Wall
+        key={JSON.stringify([shown, ctx.folder, ctx.channel.id, ctx.versionEpoch])}
+        {...props}
+      />
     </PortalOverlays.Provider>
   );
 }
@@ -139,9 +142,10 @@ function Wall({ ctx, placements, start, deletedFolders, keep, close }: Props) {
       group?.querySelector<HTMLButtonElement>('[aria-pressed="true"]:not([hidden] *)');
     const thumb = selected(strip.current);
     thumb?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    for (const group of [board.current, strip.current]) {
-      if (group?.contains(document.activeElement)) selected(group)?.focus({ preventScroll: true });
-    }
+    const active = document.activeElement;
+    if (strip.current?.contains(active)) thumb?.focus({ preventScroll: true });
+    if (board.current?.contains(active) || (overview && active === panel.current))
+      selected(board.current)?.focus({ preventScroll: true });
   }, [target, path, overview]);
 
   function overviewMode(show: boolean) {
@@ -265,7 +269,7 @@ function Wall({ ctx, placements, start, deletedFolders, keep, close }: Props) {
           <Eye size={15} aria-hidden /> Original
         </SecondaryButton>
         <PrimaryButton
-          aria-keyshortcuts="Enter"
+          aria-keyshortcuts={overview ? undefined : "Enter"}
           aria-disabled={!ready || overview}
           aria-busy={trial.busy}
           onClick={() => ready && !overview && void trial.commit()}
@@ -359,6 +363,7 @@ function Wall({ ctx, placements, start, deletedFolders, keep, close }: Props) {
                         alt=""
                         draggable={false}
                         key={frame.id}
+                        className={here && !before ? "pw-replacement" : undefined}
                         style={{ ...place(frame.bounds, box), zIndex: here ? 1 : 0 }}
                         src={
                           here && !before
@@ -407,7 +412,8 @@ function Wall({ ctx, placements, start, deletedFolders, keep, close }: Props) {
               <strong>Original</strong>
             ) : path ? (
               <>
-                <ArrowRight size={15} aria-label="replaced by" />
+                <ArrowRight size={15} aria-hidden />
+                <span className="sr-only">replaced by</span>
                 <strong title={path}>{path}</strong>
               </>
             ) : null}
@@ -475,6 +481,11 @@ function Wall({ ctx, placements, start, deletedFolders, keep, close }: Props) {
       <p id={help}>
         {overview ? "Choose one to see it larger." : "Drag a picture or click a place."}
         <kbd>← →</kbd> pictures <kbd>↑ ↓</kbd> places <kbd>Space</kbd> hold for original
+        {frames.length > 1 && (
+          <>
+            <kbd>G</kbd> {overview ? "see larger" : "all places"}
+          </>
+        )}
         <kbd>Enter</kbd> {overview ? "see larger" : "keep"}
       </p>
     </Overlay>

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isMain } from "../../canvasLayout";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -25,7 +25,7 @@ export function usePictureTrial(
   const [read, setRead] = useState(() => crypto.randomUUID());
   const refresh = () => setRead(crypto.randomUUID());
   const original = target.source.path;
-  const paths = path ? [original, path] : [];
+  const paths = useMemo(() => (path ? [original, path] : []), [original, path]);
   const key = JSON.stringify([read, paths, target.id, target.reference, target.bounds, channel.id]);
   const attempt = useRef<AbortController | null>(null);
   const [error, fail] = useState<string>();
@@ -62,6 +62,19 @@ export function usePictureTrial(
     },
   });
   const tokens = shown.value;
+  // Moving to another frame rechecks the pair but reuses the decoded image.
+  // Only a new image request can establish a new baseline for that path.
+  const displayed = useRef(new Map<string, string>());
+  useLayoutEffect(() => displayed.current.clear(), [read]);
+  useLayoutEffect(() => {
+    if (!tokens) return;
+    for (const [i, file] of paths.entries()) {
+      const token = tokens[i]!;
+      const previous = displayed.current.get(file);
+      if (previous && previous !== token) fail(changed);
+      else displayed.current.set(file, token);
+    }
+  }, [paths, tokens]);
   const verified = useWorkspaceQuery(session, {
     key,
     manual: true,

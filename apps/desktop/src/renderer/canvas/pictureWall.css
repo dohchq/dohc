@@ -64,6 +64,10 @@
       object-fit: contain;
       background: var(--dohc-panel);
     }
+    & .pw-replacement {
+      outline: 1px solid var(--dohc-accent);
+      outline-offset: 1px;
+    }
     & small {
       position: absolute;
       bottom: 3px;

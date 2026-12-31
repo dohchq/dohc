@@ -91,10 +91,42 @@ test("@picture-wall try the seventh across six places, peek and undo without tou
     await expect.poll(sky).toBeGreaterThan(40);
     await page.keyboard.press("g");
     const all = wall.getByRole("group", { name: "Choose an arrangement" });
-    await expect(all.getByRole("button")).toHaveCount(6);
+    const options = all.getByRole("button");
+    await expect(options).toHaveCount(6);
+    const selected = button("See Coast/Light 07.svg in place of Coast/Light 02.svg");
+    await expect(selected).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(selected).toHaveAttribute("aria-pressed", "false");
+    await page.keyboard.press("ArrowUp");
+    await expect(selected).toBeFocused();
+    // A grid with six buttons can still have collapsed or clipped pictures.
+    await expect
+      .poll(() =>
+        all.evaluate((group) => {
+          const wall = group.getBoundingClientRect();
+          return [...group.querySelectorAll("button")].map((option) => {
+            const box = option.getBoundingClientRect();
+            return [...option.querySelectorAll("img")].filter((image) => {
+              const rect = image.getBoundingClientRect();
+              return (
+                image.naturalWidth &&
+                rect.width > 0 &&
+                rect.height > 0 &&
+                rect.left >= Math.max(box.left, wall.left) &&
+                rect.right <= Math.min(box.right, wall.right) &&
+                rect.top >= Math.max(box.top, wall.top) &&
+                rect.bottom <= Math.min(box.bottom, wall.bottom)
+              );
+            }).length;
+          });
+        }),
+      )
+      .toEqual([6, 6, 6, 6, 6, 6]);
     await wall.screenshot({ path: info.outputPath("six-possibilities.png") });
     await page.keyboard.press("Enter");
     await expect(all).toHaveCount(0);
+    await expect(wall).toBeFocused();
+    await expect(keep).toBeEnabled();
     expect(await cards()).toEqual(before);
     await page.keyboard.press("Enter");
     await expect(wall).toHaveCount(0);
@@ -105,13 +137,16 @@ test("@picture-wall try the seventh across six places, peek and undo without tou
       .not.toBe(was.reference);
     const after = await cards();
     const replacement = after.find((c) => c.id === target)!;
-    expect(after).toEqual(before.map((c) => (c === was ? { ...c, reference: replacement.reference } : c)));
+    expect(after).toEqual(
+      before.map((c) => (c === was ? { ...c, reference: replacement.reference } : c)),
+    );
     await button("Undo").click();
     await expect.poll(cards).toEqual(before);
     await expect(canvasWidget(page, "Light 02.svg")).toHaveAttribute("data-cv-id", target!);
     expect(await readdir(join(workspace.rootPath, "Coast"))).toHaveLength(30);
     for (const file of files)
       expect(await readFile(join(workspace.rootPath, file.path), "utf8")).toEqual(file.contents);
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

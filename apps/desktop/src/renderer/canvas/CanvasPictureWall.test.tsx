@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasPictureWall } from "./CanvasPictureWall";
@@ -18,7 +19,7 @@ const old = "Bay/Light.jpg";
 const next = "Bay/Blue #7.png";
 const another = "Pier/Blue #7.png";
 
-function wall() {
+function wall(extra: string[] = []) {
   const room = { id: "studio", fileLinks: { kind: "any" } } as CanvasContext["channel"];
   const files = [
     old,
@@ -29,17 +30,18 @@ function wall() {
     ".cache/Copy.png",
     "Deleted/Trip.jpg",
     "Notes.md",
+    ...extra,
   ];
   const ctx = canvasContext({
     folder: "Studio",
     channel: room,
     files: files.map((path) => ({ path, kind: "file" })),
   });
-  const frames: Picture[] = [old, "Bay/Sand.jpg"].map((path, i) => ({
+  const frames: Picture[] = [old, "Bay/Sand.jpg", ...extra].map((path, i) => ({
     id: String(i),
     reference: String(i).repeat(43),
     source: { kind: "file", path },
-    bounds: { x: -320 + i * 400, y: 90, width: 320, height: 230 },
+    bounds: { x: -320 + (i % 3) * 400, y: 90 + Math.floor(i / 3) * 300, width: 320, height: 230 },
     z: i,
   }));
   const candidate = "c".repeat(43);
@@ -48,7 +50,7 @@ function wall() {
     links.set(candidate, target.path);
     return candidate;
   });
-  const tokens = new Map(files.map((path, i) => [path, String(i).repeat(32)]));
+  const tokens = new Map(files.map((path, i) => [path, i.toString(16).padStart(32, "0")]));
   vi.stubGlobal("dohcDesktop", {
     onWorkspaceActivity: () => () => {},
     makeWorkReference: make,
@@ -80,7 +82,7 @@ function wall() {
   );
   const view = render(show());
   const ready = async (path: string) => {
-    const preview = screen.getByAltText(path);
+    const preview = screen.getByAltText<HTMLImageElement>(path);
     const board = screen.getByRole("group", { name: "Pictures on this canvas" });
     for (const img of board.querySelectorAll("button img")) fireEvent.load(img);
     fireEvent.load(preview);
@@ -102,12 +104,21 @@ function wall() {
 }
 
 it("tries a picture across the actual frames, peeks without a write, then keeps just that choice", async () => {
+  const user = userEvent.setup();
   const { dialog, ctx, frames, ready, make, keep, close, candidate } = wall();
   const strip = screen.getByRole("group", { name: "Other pictures in this home" });
   expect(within(strip).getAllByRole("button")).toHaveLength(2);
   expect(button("Try " + next).getAttribute("aria-pressed")).toBe("true");
-  fireEvent.keyDown(dialog, { key: "ArrowRight" });
-  fireEvent.keyDown(dialog, { key: "ArrowDown" });
+  button("Try " + next).focus();
+  await user.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(button("Try " + another));
+  const search = screen.getByRole("searchbox", { name: "Find a picture or folder" });
+  await user.type(search, another);
+  expect(within(strip).getAllByRole("button")).toHaveLength(1);
+  expect(document.activeElement).toBe(search);
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toBe(dialog);
+  await user.keyboard("{ArrowDown}");
   const preview = await ready(another);
   const destination = button("Try in place of Bay/Sand.jpg");
   expect(destination.style.left).toBe(preview.style.left);
@@ -126,25 +137,46 @@ it("tries a picture across the actual frames, peeks without a write, then keeps 
   expect(ctx.open).not.toHaveBeenCalled();
 });
 
-it("shows one arrangement per place and opens the chosen one without keeping it", async () => {
-  const { ready, make, dialog } = wall();
+it("compares six complete arrangements and opens the keyboard selection without keeping it", async () => {
+  const user = userEvent.setup();
+  const { ready, make, dialog, frames } = wall(["A.jpg", "B.jpg", "C.jpg", "D.jpg"]);
   const preview = await ready(next);
-  fireEvent.keyDown(dialog, { key: "g" });
+  expect(document.activeElement).toBe(dialog);
+  const originals = [...dialog.querySelectorAll<HTMLImageElement>("[data-picture-place] img")];
+  await user.keyboard("g");
   const group = screen.getByRole("group", { name: "Choose an arrangement" });
   const options = within(group).getAllByRole("button");
-  const images = () =>
-    options.map((b) => [...b.querySelectorAll("img")].map((img) => img.getAttribute("src")));
-  const url = preview.getAttribute("src");
-  expect(images()).toEqual([
-    [url, expect.stringContaining("Sand.jpg")],
-    [expect.stringContaining("Light.jpg"), url],
-  ]);
-  fireEvent.keyDown(dialog, { key: " " });
-  expect(images()[0]).toEqual(images()[1]);
-  fireEvent.keyUp(dialog, { key: " " });
-  fireEvent.click(options[1]!);
+  expect(options).toHaveLength(6);
+  const images = (option: HTMLElement) => [...option.querySelectorAll("img")];
+  for (const [i, option] of options.entries()) {
+    expect(option.getAttribute("aria-label")).toBe(
+      "See " + next + " in place of " + frames[i].source.path,
+    );
+    expect(images(option).map((img) => img.src)).toEqual(
+      originals.map((img, j) => (i === j ? preview.src : img.src)),
+    );
+    for (const [j, img] of images(option).entries()) {
+      const spot = originals[j].parentElement!.style;
+      expect([img.style.left, img.style.top, img.style.width, img.style.height]).toEqual([
+        spot.left,
+        spot.top,
+        spot.width,
+        spot.height,
+      ]);
+    }
+  }
+  expect(document.activeElement).toBe(options[0]);
+  await user.keyboard("{ArrowDown}[Space>]");
+  expect(document.activeElement).toBe(options[1]);
+  expect(options.filter((option) => option.tabIndex === 0)).toEqual([options[1]]);
+  for (const option of options) {
+    expect(images(option).map((img) => img.src)).toEqual(originals.map((img) => img.src));
+  }
+  await user.keyboard("[/Space]{Enter}");
   expect(group.isConnected).toBe(false);
+  expect(document.activeElement).toBe(dialog);
   expect(button("Try in place of Bay/Sand.jpg").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(dialog, { key: "Enter", repeat: true });
   expect(make).not.toHaveBeenCalled();
 });
 
@@ -197,4 +229,15 @@ it("refuses unseen new bytes and drops a late reference after leaving the home",
   await act(async () => delayed.resolve(candidate));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(keep).not.toHaveBeenCalled();
+});
+
+it("does not accept new bytes behind the same preview when moving to another place", async () => {
+  const user = userEvent.setup();
+  const { ready, tokens, keep, make } = wall();
+  await ready(next);
+  tokens.set(next, "f".repeat(32));
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(keep).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain("changed");
+  expect(make).not.toHaveBeenCalled();
 });
