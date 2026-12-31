@@ -358,7 +358,11 @@ export function HomeMap(props: Props) {
   const grid = useRef<HTMLDivElement>(null);
   const [sizes, setSizes] = useState(new Map<string, DOMRectReadOnly>());
   const routes = useMemo(
-    () => acrossCanvases(maps.flatMap((map) => map.widgets), current),
+    () =>
+      acrossCanvases(
+        maps.flatMap((map) => map.widgets),
+        current,
+      ),
     [maps, current],
   );
   const reached = useMemo(() => routesFrom(current, routes), [current, routes]);
@@ -441,10 +445,7 @@ export function HomeMap(props: Props) {
     setDestination(id);
   }
   return (
-    <Overlay
-      onClose={props.close}
-      panelProps={{ ...dialogPanel("Home map"), className: "hm-map" }}
-    >
+    <Overlay onClose={props.close} panelProps={{ ...dialogPanel("Home map"), className: "hm-map" }}>
       <header>
         <MapIcon size={21} />
         <h2>Home map</h2>

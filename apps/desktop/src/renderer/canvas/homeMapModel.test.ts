@@ -64,7 +64,10 @@ test("the map fits off-origin layouts with one scale and keeps the gap and stack
   };
   const { buttons, marks } = projectWidgets([board, room], 320, 152.5);
   assert.equal(marks, "");
-  assert.deepEqual(buttons.map(({ widget }) => widget.card), ["a", "room"]);
+  assert.deepEqual(
+    buttons.map(({ widget }) => widget.card),
+    ["a", "room"],
+  );
   assert.deepEqual(buttons[0]!.rect, { x: 9.75, y: 0, width: 187, height: 117.5 });
   assert.deepEqual(buttons[1]!.rect, { x: 201.75, y: 0, width: 108.5, height: 152.5 });
 });

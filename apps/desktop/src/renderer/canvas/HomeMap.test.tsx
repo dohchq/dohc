@@ -78,7 +78,9 @@ test("a late description cannot link a new home or send another batch for the ol
   await act(async () => {
     first.resolve({ links: [{ reference: shared, open: { to: "file", path: "Old.md" } }] });
   });
-  expect(describe.mock.calls.map(([input]) => [input.workspaceId, input.references.length])).toEqual([
+  expect(
+    describe.mock.calls.map(([input]) => [input.workspaceId, input.references.length]),
+  ).toEqual([
     ["old", 64],
     ["new", 64],
     ["new", 1],
@@ -89,5 +91,7 @@ test("a late description cannot link a new home or send another batch for the ol
   expect(screen.getAllByRole("region")).toHaveLength(1);
   expect(screen.getByText("Unread in Room")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Now", exact: true }));
-  expect(onWidget).toHaveBeenCalledWith(expect.objectContaining({ canvas: canvases[1]!.layout.id }));
+  expect(onWidget).toHaveBeenCalledWith(
+    expect.objectContaining({ canvas: canvases[1]!.layout.id }),
+  );
 });

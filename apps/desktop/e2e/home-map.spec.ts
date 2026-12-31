@@ -73,14 +73,17 @@ test("@home-map five canvases, one List, two views and a way back", async ({}, i
     await expect(map.getByText("Settled", { exact: true })).toBeVisible();
     await expect
       .poll(() =>
-        map.locator("[data-map-stop] span").evaluateAll((labels) =>
-          labels.filter(
-            (el) =>
-              el.clientWidth > 0 &&
-              el.scrollWidth <= el.clientWidth &&
-              parseFloat(getComputedStyle(el).fontSize) >= 12,
-          ).length,
-        ),
+        map
+          .locator("[data-map-stop] span")
+          .evaluateAll(
+            (labels) =>
+              labels.filter(
+                (el) =>
+                  el.clientWidth > 0 &&
+                  el.scrollWidth <= el.clientWidth &&
+                  parseFloat(getComputedStyle(el).fontSize) >= 12,
+              ).length,
+          ),
       )
       .toBe(2);
     await map.screenshot({ path: info.outputPath("home-map.png"), animations: "disabled" });
