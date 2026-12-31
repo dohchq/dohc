@@ -50,6 +50,7 @@
   & > [role=status] > span {flex:none;font-size:12px;color:var(--cv-muted)}
   & strong {font-size:15px;font-weight:610;letter-spacing:-.02em;max-width:min(38vw,420px)}
   & .cv-play-overview {flex:none;padding:0 5px;background:var(--cv-hover)}
+  & .cv-play-find {flex:none;white-space:nowrap}
   & .cv-play-close {flex:none;padding-inline:9px;gap:5px}
 }
 .cv-play-map {width:60px;height:32px;color:var(--cv-muted);overflow:visible}
@@ -94,6 +95,11 @@
   & small {font-size:12px;color:var(--cv-muted);margin-bottom:1px}
 }
 
+.cv-play-guided {
+  & .cv-play-hint {overflow-wrap:anywhere}
+  & .cv-play-hint bdi {display:inline}
+  & .cv-play-choices small {white-space:normal;overflow-wrap:anywhere}
+}
 @media (prefers-reduced-motion:no-preference) {
   .cv-play-choices svg {transition:translate 130ms ease-out}
   .cv-play-choices button:hover svg:last-child {translate:2px 0}
@@ -103,7 +109,7 @@
 @media (max-width:780px) {
   .cv-shell[data-platform=win32] .cv-play {padding-top:calc(env(titlebar-area-height,40px) + 4px)}
   .cv-shell[data-platform=darwin]:not([data-full-screen]) .cv-play {padding-top:36px}
-  .cv-play .cv-play-prompt,.cv-play-close kbd {display:none}
+  .cv-play .cv-play-prompt,.cv-play-close kbd,.cv-play-find span {display:none}
 }
 @media (max-width:560px), (max-height:440px) {
   .cv-play {gap:10px;padding-inline:8px;padding-bottom:10px}

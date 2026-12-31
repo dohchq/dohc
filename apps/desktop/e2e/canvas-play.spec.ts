@@ -2,15 +2,75 @@ import { expect, test, type Locator } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { canvasFolder, inkPath, marker } from "@dohc/workspace-contracts/canvas";
-import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import { desktopRoot, launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
   cameraStill,
+  canvasWidget,
   cleanupDesktopWorkspace,
   createCanvas,
   createTempWorkspace,
+  openWorkspaceFromFirstRun,
   placeCanvasFile,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
+
+test("@canvas-play-path two notes connect real cards without changing the files", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    const kit = join(desktopRoot, "../../examples/piano-by-sea");
+    const names = ["Piano", "Fish Market", "Shipyard", "Lighthouse", "Vans", "Boats"];
+    const files = await Promise.all(
+      names.map(async (name) => ({
+        path: name + ".md",
+        contents: await readFile(join(kit, name + ".md"), "utf8"),
+      })),
+    );
+    await writeWorkspaceFiles(workspace, files);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const shot = async (name: string) => {
+      await cameraStill(page);
+      await page.screenshot({ path: test.info().outputPath(name + ".png"), animations: "disabled" });
+    };
+    await openWorkspaceFromFirstRun(page, workspace);
+    await button("Start with files").click();
+    for (const file of files) await button(file.path).click();
+    await button("Start with 6 files").click();
+    await expect(canvasWidget(page, "Boats")).toBeVisible();
+    await shot("before");
+    await button("Play canvas").click();
+    await button("Find a path").click();
+    await page.getByLabel("First route note").selectOption({ label: "Vans" });
+    await page.getByLabel("Second route note").selectOption({ label: "Boats" });
+    await button("Compare links").click();
+    const finder = page.getByRole("dialog", { name: "Find a path" });
+    await expect(finder.getByText("No path")).toHaveCount(2);
+    await expect(finder.getByText("Only together")).toBeVisible();
+    await expect(finder.getByText("2 steps")).toBeVisible();
+    await shot("together");
+    await button("Play path").click();
+    const market = button("Go to Vans · The van has a tail lift. · Fish Market");
+    await expect(market).toBeVisible();
+    await shot("fork");
+    await market.click();
+    await expect(canvasWidget(page, "Fish Market")).toHaveAttribute("data-cv-active");
+    await button("Next Boats · Jo’s ferry takes 300 kg. · Lighthouse").click();
+    await expect(canvasWidget(page, "Lighthouse")).toHaveAttribute("data-cv-active");
+    await expect(canvasWidget(page, "Lighthouse")).toContainText("drum kit");
+    await shot("arrival");
+    await button("Try another path").click();
+    await button("Go to Vans · The flatbed fits the gate. · Shipyard").click();
+    await expect(canvasWidget(page, "Shipyard")).toHaveAttribute("data-cv-active");
+    await page.keyboard.press("Escape");
+    await expect(button("Play canvas")).toBeFocused();
+    for (const file of files)
+      expect(await readFile(join(workspace.rootPath, file.path), "utf8")).toBe(file.contents);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
 
 test("@canvas-play a layout becomes a choice on drawing arrows, and Play leaves it intact", async () => {
   test.setTimeout(120_000);

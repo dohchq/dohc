@@ -1,4 +1,13 @@
-import { ArrowLeft, ArrowRight, CornerUpLeft, Download, GitFork, RotateCcw, X } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  CornerUpLeft,
+  Download,
+  GitFork,
+  RotateCcw,
+  Route,
+  X,
+} from "lucide-react";
 import {
   useEffectEvent,
   useLayoutEffect,
@@ -13,14 +22,22 @@ import { preloadableDialog } from "../DialogBoundary";
 import { isComposingKey } from "../ui/keys";
 import type { CanvasPosition, CanvasStageHandle } from "./CanvasStage";
 import { playRoute, readingOrder, type PlayEdge, type PlayRoute } from "./canvasPlayModel";
+import { pathChoices } from "./canvasPlayPaths";
+import type { PlayPath } from "./FindPlayPath";
 import { enclosingBounds, viewport } from "./stageGeometry";
 import { canPack } from "./storyFiles";
+import { ownedPage } from "./timeLens";
 import type { CanvasContext, Placement } from "./types";
 import "./play.css";
 
 const ExportDialog = preloadableDialog(
   () => import("./StoryExport").then((m) => m.StoryExport),
   "Save playable copy",
+);
+
+const PathDialog = preloadableDialog(
+  () => import("./FindPlayPath").then((m) => m.FindPlayPath),
+  "Find a path",
 );
 
 type Props = {
@@ -162,29 +179,63 @@ export function CanvasPlay(props: Props) {
     active: placements.find((p) => p.id === props.active),
     order: readingOrder(placements),
   }));
-  const route = useMemo(
+  const ordinary = useMemo(
     () => playRoute(origin.order, placements, edges),
     [origin, placements, edges],
   );
-  const { start, stops, paths, spatial, index } = route;
   const [history, setHistory] = useState<string[]>([]);
   const [showMap, setShowMap] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const home =
-    !props.received && props.exportFrom && stops.some(canPack) ? props.exportFrom : undefined;
+  const [finding, setFinding] = useState(false);
+  const [guided, setGuided] = useState<{ key: string; path: PlayPath; forks: number[] }>();
+  const files = useMemo(
+    () => (!props.received && props.exportFrom ? ordinary.stops.filter(canPack) : []),
+    [props.received, props.exportFrom, ordinary],
+  );
+  const home = files.length ? props.exportFrom : undefined;
+  // A note suggests steps between these specific cards for this visit only.
+  // Never play its snapshot against a replacement or include it in a copy.
+  const canFind =
+    home?.directOpen &&
+    !home.openVersion &&
+    files.length >= 4 &&
+    files.filter((p) => ownedPage(p.source.path)).length >= 2;
+  const pathKey =
+    home && canFind && (finding || guided)
+      ? JSON.stringify([
+          home.workspaceId,
+          home.channel.id,
+          home.versionEpoch,
+          files.map((p) => [p.id, p.reference, p.source.path, p.source.expectedObjectId]),
+        ])
+      : undefined;
+  const path = guided && pathKey === guided.key ? guided.path : undefined;
+  if (guided && !path) {
+    setGuided(undefined);
+    setHistory([]);
+  }
+  if (finding && !canFind) setFinding(false);
+  const route = useMemo(
+    () => (path ? playRoute(origin.order, placements, path.edges) : ordinary),
+    [path, origin, placements, ordinary],
+  );
+  const { start, stops, paths, spatial, index } = route;
   const [preview, setPreview] = useState<string>();
   const trail = history.filter((id) => index.has(id));
   // Ink can arrive after Play opens. Until the first step, let it pick the start.
-  if (!trail.length && start) trail.push(start.id);
+  if (!trail.length && start) trail.push(path?.from ?? start.id);
   const at = (id: string) => stops[index.get(id)!]!;
   const current = trail.length ? at(trail.at(-1)!) : undefined;
   const map = showMap && !!current;
-  const choices = current ? (paths.get(current.id) ?? []) : [];
-  const fork = choices.length > 1;
   const visited = new Set(trail);
+  const exits = current ? (paths.get(current.id) ?? []) : [];
+  const choices = path ? pathChoices(path.edges, exits, path.destination, visited) : exits;
+  const fork = choices.length > 1;
   const ending = choices.every((edge) => visited.has(edge.to));
   const lastFork = ending
-    ? trail.findLastIndex((id) => paths.get(id)?.some((edge) => !visited.has(edge.to)))
+    ? guided
+      ? (guided.forks.at(-1) ?? -1)
+      : trail.findLastIndex((id) => paths.get(id)?.some((edge) => !visited.has(edge.to)))
     : -1;
   const space = usePlayCamera(props, current);
   const read = usePageScroll(space, current);
@@ -198,6 +249,11 @@ export function CanvasPlay(props: Props) {
     setShowMap(false);
     setPreview(undefined);
     setHistory(next);
+    if (guided) {
+      const forks = guided.forks.filter((i) => i < next.length - 1);
+      if (fork && next.length > trail.length) forks.push(trail.length - 1);
+      setGuided({ ...guided, forks });
+    }
   }
   function choose(id: string) {
     // An arrow back into this path is an explicit return, never an auto-loop.
@@ -205,6 +261,7 @@ export function CanvasPlay(props: Props) {
     travel(previous < 0 ? [...trail, id] : trail.slice(0, previous + 1));
   }
   function toggleMap() {
+    if (path) return;
     panel.current?.focus({ preventScroll: true });
     setPreview(undefined);
     setShowMap(!map);
@@ -274,13 +331,15 @@ export function CanvasPlay(props: Props) {
           ...dialogPanel(`Play ${ctx.title}`),
           "aria-description":
             "Use the arrow keys to move. Choose a path by number. Page Up and Page Down scroll a note. Escape goes back to the canvas.",
-          className: "cv-play",
-          onKeyDown: exporting && home ? undefined : keyDown,
+          className: path ? "cv-play cv-play-guided" : "cv-play",
+          onKeyDown: (exporting && home) || finding ? undefined : keyDown,
         }}
         onClose={map ? toggleMap : exit}
       >
         <header className="cv-play-head cv-glass">
-          {(map || stops.length > 1) && (
+          {path ? (
+            <RouteMap route={route} trail={trail} preview={preview} />
+          ) : map || stops.length > 1 ? (
             <button
               type="button"
               className="cv-btn cv-play-overview"
@@ -292,13 +351,25 @@ export function CanvasPlay(props: Props) {
             >
               <RouteMap route={route} trail={trail} preview={preview} />
             </button>
-          )}
+          ) : null}
           <div role="status" aria-atomic="true">
             <span>{map ? "Route map" : count}</span>
             <strong dir="auto">{map || !current ? ctx.title : title(current)}</strong>
             {!map && fork && <span className="sr-only">Choose from {choices.length} paths.</span>}
           </div>
-          {home && (
+          {canFind && (
+            <button
+              type="button"
+              className="cv-btn cv-play-find"
+              aria-label="Find a path"
+              title="Find a path using links from two notes"
+              aria-haspopup="dialog"
+              onClick={() => setFinding(true)}
+            >
+              <Route size={16} /> <span>Find a path</span>
+            </button>
+          )}
+          {home && !path && (
             <button
               type="button"
               className="cv-icon"
@@ -366,6 +437,11 @@ export function CanvasPlay(props: Props) {
           </section>
         ) : null}
         <footer>
+          {path && (
+            <p className="cv-play-hint">
+              {ending ? "Arrived at" : "Heading to"} <bdi>{title(at(path.destination))}</bdi>
+            </p>
+          )}
           {!map && spatial && current && (props.received || trail.length === 1 || ending) && (
             <p className="cv-play-hint">{props.received ? "Following the layout" : hint}</p>
           )}
@@ -454,6 +530,21 @@ export function CanvasPlay(props: Props) {
       </Overlay>
       {exporting && home && (
         <ExportDialog ctx={home} stops={stops} edges={edges} close={() => setExporting(false)} />
+      )}
+      {finding && home && pathKey && (
+        <PathDialog
+          key={pathKey}
+          ctx={home}
+          cards={files}
+          title={title}
+          previous={path}
+          close={() => setFinding(false)}
+          play={(next) => {
+            setFinding(false);
+            travel([]);
+            setGuided({ key: pathKey, path: next, forks: [] });
+          }}
+        />
       )}
     </>
   );
