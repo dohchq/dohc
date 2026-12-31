@@ -21,6 +21,7 @@ import {
 import { dialogPanel, Overlay } from "../Overlay";
 import { preloadableDialog } from "../DialogBoundary";
 import { isComposingKey } from "../ui/keys";
+import { useShownWorkspaceId } from "../workspace/workspaceSession";
 import type { CanvasPosition, CanvasStageHandle } from "./CanvasStage";
 import { playRoute, readingOrder, type PlayEdge, type PlayRoute } from "./canvasPlayModel";
 import { pathChoices, type PlayPath } from "./canvasPlayPaths";
@@ -198,7 +199,9 @@ export function CanvasPlay(props: Props) {
     () => (!props.received && props.exportFrom ? ordinary.stops.filter(canPack) : []),
     [props.received, props.exportFrom, ordinary],
   );
-  const home = files.length ? props.exportFrom : undefined;
+  const shown = useShownWorkspaceId();
+  const home =
+    files.length && props.exportFrom?.workspaceId === shown ? props.exportFrom : undefined;
   // A note suggests steps between these specific cards for this visit only.
   // Never play its snapshot against a replacement or include it in a copy.
   const canFind =

@@ -26,15 +26,15 @@ type Props = {
 
 async function preview(ctx: CanvasContext, walk: Walk, signal: AbortSignal, name?: string) {
   const checked = await checkWalk(ctx, walk, signal);
-  const { byId, steps, visible } = checked;
+  const { byId, steps, present, folders, pageProblem } = checked;
   const endpoint = (id: string) => cutText(fileDisplayName(byId.get(id)!.source.path), 48);
   const suggested = endpoint(walk.path.from) + " → " + endpoint(walk.path.destination);
-  const used = new Set([...visible, ...ctx.folders].map((p) => p.toLowerCase()));
+  const used = new Set([...present, ...folders].map((p) => p.toLowerCase()));
   const platform = bridge().platform;
   const pathFor = (title: string) =>
     nextPagePath(ctx.folder, pageFileStem(title, platform), used, platform);
-  const text = walkMarkdown(checked, pathFor(name ?? suggested), ctx.folders);
-  return { byId, steps, suggested, pathFor, text };
+  const text = walkMarkdown(checked, pathFor(name ?? suggested));
+  return { byId, steps, suggested, pathFor, pageProblem, text };
 }
 
 export function KeepPlayPath(props: Props) {
@@ -61,8 +61,11 @@ function Review({ ctx, walk, title, close, done }: Props) {
   const page = read.value;
   const name = edited ?? page?.suggested ?? "";
   const relativePath = page?.pathFor(name);
+  const problem = relativePath && page?.pageProblem(relativePath);
   const failure =
-    error ?? (read.error != null && ipcErrorMessage(read.error, "Couldn’t check this path."));
+    error ??
+    problem ??
+    (read.error != null && ipcErrorMessage(read.error, "Couldn’t check this path."));
   const access = useWorkspaceQuery(session, {
     key: ctx.folder,
     manual: true,
@@ -71,7 +74,7 @@ function Review({ ctx, walk, title, close, done }: Props) {
   const busy = saving || !!write.current;
 
   async function create() {
-    if (write.current || !page || !relativePath || !name.trim()) return;
+    if (write.current || !page || !relativePath || problem || !name.trim()) return;
     write.current = new AbortController();
     const { signal } = write.current;
     setSaving(true);
@@ -89,6 +92,8 @@ function Review({ ctx, walk, title, close, done }: Props) {
         throw new NoteUnavailable("The files changed. Reopen the preview to check the links.");
       if (fresh.pathFor(name) !== relativePath)
         throw new NoteUnavailable("That name is taken. Choose another title.");
+      const refusal = fresh.pageProblem(relativePath);
+      if (refusal) throw new NoteUnavailable(refusal);
       requested = true;
       const created = await bridge().createWorkspaceFile({
         workspaceId: ctx.workspaceId,
@@ -166,15 +171,13 @@ function Review({ ctx, walk, title, close, done }: Props) {
               ))}
             </ol>
             <details className="mt-3 text-xs text-muted">
-              <summary className="cursor-pointer">
-                Markdown · <bdi>{basenameOf(relativePath)}</bdi>
-              </summary>
+              <summary className="cursor-pointer">Show Markdown</summary>
               <pre className="mt-2 whitespace-pre-wrap">{page.text}</pre>
             </details>
           </div>
-          <p className="text-muted">
-            Create an editable page on this canvas. Pair it with another note in Find a path to go
-            further.
+          <p className="text-muted [overflow-wrap:anywhere]">
+            Create <bdi className="font-medium text-ink">{basenameOf(relativePath)}</bdi> on this
+            canvas. Edit the steps, then pair this page with another note in Find a path.
           </p>
         </>
       )}
@@ -188,7 +191,10 @@ function Review({ ctx, walk, title, close, done }: Props) {
         <SecondaryButton disabled={saving} onClick={close}>
           Back to Play
         </SecondaryButton>
-        <PrimaryButton disabled={!page || !name.trim() || busy} onClick={() => void create()}>
+        <PrimaryButton
+          disabled={!page || !name.trim() || !!problem || busy}
+          onClick={() => void create()}
+        >
           {saving ? "Creating…" : "Create page"}
         </PrimaryButton>
       </footer>

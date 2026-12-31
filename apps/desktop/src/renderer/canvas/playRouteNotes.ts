@@ -13,6 +13,10 @@ import { verifyStoryFiles } from "./prepareStory";
 import type { StoryFile } from "./storyFiles";
 import type { CanvasContext } from "./types";
 
+// As in the editor picker, the engine indexes at most this many UTF-16 units
+// inside the brackets, including any alias.
+const maxWikilinkLength = 500;
+
 function checkLength(text: string, label: string) {
   if (text.length > maxTakeParseLength)
     throw new NoteUnavailable(
@@ -29,8 +33,11 @@ function routeBody(note: Snapshot) {
   }
 }
 
-function plainText(node?: JSONContent) {
-  return node?.type === "text" && !node.marks?.length ? node.text : undefined;
+function plainText(node?: JSONContent): string | undefined {
+  if (node?.marks?.length) return;
+  if (node?.type === "escapedPunctuation" && typeof node.attrs?.value === "string")
+    return node.attrs.value;
+  return node?.type === "text" ? node.text : undefined;
 }
 
 function linkMark(node?: JSONContent) {
@@ -87,7 +94,8 @@ function routeLinks(
         const href = linkMark(node)?.attrs?.href;
         return !href || href !== linkMark(prev)?.attrs?.href;
       });
-      const [a, arrow, b, reason, extra] = parts;
+      const [a, arrow, b, ...advice] = parts;
+      const reason = advice.map(plainText);
       const from = cardId(a);
       const to = cardId(b);
       if (
@@ -96,14 +104,14 @@ function routeLinks(
         !to ||
         from === to ||
         !/^(?:→|->)$/.test(plainText(arrow)?.trim() ?? "") ||
-        extra ||
-        (reason && plainText(reason) === undefined)
+        reason.includes(undefined)
       ) {
         skipped++;
         continue;
       }
-      const why = reason?.text
-        ?.trim()
+      const why = reason
+        .join("")
+        .trim()
         .replace(/^[-–—]\s*/, "")
         .replace(/\s+/g, " ");
       edges.push({
@@ -124,14 +132,14 @@ export async function readPlayPaths(
   signal: AbortSignal,
 ) {
   if (!canTakeNotes(notes)) throw new NoteUnavailable("Choose two different notes.");
-  const visible = await verifyStoryFiles(ctx, notes, signal, "play");
+  const { present } = await verifyStoryFiles(ctx, notes, signal, "play");
   const { snapshots, direct } = await readTakeNotes(ctx, notes, signal);
   signal.throwIfAborted();
   if (!direct) throw new NoteUnavailable("Find a path needs a private local canvas in Main.");
   const stops = cards.filter((p) => !notes.some((n) => n.source.path === p.source.path));
   // Resolve as in the editor before looking for a unique card. An unplaced
   // page can take precedence over a namesake on the canvas.
-  const resolver = linkResolver(visible);
+  const resolver = linkResolver(present);
   const byPath = Map.groupBy(stops, (card) => card.source.path);
   const read = (note: Snapshot) => routeLinks(note, routeBody(note), byPath, resolver);
   const first = read(snapshots[0]!);
@@ -157,26 +165,56 @@ export async function checkWalk(
   const files = [...path.sources, ...trail].flatMap((id) => byId.get(id) ?? []);
   if (!steps || files.length !== trail.length + 2)
     throw new NoteUnavailable("A step is missing. Find the path again.");
-  const visible = await verifyStoryFiles(ctx, files, signal, "play");
-  return { steps, byId, visible, byPath: Map.groupBy(cards, (card) => card.source.path) };
+  const { present, policy, folders } = await verifyStoryFiles(ctx, files, signal, "play");
+  // The new page contains advice and filenames. Never turn a restricted
+  // source into an ordinary export by copying it through a route.
+  const restricted = files.some((file) => policy(file.source.path).export !== "included");
+  function pageProblem(path: string) {
+    const destination = policy(path);
+    if (destination.visibility === "hidden")
+      return "This home hides that filename. Choose another title.";
+    if (restricted && destination.export !== "excluded")
+      return "This path includes a file kept out of exports. Choose a page name this home also leaves out of exports.";
+  }
+  return {
+    steps,
+    byId,
+    present,
+    folders,
+    pageProblem,
+    byPath: Map.groupBy(cards, (card) => card.source.path),
+  };
+}
+
+// A quoted link or formatting example in the directions is still plain text.
+// Use the editor's escaped punctuation nodes so it stays that way on reopen.
+function adviceNodes(reason: string): JSONContent[] {
+  const nodes: JSONContent[] = [];
+  for (const [i, text] of (" — " + reason).split(/([[\]\\*_~`$<>{}=])/).entries()) {
+    if (i % 2) nodes.push({ type: "escapedPunctuation", attrs: { value: text } });
+    else if (text) nodes.push({ type: "text", text });
+  }
+  return nodes;
 }
 
 export function walkMarkdown(
-  { steps, byId, visible, byPath }: Awaited<ReturnType<typeof checkWalk>>,
+  { steps, byId, present, folders, byPath }: Awaited<ReturnType<typeof checkWalk>>,
   path: string,
-  folders: readonly string[],
 ) {
-  const files = [...visible, path];
+  const files = [...present, path];
   const pick = wikilinkTargets([...files, ...folders]);
   function link(id: string) {
     const file = byId.get(id)!.source.path;
     const target = pick(path, file);
     const name = fileDisplayName(file);
-    // Match the picker's alias rules, including the engine's indexing limit.
+    if (target.length > maxWikilinkLength)
+      throw new NoteUnavailable(
+        `A link uses ${target.length.toLocaleString()} UTF-16 units. The limit is ${maxWikilinkLength} UTF-16 units. Shorten the path to “${name}” and try again.`,
+      );
     const label =
       name !== target &&
       !/[\]\r\n]/.test(name) &&
-      target.length + 1 + name.replace(/[|\\]/g, "\\$&").length <= 500
+      target.length + 1 + name.replace(/[|\\]/g, "\\$&").length <= maxWikilinkLength
         ? name
         : null;
     return { type: "wikilink", attrs: { target, label } };
@@ -190,7 +228,7 @@ export function walkMarkdown(
           link(from),
           { type: "text", text: " → " },
           link(to),
-          ...(reason ? [{ type: "text", text: " — " + reason }] : []),
+          ...(reason ? adviceNodes(reason) : []),
         ],
       },
     ],

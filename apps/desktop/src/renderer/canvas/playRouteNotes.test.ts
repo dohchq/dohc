@@ -42,9 +42,11 @@ function compare(
   unplaced: string[] = [],
   notes: [StoryFile, StoryFile] = [vans, boats],
 ) {
-  vi.mocked(verifyStoryFiles).mockResolvedValue(
-    new Set([...unplaced, ...[...notes, ...stops].map((s) => s.source.path)]),
-  );
+  vi.mocked(verifyStoryFiles).mockResolvedValue({
+    present: new Set([...unplaced, ...[...notes, ...stops].map((s) => s.source.path)]),
+    folders: [],
+    policy: () => ({ visibility: "visible", export: "included" }),
+  });
   vi.mocked(readTakeNotes).mockResolvedValueOnce({
     direct: true,
     snapshots: notes.map(({ id, source }, i) => ({
@@ -143,7 +145,7 @@ it("turns a chosen lantern repair into the first half of a shadow show", async (
     new AbortController().signal,
   );
   const kept = card("Lantern", "Bay/Lantern.md");
-  const text = walkMarkdown(checked, kept.source.path, []);
+  const text = walkMarkdown(checked, kept.source.path);
   expect(text).toBe(
     "- [[Bench]] → [[Attic/Lamp %232.md|Lamp #2]] — Warm · 5 V / USB. / Unplug first.\n" +
       "- [[Attic/Lamp %232.md|Lamp #2]] → [[Glow]]\n",
@@ -181,6 +183,58 @@ it("turns a chosen lantern repair into the first half of a shadow show", async (
     expect(choices.map((step) => step.to)).toEqual([id]);
     walked.push(id);
   }
+});
+
+it("keeps delimiters in a filename and quoted link syntax in advice through a normal save", async () => {
+  const lamp = card("lamp", "Store/100% [wax] #2.md");
+  const longName = card("lamp", "Store/" + "#".repeat(165) + ".md");
+  const sign = card("sign", "Bay/Sign.md");
+  const stops = [piano, lamp, sign];
+  const { first, second } = await compare(
+    stops,
+    [
+      "---",
+      "owner: Private",
+      "---",
+      "Private notes above the route.",
+      "",
+      "- [[Piano]] → [[Store/100%25 %5Bwax%5D %232.md|Lamp]] — Copy \\[\\[Sign\\]\\] on \\*paper\\*.",
+    ],
+    ["- [[Store/100%25 %5Bwax%5D %232.md|Lamp]] → [[Sign]] — Use 5% ink."],
+    [longName.source.path],
+  );
+  expect(first.edges[0]?.reason).toBe("Copy [[Sign]] on *paper*.");
+  const path: PlayPath = {
+    sources: [vans.id, boats.id],
+    from: piano.id,
+    destination: sign.id,
+    edges: [...first.edges, ...second.edges],
+  };
+  const checked = await checkWalk(
+    canvasContext({ folder: "Bay" }),
+    { path, trail: stops.map((stop) => stop.id), cards: [vans, boats, ...stops] },
+    new AbortController().signal,
+  );
+  const kept = card("kept", "Bay/Kept.md");
+  const text = walkMarkdown(checked, kept.source.path);
+  expect(text).not.toMatch(/Private|owner|Vans|Boats|100% \[wax\]/);
+  expect(text).toContain("[[Store/100%25 %5Bwax%5D %232.md]]");
+  // A legal filename can expand past the engine's link limit when encoded.
+  const tooLong = await checkWalk(
+    canvasContext({ folder: "Bay" }),
+    { path, trail: stops.map((stop) => stop.id), cards: [vans, boats, piano, longName, sign] },
+    new AbortController().signal,
+  );
+  expect(() => walkMarkdown(tooLong, kept.source.path)).toThrow(/504.*500 UTF-16/);
+  const doc = markdownToYDoc(text, CURRENT_READING);
+  const saved = yDocToMarkdown(doc);
+  doc.destroy();
+  const reread = await compare(stops, [saved], [], [], [kept, boats]);
+  expect(reread.first.skipped).toBe(0);
+  expect(reread.first.edges.map(({ from, to, reason }) => [from, to, reason])).toEqual([
+    ["shop", "lamp", "Copy [[Sign]] on *paper*."],
+    ["lamp", "sign", "Use 5% ink."],
+  ]);
 });
 
 it("does not guess from captions, distant namesakes or repeated cards", async () => {
